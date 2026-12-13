@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtWidgets import QWidget
+import numpy as np
+from PyQt6.QtWidgets import QMessageBox, QWidget
 
 from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
+from pyathina.models import ImageStack  # noqa: E402
 from pyathina.tool_windows import (  # noqa: E402
     CLOSED_WITH,
     CLOSES,
@@ -111,6 +114,64 @@ class ToolWindowTests(MainWindowTestCase):
         main.spectral_pca_windows.clear()
         main.xps_profile_windows.clear()
         self.assertIsNone(main._active_stack_display_window)
+
+    def test_tool_windows_close_with_their_dataset(self) -> None:
+        # They stayed open for a dataset gone with its folder, or by Average
+        # and delete (2026-12-13).
+        main = self.window
+        folder = main.experiment.create_folder("Sample")
+        for remove in (
+            main.average_and_delete_active_stack,
+            lambda: main.remove_experiment_folder(folder.folder_id),
+        ):
+            item_id = main.experiment.add_stack(
+                ImageStack(np.ones((2, 8, 8)), name="scan"), parent_id=folder.folder_id
+            ).item_id
+            main._refresh_browser()
+            main._set_active_window(item_id, main.display_experiment_item(item_id))
+            main.open_image_rotation()
+            main.show_data_editor(item_id)
+            editor = main._data_editors[item_id]
+            editor.model.setData(editor.model.index(0, 0), "5")  # not applied
+            opened = main._tool_windows_for_item(item_id)
+            self.assertEqual(len(opened), 2)
+            with patch(
+                "pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes
+            ) as question:
+                remove()
+            question.assert_called_once()  # about the removal, not the edit
+            self.assertIsNone(main.experiment.get(item_id))
+            self.assertFalse(any(window.isVisible() for window in opened))
+
+    def test_saving_for_a_removed_dataset_says_so(self) -> None:
+        # The note and the filtered image were lost without a word
+        # (2026-12-13).
+        main = self.window
+        item_id = main.add_stack_to_experiment(ImageStack(np.ones((1, 8, 8)), name="scan"))
+        main._refresh_browser(select_id=item_id)
+        main.open_fft_filter()
+        [fft] = main.fft_filter_windows
+        main.show_item_metadata(item_id)
+        metadata = main.metadata_windows[item_id]
+        main._remove_items_now([main.experiment.get(item_id)])
+        metadata.note_edit.setPlainText("seen at 83 K")
+        fft.btn_apply.click()
+        self.assertTrue(fft.btn_save.isEnabled())
+        image = ImageStack(np.ones((1, 8, 8)), name="result")
+
+        for title, save in (
+            ("Dataset note", metadata.btn_save_note.click),
+            ("FFT filter", fft.btn_save.click),
+            ("PCA background", lambda: main._save_pca_background_result(item_id, "background", image, {})),
+            ("Particle analysis", lambda: main._save_particle_analysis(item_id, image, {})),
+        ):
+            main.statusBar().clearMessage()
+            save()
+            self.assertEqual(
+                main.statusBar().currentMessage(),
+                f"{title}: the dataset is no longer in the experiment; nothing was saved.",
+            )
+        self.assertEqual(main.experiment.items(), [])
 
 
 if __name__ == "__main__":

@@ -207,6 +207,22 @@ class ComplexCurveAppTests(MainWindowTestCase):
         self.assertEqual(saved.profile.attrs["units"], "rad")
         self.assertFalse(np.iscomplexobj(saved.profile.values))
 
+    def test_a_tool_names_the_part_it_was_opened_on(self) -> None:
+        # The window showed another part when the result was saved.
+        self.window.display_experiment_item(self.item.item_id)
+        self.app.processEvents()
+        viewer = self.window.saved_profile_windows[self.item.item_id]
+        viewer.set_curve_view("magnitude")
+        self.window.open_profile_baseline_subtraction(viewer, "saved")
+        baseline = self.window.profile_baseline_windows[-1]
+        viewer.set_curve_view("phase")
+        before = {item.item_id for item in self.window.experiment.items()}
+        baseline._emit_baseline()
+        saved, = (item for item in self.window.experiment.items() if item.item_id not in before)
+        self.assertEqual(saved.name, "cw_magnitude_baseline")
+        self.assertNotEqual(saved.profile.attrs.get("units"), "rad")
+        baseline.close()
+
     def test_a_dropped_complex_curve_brings_its_part(self) -> None:
         other = self.window.experiment.add_profile(
             xr.DataArray(np.ones(4), dims=("x",), coords={"x": np.arange(4.0)}),

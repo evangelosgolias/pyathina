@@ -9,7 +9,7 @@ import unittest
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -20,8 +20,9 @@ use_isolated_settings()
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF, QRect, QRectF, Qt
+from PyQt6.QtGui import QImage, QPainter, QTransform
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtWidgets import QApplication, QDialog, QMenu
 
 from pyathina.analysis import get_analysis_metadata
 from pyathina.drawing import PROFILE_KIND
@@ -32,7 +33,12 @@ from pyathina.processing import line_slice_from_stack
 from pyathina.profile_sampling import sample_line_profile_from_surface
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.theme import widget_role
-from pyathina.viewer import LINE_END_COLOR, LINE_START_COLOR
+from pyathina.viewer import (
+    LINE_END_COLOR,
+    LINE_START_COLOR,
+    VisibleHistogramImageItem,
+    contrast_levels,
+)
 from pyathina.zprofile import ZProfileScaleDialog
 from tests.main_window_case import MainWindowTestCase
 
@@ -530,6 +536,31 @@ class LiveProfileTests(MainWindowTestCase):
         self.assertIsNotNone(z_window)
         self.assertTrue(z_window.isVisible())
 
+    def test_area_tools_take_the_area_beside_a_line(self) -> None:
+        """A line on the image hid every area in sight from them."""
+        item_id, display = self._marquee_test_display("area-and-line")
+        viewer = display.viewer
+        viewer._set_line_roi_points(QPointF(0, 8), QPointF(9, 8))
+        viewer.set_line_profile_defined(True)
+        viewer.marquee.set_marquee(QRectF(1.0, 1.0, 2.0, 2.0))
+        self._trigger(viewer.marquee.build_menu(), "Z-profile")
+        # Columns and rows 1 to 3 of layers of 10 x 10 pixels numbered from 0.
+        z_window = self.window.z_profile_window
+        np.testing.assert_allclose(z_window._y, [22.0, 122.0, 222.0])
+        viewer.show_line_profile_roi()  # the line shown last, the area moved
+        viewer.roi.setPos((4.0, 1.0))
+        np.testing.assert_allclose(z_window._y, [25.0, 125.0, 225.0])
+        self.assertEqual(viewer.roi_rect(), QRectF(4.0, 1.0, 2.0, 2.0))
+        self.assertTrue(viewer.line_roi.isVisible())
+
+        # ROI Draw > Clear tells those who count in the area.
+        changes = []
+        display.roi_changed.connect(changes.append)
+        self.window.start_active_drawing("clear")
+        self.assertEqual(changes, [item_id])
+        self.assertIsNone(viewer.selection_geometry())
+        self.assertFalse(self.window.processing.chk_profile_roi.isChecked())
+
     def test_line_profile_window_controls_average_width(self) -> None:
         data = np.arange(2 * 12 * 14, dtype=np.float64).reshape(2, 12, 14)
         item_id = self.window.add_stack_to_experiment(
@@ -606,6 +637,165 @@ class LiveProfileTests(MainWindowTestCase):
             ],
             [LINE_START_COLOR, LINE_END_COLOR],
         )
+
+    def test_line_profile_follows_the_layer_beside_a_plane_profile(self) -> None:
+        # Layer k holds 10 k. Moving the line redraws the plane profile too,
+        # which took the line profile, L and Measure from the image.
+        data = 10.0 * np.arange(4.0)[:, None, None] * np.ones((4, 20, 30))
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="S"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(5, 5), QPointF(20, 5))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=display)
+        self.window.plot_line_slice(source_display=display)
+        display.activateWindow()  # a click on the image
+        self.window._set_active_window(item_id, display)
+        self.app.processEvents()
+        display.viewer._set_line_roi_points(QPointF(5, 8), QPointF(20, 8))
+        self.window._on_display_line_changed(item_id)
+        profile_window = self.window.line_profile_window
+        profile_window.setGeometry(25, 90, 620, 430)
+        self.app.processEvents()
+        geometry = QRect(profile_window.geometry())
+
+        with patch.object(profile_window, "raise_") as profile_raise:
+            display.slider.setValue(3)
+            self.app.processEvents()
+            profile_raise.assert_not_called()
+        np.testing.assert_allclose(profile_window._y, np.full(16, 30.0))
+        self.assertEqual(profile_window.geometry(), geometry)
+
+        self.assertIsNone(self.window._active_plane_profile_window())
+        self.window.start_active_measurement("distance")
+        self.assertTrue(display.viewer.measurement_targets[0].isVisible())
+
+    def test_open_profiles_follow_a_dataset_that_changes_in_place(self) -> None:
+        """Processing, Restore from backup, the console: the z-profile and
+        the plane profile kept the old values, and Save stored them."""
+        # Layer k holds 10 k + the column.
+        data = 10.0 * np.arange(3.0)[:, None, None] + np.ones((3, 8, 1)) * np.arange(9.0)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="S"))
+        self.window.backup_experiment_item(item_id)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(1.0, 5.0), QPointF(7.0, 5.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_slice(source_display=display)
+        plane = self.window.line_slice_window
+        plane._set_line_roi_points(QPointF(2.0, 0.0), QPointF(2.0, 2.0))  # at column 3
+        plane.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=plane)
+        line = self.window.line_profile_window
+        display.show_roi(True)
+        display.viewer.set_roi(1.6, 1.6, 2.8, 2.8)  # columns 2 to 4
+        self.window.plot_z_profile()
+        z_profile = self.window.z_profile_window
+        self.window._set_1d_operations_target(line)
+
+        def check(factor: float) -> None:
+            for shown in (z_profile._y, line._y):
+                np.testing.assert_allclose(shown, factor * np.array([3.0, 13.0, 23.0]))
+            np.testing.assert_allclose(
+                plane._slice_image, factor * (10.0 * np.arange(3.0)[:, None] + np.arange(1.0, 8.0))
+            )
+            self.assertIs(self.window._one_d_operations_target, line)
+
+        check(1.0)
+        item = self.window.experiment.get(item_id)
+        self.window._replace_active_processed_stack(item, display, ImageStack(2.0 * data, name="S"))
+        check(2.0)
+        # With another image in front.
+        other_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((1, 8, 9)), name="other"))
+        self.window.display_experiment_item(other_id)
+        self.assertEqual(self.window.active_window_id, other_id)
+        self.window.restore_experiment_backup(item_id)
+        check(1.0)
+
+    def test_set_scaling_keeps_area_line_and_view_on_their_pixels(self) -> None:
+        """They stayed at their numbers, so on other pixels, and the open
+        profiles with them; a zoomed view had nothing of the image in it."""
+        # Layer k holds 100 k + the column.
+        data = 100.0 * np.arange(3.0)[:, None, None] + np.ones((3, 10, 1)) * np.arange(15.0)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="S"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        viewer = display.viewer
+        viewer._set_line_roi_points(QPointF(2.0, 6.0), QPointF(11.0, 6.0))
+        viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=display)
+        xps = self.window._ensure_xps_profile_window(item_id)
+        xps.spin_epp.setValue(0.5)
+        xps.set_xps_scale((3.0, 6.0), (9.0, 6.0))
+        self.window.plot_xps_profile(window=xps, source_display=display)
+        energies = xps._x.copy()
+        self.assertAlmostEqual(energies[-1] - energies[0], 4.5)
+        display.show_roi(True)
+        viewer.set_roi(2.6, 1.6, 2.8, 2.8)  # touches columns 3 to 5, rows 2 to 4
+        self.window.plot_z_profile()
+        viewer.plot.vb.setRange(xRange=(1.0, 13.0), yRange=(1.0, 8.0), padding=0)
+        mask = viewer.selection_mask()
+        self.assertEqual(int(mask.sum()), 9)
+
+        # 0.5 µm per pixel, and y from high to low.
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.scaling.return_value = (
+            {"x": (0.0, 7.0), "y": (4.5, 0.0), "z": None},
+            dict.fromkeys("xyz", ""),
+            {"x": "µm", "y": "µm", "z": ""},
+        )
+        with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+            self.window.set_item_scaling(item_id)
+        np.testing.assert_array_equal(viewer.selection_mask(), mask)
+        np.testing.assert_allclose(viewer.get_roi_bounds(), (1.3, 2.3, 1.4, 1.4))
+        np.testing.assert_allclose(self.window.z_profile_window._y, [4.0, 104.0, 204.0])
+        np.testing.assert_allclose(viewer.get_line_profile_points(), ((1.0, 1.5), (5.5, 1.5)))
+        line = self.window.line_profile_window
+        np.testing.assert_allclose(line._x, 0.5 * np.arange(10.0))
+        np.testing.assert_allclose(line._y, np.arange(2.0, 12.0))
+        np.testing.assert_allclose(xps._x, energies, atol=1e-9)
+        np.testing.assert_allclose(xps.xps_scale().high_ke_xy, (4.5, 1.5))
+        (x0, x1), (y0, y1) = viewer.plot.vb.targetRange()
+        np.testing.assert_allclose((x0, x1, y0, y1), (0.5, 6.5, 0.5, 4.0))
+
+        # The other shapes.
+        def scale_back() -> None:
+            dialog.scaling.return_value = (
+                {"x": (0.0, 14.0), "y": (0.0, 9.0), "z": None},
+                dict.fromkeys("xyz", ""), dict.fromkeys("xyz", ""),
+            )
+            with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+                self.window.set_item_scaling(item_id)
+
+        viewer.clear_line_profile_roi()
+        viewer.clear_area_selection()
+        viewer._polygon_points = [QPointF(1.1, 0.6), QPointF(5.9, 0.6), QPointF(3.6, 4.1)]
+        viewer._finish_polygon_selection()
+        polygon = viewer.selection_mask()
+        self.assertGreater(int(polygon.sum()), 5)
+        scale_back()
+        np.testing.assert_array_equal(viewer.selection_mask(), polygon)
+        np.testing.assert_allclose(
+            viewer.selection_geometry()["points"], [[2.2, 7.8], [11.8, 7.8], [7.2, 0.8]]
+        )
+
+    def test_a_line_on_the_plane_profile_follows_its_width(self) -> None:
+        rng = np.random.default_rng(4)
+        item_id = self.window.add_stack_to_experiment(ImageStack(rng.random((3, 12, 20)), name="S"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(2.0, 6.0), QPointF(17.0, 6.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_slice(source_display=display)
+        plane = self.window.line_slice_window
+        plane._set_line_roi_points(QPointF(0.0, 1.0), QPointF(15.0, 1.0))
+        plane.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=plane)
+        before = plane._slice_image[1].copy()
+        plane.spin_profile_width.setValue(5)
+        self.assertFalse(np.allclose(plane._slice_image[1], before))
+        np.testing.assert_allclose(self.window.line_profile_window._y, plane._slice_image[1])
 
     def test_line_profile_colors_endpoints_and_reverses_direction(self) -> None:
         data = np.broadcast_to(
@@ -992,6 +1182,91 @@ class LiveProfileTests(MainWindowTestCase):
         self.assertIn("STV", overview_texts)
         self.assertIn("High KE", overview_texts)
 
+    def test_an_inf_pixel_is_no_contrast_level(self) -> None:
+        # One Inf (a division by zero) was the upper level of the image in
+        # Show saved profiles: it was black, and with Hist on the window
+        # painted itself for ever, so athina stood still.
+        data = np.random.default_rng(0).random((2, 20, 30)) + 1.0
+        data[:, 3, 4] = np.inf
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="ratio"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(1.0, 3.0), QPointF(28.0, 3.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_slice(source_display=display)
+        self.window.save_plane_profile()
+        self.window.show_saved_profiles_overview(item_id)
+        overview = self.window.saved_profile_overview_windows[item_id]
+        finite = data[0][np.isfinite(data[0])]
+        np.testing.assert_allclose(
+            overview.image_viewer.hist.getLevels(), (finite.min(), finite.max())
+        )
+        self.assertTrue(np.isfinite(overview.plane_hist.getLevels()).all())
+
+        # An image without any value, and one whose range no float holds.
+        item = VisibleHistogramImageItem(axisOrder="row-major")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            item.setImage(np.full((4, 5), np.nan), autoLevels=True)
+        self.assertEqual(tuple(item.getLevels()), (0.0, 255.0))
+        item.setImage(np.array([[-1.79e308, 0.0], [1.0, 1.79e308]]), levels=(0.0, 1.0))
+        with np.errstate(over="ignore"):
+            self.assertEqual(item.getHistogram(), (None, None))
+        item.setImage(np.array([[-1.79e308, 0.0], [1.0, 2.0]]), levels=(0.0, 1.0))
+        self.assertEqual(item.getHistogram(), (None, None))
+        item.setImage(np.array([[0.0, 1.0], [2.0, np.inf]]), levels=(0.0, 1.0))
+        self.assertEqual(item.getHistogram()[1].sum(), 3)
+
+        # µ ± 3σ, and for values whose σ no float holds the lowest and highest.
+        values = np.array([1.0, 2.0, 6.0])
+        self.assertEqual(
+            contrast_levels(values, mean_sigma=True),
+            (3.0 - 3.0 * np.std(values), 3.0 + 3.0 * np.std(values)),
+        )
+        self.assertEqual(contrast_levels(values, mean_sigma=False), (1.0, 6.0))
+        self.assertEqual(contrast_levels(np.full(4, 7.0), mean_sigma=True), (6.5, 7.5))
+        self.assertEqual(contrast_levels(np.array([1e300, 3e300]), mean_sigma=True), (1e300, 3e300))
+        largest = np.finfo(np.float64).max
+        for marks in (
+            [1e20, 1.0, 2.0], [largest, 1.0], [-largest, largest, 0.0],
+            [largest, largest], [-largest, -largest], [1e17, 1e17],
+        ):
+            for dtype in (np.float32, np.float64):
+                with np.errstate(over="ignore"):
+                    values = np.array(marks, dtype=dtype)
+                values = values[np.isfinite(values)]
+                if values.size == 0:
+                    continue
+                low, high = contrast_levels(values, mean_sigma=True)
+                self.assertTrue(np.isfinite(high - low) and high > low, (marks, dtype))
+
+    def test_xps_profile_starts_with_the_start_voltage_of_the_layer(self) -> None:
+        # The metadata of a stack list one for every image; the first was
+        # taken on all of them.
+        voltages = [100.0, 101.0, 102.0, 103.0]
+        for axis in ("Start Voltage", "time"):
+            array = xr.DataArray(
+                np.ones((4, 8, 12)),
+                dims=("z", "y", "x"),
+                coords={
+                    "z": ("z", voltages if axis != "time" else np.arange(4.0), {"long_name": axis}),
+                    "y": np.arange(8.0),
+                    "x": np.arange(12.0),
+                },
+                attrs={"Start Voltage": {"value": voltages, "units": "V"}},
+            )
+            item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name=axis))
+            self.window.display_experiment_item(item_id)
+            display = self.window.stack_display_windows[item_id]
+            self.window._set_active_window(item_id, display)
+            display.set_frame(3)
+            self.window.launch_xps_profile()
+            xps = self.window.xps_profile_windows[item_id]
+            with self.subTest(axis):
+                self.assertEqual(xps.spin_stv.value(), 103.0)
+                display.slider.setValue(1)  # no scale set yet: it follows
+                self.assertEqual(xps.spin_stv.value(), 101.0)
+
     def test_xps_profiles_are_independent_per_source_dataset(self) -> None:
         data_a = np.broadcast_to(
             np.arange(12, dtype=np.float64),
@@ -1346,6 +1621,249 @@ class LiveProfileTests(MainWindowTestCase):
             (1.0, 2.0, 3.0, 4.0),
         )
 
+    def _two_stacks_with_profiles(self):
+        """Two stacks, A (700 to 710 eV, layer k holds k) and B (0 to 100 s,
+        100 + k), each with a line; the profiles are of A, which has an area
+        too, and B is in front."""
+        data = np.arange(11.0)[:, None, None] * np.ones((11, 20, 30))
+        displays = []
+        for name, z_range, unit, y in (("A", (700.0, 710.0), "eV", 5.0), ("B", (0.0, 100.0), "s", 9.0)):
+            stack = ImageStack(data if name == "A" else 100.0 + data, name=name)
+            item_id = self.window.add_stack_to_experiment(
+                stack.with_linear_axis_ranges(z_range=z_range, axis_units={"z": unit})
+            )
+            self.window.display_experiment_item(item_id)
+            display = self.window.stack_display_windows[item_id]
+            display.viewer._set_line_roi_points(QPointF(2.0, y), QPointF(12.0, y))
+            display.viewer.set_line_profile_defined(True)
+            displays.append(display)
+        a, b = displays
+        a.viewer.set_rectangle_roi(QRectF(3.0, 3.0, 6.0, 6.0))
+        self.window.plot_z_profile(source_display=a)
+        self.window.plot_line_slice(source_display=a)
+        self.window.plot_line_profile(source_display=a)
+        for window in (
+            self.window.z_profile_window, self.window.line_slice_window, self.window.line_profile_window
+        ):
+            window.show()
+        self.window._set_active_window(b.item_id, b)
+        return a, b
+
+    def test_profile_windows_follow_the_layer_of_their_own_image(self) -> None:
+        a, b = self._two_stacks_with_profiles()
+        z_profile, plane = self.window.z_profile_window, self.window.line_slice_window
+        line = self.window.line_profile_window
+        b.slider.setValue(7)  # the marks went to 707 and 70 eV, the line to B
+        self.assertEqual(a.current_index, 0)
+        self.assertEqual(z_profile.current_index_line.value(), 700.0)
+        self.assertEqual(plane.current_index_line.value(), 700.0)
+        self.assertEqual(line._stack_name, "A")
+        # Linked to B, A steps with it.
+        self.window._linked_views.update({a.display_id: b.display_id, b.display_id: a.display_id})
+        b.slider.setValue(4)
+        self.assertEqual(a.current_index, 4)
+        self.assertEqual(z_profile.current_index_line.value(), 704.0)
+        self.assertEqual(plane.current_index_line.value(), 704.0)
+        np.testing.assert_allclose(line._y, 4.0)
+        self.window._linked_views.clear()
+
+    def test_profiles_follow_their_image_while_its_line_is_hidden(self) -> None:
+        # Draw > Circle hides the line: its profiles stayed at that layer, and
+        # at the values of before when the dataset changed.
+        a, _b = self._two_stacks_with_profiles()
+        a.viewer.start_drawing("circle")
+        self.assertFalse(a.viewer.has_line_profile_roi())
+        line, plane = self.window.line_profile_window, self.window.line_slice_window
+        a.set_frame(3)
+        np.testing.assert_allclose(line._y, 3.0)
+        item = self.window.experiment.get(a.item_id)
+        self.window._replace_active_processed_stack(
+            item, a, ImageStack(10.0 * item.stack.data, name="A")
+        )
+        np.testing.assert_allclose(line._y, 30.0)
+        np.testing.assert_allclose(plane._slice_image[:, 0], 10.0 * np.arange(11.0))
+        self.assertFalse(a.viewer.has_line_profile_roi())  # and it stays hidden
+
+    def test_an_interactive_result_leaves_the_profile_of_another_image(self) -> None:
+        a, _b = self._two_stacks_with_profiles()
+        sources = [
+            self.window.experiment.get(
+                self.window.add_stack_to_experiment(ImageStack(np.full((1, 20, 30), value), name=name))
+            )
+            for name, value in (("plus", 3.0), ("minus", 1.0))
+        ]
+        with patch.object(self.window, "_select_xmcd_sources", return_value=tuple(sources)):
+            self.window.open_interactive_xmcd()
+        item_id, interactive = next(iter(self.window._interactive_xmcd_windows.items()))
+        self.window._set_active_window(item_id, interactive)
+        line = self.window.line_profile_window
+        interactive.viewer._set_line_roi_points(QPointF(2.0, 5.0), QPointF(12.0, 5.0))
+        interactive.viewer.set_line_profile_defined(True)  # none of the open profiles is of it
+        interactive.spin_factor.setValue(2.0)
+        self.assertEqual(line._stack_name, "A")
+        self.window.plot_line_profile(source_display=interactive)
+        self.window._set_active_window(a.item_id, a)
+        interactive.viewer.hide_line_profile_roi()
+        interactive.spin_factor.setValue(3.0)  # not in front, its line hidden
+        np.testing.assert_allclose(line._y, 0.0)  # (3 - 3) / (3 + 3)
+
+    def test_open_profiles_follow_a_new_name(self) -> None:
+        a, b = self._two_stacks_with_profiles()
+        self.window.plot_xps_profile(source_display=a)
+        self.window.xps_profile_window.set_xps_scale((2.0, 5.0), (12.0, 5.0))
+        self.window.plot_xps_profile(source_display=a)
+        z_profile, line = self.window.z_profile_window, self.window.line_profile_window
+        line.scale_to_line_length(5.0, "µm")
+        self.window.rename_experiment_item(a.item_id, "Fe_L3")
+        for window in (
+            z_profile, line, self.window.line_slice_window, self.window.xps_profile_window
+        ):
+            with self.subTest(type(window).__name__):
+                self.assertEqual((window._stack_name, window._source_name), ("Fe_L3", "Fe_L3"))
+                self.assertTrue(window.info_label.text().startswith("Fe_L3 · "))
+        self.assertTrue(line.is_calibrated())  # the same dataset: its scale stays
+        z_profile.btn_save_profile.click()
+        saved = list(self.window.experiment.items())[-1]
+        self.assertEqual(saved.name, "Fe_L3_zprof")
+        self.assertEqual(get_analysis_metadata(saved)["source"]["name"], "Fe_L3")
+        a.viewer.clear_area_selection()  # it cannot be plotted again
+        self.window.rename_experiment_item(a.item_id, "Fe_L2")
+        z_profile.btn_save_profile.click()
+        self.assertEqual(list(self.window.experiment.items())[-1].name, "Fe_L2_zprof")
+        self.window.rename_experiment_item(a.item_id, "Fe_L3")
+        self.window.rename_experiment_item(b.item_id, "reference")  # another image
+        self.assertEqual(line._stack_name, "Fe_L3")
+        # A name with a number, from a move to a folder that holds it.
+        a.viewer.set_rectangle_roi(QRectF(3.0, 3.0, 6.0, 6.0))
+        folder = self.window.experiment.create_folder("other")
+        self.window.experiment.add_stack(
+            ImageStack(np.zeros((1, 20, 30)), name="Fe_L3"), parent_id=folder.folder_id
+        )
+        for move, name in (
+            (lambda: self.window.move_experiment_item(a.item_id, folder.folder_id), "Fe_L3_0"),
+            (self.window.undo_last_move, "Fe_L3"),
+        ):
+            move()
+            self.assertEqual((z_profile._stack_name, z_profile._source_name), (name, name))
+            self.assertEqual(line._source_name, name)
+
+    def test_profile_of_an_interactive_xmcd_is_saved_without_a_message(self) -> None:
+        # Its result was never in the experiment; it was "no longer present".
+        sources = tuple(
+            self.window.experiment.get(
+                self.window.add_stack_to_experiment(ImageStack(np.full((1, 20, 30), value), name=name))
+            )
+            for name, value in (("plus", 3.0), ("minus", 1.0))
+        )
+        with patch.object(self.window, "_select_xmcd_sources", return_value=sources):
+            self.window.open_interactive_xmcd()
+        item_id, interactive = next(iter(self.window._interactive_xmcd_windows.items()))
+        self.window._set_active_window(item_id, interactive)
+        interactive.viewer.set_rectangle_roi(QRectF(5.0, 5.0, 10.0, 10.0))
+        self.window.plot_z_profile()
+        with patch("pyathina.app.QMessageBox.information") as information:
+            self.window.z_profile_window.btn_save_profile.click()
+        information.assert_not_called()
+        saved = list(self.window.experiment.items())[-1]
+        np.testing.assert_array_equal(saved.profile.values, 0.5)  # (3 - 1) / (3 + 1)
+
+    def test_a_reopened_line_profile_keeps_its_scale_and_its_line(self) -> None:
+        _rows, columns = np.indices((20, 40))
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.stack([1.0 * columns, 10.0 * columns]), name="S")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(5.0, 8.0), QPointF(30.0, 8.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.line_profile_width = 3
+        self.window.plot_line_profile(source_display=display)
+        self.window.line_profile_window.scale_to_line_length(5.0, "µm")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "line.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.window.line_profile_width = 1  # another session's
+            self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+        line = self.window.line_profile_window
+        display = self.window.stack_display_windows[item_id]
+        self.assertTrue(line.isVisible())
+        np.testing.assert_allclose(
+            display.viewer.get_line_profile_points(), ((5.0, 8.0), (30.0, 8.0))
+        )
+        display.set_frame(1)  # it stayed at layer 0, without a line and a scale
+        np.testing.assert_allclose(line._y, 10.0 * np.arange(5.0, 31.0))
+        self.assertEqual(line.profile_width(), 3)
+        self.assertAlmostEqual(line.x_scale(), 5.0 / 25.0)
+        self.assertEqual(
+            line.plot_widget.getAxis("bottom").labelText, "calibrated distance (µm)"
+        )
+        line.btn_scale_line.click()  # on: Scale takes it away
+        self.assertFalse(line.is_calibrated())
+
+    def test_a_restored_plane_profile_has_its_line_and_its_own_width(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.arange(3.0)[:, None, None] * np.ones((3, 20, 30)), name="S")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(5.0, 8.0), QPointF(25.0, 8.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_slice(source_display=display)
+        plane = self.window.line_slice_window
+        plane.spin_profile_width.setValue(5)
+        state = self.window._live_profile_layout_state()
+        display.viewer.clear_line_profile_roi()
+        display.set_line_width(1)
+        self.window._restore_live_profile_layouts(state)
+        np.testing.assert_allclose(
+            display.viewer.get_line_profile_points(), ((5.0, 8.0), (25.0, 8.0))
+        )
+        self.assertEqual(display.viewer.line_profile_width_px, 5)
+        self.assertEqual(plane.spin_profile_width.value(), 5)
+        self.assertEqual(self.window.line_profile_width, 1)  # of a line profile opened next
+
+    def test_presets_keep_what_the_window_shows_for_the_active_image(self) -> None:
+        a, b = self._two_stacks_with_profiles()
+        z_profile, line = self.window.z_profile_window, self.window.line_profile_window
+        a.viewer.set_selection_geometry({"type": "circle", "bounds": [4.0, 4.0, 10.0, 10.0]})
+        self.window.plot_z_profile(source_display=a)
+        circle = a.viewer.selection_mask()
+        self.assertEqual(int(circle.sum()), 81)  # 10 pixels across, centres inside
+        z_profile.btn_save_parameters.click()  # A's line was kept for B
+        line.btn_save_parameters.click()
+        a.viewer.clear_area_selection()
+        a.viewer.clear_line_profile_roi()
+        z_profile.btn_restore_parameters.click()
+        line.btn_restore_parameters.click()
+        # On the active image, B, as the manual says, the circle as a circle.
+        np.testing.assert_array_equal(b.viewer.selection_mask(), circle)
+        self.assertEqual(b.viewer.active_selection_type(), "circle")
+        np.testing.assert_allclose(b.viewer.get_line_profile_points(), ((2.0, 5.0), (12.0, 5.0)))
+        self.assertFalse(a.viewer.has_area_selection() or a.viewer.has_line_profile_roi())
+        np.testing.assert_allclose(z_profile._y, 100.0 + np.arange(11.0))
+        np.testing.assert_allclose(line._y, 100.0)
+        for geometry in (
+            {"type": "point", "point": [7.0, 3.0]},
+            {"type": "polygon", "points": [[2.2, 2.1], [12.4, 3.3], [6.1, 15.2]]},
+            {"type": "rectangle", "bounds": [1.5, 2.5, 3.0, 4.0]},
+        ):
+            with self.subTest(geometry["type"]):
+                a.viewer.set_selection_geometry(geometry)
+                back = a.viewer.selection_geometry()
+                self.assertEqual(back["type"], geometry["type"])
+                for key in ("point", "points", "bounds"):
+                    if key in geometry:
+                        np.testing.assert_allclose(back[key], geometry[key])
+
+    def test_line_comparison_takes_the_layer_of_the_profile(self) -> None:
+        a, b = self._two_stacks_with_profiles()
+        a.set_frame(6)
+        line = self.window.line_profile_window
+        np.testing.assert_allclose(line._y, 6.0)
+        line.edit_compare_path.setText(self.window.experiment.item_path(b.item_id))
+        line.chk_compare_profile.setChecked(True)  # B, in front, shows layer 0
+        np.testing.assert_allclose(line._comparison_y, 106.0)
+
     def test_closing_z_profile_clears_source_area_selection(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((3, 8, 9), dtype=np.float64), name="z-close")
@@ -1460,6 +1978,104 @@ class LiveProfileTests(MainWindowTestCase):
         z_window.autoscale()
         _x_range, y_range = z_window.plot_widget.getViewBox().viewRange()
         self.assertLess(float(y_range[1] - y_range[0]), 5.0)
+
+    def test_scales_of_z_and_plane_profiles_are_not_kept_for_another_stack(self) -> None:
+        """Another stack with as many layers showed, and saved, its energies
+        as the numbers set for the first."""
+        displays = []
+        for name, z_range, unit in (("frames", None, "index"), ("xas", (700.0, 720.0), "eV")):
+            stack = ImageStack(np.ones((5, 8, 12)), name=name).with_linear_axis_ranges(
+                z_range=z_range, axis_units={"z": unit}
+            )
+            item_id = self.window.add_stack_to_experiment(stack)
+            self.window.display_experiment_item(item_id)
+            display = self.window.stack_display_windows[item_id]
+            display.viewer._set_line_roi_points(QPointF(1.0, 3.0), QPointF(9.0, 3.0))
+            display.viewer.set_line_profile_defined(True)
+            display.show_roi(True)
+            displays.append(display)
+
+        frames, xas = displays
+        self.window.plot_z_profile(source_display=frames)
+        self.window.plot_line_slice(source_display=frames)
+        z_profile, plane = self.window.z_profile_window, self.window.line_slice_window
+        z_profile.set_z_display_scale(start=0.0, step=0.5)
+        z_profile._scale_kind, z_profile._x_scale = "real", 2.0  # Measure's
+        plane._measurement_scale = 3.0
+        frames.viewer.set_roi(2.0, 2.0, 3.0, 3.0)  # the area moved
+        self.window.plot_z_profile(source_display=frames)
+        self.window.plot_line_slice(source_display=frames)
+        np.testing.assert_allclose(z_profile._x, [0.0, 0.5, 1.0, 1.5, 2.0])
+        self.assertEqual((z_profile.x_scale(), plane._measurement_scale), (2.0, 3.0))
+        self.window.plot_z_profile(source_display=xas)
+        self.window.plot_line_slice(source_display=xas)
+        np.testing.assert_allclose(z_profile._x, [700.0, 705.0, 710.0, 715.0, 720.0])
+        self.assertIsNone(z_profile.z_display_scale_state())
+        self.assertEqual((z_profile.x_scale(), plane._measurement_scale), (1.0, 1.0))
+
+    def test_the_layer_mark_stands_in_its_place_on_a_log_axis(self) -> None:
+        stack = ImageStack(np.ones((100, 8, 9)), name="times").with_linear_axis_ranges(
+            z_range=(0.0, 99.0), axis_units={"z": "s"}
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.show_roi(True)
+        self.window.plot_z_profile()
+        z_profile = self.window.z_profile_window
+        display.set_frame(50)
+        mark = z_profile.current_index_line
+        self.assertEqual(mark.value(), 50.0)
+        plot = z_profile.plot_widget.getPlotItem()
+        plot.setLogMode(x=True, y=False)  # the mark stayed at 10^50 s
+        self.assertTrue(self._wait_until(lambda: abs(mark.value() - np.log10(50.0)) < 1e-9))
+        z_profile.autoscale()
+        np.testing.assert_allclose(plot.vb.viewRange()[0], (0.0, np.log10(99.0)))
+        mark.setValue(np.log10(20.2))  # dragged there
+        mark.sigDragged.emit(mark)
+        self.assertEqual(display.current_index, 20)
+        display.set_frame(0)  # 0 s has no place on a log axis
+        self.assertFalse(mark.isVisible())
+        plot.setLogMode(x=False, y=False)
+        self.assertTrue(self._wait_until(mark.isVisible))
+        self.assertEqual(mark.value(), 0.0)
+
+    def test_the_panel_removes_the_curve_it_names(self) -> None:
+        # The comparison counted as the first added curve, and a curve taken
+        # off with the Curves menu stayed in the panel's list.
+        x = np.linspace(0.0, 2.0, 3)
+        ids = [
+            self.window.experiment.add_profile(
+                xr.DataArray(np.full(3, float(number)), dims=("z",), coords={"z": x}),
+                name=name, kind="z profile",
+            ).item_id
+            for number, name in enumerate(("s1", "s2", "s3"), start=1)
+        ]
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.ones((3, 8, 9)), name="S"))
+        self.window.display_experiment_item(item_id)
+        self.window.stack_display_windows[item_id].show_roi(True)
+        self.window.plot_z_profile()
+        z_profile = self.window.z_profile_window
+        panel = self.window.one_d_operations.operations_bar
+
+        def listed() -> list[str]:
+            return [panel.extra_profiles.itemText(i) for i in range(panel.extra_profiles.count())]
+
+        def on_graph() -> list[str]:
+            return [entry["name"] for entry in z_profile._dropped_profiles]
+
+        self.window._add_dropped_profiles(z_profile, ids)
+        z_profile.edit_compare_path.setText(self.window.experiment.item_path(item_id))
+        z_profile.chk_compare_profile.setChecked(True)
+        self.window._refresh_1d_operations_target(z_profile)
+        self.assertGreater(z_profile._comparison_y.size, 0)
+        self.assertEqual(listed(), ["s1", "s2", "s3"])
+        z_profile.remove_dropped_profile(0)  # Curves > s1 > Remove
+        self.assertEqual(listed(), ["s2", "s3"])
+        panel.extra_profiles.setCurrentIndex(1)
+        panel.btn_remove_profile.click()
+        self.assertEqual(on_graph(), ["s2"])
+        self.assertEqual(listed(), ["s2"])
 
     def test_dragging_z_profile_marker_changes_source_layer(self) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -1742,6 +2358,88 @@ class LiveProfileTests(MainWindowTestCase):
             saved[1].item_id,
         )
 
+    def test_a_scaled_line_profile_keeps_its_unit_when_saved(self) -> None:
+        # A line of 8 pixels that Scale makes 2 µm long.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.arange(120.0).reshape(1, 10, 12), name="source")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(1.0, 5.0), QPointF(9.0, 5.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=display)
+        live = self.window.line_profile_window
+        self.window.save_line_profile()
+        live.scale_to_line_length(2.0, "µm")
+        self.window.save_line_profile()
+        plain, scaled = (
+            item for item in self.window.experiment.items() if item.kind == "line profile"
+        )
+        viewer = self.window.display_saved_profile(scaled)
+        self.assertEqual(
+            viewer.plot_widget.getAxis("bottom").labelText, "calibrated distance (µm)"
+        )
+        np.testing.assert_allclose(viewer._x, np.arange(9) / 4.0)
+        # Both lie on the line's curve, whose axis is scaled by 0.25: the one
+        # in µm, and the one in pixels.
+        self.window._add_dropped_profiles(live, [scaled.item_id, plain.item_id])
+        self.assertAlmostEqual(live.plot_widget.getAxis("bottom").scale, 0.25)
+        for entry in live._dropped_profiles:
+            np.testing.assert_allclose(entry["x"], live._x)
+        # An operation in Show saved profiles keeps µm as well.
+        result = self.window._save_overview_profile_operation(
+            "line_profile", scaled.item_id, viewer._x, 2.0 * viewer._y, "twice", {}, display=False
+        )
+        axis = result.profile.coords["distance"]
+        self.assertEqual(axis.attrs["units"], "µm")
+        self.assertEqual(
+            get_analysis_metadata(result)["result"]["x_label"], "calibrated distance (µm)"
+        )
+
+    def test_saved_profiles_with_other_x_labels_get_graphs_of_their_own(self) -> None:
+        # All were drawn on one axis, which had the label of the last one.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.arange(360.0).reshape(3, 10, 12), name="source")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(1.0, 5.0), QPointF(9.0, 5.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=display)
+        self.window.save_line_profile()
+        self.window.line_profile_window.scale_to_line_length(2.0, "µm")
+        self.window.save_line_profile()
+        self.window.save_line_profile()
+        display.show_roi(True)
+        self.window.plot_z_profile()
+        self.window.save_z_profile()
+        self.window.show_saved_profiles_overview(item_id)
+        overview = self.window.saved_profile_overview_windows[item_id]
+        self.assertEqual(
+            [overview.tabs.tabText(index) for index in range(overview.tabs.count())],
+            [
+                "Line profiles: distance (px)",
+                "Line profiles: calibrated distance (µm)",
+                "Z profiles",
+            ],
+        )
+        shown = []
+        for index in range(overview.tabs.count()):
+            overview.tabs.setCurrentIndex(index)
+            x, _y, others = overview._operation_profile_data()
+            payload = overview.operation_result_payload(x, x, "copy", {})
+            shown.append((
+                overview.plot_widget.getAxis("bottom").labelText,
+                float(x[-1]), len(others), payload[0],
+                self.window._profile_target_type(overview),
+                self.window._profile_target_axis_labels(overview)[0],
+            ))
+        self.assertEqual(shown, [
+            ("distance (px)", 8.0, 0, "line_profile", "line", "distance (px)"),
+            ("calibrated distance (µm)", 2.0, 1, "line_profile", "line", "calibrated distance (µm)"),
+            ("z (index)", 2.0, 0, "z_profile", "z", "z (index)"),
+        ])
+
     def test_line_operation_result_is_saved_with_provenance(self) -> None:
         source_id = self.window.add_stack_to_experiment(
             ImageStack(
@@ -1812,6 +2510,108 @@ class LiveProfileTests(MainWindowTestCase):
         self.assertFalse(
             self.window.one_d_operations.operations_bar.isEnabled()
         )
+
+    def test_a_curve_divided_by_its_own_number_has_no_unit(self) -> None:
+        # Mean = 1 of a spectrum in A was saved, and shown, in A (2026-12-13).
+        wave = xr.DataArray(
+            np.array([1.0, 3.0, 2.0, 4.0]) * 1e-10, dims=("energy",),
+            coords={"energy": np.arange(4.0)}, attrs={"long_name": "TEY", "units": "A"}, name="TEY",
+        )
+        item = self.window.experiment.add_profile(wave, name="tey", kind="spectrum")
+        self.window.display_experiment_item(item.item_id)
+        self.window._set_1d_operations_target(self.window.saved_profile_windows[item.item_id])
+        bar = self.window.one_d_operations.operations_bar
+        for button, units, label in (
+            (bar.btn_normalize_average, None, "Signal"), (bar.btn_zero_average, "A", "Signal (A)"),
+        ):
+            result, = self._saved_by(button.click)
+            with self.subTest(result=result.name):
+                self.assertEqual(result.profile.attrs.get("units"), units)
+                self.assertEqual(result.profile.attrs["long_name"], "TEY")
+                viewer = self.window.saved_profile_windows[result.item_id]
+                self.assertEqual(viewer.plot_widget.getPlotItem().getAxis("left").labelText, label)
+                viewer.close()
+            self.window._set_1d_operations_target(self.window.saved_profile_windows[item.item_id])
+
+    def _saved_by(self, run) -> list:
+        """The datasets ``run`` saves."""
+        before = {item.item_id for item in self.window.experiment.items()}
+        run()
+        self.app.processEvents()
+        return [item for item in self.window.experiment.items() if item.item_id not in before]
+
+    def test_tools_save_under_the_area_and_image_they_were_opened_on(self) -> None:
+        # Peak fitting, Baseline and Background stay open while the live
+        # profile goes on: what they saved then was named after, and marked
+        # on, the area and image the profile had come to (2026-12-13).
+        energies = np.linspace(80.0, 92.0, 25)
+        ids = []
+        for name in ("first", "second"):
+            peak = 100.0 + 900.0 * np.exp(-(((energies - 84.0) / 0.8) ** 2))
+            stack = ImageStack(np.broadcast_to(peak[:, None, None], (25, 6, 9)).copy(), name=name)
+            stack.data_array.coords["z"] = xr.DataArray(
+                energies, dims=("z",), attrs={"long_name": "Binding energy", "units": "eV"}
+            )
+            ids.append(self.window.add_stack_to_experiment(ImageStack.from_xarray(stack.data_array, name=name)))
+
+        def profile(item_id, *roi):
+            self.window.display_experiment_item(item_id)
+            display = self.window.stack_display_windows[item_id]
+            self.window._set_active_window(item_id, display)
+            display.show_roi(True)
+            display.viewer.set_roi(*roi)
+            self.window.plot_z_profile()
+            return self.window.z_profile_window
+
+        live = profile(ids[0], 0.0, 1.0, 1.0, 2.0)
+        self.window.open_peak_fit(live, "z")
+        self.window.open_profile_baseline_subtraction(live, "z")
+        self.window.open_xps_background_subtraction(live, "z")
+        fit = self.window.peak_fit_windows[-1]
+        fit.set_background("constant")
+        fit.add_component("gaussian")
+        fit.run_fit()
+        tools = (
+            fit.save_fit,
+            self.window.profile_baseline_windows[-1]._emit_subtracted,
+            self.window.xps_background_windows[-1]._emit_subtracted,
+        )
+        for moved_on in ((ids[0], 6.0, 2.0, 1.0, 1.0), (ids[1], 3.0, 1.0, 2.0, 2.0)):
+            profile(*moved_on)
+            for save in tools:
+                for item in self._saved_by(save):
+                    with self.subTest(profile_now=moved_on, saved=item.name):
+                        metadata = get_analysis_metadata(item)
+                        self.assertTrue(item.name.startswith("first_"))
+                        self.assertEqual(metadata["source"]["item_id"], ids[0])
+                        self.assertEqual(tuple(metadata["geometry"]["physical"]), (0.0, 1.0, 1.0, 2.0))
+
+    def test_a_tool_of_the_overview_saves_under_the_profile_it_was_opened_on(self) -> None:
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(np.arange(8.0 * 6 * 9).reshape(8, 6, 9), name="source")
+        )
+        self.window.display_experiment_item(source_id)
+        display = self.window.stack_display_windows[source_id]
+        self.window._set_active_window(source_id)
+        display.show_roi(True)
+        saved = []
+        for x in (0.0, 5.0):
+            display.viewer.set_roi(x, 1.0, 2.0, 2.0)
+            self.window.plot_z_profile()
+            saved += self._saved_by(self.window.save_z_profile)
+        self.window.show_saved_profiles_overview(source_id)
+        overview = self.window.saved_profile_overview_windows[source_id]
+        self.assertEqual(overview._ordered_operation_items("z_profile")[0].item_id, saved[0].item_id)
+        self.window.open_profile_baseline_subtraction(overview, "overview")
+        overview.operation_selectors["z_profile"].setCurrentIndex(1)  # another curve is w1 now
+        result, = self._saved_by(self.window.profile_baseline_windows[-1]._emit_subtracted)
+        parameters = get_analysis_metadata(result)["parameters"]
+        self.assertEqual(parameters["operation_source_profile"]["item_id"], saved[0].item_id)
+        self.assertEqual(
+            [entry["item_id"] for entry in parameters["profile_operation"]["input_profiles"]],
+            [item.item_id for item in saved],
+        )
+        self.assertTrue(result.name.startswith(f"{saved[0].name}_baseline_subtracted"))
 
     def test_save_z_and_plane_profiles_preserves_geometry_in_hdf5(self) -> None:
         folder = self.window.experiment.create_folder("Analysis")
@@ -2151,6 +2951,29 @@ class LiveProfileTests(MainWindowTestCase):
         self.assertTrue(slice_window.copy_displayed_image_to_clipboard())
         self.assertFalse(QApplication.clipboard().image().isNull())
 
+    def test_the_plane_s_measure_inverts_distances_in_metres(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.ones((3, 8, 60)), name="stm").with_linear_axis_ranges(
+                x_range=(0.0, 5.9e-8), axis_units={"x": "m"}
+            )
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(1e-8, 3.0), QPointF(5e-8, 3.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_slice(source_display=display)
+        plane = self.window.line_slice_window
+        plane.activated.emit()
+        self.window.processing.chk_reciprocal_measurement.setChecked(True)
+        self.window.start_active_measurement("distance")
+        for target, x in zip(plane._distance_measurement.targets, (1.0e-8, 1.5e-8)):
+            target.setPos(x, 0.0)
+        plane.refresh_distance_measurement()
+        report = display.measurement_report.lbl_values.text()
+        self.assertIn("R distance = 2e+08\n", report)  # 1 / 5 nm: it said inf
+        self.assertIn("R horizontal = 2e+08\n", report)
+        self.assertIn("R vertical = inf", report)
+
     def test_line_profile_can_use_plane_profile_window_as_source(self) -> None:
         data = np.arange(4 * 8 * 10, dtype=np.float64).reshape(4, 8, 10)
         item_id = self.window.add_stack_to_experiment(
@@ -2256,6 +3079,87 @@ class LiveProfileTests(MainWindowTestCase):
             profile_window._analysis_metadata["source"]["item_id"],
             plane_window.item_id,
         )
+        # Along µm and eV at once, a distance has no unit (it was µm).
+        plane_item.stack.data_array.coords["x"].attrs["units"] = "µm"
+        self.assertEqual(plane_item.stack.distance_label(), "distance")
+        self.assertEqual(self.window._distance_axis_attrs(plane_item)["units"], "")
+        plane_item.stack.data_array.coords["y"].attrs["units"] = "µm"
+        self.assertEqual(plane_item.stack.distance_label(), "distance (µm)")
+
+        # The image's layers are no matter of a line across all of them.
+        self.window._set_active_window(item_id, display)
+        display.slider.setValue(2)
+        np.testing.assert_allclose(profile_window._y, expected.profile)
+
+    @staticmethod
+    def _painted(item, energies, scale=None) -> np.ndarray:
+        """How light an image item paints each of ``energies`` at x = 2."""
+        canvas = QImage(1, energies.size, QImage.Format.Format_RGB32)
+        canvas.fill(0)
+        painter = QPainter(canvas)
+        step = energies[1] - energies[0]
+        painter.setTransform(
+            item.transform()
+            * QTransform(1.0, 0.0, 0.0, 1.0 / step, -1.5, 0.5 - energies[0] / step)
+        )
+        item.set_export_pixel_scale(scale)  # 3: as into a PDF or SVG file
+        item.paint(painter)
+        item.set_export_pixel_scale(None)
+        painter.end()
+        return np.array([canvas.pixelColor(0, row).lightness() for row in range(energies.size)])
+
+    def test_uneven_energies_show_at_their_places(self) -> None:
+        # Only the layer at 702 eV is bright; its cell reaches halfway to its
+        # neighbours, from 701.9 to 702.5 eV. The plane profile showed its
+        # rows evenly: that one around 700.8 eV.
+        energies = np.array([700.0, 700.2, 700.4, 700.6, 701.8, 702.0, 703.0, 704.0])
+        data = np.where(energies == 702.0, 9.0, 1.0)[:, None, None] * np.ones((8, 6, 8))
+        array = xr.DataArray(
+            data,
+            dims=("z", "y", "x"),
+            coords={"z": ("z", energies, {"units": "eV"}), "y": np.arange(6.0), "x": np.arange(8.0)},
+        )
+        item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="xas"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(1.0, 2.0), QPointF(5.0, 2.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_slice(source_display=display)
+        plane_window = self.window.line_slice_window
+        self.window.save_plane_profile()
+        saved = next(item for item in self.window.experiment.items() if item.kind == "plane profile")
+        self.window.display_experiment_item(saved.item_id)
+        saved_display = self.window.stack_display_windows[saved.item_id]
+        self.window.show_saved_profiles_overview(item_id)
+        overview = self.window.saved_profile_overview_windows[item_id]
+
+        shown = np.arange(700.005, 703.995, 0.01)
+        bright = (shown > 701.9) & (shown < 702.5)
+        border = np.minimum(np.abs(shown - 701.9), np.abs(shown - 702.5)) < 0.03
+        for name, item in (
+            ("plane profile", plane_window.image_item),
+            ("saved, in an image window", saved_display.viewer.image_item),
+            ("overview", overview.plane_image),
+        ):
+            for scale in (None, 3):
+                with self.subTest(name, scale=scale):
+                    light = self._painted(item, shown, scale) > 127
+                    np.testing.assert_array_equal(light[~border], bright[~border])
+
+        # A line across the energies of the plane profile: 702 eV is 2 eV on.
+        plane_window._set_line_roi_points(QPointF(2.0, 700.0), QPointF(2.0, 704.0))
+        plane_window.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=plane_window)
+        profile = self.window.line_profile_window
+        np.testing.assert_allclose(profile._y, np.interp(profile._x, energies - 700.0, data[:, 0, 0]))
+        self.assertAlmostEqual(profile._x[np.argmax(profile._y)], 2.0)
+
+        # An emptied window paints nothing, and an image of another shape is
+        # painted as it is until it has its own axes (both were an error).
+        plane_window.clear_profile()
+        self.assertFalse(self._painted(plane_window.image_item, shown).any())
+        plane_window.image_item.setImage(np.ones((3, 4)), levels=(0.0, 1.0))
+        self.assertTrue(self._painted(plane_window.image_item, shown).any())
 
     def test_closing_plane_profile_clears_source_line_roi(self) -> None:
         item_id = self.window.add_stack_to_experiment(

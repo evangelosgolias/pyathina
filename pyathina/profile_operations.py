@@ -4,6 +4,7 @@ import ast
 import json
 import re
 from collections.abc import Callable
+from functools import reduce
 
 import numpy as np
 import pyqtgraph as pg
@@ -28,7 +29,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyathina.formulas import refuse_power_chains
+from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
+from pyathina.info_cursor import from_view, log_axes, to_view
 from pyathina.plot_marquee import install_marquee
 from pyathina.theme import button_style, set_button_role, set_label_role, style_menu_button
 
@@ -41,8 +43,8 @@ _FUNCTIONS = {
     "ln": np.log,
     "log": np.log,
     "log10": np.log10,
-    "maximum": np.maximum,
-    "minimum": np.minimum,
+    "maximum": lambda *curves: reduce(np.maximum, curves),
+    "minimum": lambda *curves: reduce(np.minimum, curves),
     "sin": np.sin,
     "sqrt": np.sqrt,
     "tan": np.tan,
@@ -194,7 +196,7 @@ def evaluate_profile_expression(
     if w2 is not None:
         profile_values["w2"] = np.asarray(w2, dtype=float)
     for name, values in additional_profiles.items():
-        if not re.fullmatch(r"w[2-9][0-9]*", str(name)):
+        if not re.fullmatch(r"w([2-9]|[1-9][0-9]+)", str(name)):  # w2, w10 …
             raise ValueError(f"Invalid profile variable: {name}")
         profile_values[str(name)] = np.asarray(values, dtype=float)
     allowed_names = {*profile_values, *_FUNCTIONS, *_CONSTANTS}
@@ -227,6 +229,7 @@ def evaluate_profile_expression(
                 raise ValueError("Only the listed functions are supported.")
             continue
         raise ValueError(f"Unsupported expression element: {type(node).__name__}")
+    refuse_wrong_arguments(tree)
     referenced_profiles = {
         node.id
         for node in ast.walk(tree)
@@ -520,9 +523,7 @@ def _hampel_filter(values, *, window: int, sigma: float) -> np.ndarray:
             continue
         median = float(np.median(finite))
         mad = float(np.median(np.abs(finite - median)))
-        scale = 1.4826 * mad
-        if scale <= np.finfo(float).eps:
-            continue
+        scale = 1.4826 * mad  # 0 on a constant background: any other value stands out
         if abs(y[index] - median) > threshold * scale:
             result[index] = median
     return result
@@ -931,6 +932,7 @@ class SmoothingDialog(QDialog):
 class ProfileOperationsBar(QWidget):
     result_ready = pyqtSignal(object, object, str, object)
     remove_profile_requested = pyqtSignal(int)
+    extra_profiles_changed = pyqtSignal()
 
     def __init__(
         self,
@@ -1074,7 +1076,7 @@ class ProfileOperationsBar(QWidget):
             layout.addWidget(self.extra_profiles)
             layout.addWidget(self.btn_remove_profile)
 
-        formula_action.triggered.connect(self._show_formula_dialog)
+        formula_action.triggered.connect(lambda: self._show_formula_dialog())
         smoothing_action.triggered.connect(self._show_smoothing_dialog)
         normalize_average_action.triggered.connect(
             lambda: self._apply_whole_line_mean("normalize")
@@ -1084,7 +1086,7 @@ class ProfileOperationsBar(QWidget):
         )
         mean_action.triggered.connect(lambda: self._start_normalization("mean"))
         max_action.triggered.connect(lambda: self._start_normalization("max"))
-        self.btn_formula.clicked.connect(self._show_formula_dialog)
+        self.btn_formula.clicked.connect(lambda: self._show_formula_dialog())
         self.btn_smoothing.clicked.connect(self._show_smoothing_dialog)
         self.btn_normalize_average.clicked.connect(
             lambda: self._apply_whole_line_mean("normalize")
@@ -1165,6 +1167,7 @@ class ProfileOperationsBar(QWidget):
         )
         self.extra_profiles.setVisible(show_removal)
         self.btn_remove_profile.setVisible(show_removal)
+        self.extra_profiles_changed.emit()
 
     def set_removal_controls_visible(self, visible: bool) -> None:
         self._removal_controls_allowed = bool(visible)
@@ -1356,10 +1359,13 @@ class ProfileOperationsBar(QWidget):
             )
             return
         self.cancel_region_operation()
-        finite_x = x[np.isfinite(x)]
-        if finite_x.size == 0:
+        # Where the graph has them: on a log axis at their log10.
+        log_x = log_axes(self.plot_widget.getPlotItem())[0]
+        places = np.array([to_view(value, log_x) for value in x])
+        places = places[np.isfinite(places)]
+        if places.size == 0:
             return
-        low, high = float(np.min(finite_x)), float(np.max(finite_x))
+        low, high = float(np.min(places)), float(np.max(places))
         span = high - low
         region = (
             (low, high)
@@ -1388,7 +1394,8 @@ class ProfileOperationsBar(QWidget):
     def _apply_normalization(self) -> None:
         if self._region is None or self._pending_normalization is None:
             return
-        low, high = sorted(float(value) for value in self._region.getRegion())
+        log_x = log_axes(self._region_plot_widget.getPlotItem())[0]
+        low, high = sorted(from_view(value, log_x) for value in self._region.getRegion())
         statistic = self._pending_normalization
         if self.normalize_in_range(statistic, low, high):
             self.cancel_region_operation()
@@ -1406,7 +1413,8 @@ class ProfileOperationsBar(QWidget):
             def callback(rect) -> None:
                 bar = getattr(plot_widget, "_trace_calcs_bar", None)
                 if bar is not None:
-                    method(bar, *sorted((rect.left(), rect.right())))
+                    log_x = log_axes(plot_widget.getPlotItem())[0]
+                    method(bar, *sorted(from_view(x, log_x) for x in (rect.left(), rect.right())))
             return callback
 
         for text, method in (

@@ -16,6 +16,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -77,6 +78,10 @@ class MainWindowTestCase(unittest.TestCase):
 
     def _close_window(self) -> None:
         self.window._suppress_close_save_prompt = True
+        if QApplication.keyboardModifiers() != Qt.KeyboardModifier.NoModifier:
+            # A keyClick with Shift leaves it held: the next test's clicks
+            # in the Data Browser extended the selection.
+            QTest.keyRelease(self.window, Qt.Key.Key_Shift)
         for popup in (
             self.window.z_profile_window,
             self.window.line_profile_window,

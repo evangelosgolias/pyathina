@@ -22,6 +22,7 @@ from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.image_operations import frequency_axis, select_stack_layers
 from pyathina.models import ImageStack
 from pyathina.viewer import (
+    FiniteLevelsImageItem,
     image_axis_items,
     install_layer_wheel_control,
     put_x_axis_on_top,
@@ -189,9 +190,9 @@ class FFTFilterWindow(QMainWindow):
             plot.invertY(True)
             put_x_axis_on_top(plot)
             plot.setAspectLocked(False)
-        self.image_item = pg.ImageItem(axisOrder="row-major")
-        self.fft_item = pg.ImageItem(axisOrder="row-major")
-        self.mask_item = pg.ImageItem(axisOrder="row-major")
+        self.image_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.fft_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.mask_item = FiniteLevelsImageItem(axisOrder="row-major")
         self.image_plot.addItem(self.image_item)
         self.fft_plot.addItem(self.fft_item)
         self.fft_plot.addItem(self.mask_item)

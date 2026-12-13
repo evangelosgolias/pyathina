@@ -158,7 +158,7 @@ Find and delete the datasets that take the most memory and disk space.
 
 1. **The list** — every dataset using more memory than you entered, largest
    first, **all ticked**. Untick the ones to keep. **Displayed** marks
-   datasets shown in a window.
+   datasets shown in a window, or whose backup is.
 2. **Force delete displayed datasets** — off by default: displayed datasets
    are skipped and kept. Tick it to close their windows and delete them too.
 3. **Proceed** — asks once more (“Are you sure…”) before deleting.
@@ -170,8 +170,9 @@ were kept.
 
 **Memory** is what deleting frees: the dataset plus its separate original
 copy when it has one (so it can be twice the **Size** shown in the Data
-Browser). Deleting works like **Actions > Remove**: it becomes
-permanent when you save the experiment. Before that, **File > Revert
+Browser). Deleting works like **Actions > Remove**: a dataset's backup
+goes with it (the question and the status bar count the backups), and it
+becomes permanent when you save the experiment. Before that, **File > Revert
 Changes...** brings everything back (for an experiment saved before).
 
 Good to know

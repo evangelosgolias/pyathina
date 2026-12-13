@@ -243,6 +243,24 @@ class WindowTests(unittest.TestCase):
         record = payloads[0][0][3][pf.PEAK_FIT_METADATA_KEY]
         self.assertAlmostEqual(record["energy_shift"], AU - fitted)
 
+    def test_only_a_fitted_line_is_offered(self) -> None:
+        # Before any fit Calibrate said "fitted at" for the value a line
+        # started with, and shifted by it (2026-12-13).
+        x, y = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        self.addCleanup(dispose, window)
+        component = window.add_element_line("Au", "4f")
+        component.splitting.value = 3.67
+        self.assertEqual(window.line_positions(), [])
+        window.run_fit()
+        (name, position, error), = window.line_positions()
+        self.assertEqual(name, "Au 4f7/2")
+        self.assertAlmostEqual(position, AU + OFFSET, places=3)
+        self.assertIsNotNone(error)
+        spin = window.cards[component.uid].rows["position"].spin
+        spin.setValue(84.0)  # moved by hand: no fit
+        self.assertEqual(window.line_positions(), [])
+
     def test_the_fermi_edge_of_the_data(self) -> None:
         x = np.linspace(-1.5, 1.5, 241)
         y = 40.0 + 900.0 * 0.5 * erfc(-(x - 0.12) / (math.sqrt(2) * 0.08))
@@ -401,6 +419,24 @@ class AppTests(MainWindowTestCase):
         profile = self.window.experiment.get(item.item_id).profile
         np.testing.assert_allclose(profile.coords["energy"].values, x)
         self.assertNotIn(CALIBRATION_METADATA_KEY, profile.attrs)
+
+
+class FermiEdgeTests(unittest.TestCase):
+    def test_the_unit_of_the_intensity_does_not_matter(self) -> None:
+        # Of 1e9 counts (the sum over an area) it was 19 meV off, in A it
+        # stayed where the fit was started (2026-12-13).
+        x = np.linspace(-2.0, 2.0, 201)
+        noise = np.random.default_rng(3).normal(0.0, 0.005, x.size)
+        y = 0.1 + (1.0 + 0.1 * x) * 0.5 * erfc(-(x - 0.123) / (math.sqrt(2) * 0.1)) + noise
+        expected = ec.fermi_edge(x, y)
+        self.assertAlmostEqual(expected.position, 0.123, delta=3.0 * expected.position_error)
+        for unit in (1e-12, 1e-8, 1e4, 1e9, 1e12):
+            with self.subTest(unit=unit):
+                edge = ec.fermi_edge(x, y * unit)
+                self.assertAlmostEqual(edge.position, expected.position, places=7)
+                self.assertAlmostEqual(edge.position_error, expected.position_error, places=7)
+                self.assertAlmostEqual(edge.fwhm, expected.fwhm, places=6)
+                np.testing.assert_allclose(edge.curve / unit, expected.curve, rtol=1e-6)
 
 
 class FindLineTests(unittest.TestCase):

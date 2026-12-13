@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 from pathlib import Path
 import re
 import struct
@@ -131,6 +132,15 @@ def _read_h5_on_demand(ds: h5py.Dataset, dtype, component: str | None) -> np.nda
 def _decode_h5_value(value: Any) -> Any:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
+    if isinstance(value, h5py.Reference):
+        # A pointer to another object of the file, as the axes of netCDF
+        # files are attached with: it can be neither copied nor saved.
+        return repr(value)
+    if isinstance(value, tuple):  # a row of a compound array
+        return tuple(
+            _decode_h5_value(v) if isinstance(v, (h5py.Reference, tuple)) else v
+            for v in value
+        )
     if isinstance(value, np.void) and value.dtype.names:
         return {
             str(field): _decode_h5_value(value[field])
@@ -288,12 +298,21 @@ def _h5_axis_info_from_import_profile(
         if not isinstance(mapping, dict):
             continue
         path = str(mapping.get("path", "")).strip()
-        values = _as_float_1d_array(
-            _read_optional_h5_value(h5, path),
-            expected_size=expected_sizes[axis],
-        )
-        if values is not None:
-            axis_info[axis]["values"] = values
+        if path:
+            value = _read_optional_h5_value(h5, path)
+            # A column of values is read as a list; of more values than
+            # layers, as a stopped scan leaves them, the first are theirs.
+            values = _as_float_1d_array(None if value is None else np.squeeze(value))
+            size = expected_sizes[axis]
+            if values is None or values.size < size:
+                # Numbered, and not called eV: the label and the units are
+                # those of the values.
+                axis_info[axis]["problem"] = (
+                    f"{path} not found" if value is None
+                    else f"{path} does not give {size} values"
+                )
+                continue
+            axis_info[axis]["values"] = values[:size]
         label = str(mapping.get("label", "")).strip()
         units = str(mapping.get("units", "")).strip()
         if label:
@@ -301,6 +320,31 @@ def _h5_axis_info_from_import_profile(
         if units:
             axis_info[axis]["units"] = units
     return axis_info
+
+
+def import_remarks(stacks) -> str:
+    """What the status bar says of loaded stacks that miss something: axes
+    whose values an import profile could not give ("; z axis numbered:
+    /entry/mono not found"), images of a TIFF file that are not alike."""
+    records = [
+        record
+        for stack in stacks
+        for record in (
+            stack.data_array.attrs,
+            *stack.data_array.attrs.get("source_metadata", ()),  # of each file
+        )
+    ]
+    problems = dict.fromkeys(
+        f"; {axis} axis numbered: {info['problem']}"
+        for record in records
+        for axis, info in record.get("h5_axis_info", {}).items()
+        if "problem" in info
+    )
+    remarks = list(problems)[:2]
+    left_out = sum(record.get("tiff_images_left_out", 0) for record in records)
+    if left_out:
+        remarks.append(f"; {left_out} image(s) of another size, type or series left out")
+    return "".join(remarks)
 
 
 def _h5_metadata_from_import_profile(
@@ -546,6 +590,33 @@ def rgb_to_grayscale(data: np.ndarray, sample_axis: int = -1) -> np.ndarray:
     )
 
 
+def _tiff_sample_axis(shape, axes: str, photometric: str) -> int | None:
+    """The axis that holds three or four colour samples. Channels (C) are
+    colours only in an RGB file: ImageJ's are images of their own."""
+    return next(
+        (
+            index
+            for index, name in enumerate(axes)
+            if (name == "S" or name == "C" and "RGB" in photometric.upper())
+            and shape[index] in {3, 4}
+        ),
+        None,
+    )
+
+
+def _without_other_samples(data: np.ndarray, axes: str, page) -> tuple[np.ndarray, str]:
+    """TIFF data and its axes without samples that are no colours: of a gray
+    picture with transparency the gray value (as from PNG), of other pictures
+    each sample as a layer. They were taken for the columns of an image."""
+    index = axes.find("S")
+    if index < 0 or data.ndim != len(axes) or data.shape[index] in {3, 4}:
+        return data, axes
+    others = axes[:index] + axes[index + 1 :]
+    if data.shape[index] == 2 and tuple(page.extrasamples) in {(1,), (2,)}:  # transparency
+        return data.take(0, axis=index), others
+    return np.moveaxis(data, index, 0), f"C{others}"
+
+
 def _normalize_tiff_image_array(
     data: np.ndarray,
     axes: str,
@@ -554,14 +625,7 @@ def _normalize_tiff_image_array(
     """Normalize TIFF scalar/stack data and identify colour sample axes."""
     arr = np.asarray(data)
     axis_names = str(axes or "").upper()
-    sample_axis = next(
-        (
-            index
-            for index, name in enumerate(axis_names)
-            if name in {"S", "C"} and arr.shape[index] in {3, 4}
-        ),
-        None,
-    )
+    sample_axis = _tiff_sample_axis(arr.shape, axis_names, str(photometric))
     # Some plain TIFF writers omit useful axes metadata. A final RGB(A)
     # dimension is nevertheless unambiguous for ordinary 2-D colour images.
     if (
@@ -599,6 +663,49 @@ def _build_xarray_from_numpy(
     return xr.DataArray(arr, dims=dims, coords=coord_map, attrs=attrs, name=name)
 
 
+def _visit_h5_items(h5: h5py.File, visitor) -> None:
+    """``h5.visititems(visitor)``, then the groups and datasets that only
+    links lead to: the images of a beamline's master file are in files of
+    their own. Each object once, by its path in this file."""
+    files: dict[str, str] = {}  # the same file, however its links spell it
+    seen: set[tuple[str, int]] = set()
+
+    def take(path: str, obj) -> bool:
+        """Show a group or dataset to the visitor, if it is a new one."""
+        if not isinstance(obj, (h5py.Group, h5py.Dataset)):
+            return False  # a named type, or a link that leads nowhere
+        file = obj.file.filename
+        if file not in files:
+            files[file] = os.path.realpath(file)
+        # Not its hash, nor ==: they change when its file is opened again.
+        place = (files[file], h5py.h5o.get_info(obj.id).addr)
+        if place in seen:
+            return False
+        seen.add(place)
+        visitor(path, obj)
+        return True
+
+    def visit(top: str) -> None:
+        groups = [top]
+
+        def each(name: str, obj) -> None:
+            if take(f"{top}{name}", obj) and isinstance(obj, h5py.Group):
+                groups.append(f"{top}{name}/")
+
+        h5[top or "/"].visititems(each)
+        for path in groups:
+            group = h5[path or "/"]
+            for name in group:
+                if isinstance(group.get(name, getlink=True), h5py.HardLink):
+                    continue
+                obj = group.get(name)
+                if take(f"{path}{name}", obj) and isinstance(obj, h5py.Group):
+                    visit(f"{path}{name}/")
+
+    take("", h5["/"])
+    visit("")
+
+
 def list_h5_image_datasets(path: str | Path) -> List[str]:
     """List numeric two- to four-dimensional HDF5 datasets."""
     path = Path(path)
@@ -607,7 +714,7 @@ def list_h5_image_datasets(path: str | Path) -> List[str]:
         def visitor(name, obj):
             if _is_numeric_image_dataset(obj):
                 dataset_paths.append(f"/{name}")
-        h5.visititems(visitor)
+        _visit_h5_items(h5, visitor)
     return dataset_paths
 
 
@@ -639,7 +746,7 @@ def choose_h5_dataset(path: str | Path) -> str:
             if _is_numeric_image_dataset(obj):
                 candidates.append(f"/{name}")
 
-        h5.visititems(visitor)
+        _visit_h5_items(h5, visitor)
 
         if is_ptypy_h5(h5):
             # A PtyPy reconstruction's sample image is the object, even when
@@ -692,6 +799,7 @@ def _read_h5_metadata_template(
                     "label": str(meta.get("label", axis)),
                     "units": str(meta.get("units", "")),
                     "n_values": int(np.asarray(meta.get("values", [])).size),
+                    **({"problem": meta["problem"]} if "problem" in meta else {}),
                 }
                 for axis, meta in axis_info.items()
             },
@@ -807,6 +915,14 @@ def load_all_stacks_from_h5(path: str | Path, dtype=np.float32) -> list[ImageSta
     return stacks
 
 
+def _loaded_dtype(stored: np.dtype, dtype) -> np.dtype:
+    """The type to load ``stored`` values as when ``dtype`` is asked for:
+    complex values stay complex."""
+    if np.issubdtype(stored, np.complexfloating):
+        return complex_data.complex_dtype(dtype)
+    return np.dtype(dtype)
+
+
 def _read_npy_chunks_on_demand(path: Path, dtype) -> np.ndarray | None:
     """A large 4D ``.npy`` array copied chunk by chunk, with plain reads,
     into a temporary file read on demand; ``None`` if it is not one.
@@ -826,6 +942,7 @@ def _read_npy_chunks_on_demand(path: Path, dtype) -> np.ndarray | None:
             return None
         shape, fortran_order, stored = header
         stored = np.dtype(stored)
+        dtype = _loaded_dtype(stored, dtype)
         if (
             fortran_order
             or stored.hasobject
@@ -854,7 +971,8 @@ def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:
     path = Path(path)
     data = _read_npy_chunks_on_demand(path, dtype)
     if data is None:
-        data = np.asarray(np.load(path), dtype=dtype)  # in memory, writable
+        data = np.load(path)
+        data = np.asarray(data, dtype=_loaded_dtype(data.dtype, dtype))  # writable
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata={"user_metadata": {}})
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
 
@@ -869,9 +987,12 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
     path = Path(path)
     with tifffile.TiffFile(path) as tiff:
         series = tiff.series[0]
+        dtype = _loaded_dtype(series.dtype, dtype)
         axes = str(getattr(series, "axes", "") or "").upper()
+        photometric = str(getattr(tiff.pages[0].photometric, "name", ""))
         layout = _tiff_chunk_layout(series.shape, axes)
         chunked, frames_first = layout if layout is not None else (None, True)
+        alike = _tiff_series_alike(tiff)
         if (
             chunked is not None
             and frames_first
@@ -881,9 +1002,10 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
             data = ondemand.fill_temporary(
                 chunked,
                 lambda index: np.asarray(
-                    tiff.asarray(
+                    _tiff_values(
+                        path,
+                        [series],
                         key=range(index * per_chunk, (index + 1) * per_chunk),
-                        series=0,
                     ),
                     dtype=dtype,
                 ).reshape(chunked[1:]),
@@ -891,13 +1013,15 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
             )
             color_metadata = {}
         else:
-            raw = np.asarray(series.asarray())
+            raw = _tiff_values(path, alike)
+            if len(alike) > 1:
+                axes = f"I{series.keyframe.axes}".upper()
             if chunked is not None and not frames_first:
                 raw = raw.transpose(1, 0, 2, 3)  # slices first in the file
+            elif chunked is None:
+                raw, axes = _without_other_samples(raw, axes, series.keyframe)
             data, color_metadata = _normalize_tiff_image_array(
-                raw,
-                "" if chunked is not None else axes,
-                str(getattr(tiff.pages[0].photometric, "name", "")),
+                raw, "" if chunked is not None else axes, photometric
             )
             if chunked is None and np.ndim(data) == 4:
                 # 4D after turning colour samples into gray (TZYXS), or four
@@ -905,30 +1029,126 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                 # the chunks must be known, it is not guessed.
                 remaining = axes
                 if color_metadata:
-                    sample = next(
-                        index
-                        for index, name in enumerate(axes)
-                        if name in {"S", "C"} and raw.shape[index] in {3, 4}
-                    )
+                    sample = _tiff_sample_axis(raw.shape, axes, photometric)
                     remaining = axes[:sample] + axes[sample + 1 :]
                 layout = _tiff_chunk_layout(np.shape(data), remaining)
                 if layout is None:
                     raise ValueError(
                         f"{path.name} has four dimensions (axes "
-                        f"{axes or 'unknown'}) but no time axis. athina "
-                        "reads 4D TIFF files as time series of stacks "
+                        f"{axes or 'unknown'}) but no time axis with slices. "
+                        "athina reads 4D TIFF files as time series of stacks "
                         "(ImageJ axes TZYX)."
                     )
                 if not layout[1]:
                     data = np.asarray(data).transpose(1, 0, 2, 3)
             data = np.asarray(data, dtype=dtype)
+        left_out = sum(len(one.pages) for one in tiff.series) - sum(
+            len(one.pages) for one in alike
+        )
     metadata = {
         "user_metadata": {},
         "source_format": "tiff",
         **color_metadata,
+        **({"tiff_images_left_out": left_out} if left_out else {}),
     }
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata)
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
+
+
+def _tiff_series_alike(tiff) -> list:
+    """The series of a TIFF file that make its stack. Images written one by
+    one, as a loop with tifffile does, are a series each: those of the first
+    one's size and type are the layers. Of 4D data, and of a file whose
+    format tells its series apart (the positions of OME-TIFF), the first
+    series alone."""
+    first = tiff.series[0]
+
+    def images(series) -> tuple | None:
+        page = series.keyframe
+        if (
+            series.kind not in {"shaped", "generic", "uniform"}
+            or len(series.shape) > len(page.shape) + 1
+            or len(series.pages) * page.size != series.size
+        ):
+            return None
+        return page.shape, page.axes, series.dtype
+
+    if images(first) is None:
+        return [first]
+    return [series for series in tiff.series if images(series) == images(first)]
+
+
+def _tiff_values(path: Path, series: list, key: range | None = None) -> np.ndarray:
+    """The values of a TIFF series (of its pages ``key``), or the images of
+    several in the order of the file."""
+    pages = [page for one in series for page in one.pages]
+    try:
+        if len(series) == 1:
+            return np.asarray(series[0].asarray(key=key))
+        images = np.concatenate(
+            [np.asarray(one.asarray()).reshape(-1, *one.keyframe.shape) for one in series]
+        )
+        return images[np.argsort([page.index for page in pages])]
+    except ValueError as error:
+        if (
+            "imagecodecs" not in str(error)
+            or series[0].is_multifile  # OME-TIFF, with pages of other files
+            or series[0].transform is not None
+            or None in pages  # missing in the file
+        ):
+            raise
+        # LZW and some other compressions need that package, which is not
+        # among athina's; Pillow reads them.
+        if len(series) > 1:
+            pages.sort(key=lambda page: page.index)
+        elif key is not None:
+            pages = [pages[index] for index in key]
+        values = _pillow_tiff_pages(path, pages)
+        if values is None:
+            raise
+        whole = len(series) == 1 and key is None
+        return values.reshape(series[0].shape) if whole else values
+
+
+def _pillow_tiff_pages(path: Path, pages: list) -> np.ndarray | None:
+    """Pages of a TIFF file (tifffile's), read with Pillow. None when it can
+    not read them, or would change their values: it inverts some pictures,
+    turns others, reads 16-bit colours at 8 bits and mixes up the bytes of
+    big-endian files but for uint16."""
+    from PIL import Image
+
+    first = pages[0].keyframe
+    kind = first.photometric.name
+    dtype = first.dtype.newbyteorder("=")
+    if (
+        not (
+            kind in {"MINISBLACK", "RGB", "PALETTE"}
+            or kind == "YCBCR" and first.compression.name == "JPEG"
+        )
+        or first.bitspersample not in {8, 16, 32}
+        or 1 in first.extrasamples  # colours multiplied by their alpha
+        or first.parent.byteorder == ">" and dtype.itemsize > 1 and dtype != np.uint16
+    ):
+        return None
+    images = []
+    try:
+        with Image.open(path) as picture:
+            for page in pages:
+                picture.seek(page.index)
+                if picture.getexif().get(_EXIF_ORIENTATION_TAG, 1) != 1:
+                    return None
+                values = np.asarray(picture)
+                if (
+                    values.shape != first.shape
+                    or values.itemsize < dtype.itemsize
+                    or (values.dtype.kind == "f") != (dtype.kind == "f")
+                ):
+                    return None
+                # Pillow holds uint32 and int16 values as int32.
+                images.append(values.astype(dtype))
+    except (OSError, SyntaxError, EOFError, Image.DecompressionBombError):
+        return None
+    return np.stack(images)
 
 
 def _tiff_chunk_layout(shape, axes: str) -> tuple[tuple[int, int, int, int], bool] | None:
@@ -1119,7 +1339,8 @@ def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
 
 def _natural_path_key(path: Path) -> tuple[Any, ...]:
     parts = re.split(r"(\d+)", path.name.casefold())
-    return tuple(int(part) if part.isdigit() else part for part in parts)
+    # isdecimal, as \d: "²" is a digit too, but no number for int().
+    return tuple(int(part) if part.isdecimal() else part for part in parts)
 
 
 # Load matching gathers these (not Igor waves, which may be spectra).
@@ -1545,6 +1766,8 @@ def load_stacks_from_files(
         for path, stack in zip(ordered_paths, stacks):
             if stack.is_4d:
                 refuse_4d(path)
+    if not any(stack.data.size for stack in stacks):
+        raise ValueError(f"No image in {ordered_paths[0].name}.")
     if len(stacks) == 1:
         stack = stacks[0]
         if name is not None:
@@ -1663,4 +1886,5 @@ def save_image_tiff(path: str | Path, image: np.ndarray) -> None:
 
 def save_stack_tiff(path: str | Path, stack: np.ndarray) -> None:
     """Write an image stack (or 4D data, frame by frame) to multi-page TIFF."""
-    tifffile.imwrite(str(path), np.asarray(stack))
+    # Unless told, tifffile takes three or four layers for colour samples.
+    tifffile.imwrite(str(path), np.asarray(stack), photometric="minisblack")

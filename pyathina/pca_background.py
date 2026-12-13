@@ -29,6 +29,7 @@ from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack
 from pyathina.viewer import (
+    FiniteLevelsImageItem,
     image_axis_items,
     install_layer_wheel_control,
     put_x_axis_on_top,
@@ -498,6 +499,10 @@ class PCABackgroundWindow(QMainWindow):
         )
         self._background: np.ndarray | None = None
         self._corrected: np.ndarray | None = None
+        # The settings of the run going on, and of the one shown: the fields
+        # can show others by the time its result is saved.
+        self._run_parameters: dict = {}
+        self._result_parameters: dict = {}
         self._worker: RobustPCAWorker | None = None
         self._thread: QThread | None = None
         self._close_after_run = False
@@ -606,9 +611,9 @@ class PCABackgroundWindow(QMainWindow):
             title="Sparse foreground / corrected",
             axisItems=image_axis_items("left", "top"),
         )
-        self.source_item = pg.ImageItem(axisOrder="row-major")
-        self.background_item = pg.ImageItem(axisOrder="row-major")
-        self.corrected_item = pg.ImageItem(axisOrder="row-major")
+        self.source_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.background_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.corrected_item = FiniteLevelsImageItem(axisOrder="row-major")
         for plot, item in (
             (self.source_plot, self.source_item),
             (self.background_plot, self.background_item),
@@ -690,10 +695,15 @@ class PCABackgroundWindow(QMainWindow):
             **self.model.last_diagnostics,
         }
 
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None
+
     def update_preview(self) -> None:
         """Start robust PCA without blocking the GUI event loop."""
         if self._thread is not None:
             return
+        self._run_parameters = self.parameters()
         self._worker = RobustPCAWorker(
             self.stack,
             self._reconstruction_parameters(),
@@ -731,9 +741,11 @@ class PCABackgroundWindow(QMainWindow):
 
     def update_preview_synchronously(self) -> None:
         """Run the calculation directly for scripts and deterministic tests."""
+        parameters = self.parameters()
         self._background, self._corrected = self.model.reconstruct(
             **self._reconstruction_parameters()
         )
+        self._result_parameters = {**parameters, **self.model.last_diagnostics}
         self._show_layer()
         self._show_diagnostics(self.model.last_diagnostics)
         self._set_running(False)
@@ -758,6 +770,7 @@ class PCABackgroundWindow(QMainWindow):
         self._background = np.asarray(background)
         self._corrected = np.asarray(corrected)
         self.model.last_diagnostics = dict(diagnostics)
+        self._result_parameters = {**self._run_parameters, **diagnostics}
         self._show_layer()
         self._show_diagnostics(diagnostics)
 
@@ -849,7 +862,7 @@ class PCABackgroundWindow(QMainWindow):
             self.item_id,
             str(result_type),
             stack,
-            self.parameters(),
+            dict(self._result_parameters),
         )
 
     def closeEvent(self, event) -> None:

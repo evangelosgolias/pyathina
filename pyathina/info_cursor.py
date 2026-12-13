@@ -49,6 +49,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.drawing import above_drawing
 from pyathina.formatting import compact_number
+from pyathina.models import is_uneven
 from pyathina.qt_signals import signals_blocked
 
 CURSOR_COLOR = "#00a651"
@@ -72,11 +73,16 @@ class ImageReadout:
     value_units: str = ""
     extra: list[str] = field(default_factory=list)  # e.g. the layer
     # Where the image is drawn: its columns and rows evenly across it (so a
-    # pixel's place on screen when its x or y are not evenly spaced).
+    # pixel's place on screen when its x or y turn back). None: each pixel at
+    # its x and y, as an image with an uneven axis is painted.
     rect: QRectF | None = None
     # More readings of the same pixel: (name, image, unit), such as the
     # phase of a complex image shown in colour.
     more_values: list[tuple[str, np.ndarray, str]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if is_uneven(self.x) or is_uneven(self.y):
+            self.rect = None
 
 
 def _pixel_centre(readout: ImageReadout, column: int, row: int) -> tuple[float, float]:
@@ -704,6 +710,7 @@ class InfoCursor(QObject):
         )
         self.target.setVisible(math.isfinite(view_x) and math.isfinite(view_y))
         self.vline.setVisible(math.isfinite(view_x))
+        x = self._axis_value(x)
         x_name, x_unit = label_parts(self.plot.getAxis("bottom").labelText)
         y_name, y_unit = label_parts(self.plot.getAxis("left").labelText)
         x_unit = x_unit or str(self.plot.getAxis("bottom").labelUnits or "")
@@ -728,7 +735,12 @@ class InfoCursor(QObject):
         position = self._point_position(self._trace(self._current_traces()))
         if position is None:
             return {}
-        return {"point": self.point, "x": position[0], "y": position[1]}
+        return {"point": self.point, "x": self._axis_value(position[0]), "y": position[1]}
+
+    def _axis_value(self, x: float) -> float:
+        """x as the axis counts it: the curve of a scaled line profile stays
+        in its own units, only the numbers of its axis are scaled."""
+        return x * float(self.plot.getAxis("bottom").scale)
 
     # ------------------------------------------------------------- moves
     def _dragged(self, *_args) -> None:

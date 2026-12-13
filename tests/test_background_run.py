@@ -428,7 +428,7 @@ class ChunkOperationSourceTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.tree = ast.parse(APP.read_text())
+        cls.tree = ast.parse(APP.read_text(encoding="utf-8"))
         cls.parents = {child: node for node in ast.walk(cls.tree) for child in ast.iter_child_nodes(node)}
         cls.functions = [node for node in ast.walk(cls.tree) if isinstance(node, ast.FunctionDef)]
 

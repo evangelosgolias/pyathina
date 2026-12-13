@@ -4,6 +4,7 @@ calibrated numeric waves (``.ibw``)."""
 from __future__ import annotations
 
 import io
+import itertools
 from pathlib import Path
 import re
 import struct
@@ -15,8 +16,9 @@ import xarray as xr
 
 from pyathina import complex_data, ondemand
 from pyathina.experiment import Experiment
-from pyathina.io import load_h5_dataset_stacks
+from pyathina.io import load_all_stacks_from_h5, load_h5_dataset_stacks
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
+from pyathina.softimax_ptycho import is_softimax_ptycho_file
 
 
 IGOR_SOURCE_FORMAT_KEY = "source_format"
@@ -33,6 +35,8 @@ _PACKED_FOLDER_START_RECORD = 9
 _PACKED_FOLDER_END_RECORD = 10
 # Igor's number-type flag for complex waves.
 _IGOR_COMPLEX_TYPE = 0x01
+# Number types of waves of references, to data folders and to other waves.
+_IGOR_REFERENCE_TYPES = (256, 16384)
 # Version 5 and 7 binary waves (Igor Technical Note TN003): a 64-byte binary
 # header and a 320-byte wave header, then the data.
 _WAVE5_HEADER_BYTES = 384
@@ -84,6 +88,12 @@ def load_hdf5_dataset_experiment(path: str | Path) -> Experiment:
     """Create a browsable experiment from numeric HDF5 image datasets."""
     source = Path(path).expanduser()
     experiment = Experiment()
+    if is_softimax_ptycho_file(source):
+        # As Load: its transmission map, not the gigabytes of detector
+        # frames that a link leads to.
+        for stack in load_all_stacks_from_h5(source):
+            experiment.add_stack(stack, name=stack.name, kind="HDF5 dataset")
+        return experiment
     with h5py.File(source, "r") as h5:
         _import_hdf5_dataset_group(
             h5,
@@ -98,30 +108,49 @@ def load_hdf5_dataset_experiment(path: str | Path) -> Experiment:
     return experiment
 
 
+def _free_folder_name(experiment: Experiment, name: str, parent_id: str) -> str:
+    """The folder's name for an HDF5 group. Case and outer spaces make no
+    difference to athina, as they do to HDF5: "Run" and "run" are two."""
+    used = {folder.name.casefold() for folder in experiment.folders(parent_id)}
+    base = name.strip() or "Untitled"
+    names = itertools.chain([base], (f"{base}_{n}" for n in itertools.count()))
+    return next(free for free in names if free.casefold() not in used)
+
+
 def _import_hdf5_dataset_group(
     group: h5py.Group,
     experiment: Experiment,
     parent_id: str,
     source: Path,
+    path: str = "",
+    above: tuple[h5py.Group, ...] = (),
 ) -> int:
     imported = 0
+    above = (*above, group)
     for name, obj in group.items():
         if isinstance(obj, h5py.Group):
-            folder = experiment.create_folder(name, parent_id=parent_id)
+            if obj in above:  # a link back up
+                continue
+            folder = experiment.create_folder(
+                _free_folder_name(experiment, name, parent_id), parent_id=parent_id
+            )
             child_imported = _import_hdf5_dataset_group(
                 obj,
                 experiment,
                 folder.folder_id,
                 source,
+                f"{path}/{name}",
+                above,
             )
             if child_imported:
                 imported += child_imported
             else:
                 experiment.remove_folder(folder.folder_id)
             continue
-        if not _is_numeric_wave(obj):
+        if not _is_numeric_wave(obj) or not obj.size:
             continue
-        stacks = load_h5_dataset_stacks(source, obj.name)
+        # Not obj.name: of a linked dataset, that is its name in its own file.
+        stacks = load_h5_dataset_stacks(source, f"{path}/{name}")
         for stack in stacks:
             component = stack.data_array.attrs.get("complex_component")
             experiment.add_stack(
@@ -135,7 +164,9 @@ def _import_hdf5_dataset_group(
 
 
 def load_h5xp_experiment(path: str | Path) -> Experiment:
-    """Import an Igor Pro ``.h5xp`` experiment hierarchy."""
+    """Import an Igor Pro ``.h5xp`` experiment hierarchy: 1D waves as
+    profiles, 2D to 4D waves as image datasets. Text and empty waves are left
+    out and listed, as by :func:`load_pxp_experiment`."""
     source = Path(path).expanduser()
     experiment = Experiment()
     with h5py.File(source, "r") as h5:
@@ -149,7 +180,7 @@ def load_h5xp_experiment(path: str | Path) -> Experiment:
         )
     if not experiment.items():
         raise ValueError(
-            "No numeric 2D or 3D Igor waves were found in this H5XP file."
+            "No numeric Igor waves were found in this H5XP file."
         )
     return experiment
 
@@ -179,7 +210,7 @@ def load_h5xp_packed_data_experiment(path: str | Path) -> Experiment:
         )
     if not experiment.items():
         raise ValueError(
-            "No numeric 2D or 3D Igor waves were found in /Packed Data."
+            "No numeric Igor waves were found in /Packed Data."
         )
     return experiment
 
@@ -887,11 +918,7 @@ def _split_optional_strings(value: Any, sizes: list[int]) -> list[str]:
     start = 0
     for size in sizes[:4]:
         end = start + max(0, int(size))
-        result.append(
-            data[start:end].decode("utf-8", errors="replace")
-            if end > start
-            else ""
-        )
+        result.append(_text(data[start:end]))
         start = end
     while len(result) < 4:
         result.append("")
@@ -925,19 +952,29 @@ def _import_h5_group(
             else:
                 experiment.remove_folder(folder.folder_id)
             continue
-        if not _is_numeric_wave(obj):
+        # Igor marks its waves with their type; what has none is a variable,
+        # a setting, a procedure. (An image is taken without the mark.)
+        if not _is_numeric_wave(obj) and (
+            not isinstance(obj, h5py.Dataset) or _h5_wave_type(obj.attrs) is None
+        ):
             continue
-        stack = _h5_wave_to_stack(
+        reason = _h5_wave_left_out(obj)
+        if reason:
+            experiment.metadata.setdefault(IGOR_SKIPPED_WAVES_KEY, []).append(
+                {"path": obj.name, "reason": reason}
+            )
+            continue
+        wave = _h5_wave(
             obj,
             source=source,
             file_attrs=file_attrs,
         )
-        experiment.add_stack(
-            stack,
-            name=name,
-            kind="Igor wave",
-            parent_id=parent_id,
+        add = (
+            experiment.add_stack
+            if isinstance(wave, ImageStack)
+            else experiment.add_profile
         )
+        add(wave, name=name, kind="Igor wave", parent_id=parent_id)
         imported += 1
     return imported
 
@@ -957,18 +994,32 @@ def _is_dimension_scale(dataset: h5py.Dataset) -> bool:
     return _text(dataset.attrs.get("CLASS")).casefold() == "dimension_scale"
 
 
+def _h5_wave_type(attrs) -> int | None:
+    """The number type Igor writes with every wave in HDF5 (0: text), or
+    None for a dataset that is no wave."""
+    try:
+        return int(np.asarray(attrs.get("IGORWaveType")).ravel()[0])
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _h5_wave_left_out(dataset: h5py.Dataset) -> str:
+    """Why a wave is not imported, in the words for a packed experiment's;
+    "" when it is."""
+    wave_type = _h5_wave_type(dataset.attrs)
+    if wave_type == 0 or not np.issubdtype(dataset.dtype, np.number):
+        return "text wave"
+    if wave_type in _IGOR_REFERENCE_TYPES or not 1 <= dataset.ndim <= 4:
+        return "unsupported wave"
+    return "" if dataset.size else "empty wave"
+
+
 def _h5_is_complex_wave(attrs: dict[str, Any]) -> bool:
     """Whether Igor wrote this dataset from a complex wave: it marks one with
     an IGORComplexWave attribute, and its IGORWaveType has the complex bit."""
     if "IGORComplexWave" in attrs:
         return True
-    wave_type = attrs.get("IGORWaveType")
-    try:
-        wave_type = int(np.asarray(wave_type).ravel()[0])
-    except (TypeError, ValueError, IndexError):
-        return False
-    # Text waves are 0, wave and data folder reference waves 16384 and 256.
-    return wave_type not in (0, 256, 16384) and bool(wave_type & _IGOR_COMPLEX_TYPE)
+    return bool((_h5_wave_type(attrs) or 0) & _IGOR_COMPLEX_TYPE)
 
 
 def _h5_complex_values(values: np.ndarray) -> np.ndarray:
@@ -984,18 +1035,20 @@ def _h5_complex_values(values: np.ndarray) -> np.ndarray:
     return result
 
 
-def _h5_wave_to_stack(
+def _h5_wave(
     dataset: h5py.Dataset,
     *,
     source: Path,
     file_attrs: dict[str, Any],
-) -> ImageStack:
+) -> ImageStack | xr.DataArray:
+    """A 1D wave as a profile, a 2D to 4D wave as an image stack, as of an
+    ``.ibw`` file (:func:`load_ibw`)."""
     source_data = np.asarray(dataset)
     attrs = _h5_attrs(dataset)
     if _h5_is_complex_wave(attrs) and not complex_data.is_complex(source_data):
         source_data = _h5_complex_values(source_data)
-    data = _igor_array_to_zyx(source_data)
     axis_info = _h5_axis_info(dataset, source_data.shape, attrs)
+    name = dataset.name.rsplit("/", 1)[-1]
     metadata = {
         IGOR_SOURCE_FORMAT_KEY: "igor_h5xp",
         IGOR_WAVE_METADATA_KEY: {
@@ -1010,6 +1063,20 @@ def _h5_wave_to_stack(
             ),
         },
     }
+    if source_data.ndim == 1:
+        metadata[IGOR_WAVE_METADATA_KEY]["file"] = str(source.resolve())
+        units = _string_vector(attrs.get("IGORWaveUnits"), 1)  # the data's, first
+        if any(units):
+            metadata["units"] = units[0]
+        dtype = np.complex128 if complex_data.is_complex(source_data) else np.float64
+        return xr.DataArray(
+            source_data.astype(dtype),
+            dims=("x",),
+            coords={"x": _coord("x", axis_info[0], "x", "")},
+            attrs=metadata,
+            name=name,
+        )
+    data = _igor_array_to_zyx(source_data)
     data_array = xr.DataArray(
         data,
         dims=AXES_4D if data.ndim == 4 else AXES_3D,
@@ -1019,7 +1086,7 @@ def _h5_wave_to_stack(
     )
     return ImageStack.from_xarray(
         data_array,
-        name=dataset.name.rsplit("/", 1)[-1],
+        name=name,
         source_path=str(source.resolve()),
     )
 
@@ -1049,12 +1116,11 @@ def _h5_axis_info(
         if combined_deltas is not None:
             deltas = combined_deltas
     units = _string_vector(
-        _first_value(
-            attrs,
-            ("dimUnits", "dimension_units", "IGORWaveUnits"),
-        ),
-        count,
+        _first_value(attrs, ("dimUnits", "dimension_units")), count
     )
+    if not units:
+        # Igor's own: the data units come first, then those of each dimension.
+        units = _string_vector(_first_value(attrs, ("IGORWaveUnits",)), count + 1)[1:]
     labels = _string_vector(
         _first_value(
             attrs,
@@ -1062,6 +1128,11 @@ def _h5_axis_info(
         ),
         count,
     )
+    if not labels:
+        # Igor's own: a column per dimension, whose first row is its label
+        # (the rows below are the labels of its elements).
+        rows = _first_value(attrs, ("IGORWaveDimensionLabels",))
+        labels = _string_vector(rows[0] if rows else None, count)
 
     result: list[dict[str, Any]] = []
     for index, size in enumerate(shape):
@@ -1245,8 +1316,16 @@ def _text(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        return value.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+        text = value.split(b"\0", 1)[0]
+        try:
+            return text.decode("utf-8")
+        except UnicodeDecodeError:
+            # From before Igor 7: the computer's encoding, one byte for "µ".
+            return text.decode("cp1252", errors="replace")
     if isinstance(value, np.ndarray):
+        if value.dtype == "S1":
+            # One text, byte by byte: "µ" is two of them in UTF-8.
+            return _text(value.tobytes())
         if value.dtype.kind in {"S", "U"}:
             if value.ndim == 0:
                 return _text(value.item())

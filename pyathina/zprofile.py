@@ -23,12 +23,13 @@ from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.formatting import compact_number
+from pyathina.info_cursor import LogModeWatcher, log_axes
 from pyathina.ui_features import CompactDoubleSpinBox
 from pyathina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
 )
-from pyathina.live_profile import LiveProfileHideMixin
+from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.qt_signals import signals_blocked
@@ -377,6 +378,9 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.current_index_line.sigPositionChangeFinished.connect(
             self._current_marker_drag_finished
         )
+        self._marker_log_watcher = LogModeWatcher(
+            self.plot_widget.getPlotItem(), self._update_current_marker
+        )
         self.comparison_view = pg.ViewBox()
         self.plot_widget.showAxis("right")
         self.plot_widget.scene().addItem(self.comparison_view)
@@ -701,11 +705,20 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         index = max(0, min(int(index), self._x.size - 1))
         return float(self._x[index])
 
+    def _in_view(self, values, axis: int = 0) -> np.ndarray:
+        """Where the graph's view has ``values`` of its x axis (``axis`` 1:
+        of y): on a log axis at their log10, NaN for 0 and less."""
+        values = np.asarray(values, dtype=np.float64)
+        if not log_axes(self.plot_widget.getPlotItem())[axis]:
+            return values
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(values > 0.0, np.log10(values), np.nan)
+
     def _set_current_marker_bounds(self) -> None:
         if self._x.size == 0:
             self.current_index_line.setBounds(None)
             return
-        x_values = np.asarray(self._x, dtype=np.float64)
+        x_values = self._in_view(self._x)
         finite = x_values[np.isfinite(x_values)]
         if finite.size == 0:
             self.current_index_line.setBounds(None)
@@ -726,9 +739,10 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         return int(np.argmin(distances))
 
     def _frame_index_for_display_value(self, value: float) -> int | None:
+        """The layer whose place in the view is nearest to ``value``."""
         if self._x.size == 0:
             return None
-        x_values = np.asarray(self._x, dtype=np.float64)
+        x_values = self._in_view(self._x)
         finite = np.isfinite(x_values)
         if not np.any(finite):
             return None
@@ -769,13 +783,18 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             return
         index = max(0, min(int(index), self._x.size - 1))
         display_value = self._display_value_for_frame(index)
-        self.current_index_line.setPos(display_value)
+        place = float(self._in_view(display_value))
+        if not np.isfinite(place):  # 0 has no place on a log axis
+            self.current_index_line.hide()
+            self.current_value_text.hide()
+            return
+        self.current_index_line.setPos(place)
         self.current_index_line.show()
         self.current_value_text.setText(
             self._format_scale_value(display_value)
         )
         self.current_value_text.show()
-        self._update_current_value_text_position(display_value)
+        self._update_current_value_text_position(place)
 
     def _current_marker_dragged(self, *_args) -> None:
         if self._x.size == 0 or not self.current_index_line.isVisible():
@@ -825,9 +844,15 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
 
     def set_profile(self, profile, z_values, roi, stack_name, x_label="z", y_label="Value", title="", statistic_text="value", export_column_name="value", source_name=None, analysis_metadata=None) -> None:
         raw_x = np.asarray(z_values, dtype=np.float64)
+        # A scale stays while the area moves; it is none for another stack,
+        # which took 0 to 5 for its energies when it had as many layers.
+        same_basis = scale_basis(analysis_metadata, x_label) == scale_basis(
+            self._analysis_metadata, self._x_label
+        )
         previous_scale = (
             dict(self._z_display_scale)
             if self._z_display_scale is not None
+            and same_basis
             and raw_x.size == self._raw_x.size
             else None
         )
@@ -846,6 +871,8 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._refresh_scale_hint()
         self.plot_widget.setLabel("left", self._y_label)
         self._z_display_scale = previous_scale
+        if not same_basis and self._scale_kind is not None:
+            self.reset_scale()  # of Measure
         self._apply_z_display_scale(autoscale=False)
         rx, ry, rw, rh = self._roi
         self.info_label.setText(
@@ -899,11 +926,11 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         autoscale (every ROI move) would otherwise widen it without limit.
         """
         view = self.plot_widget.getViewBox()
-        for values, setter, tight in (
-            (getattr(self, "_x", None), view.setXRange, True),
-            (self._y, view.setYRange, False),
+        for axis, values, setter, tight in (
+            (0, getattr(self, "_x", None), view.setXRange, True),
+            (1, self._y, view.setYRange, False),
         ):
-            finite = np.asarray(values if values is not None else [], dtype=np.float64)
+            finite = self._in_view(values if values is not None else [], axis)
             finite = finite[np.isfinite(finite)]
             if not finite.size:
                 continue

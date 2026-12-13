@@ -272,7 +272,7 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
    * - ``DeletePoints [/M=dim] start, count, wave, …``
      - delete rows (/M=1 columns, /M=2 layers, /M=3 chunks)
    * - ``Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest``
-     - join waves; waves of one size become a new dimension unless /NP (3D waves become the chunks of a 4D wave)
+     - join waves; waves of one size become a new dimension unless /NP (3D waves become the chunks of a 4D wave); images keep their z value (photon energy) as layers
    * - ``SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave``
      - new waves of the columns of a 2D wave, the layers of a 3D one or the chunks of a 4D one (/SDIM: their dimensions); S\_waveNames lists them
    * - ``Note [/K /NOCR] wave [, "text"]``
@@ -327,12 +327,12 @@ Operations: images and stacks
 .. list-table::
    :widths: 45 55
 
-   * - ``ImageStats [/P=layer /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image``
-     - statistics of a layer → V\_avg …; /BEAM: average, min, max of every layer in the ROI → W\_ISBeamAvg, W\_ISBeamMin, W\_ISBeamMax (ROI pixels are 0)
+   * - ``ImageStats [/P=layer /C=chunk /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image``
+     - statistics of a layer → V\_avg …; /BEAM: average, min, max of every layer in the ROI → W\_ISBeamAvg, W\_ISBeamMin, W\_ISBeamMax (ROI pixels are 0); 4D waves: of one chunk, the first without /C
    * - ``ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image``
      - getPlane, getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol; 4D waves: getChunk (→ M\_Chunk), setChunk and insertChunk (/D=3D wave)
    * - ``MatrixFilter [/N=n /P=passes] filter image``
-     - n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian on every layer, n from 3 to 333 (odd for gauss)
+     - n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian on every layer, n from 3 to 333 (odd for gauss); NaNZapMedian fills NaNs with the median around them, again and again until none is left unless /P
    * - ``ImageFilter [/N=n /P=passes] filter image``
      - the same as MatrixFilter
    * - ``MatrixTranspose [/DEST=d] matrix``
@@ -536,6 +536,8 @@ Functions: math
      - error function
    * - ``erfc(num)``
      - complementary error function
+   * - ``gauss(x, xc, wx [, y, yc, wy [, z, zc, wz [, t, tc, wt]]])``
+     - normalised Gaussian in 1 to 4 dimensions (center c, standard deviation w)
    * - ``gamma(num)``
      - gamma function
    * - ``gammln(num)``
@@ -610,7 +612,7 @@ A new value for every point of a wave assignment; SetRandomSeed repeats them.
    * - ``enoise(num)``
      - uniform noise in [-num, num)
    * - ``poissonNoise(num)``
-     - Poisson-distributed value with mean num
+     - Poisson-distributed value with mean num (NaN for NaN, INF and negative num)
    * - ``expNoise(num)``
      - exponentially distributed value with mean num
    * - ``binomialNoise(n, p)``
@@ -780,7 +782,7 @@ Functions: objects and folders
    :widths: 45 55
 
    * - ``WaveList(matchStr, separatorStr, optionsStr)``
-     - names in the current data folder
+     - names in the current data folder, all of them or those that meet options such as "DIMS:2,CMPLX:0,MINROWS:5" (number type, dimensions and size)
    * - ``VariableList(matchStr, separatorStr, variableTypeCode)``
      - numeric variables (4 real, 5 complex)
    * - ``StringList(matchStr, separatorStr)``

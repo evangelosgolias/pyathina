@@ -23,7 +23,6 @@ one chunk a 3D wave.
 from __future__ import annotations
 
 import math
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -32,6 +31,7 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
+from pyathina.complex_data import ComplexWarning
 from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import rearrange_layers
 from pyathina.igor_syntax import (
@@ -55,25 +55,25 @@ from pyathina.igor_syntax import (
     Unary,
     parse_line,
 )
+from pyathina.models import physical_memory
 
 
 class IgorError(Exception):
     """An error Igor would report (printed without a traceback)."""
 
 
-def _physical_memory() -> int | None:
-    """The computer's memory in bytes, or None where it cannot be read."""
-    try:
-        return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
-    except (AttributeError, OSError, ValueError):
-        return None
+def _real_only(what: str) -> IgorError:
+    return IgorError(
+        f"{what} takes real values only; make them from the complex ones first: "
+        "mag = cabs(w), or real(w), imag(w)"
+    )
 
 
 def check_wave_size(points, itemsize: int = 8) -> None:
     """Refuse a wave larger than half the computer's memory: making it
     would swap the computer to a halt or have the system stop athina, so a
     slip such as Make/N=1e10 would lose unsaved work."""
-    memory = _physical_memory() or 2**41
+    memory = physical_memory() or 2**41
     size = float(points) * int(itemsize)
     if not size <= memory / 2:
         raise IgorError(
@@ -100,7 +100,8 @@ def _symbol_message(name: str) -> str:
         f"in dimension {SYMBOLS[key]})"
     )
 
-# Sequential (point by point) evaluation when the destination reads itself.
+# Points set one after another, about 100,000 a second, when the destination
+# reads itself at other points.
 SEQUENTIAL_LIMIT = 200_000
 
 
@@ -178,7 +179,8 @@ class Dims:
         result = True
         if values.size >= 3:
             steps = np.diff(values)
-            result = bool(np.allclose(steps, steps[0], rtol=1e-6, atol=1e-12 * max(1.0, abs(steps[0]))))
+            # Relative to the step only: delays in seconds have steps of 1e-13.
+            result = bool(np.allclose(steps, steps[0], rtol=1e-6, atol=0.0))
         self._uniform[dim] = result
         return result
 
@@ -247,17 +249,15 @@ def cast_to(values, dtype) -> np.ndarray:
     """Store values in a wave's number type (integers round, as in Igor)."""
     dtype = np.dtype(dtype)
     values = np.asarray(values)
+    if np.iscomplexobj(values) and not np.issubdtype(dtype, np.complexfloating):
+        raise IgorError("complex values cannot be stored in a real wave")
     if np.issubdtype(dtype, np.integer):
-        if np.iscomplexobj(values):
-            values = values.real
         rounded = round_away(values)
         info = np.iinfo(dtype)
         rounded = np.where(np.isfinite(rounded), rounded, 0)
         return np.clip(rounded, info.min, info.max).astype(dtype)
     if np.issubdtype(dtype, np.complexfloating):
         return values.astype(dtype)
-    if np.iscomplexobj(values):
-        raise IgorError("complex values cannot be stored in a real wave")
     return values.astype(dtype, copy=False)
 
 
@@ -312,10 +312,6 @@ class Destination:
     @property
     def shape(self) -> tuple:
         return self.dims.shape
-
-    @property
-    def npoints(self) -> int:
-        return int(np.prod(self.region_shape)) if self.region_shape else 1
 
     def numpy_index(self) -> tuple:
         """Index of the region in the destination's numpy array."""
@@ -372,7 +368,11 @@ class IgorRuntime:
         self.operations: dict[str, Callable] = igor_operations.OPERATIONS
         self._reads: dict[str, Any] = {}
         self._live: dict[str, Any] = {}
+        # The waves a Make has worked out and not stored yet.
+        self._pending: list[ExperimentItem] = []
         self._out_of_range: list[str] = []
+        # Waves of which an assignment reads a point it has set before.
+        self._set_before_read: list[str] = []
         # Waves read outside a wave assignment: a new wave made from an
         # expression takes the scaling of the first one of its shape.
         self._templates: list = []
@@ -406,30 +406,48 @@ class IgorRuntime:
     # -- running --------------------------------------------------------------
     def execute_line(self, text: str) -> None:
         """Run one command line; stops at the first error, as Igor does."""
+        error = self.run_line(text)
+        if error is not None:
+            self._report(error, text)
+            self._print_warnings()
+
+    def run_line(self, text: str) -> Exception | None:
+        """Run the commands of a line up to the first error, which it returns
+        (also for Execute)."""
         try:
             statements = parse_line(text, self.operations.keys())
         except IgorSyntaxError as error:
-            self._report(error, text)
-            return
+            return error
         for statement in statements:
             self._reads.clear()
-            self._out_of_range = []
+            self._out_of_range, self._set_before_read = [], []
             self._templates = []
             self._names = {}
             try:
                 self.execute(statement)
             except (IgorError, IgorSyntaxError) as error:
-                self._report(error, statement.text)
-                return
-            except (ValueError, TypeError, KeyError, IndexError, ArithmeticError, AttributeError, MemoryError) as error:
+                return error
+            except ComplexWarning:
+                # complex_data's cast guard: an imaginary part would be lost.
+                return _real_only(getattr(statement, "name", "this expression"))
+            except (ValueError, TypeError, KeyError, IndexError, ArithmeticError, AttributeError, RuntimeError, MemoryError) as error:
                 # An athina routine refused (for example a shape it cannot
                 # use, a number too large for a count, or memory running out).
-                self._report(IgorError(f"{type(error).__name__}: {error}"), statement.text)
-                return
+                return IgorError(f"{type(error).__name__}: {error}")
             finally:
-                for name in dict.fromkeys(self._out_of_range):
-                    self.write(f"  warning: index out of range for wave '{name}'; used the end point")
                 self._reads.clear()
+            self._print_warnings()
+        return None
+
+    def _print_warnings(self) -> None:
+        for name in dict.fromkeys(self._out_of_range):
+            self.write(f"  warning: index out of range for wave '{name}'; used the end point")
+        for name in dict.fromkeys(self._set_before_read):
+            self.write(
+                f"  note: the right side reads a point of '{name}' that this command sets first, so its new "
+                f"value, as in Igor. For the value before, read a copy: Duplicate {_quote_name(name)}, old"
+            )
+        self._out_of_range, self._set_before_read = [], []
 
     def preview_assignment(self, text: str):
         """What the assignment ``text`` (``dest = expr``, or ``+=``, ``-=``,
@@ -445,7 +463,7 @@ class IgorRuntime:
             raise IgorError("dependency formulas (:=) are not supported in athina; use =")
         ctx = self.ctx()
         self._reads.clear()
-        self._out_of_range = []
+        self._out_of_range, self._set_before_read = [], []
         self._templates = []
         self._names = {}
         target = statement.target
@@ -455,24 +473,20 @@ class IgorRuntime:
             suffixes.append(base)
             base = base.base
         suffixes.reverse()
-        captured: dict = {}
 
-        def capture(item, values) -> None:
-            captured["value"] = np.asarray(values)
+        def refuse(*_args) -> None:
+            raise IgorError("Test works on expressions, not lists of values")
 
         try:
             resolved = self.resolve(base, ctx)
             if resolved[0] == "wave":
-                item = resolved[1]
-                # The new values go here instead of into the wave.
-                self.write_values = capture
+                # A list of values can change the size too: it is stored
+                # another way than the values new_values catches.
+                self.assign_list = refuse
                 try:
-                    self.assign_wave(item, suffixes, statement, ctx)
+                    return resolved[1].name, self.new_values(resolved[1], suffixes, statement, ctx)
                 finally:
-                    del self.write_values
-                if "value" not in captured:
-                    raise IgorError("Test works on expressions, not lists of values")
-                return item.name, captured["value"]
+                    del self.assign_list
             value = self.eval(statement.value, ctx)
             if resolved[0] == "var":
                 key = resolved[1]
@@ -491,6 +505,16 @@ class IgorRuntime:
             return resolved[2], value
         finally:
             self._reads.clear()
+
+    def new_values(self, item: ExperimentItem, suffixes: list[Index], statement: Assign, ctx: Ctx) -> np.ndarray:
+        """What assign_wave would store, without storing it."""
+        captured: list = []
+        self.write_values = lambda _item, values: captured.append(np.asarray(values))
+        try:
+            self.assign_wave(item, suffixes, statement, ctx)
+        finally:
+            del self.write_values
+        return captured[0]
 
     def _report(self, error: Exception, text: str) -> None:
         message = str(error)
@@ -557,7 +581,7 @@ class IgorRuntime:
 
     def find_wave(self, name: str, folder_id: str, *, alias: bool = True) -> ExperimentItem | None:
         key = str(name).casefold()
-        items = self.experiment.items(folder_id)
+        items = [item for item in self._pending if item.parent_id == folder_id] + self.experiment.items(folder_id)
         for item in items:
             if item.name.casefold() == key:
                 return item
@@ -864,19 +888,19 @@ class IgorRuntime:
         if isinstance(value, Wave):
             if ctx.dest is None:
                 self._templates.append(value)
-            return self.point_values(value, ctx)
+            return _double(self.point_values(value, ctx))
         if isinstance(value, (bool, np.bool_)):
             return float(value)
         if is_number(value):
-            return value
+            return _double(value)
         if isinstance(value, np.ndarray):
             if value.dtype == np.bool_:
                 return value.astype(np.float64)
             if not (np.issubdtype(value.dtype, np.number)):
                 raise IgorError(f"expected {what}")
-            return value
+            return _double(value)
         if isinstance(value, xr.DataArray):
-            return np.asarray(value.values)
+            return _double(np.asarray(value.values))
         if isinstance(value, str):
             raise IgorError(f"expected {what}, got a string")
         raise IgorError(f"expected {what}, got {type(value).__name__}")
@@ -1105,8 +1129,7 @@ class IgorRuntime:
                 self._out_of_range.append(wave.name)
             if np.all(position == np.floor(position)):
                 return as_float(values[np.clip(position, 0, size - 1).astype(np.int64)])
-            data = values.astype(np.float64, copy=False)
-            return as_float(np.interp(position, np.arange(size, dtype=np.float64), data))
+            return as_float(np.interp(position, np.arange(size, dtype=np.float64), _double(values)))
         index: list = []
         missing = None
         for axis in range(values.ndim):
@@ -1144,7 +1167,7 @@ class IgorRuntime:
             fraction = position - low
             if fraction == 0.0:
                 return as_float(values[low])
-            return float(values[low]) * (1.0 - fraction) + float(values[min(low + 1, size - 1)]) * fraction
+            return _double(values[low]) * (1.0 - fraction) + _double(values[min(low + 1, size - 1)]) * fraction
         index = []
         for axis in range(values.ndim):
             dim = dims.dim_of_axis(axis)
@@ -1222,17 +1245,32 @@ class IgorRuntime:
         required = sum(1 for _, optional, _ in kinds if not optional)
         if len(values) < required:
             raise IgorError(f"{function.name}: expected {required} parameter(s)")
-        result = function.impl(FnCall(self, ctx), *values)
+        try:
+            result = function.impl(FnCall(self, ctx), *values)
+        except (ComplexWarning, TypeError) as error:
+            # numpy has no loop for complex numbers, or would drop a part.
+            if not any(np.iscomplexobj(value) for value in values):
+                raise
+            raise _real_only(function.name) from error
         return as_float(result)
 
     def argument(self, kind: str, node: Node, ctx: Ctx, where: str):
+        from pyathina.wave_console import Wave
+
         if kind == "w":
             return self.wave_argument(node, ctx, where)
         if kind == "r":
             # An unevaluated name: the function resolves it (WaveExists).
             return node
+        known = len(self._templates)
         value = self.eval(node, ctx)
-        if kind == "n":
+        if kind == "a":
+            # MatrixOp: turned, cut or multiplied, the result does not have
+            # the rows and columns of the waves in here.
+            del self._templates[known:]
+        elif kind == "e" and isinstance(value, Wave):
+            self._templates.append(value)
+        elif kind == "n":
             return self.numeric(value, ctx)
         if kind == "s":
             if not isinstance(value, str):
@@ -1323,6 +1361,9 @@ class IgorRuntime:
                 array = np.array(value)
                 if array.dtype == np.bool_:
                     array = array.astype(np.float64)
+                waves = [*self._reads.values(), *self._templates]
+                if waves and all(w.dtype in (np.float32, np.complex64) for w in waves):
+                    array = _single(array)  # imported images do not double in size
                 template = next((w for w in self._templates if w.shape == array.shape), None)
                 data = template.xr.copy(deep=True, data=array) if template is not None else array
             self.create_wave(folder_id, name, data)
@@ -1395,7 +1436,7 @@ class IgorRuntime:
             return int(math.floor(value + 0.5))
 
         if not span.is_range:
-            index = point(span.start, 0)
+            index = point(span.start, size - 1 if span.start is STAR else 0)  # w[*]: the last one
             if index < 0 or index >= size:
                 raise IgorError(f"index out of range for wave '{name}' (point {index:g}, {size} points)")
             return np.array([index])
@@ -1480,8 +1521,9 @@ class IgorRuntime:
         dest = self.destination(item, wave, specs, ctx)
         rhs = Ctx(item.parent_id, dest)
         values = np.asarray(wave.values)
-        if self._reads_itself(value_node, item, ctx) and dest.npoints <= SEQUENTIAL_LIMIT:
-            result_values = self.assign_sequential(item, wave, dest, statement, rhs)
+        in_order = self._dims_in_order(value_node, item, rhs)
+        if in_order:
+            result_values = self.assign_sequential(item, wave, dest, statement, rhs, in_order)
         else:
             result = self.eval(value_node, rhs)
             if isinstance(result, str):
@@ -1586,34 +1628,58 @@ class IgorRuntime:
         new_values[numpy_index] = cast_to(np.broadcast_to(result, (count,)), values.dtype)
         self.write_values(item, new_values)
 
-    def _reads_itself(self, node: Node, item: ExperimentItem, ctx: Ctx) -> bool:
-        """Does the right side index the destination at other points
-        (``w[p-1]``)? Igor then sees values already set in this statement."""
-        found = False
+    def _dims_in_order(self, node: Node, item: ExperimentItem, ctx: Ctx) -> list[int]:
+        """The dimensions in which the right side reads the destination at
+        other points than the one it sets: 0 for ``w[p-1]``, 1 for
+        ``w[p][q-1]``. Igor then sees values already set in this statement,
+        so their points are set one after another. In the other dimensions a
+        point reads only its own row, column, layer or chunk, and all are set
+        at once, unless something reads the whole destination (``sum(w)``) or
+        is Python: then every point is on its own (all dimensions)."""
+        ndims = ctx.dest.dims.ndims
+        shifted: set[int] = set()
+        one_by_one = False
+
+        def what(node) -> str:
+            """"destination", "wave" (another), "var", "new" (no such name)."""
+            try:
+                found = self.resolve(node, ctx)
+            except IgorError:
+                return ""
+            if found[0] == "wave" and found[1].item_id == item.item_id:
+                return "destination"
+            return found[0]
 
         def visit(current) -> None:
-            nonlocal found
-            if found or current is None or current is STAR:
-                return
+            nonlocal one_by_one
             if isinstance(current, Index):
-                root = current
+                chain: list[Index] = []
+                root: Node = current
                 while isinstance(root, Index):
+                    chain.insert(0, root)
                     root = root.base
-                if current.kind in ("[", "(") and isinstance(root, (Ref, Dollar)) and current.base is root:
-                    try:
-                        kind = self.resolve(root, ctx)
-                    except IgorError:
-                        kind = ("",)
-                    if kind[0] == "wave" and kind[1].item_id == item.item_id:
-                        if not _is_identity_index(current):
-                            found = True
-                            return
-                visit(current.base)
-                for span in current.spans:
-                    visit(span.start)
-                    visit(span.end)
-                    visit(span.step)
-            elif isinstance(current, (Unary,)):
+                function = None
+                if isinstance(root, Ref) and chain[0].kind == "(" and not root.quoted and not root.folder:
+                    function = self.functions.get(root.name.casefold())
+                if function is not None:
+                    one_by_one |= any(
+                        kind == "w" and what(span.start) == "destination"
+                        for (kind, _, _), span in zip(function.kinds(), chain[0].spans)
+                    )
+                elif what(root) == "new" or any(suffix.kind == "." for suffix in chain):
+                    one_by_one = True
+                elif what(root) == "destination":
+                    elsewhere = _shifted_dims(chain, ndims)
+                    shifted.update(elsewhere)
+                    if elsewhere and self._reads_point_set_before(chain, elsewhere, ctx):
+                        self._set_before_read.append(item.name)
+                visit(root)
+                for suffix in chain:
+                    for span in suffix.spans:
+                        visit(span.start)
+                        visit(span.end)
+                        visit(span.step)
+            elif isinstance(current, Unary):
                 visit(current.operand)
             elif isinstance(current, Binary):
                 visit(current.left)
@@ -1626,42 +1692,88 @@ class IgorRuntime:
                 visit(current.expr)
 
         visit(node)
-        return found
+        # Rows go point by point in a wave of up to SEQUENTIAL_LIMIT points, as
+        # they always did: a value read between two points of a 1D wave can
+        # differ in its last bit when many are read at once.
+        one_by_one |= 0 in shifted and math.prod(ctx.dest.region_shape) <= SEQUENTIAL_LIMIT
+        return list(range(ndims)) if shifted and one_by_one else sorted(shifted)
 
-    def assign_sequential(self, item, wave, dest: Destination, statement: Assign, rhs: Ctx):
-        """Point by point, in order, reading values already set (Igor's
-        own loop, used when the destination indexes itself)."""
+    def _reads_point_set_before(self, chain: list[Index], dims: set[int], ctx: Ctx) -> bool:
+        """Whether ``w[p][q][0]`` reads, in the dimensions ``dims``, one point
+        for all, which the assignment sets before others that read it:
+        stack = stack[p][q][r]/stack[p][q][0] makes layer 0 equal to 1 and
+        then divides the others by that."""
+        dest = ctx.dest
+        last = True
+        for dim in dims:
+            suffix = chain[dim] if dim < len(chain) else None  # left out: point 0
+            start = suffix.spans[0].start if suffix is not None and len(suffix.spans) == 1 else None
+            size = dest.dims.sizes[dim]
+            if start is None:
+                point = 0.0
+            elif start is STAR:
+                point = size - 1.0
+            elif _goes_with_the_point(start):  # w[p-1], a running sum
+                return False
+            else:
+                try:
+                    point = float(self.numeric(self.eval(start, Ctx(ctx.folder_id)), ctx))
+                except (IgorError, TypeError, ValueError):
+                    return False
+                if suffix.kind == "(":
+                    point = float(dest.dims.to_index(dim, point))
+            if point != point:  # NaN reads NaN
+                return False
+            point = round(min(max(point, 0.0), size - 1.0))
+            set_here = dest.vectors[dim]
+            if point not in set_here:
+                return False
+            last &= point == int(set_here[-1])
+        return not last
+
+    def assign_sequential(self, item, wave, dest: Destination, statement: Assign, rhs: Ctx, in_order: list[int]):
+        """Reading values already set, in Igor's order: rows first, then
+        columns, layers and chunks (Igor's own loop, used when the
+        destination indexes itself). One step for each point of the
+        dimensions ``in_order``, all points of the others at once."""
         from pyathina.wave_console import Wave
 
+        dims = dest.dims
+        steps = math.prod(len(dest.vectors[dim]) for dim in in_order)
+        if steps > SEQUENTIAL_LIMIT:
+            raise IgorError(
+                f"the right side reads '{wave.name}' at other points, so they are set one after another, "
+                f"as in Igor; {steps:,} steps are too many (at most {SEQUENTIAL_LIMIT:,}). To read the "
+                "values it has now, use a copy (Duplicate)"
+            )
         values = np.array(wave.values, copy=True)
         live = Wave(wave.xr.copy(deep=False, data=values), name=wave.name, item_id=item.item_id)
         self._live[item.item_id] = live
         try:
-            dims = dest.dims
-            region = dest.numpy_index()
-            indices = np.stack(np.meshgrid(*[np.ravel(axis) for axis in region], indexing="ij"), -1).reshape(-1, values.ndim)
-            scales = [dims.to_scale(dim, np.arange(dims.sizes[dim])) for dim in range(dims.ndims)]
-            grids: dict[str, Any] = {
-                "p": 0, "q": 0, "r": 0, "s": 0,
-                "x": dest.grids["x"], "y": dest.grids["y"], "z": dest.grids["z"],
-                "t": dest.grids["t"],
-            }
-            point_dest = Destination(item, wave.name, dims, dest.vectors, False, grids, (1,))
-            point_ctx = Ctx(rhs.folder_id, point_dest)
+            scales = {dim: dims.to_scale(dim, np.arange(dims.sizes[dim])) for dim in in_order}
+            grids: dict[str, Any] = dict(dest.grids)
+            position: list = [0] * values.ndim
+            shape = [1] * values.ndim
+            for dim in set(range(dims.ndims)) - set(in_order):
+                position[dims.axes[dim]] = grids["pqrs"[dim]]
+                shape[dims.axes[dim]] = len(dest.vectors[dim])
+            step_ctx = Ctx(rhs.folder_id, Destination(item, wave.name, dims, dest.vectors, False, grids, tuple(shape)))
             integer = np.issubdtype(values.dtype, np.integer)
-            axes = [dims.axes[dim] for dim in range(dims.ndims)]
-            for numpy_point in indices.tolist():
-                for dim, axis in enumerate(axes):
-                    index = numpy_point[axis]
-                    grids["pqrs"[dim]] = index
+            slowest_first = in_order[::-1]
+            for numbers in np.ndindex(*[len(dest.vectors[dim]) for dim in slowest_first]):
+                for dim, number in zip(slowest_first, numbers):
+                    index = int(dest.vectors[dim][number])
+                    grids["pqrs"[dim]] = position[dims.axes[dim]] = index
                     grids["xyzt"[dim]] = float(scales[dim][index])
-                result = self.numeric(self.eval(statement.value, point_ctx), point_ctx)
-                if np.ndim(result) != 0:
+                result = self.numeric(self.eval(statement.value, step_ctx), step_ctx)
+                if len(in_order) == dims.ndims and np.ndim(result) != 0:
                     result = np.asarray(result).ravel()[0]
-                position = tuple(numpy_point)
+                where = tuple(position)
                 if statement.op != "=":
-                    result = _combine(statement.op, values[position], result)
-                values[position] = cast_to(np.asarray(result), values.dtype) if integer else result
+                    result = _combine(statement.op, values[where], result)
+                if integer or isinstance(result, (complex, np.ndarray)):
+                    result = cast_to(result, values.dtype)
+                values[where] = result
         finally:
             self._live.pop(item.item_id, None)
         return values
@@ -1776,12 +1888,41 @@ class IgorRuntime:
         self.console._transaction.append(("add", new.item_id))
         return new
 
-    def create_wave(self, folder_id: str, name: str, data, *, overwrite: bool = True) -> ExperimentItem:
-        """Make or overwrite the wave ``name`` in a folder."""
+    def check_wave_name(self, folder_id: str, name: str) -> None:
         if not name or not str(name).strip():
             raise IgorError("a wave needs a name")
         if self.variable_key(name) is not None and folder_id == self.current_folder():
             raise IgorError(f"'{name}' is a variable; a wave cannot have the same name")
+
+    def prepare_wave(self, folder_id: str, name: str, data: xr.DataArray, value: Node | None, ctx: Ctx) -> xr.DataArray:
+        """``data`` with the values of ``name = value``, not stored yet: when
+        the expression fails, a wave of that name stays as it was. The name
+        means the new wave until forget_prepared()."""
+        from pyathina.wave_console import Wave
+
+        self.check_wave_name(folder_id, name)
+        item = ExperimentItem(f"prepared {len(self._pending)}", name, None, None, parent_id=folder_id)
+        self._pending.insert(0, item)
+        self._names.clear()
+        self._live[item.item_id] = Wave(data, name=name, item_id=item.item_id)
+        if value is not None:
+            statement = Assign("", target=Ref(name), op="=", value=value)
+            data = data.copy(deep=False, data=self.new_values(item, [], statement, ctx))
+            self._live[item.item_id] = Wave(data, name=name, item_id=item.item_id)
+        return data
+
+    def forget_prepared(self) -> None:
+        self._pending.clear()
+        self._live.clear()
+
+    def create_wave(
+        self, folder_id: str, name: str, data, *, overwrite: bool = True, keep_note: bool = True
+    ) -> ExperimentItem:
+        """Make or overwrite the wave ``name`` in a folder (``keep_note``
+        False: the note of an overwritten image goes with its data)."""
+        from pyathina.experiment import USER_NOTE_METADATA_KEY
+
+        self.check_wave_name(folder_id, name)
         existing = self.find_wave(name, folder_id, alias=False)
         if not isinstance(data, xr.DataArray):
             array = np.asarray(data)
@@ -1791,7 +1932,12 @@ class IgorRuntime:
         if existing is not None:
             if not overwrite:
                 raise IgorError(f"a wave named '{existing.name}' already exists (use /O to overwrite)")
-            return self.replace_data(existing, data)
+            item = self.replace_data(existing, data)
+            if not keep_note and USER_NOTE_METADATA_KEY not in data.attrs:
+                # Experiment.update_stack puts the old note on data without one.
+                if item.metadata.pop(USER_NOTE_METADATA_KEY, None) is not None:
+                    self.session._notify_changed(item)
+            return item
         return self.add_wave(folder_id, name, data)
 
     def new_data(self, igor_shape, dtype=np.float32, *, values=None) -> xr.DataArray:
@@ -2028,7 +2174,7 @@ def _split_path(text: str) -> list[str]:
     leading = True
     colons = 0
     for char in text:
-        if char == "'":
+        if char == "'" and (quoted or not current):  # inside a name (Tom's) it is a letter
             quoted = not quoted
             current += char
             leading = False
@@ -2053,27 +2199,52 @@ def _split_path(text: str) -> list[str]:
     return parts
 
 
-def _is_identity_index(node: Index) -> bool:
-    """``w[p]``, ``w[p][q]``, ``w(x)``: the destination's own point."""
-    if node.kind not in ("[", "("):
-        return False
-    chain = []
-    current: Node = node
-    while isinstance(current, Index):
-        chain.append(current)
-        current = current.base
-    chain.reverse()
-    for dim, suffix in enumerate(chain):
-        if len(suffix.spans) != 1 or suffix.spans[0].is_range:
-            return False
-        start = suffix.spans[0].start
-        expected = ("pqrs" if suffix.kind == "[" else "xyzt")[dim] if dim < 4 else ""
-        if not (isinstance(start, Ref) and start.name.casefold() == expected and not start.folder):
-            return False
-    return True
+def _goes_with_the_point(node) -> bool:
+    """Whether an index names the destination's point (p, q, x ...)."""
+    if isinstance(node, Ref) and not node.quoted and not node.folder and node.name.casefold() in SYMBOLS:
+        return True
+    parts = node if isinstance(node, (list, tuple)) else vars(node).values() if isinstance(node, (Node, Span)) else ()
+    return any(_goes_with_the_point(part) for part in parts)
+
+
+def _shifted_dims(chain: list[Index], ndims: int) -> set[int]:
+    """The dimensions in which ``w[…][…]`` is not the destination's own
+    point (``w[p][q]``, ``w(x)(y)``); an index left out is point 0."""
+    shifted = set(range(ndims))
+    for dim, suffix in enumerate(chain[:ndims]):
+        start = suffix.spans[0].start if len(suffix.spans) == 1 else None
+        expected = ("pqrs" if suffix.kind == "[" else "xyzt")[dim]
+        if isinstance(start, Ref) and start.name.casefold() == expected and not start.folder:
+            shifted.discard(dim)
+    return shifted
+
+
+def _double(values):
+    """Igor works expressions out in double precision (complex waves in
+    complex double), whatever the number types of the waves in them: 8- and
+    16-bit integers would wrap around, single precision over- and underflow."""
+    if isinstance(values, (float, complex)):
+        return values
+    if np.ndim(values) == 0:
+        return complex(values) if np.iscomplexobj(values) else float(values)
+    return values.astype(np.complex128 if np.iscomplexobj(values) else np.float64, copy=False)
+
+
+def _single(values: np.ndarray) -> np.ndarray:
+    """Floating-point ``values`` in single precision, unless they are too large
+    or too small for it (they would become INF or 0)."""
+    if values.dtype.kind not in "fc":
+        return values
+    largest = np.max(np.abs(values), initial=0.0, where=np.isfinite(values))
+    limits = np.finfo(np.float32)
+    if largest and not limits.tiny <= largest <= limits.max:
+        return values
+    return values.astype(np.complex64 if np.iscomplexobj(values) else np.float32)
 
 
 def _combine(op: str, current, value):
+    if not isinstance(current, str):
+        current = _double(current)
     with np.errstate(all="ignore"):
         if op == "+=":
             if isinstance(current, str):
@@ -2129,7 +2300,8 @@ def _from_igor_array(values: np.ndarray) -> np.ndarray:
 
 def resize_like(data: xr.DataArray, values: np.ndarray) -> xr.DataArray:
     """``values`` (numpy order) with ``data``'s scaling start, delta and
-    units extended or cut to the new size."""
+    units extended or cut to the new size (an uneven axis is cut, or goes on
+    with its last step)."""
     values = np.asarray(values)
     if values.ndim == 1:
         dims_names = (data.dims[0],) if data.ndim == 1 else ("x",)
@@ -2154,6 +2326,12 @@ def resize_like(data: xr.DataArray, values: np.ndarray) -> xr.DataArray:
             if existing.size == size:
                 coords[dim] = xr.DataArray(existing, dims=(dim,), attrs=attrs)
                 continue
+            if existing.size >= 3:
+                old = Dims(data)
+                number = old.dim_of_axis(data.dims.index(dim))
+                if not old.uniform(number):
+                    coords[dim] = xr.DataArray(old.to_scale(number, np.arange(size)), dims=(dim,), attrs=attrs)
+                    continue
         coords[dim] = xr.DataArray(
             offset + delta * np.arange(size, dtype=np.float64), dims=(dim,), attrs=attrs
         )

@@ -23,11 +23,13 @@ from pyathina.analysis import (
 )
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
+from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
     HistogramLevelControls,
     PEEMImageView,
+    VisibleHistogramImageItem,
     configure_histogram_toggle,
     image_axis_items,
     style_histogram_gradient_ticks,
@@ -59,12 +61,16 @@ class SavedProfilesOverviewWindow(QMainWindow):
         source: ExperimentItem,
         analyses: list[ExperimentItem],
         parent=None,
+        *,
+        source_stack: ImageStack | None = None,
     ) -> None:
+        """``source_stack`` is what to show of a complex source (the part its
+        window shows); without it the source's own values."""
         super().__init__(parent, Qt.WindowType.Window)
         if source.stack is None:
             raise ValueError("Saved profile overview requires an image source.")
         self.source_item_id = source.item_id
-        self.source_stack = source.stack
+        self.source_stack = source.stack if source_stack is None else source_stack
         self.analyses = list(analyses)
         self.setWindowTitle(f"Saved profiles - {source.name}")
         self.resize(1450, 780)
@@ -106,10 +112,14 @@ class SavedProfilesOverviewWindow(QMainWindow):
         )
         content.addWidget(self.image_viewer, stretch=1)
         self.tabs = QTabWidget()
+        self.tabs.setUsesScrollButtons(True)  # its titles widen no window
         content.addWidget(self.tabs, stretch=1)
         outer.addLayout(content, stretch=1)
         self.setCentralWidget(central)
 
+        # By graph: its analysis type, with its x label after it where a type
+        # has graphs of several.
+        self.curve_types: dict[str, str] = {}
         self.curve_plots: dict[str, pg.PlotWidget] = {}
         self.curve_items: dict[str, dict[str, pg.PlotDataItem]] = {}
         self.curve_sources: dict[str, list[ExperimentItem]] = {}
@@ -131,18 +141,23 @@ class SavedProfilesOverviewWindow(QMainWindow):
             ("xps_profile", "XPS profiles"),
             ("z_profile", "Z profiles"),
         )
+        graphs = []
         for analysis_type, title in groups:
-            items = [
-                item
-                for item in self.analyses
-                if item.profile is not None
-                and (get_analysis_metadata(item) or {}).get(
-                    "analysis_type"
-                )
-                == analysis_type
-            ]
-            if not items:
-                continue
+            # Pixels and µm, or kinetic and binding energies, go on graphs of
+            # their own: one axis has one label.
+            by_label: dict[str, list[ExperimentItem]] = {}
+            for item in self.analyses:
+                metadata = get_analysis_metadata(item) or {}
+                if item.profile is None or metadata.get("analysis_type") != analysis_type:
+                    continue
+                label = str(metadata.get("result", {}).get("x_label", item.profile.dims[0]))
+                by_label.setdefault(label, []).append(item)
+            for label, items in by_label.items():
+                several = len(by_label) > 1
+                key = f"{analysis_type}: {label}" if several else analysis_type
+                self.curve_types[key] = analysis_type
+                graphs.append((key, f"{title}: {label}" if several else title, label, items))
+        for key, title, label, items in graphs:
             panel = QWidget()
             panel_layout = QVBoxLayout(panel)
             source_row = QHBoxLayout()
@@ -177,53 +192,51 @@ class SavedProfilesOverviewWindow(QMainWindow):
                 )
                 curves[item.item_id] = curve
                 result = metadata.get("result", {})
-                plot.setLabel(
-                    "bottom",
-                    str(result.get("x_label", axis)),
-                )
+            plot.setLabel("bottom", label)
             plot.setLabel(
                 "left",
                 str(result.get("y_label", "Signal")),
             )
             plot.autoRange()
             selector.currentIndexChanged.connect(
-                lambda _index, key=analysis_type: self._refresh_curve_legend(
-                    key
-                )
+                lambda _index, key=key: self._refresh_curve_legend(key)
             )
             selector.currentIndexChanged.connect(
                 lambda _index: self.operation_target_changed.emit()
             )
             panel_layout.addWidget(plot, stretch=1)
-            self.curve_plots[analysis_type] = plot
-            self.curve_items[analysis_type] = curves
-            self.curve_sources[analysis_type] = items
-            self.operation_selectors[analysis_type] = selector
-            self.curve_legends[analysis_type] = legend
-            self.curve_pages[analysis_type] = panel
-            self._refresh_curve_legend(analysis_type)
+            self.curve_plots[key] = plot
+            self.curve_items[key] = curves
+            self.curve_sources[key] = items
+            self.operation_selectors[key] = selector
+            self.curve_legends[key] = legend
+            self.curve_pages[key] = panel
+            self._refresh_curve_legend(key)
             self.tabs.addTab(panel, title)
 
     @property
     def plot_widget(self):
-        analysis_type = self.current_operation_analysis_type()
-        if analysis_type is None:
-            return None
-        return self.curve_plots.get(analysis_type)
+        return self.curve_plots.get(self.current_graph())
+
+    def current_graph(self) -> str | None:
+        """The key of the graph shown (see curve_types)."""
+        current = self.tabs.currentWidget()
+        for key, panel in self.curve_pages.items():
+            if current is panel:
+                return key
+        return None
 
     def current_operation_analysis_type(self) -> str | None:
-        current = self.tabs.currentWidget()
-        for analysis_type, panel in self.curve_pages.items():
-            if current is panel:
-                return analysis_type
-        return None
+        return self.curve_types.get(self.current_graph())
 
     def _ordered_operation_items(
         self,
-        analysis_type: str,
+        graph: str | None = None,
     ) -> list[ExperimentItem]:
-        items = self.curve_sources.get(analysis_type, [])
-        selector = self.operation_selectors.get(analysis_type)
+        """The profiles of ``graph`` (the one shown), w1 first."""
+        graph = graph or self.current_graph()
+        items = self.curve_sources.get(graph, [])
+        selector = self.operation_selectors.get(graph)
         if not items or selector is None:
             return []
         selected_id = str(selector.currentData() or "")
@@ -235,12 +248,8 @@ class SavedProfilesOverviewWindow(QMainWindow):
             item for item in items if item.item_id != selected.item_id
         ]
 
-    def _operation_profile_data(self, analysis_type: str | None = None):
-        if analysis_type is None:
-            analysis_type = self.current_operation_analysis_type()
-        if analysis_type is None:
-            return np.array([]), np.array([]), []
-        ordered = self._ordered_operation_items(analysis_type)
+    def _operation_profile_data(self, graph: str | None = None):
+        ordered = self._ordered_operation_items(graph)
         if not ordered:
             return np.array([]), np.array([]), []
         first = ordered[0]
@@ -261,14 +270,14 @@ class SavedProfilesOverviewWindow(QMainWindow):
             extra_profiles,
         )
 
-    def _refresh_curve_legend(self, analysis_type: str) -> None:
-        legend = self.curve_legends.get(analysis_type)
-        curves = self.curve_items.get(analysis_type, {})
+    def _refresh_curve_legend(self, graph: str) -> None:
+        legend = self.curve_legends.get(graph)
+        curves = self.curve_items.get(graph, {})
         if legend is None:
             return
         legend.clear()
         for index, item in enumerate(
-            self._ordered_operation_items(analysis_type),
+            self._ordered_operation_items(graph),
             start=1,
         ):
             legend.addItem(curves[item.item_id], f"w{index} · {item.name}")
@@ -283,7 +292,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
         analysis_type = self.current_operation_analysis_type()
         if analysis_type is None:
             return None
-        ordered = self._ordered_operation_items(analysis_type)
+        ordered = self._ordered_operation_items()
         if not ordered:
             return None
         operation_details = dict(details)
@@ -332,7 +341,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
         self.plane_plot = self.plane_graphics.addPlot(
             axisItems=image_axis_items("left", "bottom")
         )
-        self.plane_image = pg.ImageItem()
+        self.plane_image = VisibleHistogramImageItem()
         self.plane_plot.addItem(self.plane_image)
         self.plane_graphics.nextColumn()
         self.plane_hist = pg.HistogramLUTItem()
@@ -440,6 +449,7 @@ class SavedProfilesOverviewWindow(QMainWindow):
                 float(y_edges[-1] - y_edges[0]),
             )
         )
+        self.plane_image.set_axes(item.stack.x_coords, item.stack.y_coords)
         color = str(annotation.get("color", "#000000"))
         self.plane_plot.setTitle(
             f"<span style='color:{color}'>{item.name}</span>"

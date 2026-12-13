@@ -22,15 +22,20 @@ from PyQt6.QtWidgets import (
     QInputDialog,
     QLabel,
     QMessageBox,
+    QPushButton,
+    QWidget,
 )
 
 from pyathina.analysis import analysis_tag
 from pyathina.app import IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
 from pyathina.experiment import SAVED_ROI_VIEW_METADATA_KEY
+from pyathina.lineslice import LineSliceWindow
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.theme import widget_role
+from pyathina.ui_features import FlowLayout
 from pyathina.workspace import RegionStatisticsDialog
+from pyathina.xmcd import InteractiveXMCDWindow
 from tests.main_window_case import MainWindowTestCase
 
 
@@ -290,6 +295,11 @@ class ImageWindowTests(MainWindowTestCase):
         display.set_measurement_scale(10.0)
         values = display.measurement_values()
         self.assertEqual(values["scaled_distance"], 10.0)
+        # 5 um that were set to 10: of what is not said, so not "10 um".
+        report = display.measurement_report.lbl_values.text()
+        self.assertIn("distance = 5 um\n", report)
+        self.assertIn("D distance = 10\n", report)
+        self.assertEqual(display.measurement_label("distance"), "D = 10")
         display.set_measurement_reciprocal(True, two_pi=False)
         self.assertAlmostEqual(
             display.measurement_values()["reciprocal_distance"],
@@ -499,6 +509,106 @@ class ImageWindowTests(MainWindowTestCase):
             second,
         )
         self.assertEqual(len(self.window._stack_displays_for_item(item_id)), 1)
+
+    def _two_windows_of_a_stack(self, name: str):
+        """A stack whose layers are 10, 20, 30 and 40 throughout, in two
+        windows: the first on layer 0, the second, in front, on layer 2."""
+        data = np.ones((4, 10, 10)) * np.arange(10.0, 50.0, 10.0)[:, None, None]
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name=name))
+        first = self.window.display_experiment_item(item_id)
+        second = self.window.display_experiment_item(item_id)
+        second.set_frame(2)
+        self.window._set_active_window(item_id, second)
+        return item_id, first, second
+
+    def test_the_menus_of_a_window_work_on_that_window(self) -> None:
+        # With two windows of a stack those of the second took the layer, the
+        # ROI and the view of the first (2026-12-13). On the Mac a right-click
+        # does not bring a window to the front: here the first one is.
+        item_id, first, second = self._two_windows_of_a_stack("two-windows")
+        self.window._set_active_window(item_id, first)
+        marquee = second.viewer.marquee
+
+        marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
+        with patch("pyathina.app.RegionStatisticsDialog") as dialog:
+            self._trigger(marquee.build_menu(), "ROI stats")
+        text, parent = dialog.call_args[0]
+        self.assertIn("layer = 2", text)
+        self.assertRegex(text, r"V_avg\s+= 30\n")
+        self.assertIs(parent, second)
+
+        marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
+        self._trigger(marquee.build_menu(), "Save ROI")
+        self.assertTrue(second.viewer.has_roi())
+        self.assertFalse(first.viewer.has_roi())
+        self._trigger(second.viewer.build_roi_menu(), "Z-profile")
+        np.testing.assert_array_equal(
+            self.window.z_profile_window._y, [10.0, 20.0, 30.0, 40.0]
+        )
+        self.assertIs(self.window._active_context()[1], second)
+
+        self.window._set_active_window(item_id, second)
+        self._trigger(first.viewer.plot.vb.menu, "Apply saved ROI")
+        np.testing.assert_allclose(
+            first.viewer.get_roi_bounds(), [1.0, 1.0, 5.0, 4.0], atol=1e-6
+        )
+
+        first.viewer.plot.vb.setRange(xRange=(6.0, 9.0), yRange=(6.0, 9.0), padding=0.0)
+        second.viewer.plot.vb.setRange(xRange=(1.0, 4.0), yRange=(2.0, 5.0), padding=0.0)
+        self.window._set_active_window(item_id, first)
+        self._trigger(second.viewer.plot.vb.menu, "Save current view")
+        view = next(
+            item for item in self.window.experiment.items()
+            if item.name == "two-windows_view"
+        )
+        self.assertEqual(view.stack.y_coords[0], 2.0)
+        self.assertLess(view.stack.x_coords[-1], 6.0)
+
+    def test_tools_open_at_the_layer_of_the_window_in_front(self) -> None:
+        item_id, first, second = self._two_windows_of_a_stack("front-layer")
+        item = self.window.experiment.get(item_id)
+        second.viewer.set_rectangle_roi(QRectF(2.0, 2.0, 3.0, 3.0))
+        self.window._set_active_window(item_id, second)
+
+        with patch("pyathina.app.DatasetImageExportDialog") as dialog:
+            self.window.export_image_dialog()
+        self.assertEqual(dialog.call_args.kwargs["current_index"], 2)
+        self.window.open_fft_filter()
+        self.assertEqual(self.window.fft_filter_windows[0].current_layer, 2)
+        for opened in ("ParticleAnalysisWindow", "PCABackgroundWindow"):
+            command = {
+                "ParticleAnalysisWindow": self.window.open_particle_analysis,
+                "PCABackgroundWindow": self.window.open_pca_background,
+            }[opened]
+            with patch(f"pyathina.app.{opened}") as window, patch(
+                "pyathina.app.place_beside"
+            ):
+                window.return_value.is_running = False
+                command()
+            self.assertEqual(window.call_args.kwargs["initial_layer"], 2, opened)
+        self.window.open_spectral_pca()
+        np.testing.assert_array_equal(
+            self.window.spectral_pca_windows[0].mask, second.viewer.selection_mask()
+        )
+        self.assertEqual(self.window._rgb_composite_layer(item), 2)
+        self.window.show_data_editor(item_id)
+        self.assertEqual(self.window._data_editors[item_id].layer, 2)
+        # The drift panel's reference frame follows the layer in front.
+        self.window.backup_experiment_item(item_id)
+        self.assertEqual(self.window.processing.spin_reference.value(), 2)
+        self.window.restore_experiment_backup(item_id)
+        self.assertEqual(self.window.processing.spin_reference.value(), 2)
+
+    def test_a_saved_profile_shows_in_every_window_of_its_image(self) -> None:
+        item_id, first, second = self._two_windows_of_a_stack("profile-button")
+        self.assertTrue(second.btn_show_profiles.isHidden())
+        second.viewer._set_line_roi_points(QPointF(1.0, 4.0), QPointF(8.0, 4.0))
+        second.viewer.set_line_profile_defined(True)
+        second.viewer.line_roi.show()
+        self.window.plot_line_profile()
+        self.window.save_line_profile()
+        self.assertFalse(first.btn_show_profiles.isHidden())
+        self.assertFalse(second.btn_show_profiles.isHidden())
 
     def test_image_activation_does_not_reset_browser_model(self) -> None:
         first_id = self.window.add_stack_to_experiment(
@@ -1057,6 +1167,48 @@ class ImageWindowTests(MainWindowTestCase):
         display.viewer.clear_image()
         check("x")
 
+    def test_the_buttons_of_the_wrapping_rows_have_athina_s_style(self) -> None:
+        # The Mac's own buttons are taller than these rows, which cut them
+        # off: Show saved profiles, and Auto and µ±3σ of a plane profile
+        # (2026-12-13).
+        images = [ImageStack(np.ones((1, 8, 9)), name=name) for name in ("w1", "w2")]
+        windows = [
+            self._open_image("rows", (20, 30), (0.0, 3.0), (0.0, 2.0)),
+            LineSliceWindow(),
+            InteractiveXMCDWindow(*images, w1_name="w1", w2_name="w2"),
+        ]
+        self.addCleanup(windows[2].close)
+        self.addCleanup(windows[1].close)
+        found = 0
+        for window in windows:
+            for row in window.findChildren(QWidget):
+                if isinstance(row.layout(), FlowLayout):
+                    for index in range(row.layout().count()):
+                        button = row.layout().itemAt(index).widget()
+                        if isinstance(button, QPushButton):
+                            found += 1
+                            self.assertTrue(widget_role(button), f"{type(window).__name__}: {button.text()}")
+        self.assertGreaterEqual(found, 12)
+
+    def test_levels_set_right_after_a_tight_resize_stay(self) -> None:
+        # The levels from before the resize came back 80 ms later, also over
+        # ones typed and locked meanwhile (seen on Windows, 2026-12-13).
+        display = self._open_image("levels", (30, 90), (0.0, 30.0), (0.0, 10.0))
+        display.resize(700, 600)
+        display.chk_tight_area.setChecked(True)
+        display._tight_resize_timer.stop()
+        before = display.size()
+        display._apply_tight_area_resize()
+        self.assertNotEqual(display.size(), before)
+        self.assertTrue(display._tight_contrast_timer.isActive())
+        display.edit_hist_low.setText("0.2")
+        display.edit_hist_high.setText("0.7")
+        display._apply_histogram_level_fields()
+        display.chk_lock_levels.setChecked(True)
+        self.assertTrue(self._wait_until(lambda: not display._tight_contrast_timer.isActive()))
+        self.app.processEvents()
+        np.testing.assert_allclose(display.viewer.hist.getLevels(), (0.2, 0.7))
+
     def test_new_image_windows_open_square_and_tight_but_unticked(self) -> None:
         self.window.show()
         for name, shape, x_range, y_range in (
@@ -1064,6 +1216,7 @@ class ImageWindowTests(MainWindowTestCase):
             ("wide", (30, 90), (0.0, 30.0), (0.0, 10.0)),
             # Narrow enough for the toolbar to wrap onto a second row.
             ("tall", (90, 36), (0.0, 4.0), (0.0, 10.0)),
+            ("narrow", (90, 32), (0.0, 3.5), (0.0, 10.0)),
         ):
             with self.subTest(name):
                 display = self._open_image(name, shape, x_range, y_range)

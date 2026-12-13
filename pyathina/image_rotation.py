@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.image_operations import rotate_stack, select_stack_layers
+from pyathina.image_operations import rotate_stack, rotated_shape, select_stack_layers
 from pyathina.models import ImageStack
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
@@ -39,6 +39,9 @@ from pyathina.ui_features import set_spin_box_width
 
 # The slider moves in tenths of a degree.
 SLIDER_STEPS_PER_DEGREE = 10
+# Larger results are not shown while the slider moves, unless the image itself
+# is that large.
+PREVIEW_PIXELS = 64_000_000
 PREVIEW_DELAY_MS = 30
 
 
@@ -301,6 +304,21 @@ class ImageRotationWindow(QMainWindow):
 
     def update_preview(self) -> None:
         self._preview_timer.stop()
+        try:
+            ny, nx = rotated_shape(self.stack, self.angle())
+        except ValueError as exc:  # the dataset got an uneven axis meanwhile
+            self.image_item.clear()
+            self.status.setText(str(exc))
+            return
+        if ny * nx > max(PREVIEW_PIXELS, 16 * np.prod(self.stack.shape2d, dtype=np.int64)):
+            # It froze athina, at every step of the slider.
+            self.image_item.clear()
+            self.status.setText(
+                f"{self.angle():g}°: no preview of {nx:,} × {ny:,} pixels. The image grows so "
+                "because its x and y pixels have very different sizes: make them alike first "
+                "(Resample, or Set dataset scaling)."
+            )
+            return
         rotated = self.preview_stack()
         # Complex values: the preview shows their magnitude (the rotation
         # itself turns the real and imaginary parts).

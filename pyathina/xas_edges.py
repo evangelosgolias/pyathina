@@ -29,6 +29,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.special import erf
 
+from pyathina.models import is_flat
+
 STEP_SHAPES = ("arctan", "erf")
 STEP_SHAPE_LABELS = {"arctan": "Arctan", "erf": "Erf"}
 # The edge sets: the names of the edges, low energy first, and the height of
@@ -176,7 +178,7 @@ def normalize_by_points(x, y, steps: EdgeSteps) -> tuple[np.ndarray, dict]:
     pre-edge point, 1 at the post-edge point."""
     low, high = levels_from_data(x, y, steps)
     jump = high - low
-    if not np.isfinite(jump) or abs(jump) < 1e-12:
+    if not np.isfinite(jump) or is_flat(min(low, high), max(low, high)):
         raise ValueError(
             "The edge step is zero: the pre- and post-edge levels are equal."
         )

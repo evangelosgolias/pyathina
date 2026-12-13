@@ -5,7 +5,7 @@ from typing import Tuple
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PyQt6.QtGui import QAction, QBrush, QColor, QImage, QPainter, QPen, QPicture, QPolygonF
+from PyQt6.QtGui import QAction, QBrush, QColor, QImage, QPainter, QPen, QPicture, QPolygonF, QTransform
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsPolygonItem,
@@ -29,6 +29,7 @@ from pyathina.drawing import (
 )
 from pyathina.plot_marquee import install_marquee
 from pyathina.icons import set_icon
+from pyathina.models import _rounded_span, even_grid, is_uneven
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
 from pyathina.toolbar import ToolButton
 from pyathina.ui_features import FlowLayout
@@ -122,6 +123,8 @@ def build_histogram_row(
     row = QWidget()
     layout = FlowLayout(row, spacing=4)
     for button in buttons:
+        # The Mac's own buttons are taller than the row: it cut them off.
+        set_button_role(button, "neutral", **HISTOGRAM_TOGGLE_METRICS)
         layout.addWidget(button)
     if lock is not None:
         layout.addSpacing(6)
@@ -143,7 +146,8 @@ def build_histogram_row(
 ANGLE_CURSOR_COLOR = "#ffab00"
 
 class HistogramLevelControls(QObject):
-    """Linked low/high text fields for one or more HistogramLUTItems."""
+    """Linked low/high text fields for one or more HistogramLUTItems: of
+    several, for the first one, and for all while ``together()`` is true."""
 
     def __init__(
         self,
@@ -152,9 +156,11 @@ class HistogramLevelControls(QObject):
         on_apply=None,
         lock_widget=None,
         width: int = HISTOGRAM_LEVEL_FIELD_WIDTH,
+        together=lambda: False,
     ) -> None:
         super().__init__(parent)
         self.histograms = tuple(histograms)
+        self._together = together
         self._on_apply = on_apply
         self.lock_widget = lock_widget
         self._syncing = False
@@ -201,13 +207,18 @@ class HistogramLevelControls(QObject):
             self.edit_low.clearFocus()
             self.edit_high.clearFocus()
 
+    def _addressed(self) -> tuple:
+        """The histograms the fields stand for now."""
+        return self.histograms if self._together() else self.histograms[:1]
+
     def _source_histogram(self, histogram=None):
+        addressed = self._addressed()
         if histogram is not None:
-            return histogram
-        for candidate in self.histograms:
+            return histogram if histogram in addressed else None
+        for candidate in addressed:
             if candidate.isVisible():
                 return candidate
-        return self.histograms[0] if self.histograms else None
+        return addressed[0] if addressed else None
 
     def update_fields(self, histogram=None) -> None:
         if self._syncing:
@@ -246,7 +257,7 @@ class HistogramLevelControls(QObject):
             return
         self._syncing = True
         try:
-            for histogram in self.histograms:
+            for histogram in self._addressed():
                 histogram.setLevels(low, high)
             if callable(self._on_apply):
                 self._on_apply(low, high)
@@ -301,7 +312,52 @@ def install_layer_wheel_control(widget, step_callback, *, enabled=True):
     return wheel_filter
 
 
-class VisibleHistogramImageItem(pg.ImageItem):
+# Between levels further out no float holds the distance.
+LARGEST_LEVEL = float(np.finfo(np.float64).max) / 4.0
+
+
+def contrast_levels(finite: np.ndarray, *, mean_sigma: bool) -> tuple[float, float]:
+    """The low and the high level for these finite values: µ ± 3σ, or the
+    lowest and the highest. Finite and apart in any case: with Inf as a level
+    the histogram paints itself for ever."""
+    low = high = np.nan
+    # A 32-bit σ is Inf from values of 1e20 on, a 64-bit one from 1e154 on:
+    # files use such numbers for "no value".
+    for dtype in (None, np.float64) if mean_sigma else ():
+        with np.errstate(over="ignore", invalid="ignore"):
+            mean = float(np.mean(finite, dtype=dtype))
+            sigma = float(np.std(finite, dtype=dtype))
+            low, high = mean - 3.0 * sigma, mean + 3.0 * sigma
+        if np.isfinite(low) and np.isfinite(high):
+            break
+    else:
+        low, high = float(np.min(finite)), float(np.max(finite))
+    if high <= low:
+        center = float(np.mean(finite))
+        low, high = center - 0.5, center + 0.5
+    low, high = (float(v) for v in np.clip((low, high), -LARGEST_LEVEL, LARGEST_LEVEL))
+    if high <= low:  # one large value: ± 0.5 does not change it
+        low, high = min(low, 0.0), max(high, 0.0)
+    return low, high
+
+
+class FiniteLevelsImageItem(pg.ImageItem):
+    """An image whose automatic levels are those of its finite values. With
+    one Inf among them (a division by zero) pyqtgraph took Inf for the upper
+    level: the image was black, and its histogram painted itself for ever."""
+
+    def quickMinMax(self, targetSize: int = 1_000_000) -> tuple[float, float]:
+        low, high = super().quickMinMax(targetSize)
+        if abs(low) <= LARGEST_LEVEL and abs(high) <= LARGEST_LEVEL:
+            return low, high
+        values = np.asarray(self.image)
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            return np.nan, np.nan
+        return tuple(np.clip((values.min(), values.max()), -LARGEST_LEVEL, LARGEST_LEVEL))
+
+
+class VisibleHistogramImageItem(FiniteLevelsImageItem):
     """Display one image while allowing its histogram to use a visible crop."""
 
     def __init__(self, *args, **kwargs) -> None:
@@ -311,6 +367,23 @@ class VisibleHistogramImageItem(pg.ImageItem):
         # The complex Colour view: each pixel's hue (RGB, 0…1), lit by the
         # image (the magnitude) between the levels; None draws as usual.
         self._hue_rgb: np.ndarray | None = None
+        # Which pixels to paint, for an uneven axis (set_axes), and the shape
+        # of the image that they belong to.
+        self._grid: tuple[np.ndarray, ...] | None = None
+        self._grid_shape: tuple[int, ...] = ()
+
+    def set_axes(self, x_coords: np.ndarray, y_coords: np.ndarray) -> None:
+        """Paint the image's pixels at their places on these axes. Qt paints
+        even rows and columns: with energies in finer steps at an edge, every
+        layer of a plane profile stood beside its energy."""
+        self._grid = None
+        if np.shape(self.image) == (len(y_coords), len(x_coords)) and (
+            is_uneven(x_coords) or is_uneven(y_coords)
+        ):
+            self._grid = np.ix_(even_grid(y_coords), even_grid(x_coords))
+            self._grid_shape = np.shape(self.image)
+        self._renderRequired = True
+        self.update()
 
     def set_hue(self, hue: np.ndarray | None) -> None:
         """Draw the image in colour: ``hue`` (rows × columns × 3, from
@@ -322,6 +395,21 @@ class VisibleHistogramImageItem(pg.ImageItem):
         self.update()
 
     def render(self):  # noqa: D401 (pyqtgraph API)
+        grid, hue, image = self._grid, self._hue_rgb, self.image
+        if grid is None or np.shape(image) != self._grid_shape:
+            # Also an emptied window, or another image before its axes.
+            self._render()
+            return
+        # For the painting only: all others read the pixels themselves.
+        self.image = image[grid]
+        if hue is not None and hue.shape[:2] == image.shape:
+            self._hue_rgb = hue[grid]
+        try:
+            self._render()
+        finally:
+            self.image, self._hue_rgb = image, hue
+
+    def _render(self) -> None:
         hue = self._hue_rgb
         image = self.image
         if (
@@ -369,10 +457,14 @@ class VisibleHistogramImageItem(pg.ImageItem):
         if image is None or image.isNull():
             return
         area = QRectF(0.0, 0.0, float(image.width()), float(image.height()))
+        # Painted points per pixel: 1, or more on an uneven axis (set_axes).
+        points = QTransform.fromScale(
+            image.width() / self.width(), image.height() / self.height()
+        )
         view = self.getViewBox()
         if view is not None:
             area = area.intersected(
-                self.mapRectFromView(view.viewRect()).normalized()
+                points.mapRect(self.mapRectFromView(view.viewRect()).normalized())
             )
         left = max(0, int(np.floor(area.left())))
         top = max(0, int(np.floor(area.top())))
@@ -402,7 +494,7 @@ class VisibleHistogramImageItem(pg.ImageItem):
         )
         if self.paintMode is not None:
             painter.setCompositionMode(self.paintMode)
-        painter.drawImage(target, pixels)
+        painter.drawImage(points.inverted()[0].mapRect(target), pixels)
         if self.border is not None:
             painter.setPen(self.border)
             painter.drawRect(self.boundingRect())
@@ -413,14 +505,24 @@ class VisibleHistogramImageItem(pg.ImageItem):
         )
 
     def getHistogram(self, *args, **kwargs):
-        if self._histogram_image is None:
-            return super().getHistogram(*args, **kwargs)
         displayed_image = self.image
-        self.image = self._histogram_image
+        values = displayed_image if self._histogram_image is None else self._histogram_image
+        if values is not None and values.dtype.kind == "f":
+            infinite = np.isinf(values)
+            if infinite.any():  # the bins reached to Inf: all counts were 0
+                values = np.where(infinite, np.nan, values)
+        # The image shows without a histogram where no float holds the range,
+        # as from -1.8e308 to 1.8e308 (both used for "no value").
+        self.image = values
         try:
-            return super().getHistogram(*args, **kwargs)
+            bins, counts = super().getHistogram(*args, **kwargs)
+        except ValueError:
+            return None, None
         finally:
             self.image = displayed_image
+        if bins is not None and np.size(bins) and np.max(np.abs(bins)) > LARGEST_LEVEL:
+            return None, None
+        return bins, counts
 
 
 class LinkedCrosshairLine(pg.InfiniteLine):
@@ -969,6 +1071,30 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             ]
         self._update_measurement_visuals()
 
+    def remap_selections(self, map_x, map_y) -> None:
+        """New x and y coordinates on the same pixels (Set scaling): the
+        areas, the line and the XPS markers stay where they were on the
+        image, hidden ones too."""
+        for roi in (self.roi, self.ellipse_roi):
+            (x, y), (width, height) = roi.pos(), roi.size()
+            x0, x1 = sorted((map_x(x), map_x(x + width)))
+            y0, y1 = sorted((map_y(y), map_y(y + height)))
+            roi.setState({"pos": (x0, y0), "size": (x1 - x0, y1 - y0), "angle": 0.0})
+        if self.polygon_roi is not None:
+            state = self.polygon_roi.saveState()
+            x, y = state["pos"]
+            state["points"] = [(map_x(x + px), map_y(y + py)) for px, py in state["points"]]
+            state["pos"] = (0.0, 0.0)
+            self.polygon_roi.setState(state)
+        x, y = self.line_roi.pos()
+        self._set_line_roi_points(*(
+            QPointF(map_x(x + point.x()), map_y(y + point.y()))
+            for point in self.line_roi.listPoints()[:2]
+        ))
+        for target in (self.point_selection, *self._xps_marker_targets):
+            point = target.pos()
+            target.setPos(map_x(point.x()), map_y(point.y()))
+
     def measurement_points(self) -> list[tuple[float, float]]:
         if len(self._measurement_raw_positions) == 3:
             return [tuple(point) for point in self._measurement_raw_positions]
@@ -1414,6 +1540,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 self.hist.setLevels(float(low), float(high))
         rect = self._image_rect()
         self.image_item.setRect(rect)
+        self.image_item.set_axes(self.x_coords, self.y_coords)
         labels = axis_labels or {}
         self.plot.setLabel("top", labels.get("x", "x"))
         self.plot.setLabel("left", labels.get("y", "y"))
@@ -1703,6 +1830,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             return np.zeros(0, dtype=bool)
         low, high = sorted((float(view_range[0]), float(view_range[1])))
         edges = _coord_edges(values)
+        low, high = _rounded_span(edges, low, high)
         pixel_low = np.minimum(edges[:-1], edges[1:])
         pixel_high = np.maximum(edges[:-1], edges[1:])
         return (pixel_high > low) & (pixel_low < high)
@@ -1879,7 +2007,12 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         return self._draw_mode
 
     def active_selection_type(self) -> str | None:
-        if self.line_roi.isVisible() and self._line_profile_defined:
+        # Only the area tools ask: a line on the image hides no area.
+        if (
+            self.line_roi.isVisible()
+            and self._line_profile_defined
+            and not self.has_area_selection()
+        ):
             return "line"
         if self.point_selection.isVisible():
             return "point"
@@ -1898,6 +2031,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._draw_drag_active = False
         self._selection_type = None
         self._hide_drawing_selections()
+        self.signals.roi_changed.emit(0.0, 0.0, 0.0, 0.0)
 
     def clear_area_selection(self) -> None:
         """Clear point/area selections without disturbing a line ROI."""
@@ -1966,6 +2100,26 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 )
             return {"type": "polygon", "points": points}
         return None
+
+    def set_selection_geometry(self, geometry: dict) -> None:
+        """Make an area that :meth:`selection_geometry` gave the selection,
+        in place of the present one (a line stays)."""
+        kind = geometry["type"]
+        self.clear_area_selection()
+        if kind == "polygon":
+            self._polygon_points = [QPointF(x, y) for x, y in geometry["points"]]
+            self._finish_polygon_selection()
+            return
+        if kind == "point":
+            area = self.point_selection
+            area.setPos(*geometry["point"])
+        else:
+            area = self.roi if kind == "rectangle" else self.ellipse_roi
+            x, y, width, height = geometry["bounds"]
+            area.setState({"pos": (x, y), "size": (width, height), "angle": 0.0})
+        self._selection_type = kind
+        area.show()
+        self._on_area_selection_changed()
 
     def selection_mask(self) -> np.ndarray:
         if self.current_image is None:
@@ -2104,7 +2258,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     def set_line_profile_defined(self, defined: bool = True) -> None:
         self._line_profile_defined = bool(defined)
         if self._line_profile_defined:
-            self._selection_type = "line"
+            if not self.has_area_selection():  # a circle beside it stays one
+                self._selection_type = "line"
             self.line_roi.show()
             self._update_line_profile_band()
         else:
@@ -2115,7 +2270,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def show_line_profile_roi(self) -> None:
         if self._line_profile_defined:
-            self._selection_type = "line"
+            if not self.has_area_selection():
+                self._selection_type = "line"
             self.line_roi.show()
             self._update_line_profile_band()
 
@@ -2393,7 +2549,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             self._xps_guide_items.extend([line, label])
 
     def get_line_profile_points(self) -> tuple[tuple[float, float], tuple[float, float]]:
-        if not self.line_roi.isVisible():
+        if not (self.line_roi.isVisible() or self._line_profile_defined):
             raise ValueError("Line ROI is not visible")
         handles = self.line_roi.getSceneHandlePositions()
         if len(handles) < 2:

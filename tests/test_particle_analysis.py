@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import csv
 import os
+import tempfile
 import unittest
 import warnings
+from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -11,13 +15,17 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtWidgets import QApplication
-from skimage import restoration
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from skimage import morphology, restoration
 
 from pyathina.models import ImageStack
 from pyathina.particle_analysis import (
+    PARTICLE_COLUMNS,
     ParticleAnalysisWindow,
     analyze_particles,
+    closed,
+    opened,
     rolling_ball_background,
 )
 
@@ -66,6 +74,35 @@ class ParticleAnalysisTests(unittest.TestCase):
         self.assertEqual(result.measurements[0]["area_px"], 100.0)
         self.assertEqual(result.measurements[0]["mean_intensity"], 5.0)
 
+    def test_oblong_pixels(self) -> None:
+        # An ellipse of 3 x 1.5 µm, turned by 30 degrees: its perimeter (by
+        # Ramanujan's formula 14.53 µm) and its eccentricity, sqrt(3)/2,
+        # were those of its shape in pixels.
+        turn = np.radians(30.0)
+        for dx, dy in ((0.05, 0.05), (0.05, 0.2), (0.2, 0.1)):
+            x, y = np.arange(-4.0, 4.0, dx), np.arange(-4.0, 4.0, dy)
+            along = x * np.cos(turn) + y[:, None] * np.sin(turn)
+            across = y[:, None] * np.cos(turn) - x * np.sin(turn)
+            image = np.where((along / 3.0) ** 2 + (across / 1.5) ** 2 <= 1.0, 100.0, 0.0)
+            [row] = analyze_particles(
+                image, x_coords=x, y_coords=y, gaussian_sigma=0.0, watershed_enabled=False
+            ).measurements
+            with self.subTest(dx=dx, dy=dy):
+                self.assertAlmostEqual(row["area"], np.pi * 4.5, delta=0.1)
+                self.assertAlmostEqual(row["eccentricity"], np.sqrt(0.75), delta=0.01)
+                if dx == dy:
+                    self.assertAlmostEqual(row["perimeter"], 14.53, delta=0.3)
+                    self.assertAlmostEqual(row["circularity"], 4 * np.pi * np.pi * 4.5 / 14.53**2, delta=0.04)
+                else:
+                    self.assertTrue(np.isnan(row["perimeter"]) and np.isnan(row["circularity"]))
+        # Sides alike to 1 %: the count itself is no more exact.
+        axis = np.arange(256, dtype=float)
+        same, near = (
+            analyze_particles(_disks(), x_coords=axis, y_coords=axis * step).measurements for step in (1.0, 1.005)
+        )
+        for first, second in zip(same, near):
+            self.assertAlmostEqual(second["perimeter"] / first["perimeter"], 1.0025, places=4)
+
     def test_fast_background_matches_the_full_rolling_ball(self) -> None:
         yy, xx = np.mgrid[0:256, 0:256]
         image = _disks() + 50 + 40 * np.exp(-((xx - 120) ** 2 + (yy - 90) ** 2) / 90.0**2)
@@ -80,6 +117,30 @@ class ParticleAnalysisTests(unittest.TestCase):
                 background_radius=radius,
             )
             self.assertEqual(len(counted.measurements), 60)
+
+    def test_large_radii_take_no_memory(self) -> None:
+        # scikit-image's ball of 90 000 pixels took 260 GB, its table for a
+        # disk of 100 pixels 10 GB: the system ended athina.
+        rng = np.random.default_rng(0)
+        image = rng.random((20, 31))
+        narrow = image[:6]  # too narrow to be shrunk: scikit-image's ball
+        for radius in (7, 25, 60):
+            np.testing.assert_array_equal(
+                rolling_ball_background(narrow, radius),
+                restoration.rolling_ball(narrow, radius=radius),
+            )
+        for radius in (1, 3, 9):
+            mask, disk = rng.random((20, 31)) < 0.6, morphology.disk(radius)
+            np.testing.assert_array_equal(opened(mask, radius), morphology.opening(mask, disk))
+            np.testing.assert_array_equal(closed(mask, radius), morphology.closing(mask, disk))
+        # A disk larger than the image: nothing comes of nothing (it did).
+        self.assertFalse(closed(np.zeros((2, 20), dtype=bool), 16).any())
+        self.assertTrue(opened(np.ones((2, 20), dtype=bool), 16).all())
+        result = analyze_particles(
+            image, x_coords=np.arange(31.0), y_coords=np.arange(20.0),
+            background_radius=100_000, opening_radius=1000, closing_radius=1000,
+        )
+        self.assertEqual(result.labels.shape, (20, 31))
 
     def test_area_limits_remove_small_and_large_objects(self) -> None:
         image = _disks()
@@ -134,6 +195,80 @@ class ParticleAnalysisWindowTests(unittest.TestCase):
 
         window.update_analysis()
         np.testing.assert_allclose(_covered(window.overlay_item), image_area)
+
+    def test_a_layer_without_values_shows_and_saves_no_particles(self) -> None:
+        # Those of the layer before stayed, and Save stored them as this
+        # layer's; Export CSV of a window without any failed (2026-12-13).
+        image = _disks(size=128, count=5)
+        window = ParticleAnalysisWindow("layers", ImageStack(np.stack([image, np.full_like(image, np.nan)]), name="layers"))
+        self.addCleanup(window.close)
+        saved = []
+        window.save_requested.connect(lambda *what: saved.append(what))
+        self.assertEqual(window.table.rowCount(), 5)
+        with mock.patch.object(QMessageBox, "warning") as warning, mock.patch.object(
+            QFileDialog, "getSaveFileName"
+        ) as choose, warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # an image of NaN
+            window._layer_changed(1)
+            warning.assert_called_once()
+            self.assertIsNone(window.result)
+            self.assertEqual(window.table.rowCount(), 0)
+            window.save_particle_map()
+            window.export_csv()
+            choose.assert_not_called()
+        self.assertEqual(saved, [])
+        window._layer_changed(0)
+        self.assertEqual(window.table.rowCount(), 5)
+        window.save_particle_map()
+        self.assertEqual(saved[0][2]["source_layer"], 0)
+
+    def test_the_table_sorts_by_number(self) -> None:
+        # As text, an area of 81 was larger than one of 613.
+        y, x = np.mgrid[:80, :160]
+        image = np.zeros((80, 160))
+        for column, radius in ((20, 14), (60, 5), (90, 9), (120, 3)):
+            image[(x - column) ** 2 + (y - 40) ** 2 <= radius**2] = 100.0
+        stack = ImageStack(image[np.newaxis], name="sizes").with_linear_axis_ranges(
+            x_range=(0.0, 15.9), y_range=(0.0, 15.8)  # oblong pixels: no perimeter
+        )
+        window = ParticleAnalysisWindow("sizes", stack)
+        self.addCleanup(window.close)
+        area, perimeter = PARTICLE_COLUMNS.index("area_px"), PARTICLE_COLUMNS.index("perimeter")
+
+        def column(index):
+            return [window.table.item(row, index).text() for row in range(window.table.rowCount())]
+
+        for order in (Qt.SortOrder.DescendingOrder, Qt.SortOrder.AscendingOrder):
+            window.table.sortItems(area, order)
+            areas = [float(text) for text in column(area)]
+            self.assertEqual(areas, sorted(areas, reverse=order == Qt.SortOrder.DescendingOrder))
+        self.assertGreater(max(areas), 600)
+        self.assertLess(min(areas), 100)
+        # A column without values: empty, here and in the file.
+        self.assertEqual(column(perimeter), [""] * 4)
+        window.table.sortItems(perimeter)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sizes.csv"
+            with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+                window.export_csv()
+            rows = list(csv.DictReader(path.read_text(encoding="utf-8").splitlines()))
+        self.assertEqual([row["perimeter"] for row in rows], [""] * 4)
+        self.assertEqual(sorted(float(row["area_px"]) for row in rows), areas)
+
+    def test_a_typed_threshold_stays_on_every_layer(self) -> None:
+        image = _disks(size=128, count=5)
+        window = ParticleAnalysisWindow("typed", ImageStack(np.stack([image, 3.0 * image]), name="typed"))
+        self.addCleanup(window.close)
+        window.cmb_threshold.setCurrentIndex(window.cmb_threshold.findData("manual"))
+        window.spin_manual.setValue(42.0)
+        for layer in (1, 0):
+            window.spin_layer.setValue(layer)
+            self.assertEqual(window.spin_manual.value(), 42.0)
+            self.assertEqual(window.result.threshold, 42.0)
+        # With another method the field follows the layer: Otsu's, a start.
+        window.cmb_threshold.setCurrentIndex(window.cmb_threshold.findData("otsu"))
+        window.spin_layer.setValue(1)
+        self.assertNotEqual(window.spin_manual.value(), 42.0)
 
     def test_preview_has_square_pixels_when_the_units_match(self) -> None:
         image = _disks(size=128, count=5)[np.newaxis]

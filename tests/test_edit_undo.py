@@ -118,6 +118,39 @@ class EditUndoTests(MainWindowTestCase):
         self.assertEqual(self.window.experiment.get(item_id).parent_id, parent)
         self.assertEqual(self.entries(self.window), ("Undo (off)", "Redo (off)"))
 
+    def test_undoing_a_move_gives_the_old_names_back(self) -> None:
+        experiment = self.window.experiment
+        first = experiment.create_folder("A").folder_id
+        second = experiment.create_folder("B").folder_id
+
+        def add(name: str, folder_id: str) -> str:
+            return experiment.add_stack(
+                ImageStack(np.zeros((1, 2, 2)), name=name), parent_id=folder_id
+            ).item_id
+
+        moved = [add(name, first) for name in ("xmcd", "xas", "xmld")]
+        for name in ("xmcd", "xas", "xmld"):
+            add(name, second)
+        self.window._refresh_browser()
+        display = self.window.display_experiment_item(moved[0])
+
+        def paths() -> list[str]:
+            return [experiment.item_path(item_id) for item_id in moved]
+
+        self.window.move_experiment_item(moved[0], second)
+        self.assertEqual(paths()[0], "root/B/xmcd_0")
+        self.undo(self.window)
+        self.assertEqual(paths()[0], "root/A/xmcd")
+        self.assertEqual(display.windowTitle(), "xmcd")
+
+        # Several; one renamed since, and the old name of another one taken.
+        self.window.move_experiment_items(moved, second)
+        self.assertEqual(paths(), ["root/B/xmcd_0", "root/B/xas_0", "root/B/xmld_0"])
+        experiment.rename_item(moved[1], "good one")
+        add("xmld", first)
+        self.undo(self.window)
+        self.assertEqual(paths(), ["root/A/xmcd", "root/A/good one", "root/A/xmld_0"])
+
     def test_a_new_experiment_forgets_the_last_move(self) -> None:
         destination = self.window.experiment.create_folder("Destination")
         item_id = self.window.add_stack_to_experiment(

@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import os
 import unittest
+import warnings
 from contextlib import redirect_stdout
 from io import StringIO
 
@@ -25,7 +26,7 @@ use_isolated_settings()
 import numpy as np
 import xarray as xr
 
-from pyathina import igor_fourier
+from pyathina import complex_data, igor_fourier
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.scripting import PyAthinaSession
@@ -397,6 +398,94 @@ class MatrixOpComplexTests(_Console):
         )
         self.ok("MatrixOp/O m = mag(tc)")
         np.testing.assert_allclose(self.igor("m"), rows + 10 * columns)
+
+
+class BothPartsTests(_Console):
+    """Commands made for real numbers took the real part of a complex wave
+    and set the imaginary one to 0, or stopped with a Python traceback."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        guard = warnings.catch_warnings()
+        guard.__enter__()
+        self.addCleanup(guard.__exit__, None, None, None)
+        complex_data.install_cast_guard()  # as in athina
+        self.cw = np.array([1 + 2j, 3 - 1j, -2 + 4j])
+        self.session.add(self.cw, name="cw")
+        self.ok("Make/D/C/N=(3,2,2) image = cw[p] * (q + 1) * (r + 1)")
+
+    def test_both_parts_are_worked_on(self) -> None:
+        # Igor: "complex waves have their real and imaginary components
+        # differentiated individually"; Integrate and Smooth likewise.
+        for command, values in (
+            ("Differentiate w", [2 - 3j, -1.5 + 1j, -5 + 5j]),
+            ("Differentiate/METH=1 w", [2 - 3j, -5 + 5j, -5 + 5j]),
+            ("Integrate w", [1 + 2j, 4 + 1j, 2 + 5j]),
+            ("Integrate/METH=1 w", [0, 2 + 0.5j, 2.5 + 2j]),
+            ("Integrate/METH=2 w", [0, 1 + 2j, 4 + 1j, 2 + 5j]),
+            ("Smooth 1, w", [2 + 0.5j, 1.25 + 1j, 0.5 + 1.5j]),
+            ("Smooth/B 3, w", [7 / 3, (2 + 5j) / 3, (4 + 2j) / 3]),
+            ("Smooth/M=0 3, w", [2 + 0.5j, 1 + 2j, 0.5 + 1.5j]),
+        ):
+            with self.subTest(command=command):
+                self.ok("Duplicate/O cw, w", command)
+                np.testing.assert_allclose(self.igor("w"), values, rtol=1e-14)
+        self.ok("Integrate cw /D=sums", "Differentiate/DIM=1 image")
+        np.testing.assert_array_equal(self.igor("sums"), [1 + 2j, 4 + 1j, 2 + 5j])
+        np.testing.assert_array_equal(self.igor("image")[:, :, 1], np.stack([2 * self.cw] * 2, axis=1))
+        # INF in one part leaves the other alone.
+        self.session.add(np.array([1 + 1j, complex(math.inf, 2), 1 + 3j]), name="peak")
+        self.ok("Integrate peak")
+        np.testing.assert_array_equal(self.igor("peak").imag, [1, 3, 6])
+
+    def test_functions_give_complex_numbers(self) -> None:
+        self.session.add(np.array([complex(math.nan, math.inf)]), name="odd")
+        for expression, value in (
+            ("sum(cw)", "(2,5)"),
+            ("sum(cw, 1, 2)", "(1,3)"),
+            ("mean(cw) * 3", "(2,5)"),
+            ("area(cw)", "(2.5,2)"),
+            ("faverage(cw)", "(1.25,1)"),
+            ("norm(cw)^2", "35"),
+            ("cw[0.5]", "(2,0.5)"),
+            ("numtype(odd[0])", "(2,1)"),
+            ("poly(cw, cmplx(0, 1))", "(4,1)"),  # 1+2i + (3-i)i + (-2+4i)i²
+            ("poly(cw, 2)", "-1"),  # in real numbers the coefficients are too
+        ):
+            with self.subTest(expression=expression):
+                self.assertEqual(self.run_lines(f"Print {expression}").strip(), value)
+        self.ok("Make/D/C/N=2 between = cw[p + 0.5]", "Make/D/C/N=2 sums = sum(cw, p, p + 1)")
+        np.testing.assert_array_equal(self.igor("between"), [2 + 0.5j, 0.5 + 1.5j])
+        np.testing.assert_array_equal(self.igor("sums"), [4 + 1j, 1 + 3j])
+
+    def test_complex_noise_has_noise_of_its_own_in_each_part(self) -> None:
+        # As Igor's page says; both parts held the same noise.
+        for noise in ("gnoise", "enoise"):
+            self.ok(
+                f"SetRandomSeed 1; Make/O/D/C/N=50 a = {noise}(cmplx(1, 2))",
+                f"SetRandomSeed 1; Make/O/D/C/N=50 b = cmplx({noise}(1), {noise}(2))",
+            )
+            np.testing.assert_array_equal(self.igor("a"), self.igor("b"))
+            self.assertFalse(np.allclose(self.igor("a").imag, 2 * self.igor("a").real))
+
+    def test_real_values_only_is_said_in_a_line(self) -> None:
+        self.ok("Make/I/N=3 whole; Make/D/N=3 rw")
+        for command in (
+            "MatrixFilter/N=3 median image", "ImageStats image", "ImageTransform averageImage image",
+            "Sort cw, cw", "MakeIndex cw, order", "Histogram cw", "FindLevel cw, 1", "FindPeak cw",
+            "Print WaveMax(cw)", "Print median(cw)", "Print interp(1, cw, cw)", "Print BinarySearch(cw, 1)",
+            "Print limit(cw[0], 0, 1)", "rw = floor(cw)", "Print cw[cw]",
+        ):
+            with self.subTest(command=command):
+                output = self.run_lines(command)
+                self.assertIn("takes real values only", output)
+                self.assertEqual(len(output.splitlines()), 1)
+        # An integer wave took the real part without a word.
+        for command in ("whole = cw", "rw[1,] = rw[p-1] + cw[p]"):
+            with self.subTest(command=command):
+                self.assertIn("cannot be stored in a real wave", self.run_lines(command))
+        np.testing.assert_array_equal(self.igor("cw"), self.cw)
+        np.testing.assert_array_equal(self.igor("whole"), 0)
 
 
 class ComplexViewCommandTests(_Console):

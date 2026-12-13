@@ -105,10 +105,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     if args.command == "new":
-        destination = save_experiment_hdf5(
-            Experiment(),
-            Path(args.experiment),
-        )
+        path = Path(args.experiment).expanduser()
+        if path.exists():
+            raise FileExistsError(f"{path} exists already, and is left as it is.")
+        destination = save_experiment_hdf5(Experiment(), path)
         print(destination)
         return 0
     if args.command == "operations":

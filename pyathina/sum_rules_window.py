@@ -206,6 +206,7 @@ class SumRulesWindow(QMainWindow):
         self.member_spectra: Callable[[str], dict] | None = None
         self._stacks_region = True  # w1 and w2 are stacks: a region applies
         self._set_results: dict[str, tuple[str, int | None, sr.SumRuleResult | None, str]] = {}
+        self._set_results_of: tuple[str | None, str | None] = (None, None)  # their w1 and w2
         self._set_results_window: SetResultsWindow | None = None
 
         central = QWidget(self)
@@ -434,6 +435,8 @@ class SumRulesWindow(QMainWindow):
         layout.addWidget(corrections)
         layout.addStretch()
 
+        for combo in (self.cmb_w1, self.cmb_w2):
+            combo.currentIndexChanged.connect(lambda _index: self._refresh_set_results())
         self.cmb_w1.activated.connect(lambda _index: self.sources_changed.emit())
         self.cmb_w2.activated.connect(lambda _index: self.sources_changed.emit())
         self.cmb_region.activated.connect(lambda _index: self.sources_changed.emit())
@@ -787,6 +790,8 @@ class SumRulesWindow(QMainWindow):
             return 0
         settings = self.settings
         made = 0
+        if self._set_results_of != self.source_ids():
+            self._set_results, self._set_results_of = {}, self.source_ids()
 
         def analyse(item_id: str) -> None:
             nonlocal made
@@ -835,8 +840,9 @@ class SumRulesWindow(QMainWindow):
             return f"{value:.10g}" if exact else _fmt(value, digits)
 
         rows = []
+        results = self._set_results if self._set_results_of == self.source_ids() else {}
         for item_id, name in zip(spectrum_set.members, spectrum_set.names):
-            entry = self._set_results.get(item_id)
+            entry = results.get(item_id)
             if entry is None:
                 rows.append((item_id, [name] + [""] * 9 + ["not made"]))
                 continue
@@ -1598,7 +1604,13 @@ class SumRulesWindow(QMainWindow):
             return label[label.rfind("(") + 1 : -1]
         return "eV"
 
+    def _finish_refresh(self) -> None:
+        """Compute a change made just before now: its result is saved."""
+        if self._refresh_timer.isActive():
+            self.refresh()
+
     def copy_results(self) -> None:
+        self._finish_refresh()
         rows = self.results_rows()
         if rows:
             QApplication.clipboard().setText("\n".join("\t".join(row) for row in rows))
@@ -1615,6 +1627,7 @@ class SumRulesWindow(QMainWindow):
     def export_csv(self, path: str) -> None:
         """The results as # lines, then the spectra (edge step = 1), the
         steps, the XMCD and the two integrals (empty outside the points)."""
+        self._finish_refresh()
         if self.result is None:
             return
         result = self.result
@@ -1656,6 +1669,7 @@ class SumRulesWindow(QMainWindow):
     def save(self) -> None:
         """Send the XMCD, the XAS and the edge steps (edge step = 1) with the
         record of the analysis, to be saved."""
+        self._finish_refresh()
         record = self.record()
         if record is None:
             return

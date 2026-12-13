@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -12,15 +12,17 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QMimeData
+from PyQt6.QtCore import QMimeData, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QDialog
 
 from pyathina.baseline import (
     AUTO_BASELINE_TYPES,
     XAS_L23_BASELINE_TYPE,
     BaselineSubtractionWindow,
     automatic_fit_baseline,
+    hull_baseline,
     interpolate_baseline,
     xas_l23_background,
 )
@@ -29,11 +31,14 @@ from pyathina.profile_style import ProfileCurveStyle, ProfileStylePanel
 from pyathina.zprofile import ZProfileWindow
 from pyathina.profile_operations import (
     PROFILE_MIME_TYPE,
+    FormulaDialog,
     ProfileDropPlotWidget,
+    ProfileOperationsBar,
     SmoothingDialog,
     evaluate_profile_expression,
     smooth_profile,
 )
+from tests.qt_cleanup import dispose
 
 
 class ProfileOperationTests(unittest.TestCase):
@@ -112,6 +117,95 @@ class ProfileOperationTests(unittest.TestCase):
         )
         np.testing.assert_allclose(result, [4.0, 5.0])
 
+    def test_maximum_and_minimum_of_any_number_of_lines(self) -> None:
+        # numpy writes into a third argument: it was left out of the result
+        # and, when it was w1, the graph's own curve was overwritten
+        # (2026-12-13).
+        w1, w2, w3 = np.array([1.0, 9.0, 3.0]), np.array([2.0, 2.0, 2.0]), np.array([7.0, 0.0, 2.5])
+        for expression, expected in (
+            ("maximum(w1, w2, w3)", [7.0, 9.0, 3.0]),
+            ("minimum(w1, w2, w3)", [1.0, 0.0, 2.0]),
+            ("maximum(w2, w3, w1)", [7.0, 9.0, 3.0]),
+            ("maximum(w1, 4)", [4.0, 9.0, 4.0]),
+        ):
+            result = evaluate_profile_expression(expression, w1, w2, w3=w3)
+            np.testing.assert_array_equal(result, expected, expression)
+        np.testing.assert_array_equal(w1, [1.0, 9.0, 3.0])
+        for expression in ("sqrt(w2, w1)", "maximum(w1)", "sin()"):
+            with self.assertRaisesRegex(ValueError, "one value|two or more"):
+                evaluate_profile_expression(expression, w1, w2)
+        np.testing.assert_array_equal(w1, [1.0, 9.0, 3.0])
+
+    def test_the_expression_dialog_starts_with_the_line(self) -> None:
+        # It started with "False": OK saved a curve of zeros (2026-12-13).
+        bar = ProfileOperationsBar(
+            ProfileDropPlotWidget(), lambda: (np.arange(3.0), np.arange(3.0), []), expanded=True
+        )
+        self.addCleanup(dispose, bar)
+        started = []
+
+        def opened(dialog) -> QDialog.DialogCode:
+            started.append(dialog.expression())
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(FormulaDialog, "exec", opened):
+            bar.btn_formula.click()
+            bar.formula_action.trigger()
+        self.assertEqual(started, ["w1", "w1"])
+
+    def test_expression_takes_ten_lines_and_more(self) -> None:
+        # With nine lines dropped, w10 made every expression fail.
+        lines = {f"w{number}": [float(number), 2.0 * number] for number in range(2, 13)}
+        np.testing.assert_array_equal(
+            evaluate_profile_expression("w1*2", [1.0, 3.0], **lines), [2.0, 6.0]
+        )
+        np.testing.assert_array_equal(
+            evaluate_profile_expression("w10/w2 + w12", [1.0, 1.0], **lines), [17.0, 29.0]
+        )
+        for name in ("w0", "w1", "w01", "x2"):
+            with self.subTest(name), self.assertRaises((TypeError, ValueError)):
+                evaluate_profile_expression("w1", [1.0], **{name: [1.0]})
+
+    def test_regions_on_log_axes_are_read_as_values(self) -> None:
+        """The marquee and the purple region lie where the view has them, at
+        the log10 of the values."""
+        # "Empty region" was the answer there: shown, it would wait for a click.
+        patcher = patch("pyathina.profile_operations.QMessageBox.warning")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        window = LineProfileWindow()
+        self.addCleanup(window.close)
+        x = np.linspace(1.0, 100.0, 100)
+        window.set_profile(x, x, 0.0, "line", ((0, 0), (99, 0)), 1)
+        plot = window.plot_widget
+        bar = window.operations_bar
+        results = []
+        bar.result_ready.connect(lambda _x, y, name, details: results.append((y, name, details)))
+        for log in (False, True):
+            with self.subTest(log=log):
+                results.clear()
+                plot.getPlotItem().setLogMode(x=log, y=False)
+                at = np.log10 if log else float
+                plot.marquee.set_marquee(QRectF(QPointF(at(49.5), 0.0), QPointF(at(90.5), 50.0)))
+                calcs = next(
+                    action.menu() for action in plot.marquee.build_menu().actions()
+                    if action.text() == "Trace calcs"
+                )
+                next(a for a in calcs.actions() if a.text() == "Maximum to one").trigger()
+                [(y, _name, details)] = results
+                np.testing.assert_allclose(y, x / 90.0)
+                np.testing.assert_allclose(details["region"], (49.5, 90.5))
+                # From 30 to 70 % of the axis as it is drawn.
+                bar.normalize_max_action.trigger()
+                low, high = bar._region.getRegion()
+                first, last = at(1.0), at(100.0)
+                np.testing.assert_allclose(
+                    (low, high), (first + 0.3 * (last - first), first + 0.7 * (last - first))
+                )
+                bar._region.setRegion((at(9.5), at(40.5)))
+                bar.btn_apply.click()
+                np.testing.assert_allclose(results[-1][0], x / 40.0)
+
     def test_box_smoothing_ignores_non_finite_values(self) -> None:
         result, details = smooth_profile(
             np.arange(5, dtype=float),
@@ -126,6 +220,23 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertEqual(details["operation"], "smoothing")
         self.assertEqual(details["algorithm"], "box")
         self.assertEqual(details["window"], 3)
+
+    def test_hampel_takes_a_spike_off_a_constant_background(self) -> None:
+        # The median deviation is 0 there, and the point was left out: a
+        # spike in counts of 0 stayed (2026-12-13).
+        x = np.arange(11.0)
+        for background in (0.0, 1000.0):
+            y = np.full(11, background)
+            y[5] += 5000.0
+            smoothed, _details = smooth_profile(x, y, algorithm="hampel", window=5, sigma=3.0)
+            np.testing.assert_array_equal(smoothed, np.full(11, background))
+        step = np.where(x < 5, 2.0, 7.0)  # no spike: stays
+        np.testing.assert_array_equal(smooth_profile(x, step, algorithm="hampel", window=5, sigma=3.0)[0], step)
+        # In noise: the median is 4, the median deviation 2, so what is more
+        # than 3 · 1.4826 · 2 = 8.9 away goes.
+        for value, kept in ((12.8, 12.8), (13.0, 4.0)):
+            y = np.array([1.0, 2.0, value, 4.0, 5.0])
+            self.assertEqual(smooth_profile(x[:5], y, algorithm="hampel", window=5, sigma=3.0)[0][2], kept)
 
     def test_robust_loess_damps_outlier(self) -> None:
         x = np.linspace(0.0, 1.0, 21)
@@ -215,6 +326,22 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertEqual(baseline.shape, y.shape)
         self.assertTrue(np.all(np.isfinite(baseline)))
         self.assertEqual(details["fit_kind"], "arc hull")
+
+    def test_an_arc_depth_for_a_spectrum_in_amperes(self) -> None:
+        # Six decimals made 2e-11 a depth of 0 (2026-12-13).
+        x = np.linspace(700.0, 730.0, 121)
+        y = 1e-10 * (1.0 + np.exp(-((x - 712.0) ** 2) / 8.0))
+        for unit, step in ((1.0, 1e-11), (1e12, 1.0)):
+            window = BaselineSubtractionWindow(x, unit * y)
+            self.addCleanup(window.close)
+            self.assertAlmostEqual(window.spin_auto_depth.singleStep() / step, 1.0, places=9)
+            width = window.spin_auto_depth.sizeHint().width()
+            window.spin_auto_depth.setFocus()
+            window.spin_auto_depth.selectAll()
+            QTest.keyClicks(window.spin_auto_depth, "2.5e-11" if unit == 1.0 else "25")
+            QTest.keyClick(window.spin_auto_depth, Qt.Key.Key_Return)
+            self.assertAlmostEqual(window.spin_auto_depth.value() / (unit * 2.5e-11), 1.0, places=6)
+            self.assertEqual(window.spin_auto_depth.sizeHint().width(), width)
 
     def test_negative_peaks_reverses_the_arc_depth(self) -> None:
         # Negative peaks on a baseline that curves upward: the hull reaches
@@ -348,6 +475,141 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertTrue(window._fit_details["fitted"])
         self.assertEqual(window._fit_details["fit_kind"], XAS_L23_BASELINE_TYPE)
         self.assertLess(float(np.nanmedian(np.abs(window._baseline - y))), 0.1)
+
+    def test_fitted_baselines_do_not_depend_on_the_unit(self) -> None:
+        # In A (1e-10) and for 1e9 counts Manual > Fit and the automatic XAS
+        # baseline stayed near the start, "fitted" (2026-12-13).
+        x = np.linspace(700.0, 740.0, 161)
+        gauss = 10.0 + 50.0 * np.exp(-(((x - 722.0) / 6.0) ** 2))
+        step = xas_l23_background(x, 0.2, 0.002, 5.0, 708.0, 13.0, 0.8)
+        for unit in (1e-12, 1e-10, 1.0, 1e9):
+            with self.subTest(unit=unit):
+                window = BaselineSubtractionWindow(x, gauss * unit, source_name="s")
+                self.addCleanup(window.close)
+                window.mode_tabs.setCurrentIndex(1)  # Manual
+                window.cmb_manual_type.setCurrentText("gauss")
+                window._fit_manual_baseline()
+                np.testing.assert_allclose(window._baseline / unit, gauss, rtol=1e-6)
+                low, height, center, width = window._fit_details["coefficients"]
+                np.testing.assert_allclose(
+                    [low / unit, height / unit, center, width], [10.0, 50.0, 722.0, 6.0], rtol=1e-6
+                )
+                baseline, _details = automatic_fit_baseline(
+                    x, step * unit, kind=XAS_L23_BASELINE_TYPE, iterations=1
+                )
+                np.testing.assert_allclose(baseline / unit, step, rtol=1e-3)
+
+    def test_automatic_baselines_give_the_curve_they_are_named_after(self) -> None:
+        # The Hill curve had a 1 too many in its denominator and missed every
+        # one; exp and power only fitted those that fall, or rise (2026-12-13).
+        x = np.linspace(10.0, 110.0, 201)
+        t = (x - 10.0) / 100.0
+        peak = 40.0 * np.exp(-(((t - 0.6) / 0.02) ** 2))
+        for kind, shape in (
+            ("hillequation", t**3 / (t**3 + 0.3**3)),
+            ("hillequation", t**4 / (t**4 + 0.17**4)),
+            ("exp", np.exp(-3.0 * t)),
+            ("power", t**2),
+        ):
+            for height in (50.0, -50.0):  # rising and falling, or the reverse
+                with self.subTest(kind=kind, height=height):
+                    curve = 60.0 + height * shape
+                    baseline, _details = automatic_fit_baseline(x, curve, kind=kind)
+                    np.testing.assert_allclose(baseline, curve, atol=0.01)
+                    baseline, _details = automatic_fit_baseline(x, curve + peak, kind=kind)
+                    np.testing.assert_allclose(baseline, curve, atol=0.5)
+
+    def test_the_automatic_baseline_goes_on_for_small_numbers(self) -> None:
+        # A change of less than 1e-10 counted as none: in A it stopped early.
+        x = np.linspace(0.0, 10.0, 201)
+        y = 2.0 + 0.1 * x + np.exp(-(((x - 4.0) / 0.5) ** 2))
+        expected, details = automatic_fit_baseline(x, y, kind="poly", degree=1)
+        baseline, small = automatic_fit_baseline(x, y * 1e-11, kind="poly", degree=1)
+        self.assertEqual(small["iterations"], details["iterations"])
+        np.testing.assert_allclose(baseline / 1e-11, expected, rtol=1e-9)
+
+    def test_remove_last_takes_the_node_added_last(self) -> None:
+        # It took the one furthest to the right (2026-12-13).
+        x = np.linspace(80.0, 92.0, 121)
+        window = BaselineSubtractionWindow(x, 200.0 + 10.0 * (x - 80.0), source_name="s")
+        self.addCleanup(dispose, window)
+        window.show()
+        window.btn_add_node.setChecked(True)
+        view = window.plot_widget.plotItem.vb
+        start = window._nodes[:, 0].tolist()
+
+        def add(position: float) -> None:
+            event = Mock()
+            event.button.return_value = Qt.MouseButton.LeftButton
+            event.modifiers.return_value = Qt.KeyboardModifier.NoModifier
+            event.scenePos.return_value = view.mapViewToScene(QPointF(position, 250.0))
+            window._plot_mouse_clicked(event)
+
+        for position in (85.05, 82.03):
+            add(position)
+        self.assertEqual(len(window._nodes), len(start) + 2)
+        # The one added last is moved, and stays the last.
+        index = int(np.argmin(np.abs(window._nodes[:, 0] - 82.03)))
+        window._node_items[index].setPos(83.03, 260.0)
+        window.btn_remove_last.click()
+        left = window._nodes[:, 0]
+        self.assertFalse(np.any(np.abs(left - 83.03) < 0.01))
+        self.assertTrue(np.any(np.abs(left - 85.05) < 0.02))
+        window.btn_remove_last.click()
+        np.testing.assert_allclose(window._nodes[:, 0], start)
+        window.btn_remove_last.click()  # none added is left: the one on the right
+        np.testing.assert_allclose(window._nodes[:, 0], start[:-1])
+
+    def test_the_corners_of_the_hull_on_a_falling_axis(self) -> None:
+        # Binding energies from high to low: the nodes were given heights
+        # from elsewhere on the baseline (2026-12-13).
+        x = np.arange(6.0)
+        y = np.array([2.0, 1.0, 8.0, 0.0, 9.0, 5.0])
+        corners = [[0.0, 2.0], [1.0, 1.0], [3.0, 0.0], [5.0, 5.0]]
+        for way in (1, -1):
+            with self.subTest(way=way):
+                baseline, nodes = hull_baseline(x[::way], y[::way])
+                np.testing.assert_allclose(nodes, corners)
+                np.testing.assert_allclose(baseline[::way], [2.0, 1.0, 0.5, 0.0, 2.5, 5.0])
+                window = BaselineSubtractionWindow(x[::way], y[::way], source_name="s")
+                self.addCleanup(window.close)
+                window.mode_tabs.setCurrentIndex(0)  # Auto: the arc hull
+                hull = window._baseline.copy()
+                window.mode_tabs.setCurrentIndex(2)  # Nodes: on its corners
+                window.cmb_method.setCurrentIndex(window.cmb_method.findData("linear"))
+                np.testing.assert_allclose(window._baseline, hull)
+
+    def test_polynomial_baselines_of_every_order_the_boxes_offer(self) -> None:
+        # On energies around 1400 eV order 5 and above missed by a third of
+        # the curve: the powers of x were rounded (2026-12-13).
+        x = np.linspace(1395.0, 1410.0, 151)
+        u = (x - 1402.5) / 7.5
+        for degree in (1, 5, 9):
+            y = 100.0 + 50.0 * u + 20.0 * np.cos(degree * np.arccos(np.clip(u, -1.0, 1.0)))  # Chebyshev's
+            with self.subTest(degree=degree):
+                nodes = np.column_stack([x[::10], y[::10]])
+                np.testing.assert_allclose(
+                    interpolate_baseline(x, nodes, method="polynomial", degree=degree), y, atol=1e-6
+                )
+                window = BaselineSubtractionWindow(x, y, source_name="s")
+                self.addCleanup(window.close)
+                window.mode_tabs.setCurrentIndex(1)  # Manual
+                window.cmb_manual_type.setCurrentText("poly")
+                window.spin_manual_degree.setValue(degree)
+                window._fit_manual_baseline()
+                np.testing.assert_allclose(window._baseline, y, atol=1e-6)
+                self.assertEqual(len(window._fit_details["coefficients"]), degree + 1)
+
+    def test_the_coefficients_of_a_polynomial_baseline_are_those_of_x(self) -> None:
+        x = np.linspace(80.0, 92.0, 121)
+        window = BaselineSubtractionWindow(x, 3.0 - 2.0 * x + 0.5 * x**2, source_name="s")
+        self.addCleanup(window.close)
+        window.mode_tabs.setCurrentIndex(1)  # Manual
+        window.cmb_manual_type.setCurrentText("poly")
+        window.spin_manual_degree.setValue(3)
+        window._fit_manual_baseline()
+        # x³, x², x and 1, as saved before.
+        np.testing.assert_allclose(window._fit_details["coefficients"], [0.0, 0.5, -2.0, 3.0], atol=1e-6)
 
     def test_browser_profile_mime_payload_is_accepted(self) -> None:
         mime = QMimeData()

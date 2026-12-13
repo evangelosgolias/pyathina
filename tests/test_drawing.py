@@ -466,6 +466,16 @@ class LayerTests(unittest.TestCase):
         self.assertFalse(self.layer.polygon_in_progress())
         self.assertEqual(len(self.layer.records()), 3)
 
+    def test_a_polygon_on_an_image_of_nanometres_in_metres(self) -> None:
+        # Its corners were all taken for one, and the polygon went away.
+        self.zoom((0.0, 1e-8), (0.0, 1e-8))
+        corners = ((50, 50), (150, 50), (150, 150))
+        self.layer.set_tool("polygon")
+        for corner in (corners[0], corners[1], corners[1], corners[2]):
+            click(self.layer.canvas, corner)  # the second one twice
+        self.assertTrue(self.layer.finish_polygon())
+        self.assertEqual(self.screen(self.layer.records()[-1]["id"]), list(corners))
+
     # ----------------------------------------------------------- select
     def test_drag_moves_and_handles_resize(self) -> None:
         rect = self.add("rectangle", (50, 60), (150, 120))

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -111,13 +112,41 @@ class _State:
 
 @dataclass
 class _SetFit:
-    """The last fit of a spectrum of a set (or why it failed)."""
+    """What the window keeps of a spectrum of a set: its last fit (or why
+    it failed) with the axis and the normalization it was made on; without
+    a fit, those it was last shown with."""
 
     name: str
     result: pf.FitResult | None
     error: str = ""
     offset: float = 0.0  # what Calibrate added to its energies
     normalized: bool = False
+    axis: str = "binding"
+    regions: dict = field(default_factory=dict)
+    # What calibrations had moved its dataset's axis by.
+    axis_shift: float = 0.0
+
+    def moved(self, delta: float) -> _SetFit:
+        """The same on energies moved by ``delta``."""
+        return replace(
+            self,
+            result=None if self.result is None else _moved_fit(self.result, delta),
+            regions=_moved_regions(self.regions, delta),
+        )
+
+
+def _moved_fit(result: pf.FitResult, delta: float) -> pf.FitResult:
+    """A fit on energies moved by ``delta``."""
+    return replace(
+        result,
+        model=ec.shift_model(result.model, delta),
+        x=np.asarray(result.x) + delta,
+        evaluation=replace(result.evaluation, x=np.asarray(result.evaluation.x) + delta),
+    )
+
+
+def _moved_regions(regions: dict, delta: float) -> dict:
+    return {key: tuple(float(value) + delta for value in region) for key, region in regions.items()}
 
 
 def guess_axis_mode(x_label: str) -> str:
@@ -139,10 +168,21 @@ def _fmt(number, digits: int = 6) -> str:
     return f"{float(number):.{digits}g}"
 
 
+def _fmt_fitted(value, error) -> tuple[str, str]:
+    """A value and its ±: the ± in two digits, the value with as many
+    decimals. "—" when the data do not determine it, "" when it was not
+    fitted."""
+    if error is None:
+        return _fmt(value), ""
+    if not np.isfinite(error) or error < 1e-6:  # (no noise, or an axis in m)
+        return _fmt(value), _fmt(error, 2)
+    decimals = max(0, 1 - int(f"{error:.1e}".split("e")[1]))
+    return f"{value:.{decimals}f}", f"{error:.{decimals}f}"
+
+
 def _fmt_error(value, error) -> str:
-    if error is None or not np.isfinite(error):
-        return _fmt(value)
-    return f"{_fmt(value)} ± {_fmt(error, 2)}"
+    """The value with its ±, if it was fitted."""
+    return " ± ".join(text for text in _fmt_fitted(value, error) if text)
 
 
 class _ParameterRow:
@@ -168,6 +208,12 @@ class _ParameterRow:
     def set_visible(self, visible: bool) -> None:
         for widget in (self.label, self.spin, self.fix, self.error):
             widget.setVisible(visible)
+
+    def set_step(self, step: float) -> None:
+        """The arrows' step, with the decimals that values of its size need
+        (a height of 1e-10 A showed as 0)."""
+        self.spin.setDecimals(max(9, 5 - math.floor(math.log10(step))))
+        self.spin.setSingleStep(step)
 
 
 class ComponentCard(QFrame):
@@ -279,7 +325,7 @@ class ComponentCard(QFrame):
                 row.label.setText(pf.parameter_label(component.shape, name))
                 holder = pf.owner(model, component, name)
                 parameter = getattr(holder, name)
-                row.spin.setSingleStep(steps.get(name, 0.1))
+                row.set_step(steps.get(name, 0.1))
                 row.spin.setValue(float(parameter.value))
                 shared = linked and name in pf.WIDTH_PARAMETERS
                 row.spin.setEnabled(not shared)
@@ -829,6 +875,7 @@ class PeakFitWindow(QMainWindow):
         self.range_region.setToolTip("The fit range: drag its edges")
         self.plot.addItem(self.range_region)
         self.range_region.sigRegionChanged.connect(self._range_changed)
+        self.range_region.sigRegionChangeFinished.connect(self._handle_released)
         self.pre_region = pg.LinearRegionItem(
             values=self._norm_regions["pre"], brush=pg.mkBrush(47, 109, 181, 35),
             pen=pg.mkPen("#2f6db5", width=1.2),
@@ -976,6 +1023,12 @@ class PeakFitWindow(QMainWindow):
         """Show a kept state: the model as it was, on the axis and the
         (normalized or measured) data it was made for."""
         if state.energy_shift != self._energy_shift:
+            kept = self._set_fits.get(self.member_id)
+            if kept is not None:  # its fit as well, if the model was changed since
+                self._set_fits[self.member_id] = replace(
+                    kept.moved(state.energy_shift - self._energy_shift),
+                    axis_shift=self._dataset_axis_now(),
+                )
             self._energy_shift = float(state.energy_shift)
             self._x_raw = self._x_measured + self._energy_shift
             self._x = self._x_raw
@@ -1026,9 +1079,12 @@ class PeakFitWindow(QMainWindow):
         self._dataset_base = self._dataset_axis_now()
 
     def _dataset_axis_now(self) -> float:
-        if self.dataset_axis_shift is None or not self.dataset_id:
+        return self._axis_shift_of(self.dataset_id)
+
+    def _axis_shift_of(self, dataset_id: str | None) -> float:
+        if self.dataset_axis_shift is None or not dataset_id:
             return 0.0
-        return float(self.dataset_axis_shift(self.dataset_id))
+        return float(self.dataset_axis_shift(dataset_id))
 
     def shift_energies(self, delta: float, *, calibration: int | None = None) -> None:
         """Move the spectrum's energies by ``delta`` (eV), the model, the
@@ -1042,19 +1098,8 @@ class PeakFitWindow(QMainWindow):
         self._snapshot()
         state.model = ec.shift_model(state.model, delta)
         if state.result is not None:
-            state.result = replace(
-                state.result,
-                model=ec.shift_model(state.result.model, delta),
-                x=np.asarray(state.result.x) + delta,
-                evaluation=replace(
-                    state.result.evaluation,
-                    x=np.asarray(state.result.evaluation.x) + delta,
-                ),
-            )
-        state.regions = {
-            key: tuple(float(value) + delta for value in region)
-            for key, region in state.regions.items()
-        }
+            state.result = _moved_fit(state.result, delta)
+        state.regions = _moved_regions(state.regions, delta)
         state.energy_shift = self._energy_shift + delta
         if calibration is not None:
             state.calibration = int(calibration)
@@ -1075,15 +1120,30 @@ class PeakFitWindow(QMainWindow):
 
     def map_model(self) -> pf.FitModel | None:
         """The model to fit in every pixel: the window's, on the fit range
-        shown; None before a fit."""
+        shown; None before a fit. It starts the pixels, which are not
+        normalized, in the unit the spectrum was measured in."""
         if self.result is None or not self.model.components:
             return None
         model = self.model.copy()
         model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
+        if self._normalization is not None:
+            # measured = step · normalized + the pre-edge line (or level)
+            step = float(self._normalization["edge_step"])
+            slope, level = self._normalization.get(
+                "pre_line", (0.0, self._normalization.get("pre_level", 0.0))
+            )
+            for component in model.components:
+                component.height.value *= step
+            left = pf._x_left(model, self._x)
+            model.offset.value = step * model.offset.value + level + slope * left
+            model.slope.value = step * model.slope.value + slope
         return model
 
     def line_positions(self) -> list[tuple[str, float, float | None]]:
-        """(name, position, error) of each peak (not the steps)."""
+        """(name, position, error) of each fitted peak (not the steps);
+        none before a fit, or when the model was changed since."""
+        if not self._fitted:
+            return []
         return [
             (component.name, float(component.position.value), component.position.error)
             for component in self.model.components
@@ -1110,6 +1170,7 @@ class PeakFitWindow(QMainWindow):
         for component in self.model.components:
             for name in ("position", "height", "fwhm_g", "fwhm_l", "asymmetry", "splitting", "ratio"):
                 getattr(component, name).error = None
+            component.partner_error = None
         for name in ("offset", "slope", "shirley"):
             getattr(self.model, name).error = None
 
@@ -1297,7 +1358,7 @@ class PeakFitWindow(QMainWindow):
             parameter = getattr(self.model, name)
             row.set_visible(name in used)
             with signals_blocked(row.spin, row.fix):
-                row.spin.setSingleStep(steps[name])
+                row.set_step(steps[name])
                 row.spin.setValue(float(parameter.value))
                 row.fix.setChecked(bool(parameter.fixed))
             row.error.setText("" if parameter.error is None else f"± {_fmt(parameter.error, 2)}")
@@ -1685,21 +1746,19 @@ class PeakFitWindow(QMainWindow):
             return
         self._snapshot()
         template = pf.model_from_record(record)
-        self.model.components = template.components
-        self.model.background = template.background
+        state = self._state()
+        state.fitted = False
+        state.model.components = template.components
+        state.model.background = template.background
         for key in ("offset", "slope", "shirley"):
-            setattr(self.model, key, getattr(template, key))
+            setattr(state.model, key, getattr(template, key))
+        if template.edge_steps is not None:
+            state.model.edge_steps = template.edge_steps
         mode = record.get("axis")
-        if mode in AXIS_MODES and mode != self.axis_mode():
-            self.model.binding_energy = mode == "binding"
-            self._show_axis_mode(mode)
-            if mode != "xas" and self._normalization is not None:
-                with signals_blocked(self.chk_normalize):
-                    self.chk_normalize.setChecked(False)
-                self._normalize_data(False)
-                self._update_normalization_widgets()
-        self._sync_model_widgets()
-        self._rebuild_cards()
+        if mode in AXIS_MODES and mode != state.axis:
+            state.model.binding_energy = mode == "binding"
+            state.axis = mode
+        self._restore(state)  # normalizes as its background says
         self._model_edited()
 
     def _xas_template(self, edge_set: str) -> None:
@@ -1750,6 +1809,11 @@ class PeakFitWindow(QMainWindow):
         self._model_edited()
 
     # ---------------------------------------------------------------- fit
+    def fit_key(self) -> str:
+        """Names the fit of the spectrum shown: the window may fit several,
+        those of a set."""
+        return f"{self.fit_id}:{self.dataset_id or ''}"
+
     def run_fit(self) -> pf.FitResult | None:
         self.model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if not self.model.components and self.model.background in ("none",):
@@ -1812,8 +1876,10 @@ class PeakFitWindow(QMainWindow):
 
     def _load_spectrum(self, spectrum: SetSpectrum) -> None:
         """Show another spectrum: the model goes along (or its own last
-        fit comes back), the normalization is made again on it; the steps
-        of Undo belong to the spectrum left."""
+        fit comes back), the normalization is made again on it. One shown
+        or fitted before is on its own axis, normalization and energy
+        shift, a new one on those shown now. The steps of Undo belong to
+        the spectrum left."""
         x = np.asarray(spectrum.x, dtype=np.float64).reshape(-1)
         y = np.asarray(spectrum.y, dtype=np.float64).reshape(-1)
         if x.shape != y.shape:
@@ -1823,16 +1889,24 @@ class PeakFitWindow(QMainWindow):
         x, y = x[keep][order], y[keep][order]
         if x.size < 4:
             raise ValueError(f"{spectrum.name}: the spectrum needs at least four points to fit.")
-        self._keep_member_fit()
-        stored = self._set_fits.get(spectrum.item_id)
-        offset = stored.offset if stored is not None else 0.0
+        self._leave_member()
+        stored = self._kept(spectrum.item_id)
+        fit = stored.result if stored is not None else None
+        if fit is None:
+            self._clear_errors()
+        state = _State(
+            model=self.model if fit is None else fit.model,
+            fitted=fit is not None,
+            result=fit,
+            axis=self._axis_mode if fit is None else stored.axis,
+            normalized=self._normalization is not None if fit is None else stored.normalized,
+            regions=self._norm_regions if stored is None else stored.regions,
+            energy_shift=stored.offset if stored is not None else 0.0,
+        )
         self._x_measured = x
-        self._energy_shift = offset
-        self._calibration = 0
-        self._x_raw = x + offset
-        self._y_raw = y
-        self._x = self._x_raw
-        self._y = self._y_raw
+        self._energy_shift = state.energy_shift
+        self._x_raw = self._x = x + state.energy_shift
+        self._y_raw = self._y = y
         self.source_name = str(spectrum.name)
         self.setWindowTitle(f"Peak fitting — {self.source_name}")
         self._x_label = str(spectrum.x_label)
@@ -1846,45 +1920,56 @@ class PeakFitWindow(QMainWindow):
         self.dataset_note = ""
         self._dataset_base = self._dataset_axis_now()  # its axis as it is now
         self.member_id = str(spectrum.item_id)
+        self._restore(state)
+        if stored is not None and fit is None:
+            # The model that came along is put on its axis and normalization.
+            self.set_axis_mode(stored.axis)
+            self.set_normalized(stored.normalized)
         self._undo.clear()
         self._redo.clear()
-        if stored is not None and stored.result is not None:
-            self.model = stored.result.model.copy()
-            self.result = stored.result
-            self._fitted = True
-        else:
-            self.model = self.model.copy()
-            self.result = None
-            self._fitted = False
-            self._clear_errors()
-        error = self._normalize_data(self._normalization is not None)
-        with signals_blocked(self.chk_normalize):
-            self.chk_normalize.setChecked(self._normalization is not None)
-        self._update_normalization_widgets()
-        if error:
-            self.lbl_norm.setText(error)
-        self.plot.setLabel(
-            "left", "Normalized" if self._normalization is not None else self._y_label
-        )
-        self._sync_model_widgets()
-        self._rebuild_cards()
         self._update_history_buttons()
-        self.refresh()
         self.plot.autoRange()
         self._refresh_set_results()
-        self.fit_changed.emit()
+
+    def _set_entry(self, result: pf.FitResult | None, error: str = "") -> _SetFit:
+        return _SetFit(
+            name=self.source_name,
+            result=result,
+            error=error,
+            offset=self.spectrum_offset(),
+            normalized=self._normalization is not None,
+            axis=self._axis_mode,
+            regions=dict(self._norm_regions),
+            axis_shift=self._dataset_axis_now(),
+        )
+
+    def _kept(self, item_id: str) -> _SetFit | None:
+        """What is kept of a spectrum of a set, on its dataset's axis as it
+        is now (it may have been calibrated since)."""
+        entry = self._set_fits.get(item_id)
+        if entry is None:
+            return None
+        return entry.moved(self._axis_shift_of(item_id) - entry.axis_shift)
 
     def _keep_member_fit(self) -> None:
         """Remember the fit of the spectrum of the set shown (its last)."""
         if self.member_id is None or not self._fitted or self.result is None:
             return
-        self._set_fits[self.member_id] = _SetFit(
-            name=self.source_name,
-            result=self.result,
-            offset=self.spectrum_offset(),
-            normalized=self._normalization is not None,
-        )
+        self._set_fits[self.member_id] = self._set_entry(self.result)
         self._refresh_set_results()
+
+    def _leave_member(self) -> None:
+        """Remember what belongs to the spectrum of the set shown, as
+        another one is shown next."""
+        if self.member_id is None:
+            return
+        self._keep_member_fit()
+        entry = self._set_fits.get(self.member_id)
+        if entry is None or entry.result is None:
+            entry = self._set_entry(None, entry.error if entry is not None else "")
+        self._set_fits[self.member_id] = replace(
+            entry, offset=self.spectrum_offset(), axis_shift=self._dataset_axis_now()
+        )
 
     def fit_set(self) -> int:
         """Fit every spectrum of the set, each from the model shown (its
@@ -1900,6 +1985,7 @@ class PeakFitWindow(QMainWindow):
             self.lbl_stats.setText("Add a component first.")
             return 0
         normalized = self._normalization is not None
+        made_on = self._axis_mode, dict(self._norm_regions)
         shown = self.member_id
         fitted = 0
 
@@ -1908,6 +1994,7 @@ class PeakFitWindow(QMainWindow):
             name = spectrum_set.name_of(item_id)
             stored = self._set_fits.get(item_id)
             offset = stored.offset if stored is not None else 0.0
+            error = ""
             try:
                 if item_id == shown:
                     x, y = self._x, self._y
@@ -1923,11 +2010,12 @@ class PeakFitWindow(QMainWindow):
                     if normalized:
                         y, _details = self._normalized(x, y)
                 result = pf.fit_model(start, x, y)
+                fitted += 1
             except ValueError as exc:
-                self._set_fits[item_id] = _SetFit(name, None, str(exc), offset, normalized)
-                return
-            self._set_fits[item_id] = _SetFit(name, result, "", offset, normalized)
-            fitted += 1
+                result, error = None, str(exc)
+            self._set_fits[item_id] = _SetFit(
+                name, result, error, offset, normalized, *made_on, self._axis_shift_of(item_id)
+            )
 
         self.set_bar.set_busy(True)
         try:
@@ -1971,7 +2059,7 @@ class PeakFitWindow(QMainWindow):
         tables: dict[str, dict[str, dict]] = {}
         lines: list[str] = []
         for item_id in spectrum_set.members:
-            entry = self._set_fits.get(item_id)
+            entry = self._kept(item_id)
             if entry is None or entry.result is None:
                 continue
             tables[item_id] = labelled(pf.component_table(entry.result.model))
@@ -1984,9 +2072,9 @@ class PeakFitWindow(QMainWindow):
         header += ["RSE", "R²", "Note"]
         rows = []
         for item_id, name in zip(spectrum_set.members, spectrum_set.names):
-            entry = self._set_fits.get(item_id)
+            entry = self._kept(item_id)
             if entry is None or entry.result is None:
-                note = entry.error if entry is not None else "not fitted"
+                note = (entry.error if entry is not None else "") or "not fitted"
                 rows.append((item_id, [name] + [""] * (5 * len(lines) + 2) + [note]))
                 continue
             by_name = tables[item_id]
@@ -1997,9 +2085,13 @@ class PeakFitWindow(QMainWindow):
                     cells += [""] * 5
                     continue
                 percent = row["area_percent"]
+                position, error = _fmt_fitted(row["position"], row["position_error"])
+                if exact:
+                    position = number(row["position"])
+                    error = number(row["position_error"], 2) or error
                 cells += [
-                    number(row["position"]),
-                    number(row["position_error"], 2),
+                    position,
+                    error,
                     number(row["fwhm"], 4),
                     number(row["area"]),
                     "" if percent is None else (
@@ -2105,6 +2197,7 @@ class PeakFitWindow(QMainWindow):
 
     def refresh(self) -> None:
         """Draw the model (or the last fit) and fill the table."""
+        self._refresh_timer.stop()
         self.data_item.setData(self._x, self._y)
         if self.model.background == "edge_steps" and self.model.edge_steps is not None:
             try:
@@ -2114,9 +2207,16 @@ class PeakFitWindow(QMainWindow):
         self._place_edge_handles()
         x_fit, _y_fit = pf.in_range(self.model, self._x, self._y)
         if x_fit.size < 2:
-            self.fit_item.setData([], [])
-            self.background_item.setData([], [])
-            self.residual_item.setData([], [])
+            # Not what was drawn before, maybe of another spectrum.
+            self._evaluation = None
+            lines = [curve for curve, _fill, _label in self._line_items]
+            for curve in (self.fit_item, self.background_item, self.residual_item, *lines):
+                curve.setData([], [])
+            for _curve, _fill, label in self._line_items:
+                label.setText("")
+            self.table.setRowCount(0)
+            self.lbl_stats.setText("The fit range holds fewer than two points.")
+            self._refresh_background_rows()
             return
         fixed = None
         if self.model.background in pf.DATA_BACKGROUNDS:
@@ -2256,6 +2356,9 @@ class PeakFitWindow(QMainWindow):
         self.residual_plot.setVisible(bool(on))
 
     def _range_changed(self) -> None:
+        if not self._handle_drag_saved:  # the whole drag is one step
+            self._snapshot()
+            self._handle_drag_saved = True
         self.model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         self._model_edited()
 
@@ -2291,7 +2394,13 @@ class PeakFitWindow(QMainWindow):
             ])
         return rows
 
+    def _finish_refresh(self) -> None:
+        """Draw a change made just before now: it is copied and exported."""
+        if self._refresh_timer.isActive():
+            self.refresh()
+
     def copy_table(self) -> None:
+        self._finish_refresh()
         QApplication.clipboard().setText(
             "\n".join("\t".join(row) for row in self.table_rows())
         )
@@ -2316,6 +2425,7 @@ class PeakFitWindow(QMainWindow):
         return curves
 
     def export_csv(self, path) -> None:
+        self._finish_refresh()
         path = Path(path)
         curves = self.curves()
         with path.open("w", newline="", encoding="utf-8") as handle:
@@ -2350,6 +2460,7 @@ class PeakFitWindow(QMainWindow):
         record = pf.fit_record(
             self.result, source=self.source_name, normalization=self._normalization
         )
+        record["fit_id"] = self.fit_key()
         if self.photon_energy is not None:
             record["photon_energy"] = self.photon_energy
         if self._energy_shift:

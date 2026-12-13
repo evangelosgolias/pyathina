@@ -20,6 +20,8 @@ Quick: XMC(L)D
 2. Press **X**, or **XMC(L)D**. Choose which image is **w1** and which is
    **w2**.
 3. The result ``xmcd`` (``xmcd3d`` for stacks) appears in the current folder.
+   Stacks are combined layer by layer; of two energy scans in opposite
+   directions, w2 is turned round, so that each layer is one energy.
 
 A **two-layer stack** works too: bring its window to the front and press
 **X** — layer 0 is w1, layer 1 is w2, the result is ``<name>_xmcd``.
@@ -38,7 +40,9 @@ Align and scale before saving. Needs two single images.
    Select two images and press **Shift+X**.
 
 1. **Factor** — scales w2: (w1 − f·w2) / (w1 + f·w2).
-2. **Drift px** — the arrow keys move w2 by this many pixels.
+2. **Drift px** — the arrow keys move w2 by this many pixels, as you see it.
+   In a number field they move the cursor or step the value: type the number
+   and press Return, and they move w2 again.
 3. **Stats** — mean, spread and RMS of w1, w2 and the result (inside the
    ROI if you draw one).
 4. **Save XMCD** — saves the result with factor, drift and statistics.

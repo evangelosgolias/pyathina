@@ -158,6 +158,8 @@ class ColorTests(unittest.TestCase):
 class WindowTests(MainWindowTestCase):
     """The angle histogram in the application."""
 
+    CLEAR_SETTINGS = ("angle_histogram",)  # the bin width of the test before
+
     def setUp(self) -> None:
         super().setUp()
         rng = np.random.default_rng(5)
@@ -291,6 +293,27 @@ class WindowTests(MainWindowTestCase):
         keep = np.isfinite(self.layers[0]) & (self.amplitude >= 0.5)
         self.assertEqual(histogram.histogram.total, int(keep.sum()))
 
+    def test_only_where_a_map_stored_from_high_to_low_y(self) -> None:
+        # The image has 45° above y = 20, where this map is 1; its rows are
+        # stored the other way round.
+        y = np.arange(30.0)
+        angle = np.where(y > 20, 45.0, -45.0)[:, None] * np.ones((1, 40))
+        item_id = self.window.add_stack_to_experiment(ImageStack(angle[None], name="two"))
+        high = np.where(y > 20, 1.0, 0.0)[:, None] * np.ones((1, 40))
+        map_id = self.window.add_stack_to_experiment(
+            ImageStack(high[None, ::-1], name="turned").with_linear_axis_ranges(y_range=(29.0, 0.0))
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+        histogram = self.open_histogram()
+        histogram._fill_only_where()
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(map_id))
+        histogram.spin_threshold.setValue(0.5)
+        histogram.refresh()
+        counted = histogram.histogram
+        self.assertEqual(counted.total, 9 * 40)
+        self.assertEqual(list(counted.centers[counted.counts > 0]), [47.5])
+
     def test_it_follows_the_active_window_and_waits_when_none_is_left(self) -> None:
         histogram = self.open_histogram()
         self.window.display_experiment_item(self.amp_id)
@@ -382,6 +405,35 @@ class WindowTests(MainWindowTestCase):
         self.settle()
         self.assertEqual(histogram.series_windows, [])
 
+    def test_the_phase_of_complex_values(self) -> None:
+        # Layers of one phase each. Guessed from their values, small phases
+        # were read as degrees, and only once, when the window was clicked.
+        phases = np.radians([22.0, 62.0, 102.0])
+        stack = ImageStack(np.exp(1j * phases)[:, None, None] * np.ones((3, 8, 9)), name="psi")
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        histogram = self.open_histogram()
+        self.assertIs(histogram.target, display)
+
+        def angles(counted) -> list[float]:
+            return list(counted.centers[counted.counts > 0])
+
+        display.set_complex_view("phase")
+        histogram.refresh()
+        self.assertEqual(histogram.unit, "radians")
+        self.assertEqual(angles(histogram.histogram), [22.5])
+        display.set_phase_degrees(True)
+        display.set_frame(1)
+        histogram.refresh()
+        self.assertEqual(histogram.unit, "degrees")
+        self.assertEqual(angles(histogram.histogram), [62.5])
+        # One rose per layer stopped with an error on complex values.
+        histogram.show_layer_series()
+        series = histogram.series_windows[-1]
+        self.assertEqual([angles(counted) for _, counted in series.entries], [[22.5], [62.5], [102.5]])
+
     def test_dataset_series_needs_two_selected(self) -> None:
         histogram = self.open_histogram()
         with patch.object(
@@ -442,6 +494,18 @@ class WindowTests(MainWindowTestCase):
         self.assertEqual(rows[0], ["angle_deg", "count", "percent"])
         self.assertEqual(len(rows) - 1, histogram.histogram.bins)
         self.assertEqual(sum(int(row[1]) for row in rows[1:]), histogram.histogram.total)
+
+    def test_a_change_made_just_before_is_saved(self) -> None:
+        # Redrawn 30 ms after it: Save as profile stored the histogram from
+        # before, with the new setting in its record (2026-12-13).
+        histogram = self.open_histogram()
+        histogram.spin_bin.setValue(30.0)
+        histogram.save_as_profile()
+        (saved,) = (item for item in self.window.experiment.items() if item.profile is not None)
+        self.assertEqual(saved.profile.size, 6)  # 180° in wedges of 30°
+        self.assertEqual(
+            saved.profile.attrs["pyathina_analysis"]["parameters"]["bin_width_degrees"], 30.0
+        )
 
     def test_options_are_remembered(self) -> None:
         histogram = self.open_histogram()

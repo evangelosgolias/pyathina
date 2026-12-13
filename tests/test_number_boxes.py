@@ -1,0 +1,232 @@
+"""What is typed into a number box counts for the button pressed next, and a
+comma is the decimal point (both 2026-12-13): toolbar buttons do not take the
+focus, so Run fit, Save and Subtract went on with the number from before, and
+3,67 became 367."""
+
+from __future__ import annotations
+
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+from PyQt6.QtCore import QLocale, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QDoubleSpinBox, QSpinBox, QVBoxLayout, QWidget
+
+from pyathina import number_boxes
+from pyathina.baseline import BaselineSubtractionWindow
+from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
+from pyathina.peak_fit_window import PeakFitWindow
+from pyathina.sum_rules import SUM_RULES_METADATA_KEY
+from pyathina.sum_rules_window import SumRulesWindow
+from pyathina.toolbar import ToolButton
+from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.xps_background import XPSBackgroundSubtractionWindow
+from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
+from tests.test_sum_rules import fe_spectra
+
+LEFT = Qt.MouseButton.LeftButton
+
+
+class _Case(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        number_boxes.install()  # as main() and the main window do
+
+    def show(self, window):
+        self.addCleanup(dispose, window)
+        window.show()
+        window.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(window))
+        return window
+
+    def type_into(self, box, text: str) -> None:
+        box.setFocus()
+        self.assertIs(QApplication.focusWidget(), box)
+        box.selectAll()
+        QTest.keyClicks(box, text)
+
+
+class BoxTests(_Case):
+    def setUp(self) -> None:
+        self.window = QWidget()
+        layout = QVBoxLayout(self.window)
+        self.button = ToolButton("Save", "save")
+        self.plain, self.compact, self.whole = QDoubleSpinBox(), CompactDoubleSpinBox(), QSpinBox()
+        self.changes = []
+        for widget in (self.button, self.plain, self.compact, self.whole):
+            layout.addWidget(widget)
+        for box in (self.plain, self.compact, self.whole):
+            box.setRange(-10000, 10000)
+            box.setKeyboardTracking(False)
+            box.valueChanged.connect(self.changes.append)
+        self.plain.setDecimals(3)
+        self.compact.setDecimals(12)
+        self.show(self.window)
+
+    def test_a_press_elsewhere_takes_what_was_typed(self) -> None:
+        for box, text, value in ((self.plain, "3.67", 3.67), (self.compact, "2e-5", 2e-5), (self.whole, "12", 12)):
+            with self.subTest(box=type(box).__name__):
+                self.changes.clear()
+                self.type_into(box, text)
+                QTest.mousePress(box.lineEdit(), LEFT)  # in the box: still typing
+                self.assertEqual(self.changes, [])
+                QTest.mousePress(self.button, LEFT)
+                self.assertEqual(box.value(), value)
+                self.assertEqual(self.changes, [value])
+                self.assertIs(QApplication.focusWidget(), box)
+                self.assertFalse(box.lineEdit().hasSelectedText())
+
+    def test_a_number_not_typed_or_not_finished_stays(self) -> None:
+        self.compact.setValue(1.234567891123)  # shown with 8 digits
+        self.changes.clear()
+        self.compact.setFocus()
+        QTest.mousePress(self.button, LEFT)
+        self.assertEqual(self.compact.value(), 1.234567891123)
+        self.type_into(self.compact, "5e")
+        QTest.mousePress(self.button, LEFT)
+        self.assertEqual(self.compact.value(), 1.234567891123)
+        self.assertEqual(self.compact.text(), "1.2345679")
+        self.assertEqual(self.changes, [])
+
+    def test_a_comma_is_the_decimal_point(self) -> None:
+        self.plain.setSuffix(" a.u.")  # its points are not the number's
+        for box in (self.plain, self.compact):
+            shown = []
+            box.lineEdit().textChanged.connect(shown.append)
+            self.type_into(box, "-3,67")
+            self.assertEqual([text.removesuffix(" a.u.") for text in shown], ["-", "-3", "-3.", "-3.6", "-3.67"])
+            box.interpretText()
+            self.assertEqual(box.value(), -3.67)
+            QApplication.clipboard().setText("12,5")
+            box.selectAll()
+            box.lineEdit().paste()  # as its menu does
+            self.assertTrue(box.text().startswith("12.5"))
+            QTest.mousePress(self.button, LEFT)
+            self.assertEqual(box.value(), 12.5)
+        QApplication.clipboard().setText("1,234.5")  # this one has its point
+        self.plain.selectAll()
+        self.plain.lineEdit().paste()
+        self.plain.interpretText()
+        self.assertEqual(self.plain.value(), 1234.5)
+
+    def test_every_box_uses_the_point(self) -> None:
+        # Whatever the computer's number format: where that has a decimal
+        # comma, 3.67 became 367.
+        self.assertEqual(QLocale().decimalPoint(), ".")
+        self.assertEqual(QLocale(), QLocale.c())
+
+
+class ToolTests(_Case):
+    """Typed, and a button pressed at once: before the 30-45 ms after which a
+    change is drawn."""
+
+    def test_run_fit_by_the_button_and_by_its_keys(self) -> None:
+        x = np.linspace(80.0, 92.0, 121)
+        y = sum(a * np.exp(-(((x - c) / 0.6) ** 2)) for a, c in ((900.0, 84.0), (700.0, 87.67)))
+        for how in ("button", "keys"):
+            with self.subTest(how=how):
+                window = self.show(PeakFitWindow(x, y, source_name="Au", x_label="Binding energy (eV)"))
+                component = window.add_element_line("Au", "4f")
+                box = window.cards[component.uid].rows["splitting"].spin
+                self.type_into(box, "3,67")
+                if how == "button":
+                    QTest.mouseClick(window.btn_fit, LEFT)
+                else:
+                    QTest.keyClick(box, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+                self.assertIsNotNone(window.result)
+                self.assertEqual(window.result.model.components[0].splitting.value, 3.67)
+
+    def test_peak_fitting_copies_and_saves_what_was_typed(self) -> None:
+        x = np.linspace(0.0, 10.0, 101)
+        window = self.show(PeakFitWindow(x, np.exp(-((x - 5.0) ** 2)), source_name="s", x_label="x"))
+        window.set_background("constant")
+        component = window.add_component("gaussian")
+        window.refresh()
+        self.type_into(window.cards[component.uid].rows["position"].spin, "6.25")
+        QTest.mouseClick(window.btn_copy_table, LEFT)
+        self.assertIn("6.25", QApplication.clipboard().text().splitlines()[1])
+        saved = []
+        window.result_ready.connect(saved.extend)
+        component = window.model.components[0]
+        component.position.fixed = True
+        self.type_into(window.cards[component.uid].rows["position"].spin, "4,5")
+        QTest.mouseClick(window.btn_save, LEFT)
+        (energies, fit, _name, details), *_rest = saved
+        self.assertEqual(details[PEAK_FIT_METADATA_KEY]["model"]["components"][0]["position"]["value"], 4.5)
+        self.assertAlmostEqual(float(energies[np.argmax(fit)]), 4.5)
+
+    def test_sum_rules_save_what_was_typed(self) -> None:
+        window = SumRulesWindow()
+        window.set_spectra(*fe_spectra(), names=("plus", "minus"), region_text="")
+        self.show(window)
+        saved = []
+        window.save_requested.connect(saved.append)
+        window.set_holes(3.0)
+        window.refresh()
+        before = dict(window.result.moments)
+        self.type_into(window.spin_holes, "6")  # the moment goes with n_h
+        QTest.mouseClick(window.btn_save, LEFT)
+        record = saved[0][0][3][SUM_RULES_METADATA_KEY]
+        self.assertEqual(record["settings"]["holes"], 6.0)
+        self.assertAlmostEqual(
+            record["moments_mu_b_per_atom"]["orbital"], 2.0 * before["orbital"], places=9
+        )
+
+    def test_baseline_subtracts_what_was_typed(self) -> None:
+        x = np.linspace(-3.0, 3.0, 61)
+        window = self.show(BaselineSubtractionWindow(x, 2.0 - x + 0.5 * x**2, source_name="parabola"))
+        window.mode_tabs.setCurrentIndex(0)  # Auto
+        window.cmb_auto_type.setCurrentText("poly")
+        window.spin_auto_degree.setValue(1)
+        window._run_scheduled_baseline_refresh()
+        self.assertGreater(np.ptp(window._y - window._baseline), 1.0)
+        saved = []
+        window.result_ready.connect(lambda *result: saved.append(result))
+        self.type_into(window.spin_auto_degree, "2")  # takes all of a parabola
+        QTest.mouseClick(window.btn_save_corrected, LEFT)
+        np.testing.assert_allclose(saved[0][1], 0.0, atol=1e-9)
+
+    def test_background_subtracts_what_was_typed(self) -> None:
+        x = np.arange(12.0)
+        y = np.array([1.0, 3.0, 8.0, 20.0, 50.0, 90.0, 60.0, 30.0, 20.0, 6.0, 5.0, 3.0])
+        window = self.show(XPSBackgroundSubtractionWindow(x, y, source_name="s"))
+        window.cmb_method.setCurrentIndex(window.cmb_method.findData("linear"))
+        window.range_region.setRegion((0.0, 11.0))
+        window._refresh_background()
+        saved = []
+        window.result_ready.connect(lambda *result: saved.append(result))
+        self.type_into(window.spin_edge_points, "2")  # means 2 and 4 at the ends
+        QTest.mouseClick(window.btn_save_background, LEFT)
+        self.assertAlmostEqual(saved[0][1][0], 2.0)
+        self.assertAlmostEqual(saved[0][1][-1], 4.0)
+
+
+class MenuTests(MainWindowTestCase):
+    def test_a_menu_takes_what_was_typed(self) -> None:
+        # The Mac's own menu bar sends no mouse press.
+        box = QDoubleSpinBox()
+        box.setKeyboardTracking(False)
+        self.addCleanup(dispose, box)
+        menus = self.window.menu_bar_menus()
+        self.assertGreater(len(menus), 8)
+        with patch.object(QApplication, "focusWidget", return_value=box):
+            for value, menu in enumerate(menus, start=1):
+                box.selectAll()
+                QTest.keyClicks(box, str(value))
+                self.assertNotEqual(box.value(), value)
+                menu.aboutToShow.emit()
+                self.assertEqual(box.value(), value, menu.title())
+
+
+if __name__ == "__main__":
+    unittest.main()

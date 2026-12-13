@@ -88,6 +88,7 @@ from pyathina.theme import (
     tokens as theme_tokens,
 )
 from pyathina.qt_signals import signals_blocked
+from pyathina.ui_features import FlowLayout
 
 # The parts of the Data Browser in their own modules.
 from pyathina.browser_items import (
@@ -683,7 +684,9 @@ class WorkspaceDock(QWidget):
         self.details_tabs.addTab(self.history_text, "History")
         self.details_tabs.hide()
 
-        compact_action_row = QHBoxLayout()
+        # A second row in a narrow window, where the labels were cut off.
+        self.action_row = QWidget()
+        compact_action_row = FlowLayout(self.action_row, spacing=5)
         self.btn_new_folder = QPushButton("New data folder")
         self.btn_set_current_folder = QPushButton("Set current folder")
         self.btn_rename = QPushButton("Rename")
@@ -787,7 +790,7 @@ class WorkspaceDock(QWidget):
         compact_action_row.addWidget(self.btn_shortcuts)
 
         layout.addLayout(status_row)
-        layout.addLayout(compact_action_row)
+        layout.addWidget(self.action_row)
         self.edit_tree_filter = QLineEdit()
         self.edit_tree_filter.setPlaceholderText("Filter by name…")
         self.edit_tree_filter.setClearButtonEnabled(True)
@@ -1026,8 +1029,9 @@ class WorkspaceDock(QWidget):
         names = [html.escape(path.name), html.escape(self._short_name(path.name))]
         if path.is_dir():
             return [
-                f"<b>{name}</b> — a folder: Load and Load as stack read its "
-                "DAT files, or else its STXM scans, as one stack."
+                f"<b>{name}</b> — a folder: Load makes a dataset of each of its "
+                "DAT files, or else of its STXM scans; Load as stack makes them "
+                "one stack."
                 for name in names
             ] + [f"<b>{names[1]}</b> — a folder"]
         file_format = file_formats.format_for(path.suffix)
@@ -1407,18 +1411,16 @@ class WorkspaceDock(QWidget):
             if tree_item is None or item is None:
                 continue
             is_active = str(item_id) == str(active_item_id or "")
-            tree_item.setText(
-                0,
-                f"{item.name}  [active]" if is_active else item.name,
-            )
             background = (
                 QBrush(QColor(theme_tokens().row_active)) if is_active else QBrush()
             )
-            for column in range(tree_item.columnCount()):
-                tree_item.setBackground(column, background)
-            font = tree_item.font(0)
-            font.setBold(is_active)
-            tree_item.setFont(0, font)
+            with signals_blocked(self.data_tree):  # no name typed by the user
+                tree_item.setText(0, item.name)
+                for column in range(tree_item.columnCount()):
+                    tree_item.setBackground(column, background)
+                font = tree_item.font(0)
+                font.setBold(is_active)
+                tree_item.setFont(0, font)
 
     def _add_folder_children(
         self,
@@ -1676,6 +1678,7 @@ class WorkspaceDock(QWidget):
         )
         with signals_blocked(self.data_tree):  # a new name is no renaming
             tree_item.setText(0, label)
+            tree_item.setData(0, Qt.ItemDataRole.UserRole + 2, item.name)
             tree_item.setText(
                 1,
                 _item_shape_text(item),

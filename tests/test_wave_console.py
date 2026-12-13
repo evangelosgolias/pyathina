@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -13,9 +15,11 @@ from pyathina.settings import app_settings, use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+import xarray as xr
 from PyQt6.QtCore import QUrl
 from PyQt6.QtWidgets import QApplication
 
+from pyathina import igor_runtime
 from pyathina.experiment import Experiment
 from pyathina.igor_syntax import (
     Binary,
@@ -169,6 +173,38 @@ class PythonConsoleTests(_ConsoleCase):
         self.assertEqual(stored[0, 0, 0], -5)
         self.assertEqual(stored[0, 1, 1], 2.5)
 
+    def test_arithmetic_with_whole_number_waves_is_in_double(self) -> None:
+        # 50 - 100 was 65486 and 50*2000 was 34464 in 16 bits.
+        self.session.add(np.array([50, 150], dtype=np.uint16), name="counts")
+        self.session.add(np.array([1, 0], dtype=np.int64), name="order")
+        self.run_lines("less = counts - 100", "product = counts * (counts + 1950)")
+        np.testing.assert_array_equal(self.wave("less"), [-50, 50])
+        np.testing.assert_array_equal(self.wave("product"), [100000, 315000])
+        # Comparisons, bit operations and indexes still take them.
+        self.run_lines("_seen = [(counts > 100).dtype, (counts & 3).values, less[order].values, less[1 - order].values]")
+        dtype, bits, swapped, same = self.console.locals["_seen"]
+        self.assertEqual(dtype, np.bool_)
+        np.testing.assert_array_equal(bits, [2, 2])
+        np.testing.assert_array_equal(swapped, [50, -50])
+        np.testing.assert_array_equal(same, [-50, 50])
+        # A mask of whole numbers leaves an image in single precision.
+        self.session.add(np.array([0.5, 1.5], dtype=np.float32), name="image")
+        self.run_lines("masked = image * counts", "counts -= 100")
+        self.assertEqual(self.wave("masked").dtype, np.float32)
+        np.testing.assert_array_equal(self.wave("counts"), [-50, 50])
+
+    def test_names_with_slashes_and_del(self) -> None:
+        # W takes "any wave by name or path": "Fe/Co ratio" was only a path.
+        for name in ("Fe/Co ratio", "scan_12.h5:/entry/data"):
+            self.experiment.add_stack(ImageStack(np.full((1, 2, 2), 3.0), name=name), name=name)
+            self.assertEqual(self.run_lines(f"made = W({name!r}) * 2"), "")
+            np.testing.assert_array_equal(self.wave("made"), 6)
+        # Python says "not defined" of whatever fails in del.
+        self.assertEqual(self.run_lines("del w1"), "'w1' is a wave; use KillWaves(w1) to remove it.\n")
+        self.assertIn("w1", [item.name for item in self.experiment.items()])
+        self.run_lines("n = 3", "del n")
+        self.assertIn("NameError", self.run_lines("n"))
+
     def test_display_asks_the_gui(self) -> None:
         shown = []
         self.session.display_requested = shown.append
@@ -191,6 +227,23 @@ class PythonConsoleTests(_ConsoleCase):
         window._recall_history(-1)
         self.assertEqual(window.input.text(), "ls()")
         app.processEvents()
+
+
+class ConsoleErrorTests(_ConsoleCase):
+    def test_an_error_is_printed_not_reported_as_unexpected(self) -> None:
+        # Python's console gives errors to sys.excepthook where a program has
+        # set one: athina's opened "Unexpected error" for each typing error.
+        reported = []
+        output = StringIO()
+        with mock.patch.object(sys, "excepthook", lambda *error: reported.append(error)):
+            handler = sys.excepthook
+            with redirect_stdout(output), redirect_stderr(output):
+                for line in ("no_such_name", "1 +* 2", "1 / 0"):
+                    self.console.push(line)
+            self.assertIs(sys.excepthook, handler)
+        self.assertEqual(reported, [])
+        for name in ("NameError", "SyntaxError", "ZeroDivisionError"):
+            self.assertIn(name, output.getvalue())
 
 
 class ConsoleWindowTests(unittest.TestCase):
@@ -570,6 +623,81 @@ class IgorEmulationTests(_ConsoleCase):
         self.run_lines("w = x > 11 ? 'x' : (x > 10 ? 2^3 : NaN)")
         np.testing.assert_array_equal(self.wave("w")[0, 0], [np.nan, 8, 100, 100])
 
+    def test_a_destination_that_reads_itself_is_set_in_igors_order(self) -> None:
+        # Only w[p-1] was seen: along columns, layers and chunks a running sum
+        # added the neighbour's old value, 1 2 2 2.
+        self.run_lines("Make/D/N=(2,4) img = p + 1; img[][1,] += img[p][q-1]")
+        np.testing.assert_array_equal(self.igor("img"), [[1, 2, 3, 4], [2, 4, 6, 8]])
+        self.run_lines("Make/D/N=(2,3,4) st = 1; st[][][1,] += st[p][q][r-1]")
+        np.testing.assert_array_equal(self.igor("st"), np.broadcast_to([1, 2, 3, 4], (2, 3, 4)))
+        self.run_lines("Make/D/N=(2,1,2,3) ts = 1; ts[][][][1,] += ts[p](y)[r][s-1]")
+        self.assertEqual(self.printed("Print ts[1][0][1][0], ts[1][0][1][1], ts[1][0][1][2]"), ["1  2  3"])
+        # Igor's manual on wave1 -= wave1(5): the point read is altered during
+        # the assignment. Layer 0 becomes 1 before the others are divided.
+        self.run_lines("Make/O/D/N=(2,2,3) st = r + 2; st = st[p][q][r]/st[p][q][0]")
+        np.testing.assert_array_equal(self.igor("st")[1, 1], [1, 3, 4])
+        # An index left out reads column 0.
+        self.run_lines("Make/O/D/N=(2,3) img = 1; img = img[p] + 1")
+        np.testing.assert_array_equal(self.igor("img")[1], [2, 3, 3])
+        # The destination is found in its own data folder, as the right side.
+        self.run_lines("NewDataFolder sub; Make/D/N=4 root:sub:far = 1; root:sub:far[1,] += far[p-1]")
+        self.assertEqual(self.printed("Print root:sub:far[3]"), ["4"])
+        # Its own point, and a number made of all of it, need no order.
+        self.run_lines("Make/D/N=4 own = p + 1; own = own[p] / own.mean()")
+        np.testing.assert_array_equal(self.igor("own"), [0.4, 0.8, 1.2, 1.6])
+
+    def test_a_point_set_before_it_is_read_is_named(self) -> None:
+        # stack = stack[p][q][r]/stack[p][q][0] does not normalise a stack,
+        # as in Igor: the console says so, and how to do it.
+        self.run_lines("Make/O/D/N=(2,2,3) st = r + 2; Make/O/D/N=6 w = p + 2; Variable k0 = 1")
+        for command in (
+            "st = st[p][q][r]/st[p][q][0]", "st /= st[p][q][0]", "st = st[p][q][r] - st[p][q]",
+            "w = w/w[0]", "w = w/w(0)", "w = w/w[k0]", "w = w/w[numpnts(w)-2]",
+        ):
+            with self.subTest(command=command):
+                output = self.run_lines(command)
+                self.assertIn("this command sets first", output)
+                name = command.split(" ")[0]
+                self.assertIn(f"Duplicate {name}, old", output)
+        for command in (
+            # The others are divided before or without the point being set.
+            "st[][][1,] = st[p][q][r]/st[p][q][0]", "st = st[p][q][r]/st[p][q][2]", "w = w/w[5]",
+            # Running sums, its own point, and numbers made of all of it.
+            "st[][][1,] += st[p][q][r-1]", "w[1,] += w[p-1]", "st = st[p][q][r]*2", "w = w/WaveMax(w)",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_lines(command), "")
+        # Once per command, and not by the Test button of Compose expression.
+        with redirect_stdout(StringIO()) as output:
+            self.console.igor.preview_assignment("w = w/w[0]")
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(self.run_lines("w = p + 1"), "")
+
+    def test_large_waves_are_set_in_igors_order_or_refused(self) -> None:
+        # Above the limit the old values were read without a word.
+        self.run_lines(
+            "Make/D/N=(10,20) img = 1; Make/D/N=100 line = 1",
+            "Make/D/N=(5,9,4) st = p + 10*q^2 + 100*r; Make/D/N=9 gain = q + 1; gain = p + 1",
+        )
+        values = self.igor("st").copy()
+        for r in range(1, 4):
+            for q in range(9):
+                for p in range(1, 5):
+                    values[p, q, r] = values[p - 1, q, r - 1] / 2 + (q + 1) * values[p, q, r]
+        with mock.patch.object(igor_runtime, "SEQUENTIAL_LIMIT", 50):
+            output = self.run_lines(
+                "img[1,][] += img[p-1][q]", "st[1,][][1,] = st[p-1][q][r-1]/2 + gain[q]*st[p][q][r]"
+            )
+            self.assertEqual(output, "")
+            np.testing.assert_array_equal(self.igor("img"), np.outer(np.arange(1, 11), np.ones(20)))
+            np.testing.assert_array_equal(self.igor("st"), values)
+            # Too many steps, and a sum that changes with every point set.
+            for command, wave in (("line[1,] += line[p-1]", "line"), ("img[1,][] = img[p-1][q]/sum(img)", "img")):
+                with self.subTest(command=command):
+                    before = self.igor(wave).copy()
+                    self.assertIn("steps are too many", self.run_lines(command))
+                    np.testing.assert_array_equal(self.igor(wave), before)
+
     def test_indexing_interpolates_in_1d_and_picks_nearest_in_2d(self) -> None:
         self.run_lines("Make/O/N=5 cal = p*p; Make/O xd = {0.5, 2.5}; Duplicate/O xd, yd; yd = cal(xd)")
         np.testing.assert_array_equal(self.igor("yd"), [0.5, 6.5])
@@ -590,6 +718,51 @@ class IgorEmulationTests(_ConsoleCase):
         np.testing.assert_array_equal(self.igor("iw"), [0, 2, 3, 5])
         self.assertEqual(self.printed("Print WaveType(iw)"), ["16"])
 
+    def test_expressions_are_worked_out_in_double_precision(self) -> None:
+        # As Igor does, whatever the number types of the waves: in 8 bits
+        # 200 + 250 was 194 and 200*250 was 80.
+        self.run_lines("Make/B/U a8 = {200, 3}; Make/B/U b8 = {250, 2}; Make/D/N=2 d")
+        for expression, values in (
+            ("a8 + b8", [450, 5]),
+            ("a8[p] - b8[p]", [-50, 1]),
+            ("a8 * b8", [50000, 6]),
+            ("-a8", [-200, -3]),
+            ("(a8 - b8)/(a8 + b8)", [-50 / 450, 1 / 5]),
+            ("atan2(a8, b8)", [math.atan2(200, 250), math.atan2(3, 2)]),
+        ):
+            with self.subTest(expression=expression):
+                self.run_lines(f"d = {expression}; MatrixOp/O m = {expression.replace('[p]', '')}")
+                np.testing.assert_array_equal(self.igor("d"), values)
+                np.testing.assert_array_equal(self.igor("m"), values)
+        # Single precision went over 3.4e38 and under 1e-45 on the way.
+        self.run_lines("Make/N=2 f = p + 1; d = f*1e30*1e30/1e58")
+        np.testing.assert_allclose(self.igor("d"), [100, 200], rtol=1e-12)
+        # p q r s too: mod(q, 0) is NaN, and was 0 with whole numbers.
+        self.run_lines("Make/N=(1,3,2) rest = mod(q, r)")
+        np.testing.assert_array_equal(self.igor("rest")[0], [[np.nan, 0], [np.nan, 0], [np.nan, 0]])
+
+    def test_a_new_wave_is_single_where_all_its_waves_are(self) -> None:
+        # So that imported images do not double in size.
+        self.run_lines("Make/N=3 f = p + 1; Make/D/N=3 d = p; Make/W/N=3 i = p; Make/C/N=3 c = cmplx(p, 1)")
+        for expression, dtype in (
+            ("f / 3", np.float32),
+            ("sin(f)", np.float32),
+            ("c * f", np.complex64),
+            ("f + d", np.float64),
+            ("f + i", np.float64),
+            ("i * 2", np.float64),
+            ("i", np.int16),  # a copy
+            # Too small for single precision, where all became 0.
+            ("f * 9.274e-24 * 9.274e-24", np.float64),
+        ):
+            with self.subTest(expression=expression):
+                self.run_lines(f"new = {expression}")
+                made = self.igor("new").dtype
+                self.run_lines("KillWaves new")
+                self.assertEqual(made, dtype)
+        self.run_lines("moments = f * 9.274e-24 * 9.274e-24")
+        np.testing.assert_allclose(self.igor("moments"), 9.274e-24**2 * np.arange(1, 4), rtol=1e-12)
+
     def test_lists_and_index_waves(self) -> None:
         self.run_lines("Make/O/N=5 l0 = NaN; l0 = {0, 1, 2}")
         np.testing.assert_array_equal(self.igor("l0"), [0, 1, 2])
@@ -605,6 +778,50 @@ class IgorEmulationTests(_ConsoleCase):
         np.testing.assert_array_equal(self.igor("destWave"), [0, 0, 2, 0, 0, 5, 0, 0, 8, 0])
         self.run_lines("Make/O valueWave = {777,776,775}; destWave[indexWave] = {valueWave}")
         self.assertEqual(list(self.igor("destWave")[[2, 5, 8]]), [777, 776, 775])
+
+    def test_a_make_that_fails_changes_nothing(self) -> None:
+        # The wave was made, or overwritten with zeros, before its values were
+        # worked out: a typo left zeros.
+        self.run_lines("Make/N=3 kept = p + 5")
+        before = self.item("kept")
+        for command, message in (
+            ("Make/O/N=3 kept = sine(x)", "unknown function 'sine'"),
+            ("Make/O/N=4 kept = 1, fresh = kept + nosuch", "unknown name or symbol 'nosuch'"),
+            ("Make/O/N=2 fresh = 1, kept = 2 oops", "unexpected 'oops'"),
+            ("Make/O/N=2 fresh = 1, fresh2 = 'nosuch'[p]", "no wave named 'nosuch'"),
+            ("Make/N=2 fresh = 1, kept = 2", "already exists"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(message, self.run_lines(command))
+                np.testing.assert_array_equal(self.igor("kept"), [5, 6, 7])
+                self.assertIs(self.item("kept"), before)
+                self.assertFalse({"fresh", "fresh2"} & {item.name for item in self.experiment.items()})
+        self.run_lines("Undo")  # the first Make: no step was kept for the others
+        self.assertNotIn("kept", [item.name for item in self.experiment.items()])
+
+    def test_the_waves_of_a_make_can_use_each_other(self) -> None:
+        self.run_lines("Make/N=7 fib = p < 2 ? 1 : fib[p-1] + fib[p-2], double = fib*2, 'a b' = 3, c = a_b + p")
+        np.testing.assert_array_equal(self.igor("fib"), [1, 1, 2, 3, 5, 8, 13])
+        np.testing.assert_array_equal(self.igor("double"), [2, 2, 4, 6, 10, 16, 26])
+        np.testing.assert_array_equal(self.igor("c"), np.arange(3, 10))
+        # An overwritten wave counts as new: zeros, then its new values.
+        self.run_lines("Make/O/N=3 before = fib, fib = fib[p] + 4, after = fib")
+        np.testing.assert_array_equal(self.igor("before"), [1, 1, 2])
+        np.testing.assert_array_equal(self.igor("after"), [4, 4, 4])
+
+    def test_gauss_is_igors(self) -> None:
+        # The examples of Igor's page: 0.999999 and 0.999137.
+        self.run_lines("Make/N=100 eee = gauss(x,50,10); Make/N=(100,100) ddd = gauss(x,50,10,y,50,15)")
+        self.assertEqual(
+            self.printed("Print area(eee,-inf,inf)", "Print area(ddd,-inf,inf)"), ["0.999999", "0.999137"]
+        )
+        # 1/(w sqrt(2 pi)) at the center, for each dimension; 1 w away e^-1/2.
+        peak = 1 / math.sqrt(2 * math.pi)
+        self.assertEqual(
+            self.printed("Print gauss(5,5,2), gauss(7,5,2), gauss(1,1,1,2,2,2,3,3,4), gauss(0,0,1,0,0,1,0,0,1,0,0,1)"),
+            [f"{peak / 2:.6g}  {peak / 2 * math.exp(-0.5):.6g}  {peak**3 / 8:.6g}  {peak**4:.6g}"],
+        )
+        self.assertIn("a value, a center and a width", self.run_lines("Print gauss(1, 2, 3, 4)"))
 
     def test_make_duplicate_redimension_setscale(self) -> None:
         self.run_lines("Make/N=200 test; SetScale x 0, 2*PI, test; test = sin(x)")
@@ -622,6 +839,69 @@ class IgorEmulationTests(_ConsoleCase):
         profile = self.item("sixteen").profile
         np.testing.assert_allclose(profile.coords[profile.dims[0]].values, [700, 700.5, 701, 701.5])
         self.assertEqual(self.printed("Print WaveUnits(sixteen, 0), WaveUnits(sixteen, -1)"), ["eV  counts"])
+
+    def test_uneven_axes_keep_the_value_of_every_point_that_stays(self) -> None:
+        # The energies of a scan with fine steps at the edge: without its last
+        # layer it was said to be at 700, 702, 704, 706, 708.
+        energies = [700.0, 702.0, 703.0, 703.5, 704.0, 706.0]
+        for command, left in (
+            ("DeletePoints/M=2 5, 1, scan", energies[:5]),
+            ("DeletePoints/M=2 0, 2, scan", energies[2:]),
+            ("DeletePoints/M=2 1, 4, scan", [700.0, 706.0]),
+            ("ImageTransform/O/P=1 removeZplane scan", [700.0, *energies[2:]]),
+            ("Redimension/N=(-1,-1,4) scan", energies[:4]),
+            ("Redimension/N=(-1,-1,8) scan", [*energies, 708.0, 710.0]),
+            ("InsertPoints/M=2 6, 1, scan", [*energies, 708.0]),
+            ("InsertPoints/M=2 0, 2, scan", [696.0, 698.0, *energies]),
+            ("InsertPoints/M=2 1, 1, scan", [700.0, 701.0, *energies[1:]]),  # into the gap
+            ("CopyScales scan, other; Duplicate/O other, scan", energies),
+            ("CopyScales/P scan, short; Duplicate/O short, scan", energies[:3]),
+        ):
+            with self.subTest(command=command):
+                self.run_lines("Make/O/N=(2,3,6) scan = r, other; Make/O/N=(2,3,3) short")
+                data = self.item("scan").stack.data_array
+                self.item("scan").stack.data_array = data.assign_coords(z=("z", energies, {"units": "eV"}))
+                self.assertEqual(self.run_lines(command), "")
+                z = self.item("scan").stack.data_array.coords["z"]
+                np.testing.assert_array_equal(z.values, left)
+                self.assertEqual(z.attrs["units"], "eV")
+        # Even axes keep their start and step, as in Igor.
+        self.run_lines('Make/O/N=6 even = p; SetScale/P x 700, 2, "eV", even; DeletePoints 0, 2, even; InsertPoints 1, 1, even')
+        profile = self.item("even").profile
+        np.testing.assert_array_equal(profile.coords[profile.dims[0]].values, [700, 702, 704, 706, 708])
+
+    def test_images_joined_as_layers_keep_their_energies(self) -> None:
+        # Images at 700, 705 and 712 eV became layers at 700, 701 and 702 eV.
+        self.run_lines("Make/N=(3,2) e0 = 0, e1 = 1, e2 = 2, e3 = 3, e4 = 4, plain = 5")
+        for name, energy, units in (("e0", 700, "eV"), ("e1", 705, "eV"), ("e2", 712, "eV"), ("e3", 3, "index"), ("e4", 7, "index")):
+            stack = self.item(name).stack
+            stack.data_array = stack.data_array.assign_coords(z=("z", [float(energy)], {"units": units}))
+
+        def layers(command):
+            self.run_lines(command)
+            z = self.item("joined").stack.data_array.coords["z"]
+            return z.values.tolist(), z.attrs.get("units", "")
+
+        self.assertEqual(layers("Concatenate/O {e2, e0, e1}, joined"), ([712, 700, 705], "eV"))
+        self.assertEqual(layers("Concatenate/O/NP=2 {e0, e1}, joined"), ([700, 705], "eV"))
+        self.assertEqual(layers("Concatenate {e2}, joined"), ([700, 705, 712], "eV"))  # added to a stack
+        # Without energies they are numbered, as in Igor.
+        self.assertEqual(layers("Concatenate/O {plain, plain}, joined"), ([0, 1], ""))
+        self.assertEqual(layers("Concatenate/O {e3, e4}, joined"), ([0, 1], "index"))
+        self.assertEqual(layers("Concatenate/O {e0, e3}, joined"), ([0, 1], ""))
+        # A stack alone goes on with its own step.
+        self.run_lines('Make/N=(3,2,2) two = r; SetScale/P z 700, 5, "eV", two')
+        self.assertEqual(layers("Concatenate/O/NP {two, two}, joined"), ([700, 705, 710, 715], "eV"))
+        self.assertEqual(layers("Concatenate/O {two, plain}, joined"), ([700, 705, 710], "eV"))
+
+    def test_small_uneven_steps_are_uneven(self) -> None:
+        # Delays in seconds: steps below 1e-12 counted as even.
+        delays = np.array([0, 1e-13, 2e-13, 5e-13, 1e-12, 2e-12])
+        self.session.add(xr.DataArray(np.arange(6.0), dims=("x",), coords={"x": delays}), name="scan")
+        self.assertEqual(self.printed("Print scan(5e-13), scan(1.5e-12), x2pnt(scan, 1e-12)"), ["3  4.5  4"])
+        self.run_lines("scan(5e-13) = 99; Duplicate scan, at; at = x")
+        np.testing.assert_array_equal(self.igor("scan"), [0, 1, 2, 99, 4, 5])
+        np.testing.assert_array_equal(self.igor("at"), delays)
 
     def test_strings_variables_and_dollar(self) -> None:
         self.assertEqual(
@@ -751,12 +1031,14 @@ class IgorEmulationTests(_ConsoleCase):
                 'Print RemoveEnding("ab\U0001F44D\U0001F3FD"), RemoveEnding("x\U0001F468\u200d\U0001F467")',
                 'Print SortList("Zx;abc;All;", ";", 8), SortList("Zx;abc;All;", ";", 0), SortList("w9;w10;w02;", ";", 16)',
                 'Print SortList("b2;B10;A;a;", ";", 8), SortList("10;x;9;", ";", 2)',
+                'Print SortList("w10²;w10;w9;", ";", 16)',  # "²": a digit, but no number
             ),
             [
                 "AB  12  file  0",
                 "ab  x",
                 "abc;All;Zx;  All;Zx;abc;  w02;w9;w10;",
                 "a;A;b2;B10;  9;10;x;",
+                "w9;w10;w10²;",
             ],
         )
 
@@ -1351,6 +1633,43 @@ class IgorEmulationTests(_ConsoleCase):
             ["e={1,0}", "e={0,0}", "e={0,0}", "e={1}"],
         )
 
+    def test_matrixop_results_have_the_axes_of_their_waves(self) -> None:
+        self.run_lines(
+            'Make/D/N=(3,3,2) stack = p + 10*q + 100*r; SetScale/P x 5, 0.5, "um", stack',
+            'SetScale/P y 8, 2, "um", stack; SetScale/P z 700, 5, "eV", stack; Make/D/N=(3,3) image = p*q + 1',
+            'SetScale/P x 1, 3, "um", image; SetScale/P y 2, 4, "um", image',
+        )
+
+        def starts(expression):
+            self.assertEqual(self.run_lines(f"MatrixOp/O made = {expression}"), "")
+            data = self.item("made").stack.data_array
+            return [float(data.coords[name].values[0]) for name in "xyz"[: 3 if data.sizes["z"] > 1 else 2]]
+
+        # MatrixOp's own functions lost them: the energies became 0 and 1.
+        for expression in (
+            "stack * 2", "abs(stack)", "replaceNaNs(stack, 0)", "normalize(stack)", "subtractMean(stack, 1)",
+            "scale(stack, 0, 1)", "clip(stack, 0, 50)", "greater(stack, 3)", "stack - mean(stack)",
+        ):
+            with self.subTest(expression=expression):
+                self.assertEqual(starts(expression), [5, 8, 700])
+        # Turned or multiplied, a square image has other rows and columns.
+        for expression in ("(image * 2)^t", "rotateRows(image * 2, 1)", "(image + 1) x (image * 2)", "inv(image + image)"):
+            with self.subTest(expression=expression):
+                self.assertEqual(starts(expression), [0, 0])
+        self.assertEqual(starts("image + (image * 2)^t"), [1, 2])
+
+    def test_matrixop_overwrites_only_with_o(self) -> None:
+        # A wave or function of the same name in the expression let it pass.
+        self.run_lines("Make/D/N=3 out = 7, mean = 7, w3 = p; NewDataFolder ref; Make/D/N=3 root:ref:out = p")
+        for command, wave in (
+            ("MatrixOp out = root:ref:out + 1", "out"), ("MatrixOp mean = mean(w3)", "mean"), ("MatrixOp out = out + 1", "out"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn("already exists (use /O)", self.run_lines(command))
+                np.testing.assert_array_equal(self.igor(wave), [7, 7, 7])
+        self.assertEqual(self.run_lines("MatrixOp/O out = out + 1"), "")
+        np.testing.assert_array_equal(self.igor("out"), [8, 8, 8])
+
     def test_matrixop_works_layer_by_layer(self) -> None:
         # 3D waves are layers of matrices: sums, means, maxVal and minVal give
         # one value per layer (a 1×1×layers wave; maxVal took the whole wave),
@@ -1508,6 +1827,22 @@ class IgorEmulationTests(_ConsoleCase):
             ],
         )
 
+    def test_killdatafolder_needs_a_name(self) -> None:
+        # Without one it emptied the current folder; the guide puts the bare
+        # command on the command line.
+        from pyathina import console_help
+
+        self.run_lines("NewDataFolder sub; Make/N=3 root:sub:inner = p")
+        names = {item.name for item in self.experiment.items()}
+        for command in ("KillDataFolder", "KillDataFolder ", "KillDataFolder/Z"):
+            self.assertIn("give the data folder", self.run_lines(command))
+        self.assertEqual({item.name for item in self.experiment.items()}, names)
+        self.assertIn("KillDataFolder folderName", console_help.insertables("igor"))
+        self.changed.clear()
+        self.assertEqual(self.run_lines("KillDataFolder sub"), "")
+        self.assertEqual({item.name for item in self.experiment.items()}, names - {"inner"})
+        self.assertIn("inner", [item.name for item in self.changed if item is not None])
+
     def test_folders_paths_and_dir(self) -> None:
         self.run_lines("NewDataFolder sub; NewDataFolder/S root:sub:deeper; Make/O/N=3 w5 = 5")
         self.assertEqual(self.printed("pwd"), ["root:sub:deeper:"])
@@ -1586,6 +1921,81 @@ class IgorEmulationTests(_ConsoleCase):
         self.run_lines("Make/O/N=(5,5) img = (p==2 && q==2) ? 9 : 0; MatrixFilter/N=3 avg img")
         self.assertEqual(self.igor("img")[1, 1], 1)
 
+    def test_transposevol_modes_are_igors(self) -> None:
+        # Igor's page gives the equivalent command of each; 2 and 3 were exchanged.
+        self.run_lines('Make/N=(2,3,4) vol = p + 10*q + 100*r; SetScale/P z 700, 5, "eV", vol')
+        for mode, shape, command in (
+            (1, (2, 4, 3), "vol[p][r][q]"),
+            (2, (3, 4, 2), "vol[r][p][q]"),
+            (3, (4, 3, 2), "vol[r][q][p]"),
+            (4, (4, 2, 3), "vol[q][r][p]"),
+            (5, (3, 2, 4), "vol[q][p][r]"),
+        ):
+            with self.subTest(mode=mode):
+                self.run_lines(
+                    f"ImageTransform/G={mode} transposeVol vol",
+                    f"Make/O/N={shape} same = {command}",
+                    f"MatrixOp/O product = transposeVol(vol, {mode})",
+                )
+                np.testing.assert_array_equal(self.igor("M_VolumeTranspose"), self.igor("same"))
+                np.testing.assert_array_equal(self.igor("product"), self.igor("same"))
+                # The energies go along with the four layers.
+                coord = self.item("M_VolumeTranspose").stack.data_array.coords["xyz"[shape.index(4)]]
+                np.testing.assert_array_equal(coord.values, [700, 705, 710, 715])
+
+    def test_images_of_chunks_are_filtered_and_measured_on_their_own(self) -> None:
+        # MatrixFilter took a chunk for one image and mixed its layers; a
+        # bright layer leaked into the next ones.
+        self.run_lines(
+            "Make/D/N=(5,5,3,2) ts = (r == 1 ? 900 : 0) + (p == 2 && q == 2 && r == 2 && s == 1 ? 9 : 0)",
+            "Duplicate ts, med; Duplicate ts, sharp",
+            "MatrixFilter/N=3 avg ts; MatrixFilter/N=3 median med",
+        )
+        ts = self.item("ts").full_stack.data  # [chunk, layer, column, row]
+        np.testing.assert_array_equal(ts[:, 1], 900)
+        spread = np.zeros((5, 5))
+        spread[1:4, 1:4] = 1
+        np.testing.assert_allclose(ts[1, 2], spread, atol=1e-15)
+        np.testing.assert_array_equal(ts[0, 2], 0)
+        np.testing.assert_array_equal(self.item("med").full_stack.data[1, 2], 0)
+        self.assertEqual(self.run_lines("MatrixFilter sharpen sharp"), "")
+        self.assertEqual(self.item("sharp").full_stack.data[1, 2, 2, 2], 27)  # 12/4 x 9
+        # Igor: /C is the chunk of a 4D wave, 0 without it.
+        self.run_lines('Make/D/N=(4,3,2,3) t4 = p + 10*q + 100*r + 1000*s; SetScale/P z 700, 5, "eV", t4')
+        self.assertEqual(
+            self.printed(
+                "ImageStats t4; Print V_avg, V_max, V_maxRowLoc, V_maxColLoc",
+                "ImageStats/C=2/P=1 t4; Print V_avg, V_min",
+            ),
+            ["11.5  23  3  2", "2111.5  2100"],
+        )
+        self.assertEqual(self.run_lines("ImageStats/BEAM/C=1 t4"), "")
+        np.testing.assert_allclose(self.igor("W_ISBeamAvg"), [1011.5, 1111.5])
+        beam = self.item("W_ISBeamAvg").profile
+        np.testing.assert_array_equal(beam.coords["x"].values, [700, 705])
+        self.assertIn("'t4' has no chunk 3", self.run_lines("ImageStats/C=3 t4"))
+
+    def test_nanzapmedian_goes_on_until_no_nan_is_left(self) -> None:
+        # Igor: "Unless /P is used, automatically cycles through matrix until
+        # all NaNs are gone". One pass left those inside a hole.
+        self.run_lines("Make/D/N=(5,1) gap = (p == 0) ? 1 : (p == 4 ? 9 : NaN); Duplicate gap, once")
+        self.assertEqual(self.run_lines("MatrixFilter/N=3 NaNZapMedian gap"), "")
+        # 1 and 9 spread by a pixel; the middle one is then between both.
+        np.testing.assert_array_equal(self.igor("gap")[:, 0], [1, 1, 5, 9, 9])
+        self.assertEqual(self.run_lines("MatrixFilter/N=3/P=1 NaNZapMedian once"), "")
+        np.testing.assert_array_equal(self.igor("once")[:, 0], [1, 1, np.nan, 9, 9])
+        # Nothing to go by: it stays NaN, and the command ends.
+        self.assertEqual(self.run_lines("Make/N=(4,3) none = NaN; MatrixFilter/N=3 NaNZapMedian none"), "")
+        self.assertTrue(np.isnan(self.igor("none")).all())
+
+    def test_matrixfilter_median_refuses_a_size_that_does_not_fit(self) -> None:
+        self.run_lines("Make/O/N=(40,30) spots = p*q")
+        with mock.patch("pyathina.image_operations.physical_memory", return_value=2**30):
+            said = self.run_lines("MatrixFilter/N=333 median spots")
+            self.assertIn("MatrixFilter: A median over 333 x 333 pixels takes", said)
+            self.assertNotIn("Traceback", said)
+            self.assertEqual(self.run_lines("MatrixFilter/N=5 median spots"), "")
+
     def test_matrixfilter_gauss_is_igors(self) -> None:
         # Igor Pro 9.05's MatrixFilter/N=3 gauss of a single bright pixel:
         # weights 0.6627901124621005 and 0.16860494376894974 along each
@@ -1637,6 +2047,134 @@ class IgorEmulationTests(_ConsoleCase):
             ["abc  123  2"],
         )
         self.assertIn("CurveFit operation is not available", self.run_lines("CurveFit gauss data"))
+
+    def test_wavelist_takes_igors_options(self) -> None:
+        # All but DIMS were ignored: "CMPLX:1" listed every wave.
+        self.run_lines("SetDataFolder root:; NewDataFolder/S lists; Make/N=3 f32; Make/D/N=(3,4) d64; Make/C/N=3 cw")
+        self.run_lines("Make/W/U/N=10 u16; Make/B/N=(2,2,5) i8; Make/I/N=1 i32; Make/L/N=1 i64")
+        for options, names in (
+            ("", "f32 d64 cw u16 i8 i32 i64 "),
+            ("DIMS:2", "d64 "),
+            ("CMPLX:1", "cw "),
+            ("SP:1", "f32 cw "),
+            ("DP:1", "d64 "),
+            ("WORD:1", "u16 "),
+            ("BYTE:1,UNSIGNED:0", "i8 "),
+            ("INTEGER:1", "i32 "),
+            ("INT64:1", "i64 "),
+            ("MINROWS:3,MAXROWS:9", "f32 d64 cw "),
+            ("MINCOLS:3", "d64 "),
+            ("MINLAYERS:5", "i8 "),
+            ("MAXCOLS:0,SP:0", "u16 i32 i64 "),
+            ("TEXT:1", ""),
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self.printed(f'Print WaveList("*", " ", "{options}")'), [names])
+        for options in ("WIN:", "WIN:Graph0", "SIZE:3", "DIMS:many"):
+            with self.subTest(options=options):
+                self.assertIn(f"the option {options} is not", self.run_lines(f'Print WaveList("*", ";", "{options}")'))
+
+    def test_poissonnoise_gives_nan_where_there_is_no_mean(self) -> None:
+        # One NaN pixel stopped the whole image: "lam value too large".
+        self.run_lines("Make/D/N=5 mean5 = {4, NaN, 0, -1, Inf}; Make/D/N=5 noisy")
+        self.assertEqual(self.run_lines("noisy = poissonNoise(mean5)"), "")
+        noisy = self.igor("noisy")
+        np.testing.assert_array_equal(np.isnan(noisy), [False, True, False, True, True])
+        self.assertEqual((noisy[0] % 1, noisy[2]), (0, 0))
+        # The random numbers are those of before.
+        self.run_lines("SetRandomSeed 3; Make/O/D/N=4 noisy = poissonNoise(p + 1)")
+        seed = int.from_bytes(np.float64(3).tobytes(), "little")
+        np.testing.assert_array_equal(self.igor("noisy"), np.random.default_rng(seed).poisson([1.0, 2, 3, 4]))
+
+    def test_interpolation_functions_name_the_wave_they_need(self) -> None:
+        self.run_lines("Make/N=(3,3,2) vol = r; Make/N=(3,3,2,2) four = s")
+        self.assertEqual(self.printed("Print Interp3D(vol, 1, 1, 0.5)"), ["0.5"])
+        self.assertIn("Interp3D needs a 3D wave ('four' has 4", self.run_lines("Print Interp3D(four, 0, 0, 0)"))
+        self.assertIn("Interp2D needs a 2D wave ('vol' has 3", self.run_lines("Print Interp2D(vol, 0, 0)"))
+
+    def test_integrate_takes_the_edges_of_the_bins(self) -> None:
+        # With N+1 edges the last bin had the width of the one before: 110.
+        self.run_lines("Make/D counts = {10, 20, 30}, edges = {0, 1, 3, 6}, starts = {0, 1, 3}")
+        self.run_lines("Integrate counts /X=edges /D=total; Integrate counts /X=starts /D=without")
+        self.run_lines("Integrate/METH=2 counts /X=edges /D=steps; Integrate/T counts /X=edges /D=area")
+        np.testing.assert_array_equal(self.igor("total"), [10, 50, 140])
+        np.testing.assert_array_equal(self.igor("without"), [10, 50, 110])  # as before
+        np.testing.assert_array_equal(self.igor("steps"), [0, 10, 50, 140])
+        np.testing.assert_array_equal(self.igor("area"), [0, 15, 65])  # by points: N of them
+
+    def test_dim_minus_1_takes_the_whole_wave(self) -> None:
+        # Igor: "d = -1: Treats entire wave as 1D"; it was taken for rows.
+        self.run_lines("Make/D/N=(3,2) m = (p + 3*q)^2; Duplicate m, i, d, rows")
+        self.run_lines("Integrate/P/DIM=-1 i; Differentiate/P/METH=1/EP=1/DIM=-1 d; Integrate/P rows")
+        np.testing.assert_array_equal(self.igor("i").ravel(order="F"), [0, 1, 5, 14, 30, 55])
+        np.testing.assert_array_equal(self.igor("d").ravel(order="F"), [1, 3, 5, 7, 9, 9])
+        np.testing.assert_array_equal(self.igor("rows").ravel(order="F"), [0, 1, 5, 9, 25, 50])
+        self.assertIn("give the dimension", self.run_lines("Integrate/METH=2/DIM=-1 m"))
+
+    def test_numbers_of_points_that_do_not_exist(self) -> None:
+        self.run_lines("Make/D/N=4 w4 = p; w4[*] = 9")  # it set the first point
+        np.testing.assert_array_equal(self.igor("w4"), [0, 1, 2, 9])
+        # -1 was the last row, column, pixel or layer.
+        self.run_lines("Make/D/N=(4,3,2) vol = p + 10*q + 100*r; Duplicate vol, same")
+        for command, message in (
+            ("ImageTransform/G=-1 getRow vol", "no row -1"),
+            ("ImageTransform/G=3 getCol vol", "no column 3"),
+            ("ImageTransform/BEAM={1,-1} getBeam vol", "no column -1"),
+            ("ImageTransform/BEAM={4,0} getBeam vol", "no row 4"),
+            ("ImageTransform/O/P=-1 removeZplane vol", "no layer -1"),
+            ("ImageTransform/O/P=-1 flipRows vol", "no layer -1"),
+            ("ImageTransform/O/P=2 flipCols vol", "no layer 2"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(f"'vol' has {message}", self.run_lines(command))
+        np.testing.assert_array_equal(self.igor("vol"), self.igor("same"))
+
+    def test_setscale_takes_units_from_a_function(self) -> None:
+        self.run_lines('Make/N=3 a, b; SetScale/P x 700, 2, "eV", a')
+        self.assertEqual(self.run_lines("SetScale/P x DimOffset(a,0), DimDelta(a,0), WaveUnits(a,0), b"), "")
+        self.assertEqual(self.printed("Print pnt2x(b, 2), WaveUnits(b, 0)"), ["704  eV"])
+
+    def test_rename_can_change_the_case(self) -> None:
+        self.run_lines("Make/N=3 sample, other")
+        self.assertEqual(self.run_lines("Rename sample, Sample"), "")
+        self.assertEqual(self.item("Sample").name, "Sample")
+        self.assertIn("already exists", self.run_lines("Rename other, SAMPLE"))
+
+    def test_an_overwritten_image_loses_its_note(self) -> None:
+        # It kept it with the new data; a profile did not.
+        for size in ("(2,2)", "2"):
+            with self.subTest(size=size):
+                self.run_lines(f"Make/O/N={size} a = 1, b = 2", 'Note b, "XMCD at 706 eV"', "b = b * 2")
+                self.assertEqual(self.printed("Print note(b)"), ["XMCD at 706 eV"])
+                self.run_lines("Duplicate/O a, b")
+                self.assertEqual(self.printed("Print strlen(note(b))"), ["0"])
+                self.run_lines('Note a, "clean"; Duplicate/O a, b')
+                self.assertEqual(self.printed("Print note(b)"), ["clean"])
+                self.run_lines(f"Make/O/N={size} b = 3")
+                self.assertEqual(self.printed("Print strlen(note(b))"), ["0"])
+                self.run_lines("Undo")  # and has it again
+                self.assertEqual(self.printed("Print note(b), b[0][0]"), ["clean  1"])
+
+    def test_execute_does_what_the_typed_line_does(self) -> None:
+        # Waves looked up by one command were remembered for the next ones.
+        for line in (
+            "Print a; KillWaves a; Make/N=2 a = 7; Print a",
+            "Print a; Redimension/N=(2,2) a; Print a",
+            "Print a; Rename a, old; Rename b, a; Print a",
+            "Make/N=6 big = a; Print big",  # its warning once, and at its place
+        ):
+            with self.subTest(line=line):
+                outputs = []
+                for command in (line, f'Execute "{line}"'):
+                    self.run_lines("KillWaves/Z a, b, old, big; Make/N=4 a = p, b = 10 + p")
+                    outputs.append(self.run_lines(command))
+                self.assertEqual(outputs[1], outputs[0])
+        # /Z: no error stops the line, and V_flag is 0 when there was none.
+        self.assertEqual(self.printed('Execute/Z "KillWaves nosuch"; Print V_flag'), ["1"])
+        self.assertEqual(self.printed('Execute/Z "Print 2"; Print V_flag'), ["2", "0"])
+        self.assertEqual(self.printed('Execute/Z "bad syntax (("; Print 5, V_flag'), ["5  1"])
+        self.assertEqual(self.printed('Execute/Z "Print 1\\rPrint nosuch\\rPrint 3"; Print V_flag'), ["1", "1"])
+        self.assertIn("no wave named 'nosuch'", self.run_lines('Execute "KillWaves nosuch"; Print 5'))
 
     def test_commands_display_and_errors(self) -> None:
         self.run_lines("Display w1, 'source [bin]'")

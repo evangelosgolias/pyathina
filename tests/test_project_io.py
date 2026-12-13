@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import numpy as np
@@ -17,6 +20,7 @@ from pyathina.io import load_stack_auto
 from pyathina.models import ImageStack
 from pyathina.project_io import (
     PROJECT_FORMAT,
+    _keep_permissions,
     load_experiment_hdf5,
     save_experiment_hdf5,
 )
@@ -66,6 +70,61 @@ class ProjectIOTests(unittest.TestCase):
         self.assertEqual(loaded["layers"][0]["pixel_counts"], saved["layers"][0]["pixel_counts"])
         self.assertTrue(all(isinstance(key, int) for key in loaded["layers"][0]["pixel_counts"]))
         self.assertEqual(restored.metadata["by layer"], {0: "first", 2: {(1, 2): [3.5]}, "name": "text"})
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such permissions")
+    def test_saving_keeps_who_may_open_the_file(self) -> None:
+        # Every save made it the owner's alone, on a shared drive too.
+        experiment = Experiment()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "experiment.h5"
+            plain = Path(directory) / "plain.txt"
+            plain.touch()
+
+            def may() -> tuple[int, int]:
+                status = path.stat()
+                return stat.S_IMODE(status.st_mode), status.st_gid
+
+            save_experiment_hdf5(experiment, path)
+            self.assertEqual(may()[0], stat.S_IMODE(plain.stat().st_mode))
+            for group in {path.stat().st_gid, *os.getgroups()[:2]}:
+                os.chown(path, -1, group)
+                for mode in (0o664, 0o600, 0o640):
+                    path.chmod(mode)
+                    with self.subTest(mode=oct(mode), group=group):
+                        save_experiment_hdf5(experiment, path)
+                        self.assertEqual(may(), (mode, group))
+            # Not for another group, when the file can not be given to its own.
+            path.chmod(0o660)
+            with patch("pyathina.project_io.os.chown", side_effect=PermissionError), patch(
+                "pyathina.project_io.Path.stat",
+                side_effect=[
+                    os.stat_result((0o100660, 0, 0, 1, 0, group, 0, 0, 0, 0))
+                    for group in (1, 2)
+                ],
+            ):
+                _keep_permissions(path, path)
+            self.assertEqual(may()[0], 0o600)
+
+    def test_nul_characters_do_not_stop_the_file(self) -> None:
+        # One of them, pasted from a log file, and no save worked any more.
+        experiment = Experiment()
+        folder = experiment.create_folder("Fe\0 film")
+        experiment.set_folder_note(folder.folder_id, "grown\0 at 300 K")
+        item = experiment.add_stack(
+            ImageStack(np.ones((1, 2, 2)), name="xmcd\0"), parent_id=folder.folder_id
+        )
+        item.metadata["note"] = "in the metadata\0"
+        experiment.add_notebook("Log\0", "T = 300 K\0 B = 0.1 T")
+        with tempfile.TemporaryDirectory() as directory:
+            path = save_experiment_hdf5(experiment, Path(directory) / "nul.h5")
+            restored = load_experiment_hdf5(path)
+        [restored_item] = restored.items()
+        self.assertEqual(restored.item_path(item.item_id), "root/Fe film/xmcd")
+        self.assertEqual(restored_item.stack.name, "xmcd")
+        self.assertEqual(restored_item.metadata["note"], "in the metadata\0")
+        self.assertEqual(restored.get_folder(folder.folder_id).note, "grown at 300 K")
+        [notebook] = restored.notebooks()
+        self.assertEqual((notebook.title, notebook.text), ("Log", "T = 300 K B = 0.1 T"))
 
     def test_processing_experiment_copy_does_not_modify_source_file(self) -> None:
         original = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)

@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -14,6 +15,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
@@ -195,6 +197,42 @@ class CompositeWindowTests(MainWindowTestCase):
         self.window.show_rgb_composite(self.ids if ids is None else ids)
         return self.window.rgb_composite_window
 
+    def test_a_map_that_is_removed_leaves_the_composite(self) -> None:
+        # It stayed in the image while Save class map went on without it: the
+        # dataset saved was another than the one shown (2026-12-13).
+        composite = self.open()
+        composite.set_mode("classes")
+        composite.refresh()
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.remove_experiment_items([self.ids[2]])
+        self.assertEqual(composite.channel_names(), ["Fe", "Co", ""])
+        self.assertNotIn("Ni", composite.lbl_status.text())
+        np.testing.assert_array_equal(composite._codes, composite.class_codes())
+        self.assertEqual(int(composite._codes.max()), 3)  # no class with Ni
+
+    def test_another_experiment_empties_the_composite(self) -> None:
+        # Save class map ended in an error nobody caught.
+        composite = self.open()
+        with mock.patch.object(self.window, "_confirm_replace_experiment_with_unsaved_changes", return_value=True):
+            self.window.create_new_experiment()
+        self.assertIsNone(composite.composite_rgb())
+        self.assertFalse(composite.btn_save_classes.isEnabled())
+        self.assertIsNone(composite.save_class_map())
+
+    def test_the_composite_follows_names_and_console_changes(self) -> None:
+        composite = self.open()
+        self.window.experiment.rename_item(self.ids[0], "Iron")
+        self.window._refresh_browser()
+        self.assertIn("Iron", composite.lbl_status.text())
+        composite.set_mode("rgb")
+        composite.set_levels(1, 0.0, 100.0)
+        composite.refresh()
+        before = composite.composite_rgb().copy()
+        item = self.window.experiment.get(self.ids[1])
+        item.stack.data[...] *= 2  # in place, as the console does
+        self.window._on_script_dataset_changed(item)
+        self.assertTrue(self._wait_until(lambda: not np.array_equal(composite.composite_rgb(), before)))
+
     def test_composite_of_three_maps(self) -> None:
         composite = self.open()
         self.assertEqual(composite.channel_names(), ["Fe", "Co", "Ni"])
@@ -247,6 +285,23 @@ class CompositeWindowTests(MainWindowTestCase):
         self.window._refresh_browser()
         self.assertFalse(composite._timer.isActive())
 
+    def test_otsu_follows_a_map_that_changes(self) -> None:
+        # Divided by 1000, Fe kept the threshold of before: no pixel had it.
+        composite = self.open()
+        composite.set_mode("classes")
+        composite.set_threshold(1, 20.0)  # typed: stays
+        codes = composite.class_codes()
+        item = self.window.experiment.get(self.ids[0])
+        self.window.display_experiment_item(self.ids[0])
+        result = ImageStack(item.stack.data / 1000.0, name="Fe")
+        self.window._replace_active_processed_stack(
+            item, self.window.stack_display_windows[self.ids[0]], result
+        )
+        self.assertEqual(composite.rows[0].method.currentData(), "otsu")
+        self.assertTrue(0.01 < composite.threshold(0) < 0.1)  # between its two values
+        self.assertEqual(composite.threshold(1), 20.0)
+        np.testing.assert_array_equal(composite.class_codes(), codes)
+
     def test_overlap_classes_table_and_area(self) -> None:
         composite = self.open()
         composite.set_mode("classes")
@@ -265,6 +320,24 @@ class CompositeWindowTests(MainWindowTestCase):
         self.assertEqual(composite.table.item(7, 2).text(), "0.5 µm²")
         self.assertEqual(composite.table.item(7, 0).text(), "Fe + Co + Ni")
 
+    def test_a_map_stored_from_high_to_low_y_lies_on_the_others(self) -> None:
+        # The same Co, its rows the other way round: it was laid on mirrored.
+        turned = ImageStack(self.maps["Co"][None, ::-1], name="Co turned").with_linear_axis_ranges(
+            x_range=(0.0, 2.9), y_range=(1.9, 0.0), axis_units={"x": "µm", "y": "µm"}
+        )
+        turned_id = self.window.add_stack_to_experiment(turned)
+        composite = self.open([self.ids[0], turned_id])
+        composite.set_mode("classes")
+        codes = composite.class_codes()
+        self.assertEqual(int(codes[0, 0]), 3)  # Fe + Co at low y
+        self.assertEqual(int(codes[19, 0]), 1)  # Fe alone at high y
+        saved = composite.save_composite()
+        np.testing.assert_array_equal(saved.stack.data[1], self.maps["Co"])
+        # It comes first: all in its rows, whose axes the image has.
+        composite = self.open([turned_id, self.ids[0]])
+        codes = composite.class_codes()
+        self.assertEqual((int(codes[19, 0]), int(codes[0, 0])), (3, 2))
+
     def test_manual_and_low_level_thresholds(self) -> None:
         composite = self.open()
         composite.set_mode("classes")
@@ -278,6 +351,38 @@ class CompositeWindowTests(MainWindowTestCase):
         self.assertTrue(row.threshold.isReadOnly())
         row.low.setValue(40.0)
         self.assertEqual(composite.threshold(1), 40.0)
+
+    def test_maps_of_tiny_numbers(self) -> None:
+        # Drain currents of 1e-10 A: levels and thresholds were 0, all present.
+        ids = [
+            self.window.add_stack_to_experiment(ImageStack(data[None] * 1e-12, name=f"{name} in A"))
+            for name, data in self.maps.items()
+        ]
+        composite = self.open(self.ids)
+        composite.set_mode("rgb")
+        composite.refresh()
+        picture = composite.composite_rgb().copy()
+        composite.set_mode("classes")
+        codes = composite.class_codes()
+        composite.set_channels(ids)
+        np.testing.assert_array_equal(composite.class_codes(), codes)
+        np.testing.assert_allclose(composite.levels(0), (1e-11, 1e-10), rtol=1e-5)
+        composite.set_mode("rgb")
+        composite.refresh()
+        difference = composite.composite_rgb().astype(int) - picture
+        self.assertLessEqual(np.abs(difference).max(), 1)
+
+    def test_a_typed_threshold_outlasts_the_layers(self) -> None:
+        fe = self.maps["Fe"] * 1e-12
+        stack = ImageStack(np.stack([fe, np.ones_like(fe), 1e14 * fe]), name="layers")
+        composite = self.open([self.window.add_stack_to_experiment(stack)])
+        composite.set_mode("classes")
+        composite.rows[0].layer.setValue(0)
+        composite.set_threshold(0, 4.5e-11)
+        for layer in (1, 2, 0):
+            composite.rows[0].layer.setValue(layer)
+            self.assertEqual(composite.threshold(0), 4.5e-11)
+        np.testing.assert_array_equal(composite.class_codes() & 1, fe > 4.5e-11)
 
     def test_two_maps_hide_the_classes_of_the_third(self) -> None:
         composite = self.open(self.ids[:2])

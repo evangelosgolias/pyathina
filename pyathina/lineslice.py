@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.formatting import axis_unit, compact_number, parse_finite_range
-from pyathina.live_profile import LiveProfileHideMixin
+from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.info_cursor import (
     ImageReadout,
     InfoCursor,
@@ -38,6 +38,7 @@ from pyathina.viewer import (
     VisibleHistogramImageItem,
     build_histogram_row,
     configure_histogram_toggle,
+    contrast_levels,
     image_axis_items,
     style_line_roi_endpoint_handles,
     style_histogram_gradient_ticks,
@@ -793,6 +794,10 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self.activated.emit()
 
     def set_slice(self, distance_axis, z_axis, slice_image, stack_name, line_points, profile_width, x_label="distance", y_label="z", width_text=None, source_name=None, analysis_metadata=None) -> None:
+        if scale_basis(analysis_metadata, x_label, y_label) != scale_basis(
+            self._analysis_metadata, self._x_label, self._y_label
+        ):
+            self._measurement_scale = 1.0  # Set scale… was for another stack
         self._distance = np.asarray(distance_axis, dtype=np.float64)
         self._z_values = np.asarray(z_axis, dtype=np.float64)
         self._slice_image = np.asarray(slice_image, dtype=np.float64)
@@ -825,6 +830,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             y_edges = _coord_edges(self._z_values)
             rect = QRectF(float(x_edges[0]), float(y_edges[0]), float(x_edges[-1] - x_edges[0]), float(y_edges[-1] - y_edges[0]))
             self.image_item.setRect(rect)
+            self.image_item.set_axes(self._distance, self._z_values)
             self._image_rect = QRectF(rect)
             self.current_index_line.show()
         else:
@@ -947,18 +953,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         finite = finite[np.isfinite(finite)]
         if finite.size == 0:
             return
-        if str(mode) == "mean_sigma":
-            mean = float(np.mean(finite))
-            sigma = float(np.std(finite))
-            low = mean - 3.0 * sigma
-            high = mean + 3.0 * sigma
-        else:
-            low = float(np.min(finite))
-            high = float(np.max(finite))
-        if high <= low:
-            center = float(np.mean(finite))
-            low = center - 0.5
-            high = center + 0.5
+        low, high = contrast_levels(finite, mean_sigma=str(mode) == "mean_sigma")
         self.hist.setLevels(low, high)
         self._update_histogram_level_fields()
 

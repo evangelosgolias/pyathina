@@ -14,6 +14,7 @@ columns, layers and chunks along x, y, z and t.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -47,7 +48,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.experiment import ExperimentItem
-from pyathina.igor_runtime import _quote_name
+from pyathina.igor_runtime import SYMBOLS, _quote_name
 from pyathina.theme import set_button_role, set_label_role
 
 # Igor's number types, as the dialogs offer them: (text, flags).
@@ -109,11 +110,17 @@ def is_complex(item: ExperimentItem) -> bool:
 
 def wave_ref(runtime, item: ExperimentItem) -> str:
     """The wave as a command names it: its name in the current data folder,
-    else its full path (``root:sub:'my wave'``)."""
-    name = _quote_name(item.name)
-    if item.parent_id == runtime.current_folder():
-        return name
-    return runtime.folder_text(item.parent_id) + name
+    else its full path (``root:sub:'my wave'``). A name with an apostrophe
+    cannot be quoted and is written as a string (``$"John's sample"``); x y z
+    t and p q r s alone mean the destination's point, so they are quoted."""
+    here = item.parent_id == runtime.current_folder()
+    folder = "" if here else runtime.folder_text(item.parent_id)
+    if "'" in item.name or (not here and "'" in runtime.experiment.folder_path(item.parent_id)):
+        text = (folder + item.name).replace("\\", "\\\\").replace('"', '\\"')
+        return f'$"{text}"'
+    if item.name.casefold() in SYMBOLS:
+        return f"{folder}'{item.name}'"
+    return folder + _quote_name(item.name)
 
 
 def name_text(name: str) -> str:
@@ -778,11 +785,11 @@ class _PointsDialog(WaveCommandDialog):
 
 
 def _plain_number(text: str) -> bool:
+    """Whether a flag takes it as it is; NaN and Inf need parentheses."""
     try:
-        float(text)
+        return math.isfinite(float(text))
     except ValueError:
-        return text.casefold() in {"nan", "inf", "-inf"}
-    return True
+        return False
 
 
 class InsertPointsDialog(_PointsDialog):
@@ -1019,12 +1026,12 @@ class ComposeExpressionDialog(WaveCommandDialog):
         self.cmb_destination.blockSignals(True)
         self.cmb_destination.clear()
         if kind == "Wave":
-            names = [_quote_name(item.name) for item in self._waves()]
+            names = [wave_ref(self.context.runtime, item) for item in self._waves()]
         else:
             names = self._variables(strings=kind == "String")
         self.cmb_destination.addItems(names)
         selected = [self.context.experiment.get(i) for i in self.context.selected_ids()]
-        preferred = next((_quote_name(item.name) for item in selected if item is not None), None)
+        preferred = next((wave_ref(self.context.runtime, item) for item in selected if item is not None), None)
         if kind == "Wave" and preferred in names:
             self.cmb_destination.setCurrentText(preferred)
         elif current in names:
@@ -1043,7 +1050,7 @@ class ComposeExpressionDialog(WaveCommandDialog):
                 action.setToolTip(tip)
         elif kind == "Wave":
             for item in self._waves():
-                self._add_insert(menu, item.name, _quote_name(item.name))
+                self._add_insert(menu, item.name, wave_ref(self.context.runtime, item))
         elif kind == "Variable":
             for name in self._variables(strings=False) + self._variables(strings=True):
                 self._add_insert(menu, name, name)

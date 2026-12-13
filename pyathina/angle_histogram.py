@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina import complex_data
 from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     analysis_metadata,
@@ -881,7 +882,7 @@ class AngleHistogramWindow(QMainWindow):
             item = self._item_for(item_id)
             if item is None or item.stack is None:
                 raise LookupError("The map for Only where is no longer in the experiment.")
-            stack = item.stack
+            stack = item.stack.along(window.stack)
             if tuple(stack.shape2d) != tuple(shape):
                 raise LookupError(f"{item.name} has another size than the image.")
             values = np.asarray(stack.data[layer if stack.n_images > 1 else 0])
@@ -930,6 +931,11 @@ class AngleHistogramWindow(QMainWindow):
             self.lbl_count.setText("")
             self.canvas.draw(None, labels=labels, message="Click an image window")
             return
+        if window.complex_view == "phase":
+            # Its unit is known, and can change while this window is open.
+            unit = "degrees" if window.phase_degrees else "radians"
+            with signals_blocked(self.cmb_unit):
+                self.cmb_unit.setCurrentIndex(self.cmb_unit.findData(unit))
         stack = window.stack
         layer = int(window.current_index)
         text = item.name
@@ -958,7 +964,13 @@ class AngleHistogramWindow(QMainWindow):
         )
 
     # ---------------------------------------------------------------- output
+    def _finish_refresh(self) -> None:
+        """Count a change made just before now: its histogram is saved."""
+        if self._timer.isActive():
+            self.refresh()
+
     def save_data(self) -> None:
+        self._finish_refresh()
         item = self._target_item()
         if self.histogram is None or item is None:
             return
@@ -1035,6 +1047,7 @@ class AngleHistogramWindow(QMainWindow):
         )
 
     def save_as_profile(self) -> None:
+        self._finish_refresh()
         item = self._target_item()
         profile = self.profile_array()
         if profile is None or item is None:
@@ -1054,10 +1067,18 @@ class AngleHistogramWindow(QMainWindow):
                 self, "Angle histogram series", "The active image has one layer."
             )
             return
+        images = np.asarray(stack.data)
+        if complex_data.is_complex(images):  # the part the window shows
+            images = complex_data.view_image(
+                images,
+                window.complex_view,
+                degrees=window.phase_degrees,
+                unwrap=window.unwrap_phase,
+            )
         entries = []
         try:
             for layer in range(stack.n_images):
-                histogram = self.count(np.asarray(stack.data[layer]), window, layer)
+                histogram = self.count(images[layer], window, layer)
                 entries.append((_layer_label(stack, layer), histogram))
         except LookupError as exc:
             QMessageBox.information(self, "Angle histogram series", str(exc))

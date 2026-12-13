@@ -18,6 +18,7 @@ from pyathina.xps_background import (
     shirley_xps_background,
     tougaard_xps_background,
 )
+from tests.qt_cleanup import dispose
 
 
 class XPSBackgroundTests(unittest.TestCase):
@@ -142,6 +143,29 @@ class XPSBackgroundTests(unittest.TestCase):
         self.assertEqual(name, "background_subtracted")
         self.assertEqual(details["operation"], "xps_background_subtraction")
         self.assertEqual(details["background"]["method"], "linear")
+
+    def test_without_points_in_the_region_nothing_is_saved(self) -> None:
+        # Subtract saved the result of the region before (2026-12-13).
+        x = np.linspace(80.0, 92.0, 121)
+        y = 200.0 + 1000.0 * np.exp(-(((x - 84.0) / 0.6) ** 2))
+        window = XPSBackgroundSubtractionWindow(x, y, source_name="s", x_label="Binding energy (eV)")
+        self.addCleanup(dispose, window)
+        results = []
+        window.result_ready.connect(lambda *result: results.append(result))
+        buttons = (window.btn_save_corrected, window.btn_save_background)
+        self.assertTrue(all(button.isEnabled() for button in buttons))
+        window.range_region.setRegion((84.01, 84.02))  # between two energies
+        window._emit_subtracted()  # at once
+        window._emit_background()
+        self.assertEqual(results, [])
+        self.assertFalse(any(button.isEnabled() for button in buttons))
+        self.assertIn("two", window.status_label.text())
+        window.range_region.setRegion((81.0, 90.0))
+        window._refresh_background()
+        self.assertTrue(all(button.isEnabled() for button in buttons))
+        window.btn_save_corrected.click()
+        self.assertEqual(len(results), 1)
+        self.assertEqual(tuple(results[0][3]["background"]["bounds"]), (81.0, 90.0))
 
 
 if __name__ == "__main__":

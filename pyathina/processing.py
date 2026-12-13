@@ -9,10 +9,11 @@ import os
 
 import cv2
 import numpy as np
-from scipy.ndimage import map_coordinates, shift as nd_shift
+from scipy.ndimage import label, map_coordinates, shift as nd_shift
 from scipy.fft import fft2, fftfreq, ifft2, irfftn, next_fast_len, rfftn
 
-from pyathina.resampling import resample_with_gaps
+from pyathina.models import PIXEL_ROUNDING
+from pyathina.resampling import _GAP_WEIGHT, nearest_fill, resample_with_gaps
 
 
 ROI = Tuple[int, int, int, int]
@@ -26,6 +27,8 @@ WARP_MODEL_TRANSLATION = "translation"
 WARP_MODEL_EUCLIDEAN = "euclidean"
 WARP_MODEL_AFFINE = "affine"
 WARP_MODEL_FEATURE_AFFINE = "feature_affine"
+# A layer whose drift could not be measured (no contrast, say).
+WARP_MODEL_NOT_MEASURED = f"{WARP_MODEL_TRANSLATION} [identity fallback]"
 ALIGNMENT_REFERENCE_GLOBAL = "global_reference"
 ALIGNMENT_REFERENCE_CUMULATIVE = "frame_to_frame_cumulative"
 AUTO_ALIGNMENT_ROI_METHOD = "auto_feature_roi_v1"
@@ -96,7 +99,7 @@ def _align_single_image(
                 np.asarray(moving).copy(),
                 np.zeros(2, dtype=np.float64),
                 np.eye(3, dtype=np.float32),
-                f"{WARP_MODEL_TRANSLATION} [fallback]",
+                WARP_MODEL_NOT_MEASURED,
             )
 
     if method == ALIGNMENT_METHOD_CORRELATION:
@@ -130,7 +133,7 @@ def _align_single_image(
                 np.asarray(moving).copy(),
                 np.zeros(2, dtype=np.float64),
                 np.eye(3, dtype=np.float32),
-                f"{WARP_MODEL_TRANSLATION} [fallback]",
+                WARP_MODEL_NOT_MEASURED,
             )
 
     if method == ALIGNMENT_METHOD_ECC:
@@ -181,7 +184,7 @@ def _align_single_image(
                     np.asarray(moving).copy(),
                     np.zeros(2, dtype=np.float64),
                     np.eye(3, dtype=np.float32),
-                    f"{WARP_MODEL_TRANSLATION} [identity fallback]",
+                    WARP_MODEL_NOT_MEASURED,
                 )
 
     if method == ALIGNMENT_METHOD_FEATURE:
@@ -237,10 +240,22 @@ def _align_single_image(
                     np.asarray(moving).copy(),
                     np.zeros(2, dtype=np.float64),
                     np.eye(3, dtype=np.float32),
-                    f"{WARP_MODEL_TRANSLATION} [identity fallback]",
+                    WARP_MODEL_NOT_MEASURED,
                 )
 
     raise ValueError(f"Unknown alignment method: {method}")
+
+
+def drift_measured(model: str) -> bool:
+    """Whether the drift of a layer with this model was measured; it has no
+    correction of its own otherwise."""
+    return "identity fallback" not in str(model)
+
+
+def drift_by_phase_correlation(model: str) -> bool:
+    """Whether phase correlation measured a layer that a registration could
+    not fit: it is moved, but not turned, scaled or skewed."""
+    return "fallback" in str(model) and drift_measured(model)
 
 
 def _validate_alignment_inputs(stack: np.ndarray, reference_index: int) -> int:
@@ -534,6 +549,51 @@ def _selected_auto_roi_details(candidate: dict, roi: ROI) -> dict:
     }
 
 
+def _outside_field(image: np.ndarray) -> np.ndarray:
+    """The dark pixels joined to the border of ``image`` (or to its empty
+    corners, when it was turned), with a margin of 4 px: the surroundings of
+    a round field of view, or the dark ground of a bright structure."""
+    valid = np.isfinite(image)
+    smooth = cv2.GaussianBlur(
+        nearest_fill(np.asarray(image, dtype=np.float64), ~valid), (0, 0), 2.0
+    )
+    low, high = np.percentile(smooth, (1, 95))
+    labels, _count = label(~valid | (smooth < low + 0.25 * (high - low)))
+    border = np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]])
+    outside = valid & np.isin(labels, border[border > 0])
+    return cv2.dilate(outside.astype(np.uint8), np.ones((9, 9), dtype=np.uint8)) > 0
+
+
+def _more_drift(inner: list[ROI], rois: list[ROI], measured: dict[ROI, dict]) -> bool:
+    """Whether the ROIs ``inner`` agree on a larger drift than ``rois`` find,
+    by what each ``measured`` in the sample layers, {layer: (shift, score)}.
+
+    They agree on a layer when half of them are within a pixel of their
+    common shift and match better than noise does (a correlation of at most
+    9/√pixels), and two of those share no pixel: where an area has nothing
+    but noise, ROIs that overlap have their noise, and so a shift, in common.
+    They must agree on half of the layers."""
+    layers = set().union(*(measured[roi] for roi in inner))
+    agreed, gain = 0, 0.0
+    for index in layers:
+        found = [(roi, *measured[roi][index]) for roi in inner if index in measured[roi]]
+        others = [measured[roi][index] for roi in rois if index in measured[roi]]
+        shift = _combine_roi_shift_measurements([(one, score) for _roi, one, score in found])[0]
+        near = [
+            roi for roi, one, score in found
+            if np.linalg.norm(one - shift) <= 1.0 and score > 9.0 / np.sqrt(roi[2] * roi[3])
+        ]
+        if 2 * len(near) < len(found) or all(
+            _roi_overlap_fraction(first, second) for first in near for second in near
+        ):
+            continue
+        agreed += 1
+        if others:
+            other = _combine_roi_shift_measurements(others)[0]
+            gain = max(gain, float(np.linalg.norm(shift) - np.linalg.norm(other)))
+    return gain > 0.5 and 2 * agreed >= len(layers)
+
+
 def suggest_alignment_rois(
     stack: np.ndarray,
     reference_index: int = 0,
@@ -546,7 +606,48 @@ def suggest_alignment_rois(
 
     The chosen ROIs are intended only for estimating drift. The resulting
     correction can then be applied to the full-size images.
+
+    The edge of a round field of view is the strongest feature of an image,
+    and stands still while the sample drifts under it. So when ROIs that
+    reach into dark surroundings are chosen, and others clear of them agree
+    on a larger drift, those are taken. (The edge of a bright structure on
+    dark ground drifts with the sample, and stays the better choice.)
     """
+    measured: dict[ROI, dict] = {}
+
+    def choose(count: int, avoid: np.ndarray | None = None) -> tuple[list[ROI], dict]:
+        return _choose_alignment_rois(
+            stack, reference_index, roi_size, count, max_candidates,
+            sample_count, avoid=avoid, measured=measured,
+        )
+
+    rois, details = choose(roi_count)
+    outside = _outside_field(np.asarray(stack[reference_index]))
+    if any(outside[y:y + h, x:x + w].any() for x, y, w, h in rois):
+        try:
+            # Several, though fewer may be wanted: they have to agree.
+            inner, _inner_details = choose(max(5, int(roi_count)), outside)
+        except ValueError:  # none is clear of them
+            return rois, details
+        if _more_drift(inner, rois, measured):
+            return choose(roi_count, outside)
+    return rois, details
+
+
+def _choose_alignment_rois(
+    stack: np.ndarray,
+    reference_index: int,
+    roi_size: int | Sequence[int] | None,
+    roi_count: int,
+    max_candidates: int,
+    sample_count: int,
+    *,
+    avoid: np.ndarray | None,
+    measured: dict[ROI, dict],
+) -> tuple[list[ROI], dict]:
+    """The best ROIs by texture, features and stability, of those without a
+    pixel of ``avoid``. ``measured`` keeps what each measures in the sample
+    layers, {layer: (shift, score)}, for a second choice and to compare."""
     n_images = _validate_alignment_inputs(stack, reference_index)
     arr = np.asarray(stack)
     ny, nx = int(arr.shape[1]), int(arr.shape[2])
@@ -567,6 +668,8 @@ def suggest_alignment_rois(
     area = float(roi_h * roi_w)
     for y in _axis_window_positions(ny, roi_h, step_y):
         for x in _axis_window_positions(nx, roi_w, step_x):
+            if avoid is not None and avoid[y:y + roi_h, x:x + roi_w].any():
+                continue
             mean = _integral_sum(image_integral, x, y, roi_w, roi_h) / area
             mean2 = _integral_sum(image2_integral, x, y, roi_w, roi_h) / area
             variance = max(0.0, mean2 - mean * mean)
@@ -605,25 +708,27 @@ def suggest_alignment_rois(
         feature_count = _corner_count(reference[y:y + h, x:x + w])
         feature_bonus = min(1.0, feature_count / 50.0)
 
-        correlation_scores: list[float] = []
-        for index in sample_indices:
-            try:
-                _shift, score = estimate_shift_correlation(
-                    reference,
-                    arr[index],
-                    roi=roi,
-                )
-            except Exception:
-                LOGGER.debug(
-                    "Automatic ROI correlation check failed for ROI %s "
-                    "on frame %s.",
-                    roi,
-                    index,
-                    exc_info=True,
-                )
-                continue
-            if np.isfinite(score):
-                correlation_scores.append(float(np.clip(score, 0.0, 1.0)))
+        if roi not in measured:
+            measured[roi] = {}
+            for index in sample_indices:
+                try:
+                    shift, score = estimate_shift_correlation(
+                        reference,
+                        arr[index],
+                        roi=roi,
+                    )
+                except Exception:
+                    LOGGER.debug(
+                        "Automatic ROI correlation check failed for ROI %s "
+                        "on frame %s.",
+                        roi,
+                        index,
+                        exc_info=True,
+                    )
+                    continue
+                if np.isfinite(score):
+                    measured[roi][index] = (np.asarray(shift), float(np.clip(score, 0.0, 1.0)))
+        correlation_scores = [score for _shift, score in measured[roi].values()]
 
         if sample_indices:
             stability = float(np.median(correlation_scores)) if correlation_scores else 0.0
@@ -899,18 +1004,21 @@ def _correlation_region(image: np.ndarray, roi: ROI) -> tuple[np.ndarray, np.nda
     """The region of ``image`` for :func:`estimate_shift_correlation`: its
     values (rounded to float32, as alignment always takes them) centred on
     the mean of the pixels that have a value, 0 at the others (NaN, INF),
-    and the mask of the pixels that have a value."""
+    and the mask of the pixels that have a value. Raises ValueError for a
+    region of one value (up to the rounding of float32)."""
     region = np.asarray(crop_to_roi(image, roi), dtype=np.float32)
     if region.size == 0:
         raise ValueError("Empty image provided")
     valid = np.isfinite(region)
-    values = region.astype(np.float64)
-    if valid.all():
-        # Centred, the sums of the correlation stay small and lose no precision.
-        return values - float(np.mean(values)), valid
     if not valid.any():
         raise ValueError("Alignment region contains no finite pixels")
-    return np.where(valid, values - float(np.mean(values[valid])), 0.0), valid
+    values = np.where(valid, region, 0.0).astype(np.float64)
+    # Centred, the sums of the correlation stay small and lose no precision.
+    centred = np.where(valid, values - float(np.mean(values[valid])), 0.0)
+    # Judged by the region's own values: a current in A is all below 1e-6.
+    if np.linalg.norm(centred) <= np.finfo(np.float32).eps * np.linalg.norm(values):
+        raise ValueError("Correlation region must contain intensity variation")
+    return centred, valid
 
 
 def prepare_correlation_reference(
@@ -934,7 +1042,6 @@ def prepare_correlation_reference(
         "values": ref,
         "valid": valid,
         "spectrum": rfftn(ref, fft_shape),
-        "norm": float(np.linalg.norm(ref)),
     }
     if valid.all():
         # Every pixel has a value: the sums over the overlap come from
@@ -1041,11 +1148,6 @@ def estimate_shift_correlation(
     mov, mov_valid = _correlation_region(moving, roi)
     if prepared["shape"] != mov.shape:
         raise ValueError("Reference and moving correlation regions must match")
-    if (
-        not np.isfinite(prepared["norm"] * np.linalg.norm(mov))
-        or prepared["norm"] * np.linalg.norm(mov) <= np.finfo(np.float32).eps
-    ):
-        raise ValueError("Correlation region must contain intensity variation")
 
     rows, cols = prepared["shape"]
     mov_spectrum = rfftn(mov, prepared["fft_shape"])
@@ -1221,6 +1323,12 @@ def estimate_ecc_transform(
     else:
         assert failure is not None
         raise failure
+    if allow_scale and not allow_skew:
+        # ECC fits a scale only with all the rest of an affine transform.
+        rows, cols = ref_norm.shape
+        warp_roi = _without_skew(
+            warp_roi, (0.5 * (cols - 1), 0.5 * (rows - 1)), rotation=allow_rotation
+        )
 
     full_warp = np.eye(3, dtype=np.float32)
     if warp_roi.shape == (2, 3):
@@ -1235,6 +1343,22 @@ def estimate_ecc_transform(
         full_warp = from_roi @ full_warp @ to_roi
 
     return full_warp.astype(np.float32), warp_model_name, float(cc)
+
+
+def _without_skew(warp: np.ndarray, centre, *, rotation: bool) -> np.ndarray:
+    """The transform ``warp`` (2 x 3) without its skew, and without its
+    rotation unless ``rotation``: the nearest one that turns and scales, or
+    its scale alone, with the shift that takes the point ``centre`` (x, y) to
+    where ``warp`` does (the least-squares one for points around it)."""
+    warp = np.asarray(warp, dtype=np.float64)
+    along = 0.5 * (warp[0, 0] + warp[1, 1])
+    across = 0.5 * (warp[1, 0] - warp[0, 1])
+    if not rotation:
+        along, across = np.hypot(along, across), 0.0
+    linear = np.array([[along, -across], [across, along]])
+    centre = np.asarray(centre, dtype=np.float64)
+    shift = warp[:, :2] @ centre + warp[:, 2] - linear @ centre
+    return np.column_stack([linear, shift]).astype(np.float32)
 
 
 def _rigid_transform(source: np.ndarray, destination: np.ndarray) -> np.ndarray:
@@ -1339,12 +1463,18 @@ def estimate_feature_transform(
             if not allow_scale
             else WARP_MODEL_FEATURE_AFFINE
         )
-        if matrix_2x3 is not None and not allow_scale and inliers is not None:
-            # OpenCV fits a rotation with a scale; without Allow scale the
-            # rotation and translation are fitted to the same matches alone.
+        if matrix_2x3 is not None and inliers is not None:
+            # OpenCV fits a rotation with a scale: where only one of them is
+            # allowed, it and the shift are fitted to the same matches alone.
             chosen = np.asarray(inliers).reshape(-1).astype(bool)
-            if np.count_nonzero(chosen) >= 2:
+            if np.count_nonzero(chosen) < 2:
+                pass
+            elif not allow_scale:
                 matrix_2x3 = _rigid_transform(ref_points[chosen], mov_points[chosen])
+            elif not allow_rotation:
+                matrix_2x3 = _without_skew(
+                    matrix_2x3, ref_points[chosen].mean(axis=0), rotation=False
+                )
     else:
         deltas = mov_points - ref_points
         if len(deltas) < 3:
@@ -1399,6 +1529,21 @@ def apply_warp(
         result.real = apply_warp(image_np.real.copy(), warp_matrix, mode=mode, cval=cval)
         result.imag = apply_warp(image_np.imag.copy(), warp_matrix, mode=mode, cval=0.0)
         return result
+    if image_np.dtype.kind in "iu" and image_np.dtype not in (np.uint8, np.int16, np.uint16):
+        # OpenCV warps no other whole numbers: as float64, rounded, as
+        # apply_shift does.
+        warped = apply_warp(image_np.astype(np.float64), warp_matrix, mode=mode, cval=cval)
+        return np.rint(warped).astype(image_np.dtype)
+    if image_np.dtype.kind == "f" and not np.isfinite(image_np).all():
+        # OpenCV gives NaN beside a NaN even where it counts 0 times, so a
+        # gap grew in a layer that was not moved at all.
+        return np.asarray(resample_with_gaps(
+            image_np,
+            lambda values, _order, is_mask: apply_warp(
+                values, warp_matrix, mode=mode, cval=0.0 if is_mask else cval
+            ),
+            1,
+        ), dtype=image_np.dtype)
     h, w = image_np.shape[:2]
 
     border_map = {
@@ -1574,6 +1719,7 @@ def whole_pixel_alignment(
     stack: np.ndarray,
     shifts_yx,
     *,
+    models: Optional[Sequence[str]] = None,
     mode: str = "nearest",
     cval: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
@@ -1584,7 +1730,9 @@ def whole_pixel_alignment(
 
     Returns what :func:`align_stack_to_reference` returns: the aligned
     stack, the shifts (rounded), their matrices and their models, so that
-    Apply saved drift corrections moves layers by the same whole pixels."""
+    Apply saved drift corrections moves layers by the same whole pixels. Of
+    ``models``, those the shifts were measured with, the layers that could
+    not be measured as asked keep theirs."""
     values = np.asarray(stack)
     shifts = round_to_whole_pixels(shifts_yx).reshape(values.shape[0], 2)
     aligned = np.empty_like(values)
@@ -1595,7 +1743,10 @@ def whole_pixel_alignment(
     transforms = np.stack(
         [translation_transform_from_shift(shift) for shift in shifts]
     ) if len(shifts) else np.zeros((0, 3, 3), dtype=np.float32)
-    return aligned, shifts, transforms, [WARP_MODEL_TRANSLATION] * len(shifts)
+    return aligned, shifts, transforms, [
+        str(model) if "fallback" in str(model) else WARP_MODEL_TRANSLATION
+        for model in (models or [WARP_MODEL_TRANSLATION] * len(shifts))
+    ]
 
 
 def whole_pixel_shifts_from_transforms(transforms) -> np.ndarray:
@@ -1731,7 +1882,7 @@ def _align_single_multi_roi_translation(
             np.asarray(moving).copy(),
             np.zeros(2, dtype=np.float64),
             np.eye(3, dtype=np.float32),
-            f"{WARP_MODEL_TRANSLATION} [multi-roi fallback]",
+            WARP_MODEL_NOT_MEASURED,
         )
 
     aligned = apply_shift(
@@ -1851,6 +2002,22 @@ def _align_stack_multi_roi_global(
     return aligned, shifts, transforms, transform_models
 
 
+def _step_from_measured(
+    align: Callable[[int], tuple],
+    last: int,
+    neighbour: int,
+) -> tuple[np.ndarray, str, int]:
+    """One step of a frame-to-frame alignment, ``align(base)`` of a layer on
+    the layer ``base``: the last one that could be measured or, where that
+    fails, the neighbour, as the last one (the reference, say) can be the
+    blank one itself. Returns the step's matrix, its model and its base."""
+    for base in dict.fromkeys((last, neighbour)):
+        _aligned, _shift, transform, model = align(base)
+        if drift_measured(model):
+            return transform, model, base
+    return transform, model, last
+
+
 def _align_stack_multi_roi_cumulative(
     stack: np.ndarray,
     reference_index: int,
@@ -1884,21 +2051,28 @@ def _align_stack_multi_roi_cumulative(
     if progress_callback is not None:
         progress_callback(done, n_images)
 
+    last = reference_index  # the last layer that could be measured
     for index in range(reference_index + 1, n_images):
-        _aligned, _shift, step_transform, step_model = _align_single_multi_roi_translation(
-            arr[index - 1],
-            arr[index],
-            rois,
-            method=method,
-            upsample_factor=upsample_factor,
-            interpolation_order=interpolation_order,
-            mode=mode,
-            cval=cval,
+        step_transform, step_model, base = _step_from_measured(
+            lambda base: _align_single_multi_roi_translation(
+                arr[base],
+                arr[index],
+                rois,
+                method=method,
+                upsample_factor=upsample_factor,
+                interpolation_order=interpolation_order,
+                mode=mode,
+                cval=cval,
+            ),
+            last,
+            index - 1,
         )
         transforms[index] = (
             np.asarray(step_transform, dtype=np.float32)
-            @ transforms[index - 1]
+            @ transforms[base]
         )
+        if drift_measured(step_model):
+            last = index
         shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
         aligned[index] = apply_shift(
@@ -1912,21 +2086,28 @@ def _align_stack_multi_roi_cumulative(
         if progress_callback is not None:
             progress_callback(done, n_images)
 
+    last = reference_index  # the last layer that could be measured
     for index in range(reference_index - 1, -1, -1):
-        _aligned, _shift, step_transform, step_model = _align_single_multi_roi_translation(
-            arr[index + 1],
-            arr[index],
-            rois,
-            method=method,
-            upsample_factor=upsample_factor,
-            interpolation_order=interpolation_order,
-            mode=mode,
-            cval=cval,
+        step_transform, step_model, base = _step_from_measured(
+            lambda base: _align_single_multi_roi_translation(
+                arr[base],
+                arr[index],
+                rois,
+                method=method,
+                upsample_factor=upsample_factor,
+                interpolation_order=interpolation_order,
+                mode=mode,
+                cval=cval,
+            ),
+            last,
+            index + 1,
         )
         transforms[index] = (
             np.asarray(step_transform, dtype=np.float32)
-            @ transforms[index + 1]
+            @ transforms[base]
         )
+        if drift_measured(step_model):
+            last = index
         shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
         aligned[index] = apply_shift(
@@ -2138,24 +2319,31 @@ def _align_stack_cumulative(
     if progress_callback is not None:
         progress_callback(done, n_images)
 
+    last = reference_index  # the last layer that could be measured
     for index in range(reference_index + 1, n_images):
-        _aligned, _shift, step_transform, step_model = _align_single_image(
-            arr[index - 1],
-            arr[index],
-            roi=roi,
-            method=method,
-            upsample_factor=upsample_factor,
-            allow_rotation=allow_rotation,
-            allow_scale=allow_scale,
-            allow_skew=allow_skew,
-            interpolation_order=interpolation_order,
-            mode=mode,
-            cval=cval,
+        step_transform, step_model, base = _step_from_measured(
+            lambda base: _align_single_image(
+                arr[base],
+                arr[index],
+                roi=roi,
+                method=method,
+                upsample_factor=upsample_factor,
+                allow_rotation=allow_rotation,
+                allow_scale=allow_scale,
+                allow_skew=allow_skew,
+                interpolation_order=interpolation_order,
+                mode=mode,
+                cval=cval,
+            ),
+            last,
+            index - 1,
         )
         transforms[index] = (
             np.asarray(step_transform, dtype=np.float32)
-            @ transforms[index - 1]
+            @ transforms[base]
         )
+        if drift_measured(step_model):
+            last = index
         shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
         if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
@@ -2177,24 +2365,31 @@ def _align_stack_cumulative(
         if progress_callback is not None:
             progress_callback(done, n_images)
 
+    last = reference_index  # the last layer that could be measured
     for index in range(reference_index - 1, -1, -1):
-        _aligned, _shift, step_transform, step_model = _align_single_image(
-            arr[index + 1],
-            arr[index],
-            roi=roi,
-            method=method,
-            upsample_factor=upsample_factor,
-            allow_rotation=allow_rotation,
-            allow_scale=allow_scale,
-            allow_skew=allow_skew,
-            interpolation_order=interpolation_order,
-            mode=mode,
-            cval=cval,
+        step_transform, step_model, base = _step_from_measured(
+            lambda base: _align_single_image(
+                arr[base],
+                arr[index],
+                roi=roi,
+                method=method,
+                upsample_factor=upsample_factor,
+                allow_rotation=allow_rotation,
+                allow_scale=allow_scale,
+                allow_skew=allow_skew,
+                interpolation_order=interpolation_order,
+                mode=mode,
+                cval=cval,
+            ),
+            last,
+            index + 1,
         )
         transforms[index] = (
             np.asarray(step_transform, dtype=np.float32)
-            @ transforms[index + 1]
+            @ transforms[base]
         )
+        if drift_measured(step_model):
+            last = index
         shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
         if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
@@ -2451,14 +2646,39 @@ def average_stack_in_roi(stack: np.ndarray, roi: ROI) -> np.ndarray:
 
 
 
+def _mean_angle(angles: np.ndarray, period: float) -> np.ndarray:
+    """The circular mean of each column of angles that repeat after
+    ``period``, NaN left out, as binning a map of angles has it
+    (image_operations.circular_block_mean): 179° and -179° give 180°. From 0
+    to ``period`` when no angle is negative, else half of it to each side of
+    0; NaN where there is no angle, or where they cancel."""
+    valid = np.isfinite(angles)
+    turns = np.where(valid, angles, 0.0) / period
+    direction = np.where(valid, np.exp(2j * np.pi * turns), 0.0).sum(axis=0)
+    mean = np.angle(direction) / (2.0 * np.pi)
+    if turns.min() >= 0.0:
+        mean = np.where(mean < -1e-9, mean + 1.0, mean)
+    none = np.abs(direction) <= 1e-9 * valid.sum(axis=0)
+    return np.where(none, np.nan, period * mean)
+
+
 def line_profile_from_image(
     image: np.ndarray,
     start_xy: tuple[float, float],
     end_xy: tuple[float, float],
     width_px: int = 1,
     interpolation_order: int = 1,
+    samples: tuple[np.ndarray, np.ndarray] | None = None,
+    period: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sample a line profile from an image, optionally averaged across a perpendicular width."""
+    """Sample a line profile from an image, optionally averaged across a perpendicular width.
+
+    ``samples`` (x, y) says where along the line, in pixels, when that is not
+    evenly (an uneven axis, see ImageStack.line_samples_px). ``period`` is
+    that of a map of angles (image_operations.angle_period): its samples take
+    the nearest pixel's angle, as resampling it does, and the width their
+    circular mean, since 179° and -179° are 2° apart.
+    """
     arr = np.asarray(image, dtype=np.float64)
     if arr.ndim != 2:
         raise ValueError("image must be 2D")
@@ -2470,7 +2690,10 @@ def line_profile_from_image(
     dx = x1 - x0
     dy = y1 - y0
     length = float(np.hypot(dx, dy))
-    n_samples = max(2, int(np.ceil(length)) + 1)
+    # One sample per pixel. The end points come from the screen: a line of 8
+    # pixels measured 8.000000000000002 in windows of some sizes, and had 10
+    # samples there in place of 9.
+    n_samples = max(2, int(np.ceil(length - PIXEL_ROUNDING)) + 1)
 
     xs = np.linspace(x0, x1, n_samples, dtype=np.float64)
     ys = np.linspace(y0, y1, n_samples, dtype=np.float64)
@@ -2480,7 +2703,8 @@ def line_profile_from_image(
     def on_image(x, y):
         # The image covers its pixels, which reach half a pixel past the
         # centres of the first and last ones.
-        return (x >= -0.5) & (x <= cols - 0.5) & (y >= -0.5) & (y <= rows - 0.5)
+        reach = 0.5 + PIXEL_ROUNDING
+        return (x >= -reach) & (x <= cols - 1 + reach) & (y >= -reach) & (y <= rows - 1 + reach)
 
     if length <= 1e-12:
         distances = np.zeros(n_samples, dtype=np.float64)
@@ -2493,27 +2717,49 @@ def line_profile_from_image(
         profile = np.full(n_samples, value, dtype=np.float64)
         return distances, profile
 
+    if samples is not None:
+        xs, ys = samples
+        n_samples = xs.size
+
     perp_x = -dy / length
     perp_y = dx / length
     offsets = np.linspace(-(width_px - 1) / 2.0, (width_px - 1) / 2.0, width_px, dtype=np.float64)
+    order = int(interpolation_order) if period is None else 0
+
+    # Pixels without a value (NaN), replaced to interpolate: NaN at weight 0
+    # is NaN, so one made the samples on the pixels beside it empty too.
+    empty = ~np.isfinite(arr)
+    gaps = empty.astype(np.float64) if empty.any() else None
+    if gaps is not None:
+        arr = np.where(empty, 0.0, arr) if order <= 1 else nearest_fill(arr, empty)
 
     # A sample on the image takes the value the image shows there (its edge
-    # pixels reach to its border); one beyond the image is no data and is
-    # left out of the mean across the width. Zeros used to be averaged in,
-    # which lowered a band along an edge and the ends of a line drawn to it.
+    # pixels reach to its border); one beyond the image, or one that takes in
+    # a pixel without a value, is no data and is left out of the mean across
+    # the width. Zeros used to be averaged in, which lowered a band along an
+    # edge and the ends of a line drawn to it.
     total = np.zeros(n_samples, dtype=np.float64)
     count = np.zeros(n_samples, dtype=np.float64)
+    lines = []
     for off in offsets:
         x_coords = xs + perp_x * off
         y_coords = ys + perp_y * off
-        values = map_coordinates(arr, [y_coords, x_coords], order=int(interpolation_order), mode="nearest")
+        values = map_coordinates(arr, [y_coords, x_coords], order=order, mode="nearest")
         inside = on_image(x_coords, y_coords)
+        if gaps is not None:
+            inside &= map_coordinates(gaps, [y_coords, x_coords], order=min(order, 1), mode="nearest") <= _GAP_WEIGHT
         total += np.where(inside, values, 0.0)
         count += inside
+        if period is not None:
+            lines.append(np.where(inside, values, np.nan))
 
     with np.errstate(invalid="ignore", divide="ignore"):
         profile = np.where(count > 0, total / np.maximum(count, 1.0), np.nan)
+    if len(lines) > 1:
+        profile = _mean_angle(np.array(lines), period)
     distances = np.linspace(0.0, length, n_samples, dtype=np.float64)
+    if samples is not None:
+        distances[1:] = np.cumsum(np.hypot(np.diff(xs), np.diff(ys)))
     return distances, profile
 
 
@@ -2523,8 +2769,11 @@ def line_slice_from_stack(
     end_xy: tuple[float, float],
     width_px: int = 1,
     interpolation_order: int = 1,
+    samples: tuple[np.ndarray, np.ndarray] | None = None,
+    period: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return a z-slice image sampled along a line for every layer in the stack.
+    """Return a z-slice image sampled along a line for every layer in the stack
+    (``samples`` and ``period`` as for line_profile_from_image).
 
     Returns
     -------
@@ -2543,6 +2792,8 @@ def line_slice_from_stack(
         end_xy,
         width_px=width_px,
         interpolation_order=interpolation_order,
+        samples=samples,
+        period=period,
     )
 
     slice_image = np.empty((arr.shape[0], first_profile.size), dtype=np.float64)
@@ -2554,6 +2805,8 @@ def line_slice_from_stack(
             end_xy,
             width_px=width_px,
             interpolation_order=interpolation_order,
+            samples=samples,
+            period=period,
         )
         slice_image[i] = profile
 

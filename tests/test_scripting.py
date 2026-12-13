@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 import numpy as np
@@ -149,6 +152,11 @@ class ScriptingTests(unittest.TestCase):
             self.assertEqual(run("import", str(project), str(source)), (0, ""))
             # An imported file keeps its name, extension included.
             self.assertEqual(run("info", str(project), "image.npy"), (0, ""))
+            # "new" emptied an experiment, or any file, that was there.
+            code, error = run("new", str(project))
+            self.assertEqual(code, 1)
+            self.assertIn("experiment.h5 exists already", error)
+            self.assertEqual(run("info", str(project), "image.npy"), (0, ""))
             self.assertEqual(
                 run("info", str(project), "image"),
                 (1, "pyathina cli: error: No dataset matches 'image'.\n"),
@@ -236,3 +244,53 @@ class ScriptingTests(unittest.TestCase):
                 "requirements-jupyter.txt",
             ):
                 controller.start()
+
+    def test_a_jupyter_kernel_that_fails_is_not_said_to_run(self) -> None:
+        # "Jupyter kernel started" appeared while ipykernel 7 refused to run it.
+        class BrokenKernel:
+            @classmethod
+            def instance(cls):
+                return cls()
+
+            def initialize(self, _argv) -> None:
+                raise AssertionError("not in this thread")
+
+        kernelapp = ModuleType("ipykernel.kernelapp")
+        kernelapp.IPKernelApp = BrokenKernel
+        modules = {"ipykernel": ModuleType("ipykernel"), "ipykernel.kernelapp": kernelapp}
+        controller = JupyterKernelController(PyAthinaSession(Experiment()))
+        with patch.dict(sys.modules, modules), patch.object(controller, "available", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "did not start: not in this thread"):
+                controller.start()
+        self.assertTrue(controller.stop())
+
+    @unittest.skipUnless(JupyterKernelController.available(), "needs ipykernel")
+    def test_the_jupyter_kernel_answers_and_can_be_started_again(self) -> None:
+        from jupyter_client import BlockingKernelClient
+
+        experiment = Experiment()
+        experiment.add_stack(ImageStack(np.ones((1, 2, 2)), name="img"))
+        controller = JupyterKernelController(PyAthinaSession(experiment))
+        self.addCleanup(controller.stop)
+        own = sys.stdout, sys.excepthook
+        folders = ("JUPYTER_RUNTIME_DIR", "JUPYTER_CONFIG_DIR", "JUPYTER_DATA_DIR", "IPYTHONDIR")
+        with (
+            tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory,
+            patch.dict(os.environ, {folder: directory for folder in folders}),
+        ):
+            for name in ("first", "second"):
+                client = BlockingKernelClient(connection_file=str(controller.start()))
+                client.load_connection_file()
+                client.start_channels()
+                try:
+                    client.wait_for_ready(timeout=20)
+                    reply = client.execute_interactive(
+                        f"session.add(data['img'].values * 2, name='{name}')",
+                        timeout=20, output_hook=lambda _message: None,
+                    )
+                finally:
+                    client.stop_channels()
+                self.assertEqual(reply["content"]["status"], "ok")
+                self.assertTrue(controller.stop())
+        self.assertEqual([item.name for item in experiment.items()], ["img", "first", "second"])
+        self.assertEqual((sys.stdout, sys.excepthook), own)

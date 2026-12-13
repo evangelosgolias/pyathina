@@ -144,8 +144,7 @@ class ReferenceRow:
 
 
 class _ShiftSpin(QDoubleSpinBox):
-    """An energy shift, its sign always shown (+0.30 eV), in the number
-    format of the system as other boxes."""
+    """An energy shift, its sign always shown (+0.30 eV)."""
 
     def textFromValue(self, value: float) -> str:  # noqa: N802 (Qt API)
         text = self.locale().toString(float(value), "f", self.decimals())

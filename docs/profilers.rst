@@ -81,6 +81,11 @@ profile's **Width (px)** is the same as here.
 It does not change the drawn curve's thickness. **Reverse** changes the direction
 of an ordinary spatial line profile.
 
+On a map of angles (units degrees or radians) and on a phase, a point takes the
+nearest pixel's angle, and a wider strip the circular mean, as ``Binning`` does:
+179° and −179° are 2° apart, and between them lies 180°, not 0°. A phase that
+goes on beyond one turn (unwrapped) is interpolated as other values are.
+
 For example, draw across a domain boundary and move the endpoints beyond both
 sides. Begin with a narrow strip, then increase width while checking that the
 boundary remains representative of the selected region.

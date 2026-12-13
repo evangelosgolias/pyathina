@@ -308,6 +308,18 @@ class GraphCursorTests(unittest.TestCase):
         self.assertIn("Signal = ", text)
         self.assertFalse(self.cursor.hline.isVisible())  # graphs: one hair
 
+    def test_reads_a_scaled_profile_as_its_axis_shows_it(self) -> None:
+        # Scale: the line of 7 nm is 14 µm long.
+        self.cursor.move_to(3.5)
+        self.window.scale_to_line_length(14.0, "µm")
+        self.app.processEvents()
+        self.assertIn("calibrated distance = 7 µm", self.cursor.bar.text())
+        self.assertAlmostEqual(self.cursor.values()["x"], 7.0)
+        self.assertAlmostEqual(self.cursor.target.pos().x(), 3.5)  # in the view
+        self.window.reset_scale()
+        self.app.processEvents()
+        self.assertIn("distance = 3.5 nm", self.cursor.bar.text())
+
     def test_drag_follows_the_mouse_along_x_and_keys_step_points(self) -> None:
         self.cursor.target.setPos(3.0, 0.9)  # far above the trace
         self.assertEqual(self.cursor.point, int(np.argmin(abs(self.x - 3.0))))
@@ -465,8 +477,7 @@ class PlaneProfileCursorTests(unittest.TestCase):
         dispose(window)
 
     def test_uneven_energies_put_the_cursor_on_the_drawn_row(self) -> None:
-        # The rows are drawn evenly over the energy range: row 3 (705 eV)
-        # is drawn around 708.6 eV, not at 705.
+        # Each row is drawn around its energy: 705 eV from 703.5 to 707.5 eV.
         window = LineSliceWindow()
         window.resize(900, 600)
         window.show()
@@ -483,16 +494,17 @@ class PlaneProfileCursorTests(unittest.TestCase):
         cursor.move_to(1.0, 705.0)
         self.assertEqual(cursor.row, 3)
         self.assertEqual(cursor.values()["y"], 705.0)
-        self.assertAlmostEqual(cursor.target.pos().y(), 699.5 + 3.5 * 13.0 / 5)
-        self.assertAlmostEqual(cursor.hline.value(), 699.5 + 3.5 * 13.0 / 5)
-        # Dragged to 708 eV on screen: the row drawn there (705 eV), not
-        # the nearest energy (710 eV).
-        cursor.target.setPos(1.0, 708.0)
+        self.assertAlmostEqual(cursor.target.pos().y(), 705.0)
+        self.assertAlmostEqual(cursor.hline.value(), 705.0)
+        cursor.target.setPos(1.0, 707.0)
         self.assertEqual(cursor.row, 3)
         self.assertEqual(cursor.values()["value"], 706.0)
+        cursor.target.setPos(1.0, 708.0)
+        self.assertEqual(cursor.values()["y"], 710.0)
+        cursor.step(down=1)  # energies rise upwards
+        self.assertEqual(cursor.values()["y"], 705.0)
         cursor.hide()
         dispose(window)
-
 
     def test_falling_energies_fill_the_view(self) -> None:
         window = LineSliceWindow()

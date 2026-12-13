@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from contextlib import redirect_stderr, redirect_stdout
+import atexit
+import sys
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from io import StringIO
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 import numpy as np
 import xarray as xr
@@ -380,13 +382,19 @@ class PythonConsoleWindow(QMainWindow):
 
 
 class JupyterKernelController:
-    """Optional in-process IPython kernel exposing the live session."""
+    """Optional in-process IPython kernel exposing the live session. It is
+    made, run and closed in a thread of its own: ipykernel refuses to run
+    where it was not made."""
+
+    START_SECONDS = 30.0
+    STOP_SECONDS = 3.0
 
     def __init__(self, session: PyAthinaSession) -> None:
         self.session = session
         self.connection_file: Path | None = None
         self._thread: Thread | None = None
         self._kernel = None
+        self._problem: BaseException | None = None
 
     @staticmethod
     def available() -> bool:
@@ -405,46 +413,86 @@ class JupyterKernelController:
                 "Jupyter support requires ipykernel and jupyter_client. "
                 "Install requirements-jupyter.txt in the athina environment."
             )
-        from ipykernel.kernelapp import IPKernelApp
-
-        kernel = IPKernelApp.instance()
-        kernel.initialize(
-            [
-                "python",
-                "--IPKernelApp.parent_appname=pyathina",
-            ]
-        )
-        kernel.shell.user_ns.update(
-            {
-                "session": self.session,
-                "data": self.session.datasets,
-                "np": np,
-                "xr": xr,
-            }
-        )
-        self._kernel = kernel
-        self.connection_file = Path(kernel.abs_connection_file)
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError(
+                "The stopped kernel is still running a command. Start the "
+                "kernel again when that has ended."
+            )
+        ready = Event()
         self._thread = Thread(
-            target=kernel.start,
+            target=self._run,
+            args=(ready,),
             name="pyathina-jupyter-kernel",
             daemon=True,
         )
         self._thread.start()
+        if not ready.wait(self.START_SECONDS) or self.connection_file is None:
+            raise RuntimeError(f"The Jupyter kernel did not start: {self._problem or 'no answer'}")
         return self.connection_file
+
+    def _run(self, ready: Event) -> None:
+        kernel = self._problem = None
+        own = sys.stdout, sys.stderr, sys.displayhook, sys.excepthook  # the kernel replaces them
+        try:
+            import asyncio
+
+            from ipykernel.kernelapp import IPKernelApp
+
+            asyncio.set_event_loop(asyncio.SelectorEventLoop())
+            kernel = IPKernelApp.instance()
+            kernel.init_signal = lambda: None  # for the main thread only
+            kernel.capture_fd_output = False  # what Python prints, not the whole process
+            kernel.initialize([])
+            atexit.unregister(kernel.close)  # a kernel busy at the end would hold athina open
+            sys.excepthook = own[3]
+            kernel.shell.user_ns.update(
+                {
+                    "session": self.session,
+                    "data": self.session.datasets,
+                    "np": np,
+                    "xr": xr,
+                }
+            )
+            self._kernel = kernel
+            self.connection_file = Path(kernel.abs_connection_file)
+            asyncio.get_event_loop().call_soon(ready.set)  # it answers from now on
+            kernel.start()  # until stop()
+        except (Exception, SystemExit) as exc:
+            self._problem = exc
+        finally:
+            self._kernel = self.connection_file = None
+            with suppress(Exception):
+                self._close(kernel)
+            sys.stdout, sys.stderr, sys.displayhook, sys.excepthook = own
+            ready.set()
+
+    @staticmethod
+    def _close(kernel) -> None:
+        """Leave nothing for the next kernel to trip over: not the file that
+        names the ports, the sockets, or this one as the process's kernel."""
+        kernel.cleanup_connection_file()
+        try:
+            kernel.close()
+            atexit.unregister(kernel.shell.atexit_operations)
+            kernel.shell.atexit_operations()  # its history
+        finally:
+            for made in (kernel.shell, kernel.kernel, kernel):
+                if made is not None:
+                    type(made).clear_instance()
 
     def connection_command(self) -> str:
         if self.connection_file is None:
             raise RuntimeError("The Jupyter kernel is not running.")
         return f"jupyter console --existing {self.connection_file}"
 
-    def stop(self) -> None:
-        if self._kernel is not None:
-            try:
-                self._kernel.io_loop.add_callback(
-                    self._kernel.io_loop.stop
-                )
-            except (AttributeError, RuntimeError):
-                pass
-        self._kernel = None
-        self._thread = None
+    def stop(self) -> bool:
+        """End the kernel; ``False`` while it still runs a command, with
+        which it ends."""
+        kernel, thread = self._kernel, self._thread
         self.connection_file = None
+        if kernel is not None:
+            with suppress(AttributeError, RuntimeError):
+                kernel.io_loop.add_callback(kernel.io_loop.stop)
+        if thread is not None:
+            thread.join(self.STOP_SECONDS)
+        return thread is None or not thread.is_alive()

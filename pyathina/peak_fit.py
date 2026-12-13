@@ -11,7 +11,7 @@ asymmetry) from another one ("widths from"), so chemical states share one
 width. The fit is a bounded least-squares fit (``scipy.optimize.
 least_squares``, trust-region reflective); the errors of the parameters come
 from the Jacobian at the minimum: √diag((JᵀJ)⁻¹)·s, with s the residual
-standard error.
+standard error (:func:`covariance_of`).
 
 Backgrounds:
 
@@ -49,6 +49,7 @@ import numpy as np
 from scipy.special import erf, voigt_profile
 
 from pyathina import xas_edges as xe
+from pyathina.models import fit_unit, is_flat
 
 PEAK_FIT_METADATA_KEY = "pyathina_peak_fit"
 FIT_KIND = "peak fit"
@@ -105,6 +106,7 @@ BACKGROUND_PARAMETERS = {
     "edge_steps": (),
 }
 DATA_BACKGROUNDS = {"shirley_data": "shirley", "tougaard_data": "tougaard"}
+INTENSITIES = ("height", "offset", "slope")  # the parameters in the data's unit
 # Okabe–Ito first: they stay apart for color-blind eyes.
 COMPONENT_COLORS = (
     "#e69f00", "#56b4e9", "#009e73", "#cc79a7",
@@ -270,6 +272,7 @@ def line_curve(
 class Parameter:
     value: float
     fixed: bool = False
+    # None: fixed or not fitted; NaN: fitted, but not determined by the data.
     error: float | None = None
 
 
@@ -293,6 +296,7 @@ class Component:
     widths_from: str = ""
     color: str = ""
     uid: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    partner_error: float | None = None  # of the partner's position
 
     def parameter_names(self) -> tuple[str, ...]:
         names = SHAPE_PARAMETERS[self.shape]
@@ -569,6 +573,27 @@ def _bounds(name: str, start: float, low: float, high: float) -> tuple[float, fl
     return -np.inf, np.inf
 
 
+def covariance_of(jacobian, variance: float) -> np.ndarray:
+    """(JᵀJ)⁻¹ · ``variance``, from the singular values of J with its
+    columns scaled to one size. NaN for a parameter the data do not
+    determine: changing it, alone or with others, changes nothing (a line
+    where there are no data, the heights of two lines at one place). The
+    plain inverse left such changes out, for errors near 0."""
+    size = np.linalg.norm(jacobian, axis=0)
+    covariance = np.full((size.size, size.size), np.nan)
+    felt = np.flatnonzero(size > 0.0)
+    if not felt.size:
+        return covariance
+    _u, values, directions = np.linalg.svd(jacobian[:, felt] / size[felt], full_matrices=False)
+    lost = values < 1e-6 * values[0]  # (J, from differences, is good to 1e-8)
+    inverse = directions[~lost] / values[~lost, None]
+    part = (inverse.T @ inverse) * variance / np.outer(size[felt], size[felt])
+    moved = np.any(np.abs(directions[lost]) > 1e-4, axis=0)
+    part[moved, :] = part[:, moved] = np.nan
+    covariance[np.ix_(felt, felt)] = part
+    return covariance
+
+
 def fit_model(
     model: FitModel, x, y, *, max_evaluations: int = 4000, position_window: float | None = None
 ) -> FitResult:
@@ -592,14 +617,18 @@ def fit_model(
     entries = _free_entries(work)
     for holder, name in entries:
         getattr(holder, name).error = None
+    for component in work.components:
+        component.partner_error = None
+    unit = fit_unit(ys)
+    units = np.array([unit if name in INTENSITIES else 1.0 for _holder, name in entries])
 
     def apply(values) -> None:
-        for (holder, name), number in zip(entries, values):
+        for (holder, name), number in zip(entries, values * units):
             getattr(holder, name).value = float(number)
 
     def residuals(values) -> np.ndarray:
         apply(values)
-        return evaluate(work, xs, fixed_background).total - ys
+        return (evaluate(work, xs, fixed_background).total - ys) / unit
 
     evaluations = 1
     success = True
@@ -619,8 +648,8 @@ def fit_model(
         start = np.clip(start, bounds[:, 0], bounds[:, 1])
         result = least_squares(
             residuals,
-            start,
-            bounds=(bounds[:, 0], bounds[:, 1]),
+            start / units,
+            bounds=(bounds[:, 0] / units, bounds[:, 1] / units),
             method="trf",
             x_scale="jac",
             max_nfev=int(max_evaluations),
@@ -632,13 +661,24 @@ def fit_model(
         dof = max(xs.size - len(entries), 1)
         variance = 2.0 * float(result.cost) / dof
         try:
-            jacobian = np.asarray(result.jac, dtype=np.float64)
-            covariance = np.linalg.pinv(jacobian.T @ jacobian) * variance
-            errors = np.sqrt(np.clip(np.diag(covariance), 0.0, None))
+            covariance = covariance_of(result.jac, variance)
         except (np.linalg.LinAlgError, ValueError):
-            errors = np.full(len(entries), np.nan)
+            covariance = np.full((len(entries), len(entries)), np.nan)
+        errors = np.sqrt(np.diag(covariance)) * units
+        # Nor is one determined that could be anywhere between its bounds.
+        errors[errors > bounds[:, 1] - bounds[:, 0]] = np.nan
         for (holder, name), error in zip(entries, errors):
-            getattr(holder, name).error = float(error) if np.isfinite(error) else None
+            getattr(holder, name).error = float(error)
+        for component in work.components:
+            at = [
+                index for index, (holder, name) in enumerate(entries)
+                if holder is component and name in ("position", "splitting")
+            ]
+            if component.doublet and at:  # the variance of position + splitting
+                component.partner_error = (
+                    math.sqrt(max(float(covariance[np.ix_(at, at)].sum()), 0.0))
+                    if np.all(np.isfinite(errors[at])) else math.nan
+                )
     evaluation = evaluate(work, xs, fixed_background)
     remainder = ys - evaluation.total
     ssr = float(np.sum(remainder**2))
@@ -778,7 +818,7 @@ def component_table(model: FitModel, *, samples: int = 4001) -> list[dict]:
                     "partner": partner,
                     "shape": component.shape,
                     "position": float(position.value) + offset,
-                    "position_error": position.error,
+                    "position_error": component.partner_error if partner else position.error,
                     "height": height,
                     "fwhm": line_fwhm(model, component, partner=partner),
                     "area": None if component.is_step else trapezoid(grid, curve),
@@ -976,8 +1016,9 @@ def suggest_component(model: FitModel, x, y, *, shape: str = "voigt") -> Compone
     fixed = data_background(model, xs, ys)
     if shape in STEP_SHAPES:
         rise = ys - _baseline(model, xs, ys, fixed) if model.components else ys
-        slope = np.gradient(smooth3(rise), xs)
-        index = int(np.argmax(slope))
+        # (Each energy once: the slope at one that is there twice is infinite.)
+        energies, rises = xe._sorted(xs, rise)
+        position = float(energies[int(np.argmax(np.gradient(smooth3(rises), energies)))])
         count = max(1, xs.size // 10)
         height = _edge_mean(ys, count, start=False) - _edge_mean(ys, count, start=True)
         if model.components:
@@ -989,7 +1030,7 @@ def suggest_component(model: FitModel, x, y, *, shape: str = "voigt") -> Compone
         component = Component(
             name=next_name(model, "S"),
             shape=shape,
-            position=Parameter(float(xs[index])),
+            position=Parameter(position),
             height=Parameter(float(height) if height else 1.0),
             fwhm_g=Parameter(width),
             fwhm_l=Parameter(width),
@@ -1093,11 +1134,9 @@ def edge_position(x, y, low: float | None = None, high: float | None = None) -> 
         keep &= x >= low
     if high is not None:
         keep &= x <= high
-    xs, ys = x[keep], y[keep]
+    xs, ys = xe._sorted(x[keep], y[keep])  # an energy that is there twice: once
     if xs.size < 3:
         raise ValueError("Too few points to find the edge.")
-    order = np.argsort(xs)
-    xs, ys = xs[order], ys[order]
     slope = np.gradient(smooth3(ys), xs)
     return float(xs[int(np.argmax(slope))])
 
@@ -1139,8 +1178,9 @@ def normalize_xas(
     post_line = _line_through(x, y, post)
     if e0 is None:
         e0 = edge_position(x, y, max(pre), min(post))
-    step = float(np.polyval(post_line, e0) - np.polyval(pre_line, e0))
-    if not np.isfinite(step) or abs(step) < _TINY:
+    levels = float(np.polyval(pre_line, e0)), float(np.polyval(post_line, e0))
+    step = levels[1] - levels[0]
+    if not np.isfinite(step) or is_flat(min(levels), max(levels)):
         raise ValueError("The edge step is zero: check the pre- and post-edge regions.")
     normalized = (y - np.polyval(pre_line, x)) / step
     return normalized, {
@@ -1156,15 +1196,21 @@ def normalize_xas(
 # --------------------------------------------------------------- records
 def _parameter_record(parameter: Parameter) -> dict:
     record = {"value": float(parameter.value), "fixed": bool(parameter.fixed)}
-    if parameter.error is not None:
-        record["error"] = float(parameter.error)
+    if parameter.error is not None:  # null: not determined
+        record["error"] = _finite_or_none(parameter.error)
     return record
+
+
+def _finite_or_none(error: float | None) -> float | None:
+    return float(error) if error is not None and math.isfinite(error) else None
 
 
 def _parameter_from(record, default: float, fixed: bool = False) -> Parameter:
     if not isinstance(record, dict):
         return Parameter(float(default), fixed)
     error = record.get("error")
+    if error is None and "error" in record:
+        error = math.nan
     return Parameter(
         float(record.get("value", default)),
         bool(record.get("fixed", fixed)),
@@ -1264,7 +1310,10 @@ def fit_record(
             "converged": result.success,
             "message": result.message,
         },
-        "components": component_table(result.model),
+        "components": [
+            dict(row, position_error=_finite_or_none(row["position_error"]))
+            for row in component_table(result.model)
+        ],
     }
     if normalization:
         record["normalization"] = dict(normalization)

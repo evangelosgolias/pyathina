@@ -17,7 +17,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina import complex_data
-from pyathina.image_operations import CHUNKS_METADATA_KEY
+from pyathina.image_operations import CHUNKS_METADATA_KEY, angle_period, mean_direction
 from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value
 
 
@@ -215,7 +215,8 @@ def reduce_chunks(
     indices: Sequence[int] | None = None,
 ) -> ImageStack:
     """One 3D stack from the chunks: their ``"mean"`` or ``"sum"``,
-    point by point (NaN ignored), optionally of some chunks only."""
+    point by point (NaN ignored), optionally of some chunks only. The mean
+    of maps of angles is circular (see image_operations.angle_period)."""
     _require_4d(stack)
     key = str(how).strip().casefold()
     if key not in {"mean", "sum"}:
@@ -228,15 +229,24 @@ def reduce_chunks(
     data = np.asarray(stack.data)
     # float64, or complex128 for complex values (both parts summed).
     working = complex_data.working_dtype(data.dtype)
-    accumulator = np.zeros(data.shape[1:], dtype=working)
+    period = angle_period(stack) if key == "mean" else None
+    # Of angles the unit vectors are summed, as complex numbers.
+    accumulator = np.zeros(data.shape[1:], dtype=working if period is None else np.complex128)
     counts = np.zeros(data.shape[1:], dtype=np.int64)
+    positive = True
     for index in chosen:  # one chunk in memory at a time (on-demand data)
         values = np.asarray(data[index], dtype=working)
         finite = np.isfinite(values)
+        if period is not None:
+            positive = positive and not np.any(values[finite] < 0.0)
+            values = np.exp(2j * np.pi / period * np.where(finite, values, 0.0))
         accumulator += np.where(finite, values, 0.0)
         counts += finite
     with np.errstate(invalid="ignore", divide="ignore"):
-        if key == "mean":
+        if period is not None:
+            mean = accumulator / np.maximum(counts, 1)
+            result_values = mean_direction(mean.real, mean.imag, period, positive=positive)
+        elif key == "mean":
             result_values = np.where(counts > 0, accumulator / np.maximum(counts, 1), np.nan)
         else:
             result_values = np.where(counts > 0, accumulator, np.nan)

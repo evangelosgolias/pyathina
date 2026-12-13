@@ -32,8 +32,8 @@ Bring files from disk into your experiment.
 6. **Browse…** — select an experiment file (an athina or HDF5 file,
    NeXus ``.nxs``, PtyPy ``.ptyr``, or Igor's ``.ibw``, ``.h5xp`` and
    ``.pxp``) to open it in a separate browser, then drag datasets or folders
-   into your Data Browser. **Load** or a double-click on an Igor
-   experiment (``.h5xp``, ``.pxp``) browses it too.
+   into your Data Browser. **Load** or a double-click on an experiment
+   (athina's, or Igor's ``.h5xp`` and ``.pxp``) browses it too.
 
 Steps
 -----
@@ -70,9 +70,9 @@ Good to know
   files, or single pictures, into one stack.
 * **Colour pictures** become gray (luminance); see
   :doc:`../file_formats`.
-* **Igor packed experiments (.pxp):** the browser shows their data folders,
-  with 1D waves as profiles. Text, complex and empty waves are left out; the
-  status bar says how many.
+* **Igor experiments (.pxp, .h5xp):** the browser shows their data folders,
+  with 1D waves as profiles. Text and empty waves are left out; the status
+  bar says how many.
 * **Selected folders** contribute their DAT files.
 * **Load ID…** finds files named ``*-ID-*`` in the root folder and builds one
   ``wID`` stack. For any other part of a name, use **Load files by name**

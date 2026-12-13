@@ -15,6 +15,8 @@ import logging
 import re
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
+from types import SimpleNamespace
 
 import numpy as np
 import xarray as xr
@@ -35,10 +37,13 @@ from pyathina.analysis import (
     z_profile_data_array,
 )
 from pyathina.baseline import BaselineSubtractionWindow
+from pyathina.drawing import coordinate_map
 from pyathina.experiment import ExperimentItem, SAVED_XPS_PROFILE_METADATA_KEY
+from pyathina.formatting import axis_unit, plain_digits
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import format_axis_value
+from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
 from pyathina.processing import (
     line_slice_from_stack,
 )
@@ -47,6 +52,8 @@ from pyathina.profile_sampling import (
     sample_line_profile_from_surface,
     sample_xps_profile_from_points,
     sample_xps_profile_from_surface,
+    sampled_angle_period,
+    sampling_record,
     xps_display_axis,
 )
 from pyathina.profileoverview import SavedProfilesOverviewWindow
@@ -145,16 +152,15 @@ class LiveProfilesMixin:
     ) -> float | None:
         if item.stack is None:
             return None
-        value = start_voltage_from_metadata(dict(item.stack.data_array.attrs))
-        if value is not None:
-            return value
+        # The layer's own: a scan of the start voltage has it as its axis, and
+        # its metadata a list of them, whose first one was taken.
         z_coord = item.stack.data_array.coords.get("z")
-        if z_coord is None:
-            return None
-        label = str(z_coord.attrs.get("long_name", "")).casefold()
+        label = str(z_coord.attrs.get("long_name", "")).casefold() if z_coord is not None else ""
         if label in {"start voltage", "stv", "stv(v)"}:
             return item.stack.z_value(frame_index)
-        return None
+        return start_voltage_from_metadata(
+            dict(item.stack.data_array.attrs), (int(frame_index), item.stack.n_images)
+        )
 
     def _xps_parameter_value_for_item(
         self,
@@ -165,12 +171,13 @@ class LiveProfilesMixin:
         metadata_names: tuple[str, ...],
     ) -> float | None:
         attrs = dict(item.stack.data_array.attrs)
+        layer = (int(frame_index), item.stack.n_images)
         if key == "start_voltage":
             value = self._default_xps_start_voltage(item, frame_index)
         elif key == "photon_energy":
-            value = photon_energy_from_metadata(attrs)
+            value = photon_energy_from_metadata(attrs, layer)
         else:
-            value = metadata_number(attrs, metadata_names)
+            value = metadata_number(attrs, metadata_names, layer)
         if value is not None:
             return float(value)
         try:
@@ -196,7 +203,8 @@ class LiveProfilesMixin:
                     display.current_index,
                 ),
                 photon_energy=photon_energy_from_metadata(
-                    dict(item.stack.data_array.attrs)
+                    dict(item.stack.data_array.attrs),
+                    (display.current_index, item.stack.n_images),
                 ),
             )
         self._show_graph_linked_window(window, display)
@@ -272,6 +280,7 @@ class LiveProfilesMixin:
                 "profile_width": int(line_window._profile_width),
                 "line_points": line_window._line_points,
                 "x_label": line_window._x_label,
+                "scale": line_window.scale_state(),
                 "source_name": line_window._source_name,
                 "analysis_metadata": line_window._analysis_metadata,
                 "view_range": line_window.plot_widget.plotItem.vb.viewRange(),
@@ -301,9 +310,32 @@ class LiveProfilesMixin:
             }
         return result
 
+    @staticmethod
+    def _put_profile_line(display, line_points, width) -> None:
+        """Draw the line of a profile that was kept, as wide as it was."""
+        display.set_line_width(int(width))
+        start_xy, end_xy = line_points
+        display.viewer._set_line_roi_points(
+            QPointF(float(start_xy[0]), float(start_xy[1])),
+            QPointF(float(end_xy[0]), float(end_xy[1])),
+        )
+        display.viewer.set_line_profile_defined(True)
+
     def _restore_live_profile_layouts(self, states) -> None:
         if not isinstance(states, dict):
             return
+        # First, while no profile window would plot it: the line on the image.
+        # Without it a profile did not follow the layers any more.
+        for name in ("line_slice", "line_profile"):
+            state = states.get(name)
+            if not isinstance(state, dict) or not state.get("line_points"):
+                continue
+            source = (state.get("analysis_metadata") or {}).get("source") or {}
+            display = self.stack_display_windows.get(str(source.get("item_id", "")))
+            if display is not None:
+                self._put_profile_line(
+                    display, state["line_points"], state.get("profile_width", 1)
+                )
         state = states.get("z_profile")
         if isinstance(state, dict):
             window = self._ensure_z_profile_window()
@@ -372,6 +404,7 @@ class LiveProfilesMixin:
                 source_name=state.get("source_name", ""),
                 analysis_metadata=state.get("analysis_metadata"),
             )
+            window.restore_scale_state(state.get("scale"))
             self._restore_geometry_text(window, state.get("geometry"))
             self._restore_plot_range(window.plot_widget, state)
             window.show()
@@ -429,7 +462,8 @@ class LiveProfilesMixin:
             )
 
             def inverse(value: float) -> float:
-                return np.inf if np.isclose(value, 0.0) else factor / abs(value)
+                # Exactly zero only: 5 nm in metres (5e-9) have an inverse.
+                return np.inf if value == 0.0 else factor / abs(value)
 
             lines.extend(
                 [
@@ -1111,11 +1145,10 @@ class LiveProfilesMixin:
             if item is None or item.profile is None or item.profile.ndim != 1:
                 rejected.append(item_id)
                 continue
-            dimension = item.profile.dims[0]
             window.add_dropped_profile(
                 item.item_id,
                 self._profile_part_name(item),
-                np.asarray(item.profile.coords[dimension].values),
+                self._dropped_profile_x(window, item.profile),
                 self._profile_values(item),
             )
             added.append(item.name)
@@ -1133,6 +1166,23 @@ class LiveProfilesMixin:
                 "Only saved one-dimensional profiles can be dropped onto "
                 "a profile plot.",
             )
+
+    @staticmethod
+    def _dropped_profile_x(window, profile: xr.DataArray) -> np.ndarray:
+        """A saved profile's x on ``window``'s graph. A scaled line profile
+        stays in its own units there and its axis' numbers are scaled, so
+        distances that are in the scale's unit already are divided by it."""
+        axis = profile.coords[profile.dims[0]]
+        x = np.asarray(axis.values)
+        if not isinstance(window, LineProfileWindow) or not window.is_calibrated():
+            return x
+        unit = str(axis.attrs.get("units", "") or "").strip()
+        own_unit = axis_unit(window._x_label).strip()
+        if unit == window.calibration_unit() and (
+            unit != own_unit or "calibration_scale" in axis.attrs
+        ):
+            return x / window.x_scale()
+        return x
 
     def _ensure_line_slice_window(self) -> LineSliceWindow:
         if self.line_slice_window is None:
@@ -1239,12 +1289,11 @@ class LiveProfilesMixin:
         if comparison is None or line_points is None:
             window.clear_comparison_profile()
             return
-        frame_index = 0
-        context = self._active_context(show_message=False, complex_ok=True)
-        if context is not None:
-            _item, display = context
-            frame_index = int(display.current_index)
-        frame_index = min(max(frame_index, 0), comparison.stack.n_images - 1)
+        # The layer number of the profile itself, whichever image is in front.
+        parameters = (window._analysis_metadata or {}).get("parameters") or {}
+        frame_index = min(
+            max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
+        )
         try:
             start_xy, end_xy = line_points
             sample = sample_line_profile_from_points(
@@ -1284,12 +1333,11 @@ class LiveProfilesMixin:
         if comparison is None or line_points is None or scale is None:
             window.clear_comparison_profile()
             return
-        frame_index = 0
-        context = self._active_context(show_message=False, complex_ok=True)
-        if context is not None:
-            _item, display = context
-            frame_index = int(display.current_index)
-        frame_index = min(max(frame_index, 0), comparison.stack.n_images - 1)
+        # The layer number of the profile itself, whichever image is in front.
+        parameters = (window._analysis_metadata or {}).get("parameters") or {}
+        frame_index = min(
+            max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
+        )
         try:
             start_xy, end_xy = line_points
             sample = sample_xps_profile_from_points(
@@ -1319,14 +1367,15 @@ class LiveProfilesMixin:
         )
 
     def save_z_profile_parameters(self) -> None:
-        context = self._active_context(show_message=False, complex_ok=True)
         window = self.z_profile_window
-        if context is None or window is None or window._roi is None:
+        display = self._display_for_profile_window(window) if window is not None else None
+        if display is None or window._roi is None:
             return
-        item, display = context
         self._saved_z_profile_parameters = {
-            "source_id": item.item_id,
-            "roi": tuple(float(value) for value in window._roi),
+            "source_id": display.item_id,
+            # The area as drawn: a circle came back as its bounding rectangle.
+            "geometry": deepcopy(window.selection_geometry())
+            or {"type": "rectangle", "bounds": tuple(float(value) for value in window._roi)},
             "statistic": str(
                 self.processing.cmb_zprofile_stat.currentData() or "mean"
             ),
@@ -1334,24 +1383,26 @@ class LiveProfilesMixin:
         }
         self.statusBar().showMessage("Saved z-profile parameters.")
 
+    def _active_display_for_presets(self, params: dict | None):
+        """The active image window, for Presets > Restore saved parameters
+        (None without one, or when nothing was saved); on the image they were
+        saved from, with the layer it showed."""
+        context = (
+            self._active_context(show_message=True, complex_ok=True) if params else None
+        )
+        if context is None:
+            return None
+        item, display = context
+        if item.item_id == params["source_id"] and isinstance(display, StackDisplayWindow):
+            display.slider.setValue(int(params["frame_index"]))
+        return display
+
     def restore_z_profile_parameters(self) -> None:
         params = self._saved_z_profile_parameters
-        if not params:
-            return
-        source_id = str(params.get("source_id", ""))
-        source = self.experiment.get(source_id)
-        if source is None or not source.is_image:
-            return
-        if source_id not in self.stack_display_windows:
-            self.display_experiment_item(source_id)
-        display = self.stack_display_windows.get(source_id)
+        display = self._active_display_for_presets(params)
         if display is None:
             return
-        self._set_active_window(source_id)
-        display.show_roi(True)
-        display.viewer.set_roi(*params["roi"])
-        if "frame_index" in params:
-            display.slider.setValue(int(params["frame_index"]))
+        display.viewer.set_selection_geometry(params["geometry"])
         index = self.processing.cmb_zprofile_stat.findData(
             params.get("statistic", "mean")
         )
@@ -1361,14 +1412,16 @@ class LiveProfilesMixin:
         self.statusBar().showMessage("Restored z-profile parameters.")
 
     def save_line_profile_parameters(self) -> None:
-        context = self._active_context(show_message=False, complex_ok=True)
         window = self.line_profile_window
-        if context is None or window is None or window._line_points is None:
+        display = self._display_for_profile_window(window) if window is not None else None
+        if display is None or window._line_points is None:
             return
-        item, display = context
+        if isinstance(display, LineSliceWindow):
+            self.notify("Presets keep lines on an image: this one is on a plane profile.")
+            return
         start_xy, end_xy = window._line_points
         self._saved_line_profile_parameters = {
-            "source_id": item.item_id,
+            "source_id": display.item_id,
             "line_points": (
                 tuple(float(value) for value in start_xy),
                 tuple(float(value) for value in end_xy),
@@ -1380,29 +1433,12 @@ class LiveProfilesMixin:
 
     def restore_line_profile_parameters(self) -> None:
         params = self._saved_line_profile_parameters
-        if not params:
-            return
-        source_id = str(params.get("source_id", ""))
-        source = self.experiment.get(source_id)
-        if source is None or not source.is_image:
-            return
-        if source_id not in self.stack_display_windows:
-            self.display_experiment_item(source_id)
-        display = self.stack_display_windows.get(source_id)
+        display = self._active_display_for_presets(params)
         if display is None:
             return
-        self._set_active_window(source_id)
         self.line_profile_width = int(params.get("profile_width", 1))
-        display.set_line_width(self.line_profile_width)
-        if "frame_index" in params:
-            display.slider.setValue(int(params["frame_index"]))
-        start_xy, end_xy = params["line_points"]
-        display.viewer._set_line_roi_points(
-            QPointF(float(start_xy[0]), float(start_xy[1])),
-            QPointF(float(end_xy[0]), float(end_xy[1])),
-        )
-        display.viewer.set_line_profile_defined(True)
-        self.plot_line_profile(show_errors=False)
+        self._put_profile_line(display, params["line_points"], self.line_profile_width)
+        self.plot_line_profile(show_errors=False, source_display=display)
         self.statusBar().showMessage("Restored line-profile parameters.")
 
     def save_xps_profile_parameters(
@@ -1718,25 +1754,133 @@ class LiveProfilesMixin:
         self._refresh_profile_overview_for_metadata(metadata)
         return saved.item_id
 
-    def _z_profile_for_window(self, item_id: str) -> None:
+    def _z_profile_for_window(self, item_id: str, window=None) -> None:
         """Z-profile of the selection in one image window (region menus)."""
         if self.experiment.get(item_id) is None:
             return
-        if self.active_window_id != item_id:
-            self._set_active_window(item_id)
+        if self.active_window_id != item_id or (
+            window is not None and window is not self._active_stack_display_window
+        ):
+            self._set_active_window(item_id, window)
         self.plot_z_profile()
+
+    @staticmethod
+    def _has_profile_line(display, *, follows: bool) -> bool:
+        """Whether an image has a line to profile. An open profile that
+        ``follows`` its image has it also while it is hidden: Draw > Circle
+        hides it, and the profile kept the layer and the values of then."""
+        viewer = display.viewer
+        return viewer.has_line_profile_roi() or (follows and viewer.line_profile_is_defined())
+
+    @staticmethod
+    def _chunk_details(item: ExperimentItem) -> dict:
+        """Which chunk of 4D data a profile is of, for its record."""
+        if not item.is_4d:
+            return {}
+        chunk = item.current_chunk
+        return {"chunk": chunk, "chunk_value": item.full_stack.t_value(chunk)}
+
+    def _rescale_xps_scale(self, item_id: str, old_axes, new_axes) -> None:
+        """Set scaling of an image: Low KE and High KE of its XPS profile
+        stay on their pixels."""
+        window = self._xps_profile_window_for_source(item_id)
+        scale = window.xps_scale() if window is not None else None
+        map_x = coordinate_map(old_axes[0], new_axes[0])
+        map_y = coordinate_map(old_axes[1], new_axes[1])
+        if scale is None or map_x is None or map_y is None:
+            return
+        window.update_xps_scale_settings(*(
+            (map_x(x), map_y(y)) for x, y in (scale.low_ke_xy, scale.high_ke_xy)
+        ))
+
+    def _live_profiles_follow_layer(self, item_id: str) -> None:
+        """An image window of ``item_id`` shows another layer: the profiles
+        made from it follow, in front or not (it may be linked to the window
+        stepped), and those of other images stay. The Z and the plane profile
+        mark the layer; the others are of it."""
+        for window in (
+            self.z_profile_window,
+            self.line_slice_window,
+            self.t_profile_window,
+            self.line_profile_window,
+            self._xps_profile_window_for_source(item_id),
+        ):
+            if window is None or not window.isVisible():
+                continue
+            display = self._display_for_profile_window(window)
+            if display is None or display.item_id != item_id:
+                continue  # a line on the plane profile crosses the layers
+            index = int(display.current_index)
+            quietly = dict(show_errors=False, bring_to_front=False, source_display=display)
+            if window is self.z_profile_window:
+                window.set_current_frame(index, raw_value=display.stack.z_value(index))
+            elif window is self.line_slice_window:
+                window.set_current_value(display.stack.z_value(index))
+            elif window is self.t_profile_window:
+                self.plot_t_profile(**quietly)
+            elif window is self.line_profile_window:
+                self.plot_line_profile(**quietly)
+            else:
+                if window.xps_scale() is None:
+                    window.set_defaults(
+                        start_voltage=self._default_xps_start_voltage(
+                            self.experiment.get(item_id), index
+                        )
+                    )
+                self.plot_xps_profile(window=window, **quietly)
+
+    def _replot_live_profiles(self, item_ids: set[str]) -> None:
+        """The open profiles of datasets whose values, axes or name changed
+        in place (processing, Restore from backup, Set scaling, Rename, the
+        console): they kept the old ones, and Save stored those."""
+        target = self._one_d_operations_target
+        for window, plot in (
+            (self.z_profile_window, self.plot_z_profile),
+            (self.t_profile_window, self.plot_t_profile),
+            (self.line_profile_window, self.plot_line_profile),
+            (self.line_slice_window, self.plot_line_slice),
+            *(
+                (xps, partial(self.plot_xps_profile, window=xps))
+                for xps in self._iter_xps_profile_windows()
+            ),
+        ):
+            if (
+                window is not None
+                and window.isVisible()
+                and self._profile_window_source_id(window) in item_ids
+            ):
+                display = self._display_for_profile_window(window)
+                item = self.experiment.get(self._profile_window_source_id(window))
+                source = (window._analysis_metadata or {}).get("source") or {}
+                if item is not None:
+                    source["name"] = item.name  # a dataset renamed keeps its scale
+                    window._source_name = item.original_stack.name  # for Save
+                if display is not None:
+                    plot(show_errors=False, bring_to_front=False, source_display=display)
+        if target is not self._one_d_operations_target:
+            self._set_1d_operations_target(target)
 
     def plot_z_profile(
         self,
         *,
         show_errors: bool = True,
         bring_to_front: bool = True,
+        source_display: StackDisplayWindow | InteractiveXMCDWindow | None = None,
     ) -> None:
-        # Complex data: the part the window shows (its name says which).
-        context = self._active_context(show_message=show_errors, complex_ok=True)
-        if context is None:
-            return
-        item, display = context
+        if source_display is None:
+            # Complex data: the part the window shows (its name says which).
+            context = self._active_context(show_message=show_errors, complex_ok=True)
+            if context is None:
+                return
+            item, display = context
+        else:
+            display = source_display
+            item = (
+                self.experiment.get(display.item_id)
+                or self._interactive_xmcd_items.get(display.item_id)
+            )
+            if item is None or item.stack is None:
+                return
         selection_type = display.viewer.active_selection_type()
         if selection_type not in {
             "point", "rectangle", "circle", "ellipse", "polygon"
@@ -1788,6 +1932,7 @@ class LiveProfilesMixin:
             parameters={
                 "statistic": mode,
                 "statistic_label": statistic,
+                **self._chunk_details(item),
                 **self._part_details(item, display),
             },
             result={
@@ -1821,6 +1966,8 @@ class LiveProfilesMixin:
         self._set_1d_operations_target(profile_window)
         if bring_to_front:
             self._show_graph_linked_window(profile_window, display)
+        else:
+            self._link_graph_window(profile_window, display)
         self._clear_profile_draw_selection_if_idle(display)
 
     @staticmethod
@@ -2066,6 +2213,7 @@ class LiveProfilesMixin:
             if isinstance(source_metadata_value, dict)
             else ""
         )
+        plane_parameters = (display._analysis_metadata or {}).get("parameters") or {}
         metadata = analysis_metadata(
             "line_profile",
             item,
@@ -2085,8 +2233,12 @@ class LiveProfilesMixin:
             parameters={
                 "frame_index": 0,
                 "frame_value": item.stack.z_value(0),
-                "interpolation_order": 1,
-                "averaging": "mean across perpendicular line width",
+                **{
+                    key: plane_parameters[key]
+                    for key in ("chunk", "chunk_value")
+                    if key in plane_parameters
+                },
+                **sampling_record(sample.angle_period),
                 "source_analysis": "plane_profile",
             },
             result={
@@ -2191,7 +2343,7 @@ class LiveProfilesMixin:
             )
             if item is None or item.stack is None:
                 return
-        if not display.viewer.has_line_profile_roi():
+        if not self._has_profile_line(display, follows=source_display is not None and not show_errors):
             if show_errors:
                 self._arm_profile_drawing(
                     display,
@@ -2233,8 +2385,8 @@ class LiveProfilesMixin:
             parameters={
                 "frame_index": int(display.current_index),
                 "frame_value": item.stack.z_value(display.current_index),
-                "interpolation_order": 1,
-                "averaging": "mean across perpendicular line width",
+                **self._chunk_details(item),
+                **sampling_record(sample.angle_period),
                 **self._part_details(item, display),
             },
             result={
@@ -2433,6 +2585,7 @@ class LiveProfilesMixin:
             parameters={
                 "frame_index": int(frame_index),
                 "frame_value": item.stack.z_value(int(frame_index)),
+                **self._chunk_details(item),
                 "interpolation_order": 1,
                 "averaging": "mean across perpendicular line width",
                 "xps_scale": dict(geometry["xps_scale"]),
@@ -2484,7 +2637,7 @@ class LiveProfilesMixin:
             if show_errors:
                 self.launch_xps_profile()
             return
-        if not display.viewer.has_line_profile_roi():
+        if not self._has_profile_line(display, follows=source_display is not None and not show_errors):
             if show_errors:
                 self._arm_profile_drawing(
                     display,
@@ -2569,7 +2722,7 @@ class LiveProfilesMixin:
                         "The source image for this plane profile is no longer available.",
                     )
                 return
-        if not display.viewer.has_line_profile_roi():
+        if not self._has_profile_line(display, follows=source_display is not None and not show_errors):
             if show_errors:
                 self._arm_profile_drawing(
                     display,
@@ -2587,11 +2740,15 @@ class LiveProfilesMixin:
                 start_xy,
                 end_xy,
             )
+            values = self._values_stack(item, display)
+            period = sampled_angle_period(values, values.data)
             _, slice_image = line_slice_from_stack(
-                self._values_stack(item, display).data,
+                values.data,
                 start_px,
                 end_px,
                 width_px=width,
+                samples=item.stack.line_samples_px(start_xy, end_xy),
+                period=period,
             )
             distance = item.stack.line_distance_axis(
                 start_xy,
@@ -2625,9 +2782,9 @@ class LiveProfilesMixin:
             ),
             data_browser_path=self.experiment.item_path(item.item_id),
             parameters={
-                "interpolation_order": 1,
-                "averaging": "mean across perpendicular line width",
+                **sampling_record(period),
                 "source_frames": int(item.stack.n_images),
+                **self._chunk_details(item),
                 **self._part_details(item, display),
             },
             result={
@@ -2666,8 +2823,10 @@ class LiveProfilesMixin:
             defer_call(slice_window, lambda w=slice_window, g=QRect(previous_geometry): (
                     w.setGeometry(g) if w.isVisible() else None
                 ), 0)
-        self._last_measurement_surface = "plane"
+        if bring_to_front:  # redrawn, it leaves Measure and L on the image
+            self._last_measurement_surface = "plane"
         self._clear_profile_draw_selection_if_idle(display)
+        self._on_plane_profile_line_changed(slice_window.item_id)
 
     def save_line_profile(self) -> None:
         window = self.line_profile_window
@@ -2693,6 +2852,11 @@ class LiveProfilesMixin:
                         window._calibration_reference[0]
                     ),
                 }
+            )
+            metadata = deepcopy(metadata)
+            metadata["result"].update(
+                x_label=window.plot_widget.getAxis("bottom").labelText,
+                distance_axis_attrs=distance_attrs,
             )
         profile = line_profile_data_array(
             distance,
@@ -2809,7 +2973,7 @@ class LiveProfilesMixin:
         result_metadata["operation_source"] = "live_profile_window"
         metadata["result"] = result_metadata
 
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(result_name)).strip("_")
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(result_name)).strip("_")
         safe_name = safe_name or "operation"
         if profile_type == "line":
             profile = line_profile_data_array(
@@ -2824,17 +2988,19 @@ class LiveProfilesMixin:
             kind = "line profile"
             suffix = "lprof"
         else:
+            axis = "t" if metadata.get("analysis_type") == "t_profile" else "z"
             profile = z_profile_data_array(
                 x,
                 values,
                 metadata=metadata,
                 z_attrs=result_metadata.get(
-                    "z_axis_attrs",
-                    {"long_name": "z"},
+                    f"{axis}_axis_attrs",
+                    {"long_name": axis},
                 ),
+                axis=axis,
             )
-            kind = "z profile"
-            suffix = "zprof"
+            kind = f"{axis} profile"
+            suffix = f"{axis}prof"
         item = self._save_line_analysis(
             profile,
             name=f"{window._source_name}_{safe_name}_{suffix}",
@@ -2895,6 +3061,31 @@ class LiveProfilesMixin:
             show_on_source=show_on_source,
         )
 
+    def _result_saver(self, target, profile_type: str):
+        """``_save_1d_profile_operation`` for the curve ``target`` shows now.
+        Peak fitting, Baseline and Background stay open while a live profile
+        goes on to other areas and images, the overview to other profiles
+        and a complex curve to its other parts: what they save belongs to
+        the curve they were opened on."""
+        if isinstance(target, SavedProfileWindow):
+            part = target.shown_part()
+            curve = SimpleNamespace(item_id=target.item_id, shown_part=lambda: part)
+            return partial(self._save_saved_profile_operation, curve)
+        if isinstance(target, SavedProfilesOverviewWindow):
+            kind, item_id, *_result, inputs = target.operation_result_payload(
+                None, None, "", {}
+            )
+            return lambda x, y, name, details, **shown: (
+                self._save_overview_profile_operation(
+                    kind, item_id, x, y, name, {**details, **inputs}, **shown
+                )
+            )
+        curve = SimpleNamespace(
+            _analysis_metadata=deepcopy(target._analysis_metadata),
+            _source_name=target._source_name,
+        )
+        return partial(self._save_profile_operation, curve, profile_type)
+
     def _save_saved_profile_operation(
         self,
         window: SavedProfileWindow,
@@ -2910,7 +3101,10 @@ class LiveProfilesMixin:
         """Save the result of a 1D operation on a saved profile (the
         ``item_id`` of ``window``) in the current folder or ``parent_id``."""
         item = self.experiment.get(window.item_id)
-        if item is None or item.profile is None:
+        if item is None:
+            self._say_dataset_gone("1D Data Processing")
+            return None
+        if item.profile is None:
             return None
         part = self._profile_part(item, window)
         if part is not None:
@@ -2955,18 +3149,20 @@ class LiveProfilesMixin:
 
         axis_name = item.profile.dims[0]
         axis_attrs = dict(item.profile.coords[axis_name].attrs)
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(result_name)).strip("_")
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(result_name)).strip("_")
         safe_name = safe_name or "operation"
         analysis_type = str(metadata.get("analysis_type", item.kind))
-        if analysis_type == "z_profile" or item.kind.casefold().startswith("z"):
+        if analysis_type in {"z_profile", "t_profile"} or item.kind.casefold().startswith("z"):
+            axis = "t" if analysis_type == "t_profile" else "z"
             profile = z_profile_data_array(
                 x,
                 values,
                 metadata=metadata,
                 z_attrs=axis_attrs,
+                axis=axis,
             )
-            kind = "z profile"
-            suffix = "zprof"
+            kind = f"{axis} profile"
+            suffix = f"{axis}prof"
         else:
             profile = line_profile_data_array(
                 x,
@@ -3000,11 +3196,13 @@ class LiveProfilesMixin:
         *,
         inputs: list[dict] | None = None,
         parent_id: str | None = None,
+        y_label: str = "",
     ) -> ExperimentItem:
         """The result of a 1D operation on a profile without an analysis
         record: a profile with the source's axis, units and kind, and the
         operation under ``PROFILE_OPERATION_METADATA_KEY`` (with ``inputs``
-        as its input profiles, else the source)."""
+        as its input profiles, else the source). ``y_label``: what it is,
+        when that is not what the source was."""
         source = item.profile
         axis_name = source.dims[0]
         attrs = {
@@ -3015,6 +3213,13 @@ class LiveProfilesMixin:
         part = details.get("complex_part") if isinstance(details, dict) else None
         if isinstance(part, dict) and part.get("part") == "phase":
             attrs["units"] = str(part.get("phase_units", "rad"))
+        fit = details.get(PEAK_FIT_METADATA_KEY)
+        if details.get("operation") in {"normalize", "xmcd_sum_rules"} or (
+            isinstance(fit, dict) and fit.get("normalization")
+        ):  # divided by its mean, its maximum or its edge step
+            attrs.pop("units", None)
+        if y_label:
+            attrs["long_name"] = y_label
         operation = deepcopy(dict(details))
         operation["input_profiles"] = deepcopy(inputs) if inputs else [
             {"variable": "w1", "item_id": item.item_id, "name": item.name}
@@ -3035,7 +3240,7 @@ class LiveProfilesMixin:
             attrs=attrs,
             name=source.name,
         )
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(result_name)).strip("_")
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(result_name)).strip("_")
         return self._save_line_analysis(
             profile,
             name=f"{item.name}_{safe_name or 'operation'}",
@@ -3045,12 +3250,7 @@ class LiveProfilesMixin:
 
     def _profile_target_axis_labels(self, target) -> tuple[str, str]:
         if isinstance(target, SavedProfilesOverviewWindow):
-            analysis_type = target.current_operation_analysis_type()
-            ordered = (
-                target._ordered_operation_items(analysis_type)
-                if analysis_type is not None
-                else []
-            )
+            ordered = target._ordered_operation_items()
             if ordered:
                 metadata = get_analysis_metadata(ordered[0])
                 result = (
@@ -3058,7 +3258,7 @@ class LiveProfilesMixin:
                     if isinstance(metadata, dict)
                     else {}
                 )
-                axis_name = ordered[0].profile.dims[0]
+                axis_name = self._profile_axis_label(ordered[0].profile)
                 return (
                     str(result.get("x_label", axis_name)),
                     str(result.get("y_label", "Signal")),
@@ -3069,7 +3269,7 @@ class LiveProfilesMixin:
             metadata = get_analysis_metadata(item) if item is not None else None
             result = metadata.get("result", {}) if isinstance(metadata, dict) else {}
             if item is not None and item.profile is not None:
-                axis_name = item.profile.dims[0]
+                axis_name = self._profile_axis_label(item.profile)
             else:
                 axis_name = "x"
             return (
@@ -3116,18 +3316,7 @@ class LiveProfilesMixin:
             y_label=y_label,
             parent=self,
         )
-        window.result_ready.connect(
-            lambda x_out, y_out, name, details, target=target, profile_type=profile_type: (
-                self._save_1d_profile_operation(
-                    target,
-                    profile_type,
-                    x_out,
-                    y_out,
-                    name,
-                    details,
-                )
-            )
-        )
+        window.result_ready.connect(self._result_saver(target, profile_type))
         window.closed.connect(self._remove_profile_baseline_window)
         self.profile_baseline_windows.append(window)
         place_beside(window, self._placement_anchor())
@@ -3177,18 +3366,7 @@ class LiveProfilesMixin:
             y_label=y_label,
             parent=self,
         )
-        window.result_ready.connect(
-            lambda x_out, y_out, name, details, target=target, profile_type=profile_type: (
-                self._save_1d_profile_operation(
-                    target,
-                    profile_type,
-                    x_out,
-                    y_out,
-                    name,
-                    details,
-                )
-            )
-        )
+        window.result_ready.connect(self._result_saver(target, profile_type))
         window.closed.connect(self._remove_xps_background_window)
         self.xps_background_windows.append(window)
         place_beside(window, self._placement_anchor())
@@ -3254,14 +3432,26 @@ class LiveProfilesMixin:
         if display is not None:
             self.set_item_chunk(display.item_id, int(index))
 
-    def plot_t_profile(self, *, show_errors: bool = True, bring_to_front: bool = True) -> None:
+    def plot_t_profile(
+        self,
+        *,
+        show_errors: bool = True,
+        bring_to_front: bool = True,
+        source_display: StackDisplayWindow | None = None,
+    ) -> None:
         """4D data processing ▸ t profile: the region's mean (or sum) on the
         layer shown, for every chunk (complex data: of the part the window
         shows)."""
-        context = self._active_context(show_message=show_errors, complex_ok=True)
-        if context is None:
-            return
-        item, display = context
+        if source_display is None:
+            context = self._active_context(show_message=show_errors, complex_ok=True)
+            if context is None:
+                return
+            item, display = context
+        else:
+            display = source_display
+            item = self.experiment.get(display.item_id)
+            if item is None:
+                return
         if not item.is_4d:
             if show_errors:
                 QMessageBox.information(
@@ -3321,6 +3511,8 @@ class LiveProfilesMixin:
         window.set_current_frame(item.current_chunk, raw_value=full.t_value(item.current_chunk))
         if bring_to_front:
             self._show_graph_linked_window(window, display)
+        else:
+            self._link_graph_window(window, display)
 
     def save_t_profile(self) -> None:
         window = self.t_profile_window

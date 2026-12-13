@@ -46,7 +46,7 @@ from pyathina.image_operations import (
     STACKED_DATA_METADATA_KEY,
 )
 from pyathina.image_rotation import ImageRotationWindow
-from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
+from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY, mark_to_drawing
 from pyathina.models import ImageStack
 from pyathina.particle_analysis import (
     analyze_particles,
@@ -179,6 +179,52 @@ class OperationsUITests(MainWindowTestCase):
         window.close()
         QApplication.processEvents()
         self.assertNotIn(item_id, self.window.image_rotation_windows)
+
+    def test_rotate_window_does_not_compute_billions_of_pixels(self) -> None:
+        # x and y with very different steps, as images of other quantities
+        # have: the preview froze athina (2026-12-13).
+        odd = ImageStack(np.zeros((1, 40, 50)), name="odd").with_linear_axis_ranges(
+            x_range=(0.0, 4900.0), y_range=(0.0, 3.9e-7)
+        )
+        item_id = self.window.add_stack_to_experiment(odd)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+        self.window.open_image_rotation()
+        window = self.window.image_rotation_windows[item_id]
+        with patch("pyathina.image_rotation.rotate_stack", side_effect=AssertionError("computed")):
+            window.spin_angle.setValue(0.5)
+            window.update_preview()
+        self.assertIn("no preview of 50 × 4,276,", window.status.text())
+        window.spin_angle.setValue(180.0)
+        window.update_preview()
+        self.assertIn("50 × 40 pixels", window.status.text())
+        with (
+            patch("pyathina.image_operations.physical_memory", return_value=16 * 2**30),
+            patch("pyathina.app.QMessageBox.warning") as warning,
+        ):
+            window.spin_angle.setValue(0.5)
+            window.btn_save_copy.click()
+        self.assertIn("different sizes", warning.call_args.args[2])
+
+    def test_rotate_says_that_an_axis_is_uneven(self) -> None:
+        # It ended in an uncaught error.
+        even = ImageStack(np.random.default_rng(0).random((1, 5, 7)), name="uneven")
+        x = [0.0, 1.0, 2.0, 4.0, 7.0, 11.0, 16.0]
+        uneven = ImageStack.from_xarray(even.data_array.assign_coords(x=x), name="uneven")
+        for stack in (uneven, even):
+            item_id = self.window.add_stack_to_experiment(stack)
+            self.window.display_experiment_item(item_id)
+            self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+            with patch("pyathina.app.QMessageBox.warning") as warning:
+                self.window.open_image_rotation()
+            self.assertEqual(warning.called, stack is uneven)
+            self.assertEqual(item_id in self.window.image_rotation_windows, stack is even)
+
+        # The dataset of an open window gets such an axis.
+        window = self.window.image_rotation_windows[item_id]
+        window.stack = uneven
+        window.update_preview()
+        self.assertIn("x axis must have finite, evenly spaced", window.status.text())
 
     def test_rotate_window_follows_replaced_data_and_closes_with_its_dataset(
         self,
@@ -391,6 +437,43 @@ class OperationsUITests(MainWindowTestCase):
             )
         )
 
+    def test_a_preview_is_neither_copied_nor_partitioned(self) -> None:
+        # Make copy warned of an unknown number and opened the dataset
+        # selected in the Data Browser; Partition did nothing, without a word
+        # (2026-12-13).
+        sources = [
+            self.window.experiment.get(
+                self.window.add_stack_to_experiment(
+                    ImageStack(np.full((1, 8, 9), value), name=name)
+                )
+            )
+            for name, value in (("plus", 3.0), ("minus", 1.0))
+        ]
+        with patch.object(self.window, "_select_xmcd_sources", return_value=sources):
+            self.window.open_interactive_xmcd()
+        [interactive] = self.window.interactive_xmcd_windows
+        self.addCleanup(interactive.close)
+        interactive.viewer.set_rectangle_roi(QRectF(2.0, 2.0, 4.0, 4.0))
+        self.window._set_active_window(interactive.item_id, interactive)
+        self.window.workspace.select_datasets([sources[0].item_id])
+
+        for title, command in (
+            ("Make copy", lambda: self.window.run_command("copy_active_image")),
+            ("Partition", self.window.processing.btn_partition_stack.click),
+            ("Partition", self.window.processing.btn_partition_image.click),
+        ):
+            with (
+                patch("pyathina.app.QMessageBox.information") as information,
+                patch("pyathina.app.QMessageBox.warning") as warning,
+            ):
+                command()
+            warning.assert_not_called()
+            information.assert_called_once()
+            self.assertEqual(information.call_args.args[1], title)
+            self.assertIn("save its result", information.call_args.args[2])
+        self.assertEqual(len(self.window.experiment.items()), 2)
+        self.assertEqual(self.window.stack_display_windows, {})
+
     def test_interactive_xmcd_is_non_destructive_and_saves_state(self) -> None:
         first_data = np.full((1, 7, 9), 5.0)
         second_data = np.zeros((1, 7, 9))
@@ -504,10 +587,12 @@ class OperationsUITests(MainWindowTestCase):
             for item in self.window.experiment.items()
             if item.name == "iXMCD"
         )
-        operation = saved.stack.data_array.attrs[
+        # In the order made: the filter was applied to its result.
+        operation, after = saved.stack.data_array.attrs[
             IMAGE_OPERATIONS_METADATA_KEY
-        ][-1]
+        ]
         self.assertEqual(operation["operation"], "interactive_xmcd")
+        self.assertEqual(after["operation"], "apply_image_filter")
         self.assertEqual(operation["factor"], 2.0)
         self.assertEqual(operation["drift_yx_px"], (2.0, 2.0))
         self.assertIn("warp", operation)
@@ -522,6 +607,15 @@ class OperationsUITests(MainWindowTestCase):
         self.assertIn("xmcd", operation["statistics"])
         self.assertEqual(operation["sources"]["w1"]["name"], "ix-first")
         self.assertEqual(operation["sources"]["w2"]["name"], "ix-second")
+
+        # A new result leaves the line profile's window where it was put.
+        profile_window.setGeometry(25, 91, 620, 430)
+        self.app.processEvents()
+        geometry = profile_window.geometry()
+        interactive.spin_factor.setValue(1.5)
+        interactive.spin_factor.setValue(2.0)
+        self.app.processEvents()
+        self.assertEqual(profile_window.geometry(), geometry)
 
         interactive.btn_restore.click()
         self.assertEqual(interactive.factor, 1.0)
@@ -571,6 +665,20 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(operation["formula"], "w1-2*log(w2)")
         self.assertEqual(operation["sources"]["w1"]["name"], "calc-first")
         self.assertEqual(operation["sources"]["w2"]["name"], "calc-second")
+
+        # A formula that cannot be read: the image is the one before, which
+        # was saved with the new formula in its record.
+        before = len(list(self.window.experiment.items()))
+        interactive.edit_expression.setText("w1*w2)")
+        interactive.btn_save.click()
+        self.assertEqual(len(list(self.window.experiment.items())), before)
+        self.assertIn("Not saved", self.window.statusBar().currentMessage())
+        interactive.edit_expression.setText("w1*0+7")  # and no Return
+        interactive.btn_save.click()
+        saved = list(self.window.experiment.items())[-1]
+        np.testing.assert_array_equal(saved.stack.data, 7.0)
+        operation = saved.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(operation["formula"], "w1*0+7")
 
     def test_image_calculation_dialog_saves_formula(self) -> None:
         first_id = self.window.add_stack_to_experiment(
@@ -1433,6 +1541,7 @@ class OperationsUITests(MainWindowTestCase):
             self.assertFalse(even.chk_angle_list.isChecked())
             np.testing.assert_allclose(even.settings()["angles_degrees"], np.arange(-90.0, 91.0, 30.0))
             self.assertTrue(uneven.chk_angle_list.isChecked())
+            self.assertEqual(uneven.edit_angle_list.cursorPosition(), 0)
             self.assertFalse(uneven.spin_first_angle.isEnabled())
             np.testing.assert_allclose(uneven.settings()["angles_degrees"], [0, 45, 60, 90, 135, 180])
             self.assertIn("6 angles", uneven.label_fit_angles.text())
@@ -1724,6 +1833,46 @@ class OperationsUITests(MainWindowTestCase):
             ["rotate_image_from_metadata"],
         )
 
+    def test_undo_rotation_undoes_the_rotation_only(self) -> None:
+        # It restored the backup, which is from before the first change: what
+        # was done before the rotation was lost with it (2026-12-13).
+        raw = np.arange(18.0).reshape(2, 3, 3)
+        stack = ImageStack(raw.copy(), name="turned")
+        stack.data_array.attrs["FoVRot"] = 90.0
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        item = self.window.experiment.get(item_id)
+        button = self.window.processing.btn_rotate_image_from_metadata
+
+        button.click()
+        self.assertEqual(button.text(), "Undo rotation")
+        button.click()
+        np.testing.assert_array_equal(item.stack.data, raw)
+        self.assertEqual(button.text(), "Rotate (meta)")
+
+        self.window.backup_experiment_item(item_id)
+        self.window.flip_active_stack()
+        button.click()
+        self.assertEqual(button.text(), "Rotate (meta)")
+        turned = item.stack.data.copy()
+        with patch(
+            "pyathina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Cancel,
+        ) as question:
+            button.click()
+        self.assertIn("was turned already", question.call_args[0][2])
+        np.testing.assert_array_equal(item.stack.data, turned)
+        self.window.processing.btn_operations_restore.click()
+        np.testing.assert_array_equal(item.stack.data, raw)
+
+        # The backup the rotation makes itself is the flipped stack.
+        self.window.flip_active_stack()
+        button.click()
+        self.assertEqual(button.text(), "Undo rotation")
+        button.click()
+        np.testing.assert_array_equal(item.stack.data, raw[::-1])
+
     def test_rotate_from_metadata_keeps_the_angles_of_an_angle_map(self) -> None:
         # An XMLD phase map: axes at +89° and -89°, units degrees; FoVRot -13°.
         values = np.where(np.indices((40, 40))[1] < 20, 89.0, -89.0)
@@ -1814,6 +1963,37 @@ class OperationsUITests(MainWindowTestCase):
             IMAGE_OPERATIONS_METADATA_KEY
         ][-1]
         self.assertEqual(operation["factors"], {"x": 4, "y": 3, "z": 2})
+
+    def test_averages_of_angles_say_that_they_are_circular(self) -> None:
+        # As Binning: in the history and in the status bar.
+        stack = ImageStack(np.stack([np.full((6, 7), 89.0), np.full((6, 7), -89.0)]), name="axes")
+        stack.data_array.attrs["units"] = "deg"
+        stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+            {"operation": "xmld_map_fit", "output_quantity": "XMLD angle"}
+        ]
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        def said(item) -> str:
+            record = item.full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+            self.assertEqual((record["mean"], record["angle_period"]), ("circular", 180.0))
+            return self.window.statusBar().currentMessage()
+
+        self.window.average_active_stack()
+        average = next(item for item in self.window.experiment.items() if item.kind == "average")
+        np.testing.assert_allclose(average.stack.data, 90.0)
+        self.assertIn("a map of angles: circular means over 180°", said(average))
+        with patch("pyathina.app.ImageFilterDialog") as dialog_type:
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.filter_method.return_value = "average"
+            dialog.matrix_size.return_value = 3
+            dialog.pass_count.return_value = 1
+            dialog.sigma.return_value = 1.0
+            dialog.apply_all_layers.return_value = True
+            self.window.filter_active_image()
+        self.assertIn("circular means over 180°", said(self.window.experiment.get(item_id)))
 
     def test_image_resampling_dialog_saves_resampled_dataset(self) -> None:
         stack = ImageStack(
@@ -1994,6 +2174,58 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(operation["passes"], 2)
         self.assertEqual(operation["apply_to"], "current_layer")
         self.assertEqual(operation["current_layer"], 1)
+
+    def test_closing_the_image_gives_up_a_background_waiting_for_a_line(self) -> None:
+        # It ran when the image was opened again and a line was drawn for a
+        # profile.
+        original = np.broadcast_to(np.linspace(1.0, 4.0, 13) ** 2, (2, 8, 13)).copy()
+        item_id = self.window.add_stack_to_experiment(ImageStack(original, name="given-up"))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        with (
+            patch("pyathina.app.BackgroundRemovalDialog") as dialog_type,
+            patch("pyathina.app.QMessageBox.information"),
+        ):
+            dialog = dialog_type.return_value
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.background_method.return_value = "drawn_profile"
+            dialog.polynomial_order.return_value = 2
+            dialog.apply_all_layers.return_value = True
+            dialog.use_roi.return_value = False
+            self.window.processing.btn_remove_background.click()
+        self.window._pending_profile_after_draw[item_id] = "line"
+        # While another window of the image is open the line can come there.
+        self.window.display_experiment_item(item_id)
+        self.window.stack_display_windows[item_id].close()
+        self.assertIsNotNone(self.window._pending_background_removal)
+
+        self.window.stack_display_windows[item_id].close()
+        self.assertIsNone(self.window._pending_background_removal)
+        self.assertNotIn(item_id, self.window._pending_profile_after_draw)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(QPointF(0.0, 3.0), QPointF(12.0, 3.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window._on_display_line_finished(item_id)
+        np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, original)
+
+    def test_the_background_takes_the_line_of_the_window_it_was_drawn_in(self) -> None:
+        # Of two windows of the image, the one not marked active: the line
+        # was looked for in the other, which ended in an uncaught error.
+        original = np.broadcast_to(np.linspace(1.0, 4.0, 13) ** 2, (2, 8, 13)).copy()
+        item_id = self.window.add_stack_to_experiment(ImageStack(original, name="two"))
+        first = self.window.display_experiment_item(item_id)
+        second = self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id, first)
+        self.window._pending_background_removal = {
+            "item_id": item_id, "order": 2, "apply_all": True,
+        }
+        second.viewer._set_line_roi_points(QPointF(0.0, 3.0), QPointF(12.0, 3.0))
+        second.viewer.set_line_profile_defined(True)
+        second.viewer._emit_line_profile_finished()
+        self.assertIsNone(self.window._pending_background_removal)
+        self.assertLess(np.abs(self.window.experiment.get(item_id).stack.data).max(), 1e-9)
 
     def test_drawn_background_runs_when_line_is_finished(self) -> None:
         x_profile = np.linspace(1.0, 4.0, 13) ** 2
@@ -2214,6 +2446,37 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(operation["output"], "background_corrected")
         self.assertEqual(operation["source_layers"], [0, 1, 2, 3, 4])
 
+    def test_rpca_result_is_saved_with_the_settings_of_its_run(self) -> None:
+        # The history had those the fields showed when it was saved.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.default_rng(0).normal(size=(4, 10, 12)), name="rpca-run")
+        )
+        self.window.workspace.data_tree.setCurrentItem(self.window.workspace._browser_items[item_id])
+        self.window.analysis_tool_actions[1].trigger()
+        editor = self.window.pca_background_windows[-1]
+
+        def recorded() -> tuple:
+            before = {item.item_id for item in self.window.experiment.items()}
+            editor.save_result("background")
+            [saved] = [item for item in self.window.experiment.items() if item.item_id not in before]
+            record = saved.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+            return record["lambda_scale"], record["max_iterations"], record["iterations"]
+
+        for run, start in enumerate((editor.update_preview, editor.update_preview_synchronously)):
+            with self.subTest(start=start.__name__):
+                editor.spin_lambda.setValue(1.5 + run)
+                editor.spin_iterations.setValue(7)
+                start()
+                editor.spin_lambda.setValue(4.0)  # while it runs
+                self._wait_until(lambda: editor._thread is None)
+                editor.spin_iterations.setValue(30)  # and after it
+                self.assertEqual(recorded(), (1.5 + run, 7, 7))
+        # A run given up leaves the result, and what made it.
+        editor.update_preview()
+        editor.cancel_decomposition()
+        self._wait_until(lambda: editor._thread is None)
+        self.assertEqual(recorded(), (2.5, 7, 7))
+
     def test_rpca_panel_runs_decomposition_in_worker_thread(self) -> None:
         image = np.arange(20 * 24, dtype=np.float64).reshape(20, 24)
         editor = PCABackgroundWindow(
@@ -2242,28 +2505,32 @@ class OperationsUITests(MainWindowTestCase):
         image = np.zeros((80, 90), dtype=np.float64)
         image[(x - 36) ** 2 + (y - 40) ** 2 <= 14**2] = 10.0
         image[(x - 54) ** 2 + (y - 40) ** 2 <= 14**2] = 10.0
-        result = analyze_particles(
-            image,
-            x_coords=np.arange(90, dtype=float) * 2.0,
-            y_coords=np.arange(80, dtype=float) * 3.0,
-            threshold_method="manual",
-            manual_threshold=5.0,
-            gaussian_sigma=0.0,
-            min_area=50,
-            exclude_border=True,
-            watershed_enabled=True,
-            peak_distance=10,
-        )
-
-        self.assertEqual(len(result.measurements), 2)
-        self.assertEqual(int(np.max(result.labels)), 2)
-        for record in result.measurements:
-            self.assertAlmostEqual(
-                record["area"],
-                record["area_px"] * 6.0,
+        for dy in (3.0, 2.0):
+            result = analyze_particles(
+                image,
+                x_coords=np.arange(90, dtype=float) * 2.0,
+                y_coords=np.arange(80, dtype=float) * dy,
+                threshold_method="manual",
+                manual_threshold=5.0,
+                gaussian_sigma=0.0,
+                min_area=50,
+                exclude_border=True,
+                watershed_enabled=True,
+                peak_distance=10,
             )
-            self.assertGreater(record["equivalent_diameter"], 0.0)
-            self.assertGreater(record["circularity"], 0.7)
+
+            self.assertEqual(len(result.measurements), 2)
+            self.assertEqual(int(np.max(result.labels)), 2)
+            for record in result.measurements:
+                self.assertAlmostEqual(
+                    record["area"],
+                    record["area_px"] * 2.0 * dy,
+                )
+                self.assertGreater(record["equivalent_diameter"], 0.0)
+                if dy == 2.0:
+                    self.assertGreater(record["circularity"], 0.7)
+                else:  # oblong pixels
+                    self.assertTrue(np.isnan(record["circularity"]))
 
     def test_particle_analysis_panel_saves_label_map_and_table(self) -> None:
         y, x = np.indices((50, 60))
@@ -2539,6 +2806,89 @@ class OperationsUITests(MainWindowTestCase):
             target.stack.n_images,
         )
 
+    def _energy_stack(self) -> str:
+        stack = ImageStack(
+            np.arange(3.0)[:, None, None] * np.ones((3, 5, 6)), name="scan"
+        )
+        stack.data_array = stack.data_array.assign_coords(
+            z=("z", [700.0, 705.0, 710.0], {"long_name": "Energy", "units": "eV"})
+        )
+        return self.window.add_stack_to_experiment(
+            ImageStack.from_xarray(stack.data_array, name="scan")
+        )
+
+    def test_append_asks_before_the_energies_are_lost(self) -> None:
+        # An image with another z axis: all layers were numbered 0, 1, 2, …,
+        # without a word and without a backup.
+        target_id = self._energy_stack()
+        other_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((1, 5, 6), 9.0), name="xmcd")
+        )
+        energy_id = self._energy_stack()
+        numbered_id = self.window.add_stack_to_experiment(
+            ImageStack(np.zeros((2, 5, 6)), name="numbered")
+        )
+        tree = self.window.workspace.data_tree
+        items = self.window.workspace._browser_items
+
+        def add(target, *sources, answer=None):
+            """The layers' z values after Append; the question asked."""
+            self.window.display_experiment_item(target)
+            self.window._set_active_window(target)
+            tree.clearSelection()
+            tree.setCurrentItem(items[sources[0]])
+            for source in sources:
+                items[source].setSelected(True)
+            with patch.object(QMessageBox, "question", return_value=answer) as question:
+                self.window.processing.btn_append_images.click()
+            asked = [call.args for call in question.call_args_list]
+            stack = self.window.experiment.get(target).stack
+            return stack.z_coords.tolist(), stack.axis_units("z"), asked
+
+        # The same kind of z axis, or layers that are only numbered: no question.
+        self.assertEqual(
+            add(target_id, energy_id), ([700.0, 705.0, 710.0] * 2, "eV", [])
+        )
+        self.assertEqual(
+            add(numbered_id, energy_id), ([0.0, 1.0, 2.0, 3.0, 4.0], "index", [])
+        )
+        # Cancel, the button Return and Esc press, leaves the stack alone.
+        values, units, [asked] = add(
+            energy_id, target_id, other_id, answer=QMessageBox.StandardButton.Cancel
+        )
+        self.assertEqual((values, units), ([700.0, 705.0, 710.0], "eV"))
+        self.assertIn("the z values of scan", asked[2])
+        self.assertIn("“Energy (eV)”, 700 to 710", asked[2])
+        self.assertEqual(asked[4], QMessageBox.StandardButton.Cancel)
+        values, units, _asked = add(
+            energy_id, other_id, answer=QMessageBox.StandardButton.Yes
+        )
+        self.assertEqual((values, units), ([0.0, 1.0, 2.0, 3.0], "index"))
+
+    def test_insert_moves_the_marks_with_their_layers(self) -> None:
+        target_id = self._energy_stack()
+        added_id = self._energy_stack()
+        self.window.display_experiment_item(target_id)
+        display = self.window.stack_display_windows[target_id]
+        layer = display.viewer.drawing_layer
+        for index, name in ((0, "first"), (2, "last"), (None, "all")):
+            layer.add_record(mark_to_drawing({
+                "id": name, "type": "distance", "points": [[1.0, 1.0], [3.0, 1.0]], "layer": index,
+            }))
+        display.set_frame(1)
+        self.window._set_active_window(target_id)
+        self.window.workspace.data_tree.setCurrentItem(self.window.workspace._browser_items[added_id])
+        self.window.processing.btn_insert_images.click()
+        stack = self.window.experiment.get(target_id).stack
+        self.assertEqual(stack.z_coords.tolist(), [700.0, 700.0, 705.0, 710.0, 705.0, 710.0])
+        # In the metadata, and as drawn: "last" is still on the 710 eV image.
+        marks = stack.data_array.attrs[MEASUREMENT_METADATA_KEY]
+        self.assertEqual({mark["id"]: mark["layer"] for mark in marks}, {"first": 0, "last": 5, "all": None})
+        self.assertEqual(
+            {record["id"]: record.get("layer") for record in layer.records()},
+            {"first": 0, "last": 5, "all": None},
+        )
+
     def test_unpack_to_source_overwrites_referenced_layers(self) -> None:
         first_id = self.window.add_stack_to_experiment(
             ImageStack(np.full((1, 3, 4), 1.0), name="source one")
@@ -2581,6 +2931,29 @@ class OperationsUITests(MainWindowTestCase):
             ][-1],
             "unpack_to_source",
         )
+
+    def test_unpack_to_source_names_what_it_overwrites(self) -> None:
+        # A count alone did not tell which datasets (2026-12-13).
+        experiment = self.window.experiment
+        parent_id = experiment.create_folder("Sample").folder_id
+        ids = [
+            experiment.add_stack(
+                ImageStack(np.zeros((1, 3, 4)), name=f"w{index}"), parent_id=parent_id
+            ).item_id
+            for index in range(10)
+        ]
+        eight = "\n".join(f"root/Sample/w{index}" for index in range(8))
+        for count, named in ((8, eight), (10, f"{eight}\nand 2 more")):
+            stacked = experiment.stack_items(ids[:count], name="stacked")
+            self.window._refresh_browser()
+            self.window.display_experiment_item(stacked.item_id)
+            self.window._set_active_window(stacked.item_id)
+            with patch(
+                "pyathina.app.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Cancel,
+            ) as question:
+                self.window.processing.btn_unpack_to_source.click()
+            self.assertIn(f"\n\n{named}\n\nEach source", question.call_args[0][2])
 
     def test_unpack_a_complex_stack_to_its_sources(self) -> None:
         complex_id = self.window.add_stack_to_experiment(
@@ -2979,6 +3352,10 @@ class OperationsUITests(MainWindowTestCase):
             )
             ranges, _labels, _units = dialog.scaling()
             self.assertEqual(ranges["x"], (-2.0, 2.0))
+            # A field shows the beginning of a long number: it read 33333333333.
+            for row in dialog._rows.values():
+                for key in ("step", "label"):
+                    self.assertEqual(row[key].cursorPosition(), 0)
         finally:
             dialog.close()
 
@@ -3006,6 +3383,53 @@ class OperationsUITests(MainWindowTestCase):
             self.assertAlmostEqual(float(dialog._rows["y"]["start"].text()), 10.0)
         finally:
             dialog.close()
+
+    def test_dataset_scaling_keeps_the_points_of_axes_not_edited(self) -> None:
+        # Energies with finer steps at an edge: typing the pixel size of x, or
+        # a spectrum's units, replaced them by evenly spaced ones.
+        energies = np.array([690.0, 700.0, 706.0, 706.5, 707.0, 720.0])
+        array = xr.DataArray(
+            np.zeros((6, 4, 5)),
+            dims=("z", "y", "x"),
+            coords={"z": ("z", energies, {"units": "eV"}), "y": np.arange(4.0), "x": np.arange(5.0)},
+        )
+        item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="xas"))
+        item = self.window.experiment.get(item_id)
+
+        def accept(change):
+            def exec_(dialog):
+                change(dialog._rows)
+                dialog.accept()
+                return dialog.result()
+            return patch.object(DatasetScalingDialog, "exec", exec_)
+
+        def step_of_x(rows):
+            for row in rows.values():  # looked at, and left as they are
+                row["calculated"].setCurrentIndex(row["calculated"].findData("end"))
+            rows["x"]["step"].setText("0.05")
+            rows["x"]["units"].setText("µm")
+
+        with accept(step_of_x):
+            self.window.set_item_scaling(item_id)
+        np.testing.assert_array_equal(item.stack.z_coords, energies)
+        np.testing.assert_array_equal(item.stack.y_coords, np.arange(4.0))
+        np.testing.assert_allclose(item.stack.x_coords, 0.05 * np.arange(5))
+        self.assertEqual(item.stack.axis_units("x"), "µm")
+        record = item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(list(record["axis_ranges"]), ["x"])
+
+        with accept(lambda rows: rows["z"]["end"].setText("715")):
+            self.window.set_item_scaling(item_id)  # edited: even, as asked for
+        np.testing.assert_allclose(item.stack.z_coords, np.linspace(690.0, 715.0, 6))
+
+        spectrum = self.window.experiment.add_profile(
+            xr.DataArray(np.arange(6.0), dims=("energy",), coords={"energy": energies}),
+            name="spectrum", kind="spectrum",
+        )
+        with accept(lambda rows: rows["energy"]["units"].setText("eV")):
+            self.window.set_item_scaling(spectrum.item_id)
+        np.testing.assert_array_equal(spectrum.profile.coords["energy"].values, energies)
+        self.assertEqual(spectrum.profile.coords["energy"].attrs["units"], "eV")
 
     def test_dataset_scaling_button_updates_selected_image(self) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -3177,6 +3601,60 @@ class OperationsUITests(MainWindowTestCase):
         ][-1]
         self.assertEqual(operation["operation"], "normalise_by_line")
         self.assertEqual(operation["reference"]["points"], 3)
+
+    def test_the_next_image_is_normalised_by_the_same_reference(self) -> None:
+        # The result was selected in the Data Browser, so the next image was
+        # divided by it (2026-12-13).
+        add = self.window.add_stack_to_experiment
+        first = add(ImageStack(np.full((2, 2, 2), 10.0), name="first"))
+        second = add(ImageStack(np.full((2, 2, 2), 30.0), name="second"))
+        flat = add(ImageStack(np.full((1, 2, 2), 2.0), name="flat"))
+        line = add(ImageStack(np.array([2.0, 5.0]).reshape(2, 1, 1), name="line"))
+        for item_id in (first, second):
+            self.window.display_experiment_item(item_id)
+        processing = self.window.processing
+        for reference_id, button, suffix, layers in (
+            (flat, processing.btn_normalize_by_image, "_norm_img", [15.0, 15.0]),
+            (line, processing.btn_normalize_by_line, "_norm_line", [15.0, 6.0]),
+        ):
+            self.window.workspace.select_datasets([reference_id])
+            for item_id in (first, second):
+                self.window._set_active_window(item_id)
+                button.click()
+                self.assertEqual(
+                    self.window.workspace.selected_item_ids(), [reference_id]
+                )
+            saved = next(
+                item for item in self.window.experiment.items()
+                if item.name == f"second{suffix}"
+            )
+            np.testing.assert_array_equal(saved.stack.data[:, 0, 0], layers)
+            record = saved.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+            self.assertEqual(record["reference"]["item_id"], reference_id)
+
+    def test_normalise_by_line_takes_the_part_shown_of_a_complex_reference(self) -> None:
+        # It ended in an error nobody caught (2026-12-13).
+        source_id = self.window.add_stack_to_experiment(
+            ImageStack(np.full((3, 2, 2), 60.0), name="source")
+        )
+        values = np.array([3 + 4j, 6 - 8j, 5j])  # magnitudes 5, 10 and 5
+        reference_id = self.window.add_stack_to_experiment(
+            ImageStack(values.reshape(3, 1, 1), name="reference")
+        )
+        self.window._refresh_browser()
+        self.window.display_experiment_item(source_id)
+        self.window._set_active_window(source_id)
+        self.window.workspace.data_tree.setCurrentItem(
+            self.window.workspace._browser_items[reference_id]
+        )
+
+        self.window.processing.btn_normalize_by_line.click()
+
+        saved = next(i for i in self.window.experiment.items() if i.name == "source_norm_line")
+        np.testing.assert_allclose(saved.stack.data[:, 0, 0], [12.0, 6.0, 12.0])
+        operation = saved.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        self.assertEqual(operation["reference"]["name"], "reference")
+        self.assertIn("complex_part", operation["reference"])
 
     def test_fft_of_the_marquee_region(self) -> None:
         item_id, display = self._marquee_test_display("fft-marquee")

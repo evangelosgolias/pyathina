@@ -18,7 +18,7 @@ from pyathina import file_formats
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
 from pyathina.preferences import Preferences
-from pyathina.viewer import image_axis_items, put_x_axis_on_top
+from pyathina.viewer import FiniteLevelsImageItem, image_axis_items, put_x_axis_on_top
 from pyathina.icons import set_icon
 from pyathina.toolbar import ToolButton
 
@@ -245,7 +245,7 @@ class SpectralPCAWindow(QMainWindow):
         put_x_axis_on_top(plot)
         plot.setLabel("top", "X pixel")
         plot.setLabel("left", "Y pixel")
-        image = pg.ImageItem(axisOrder="row-major")
+        image = FiniteLevelsImageItem(axisOrder="row-major")
         plot.addItem(image)
         return plot, image
 

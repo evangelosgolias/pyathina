@@ -14,7 +14,11 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtWidgets import QApplication, QDialog
 
-from pyathina.lineprofile import LineProfileWindow
+from pyathina.lineprofile import (
+    DistanceCalibrationDialog,
+    LineCalibrationDialog,
+    LineProfileWindow,
+)
 
 
 class LineProfileMeasurementTests(unittest.TestCase):
@@ -116,6 +120,26 @@ class LineProfileMeasurementTests(unittest.TestCase):
             self.window._marked_measurement_items[1].toPlainText(),
             "Δx = 1.235",
         )
+
+    def test_scale_dialogs_keep_and_take_small_numbers(self) -> None:
+        # Δy of 1e-9 (a current in A) became 1e-6 when only Δx was typed.
+        dialog = DistanceCalibrationDialog(4.0, 1.23456789e-9)
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.distances(), (4.0, 1.23456789e-9))
+        dialog.spin_x_distance.lineEdit().setText("8")
+        dialog.spin_x_distance.interpretText()
+        self.assertEqual(dialog.distances(), (8.0, 1.23456789e-9))
+        dialog.spin_x_distance.lineEdit().setText("5e-9")
+        dialog.spin_x_distance.interpretText()
+        self.assertEqual(dialog.distances(), (5e-9, 1.23456789e-9))
+        for typed, distance in (("5e-9", 5e-9), ("12.5", 12.5), ("0.0000000025", 2.5e-9)):
+            with self.subTest(typed):
+                dialog = LineCalibrationDialog(3.3e-8, "m")
+                self.addCleanup(dialog.close)
+                self.assertEqual(dialog.distance(), 3.3e-8)
+                dialog.spin_distance.lineEdit().setText(typed)
+                dialog.spin_distance.interpretText()
+                self.assertEqual(dialog.distance(), distance)
 
     def test_spacing_disables_scale_and_mark_distance_actions(self) -> None:
         self.window.btn_measure.setChecked(True)
@@ -521,6 +545,30 @@ class LineCalibrationTests(unittest.TestCase):
         self.assertFalse(window.is_calibrated())
         self.assertEqual(bottom.scale, 1.0)
         self.assertNotEqual(widget_role(window.btn_scale_line), "tool_on")
+
+    def test_a_scale_is_not_kept_for_another_image(self) -> None:
+        # Its pixels (or a 10 µm line of its own) took the scale set before.
+        window = self.window
+        bottom = window.plot_widget.getAxis("bottom")
+
+        def show(item_id, x_label="distance (px)") -> None:
+            source = {"item_id": item_id, "name": item_id}
+            window.set_profile(
+                np.linspace(0.0, 10.0, 11), np.zeros(11), 0.0, item_id,
+                ((0.0, 0.0), (10.0, 0.0)), 1,
+                x_label=x_label, analysis_metadata={"source": source},
+            )
+
+        show("a")
+        window.scale_to_line_length(2.0, "µm")
+        show("a")  # the line moved
+        self.assertEqual((bottom.scale, bottom.labelText), (0.2, "calibrated distance (µm)"))
+        show("b")
+        self.assertFalse(window.is_calibrated())
+        self.assertEqual((bottom.scale, bottom.labelText), (1.0, "distance (px)"))
+        window.scale_to_line_length(2.0, "µm")
+        show("b", "distance (nm)")  # Set dataset scaling gave it a unit
+        self.assertEqual((bottom.scale, bottom.labelText), (1.0, "distance (nm)"))
 
     def test_cancelled_dialog_keeps_natural_scale(self) -> None:
         window = self.window

@@ -160,6 +160,17 @@ class SpacesMixin:
                 return key
         return None
 
+    def _remap_space_key(self, old_key: str, new_key: str) -> None:
+        """A window's key changes to that of one that was closed: it keeps
+        its own space (or none), not the other's."""
+        state = self.experiment.metadata.get(WORKPLACE_SPACES_METADATA_KEY)
+        assignments = state.get("assignments") if isinstance(state, dict) else None
+        if not isinstance(assignments, dict):
+            return
+        assignments.pop(new_key, None)
+        if old_key in assignments:
+            assignments[new_key] = assignments.pop(old_key)
+
     def _space_key_for_display_key(self, display_key: str) -> str | None:
         key = str(display_key or "")
         if not key:

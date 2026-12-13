@@ -62,19 +62,21 @@ NO_FITS = (
 class FitEntry:
     """A fit to quantify. ``key`` names it while it stays (an open window
     or a saved dataset); ``name`` is shown; ``photon_energy`` is the fit's
-    own, when its spectrum's metadata has one."""
+    own, when its spectrum's metadata has one; ``fit_id`` is the same for
+    the fit of a window and the datasets saved from it."""
 
     key: str
     name: str
     model: pf.FitModel
     photon_energy: float | None = None
+    fit_id: str = ""
 
 
-def _number(value: float | None) -> str:
+def _number(value: float | None, thousands: str = ",") -> str:
     if value is None or not math.isfinite(value):
         return "—"
     if abs(value) >= 1000:
-        return f"{value:,.0f}"
+        return f"{value:{thousands}.0f}"
     return f"{value:.4g}"
 
 
@@ -254,17 +256,32 @@ class QuantifyWindow(QMainWindow):
 
     # -------------------------------------------------------------- fits
     def refresh_fits(self) -> None:
-        """Ask for the fits again; typed values of fits that are gone go."""
+        """Ask for the fits again; typed values of fits that are gone go,
+        to the same fit under another key if there is one: the dataset
+        saved from a window that was closed or shows another spectrum."""
         try:
             fits = list(self._fits_source())
         except RuntimeError:  # a window that was just closed
             fits = []
+        before = {entry.fit_id: entry.key for entry in self.fits if entry.fit_id}
+        known = {entry.key for entry in self.fits}
+        for entry in fits:
+            if entry.key not in known and entry.fit_id in before:
+                self._copy_typed(before[entry.fit_id], entry.key)
         self.fits = fits
         keys = {entry.key for entry in fits}
         self._sigmas = {key: value for key, value in self._sigmas.items() if key[0] in keys}
         self._factors = {key: value for key, value in self._factors.items() if key in keys}
         self._left_out = {key for key in self._left_out if key[0] in keys}
         self.recompute()
+
+    def _copy_typed(self, old: str, new: str) -> None:
+        self._sigmas.update(
+            {(new, line): value for (key, line), value in self._sigmas.items() if key == old}
+        )
+        self._left_out |= {(new, line) for key, line in self._left_out if key == old}
+        if old in self._factors:
+            self._factors[new] = self._factors[old]
 
     def recompute(self) -> None:
         populations: list[qn.Population] = []
@@ -300,8 +317,10 @@ class QuantifyWindow(QMainWindow):
                     population.source,
                     self._line_text(population),
                     _number(population.area),
-                    _number(row.sigma),
-                    _number(population.factor),
+                    # Without a separator, as these are edited: 12,000
+                    # changed to 12,500 was read as 12.5.
+                    _number(row.sigma, ""),
+                    _number(population.factor, ""),
                     _number(row.amount),
                     "—" if row.percent is None else f"{row.percent:.1f}",
                 )

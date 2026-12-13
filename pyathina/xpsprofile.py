@@ -134,17 +134,18 @@ def xps_axis_label(mode: str) -> str:
     return "Kinetic Energy (eV)"
 
 
-def _numeric_metadata_value(value: Any) -> float | None:
+def _numeric_metadata_value(value: Any, layer: tuple[int, int] = (0, 1)) -> float | None:
     if isinstance(value, dict):
         for key in ("value", "Value", "data", "Data"):
-            result = _numeric_metadata_value(value.get(key))
+            result = _numeric_metadata_value(value.get(key), layer)
             if result is not None:
                 return result
         return None
+    if isinstance(value, np.ndarray):
+        value = value.ravel().tolist()
     if isinstance(value, (list, tuple)) and value:
-        return _numeric_metadata_value(value[0])
-    if isinstance(value, np.ndarray) and value.size:
-        return _numeric_metadata_value(value.flat[0])
+        index, count = layer
+        return _numeric_metadata_value(value[index if len(value) == count else 0])
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -152,8 +153,12 @@ def _numeric_metadata_value(value: Any) -> float | None:
     return number if np.isfinite(number) else None
 
 
-def metadata_number(attrs: dict[str, Any], names: tuple[str, ...]) -> float | None:
-    """Find a numeric value in shallow or nested metadata dictionaries."""
+def metadata_number(
+    attrs: dict[str, Any], names: tuple[str, ...], layer: tuple[int, int] = (0, 1)
+) -> float | None:
+    """Find a numeric value in shallow or nested metadata dictionaries. Of a
+    list with a value for every layer, that of ``layer`` (its number, and how
+    many there are); of another, the first."""
     wanted = {name.casefold() for name in names}
     stack = [attrs]
     while stack:
@@ -162,7 +167,7 @@ def metadata_number(attrs: dict[str, Any], names: tuple[str, ...]) -> float | No
             continue
         for key, value in current.items():
             if str(key).casefold() in wanted:
-                number = _numeric_metadata_value(value)
+                number = _numeric_metadata_value(value, layer)
                 if number is not None:
                     return number
             if isinstance(value, dict):
@@ -172,7 +177,7 @@ def metadata_number(attrs: dict[str, Any], names: tuple[str, ...]) -> float | No
     return None
 
 
-def start_voltage_from_metadata(attrs: dict[str, Any]) -> float | None:
+def start_voltage_from_metadata(attrs: dict[str, Any], layer: tuple[int, int] = (0, 1)) -> float | None:
     return metadata_number(
         attrs,
         (
@@ -182,10 +187,11 @@ def start_voltage_from_metadata(attrs: dict[str, Any]) -> float | None:
             "start_voltage",
             "start voltage",
         ),
+        layer,
     )
 
 
-def photon_energy_from_metadata(attrs: dict[str, Any]) -> float | None:
+def photon_energy_from_metadata(attrs: dict[str, Any], layer: tuple[int, int] = (0, 1)) -> float | None:
     return metadata_number(
         attrs,
         (
@@ -195,6 +201,7 @@ def photon_energy_from_metadata(attrs: dict[str, Any]) -> float | None:
             "photon_energy",
             "photon energy",
         ),
+        layer,
     )
 
 
@@ -263,7 +270,7 @@ class XPSProfileWindow(LineProfileWindow):
         set_spin_box_width(self.spin_layer, 90)
         for spin in (self.spin_stv, self.spin_hv, self.spin_wf):
             set_spin_box_width(spin, 115)
-        set_spin_box_width(self.spin_epp, 125)
+        set_spin_box_width(self.spin_epp, 131)  # "0.00558659 eV/px"
         self.cmb_energy_mode.setFixedWidth(72)
 
         energy_controls.addWidget(QLabel("hv"))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,7 +8,15 @@ import unittest
 import h5py
 import numpy as np
 
-from pyathina.io import load_stack_from_h5, load_stacks_from_files
+from pyathina.igor_io import load_browsable_experiment
+from pyathina.io import (
+    choose_h5_dataset,
+    import_remarks,
+    list_h5_image_datasets,
+    load_all_stacks_from_h5,
+    load_stack_from_h5,
+    load_stacks_from_files,
+)
 
 
 def _write_custom_hdf5(path: Path, offset: float = 0.0) -> None:
@@ -64,6 +73,51 @@ class HDF5ImportProfileTests(unittest.TestCase):
             self.assertEqual(metadata["Temperature"]["units"], "K")
             self.assertEqual(metadata["Polarization"]["value"], "left")
 
+    def test_axes_that_do_not_fit_the_images(self) -> None:
+        # Two layers. Numbers that are no energies must not be called eV.
+        numbered = ([0.0, 1.0], "layer (index)")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "custom.h5"
+            for energies, (z, label), problem in (
+                # A scan stopped after two of four energies.
+                ([705.0, 706.0, 707.0, 708.0], ([705.0, 706.0], "Energy (eV)"), ""),
+                # A column or a row of a table, as MATLAB writes vectors.
+                ([[705.0], [706.0]], ([705.0, 706.0], "Energy (eV)"), ""),
+                ([[705.0, 706.0]], ([705.0, 706.0], "Energy (eV)"), ""),
+                ([705.0], numbered, "/scan/axes/energy does not give 2 values"),
+                ([[1.0, 2.0], [3.0, 4.0]], numbered, "/scan/axes/energy does not give 2 values"),
+                ([b"low", b"high"], numbered, "/scan/axes/energy does not give 2 values"),
+                (None, numbered, "/scan/axes/energy not found"),
+            ):
+                _write_custom_hdf5(path)
+                with h5py.File(path, "a") as h5:
+                    del h5["/scan/axes/energy"]
+                    if energies is not None:
+                        h5["/scan/axes/energy"] = energies
+                with self.subTest(energies=energies):
+                    stack = load_stack_from_h5(path, import_profile=_profile())
+                    self.assertEqual(stack.z_coords.tolist(), z)
+                    self.assertEqual(stack.axis_label("z"), label)
+                    self.assertEqual(
+                        import_remarks([stack]),
+                        f"; z axis numbered: {problem}" if problem else "",
+                    )
+                    self.assertEqual(stack.axis_label("y"), "Y (um)")
+
+    def test_files_of_one_stack_without_their_energies(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / f"frame-{number}.h5" for number in (1, 2)]
+            for path in paths:
+                _write_custom_hdf5(path)
+            with h5py.File(paths[1], "a") as h5:
+                del h5["/scan/axes/energy"]
+            stack = load_stacks_from_files(paths, h5_import_profile=_profile())
+        self.assertEqual(stack.z_coords.tolist(), [0.0, 1.0, 2.0, 3.0])
+        self.assertEqual(stack.axis_label("z"), "layer (index)")
+        self.assertEqual(
+            import_remarks([stack]), "; z axis numbered: /scan/axes/energy not found"
+        )
+
     def test_loads_hdf5_folder_files_with_shared_profile(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             first = Path(directory) / "frame-1.h5"
@@ -85,6 +139,108 @@ class HDF5ImportProfileTests(unittest.TestCase):
                 np.arange(12, 24).reshape(3, 4) + 100.0,
             )
             self.assertEqual(len(stack.data_array.attrs["source_files"]), 2)
+
+
+class HDF5LinkTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "scan_master.h5"
+        self.frames = np.arange(2 * 3 * 4, dtype=np.uint16).reshape(2, 3, 4)
+
+    def browsed(self) -> dict:
+        experiment = load_browsable_experiment(self.path)
+        return {
+            experiment.item_path(item.item_id): item.stack for item in experiment.items()
+        }
+
+    def test_attached_axes_as_netcdf_files_have_them(self) -> None:
+        # Their attributes hold references to the axes' datasets, which can
+        # not be copied: nothing was loaded.
+        with h5py.File(self.path, "w") as h5:
+            h5["energy"] = [705.0, 706.0]
+            h5["images"] = self.frames
+            h5["energy"].make_scale("energy")
+            h5["images"].dims[0].attach_scale(h5["energy"])
+        [stack] = load_all_stacks_from_h5(self.path)
+        np.testing.assert_array_equal(stack.data, self.frames)
+        attrs = deepcopy(stack.data_array.attrs)["h5_dataset_attrs"]
+        self.assertEqual(attrs["DIMENSION_LIST"][0], ["<HDF5 object reference>"])
+        self.assertEqual(list(self.browsed()), ["root/images"])
+
+    def test_images_in_another_file(self) -> None:
+        with h5py.File(self.path.with_name("scan_data.h5"), "w") as h5:
+            h5["raw/frames"] = self.frames
+            h5["raw/dark"] = self.frames[0]
+            h5["raw/master"] = h5py.ExternalLink(self.path.name, "/")  # and back
+        with h5py.File(self.path, "w") as h5:
+            h5["entry/mask"] = np.ones((3, 4), dtype=np.uint8)
+            h5["entry/data"] = h5py.ExternalLink("scan_data.h5", "/raw/frames")
+            h5["entry/more"] = h5py.ExternalLink("scan_data.h5", "/raw")
+            h5["entry/lost"] = h5py.ExternalLink("not_there.h5", "/raw/frames")
+            # The same images by another way, as NeXus files have them.
+            h5["default"] = h5py.SoftLink("/entry/data")
+        # Each once, its own first; the links that lead nowhere are skipped.
+        self.assertEqual(
+            list_h5_image_datasets(self.path),
+            ["/entry/mask", "/default", "/entry/more/dark"],
+        )
+        self.assertEqual(choose_h5_dataset(self.path), "/default")  # the stack
+        stacks = load_all_stacks_from_h5(self.path)
+        np.testing.assert_array_equal(stacks[1].data, self.frames)
+        np.testing.assert_array_equal(stacks[2].data[0], self.frames[0])
+        browsed = self.browsed()  # a tree, which shows every place
+        self.assertEqual(
+            sorted(browsed),
+            [
+                "root/default",
+                "root/entry/data",
+                "root/entry/mask",
+                "root/entry/more/dark",
+                "root/entry/more/frames",
+            ],
+        )
+        np.testing.assert_array_equal(browsed["root/entry/data"].data, self.frames)
+
+    def test_browsed_groups_whose_names_athina_takes_for_the_same(self) -> None:
+        # Nothing of the file could be browsed.
+        with h5py.File(self.path, "w") as h5:
+            h5["Run/image"] = self.frames[0]
+            h5["run/image"] = self.frames[1]
+            h5[" /image"] = self.frames[0]
+        browsed = self.browsed()
+        self.assertEqual(
+            sorted(browsed), ["root/Run/image", "root/Untitled/image", "root/run_0/image"]
+        )
+        np.testing.assert_array_equal(browsed["root/run_0/image"].data[0], self.frames[1])
+
+    def test_a_scan_stopped_before_its_first_image(self) -> None:
+        with h5py.File(self.path, "w") as h5:
+            h5["entry/data"] = np.zeros((0, 64, 64), dtype=np.uint16)
+            h5["entry/dark"] = np.ones((3, 4), dtype=np.uint16)
+        self.assertEqual(list(self.browsed()), ["root/entry/dark"])
+        # Beside others of a stack it adds no layer, as before; alone, it
+        # is no stack.
+        other = self.path.with_name("a.h5")
+        with h5py.File(other, "w") as h5:
+            h5["entry/data"] = np.ones((2, 64, 64), dtype=np.uint16)
+        profile = {"data_path": "/entry/data"}
+        stack = load_stacks_from_files([self.path, other], h5_import_profile=profile)
+        self.assertEqual(stack.data.shape, (2, 64, 64))
+        with self.assertRaisesRegex(ValueError, "No image in scan_master.h5"):
+            load_stacks_from_files([self.path], h5_import_profile=profile)
+
+    def test_links_within_a_file_give_each_image_once(self) -> None:
+        with h5py.File(self.path, "w") as h5:
+            h5["entry/detector/frames"] = self.frames
+            h5["entry/data/hard"] = h5["entry/detector/frames"]
+            h5["a_shortcut"] = h5py.SoftLink("/entry/detector/frames")
+            h5["entry/up"] = h5py.SoftLink("/")
+        self.assertEqual(list_h5_image_datasets(self.path), ["/entry/data/hard"])
+        self.assertEqual(
+            list(self.browsed()),
+            ["root/a_shortcut", "root/entry/data/hard", "root/entry/detector/frames"],
+        )
 
 
 if __name__ == "__main__":

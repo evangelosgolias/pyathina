@@ -53,6 +53,7 @@ from pyathina.app_subject_menus import SubjectMenusMixin
 from pyathina.app_menu_arrangement import MenuArrangementMixin
 from pyathina.app_lateral_size import LateralSizeMixin
 from pyathina.app_repeat_processing import RepeatProcessingMixin
+from pyathina.repeat_processing import history as operation_history
 from pyathina.file_formats import SPECTRUM_FILE_SUFFIXES
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 from pyathina.region_operations import (
@@ -78,7 +79,7 @@ from pyathina.complex_dialogs import (
 )
 from pyathina.experiment import (
     BACKUP_METADATA_KEY,
-    COPY_METADATA_KEY,
+    BACKUP_SUFFIX,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
     SAVED_RECT_ROI_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
@@ -88,6 +89,7 @@ from pyathina.experiment import (
     Experiment,
     ExperimentItem,
     format_size,
+    with_new_ids,
 )
 from pyathina.data_browser_menu import show_shortcut_hint
 from pyathina.angle_histogram import AngleHistogramWindow, area_selection
@@ -108,9 +110,11 @@ from pyathina.domain_polar import (
     build_domain_polar_profile,
 )
 from pyathina.image_operations import (
+    AVERAGING_IMAGE_FILTERS,
     AXIS_PERMUTATIONS,
     IMAGE_OPERATIONS_METADATA_KEY,
     LAYER_METADATA_KEYS,
+    LIST_OF_OPERATIONS_METADATA_KEY,
     PER_LAYER_METADATA_KEYS,
     LINEAR_IMAGE_FILTERS,
     apply_image_filter,
@@ -118,6 +122,7 @@ from pyathina.image_operations import (
     average_stack,
     bin_stack,
     centre_stack_histograms,
+    circular_mean_record,
     detect_image_edges,
     fft_magnitude_stack,
     insert_stack_data,
@@ -125,6 +130,7 @@ from pyathina.image_operations import (
     layer_images,
     layer_labels,
     layers_known,
+    loses_z_values,
     parse_layer_selection,
     parse_remove_selection,
     remove_background,
@@ -144,6 +150,7 @@ from pyathina.image_operations import (
     period_text,
     rotate_image_from_metadata,
     rotate_stack,
+    rotated_shape,
     remove_stack_layers,
     select_stack_layers,
     threshold_image_stack,
@@ -164,7 +171,7 @@ from pyathina.image_rotation import ImageRotationWindow
 from pyathina.pca_background import PCABackgroundWindow
 from pyathina.figure_clipboard import install_figure_copy_shortcut
 from pyathina.qt_exit import install_application_event_filter
-from pyathina import complex_data, qt_gc
+from pyathina import complex_data, number_boxes, qt_gc
 from pyathina.app_arrow_map import ArrowMapMixin
 from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
@@ -203,6 +210,7 @@ from pyathina.particle_analysis import (
     ParticleAnalysisWindow,
 )
 from pyathina.igor_io import (
+    IGOR_WAVE_METADATA_KEY,
     load_browsable_experiment,
     load_h5xp_packed_data_experiment,
     load_pxp_experiment,
@@ -219,6 +227,7 @@ from pyathina.io import (
     load_dat_folder,
     load_stack_auto,
     load_stacks_from_files,
+    import_remarks,
     stack_name_from_pattern,
     with_files_read_along,
 )
@@ -227,7 +236,7 @@ from pyathina import chunks as chunk_ops
 from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.chunks import ChunkRunCancelled
 from pyathina.cursors import wait_cursor
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, scanned_oppositely
 from pyathina.xpsprofile import XPSProfileWindow
 from pyathina.processing import available_worker_count
 from pyathina.profileviewer import SavedProfileWindow
@@ -255,7 +264,8 @@ from pyathina.cloud_files import (
     online_only_files,
     total_size,
 )
-from pyathina.drawing import rescaled_drawing, rescaled_geometry
+from pyathina.drawing import length_decimals, rescaled_drawing, rescaled_geometry
+from pyathina.export_dialogs import ask_replace_file, beside_sources, may_export_to
 from pyathina.info_cursor import info_cursor_for
 from pyathina.measurement_marks import mark_units
 from pyathina.workers import BackgroundCall
@@ -442,6 +452,7 @@ class MainWindow(
         # Cmd/Ctrl+C copies the frontmost graph or image (idempotent).
         install_figure_copy_shortcut()
         install_dialog_placement()
+        number_boxes.install()
         self._init_experiment_state()
         self._init_scripting()
         self._init_window_registries()
@@ -473,6 +484,8 @@ class MainWindow(
         self._build_command_registry()
         self._install_command_shortcuts()
         self._create_window_and_help_menus()
+        for menu in self.menu_bar_menus():  # no mouse press in the Mac's own
+            menu.aboutToShow.connect(number_boxes.take_typed)
         # Windows, Linux: the menus as the user arranged them.
         self._init_menu_arrangement()
         self._rebuild_command_menus()
@@ -610,6 +623,7 @@ class MainWindow(
         self._linked_views: dict[str, str] = {}
         self._syncing_linked_view = False
         self._syncing_linked_frame = False
+        self._windows_get_new_stack = False
         self._combination_metadata_visible = False
         self._move_undo: dict | None = None
 
@@ -2036,10 +2050,7 @@ class MainWindow(
         raise_window: bool = True,
         place: bool = True,
     ) -> None:
-        window._source_display_item_id = str(display.item_id)
-        window._source_display_id = str(
-            getattr(display, "display_id", display.item_id)
-        )
+        self._link_graph_window(window, display)
         was_visible = window.isVisible()
         if place:
             self._place_window_beside_display(window, display)
@@ -2049,6 +2060,14 @@ class MainWindow(
             window.raise_()
         if activate and raise_window:
             window.activateWindow()
+
+    @staticmethod
+    def _link_graph_window(window, display) -> None:
+        """Note which image window a profile window shows a profile of."""
+        window._source_display_item_id = str(display.item_id)
+        window._source_display_id = str(
+            getattr(display, "display_id", display.item_id)
+        )
 
     def _show_processing_panel_sidecar(
         self,
@@ -2166,10 +2185,25 @@ class MainWindow(
         if context is None:
             return
         item, _display = context
+        if self._refuse_preview(item, "Make copy"):
+            return
         self.make_experiment_copy(item.item_id)
         copied = self.workspace.selected_item_id()
         if copied is not None:
             self.display_experiment_item(copied)
+
+    def _refuse_preview(self, item: ExperimentItem, title: str) -> bool:
+        """True, after telling the user, for the preview of an interactive
+        window, which is no dataset of the experiment until it is saved."""
+        if item.item_id not in self._interactive_xmcd_items:
+            return False
+        QMessageBox.information(
+            self,
+            title,
+            "The interactive window shows a preview: save its result, then "
+            "use the dataset saved.",
+        )
+        return True
 
     def set_shortcut_current_data_folder(self) -> None:
         """Make the selected folder, or the selected item's folder, current."""
@@ -2675,9 +2709,10 @@ class MainWindow(
         self._saved_experiment_light_fingerprint = ""
         self._mark_experiment_dirty("imported_igor")
         self._update_project_title()
+        what = source_path.name if is_pxp else f"/Packed Data from {source_path.name}"
+        skipped = skipped_waves_summary(experiment)
         self.statusBar().showMessage(
-            f"Imported {source_path.name}; save as .h5." if is_pxp
-            else f"Imported /Packed Data from {source_path.name}; save as .h5."
+            f"Imported {what}{f' ({skipped})' if skipped else ''}; save as .h5."
         )
         return True
 
@@ -2892,16 +2927,16 @@ class MainWindow(
                     parent_id=parent_id,
                 )
             else:
-                assert source_item.stack is not None
+                assert source_item.full_stack is not None
                 assert source_item.original_stack is not None
-                stack = source_item.stack.copy(deep=True)
+                # All chunks of 4D data, not the one shown.
                 item = self.experiment.add_stack(
-                    stack,
+                    source_item.full_stack,
                     name=source_item.name,
                     kind=source_item.kind,
                     parent_id=parent_id,
                 )
-                original = source_item.original_stack.copy(deep=True)
+                original = source_item.original_stack.owned_copy()
                 original.name = item.name
                 item.original_stack = original
             added_ids.append(item.item_id)
@@ -2909,18 +2944,24 @@ class MainWindow(
 
         for item_id in added_ids:
             item = self.experiment.get(item_id)
-            if item is None or item.stack is None:
-                continue
-            for stack in (item.full_stack, item.original_stack):
-                if stack is None:
-                    continue
-                for key in (BACKUP_METADATA_KEY, COPY_METADATA_KEY):
-                    metadata = stack.data_array.attrs.get(key)
-                    if not isinstance(metadata, dict):
-                        continue
-                    source_id = str(metadata.get("source_item_id", ""))
-                    if source_id in item_map:
-                        metadata["source_item_id"] = item_map[source_id]
+            for array in (
+                [item.profile]
+                if item.profile is not None
+                else [stack.data_array for stack in (item.full_stack, item.original_stack)]
+            ):
+                array.attrs.update(with_new_ids(array.attrs, item_map))
+            backup = item.metadata.get(BACKUP_METADATA_KEY)
+            if item.kind == "backup" and isinstance(backup, dict):
+                source_id = str(backup.get("source_item_id", ""))
+                if source_id in added_ids:
+                    # Restore finds a backup by its source's name, which may
+                    # be another now.
+                    item.name = self.experiment._unique_name(
+                        f"{self.experiment.get(source_id).name}{BACKUP_SUFFIX}",
+                        parent_id=item.parent_id,
+                        exclude_id=item.item_id,
+                    )
+                    item.full_stack.name = item.original_stack.name = item.name
         if added_ids or folder_map:
             self._mark_experiment_dirty("imported_experiment_nodes")
         return added_ids
@@ -3115,7 +3156,10 @@ class MainWindow(
             return False
         destination = Path(path)
         if destination.suffix.lower() not in {".h5", ".hdf5"}:
-            destination = destination.with_suffix(".h5")
+            # Another file than the dialog asked about.
+            destination = destination.with_name(f"{destination.name}.h5")
+            if os.path.exists(destination) and not ask_replace_file(self, destination):
+                return False
         return self.save_experiment_file(destination)
 
     def save_experiment_file(self, path: str | Path) -> bool:
@@ -3284,15 +3328,16 @@ class MainWindow(
         file_filter: str,
         alternate_suffixes: tuple[str, ...] = (),
     ) -> Path | None:
+        source_files = self._source_data_paths()
         path, _ = QFileDialog.getSaveFileName(
             self,
             title,
-            str(self._export_initial_path(item, suffix)),
+            str(beside_sources(self._export_initial_path(item, suffix), source_files)),
             file_filter,
         )
         if not path:
             return None
-        destination = Path(path).expanduser()
+        asked = destination = Path(path).expanduser()
         normalized_suffix = (
             suffix if suffix.startswith(".") else f".{suffix}"
         )
@@ -3306,7 +3351,9 @@ class MainWindow(
             ),
         }
         if destination.suffix.lower() not in accepted_suffixes:
-            destination = destination.with_suffix(normalized_suffix)
+            destination = destination.with_name(destination.name + normalized_suffix)
+        if not may_export_to(self, destination, source_files, asked=asked):
+            return None
         return destination
 
     def export_image_dialog(self) -> bool:
@@ -3319,7 +3366,7 @@ class MainWindow(
             )
             return False
         assert item.stack is not None
-        display = self.stack_display_windows.get(item.item_id)
+        _item, display = self._target_for_id(item.item_id)
         current_index = display.current_index if display is not None else 0
         # Complex values: TIFF and pictures hold real values, so the part the
         # window shows is exported (the magnitude without a window).
@@ -3329,6 +3376,7 @@ class MainWindow(
             stack_size=item.stack.n_images,
             current_index=current_index,
             complex_part=part.text() if part is not None else "",
+            source_files=self._source_data_paths(),
             parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -3416,6 +3464,13 @@ class MainWindow(
         source_suffixes = file_formats.IMPORTABLE_SUFFIXES
         for item in self.experiment.items():
             if not item.is_image:
+                for key in (TEXT_SPECTRUM_KEY, IGOR_WAVE_METADATA_KEY):
+                    record = item.metadata.get(key)
+                    if isinstance(record, dict):  # a spectrum, a 1D wave
+                        # A wave of an experiment: "path" is its Igor path.
+                        path = Path(str(record.get("file") or record.get("path") or ""))
+                        if path.suffix.lower() in source_suffixes:
+                            source_paths.add(path.resolve())
                 metadata = get_analysis_metadata(item) or {}
                 source = metadata.get("source", {})
                 if isinstance(source, dict):
@@ -3692,11 +3747,14 @@ class MainWindow(
             return False
         return True
 
-    def load_workspace_paths(self, paths: list[str], *, then=None) -> None:
-        """Load each file as its own dataset (Import: Load, double-click).
+    def load_workspace_paths(
+        self, paths: list[str], *, folder_id: str | None = None
+    ) -> None:
+        """Load each file as its own dataset (Import: Load, double-click),
+        into the current folder, or the one it was dropped on.
 
         Online-only files are downloaded first, in the background
-        (:meth:`_when_local`). ``then(item_ids)`` runs after the load."""
+        (:meth:`_when_local`)."""
         try:
             files = self._expand_loader_paths(paths)
         except Exception as exc:
@@ -3704,21 +3762,41 @@ class MainWindow(
             QMessageBox.critical(self, "Load error", str(exc))
             return
 
-        def load() -> None:
-            added = self._load_files_separately(files)
-            if then is not None and added:
-                then(added)
+        self._when_local(
+            files, lambda: self._load_files_separately(files, folder_id)
+        )
 
-        self._when_local(files, load)
+    def _drop_folder(self, folder_id: str | None) -> str | None:
+        """The folder files were dropped on; None, for the current one, when
+        it was removed while they were downloaded."""
+        return folder_id if self.experiment.get_folder(str(folder_id)) else None
 
-    def _load_files_separately(self, files: list[Path]) -> list[str]:
-        # Text files that hold no spectrum (notes beside the data, say) are
-        # named in the status bar; the other files load all the same.
-        not_spectra: list[str] = []
+    def _load_files_separately(
+        self, files: list[Path], folder_id: str | None = None
+    ) -> list[str]:
+        # Text files that hold no spectrum (notes beside the data, say), and
+        # files without an image, are named in the status bar; the other
+        # files load all the same.
+        not_imported: list[str] = []
+        # athina experiments are browsed, and their datasets dragged from
+        # there: read as plain HDF5 files, they give each dataset twice and
+        # without its axes and name.
+        experiments = [
+            path for path in files
+            if self._is_hdf5_path(path) and is_experiment_file(path)
+        ]
+        browsing = ""
+        if experiments:
+            self.browse_experiment_paths(experiments)
+            browsing = "Browsing athina experiment(s) " + ", ".join(
+                path.name for path in experiments[:3]
+            ) + ": drag datasets from there"
         try:
             profile = self._active_hdf5_import_profile()
             loaded_items: list[tuple[str, ImageStack | xr.DataArray]] = []
             for path in files:
+                if path in experiments:
+                    continue
                 if self._is_hdf5_path(path) and profile is None:
                     loaded_items.extend(
                         ("stack", stack) for stack in load_all_stacks_from_h5(path)
@@ -3730,7 +3808,7 @@ class MainWindow(
                     try:
                         spectra = load_text_spectra(path)
                     except ValueError as exc:
-                        not_spectra.append(str(exc))
+                        not_imported.append(str(exc))
                         continue
                     loaded_items.extend(("text", spectrum) for spectrum in spectra)
                 else:
@@ -3753,9 +3831,19 @@ class MainWindow(
                 str(exc),
             )
             return []
+        not_imported += [
+            f"no image in {data.name}"
+            for _kind, data in loaded_items
+            if self._holds_no_image(data)
+        ]
+        loaded_items = [
+            (kind, data) for kind, data in loaded_items if not self._holds_no_image(data)
+        ]
         if not loaded_items:
-            if not_spectra:
-                self.notify("Not imported: " + "; ".join(not_spectra[:2]), 8000)
+            if browsing:
+                self.statusBar().showMessage(browsing)
+            if not_imported:
+                self.notify("Not imported: " + "; ".join(not_imported[:2]), 8000)
             return []
 
         added: list[str] = []
@@ -3766,13 +3854,16 @@ class MainWindow(
         left_out: dict[str, int] = {}
         for kind, data in loaded_items:
             if isinstance(data, ImageStack):
-                item = self.experiment.add_stack(data)
+                item = self.experiment.add_stack(
+                    data, parent_id=self._drop_folder(folder_id)
+                )
                 stack_count += 1
             else:
                 item = self.experiment.add_profile(
                     data,
                     name=str(data.name or "profile"),
                     kind="Text spectrum" if kind == "text" else "Igor wave",
+                    parent_id=self._drop_folder(folder_id),
                 )
                 profile_count += 1
                 record = data.attrs.get(TEXT_SPECTRUM_KEY)
@@ -3795,8 +3886,13 @@ class MainWindow(
                 f"; {sum(left_out.values())} other block(s) of numbers left out "
                 "(each file's longest was read)"
             )
-        if not_spectra:
-            message += "; not imported: " + "; ".join(not_spectra[:2])
+        message += import_remarks(
+            data for _kind, data in loaded_items if isinstance(data, ImageStack)
+        )
+        if not_imported:
+            message += "; not imported: " + "; ".join(not_imported[:2])
+        if browsing:
+            message += f". {browsing}"
         self.statusBar().showMessage(message)
         return added
 
@@ -3882,14 +3978,12 @@ class MainWindow(
             if choice is None:
                 return
             as_stack = choice == "Import as one stack"
-        # After the load, which may wait for a download first.
-        def move(added: list[str]) -> None:
-            self._move_items_into(added, folder_id)
-
         if as_stack:
-            self.load_workspace_stack_paths([str(path) for path in load], then=move)
+            self.load_workspace_stack_paths(
+                [str(path) for path in load], folder_id=folder_id
+            )
         else:
-            self.load_workspace_paths([str(path) for path in load], then=move)
+            self.load_workspace_paths([str(path) for path in load], folder_id=folder_id)
 
     def _choose_drop_action(self, options: list[str], position=None) -> str | None:
         menu = QMenu(self)
@@ -3900,31 +3994,15 @@ class MainWindow(
         menu.deleteLater()
         return actions.get(chosen)
 
-    def _move_items_into(self, item_ids: list[str], folder_id: str) -> None:
-        """Move the datasets a drop added into the folder dropped on."""
-        folder = self.experiment.get_folder(str(folder_id))
-        added = [
-            str(item_id)
-            for item_id in item_ids
-            if self.experiment.get(str(item_id)) is not None
-        ]
-        if (
-            not added
-            or folder is None
-            or folder.folder_id == self.experiment.current_folder_id
-        ):
-            return
-        for item_id in added:
-            self.experiment.move_item(item_id, folder.folder_id)
-        self._mark_experiment_dirty("import_drop")
-        self._refresh_browser(select_id=added[-1])
-
-    def load_workspace_stack_paths(self, paths: list[str], *, then=None) -> None:
-        """Load the files as one stack (Import: Load as stack); online-only
-        files are downloaded first. ``then([item_id])`` runs after."""
+    def load_workspace_stack_paths(
+        self, paths: list[str], *, folder_id: str | None = None
+    ) -> None:
+        """Load the files as one stack (Import: Load as stack), into the
+        current folder, or the one they were dropped on; online-only files
+        are downloaded first."""
         selected = [Path(path) for path in paths]
         if len(selected) == 1 and selected[0].is_dir():
-            self._load_dat_folder(selected[0], then=then)
+            self._load_dat_folder(selected[0], folder_id)
             return
         try:
             files = self._expand_loader_paths(paths)
@@ -3940,7 +4018,9 @@ class MainWindow(
         ]
         images = [path for path in files if path not in spectra]
         if spectra:
-            self.load_workspace_paths([str(path) for path in spectra], then=then)
+            self.load_workspace_paths(
+                [str(path) for path in spectra], folder_id=folder_id
+            )
             if not images:
                 self.notify(
                     "Spectra cannot be the layers of a stack: each was loaded "
@@ -3948,7 +4028,7 @@ class MainWindow(
                     6000,
                 )
                 return
-        self._load_files(images, then=then)
+        self._load_files(images, folder_id)
 
     def load_id_stack_from_root(self) -> None:
         """Load root-level files matching ``*-ID-*`` into a named stack."""
@@ -4175,6 +4255,12 @@ class MainWindow(
         return files
 
     @staticmethod
+    def _holds_no_image(data) -> bool:
+        """What a scan stopped before its first image leaves: no window can
+        show it."""
+        return isinstance(data, ImageStack) and not data.data.size
+
+    @staticmethod
     def _is_hdf5_path(path: str | Path) -> bool:
         return Path(path).suffix.lower() in HDF5_FILE_EXTENSIONS
 
@@ -4209,20 +4295,15 @@ class MainWindow(
     def _active_hdf5_import_profile(self) -> dict[str, object] | None:
         return HDF5ImportProfileDialog.active_profile(self.settings)
 
-    @staticmethod
-    def _after_load(item_id: str | None, then) -> None:
-        if then is not None and item_id:
-            then([item_id])
-
-    def _load_files(self, paths, *, then=None) -> None:
+    def _load_files(self, paths, folder_id: str | None = None) -> None:
         """Load files as one stack once they are local (online-only ones
         are downloaded first, in the background)."""
         files = [Path(path) for path in paths]
-        self._when_local(
-            files, lambda: self._after_load(self._load_files_now(files), then)
-        )
+        self._when_local(files, lambda: self._load_files_now(files, folder_id))
 
-    def _load_files_now(self, files: list[Path]) -> str | None:
+    def _load_files_now(
+        self, files: list[Path], folder_id: str | None = None
+    ) -> str | None:
         try:
             profile = self._active_hdf5_import_profile()
             if profile is None and any(self._is_hdf5_path(path) for path in files):
@@ -4239,9 +4320,10 @@ class MainWindow(
             logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
             return None
-        item_id = self.add_stack_to_experiment(stack)
+        item_id = self.add_stack_to_experiment(stack, self._drop_folder(folder_id))
         self.statusBar().showMessage(
             f"Added {stack.name} ({stack.n_images} frame(s))"
+            + import_remarks([stack])
         )
         return item_id
 
@@ -4278,9 +4360,13 @@ class MainWindow(
     def _full_hdf5_import_now(self, files: list[Path]) -> None:
         try:
             imported = []
+            empty = []
             for file_path in files:
                 stacks = load_all_stacks_from_h5(file_path)
                 for stack in stacks:
+                    if self._holds_no_image(stack):
+                        empty.append(stack.name)
+                        continue
                     component = stack.data_array.attrs.get("complex_component")
                     stack.name = (
                         f"{file_path.name} {component}"
@@ -4300,34 +4386,34 @@ class MainWindow(
         self._refresh_browser(select_id=last_item_id)
         self.statusBar().showMessage(
             f"Added {len(imported)} dataset(s) from {len(files)} HDF5 file(s)"
+            + (f"; no image in {', '.join(empty[:2])}" if empty else "")
         )
 
-    def _load_dat_folder(self, folder, *, then=None) -> None:
+    def _load_dat_folder(self, folder, folder_id: str | None = None) -> None:
         """Load a folder's DAT files as one stack once they are local."""
         try:
             files = list_folder_stack_files(Path(folder))
         except Exception:
             files = []  # the load reports what is wrong
-        self._when_local(
-            files,
-            lambda: self._after_load(self._load_dat_folder_now(folder), then),
-        )
+        self._when_local(files, lambda: self._load_dat_folder_now(folder, folder_id))
 
-    def _load_dat_folder_now(self, folder) -> str | None:
+    def _load_dat_folder_now(self, folder, folder_id: str | None = None) -> str | None:
         try:
             stack = load_dat_folder(folder)
         except Exception as exc:
             logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
             return None
-        item_id = self.add_stack_to_experiment(stack)
+        item_id = self.add_stack_to_experiment(stack, self._drop_folder(folder_id))
         self.statusBar().showMessage(
             f"Added {stack.name} ({stack.n_images} frame(s))"
         )
         return item_id
 
-    def add_stack_to_experiment(self, stack: ImageStack) -> str:
-        item = self.experiment.add_stack(stack)
+    def add_stack_to_experiment(
+        self, stack: ImageStack, folder_id: str | None = None
+    ) -> str:
+        item = self.experiment.add_stack(stack, parent_id=folder_id)
         self._mark_experiment_dirty("add_stack")
         self._refresh_browser(select_id=item.item_id)
         return item.item_id
@@ -4398,6 +4484,16 @@ class MainWindow(
             and not self._is_transient_generated_name(item.name)
         ):
             self._transient_auto_delete_pending.discard(item.item_id)
+        self._show_new_name(item)
+        self._refresh_browser(select_id=item.item_id)
+        self.statusBar().showMessage(
+            f"Renamed dataset to {item.name}. Source metadata is unchanged."
+        )
+
+    def _show_new_name(self, item: ExperimentItem) -> None:
+        """A dataset renamed, or moved to a folder that holds its name: its
+        windows, its open profiles, the mark of a saved profile and the panel
+        say the new one."""
         analysis_metadata_value = get_analysis_metadata(item)
         if isinstance(analysis_metadata_value, dict):
             annotation = analysis_metadata_value.get(
@@ -4434,10 +4530,8 @@ class MainWindow(
                     self.experiment.backup_for(item.item_id) is not None
                 ),
             )
-        self._refresh_browser(select_id=item.item_id)
-        self.statusBar().showMessage(
-            f"Renamed dataset to {item.name}. Source metadata is unchanged."
-        )
+        # Its open profiles say the name, and save it.
+        self._replot_live_profiles({item.item_id})
 
     def rename_experiment_folder(
         self,
@@ -4503,11 +4597,10 @@ class MainWindow(
             return
         self._move_undo = {
             "type": "datasets",
-            "items": [(item.item_id, previous_parent)],
+            "items": [(item.item_id, previous_parent, previous_name, item.name)],
         }
-        display = self.stack_display_windows.get(item.item_id)
-        if display is not None and item.stack is not None:
-            display.set_stack(item.stack, item.name)
+        if item.name != previous_name:
+            self._show_new_name(item)
         if not self.workspace.move_dataset_node(
             item,
             folder.folder_id,
@@ -4537,7 +4630,7 @@ class MainWindow(
         if folder is None:
             return
         moved: list[tuple[ExperimentItem, str]] = []
-        previous_locations: list[tuple[str, str]] = []
+        previous_locations: list[tuple[str, str, str, str]] = []
         for item_id in ordered_ids:
             item = self.experiment.get(item_id)
             if item is None:
@@ -4554,10 +4647,11 @@ class MainWindow(
                 continue
             if item.parent_id == previous_parent:
                 continue
-            previous_locations.append((item.item_id, previous_parent))
-            display = self.stack_display_windows.get(item.item_id)
-            if display is not None and item.stack is not None:
-                display.set_stack(item.stack, item.name)
+            previous_locations.append(
+                (item.item_id, previous_parent, previous_name, item.name)
+            )
+            if item.name != previous_name:
+                self._show_new_name(item)
             moved.append((item, previous_name))
         if not moved:
             return
@@ -4618,12 +4712,21 @@ class MainWindow(
         try:
             if move.get("type") == "datasets":
                 restored = 0
-                for item_id, parent_id in move.get("items", []):
+                for item_id, parent_id, name, moved_name in move.get("items", []):
+                    item = self.experiment.get(item_id)
                     if (
-                        self.experiment.get(item_id) is not None
+                        item is not None
                         and self.experiment.get_folder(parent_id) is not None
                     ):
-                        self.experiment.move_item(item_id, parent_id)
+                        # A number the move gave it goes; a new name stays.
+                        shown_name = item.name
+                        self.experiment.move_item(
+                            item_id,
+                            parent_id,
+                            name=name if shown_name == moved_name else None,
+                        )
+                        if item.name != shown_name:
+                            self._show_new_name(item)
                         restored += 1
                 self._refresh_browser(
                     select_id=(
@@ -4659,9 +4762,17 @@ class MainWindow(
     def _on_metadata_closed(self, item_id: str) -> None:
         self.metadata_windows.pop(str(item_id), None)
 
+    def _say_dataset_gone(self, title: str) -> None:
+        """A window that stayed open is to save for a dataset removed since."""
+        self.notify(
+            f"{title}: the dataset is no longer in the experiment; nothing was saved.",
+            8000,
+        )
+
     def save_dataset_note(self, item_id: str, text: str) -> None:
         item = self.experiment.get(item_id)
         if item is None:
+            self._say_dataset_gone("Dataset note")
             return
         existing = item.metadata.get(USER_NOTE_METADATA_KEY, {})
         now = datetime.now(timezone.utc).isoformat()
@@ -5066,7 +5177,7 @@ class MainWindow(
                 item,
                 "set_dataset_scaling",
                 function_name="with_linear_axis_ranges",
-                axis_ranges=ranges,
+                axis_ranges={axis: values for axis, values in ranges.items() if values is not None},
                 axis_labels=labels,
                 axis_units=units,
                 # Shown mirrored along these since.
@@ -5097,21 +5208,25 @@ class MainWindow(
                 update_name=False,
                 whole=True,
             )
+            windows = self._stack_displays_for_item(item.item_id)
+            zoomed = [window.viewer.zoomed_area() for window in windows]
             self._refresh_views_of_item(item)  # every window of the image
-            for window in self._stack_displays_for_item(item.item_id):
+            for window, area in zip(windows, zoomed):
                 window.rescale_measurement(old_xy, new_xy)  # Measure too
                 window.rescale_own_drawing(old_xy, new_xy)  # a second window's
+                window.rescale_selections(old_xy, new_xy, area)
+            self._rescale_xps_scale(item.item_id, old_xy, new_xy)
+            # The open profiles follow when the Data Browser is refreshed.
         else:
             assert item.profile is not None
             profile = item.profile.copy(deep=True)
             axis = profile.dims[0]
-            start, stop = ranges[axis]
             size = int(profile.sizes[axis])
-            values = (
-                np.array([start], dtype=np.float64)
-                if size <= 1
-                else np.linspace(start, stop, size, dtype=np.float64)
-            )
+            if ranges[axis] is None:  # not edited: its points stay
+                values = np.asarray(profile[axis].values)
+            else:
+                # One point: its start.
+                values = np.linspace(*ranges[axis], size, dtype=np.float64)
             coord_attrs = (
                 dict(profile.coords[axis].attrs)
                 if axis in profile.coords
@@ -5196,7 +5311,7 @@ class MainWindow(
             return
         self._refresh_browser(select_id=backup.item_id)
         if self.active_window_id == item.item_id:
-            display = self.stack_display_windows.get(item.item_id)
+            _item, display = self._target_for_id(item.item_id)
             self.processing.set_active_target(
                 item,
                 display.current_index if display is not None else None,
@@ -5237,20 +5352,18 @@ class MainWindow(
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot restore backup", str(exc))
             return
-        backup_window = self.stack_display_windows.pop(
-            backup.item_id,
-            None,
-        )
-        if backup_window is not None:
+        # Every window of the backup, which is gone: a second one stayed open.
+        self._close_tool_windows_for_item(backup.item_id)
+        for backup_window in self._stack_displays_for_item(backup.item_id):
             backup_window.close()
+        self._show_stack_in_windows(source)
         for display in self._stack_displays_for_item(source.item_id):
-            display.set_stack(source.stack, source.name)
             display.set_frame(display.current_index)
             display._update_visible_contrast(force=True)
             display.viewer.show_crosshair(False, reset_position=False)
             display.viewer.set_anchor_marker(None)
             display.viewer.set_linear_reference(None)
-        display = self.stack_display_windows.get(source.item_id)
+        _item, display = self._target_for_id(source.item_id)
         self._manual_drift_states.pop(source.item_id, None)
         self._refresh_browser(select_id=source.item_id)
         if self.active_window_id == source.item_id and display is not None:
@@ -5259,6 +5372,8 @@ class MainWindow(
                 display.current_index,
                 backup_available=False,
             )
+            # "Undo rotation" stayed on the button, which then turned again.
+            self.processing.set_metadata_rotation_applied(False)
             self._sync_manual_drift_controls(source, display)
         else:
             self._sync_processing_target()
@@ -5471,6 +5586,7 @@ class MainWindow(
             source_layer_names=labels,
             deleted_source=True,
             deleted_backup=backup is not None,
+            **circular_mean_record(item.stack),
         )
         result.name = f"{item.name}_avg"
         # The stack goes: its drawing and its marks of every layer stay with
@@ -5486,6 +5602,7 @@ class MainWindow(
         if backup is not None:
             removed_ids.add(backup.item_id)
         for source_id in removed_ids:
+            self._close_tool_windows_for_item(source_id)
             for window in self._stack_displays_for_item(source_id):
                 window.close()
             self.experiment.remove(source_id)
@@ -5600,6 +5717,7 @@ class MainWindow(
             "average_stack",
             source_layers=list(range(item.stack.n_images)),
             source_layer_names=labels,
+            **circular_mean_record(item.stack),
         )
         saved = self._save_derived_image(
             result,
@@ -5607,8 +5725,14 @@ class MainWindow(
             kind="average",
         )
         self.statusBar().showMessage(
-            f"Averaged {item.stack.n_images} layer(s) as {saved.name}."
+            f"Averaged {item.stack.n_images} layer(s) as {saved.name}{self._angles_note(item.stack)}."
         )
+
+    @staticmethod
+    def _angles_note(stack: ImageStack) -> str:
+        """What a status message says of an average of a map of angles."""
+        period = period_text(stack)
+        return f"; a map of angles: circular means over {period}" if period else ""
 
     def flip_active_stack(self) -> None:
         context = self._active_context(complex_ok=True)
@@ -5896,48 +6020,40 @@ class MainWindow(
         if self.line_slice_window is not None:
             self.line_slice_window.stop_distance_measurement()
 
+    def _ask_measurement_distance(self, between: str, current: float) -> float | None:
+        """Set scale…: the distance between two cursors (None: cancelled),
+        with the decimals a small one needs (axes in m)."""
+        current = max(float(current), 1e-12)
+        value, accepted = QInputDialog.getDouble(
+            self,
+            "Set measurement scale",
+            f"Distance between the two main {between}:",
+            current,
+            1e-12,
+            1e300,
+            length_decimals(current),
+        )
+        return float(value) if accepted else None
+
     def set_active_measurement_scale(self) -> None:
         if (
             self._last_measurement_surface == "plane"
             and self.line_slice_window is not None
             and self.line_slice_window.isVisible()
         ):
-            current = self.line_slice_window.distance_measurement_values()[
-                "raw_distance"
-            ]
-            value, accepted = QInputDialog.getDouble(
-                self,
-                "Set measurement scale",
-                "Distance between the two main cursors:",
-                max(float(current), 1e-12),
-                1e-12,
-                1e300,
-                8,
-            )
-            if accepted:
-                try:
-                    self.line_slice_window.set_measurement_scale(value)
-                except ValueError as exc:
-                    QMessageBox.warning(self, "Cannot set scale", str(exc))
-            return
-        display = self._active_measurement_window()
-        if display is None:
-            return
-        display.start_measurement(display._measurement_mode)
-        current = display.measurement_values()["raw_distance"]
-        value, accepted = QInputDialog.getDouble(
-            self,
-            "Set measurement scale",
-            "Distance between the two main crosshairs:",
-            max(float(current), 1e-12),
-            1e-12,
-            1e300,
-            8,
-        )
-        if not accepted:
+            window, between = self.line_slice_window, "cursors"
+            current = window.distance_measurement_values()["raw_distance"]
+        else:
+            window, between = self._active_measurement_window(), "crosshairs"
+            if window is None:
+                return
+            window.start_measurement(window._measurement_mode)
+            current = window.measurement_values()["raw_distance"]
+        value = self._ask_measurement_distance(between, current)
+        if value is None:
             return
         try:
-            display.set_measurement_scale(value)
+            window.set_measurement_scale(value)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot set scale", str(exc))
 
@@ -6192,11 +6308,12 @@ class MainWindow(
             return
         assert item.stack is not None
         assert reference.stack is not None
-        reference_stack = reference.stack  # read here: the chunks may run in a worker thread
+        # Read here: the chunks may run in a worker thread.
+        reference_for, every_chunk = self._partner_chunks(reference, item)
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: normalize_stack_by_image(stack, reference_stack),
+                lambda stack: normalize_stack_by_image(stack, reference_for(stack)),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot normalise by image", str(exc))
@@ -6206,17 +6323,22 @@ class MainWindow(
             item,
             "normalise_by_image",
             function_name="normalize_stack_by_image",
-            reference=source_metadata(
-                reference,
-                data_browser_path=self.experiment.item_path(
-                    reference.item_id
+            reference={
+                **source_metadata(
+                    reference,
+                    data_browser_path=self.experiment.item_path(
+                        reference.item_id
+                    ),
                 ),
-            ),
+                **self._chunks_used(reference, every_chunk),
+            },
         )
         saved = self._save_derived_image(
             result,
             name=f"{item.name}_norm_img",
             kind="normalised image stack",
+            # With the result selected the next image was divided by it.
+            select_id=reference.item_id,
         )
         self.statusBar().showMessage(
             f"Normalised {item.name} by {reference.name} as {saved.name}."
@@ -6225,19 +6347,29 @@ class MainWindow(
     def _line_normalization_values(
         self,
         reference: ExperimentItem,
+        stack: ImageStack,
     ) -> np.ndarray:
+        """The reference's values, one for each layer of ``stack``."""
         if reference.profile is not None:
-            return self._profile_values(reference)
-        if reference.stack is not None:
-            data = np.asarray(reference.stack.data, dtype=np.float64)
-            squeezed = np.squeeze(data)
-            if squeezed.ndim != 1:
+            values = self._profile_values(reference)
+            axis = reference.profile.coords.get(reference.profile.dims[0])
+        elif reference.stack is not None:
+            # Of complex data the part its window shows, as of a curve.
+            line = self._values_stack(reference).data_array.squeeze()
+            if line.ndim != 1:
                 raise ValueError(
                     "Line normalization reference must be a saved profile "
                     "or an image dataset that squeezes to one dimension."
                 )
-            return squeezed
-        raise ValueError("The selected reference has no numeric data.")
+            values = np.asarray(line.values, dtype=np.float64)
+            axis = line.coords[line.dims[0]]
+        else:
+            raise ValueError("The selected reference has no numeric data.")
+        if axis is not None and scanned_oppositely(
+            axis.values, axis.attrs.get("units", ""), stack.z_coords, stack.axis_units("z")
+        ):
+            return values[::-1]
+        return values
 
     def normalize_active_stack_by_line(self) -> None:
         context = self._active_context(complex_ok=True)
@@ -6252,7 +6384,7 @@ class MainWindow(
             return
         assert item.stack is not None
         try:
-            values = self._line_normalization_values(reference)
+            values = self._line_normalization_values(reference, item.stack)
             result = self._per_chunk(
                 item,
                 lambda stack: normalize_stack_by_line(stack, values),
@@ -6267,6 +6399,9 @@ class MainWindow(
             "kind": reference.kind,
             "points": int(np.asarray(values).size),
         }
+        part = self._shown_part(reference) or self._profile_part(reference)
+        if part is not None:
+            reference_metadata["complex_part"] = part.record()
         self._record_image_operation(
             result,
             item,
@@ -6278,6 +6413,8 @@ class MainWindow(
             result,
             name=f"{item.name}_norm_line",
             kind="normalised image stack",
+            # As after Normalise by image.
+            select_id=reference.item_id,
         )
         self.statusBar().showMessage(
             f"Normalised {item.name} by {reference.name} as {saved.name}."
@@ -6311,13 +6448,14 @@ class MainWindow(
         )
         if not accepted:
             return
-        reference_stack = reference.stack  # read here: the chunks may run in a worker thread
+        # Read here: the chunks may run in a worker thread.
+        reference_for, every_chunk = self._partner_chunks(reference, item)
         try:
-            layers = parse_reference_layers(text, reference_stack.n_images)
+            layers = parse_reference_layers(text, reference.stack.n_images)
             result = self._per_chunk(
                 item,
                 lambda stack: normalize_stack_by_stack(
-                    stack, reference_stack, layers=layers
+                    stack, reference_for(stack), layers=layers
                 ),
             )
         except ValueError as exc:
@@ -6334,12 +6472,15 @@ class MainWindow(
             item,
             "normalise_by_stack",
             function_name="normalize_stack_by_stack",
-            reference=source_metadata(
-                reference,
-                data_browser_path=self.experiment.item_path(
-                    reference.item_id
+            reference={
+                **source_metadata(
+                    reference,
+                    data_browser_path=self.experiment.item_path(
+                        reference.item_id
+                    ),
                 ),
-            ),
+                **self._chunks_used(reference, every_chunk),
+            },
             reference_layers=(
                 None if layers is None
                 else list(layers) if isinstance(layers, tuple)
@@ -6696,7 +6837,7 @@ class MainWindow(
                 "Browser, holding a stack with at least two layers.",
             )
             return
-        display = self.stack_display_windows.get(item.item_id)
+        _item, display = self._target_for_id(item.item_id)
         mask = geometry = None
         if display is not None:
             geometry = display.viewer.selection_geometry()
@@ -6756,7 +6897,7 @@ class MainWindow(
                 "Browser, first.",
             )
             return
-        display = self.stack_display_windows.get(item.item_id)
+        _item, display = self._target_for_id(item.item_id)
         initial_layer = display.current_index if display is not None else 0
         try:
             window = PCABackgroundWindow(
@@ -6793,9 +6934,11 @@ class MainWindow(
     ) -> None:
         """Save a PCA background or corrected stack with provenance."""
         source = self.experiment.get(str(source_id))
+        if source is None:
+            self._say_dataset_gone("PCA background")
+            return
         if (
-            source is None
-            or source.stack is None
+            source.stack is None
             or not isinstance(result, ImageStack)
             or not isinstance(parameters, dict)
         ):
@@ -6843,7 +6986,7 @@ class MainWindow(
                 "Data Browser, first.",
             )
             return
-        display = self.stack_display_windows.get(item.item_id)
+        _item, display = self._target_for_id(item.item_id)
         initial_layer = display.current_index if display is not None else 0
         # Complex data: the part its window shows.
         window = ParticleAnalysisWindow(
@@ -6886,9 +7029,11 @@ class MainWindow(
         (``source_name``: the source's name, with the part of complex data
         analysed)."""
         source = self.experiment.get(str(source_id))
+        if source is None:
+            self._say_dataset_gone("Particle analysis")
+            return
         if (
-            source is None
-            or source.stack is None
+            source.stack is None
             or not isinstance(result, ImageStack)
             or not isinstance(metadata, dict)
         ):
@@ -6993,10 +7138,12 @@ class MainWindow(
                 "all_layers" if apply_all else "current_layer"
             ),
             current_layer=int(layer),
+            **(circular_mean_record(item.stack) if method in AVERAGING_IMAGE_FILTERS else {}),
         )
+        angles = self._angles_note(item.stack) if method in AVERAGING_IMAGE_FILTERS else ""
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
-            f"Applied {method} filter to {item.name}; backup retained."
+            f"Applied {method} filter to {item.name}{angles}; backup retained."
         )
 
     def threshold_active_image(self) -> None:
@@ -7081,7 +7228,7 @@ class MainWindow(
             return
         if self._refuse_complex([item], "FFT filtering"):
             return
-        display = self.stack_display_windows.get(item.item_id)
+        _item, display = self._target_for_id(item.item_id)
         initial_layer = display.current_index if display is not None else 0
         window = FFTFilterWindow(
             item.item_id,
@@ -7110,6 +7257,11 @@ class MainWindow(
             existing.show()
             existing.raise_()
             existing.activateWindow()
+            return
+        try:
+            rotated_shape(item.stack, 0.0)
+        except ValueError as exc:  # an axis that is not evenly spaced
+            QMessageBox.warning(self, "Cannot rotate image", str(exc))
             return
         levels = colormap = None
         try:
@@ -7251,9 +7403,11 @@ class MainWindow(
     ) -> None:
         """Save an FFT reconstruction with source and mask provenance."""
         source = self.experiment.get(str(source_id))
+        if source is None:
+            self._say_dataset_gone("FFT filter")
+            return
         if (
-            source is None
-            or source.stack is None
+            source.stack is None
             or not isinstance(result, ImageStack)
             or not isinstance(details, dict)
         ):
@@ -7426,6 +7580,25 @@ class MainWindow(
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot edit stack", str(exc))
             return
+        other = next(
+            (candidate for candidate in selected if loses_z_values(target.stack, candidate.stack)),
+            None,
+        )
+        if other is not None:
+            verb = "Append" if append else "Insert"
+            ends = dict.fromkeys(f"{target.stack.z_coords[end]:.6g}" for end in (0, -1))
+            answer = QMessageBox.question(
+                self,
+                verb,
+                f"The z axis of {other.name} is “{other.stack.axis_label('z')}”, "
+                f"that of {target.name} “{target.stack.axis_label('z')}”, {' to '.join(ends)}. "
+                f"All layers would be numbered 0, 1, 2, …, and the z values of "
+                f"{target.name} would be lost.\n\n{verb} anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         operation = "append_images" if append else "insert_images"
         self._record_image_operation(
             result,
@@ -7473,13 +7646,18 @@ class MainWindow(
             if turning_complex
             else ""
         )
+        # Which ones, with their folders: a name can be there twice.
+        paths = [self.experiment.item_path(target_id) for target_id in assignments]
+        if len(paths) > 8:
+            paths[8:] = [f"and {len(paths) - 8} more"]
+        overwritten = "\n".join(paths)
         answer = QMessageBox.question(
             self,
             "Unpack to source",
             (
                 f"Overwrite {len(assignments)} source dataset(s) using "
                 f"{stack_item.stack.n_images} layer(s) from "
-                f"'{stack_item.name}'?\n\n"
+                f"'{stack_item.name}'?\n\n{overwritten}\n\n"
                 "Each source keeps its own x and y axes. "
                 "This operation does not create backups and cannot be undone."
                 f"{complex_note}"
@@ -7539,8 +7717,7 @@ class MainWindow(
                 whole=True,
             )
             updated.kind = "processed"
-            for window in self._stack_displays_for_item(updated.item_id):
-                window.set_stack(updated.stack, updated.name)
+            self._show_stack_in_windows(updated)
         self._refresh_browser(select_id=stack_item.item_id)
         self._sync_processing_target()
         self.statusBar().showMessage(
@@ -7735,6 +7912,32 @@ class MainWindow(
             )
         return result
 
+    @staticmethod
+    def _partner_chunks(
+        partner: ExperimentItem,
+        item: ExperimentItem,
+    ) -> tuple[Callable[[ImageStack], ImageStack], bool]:
+        """Which stack of ``partner`` goes with each chunk of ``item`` in an
+        operation on both (:meth:`_per_chunk`), and whether that is all its
+        chunks: with All chunks on, a 4D partner with as many chunks gives
+        the one of the same number; else the one it shows serves every
+        chunk, as a 3D partner does."""
+        full, shown = partner.full_stack, partner.stack
+        every = (
+            item.is_4d and item.all_chunks
+            and partner.is_4d and full.n_chunks == item.full_stack.n_chunks
+        )
+        if every:
+            return lambda chunk: full.chunk(chunk.chunk_info.index), True
+        return lambda _chunk: shown, False
+
+    @staticmethod
+    def _chunks_used(partner: ExperimentItem, every: bool) -> dict:
+        """What a record says of the chunks of a second dataset."""
+        if not partner.is_4d:
+            return {}
+        return {"chunks": "all" if every else [int(partner.current_chunk)]}
+
     def _map_chunks_with_progress(
         self,
         full: ImageStack,
@@ -7808,12 +8011,25 @@ class MainWindow(
             whole=whole,
         )
         updated.kind = "processed"
-        display.set_stack(updated.stack, updated.name)
-        for other in self._stack_displays_for_item(updated.item_id):
-            if other is not display:
-                other.set_stack(updated.stack, updated.name)
+        self._show_stack_in_windows(updated)
         self._refresh_browser(select_id=updated.item_id)
         self._sync_processing_target()
+
+    def _show_stack_in_windows(self, item: ExperimentItem) -> None:
+        """Give every window of ``item`` its stack; only then the profiles
+        follow. They read the window in front, which had the old image still
+        when another one reported its frame first. Its own layer comes last:
+        the z profile's cursor stays there."""
+        windows = self._stack_displays_for_item(item.item_id)
+        windows.sort(key=lambda window: window is self._active_stack_display_window)
+        self._windows_get_new_stack = True
+        try:
+            for window in windows:
+                window.set_stack(item.stack, item.name)
+        finally:
+            self._windows_get_new_stack = False
+        for window in windows:
+            window.frame_changed.emit(window.item_id, window.current_index)
 
     def remove_active_images(self) -> None:
         context = self._active_context(complex_ok=True)
@@ -8041,6 +8257,8 @@ class MainWindow(
         if context is None:
             return
         item, display = context
+        if self._refuse_preview(item, "Partition"):
+            return
         viewer = display.viewer
         rect = viewer.marquee.marquee() or viewer.roi_rect()
         if rect is None:
@@ -8136,19 +8354,24 @@ class MainWindow(
             if w1_item.stack.n_images > 1
             else "xmcd"
         )
-        result = calculate_xmcd_stack(
-            w1_item.stack,
-            w2_item.stack,
-            name=result_name,
-        )
+        item, pair, (w1_source, w2_source) = self._chunk_pairs(w1_item, w2_item)
+        try:
+            result = self._per_chunk(
+                item,
+                lambda stack: calculate_xmcd_stack(*pair(stack), name=result_name),
+            )
+        except ValueError as exc:  # a cancelled All chunks run
+            QMessageBox.warning(self, "Calculate XMC(L)D", str(exc))
+            return
         self._record_xmcd_operation(
             result,
             operation="xmcd",
             function_name="calculate_xmcd_stack",
-            w1_source=self._xmcd_source_metadata(w1_item),
-            w2_source=self._xmcd_source_metadata(w2_item),
+            w1_source=w1_source,
+            w2_source=w2_source,
             formula="(w1-w2)/(w1+w2)",
             factor=1.0,
+            **({"chunks": "all"} if result.is_4d else {}),
         )
         saved = self._save_derived_image(
             result,
@@ -8319,7 +8542,7 @@ class MainWindow(
         try:
             profile = build_domain_polar_profile(
                 angle_item.stack.data,
-                radius_item.stack.data,
+                radius_item.stack.along(angle_item.stack, layers=True).data,
                 periodicity=settings["periodicity"],
                 bins=settings["bins"],
                 statistic=settings["statistic"],
@@ -8400,17 +8623,18 @@ class MainWindow(
         window's signals, look again."""
         changed = {str(item_id) for item_id in item_ids}
         self._refresh_arrow_maps(changed)
+        self._replot_live_profiles(changed)
         window = self.rgb_composite_window
         if (
             window is not None
             and window.isVisible()
             and changed.intersection(window.channel_ids())
         ):
-            window.schedule_refresh()
+            window.data_changed(changed)
 
     def _rgb_composite_layer(self, item) -> int:
         """The layer the image window of ``item`` shows (0 if none)."""
-        window = self.stack_display_windows.get(str(item.item_id))
+        _item, window = self._target_for_id(item.item_id)
         if window is None:
             return 0
         try:
@@ -8468,6 +8692,7 @@ class MainWindow(
         elif items:
             window.set_channels([item.item_id for item in items[:3]])
         if not window.isVisible():
+            window.experiment_changed()  # since it was closed
             anchor = self._angle_histogram_target()  # the active image window
             place_beside(window, anchor if anchor is not None else self)
         window.show()
@@ -8501,7 +8726,8 @@ class MainWindow(
                 target.stack,
             )
         elif reference.stack is not None and not reference.is_4d:
-            values = reference.stack.data  # read a layer at a time, not copied
+            # Read a layer at a time, not copied.
+            values = reference.stack.along(target.stack, layers=True).data
         else:
             raise ValueError(f"{reference.name} cannot give I₀.")
         record = {
@@ -8993,14 +9219,17 @@ class MainWindow(
         assert w1_item.stack is not None
         assert w2_item.stack is not None
         expression = dialog.expression()
+        item, pair, (w1_source, w2_source) = self._chunk_pairs(w1_item, w2_item)
         try:
-            result = calculate_image_expression_stack(
-                w1_item.stack,
-                w2_item.stack,
-                expression=expression,
-                name="calculateW",
+            result = self._per_chunk(
+                item,
+                lambda stack: calculate_image_expression_stack(
+                    *pair(stack),
+                    expression=expression,
+                    name="calculateW",
+                ),
             )
-        except ValueError as exc:
+        except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(
                 self,
                 "Cannot calculate expression",
@@ -9011,10 +9240,11 @@ class MainWindow(
             result,
             operation="image_calculation",
             function_name="calculate_image_expression_stack",
-            w1_source=self._xmcd_source_metadata(w1_item),
-            w2_source=self._xmcd_source_metadata(w2_item),
+            w1_source=w1_source,
+            w2_source=w2_source,
             formula=expression,
             factor=1.0,
+            **({"chunks": "all"} if result.is_4d else {}),
         )
         saved = self._save_derived_image(
             result,
@@ -9108,14 +9338,7 @@ class MainWindow(
                 0,
                 interactive_preview=True,
             )
-            if (
-                self.line_profile_window is not None
-                and self.line_profile_window.isVisible()
-                and self._interactive_xmcd_windows[
-                    item.item_id
-                ].viewer.has_line_profile_roi()
-            ):
-                self.plot_line_profile(show_errors=False)
+        self._replot_live_profiles({item.item_id})
 
     def save_interactive_xmcd(
         self,
@@ -9153,6 +9376,10 @@ class MainWindow(
         w1_source: dict,
         w2_source: dict,
     ) -> None:
+        if not window.calculated():
+            # The window shows the result of the formula before, and why.
+            self.notify("Not saved: the formula cannot be calculated.")
+            return
         result = window.result_stack()
         self._record_xmcd_operation(
             result,
@@ -9261,6 +9488,36 @@ class MainWindow(
             **image_frame_record(item.full_stack if every_chunk else item.stack),
         }
 
+    def _chunk_pairs(
+        self,
+        w1_item: ExperimentItem,
+        w2_item: ExperimentItem,
+    ) -> tuple[ExperimentItem, Callable[[ImageStack], tuple[ImageStack, ImageStack]], list[dict]]:
+        """w1 and w2 chunk by chunk, where All chunks is on for one of them:
+        the dataset whose chunks are gone through (:meth:`_per_chunk`), what
+        gives w1 and w2 for each of them, and what the record keeps of both."""
+        over_w2 = (
+            w2_item.is_4d and w2_item.all_chunks
+            and not (w1_item.is_4d and w1_item.all_chunks)
+        )
+        item, partner = (w2_item, w1_item) if over_w2 else (w1_item, w2_item)
+        partner_for, partner_every = self._partner_chunks(partner, item)
+        item_every = item.is_4d and item.all_chunks
+        every = (partner_every, item_every) if over_w2 else (item_every, partner_every)
+        sources = [
+            {
+                **self._xmcd_source_metadata(entry, every_chunk=used),
+                **self._chunks_used(entry, used),
+            }
+            for entry, used in zip((w1_item, w2_item), every)
+        ]
+
+        def pair(stack: ImageStack) -> tuple[ImageStack, ImageStack]:
+            other = partner_for(stack)
+            return (other, stack) if over_w2 else (stack, other)
+
+        return item, pair, sources
+
     @staticmethod
     def _record_xmcd_operation(
         stack: ImageStack,
@@ -9277,13 +9534,18 @@ class MainWindow(
             dict(stack.data_array.attrs),
             function_name,
         )
+        # First: the steps recorded already were made on its result, the
+        # preview of an interactive window.
+        names = attrs[LIST_OF_OPERATIONS_METADATA_KEY]
+        names.insert(0, names.pop())
         history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
         if isinstance(history, dict):
             history = [history]
         elif not isinstance(history, list):
             history = []
         history = list(history)
-        history.append(
+        history.insert(
+            0,
             {
                 "operation": str(operation),
                 "function": str(function_name),
@@ -9318,7 +9580,10 @@ class MainWindow(
         *,
         name: str,
         kind: str,
+        select_id: str | None = None,
     ) -> ExperimentItem:
+        """A new dataset of a result, selected in the Data Browser (or the
+        dataset ``select_id`` instead)."""
         stack.name = name
         item = self.experiment.add_stack(
             stack,
@@ -9327,7 +9592,7 @@ class MainWindow(
             derived=True,
             parent_id=self.experiment.current_folder_id,
         )
-        self._refresh_browser(select_id=item.item_id)
+        self._refresh_browser(select_id=select_id or item.item_id)
         return item
 
     def display_experiment_item(
@@ -9458,8 +9723,8 @@ class MainWindow(
         )
         window.drawing_stopped.connect(self._on_display_drawing_stopped)
         window.signals.left_clicked.connect(
-            lambda x, y, item_id=item.item_id: (
-                self._on_display_left_clicked(item_id, x, y)
+            lambda x, y, target=window: (
+                self._on_display_left_clicked(target.item_id, x, y, target)
             )
         )
         window.set_combination_metadata_visible(
@@ -9491,6 +9756,7 @@ class MainWindow(
             self.stack_display_windows[item_id] = window
         else:
             self.additional_stack_display_windows[display_id] = window
+        window.source_files = self._source_data_paths
         # The marks of the dataset's saved profiles, on its drawing layer.
         window.profile_marks = lambda source_id=item.item_id: (
             self._profile_mark_specs(source_id)
@@ -9691,10 +9957,13 @@ class MainWindow(
 
     # ---------------------------------------------------- cleanup experiment
     def _dataset_displayed(self, item_id: str) -> bool:
+        """In a window, or its backup is, which is deleted with it."""
+        backup = self.experiment.backup_for(item_id)
         return bool(
             self._stack_displays_for_item(item_id)
             or self._saved_profile_viewers_for_item(item_id)
             or self._tool_windows_for_item(item_id)
+            or (backup is not None and self._dataset_displayed(backup.item_id))
         )
 
     def cleanup_experiment(self) -> None:
@@ -9757,7 +10026,27 @@ class MainWindow(
         if not items:
             return
         displayed = [item for item in items if self._dataset_displayed(item.item_id)]
-        total_mb = sum(self.experiment.item_nbytes(item.item_id) for item in items) / 1e6
+
+        def backups_of(going: list) -> tuple[list, float]:
+            """The backups of these datasets, which can restore nothing else
+            and go with them, and their size in MB (none for one whose values
+            are its dataset's original, counted there)."""
+            ids = {item.item_id for item in going}
+            backups, size = [], 0
+            for item in going:
+                backup = self.experiment.backup_for(item.item_id)
+                if backup is None or backup.item_id in ids:
+                    continue
+                backups.append(backup)
+                if not np.may_share_memory(item.original_stack.data, backup.full_stack.data):
+                    size += self.experiment.item_nbytes(backup.item_id)
+            return backups, size / 1e6
+
+        backups, backups_mb = backups_of(
+            items if force else [item for item in items if item not in displayed]
+        )
+        with_backups = f", with {len(backups)} backup(s)" if backups else ""
+        total_mb = sum(self.experiment.item_nbytes(item.item_id) for item in items) / 1e6 + backups_mb
         details = (
             f"{len(displayed)} of them are displayed: their windows will be "
             "closed and they will be deleted."
@@ -9767,7 +10056,7 @@ class MainWindow(
         answer = QMessageBox.question(
             self,
             "Delete datasets",
-            f"Are you sure you want to delete {len(items)} dataset(s) "
+            f"Are you sure you want to delete {len(items)} dataset(s){with_backups} "
             f"({total_mb:.1f} MB) from the experiment?\n\n{details}".rstrip()
             + "\n\nThe removal becomes permanent when you save the experiment.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -9785,14 +10074,16 @@ class MainWindow(
                 kept_displayed.append(item)
             else:
                 to_delete.append(item)
-        freed_mb = sum(self.experiment.item_nbytes(item.item_id) for item in to_delete) / 1e6
+        backups, backups_mb = backups_of(to_delete)
+        freed_mb = sum(self.experiment.item_nbytes(item.item_id) for item in to_delete) / 1e6 + backups_mb
         if to_delete:
-            self._remove_items_now(to_delete)
+            self._remove_items_now(to_delete + backups)
 
         def names(kept: list) -> str:
             return ", ".join(item.name for item in kept[:5]) + ("…" if len(kept) > 5 else "")
 
-        message = f"Cleanup: deleted {len(to_delete)} dataset(s), {freed_mb:.1f} MB."
+        with_backups = f" with {len(backups)} backup(s)" if backups else ""
+        message = f"Cleanup: deleted {len(to_delete)} dataset(s){with_backups}, {freed_mb:.1f} MB."
         if kept_displayed:
             message += f" Kept {len(kept_displayed)} displayed: {names(kept_displayed)}."
         if kept_busy:
@@ -9837,6 +10128,7 @@ class MainWindow(
         }
         for item in removed_items:
             self._transient_auto_delete_pending.discard(item.item_id)
+            self._close_tool_windows_for_item(item.item_id)
             for window in self._stack_displays_for_item(item.item_id):
                 window.close()
             for profile_viewer in self._saved_profile_viewers_for_item(
@@ -9897,6 +10189,7 @@ class MainWindow(
                 replacement.display_id = item_id
                 self.stack_display_windows[item_id] = replacement
                 self._remap_linked_view_key(replacement_id, item_id)
+                self._remap_space_key(f"image_instance:{replacement_id}", f"image:{item_id}")
         if self._active_stack_display_window is window:
             self._active_stack_display_window = None
         if self._stack_displays_for_item(item_id):
@@ -9905,6 +10198,11 @@ class MainWindow(
                 if replacement is not None:
                     self._set_active_window(item_id, replacement)
             return
+        # What waited for an ROI or a line here is off: one drawn after the
+        # image was opened again ran a background removal given up before.
+        self._pending_profile_after_draw.pop(item_id, None)
+        if (self._pending_background_removal or {}).get("item_id") == item_id:
+            self._pending_background_removal = None
         self._close_live_profiles_for_closed_source(item_id)
         xps_window = self.xps_profile_windows.pop(item_id, None)
         if xps_window is not None:
@@ -10006,20 +10304,18 @@ class MainWindow(
             self._sync_manual_drift_controls(item, window)
 
     def _metadata_rotation_can_undo(self, item: ExperimentItem) -> bool:
-        if item.stack is None or self.experiment.backup_for(item.item_id) is None:
+        """Whether restoring the backup undoes Rotate by FoVRot and nothing
+        else: the backup, from before the first change, has all the steps of
+        the dataset but the rotation, its last one."""
+        backup = self.experiment.backup_for(item.item_id)
+        if item.stack is None or backup is None:
             return False
-        history = item.stack.data_array.attrs.get(
-            IMAGE_OPERATIONS_METADATA_KEY,
-            [],
-        )
-        if isinstance(history, dict):
-            history = [history]
-        if not isinstance(history, (list, tuple)) or not history:
+        steps = operation_history(item.stack)
+        if not steps or steps[-1].get("operation") != "rotate_image_from_metadata":
             return False
-        latest = history[-1]
-        return (
-            isinstance(latest, dict)
-            and latest.get("operation") == "rotate_image_from_metadata"
+        # As text: a NaN or an array in a record is not equal to its copy.
+        return json.dumps(steps[:-1], default=str) == json.dumps(
+            operation_history(backup.stack), default=str
         )
 
     def _set_active_window(
@@ -10406,6 +10702,9 @@ class MainWindow(
         self._refresh_quantify()
         self._reference_fit_experiment_changed()
         self._arrow_map_experiment_changed()
+        composite = self.rgb_composite_window
+        if composite is not None and composite.isVisible():
+            composite.experiment_changed()
 
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()
@@ -10440,9 +10739,8 @@ class MainWindow(
     def _refresh_views_of_item(self, item: ExperimentItem) -> None:
         """A dataset changed in place: open windows show the new values."""
         if item.stack is not None:
-            for window in self._stack_displays_for_item(item.item_id):
-                window.set_stack(item.stack, item.name)
-            self._refresh_arrow_maps({item.item_id})
+            self._show_stack_in_windows(item)
+            self._on_datasets_changed([item.item_id])
         elif item.profile is not None:
             viewers = self._saved_profile_viewers_for_item(item.item_id)
             for viewer in viewers:
@@ -10474,8 +10772,8 @@ class MainWindow(
                 axis: np.asarray(data_array.coords[axis].values)
                 for axis in ("z", "y", "x")
             }
-            displays = self._stack_displays_for_item(item.item_id)
-            start_layer = int(displays[0].current_index) if displays else 0
+            _item, display = self._target_for_id(item.item_id)
+            start_layer = int(display.current_index) if display is not None else 0
         else:
             profile = item.profile
             values = np.asarray(profile.values)
@@ -10751,11 +11049,15 @@ class MainWindow(
         )
 
     def stop_jupyter_kernel(self) -> None:
-        self.jupyter_kernel.stop()
+        ended = self.jupyter_kernel.stop()
         self.action_start_jupyter.setEnabled(True)
         self.action_copy_jupyter_command.setEnabled(False)
         self.action_stop_jupyter.setEnabled(False)
-        self.statusBar().showMessage("Stopped Jupyter kernel")
+        self.statusBar().showMessage(
+            "Stopped Jupyter kernel"
+            if ended
+            else "The Jupyter kernel stops when its running command has ended"
+        )
 
     def show_active_roi(self, visible: bool) -> None:
         context = self._active_context(show_message=visible, complex_ok=True)
@@ -11430,10 +11732,7 @@ class MainWindow(
 
     @staticmethod
     def _distance_axis_attrs(item: ExperimentItem) -> dict:
-        x_unit = item.stack.axis_units("x")
-        y_unit = item.stack.axis_units("y")
-        unit = x_unit if x_unit == y_unit else x_unit or y_unit
-        return {"long_name": "distance", "units": unit}
+        return {"long_name": "distance", "units": item.stack.distance_units()}
 
     # ------------------------------------------------ marquee / ROI menus
     def _install_region_menus(self, window, item_id: str) -> None:
@@ -11460,32 +11759,32 @@ class MainWindow(
             )
         viewer.add_rect_action(
             "ROI stats",
-            lambda rect, i=item_id: self._show_region_statistics(i, rect),
+            lambda rect, i=item_id, t=window: self._show_region_statistics(i, rect, t),
             first=True,
         )
         viewer.marquee.add_action(
             "Apply saved ROI",
-            lambda _rect, i=item_id: self._apply_saved_rect_roi(i),
+            lambda _rect, i=item_id, t=window: self._apply_saved_rect_roi(i, t),
             first=True,
             enabled=self._has_saved_rect_roi,
         )
         viewer.add_rect_action(
             "Save ROI",
-            lambda rect, i=item_id: self._save_rect_roi(i, rect),
+            lambda rect, i=item_id, t=window: self._save_rect_roi(i, rect, t),
             first=True,
         )
         viewer.add_region_action(
             "Z-profile",
-            lambda i=item_id: self._z_profile_for_window(i),
+            lambda i=item_id, t=window: self._z_profile_for_window(i, t),
             first=True,
         )
         viewer.add_context_action(
             "Save current view",
-            lambda i=item_id: self._save_current_view(i),
+            lambda i=item_id, t=window: self._save_current_view(i, t),
         )
         viewer.add_context_action(
             "Apply saved ROI",
-            lambda i=item_id: self._apply_saved_rect_roi(i),
+            lambda i=item_id, t=window: self._apply_saved_rect_roi(i, t),
             enabled=self._has_saved_rect_roi,
         )
         viewer.add_context_separator()
@@ -11901,9 +12200,11 @@ class MainWindow(
             + " from the experiment."
         )
 
-    def _region_target(self, item_id: str):
+    def _region_target(self, item_id: str, window=None):
+        """The dataset and its image window: ``window``, the one whose menu
+        asks, else the active one when it shows the dataset, or its first."""
         item = self.experiment.get(str(item_id))
-        display = self.stack_display_windows.get(str(item_id))
+        display = window if window is not None else self._target_for_id(item_id)[1]
         if item is None or item.stack is None or display is None:
             return None
         return item, display
@@ -11918,9 +12219,9 @@ class MainWindow(
             self.experiment.metadata.get(SAVED_RECT_ROI_METADATA_KEY), dict
         )
 
-    def _save_rect_roi(self, item_id: str, rect) -> None:
+    def _save_rect_roi(self, item_id: str, rect, window=None) -> None:
         """Make the rectangle this image's ROI and remember it app-wide."""
-        target = self._region_target(item_id)
+        target = self._region_target(item_id, window)
         if target is None:
             return
         item, display = target
@@ -11942,9 +12243,9 @@ class MainWindow(
             f"y={y:.6g}…{y + height:.6g}."
         )
 
-    def _apply_saved_rect_roi(self, item_id: str) -> None:
+    def _apply_saved_rect_roi(self, item_id: str, window=None) -> None:
         saved = self.experiment.metadata.get(SAVED_RECT_ROI_METADATA_KEY)
-        target = self._region_target(item_id)
+        target = self._region_target(item_id, window)
         if not isinstance(saved, dict) or target is None:
             return
         item, display = target
@@ -11966,9 +12267,9 @@ class MainWindow(
             f"to {item.name}."
         )
 
-    def _show_region_statistics(self, item_id: str, rect) -> None:
+    def _show_region_statistics(self, item_id: str, rect, window=None) -> None:
         """Igor's Print ROI stats: WaveStats of the region on the shown layer."""
-        target = self._region_target(item_id)
+        target = self._region_target(item_id, window)
         if target is None or rect is None:
             return
         item, display = target
@@ -12047,9 +12348,9 @@ class MainWindow(
         )
         return saved
 
-    def _save_current_view(self, item_id: str):
+    def _save_current_view(self, item_id: str, window=None):
         """Save the visible part of the image (all layers) as a new image."""
-        target = self._region_target(item_id)
+        target = self._region_target(item_id, window)
         if target is None:
             return None
         _item, display = target
@@ -12171,23 +12472,24 @@ class MainWindow(
         if index == item.current_chunk:
             return
         item.chunk_index = index
-        for window in self._stack_displays_for_item(item.item_id):
-            window.set_stack(item.stack, item.name)
+        self._show_stack_in_windows(item)
         self._sum_rules_follow_sources()
-        if item.item_id != self.active_window_id:
-            return
-        self._sync_processing_target()
-        # Profiles of the shown chunk follow (line profiles follow the frame
-        # change that set_stack sends).
-        if self.z_profile_window is not None and self.z_profile_window.isVisible():
-            self.plot_z_profile(show_errors=False, bring_to_front=False)
-        if self.line_slice_window is not None and self.line_slice_window.isVisible():
-            self.plot_line_slice(show_errors=False, bring_to_front=False)
-        t_window = getattr(self, "t_profile_window", None)
-        if t_window is not None and t_window.isVisible():
-            t_window.set_current_frame(
-                index, raw_value=full.t_value(index)
-            )
+        if item.item_id == self.active_window_id:
+            self._sync_processing_target()
+        # Its own profiles follow, whichever image is in front (the others
+        # follow the frame changes sent there).
+        for window, plot in (
+            (self.z_profile_window, self.plot_z_profile),
+            (self.line_slice_window, self.plot_line_slice),
+        ):
+            if (
+                window is not None
+                and window.isVisible()
+                and self._profile_window_source_id(window) == item.item_id
+            ):
+                display = self._display_for_profile_window(window)
+                if display is not None:
+                    plot(show_errors=False, bring_to_front=False, source_display=display)
 
     # ------------------------------- 4D: the 4D data processing panel
     def _active_4d_context(self, title: str):
@@ -12364,12 +12666,14 @@ class MainWindow(
             function_name="reduce_chunks",
             statistic=how,
             chunks="all",
+            **(circular_mean_record(item.stack) if how == "mean" else {}),
         )
         suffix = "tavg" if how == "mean" else "tsum"
         saved = self._save_derived_image(
             result, name=f"{item.name}_{suffix}", kind=title.lower()
         )
-        self.statusBar().showMessage(f"{title} of {item.name} as {saved.name}.")
+        angles = self._angles_note(item.stack) if how == "mean" else ""
+        self.statusBar().showMessage(f"{title} of {item.name} as {saved.name}{angles}.")
 
     def _selection_region(
         self, item: ExperimentItem, display, title: str, *, quiet: bool = False
@@ -12537,7 +12841,10 @@ class MainWindow(
         *,
         source_display_id: str | None = None,
     ) -> None:
+        if self._windows_get_new_stack:
+            return  # sent again when all have it: _show_stack_in_windows
         self._sync_linked_frame(source_display_id or item_id, index)
+        self._live_profiles_follow_layer(str(item_id))
         if item_id != self.active_window_id:
             return
         self.processing.set_stxm_frame(index)
@@ -12548,39 +12855,6 @@ class MainWindow(
             max(0, item.stack.n_images - 1)
         )
         self._sync_alignment_reference_to_frame(item.item_id, index)
-        if self.z_profile_window is not None and self.z_profile_window.isVisible():
-            self.z_profile_window.set_current_frame(
-                index,
-                raw_value=item.stack.z_value(index),
-            )
-        if (
-            item.is_4d
-            and self.t_profile_window is not None
-            and self.t_profile_window.isVisible()
-        ):
-            # The t profile is of the layer shown.
-            self.plot_t_profile(show_errors=False, bring_to_front=False)
-        if (
-            self.line_slice_window is not None
-            and self.line_slice_window.isVisible()
-        ):
-            self.line_slice_window.set_current_value(item.stack.z_value(index))
-        if (
-            self.line_profile_window is not None
-            and self.line_profile_window.isVisible()
-        ):
-            self.plot_line_profile(show_errors=False)
-        xps_window = self._xps_profile_window_for_source(item_id)
-        if xps_window is not None and xps_window.isVisible():
-            if xps_window.xps_scale() is None:
-                xps_window.set_defaults(
-                    start_voltage=self._default_xps_start_voltage(item, index)
-                )
-            self.plot_xps_profile(
-                window=xps_window,
-                show_errors=False,
-                bring_to_front=False,
-            )
 
     def _on_display_roi_changed(self, item_id: str) -> None:
         item_key = str(item_id)
@@ -12699,6 +12973,9 @@ class MainWindow(
             return
         self._pending_background_removal = None
         item, display = self._target_for_id(item_id)
+        drawn_in = self.sender()
+        if isinstance(drawn_in, StackDisplayWindow) and drawn_in.item_id == item_id:
+            display = drawn_in  # of two windows of the image, the one with the line
         if item is None or display is None or item.kind == "backup":
             return
         self._apply_background_removal(
@@ -12773,13 +13050,16 @@ class MainWindow(
         if self._saving or self._chunk_runs:  # behind its own dialog
             event.ignore()
             return
+        # A PCA window closes only when its run has stopped: the others were
+        # gone then, and athina went on without any.
+        pca_windows = (*self.spectral_pca_windows, *self.pca_background_windows)
         if (self._alignment_running or self._xmld_fit_thread is not None
-                or any(window.is_running for window in self.spectral_pca_windows)):
+                or any(window.is_running for window in pca_windows)):
             QMessageBox.information(
                 self,
                 "Processing running",
-                "Wait for drift correction, XMLD fitting or spectral analysis to finish before "
-                "closing athina.",
+                "Wait for drift correction, XMLD fitting or a PCA to finish, or cancel it, "
+                "before closing athina.",
             )
             event.ignore()
             return

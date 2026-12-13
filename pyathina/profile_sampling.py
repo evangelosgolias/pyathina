@@ -5,7 +5,9 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
-from pyathina.models import ImageStack
+from pyathina.analysis import stored_analysis_metadata
+from pyathina.image_operations import angle_period
+from pyathina.models import PIXEL_ROUNDING, ImageStack
 from pyathina.processing import line_profile_from_image
 from pyathina.xpsprofile import (
     XPSScale,
@@ -35,6 +37,7 @@ class LineProfileSample:
     start_px: tuple[float, float]
     end_px: tuple[float, float]
     width_px: int
+    angle_period: float | None = None  # sampled as angles (sampled_angle_period)
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,34 @@ class XPSProfileSample:
     width_px: int
 
 
+def sampled_angle_period(stack: ImageStack, values: np.ndarray) -> float | None:
+    """The period of the angles (``values``, an image or all of ``stack``) a
+    line is sampled from, or None: they are none, or an unwrapped phase, which
+    goes on beyond one turn and is interpolated as other values are."""
+    # A plane profile has no units of its own, its record says it.
+    record = (stored_analysis_metadata(stack) or {}).get("parameters") or {}
+    period = record.get("angle_period") or angle_period(stack)
+    if period is None:
+        return None
+    low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
+    turn = period * (1.0 + PIXEL_ROUNDING)  # π in single precision is above π
+    return period if max(-low, high) <= 0.5 * turn or 0.0 <= low and high <= turn else None
+
+
+def sampling_record(period: float | None) -> dict:
+    """How a line was sampled, for the profile's record."""
+    if period is None:
+        return {
+            "interpolation_order": 1,
+            "averaging": "mean across perpendicular line width",
+        }
+    return {
+        "interpolation_order": 0,
+        "averaging": "circular mean across perpendicular line width",
+        "angle_period": period,
+    }
+
+
 def sample_line_profile_from_points(
     stack: ImageStack,
     frame_index: int,
@@ -58,19 +89,27 @@ def sample_line_profile_from_points(
     *,
     width_px: int,
     interpolation_order: int = 1,
+    even_in_pixels: bool = False,
 ) -> LineProfileSample:
-    """Sample one line profile from an image stack using physical endpoints."""
+    """Sample one line profile from an image stack using physical endpoints.
+
+    The samples are evenly spaced in the axes' units, as the distances are;
+    ``even_in_pixels`` spaces them in pixels on an uneven axis too.
+    """
     width = max(1, int(width_px))
     index = min(max(int(frame_index), 0), stack.n_images - 1)
     start = tuple(float(value) for value in start_xy)
     end = tuple(float(value) for value in end_xy)
     start_px, end_px = stack.physical_line_to_pixel(start, end)
+    period = sampled_angle_period(stack, stack.data[index])
     _distance_px, profile = line_profile_from_image(
         stack.data[index],
         start_px,
         end_px,
         width_px=width,
         interpolation_order=interpolation_order,
+        samples=None if even_in_pixels else stack.line_samples_px(start, end),
+        period=period,
     )
     distance = stack.line_distance_axis(start, end, profile.size)
     return LineProfileSample(
@@ -81,6 +120,7 @@ def sample_line_profile_from_points(
         start_px=tuple(float(value) for value in start_px),
         end_px=tuple(float(value) for value in end_px),
         width_px=width,
+        angle_period=period,
     )
 
 
@@ -121,6 +161,7 @@ def sample_xps_profile_from_points(
         end_xy,
         width_px=width_px,
         interpolation_order=interpolation_order,
+        even_in_pixels=True,  # as the energy scale counts them
     )
     low_px, high_px = stack.physical_line_to_pixel(
         scale.low_ke_xy,

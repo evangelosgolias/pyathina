@@ -130,6 +130,26 @@ def write_compressed(
     return dataset
 
 
+def compressed_nbytes(array: np.ndarray) -> int:
+    """The bytes :func:`write_compressed` makes of ``array``; of a small one,
+    which HDF5 cuts into other chunks, up to an eighth too few. Takes about
+    as long as writing it."""
+    array = np.asarray(array)
+    if not array.size or not _numeric(array.dtype):
+        return int(array.nbytes)
+    if array.nbytes < PARALLEL_MIN_BYTES:
+        return len(_shuffle_deflate(array))
+    chunks = chunk_shape(array.shape, array.dtype.itemsize)
+    blocks = (
+        array[tuple(slice(o, o + c) for o, c in zip(offset, chunks))]
+        for offset in itertools.product(
+            *(range(0, size, step) for size, step in zip(array.shape, chunks))
+        )
+    )
+    with ThreadPoolExecutor(WORKERS, thread_name_prefix="pyathina-gzip") as pool:
+        return sum(pool.map(lambda block: len(_shuffle_deflate(block)), blocks))
+
+
 def _filters(dataset: h5py.Dataset) -> list[int]:
     plist = dataset.id.get_create_plist()
     return [plist.get_filter(index)[0] for index in range(plist.get_nfilters())]

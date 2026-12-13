@@ -4,17 +4,22 @@ with independent code (matplotlib's HSV conversion, plain HDF5 reads)."""
 
 from __future__ import annotations
 
+import gc
 import math
+import os
 import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import numpy as np
+import tifffile
 from matplotlib.colors import hsv_to_rgb
 
-from pyathina import complex_data, hdf5_parallel
+from pyathina import complex_data, hdf5_parallel, ondemand
+from pyathina.io import load_stack_auto, load_stacks_from_files
 from pyathina.models import ImageStack
 
 
@@ -261,6 +266,46 @@ class ComplexFileTests(unittest.TestCase):
         self.assertEqual(fast.dtype, np.complex64)
         np.testing.assert_array_equal(fast, data)
         np.testing.assert_array_equal(one, data[1])
+
+    def test_numpy_and_tiff_files_stay_complex(self) -> None:
+        # As HDF5 files do. The imaginary parts were refused in the program,
+        # and dropped by "pyathina cli import".
+        values = np.arange(2 * 3 * 4 * 5).reshape(2, 3, 4, 5) * (1 + 2j)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for stored in (np.complex64, np.complex128):
+                np.save(folder / "stack.npy", values[0].astype(stored))
+                np.save(folder / "chunks.npy", values.astype(stored))
+                tifffile.imwrite(
+                    folder / "stack.tif", values[0].astype(stored), photometric="minisblack"
+                )
+                tifffile.imwrite(
+                    folder / "chunks.tif",
+                    values.astype(stored),
+                    photometric="minisblack",
+                    metadata={"axes": "TZYX"},
+                )
+                for limit in ("", "1"):  # in memory, and 4D read on demand
+                    with patch.dict(
+                        os.environ,
+                        {"PYATHINA_ON_DEMAND_BYTES": limit, "PYATHINA_TEMP_DIR": directory},
+                    ):
+                        for name in ("stack.npy", "chunks.npy", "stack.tif", "chunks.tif"):
+                            with self.subTest(name=name, stored=stored, limit=limit):
+                                stack = load_stack_auto(folder / name)
+                                self.assertEqual(stack.data.dtype, np.complex64)
+                                np.testing.assert_array_equal(
+                                    stack.data, values if "chunks" in name else values[0]
+                                )
+                                self.assertEqual(
+                                    ondemand.is_on_demand(stack.data),
+                                    "chunks" in name and limit == "1",
+                                )
+                                del stack
+            gc.collect()  # Windows deletes no file that is in use
+            both = load_stacks_from_files([folder / "stack.npy", folder / "stack.tif"])
+            self.assertEqual(both.data.shape, (6, 4, 5))
+            np.testing.assert_array_equal(both.data[3:], values[0])
 
 
 if __name__ == "__main__":

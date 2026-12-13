@@ -32,6 +32,7 @@ from pyathina.analysis import (
 )
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
+from pyathina.formatting import plain_digits
 from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
 from pyathina.spectrum_sets import SpectrumSet, area_geometry, find_sets
@@ -722,7 +723,7 @@ class SumRulesMixin:
     ) -> ExperimentItem:
         x = np.asarray(x_values, dtype=np.float64)
         values = np.asarray(y_values, dtype=np.float64)
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "sum_rules"
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(name)).strip("_") or "sum_rules"
         if self._sum_rule_stack(source):
             z_attrs = dict(source.stack.data_array.coords["z"].attrs)
             metadata = analysis_metadata(
@@ -780,5 +781,6 @@ class SumRulesMixin:
             self._refresh_profile_overview_for_metadata(annotated)
             return item
         return self._save_plain_profile_operation(
-            source, x, values, name, operation, inputs=operation["input_profiles"]
+            source, x, values, name, operation, inputs=operation["input_profiles"],
+            y_label=y_label,
         )

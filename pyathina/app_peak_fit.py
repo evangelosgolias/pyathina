@@ -22,6 +22,7 @@ import time
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from functools import partial
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -44,6 +45,7 @@ from pyathina.fit_maps_dialog import (
     duration,
     spaced,
 )
+from pyathina.formatting import plain_digits
 from pyathina.image_operations import append_operation_name
 from pyathina.models import ImageStack
 from pyathina.moment_maps import bin_stack
@@ -80,7 +82,8 @@ def fit_map_kind(key: str) -> str:
 
 def fit_map_name(key: str) -> str:
     """A dataset name for a map: "Fe 2p3/2 area %" → "Fe_2p3_2_area_pct"."""
-    return re.sub(r"[^A-Za-z0-9]+", "_", key.replace("%", "pct")).strip("_") or "map"
+    key = plain_digits(key.replace("%", "pct"))
+    return re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_") or "map"
 
 
 def saved_fit_record(item: ExperimentItem) -> dict | None:
@@ -174,9 +177,10 @@ class PeakFitMixin:
             photon_energy=self._profile_target_photon_energy(target),
             parent=self,
         )
+        save_curve = self._result_saver(target, profile_type)
         window.result_ready.connect(
-            lambda curves, target=target, profile_type=profile_type, window=window: (
-                self._save_peak_fit_curves(target, profile_type, curves, window)
+            lambda curves, window=window: (
+                self._save_peak_fit_curves(save_curve, curves, window)
             )
         )
         window.dataset_id, window.dataset_note = self._profile_target_dataset(target)
@@ -198,35 +202,26 @@ class PeakFitMixin:
         window.activateWindow()
 
     def _save_peak_fit_curves(
-        self, target, profile_type: str, curves, window: PeakFitWindow | None = None
+        self, save_curve, curves, window: PeakFitWindow | None = None
     ) -> None:
-        """Save the curves of a peak fit: the fit is shown, the background
-        and the components go to the Data Browser beside it. A spectrum of
-        a set (the window shows one): beside that dataset."""
+        """Save the curves of a peak fit with ``save_curve`` (_result_saver):
+        the fit is shown, the background and the components go to the Data
+        Browser beside it. A spectrum of a set (the window shows one):
+        beside that dataset."""
         member = getattr(window, "member_id", None) if window is not None else None
         if member is not None and self.experiment.get(member) is not None:
-            target = SimpleNamespace(item_id=member)
+            save_curve = partial(
+                self._save_saved_profile_operation, SimpleNamespace(item_id=member)
+            )
         saved = []
 
         def save(index: int, x_values, y_values, name, details) -> None:
             # Only the fit opens and marks the image: the background and
             # the lines go to the Data Browser beside it.
-            if isinstance(target, SimpleNamespace):
-                item = self._save_saved_profile_operation(
-                    target, x_values, y_values, name, details,
-                    display=index == 0, show_on_source=index == 0,
-                )
-            else:
-                item = self._save_1d_profile_operation(
-                    target,
-                    profile_type,
-                    x_values,
-                    y_values,
-                    name,
-                    details,
-                    display=index == 0,
-                    show_on_source=index == 0,
-                )
+            item = save_curve(
+                x_values, y_values, name, details,
+                display=index == 0, show_on_source=index == 0,
+            )
             if item is not None:
                 saved.append(item)
 
@@ -353,18 +348,21 @@ class PeakFitMixin:
                 continue
             entries.append(
                 FitEntry(
-                    key=f"window:{window.fit_id}",
+                    key=f"window:{window.fit_key()}",
                     name=window.source_name,
                     model=result.model,
                     photon_energy=window.photon_energy,
+                    fit_id=window.fit_key(),
                 )
             )
             shown.append((window.source_name, pf.model_to_record(result.model)))
+        open_ids = {entry.fit_id for entry in entries}
         for item in self.experiment.items():
             record = saved_fit_record(item)
             if record is None:
                 continue
-            if any(
+            fit_id = str(record.get("fit_id") or "")  # none in older records
+            if fit_id in open_ids or any(
                 record.get("source") == source and _same(record["model"], model)
                 for source, model in shown
             ):
@@ -380,6 +378,7 @@ class PeakFitMixin:
                     name=item.name,
                     model=pf.model_from_record(record["model"]),
                     photon_energy=photon_energy,
+                    fit_id=fit_id,
                 )
             )
         return entries
@@ -706,15 +705,48 @@ class PeakFitMixin:
         )
 
     # ------------------------------------------------------------- fit maps
+    def _stack_of(self, dataset_id: str | None) -> ExperimentItem | None:
+        """The image stack of a spectrum's dataset: itself, or the one a
+        saved profile was taken from; None when it is not there."""
+        item = self.experiment.get(str(dataset_id or ""))
+        if item is not None and item.profile is not None:
+            metadata = stored_analysis_metadata(item)
+            source = metadata.get("source") if isinstance(metadata, dict) else None
+            item = self.experiment.get(str(source.get("item_id"))) if isinstance(source, dict) else None
+        return item if item is not None and item.is_image else None
+
+    def _axis_calibration(self, item: ExperimentItem) -> float:
+        """How far calibrations have moved the energies of a dataset from
+        those measured (eV), by its metadata. A profile of a stack has those
+        of the stack as it was then: it is compared with the stack's axis."""
+        stack = self._stack_of(item.item_id)
+        if item.profile is not None and stack is not None:
+            axis = item.profile.dims[0]
+            apart = None
+            if axis in item.profile.coords and item.profile.sizes[axis] == stack.stack.n_images:
+                apart = np.asarray(item.profile.coords[axis], dtype=np.float64) - stack.stack.z_coords
+            if apart is not None and np.ptp(apart) <= 1e-6 * np.ptp(stack.stack.z_coords):
+                return float(np.mean(apart)) + self._axis_calibration(stack)
+        attrs = item.profile.attrs if item.profile is not None else item.stack.data_array.attrs
+        return sum(
+            float(note.get("shift_ev", 0.0))
+            for note in attrs.get(CALIBRATION_METADATA_KEY) or []
+            if note.get("applied_to") == "dataset"  # the others left the axis as it was
+        )
+
     def _fit_map_energies(self, window: PeakFitWindow, item: ExperimentItem) -> np.ndarray:
         """The energies of a stack on the scale of the window's spectrum:
-        its own dataset with what Calibrate gave the spectrum alone, any
-        other stack with the whole shift (it is on the measured scale)."""
-        offset = (
-            window.spectrum_offset()
-            if item.item_id == getattr(window, "dataset_id", None)
-            else window.energy_shift()
-        )
+        moved by what calibrations moved that by, also those of its dataset
+        before the window was opened, less what they moved the stack's own
+        axis by."""
+        dataset = self.experiment.get(str(window.dataset_id or ""))
+        if dataset is None:
+            offset = window.energy_shift()
+        else:
+            offset = (
+                window.spectrum_offset()
+                + self._axis_calibration(dataset) - self._axis_calibration(item)
+            )
         return np.asarray(item.stack.z_coords, dtype=np.float64) + offset
 
     def _fit_map_stacks(self, window: PeakFitWindow, model: pf.FitModel) -> list[StackChoice]:
@@ -755,10 +787,11 @@ class PeakFitMixin:
                 "in the fit range.",
             )
             return
+        own = self._stack_of(window.dataset_id)
         dialog = FitMapsDialog(
             model,
             stacks,
-            current=getattr(window, "dataset_id", None),
+            current=own.item_id if own is not None else None,
             trial=lambda item_id, options: self._try_fit_maps(window, model, item_id, options),
             parent=window,
         )

@@ -569,8 +569,14 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
                 auto_scale=bool(self.chk_tougaard_auto_scale.isChecked()),
             )
         except ValueError as exc:
+            # Not the background of the region before: Subtract saved it.
+            self._details = {}
+            self._set_savable(False)
+            for curve in (self.background_curve, self.corrected_curve):
+                curve.setData([], [])
             self.status_label.setText(str(exc))
             return
+        self._set_savable(True)
         self._background = background
         self._corrected = self._y - background
         self._details = details
@@ -596,7 +602,20 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
             "source": "interactive_xps_background",
         }
 
+    def _set_savable(self, on: bool) -> None:
+        for button in (self.btn_save_corrected, self.btn_save_background):
+            button.setEnabled(on)
+
+    def _finish_refresh(self) -> None:
+        """Compute a change made just before now: its result is saved."""
+        if self._refresh_timer.isActive():
+            self._refresh_timer.stop()
+            self._refresh_background()
+
     def _emit_subtracted(self) -> None:
+        self._finish_refresh()
+        if not self._details:
+            return
         self.result_ready.emit(
             self._x.copy(),
             self._corrected.copy(),
@@ -605,6 +624,9 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         )
 
     def _emit_background(self) -> None:
+        self._finish_refresh()
+        if not self._details:
+            return
         self.result_ready.emit(
             self._x.copy(),
             self._background.copy(),

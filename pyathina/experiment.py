@@ -55,6 +55,31 @@ def keep_drawing_keys(attrs: dict) -> None:
         attrs.pop(DRAWING_METADATA_KEY, None)
 
 
+def with_new_ids(value, new_ids: dict[str, str]):
+    """Metadata of imported datasets with the ids these have in this
+    experiment: every reference to one of them (the image a profile was
+    measured on, a backup's source, the images that a stack unpacks to, the
+    history) follows it."""
+    if isinstance(value, str):
+        return new_ids.get(value, value)
+    if isinstance(value, dict):
+        return {key: with_new_ids(item, new_ids) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(with_new_ids(item, new_ids) for item in value)
+    return value
+
+
+def _same_array(first: ImageStack, second: ImageStack | None) -> bool:
+    """Whether two stacks hold the same values in memory."""
+    if second is None:
+        return False
+    one, other = (np.asarray(stack.data) for stack in (first, second))
+    return (
+        one.ctypes.data == other.ctypes.data
+        and (one.shape, one.strides, one.dtype) == (other.shape, other.strides, other.dtype)
+    )
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -348,8 +373,8 @@ class Experiment:
         cannot change the data being written (autosave). With
         ``copy_arrays=False`` they are shared, which is enough while user
         input is on hold (Save): processing replaces arrays rather than
-        changing them. A dataset whose original shares its data with the
-        current stack shares one copy.
+        changing them. A dataset whose original shares its values with the
+        current stack shares one copy of them.
         """
 
         def copied_stack(stack: ImageStack) -> ImageStack:
@@ -378,16 +403,15 @@ class Experiment:
         for key, item in self._items.items():
             full = item.full_stack
             stack = copied_stack(full) if full is not None else None
-            original = None
-            if item.original_stack is not None:
-                shared = full is not None and (
-                    item.original_stack is full
-                    or np.may_share_memory(
-                        np.asarray(item.original_stack.data),
-                        np.asarray(full.data),
-                    )
-                )
-                original = stack if shared else copied_stack(item.original_stack)
+            original = item.original_stack
+            if original is not None and original is full:
+                original = stack
+            elif copy_arrays and original is not None and _same_array(original, full):
+                # One copy of the values; the scale, units and metadata are
+                # its own: those of the dataset may have been changed since.
+                original = original.owned_copy(values=stack.data)
+            elif original is not None:
+                original = copied_stack(original)
             copy._items[key] = ExperimentItem(
                 item_id=item.item_id,
                 name=item.name,
@@ -631,7 +655,11 @@ class Experiment:
         self,
         item_id: str,
         folder_id: str,
+        *,
+        name: str | None = None,
     ) -> ExperimentItem:
+        """Move a dataset to a folder, under its name or ``name``, with a
+        number when that is taken there."""
         item = self._items[str(item_id)]
         if item.kind == "backup":
             raise ValueError("Backup datasets cannot be moved.")
@@ -643,12 +671,13 @@ class Experiment:
         if item.parent_id == target.folder_id:
             return item
         item.name = self._unique_name(
-            item.name,
+            name or item.name,
             parent_id=target.folder_id,
         )
         item.parent_id = target.folder_id
-        if item.full_stack is not None:
-            item.full_stack.name = item.name
+        for stack in (item.full_stack, item.original_stack):  # as rename_item
+            if stack is not None:
+                stack.name = item.name
         return item
 
     def add_stack(
@@ -1006,6 +1035,7 @@ class Experiment:
             source.item_id,
             restored,
             update_name=False,
+            whole=True,  # not one chunk, if it became 4D since
         )
         source.original_stack = restored.copy(deep=False)
         if isinstance(backup_metadata, dict):

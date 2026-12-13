@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
+from scipy import ndimage
 import xarray as xr
+from skimage.filters import threshold_yen
 
+from pyathina.chunks import reduce_chunks
 from pyathina.image_operations import (
     AXIS_PERMUTATIONS,
     STACKED_DATA_METADATA_KEY,
     apply_image_filter,
+    average_stack,
     bin_stack,
     centre_stack_histograms,
     gaussian_histogram_centre,
@@ -35,13 +40,16 @@ from pyathina.image_operations import (
     period_text,
     rotate_image_from_metadata,
     rotate_stack,
+    rotated_shape,
     interpolation_for,
     layer_images,
     remove_stack_layers,
     select_stack_layers,
     threshold_image_stack,
 )
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, otsu_border, physical_memory
+from pyathina.particle_analysis import analyze_particles
+from pyathina.xmcd import segment_domains
 
 
 class ImageOperationTests(unittest.TestCase):
@@ -411,6 +419,68 @@ class ImageOperationTests(unittest.TestCase):
         values = np.array([[[0.0, 120.0, 30.0, 30.0]]])
         np.testing.assert_allclose(circular_block_mean(values, (1, 1, 2), 360.0), [[[60.0, 30.0]]], atol=1e-9)
 
+    def test_averages_of_angles_are_circular(self) -> None:
+        # 89° and -89° are axes 2° apart: their mean is 90°, not 0°. Layers
+        # for Average stack, chunks for Average chunks; a chunk without a
+        # value is left out, a layer without one leaves none.
+        images = np.array([[[89.0, 10.0, 10.0]], [[-89.0, 30.0, np.nan]]])
+        phase = self._angles(images, xmld=True)
+        np.testing.assert_allclose(average_stack(phase).data, [[[90.0, 20.0, np.nan]]], atol=1e-9)
+        four = ImageStack(images[:, np.newaxis], name="series")
+        four.data_array.attrs.update(phase.data_array.attrs)
+        np.testing.assert_allclose(reduce_chunks(four, "mean").data, [[[90.0, 20.0, 10.0]]], atol=1e-9)
+        # Directions: 350° and 10° average to 0° (not 180°), 170° and -170°
+        # to 180°; radians too. Axes at right angles have no mean.
+        for values, units, mean in (
+            ([350.0, 10.0], "deg", 0.0), ([170.0, -170.0], "deg", 180.0), ([3.0, -3.0], "rad", np.pi),
+        ):
+            pair = np.reshape(values, (2, 1, 1))
+            stack = self._angles(pair, units)
+            four = ImageStack(pair[:, np.newaxis], name="series")
+            four.data_array.attrs.update(stack.data_array.attrs)
+            for result in (average_stack(stack), reduce_chunks(four, "mean")):
+                np.testing.assert_allclose(result.data, [[[mean]]], atol=1e-9)
+        right_angle = np.array([[[0.0]], [[90.0]]])
+        self.assertTrue(np.isnan(average_stack(self._angles(right_angle, xmld=True)).data).all())
+        # Other values: the mean of the numbers.
+        plain = ImageStack(images[:, :, :2], name="contrast")
+        np.testing.assert_allclose(average_stack(plain).data, [[[0.0, 20.0]]])
+
+    def test_averaging_filters_of_angles_are_circular(self) -> None:
+        # Stripes of +80° and -80°, axes 20° apart. Around a +80° pixel the
+        # 3 x 3 average is of one column of 80° and two of -80°: of the
+        # vectors at twice the angle, 160° once and -160° twice.
+        stripes = np.where(np.indices((9, 12))[1] % 2 == 0, 80.0, -80.0)
+        twice = np.radians(160.0)
+        mean = 0.5 * np.degrees(np.arctan2(-np.sin(twice), 3.0 * np.cos(twice)))  # -86.5°
+        phase = self._angles(stripes, xmld=True)
+        filtered = apply_image_filter(phase, method="average", size=3, passes=1).data[0]
+        np.testing.assert_allclose(filtered[:, 2:-2:2], mean, atol=1e-9)
+        np.testing.assert_allclose(filtered[:, 1:-1:2], -mean, atol=1e-9)
+        # The Gaussian, two passes: the sum over a pixel's surroundings. A
+        # pixel without a value (NaN) keeps none, and counts as its neighbour.
+        rng = np.random.default_rng(1)
+        angles = rng.uniform(0.0, 180.0, (15, 15))
+        weights = igor_gauss_weights(5)
+        both = np.convolve(weights, weights)
+        vectors = np.exp(2j * np.radians(angles))
+        expected = 0.5 * np.degrees(np.angle(np.sum(np.outer(both, both) * vectors[3:12, 3:12]))) % 180.0
+        smooth = apply_image_filter(self._angles(angles, xmld=True), method="gaussian", size=5, passes=2).data[0]
+        self.assertAlmostEqual(smooth[7, 7], expected, places=9)
+        self.assertTrue((smooth >= 0.0).all())  # as every angle of the map
+        dead = stripes.copy()
+        dead[4, 4] = np.nan
+        gap = apply_image_filter(self._angles(dead, xmld=True), method="average", size=3, passes=1).data[0]
+        self.assertEqual(np.argwhere(np.isnan(gap)).tolist(), [[4, 4]])
+        self.assertTrue((np.abs(gap[~np.isnan(gap)]) >= 80.0 - 1e-9).all())
+        # Other values, and the median, as before.
+        plain = ImageStack(stripes[np.newaxis], name="contrast")
+        self.assertAlmostEqual(apply_image_filter(plain, method="average", size=3, passes=1).data[0, 4, 4], -80.0 / 3.0)
+        np.testing.assert_array_equal(
+            apply_image_filter(phase, method="median", size=3, passes=1).data,
+            apply_image_filter(plain, method="median", size=3, passes=1).data,
+        )
+
     def test_resampling_a_map_of_angles_takes_the_nearest_pixel(self) -> None:
         wall = np.where(np.indices((30, 32))[1] < 16, 89.0, -89.0)
         phase = self._angles(wall, xmld=True)
@@ -456,6 +526,22 @@ class ImageOperationTests(unittest.TestCase):
         shape, ratio = run.stdout.strip().rsplit(" ", 1)
         self.assertEqual(shape, "(1, 1448, 1448)")
         self.assertLess(float(ratio), 3.5)
+
+    def test_rotate_refuses_a_result_that_does_not_fit(self) -> None:
+        # With very different steps of x and y, which the result keeps, half
+        # a degree makes billions of rows: athina froze (2026-12-13).
+        stack = ImageStack(np.zeros((2, 5, 9)), name="s")
+        for angle in (0.0, 0.5, 30.0, 90.0, -137.0):
+            self.assertEqual(rotated_shape(stack, angle), rotate_stack(stack, angle).shape2d)
+        odd = stack.with_linear_axis_ranges(x_range=(0.0, 800.0), y_range=(0.0, 4e-7))
+        # sin(0.5°) · 800 = 6.98 over steps of 1e-7: 7e7 rows.
+        rows, columns = rotated_shape(odd, 0.5)
+        self.assertAlmostEqual(rows / 69812281.0, 1.0, places=4)
+        self.assertEqual(columns, 9)
+        with mock.patch("pyathina.image_operations.physical_memory", return_value=16 * 2**30):
+            with self.assertRaisesRegex(ValueError, r"9 x 69,\d\d\d,\d\d\d pixels .* have different sizes \(100 and 1e-07\)"):
+                rotate_stack(odd, 0.5)
+            self.assertEqual(rotate_stack(odd, 180.0).shape2d, (5, 9))
 
     def test_rotate_marks_the_same_pixels_outside_in_blocks(self) -> None:
         # Rows of the output in blocks give the border the whole grid gave:
@@ -570,6 +656,23 @@ class ImageOperationTests(unittest.TestCase):
             ["calibrated[1]"],
         )
 
+    def test_roi_crop_takes_what_lies_on_the_image(self) -> None:
+        # A region starting left of the image took columns from its right
+        # side: crop in the console and in "pyathina cli apply" (2026-12-13).
+        stack = ImageStack(np.arange(2 * 5 * 6).reshape(2, 5, 6), name="s")
+        for roi, rows, columns in (
+            ((-1, -2, 3, 4), slice(0, 2), slice(0, 2)),
+            ((4, 3, 5, 5), slice(3, 5), slice(4, 6)),
+            ((-3, -3, 20, 20), slice(0, 5), slice(0, 6)),
+        ):
+            with self.subTest(roi=roi):
+                cropped = crop_stack_to_roi(stack, roi, source_name="s")
+                np.testing.assert_array_equal(cropped.data, stack.data[:, rows, columns])
+                np.testing.assert_array_equal(cropped.x_coords, stack.x_coords[columns])
+        for roi in ((-4, 0, 3, 3), (6, 0, 2, 2), (0, 5, 2, 2), (0, -3, 2, 3), (1, 1, 0, 2)):
+            with self.subTest(roi=roi), self.assertRaisesRegex(ValueError, "does not overlap"):
+                crop_stack_to_roi(stack, roi, source_name="s")
+
     def test_roi_crop_preserves_descending_x_coordinates(self) -> None:
         stack = ImageStack(
             np.arange(2 * 4 * 6).reshape(2, 4, 6),
@@ -591,6 +694,41 @@ class ImageOperationTests(unittest.TestCase):
             stack.x_coords[x0 : x0 + width],
         )
         self.assertTrue(np.all(np.diff(cropped.x_coords) < 0.0))
+
+    def test_resampling_refuses_a_result_that_does_not_fit(self) -> None:
+        # A digit too many in the target size froze the computer, with the
+        # work not saved. The memory is read on every system: on Windows it
+        # was not, and the console and drift correction knew no limit.
+        self.assertGreater(physical_memory(), 2**30)
+        stack = ImageStack(np.ones((2, 4, 5)), name="small")
+        with mock.patch("pyathina.image_operations.physical_memory", return_value=2**20):
+            with self.assertRaisesRegex(ValueError, "this computer has"):
+                resample_stack(stack, (2, 4, 65536), source_name="small")
+            self.assertEqual(resample_stack(stack, (2, 8, 10), source_name="small").data.shape, (2, 8, 10))
+
+    def test_a_median_refuses_a_size_whose_table_does_not_fit(self) -> None:
+        # SciPy's table grows with the fourth power of the size: Flatten with
+        # a median over 9999 pixels took 67 GB, and the system ended athina.
+        image = np.random.default_rng(0).random((30, 40))
+        stack = ImageStack(image[None], name="spots")
+
+        def flattened(size):
+            return remove_background_by_flattening(stack, size=size, passes=1, method="median")
+
+        def filtered(size):
+            return apply_image_filter(stack, method="median", size=size, passes=1)
+
+        with mock.patch("pyathina.image_operations.physical_memory", return_value=2**30):
+            for run in (flattened, filtered):
+                with self.assertRaisesRegex(ValueError, "Choose a size of 167 or less"):
+                    run(9999)
+            expected = ndimage.median_filter(image, size=167, mode="nearest")
+            np.testing.assert_array_equal(filtered(167).data[0], expected)
+            np.testing.assert_array_equal(flattened(167).data[0], image - expected)
+        # A bilateral filter of that size would have run for hours.
+        with self.assertRaisesRegex(ValueError, "larger than the image"):
+            apply_image_filter(stack, method="bilateral", size=9999, passes=1)
+        apply_image_filter(stack, method="bilateral", size=79, passes=1)
 
     def test_reverse_stack_reverses_data_coordinates_and_metadata(self) -> None:
         stack = ImageStack(
@@ -1132,6 +1270,144 @@ class ImageOperationTests(unittest.TestCase):
                 along_y = 3 / 64 / (y[1] - y[0])
                 self.assertAlmostEqual(abs(kx), 5 / 16)
                 self.assertAlmostEqual(ky / kx, along_y / (5 / 16))
+
+
+class EmptyPixelTests(unittest.TestCase):
+    """Beside pixels without a value (the corners a turned image leaves
+    empty) Filter, Flatten and Edges mixed in the image's median. Here the
+    six columns on the right are empty; the image does not change along x,
+    so neither may the result."""
+
+    @staticmethod
+    def _stack(column) -> ImageStack:
+        image = np.repeat(np.asarray(column, dtype=np.float64)[:, None], 20, axis=1)
+        image[:, 14:] = np.nan
+        return ImageStack(image[None], name="turned")
+
+    def _same_in_every_column(self, result: ImageStack) -> np.ndarray:
+        image = result.data[0]
+        self.assertTrue(np.isnan(image[:, 14:]).all())
+        # To the rounding of single precision, in which OpenCV works.
+        np.testing.assert_allclose(image[:, :14], np.repeat(image[:, :1], 14, axis=1), rtol=1e-6)
+        return image[:, 0]
+
+    def test_filters(self) -> None:
+        stack = self._stack([3000.0] * 8 + [1000.0] * 12)
+        for method in ("average", "gaussian", "median", "bilateral", "unsharp"):
+            with self.subTest(method=method):
+                column = self._same_in_every_column(
+                    apply_image_filter(stack, method=method, size=5, passes=2)
+                )
+                np.testing.assert_allclose(column[[0, 1, -2, -1]], [3000, 3000, 1000, 1000], rtol=1e-6)
+
+    def test_flatten(self) -> None:
+        stack = self._stack([3000.0] * 10 + [1000.0] * 14)
+        for method in ("average", "gaussian", "median"):
+            with self.subTest(method=method):
+                column = self._same_in_every_column(
+                    remove_background_by_flattening(stack, size=5, passes=1, method=method)
+                )
+                np.testing.assert_allclose(column[[0, 1, -2, -1]], 0.0, atol=1e-9)
+
+    def test_edges_of_a_slope(self) -> None:
+        # Sobel's and Scharr's weights add up to 8 and 32 times the slope.
+        stack = self._stack(10.0 * np.arange(20))
+        for method, gradient in (("sobel", 80.0), ("scharr", 320.0), ("laplacian", 0.0)):
+            with self.subTest(method=method):
+                column = self._same_in_every_column(detect_image_edges(stack, method=method))
+                np.testing.assert_allclose(column[1:-1], gradient, atol=1e-9)
+
+    def test_a_layer_without_any_value(self) -> None:
+        empty = ImageStack(np.full((1, 6, 7), np.nan), name="empty")
+        self.assertTrue(np.isnan(apply_image_filter(empty, method="average", size=3, passes=1).data).all())
+
+
+class OtsuTests(unittest.TestCase):
+    """Threshold, Domain segmentation and Particle analysis split an image by
+    Otsu's method at the border between the two classes. It was the centre of
+    a histogram bin: a grey level in the upper half of the bin fell on the
+    wrong side."""
+
+    def test_few_grey_levels(self) -> None:
+        # 500 pixels of 0, 5225 of 30 and 4275 of 50. Between-class variance,
+        # n1*n2*(m1 - m2)**2: 500*9500*39**2 = 7.2e9 between 0 and 30,
+        # 5725*4275*(50 - 27.38)**2 = 1.25e10 between 30 and 50.
+        image = np.full((100, 100), 30.0)
+        image[:, 55:] = 50.0
+        image[:5] = 0.0
+        self.assertEqual(otsu_border(image), 40.0)
+        stack = ImageStack(image[None], name="levels")
+        axis = np.arange(100.0)
+        for polarity, right in (("bright", image == 50.0), ("dark", image <= 30.0)):
+            with self.subTest(polarity=polarity):
+                found = threshold_image_stack(stack, method="otsu", polarity=polarity).data[0]
+                np.testing.assert_array_equal(found > 0, right)
+                domains = segment_domains(stack, method="otsu", mode=polarity, min_size=0, fill_holes=False)
+                np.testing.assert_array_equal(domains.data[0] > 0, right)
+                particles = analyze_particles(
+                    image, x_coords=axis, y_coords=axis, polarity=polarity, gaussian_sigma=0.0, min_area=1,
+                    fill_holes=False, exclude_border=False, watershed_enabled=False,
+                )
+                np.testing.assert_array_equal(particles.labels > 0, right)
+                self.assertEqual(particles.threshold, 40.0)
+        # Domains of both signs: ±50 over a neutral ±30 and 0.
+        signs = np.where(np.arange(100)[:, None] % 2, 1.0, -1.0)
+        signed = segment_domains(
+            ImageStack((image * signs)[None], name="signed"), method="otsu", mode="signed", min_size=0, fill_holes=False
+        ).data[0]
+        np.testing.assert_array_equal(signed, np.where(image == 50.0, np.where(signs > 0, 2, 1), 0))
+
+    def test_the_split_of_the_largest_variance(self) -> None:
+        """Images of few counts against a search through every split."""
+        for seed in range(20):
+            rng = np.random.default_rng(seed)
+            mean = np.where(np.arange(60) < 30, rng.uniform(1, 5), rng.uniform(6, 15))
+            values = rng.poisson(mean, size=(40, 60)).astype(float)
+            best = max(
+                np.unique(values)[:-1],
+                key=lambda level: (values <= level).sum() * (values > level).sum()
+                * (values[values <= level].mean() - values[values > level].mean()) ** 2,
+            )
+            with self.subTest(seed=seed):
+                np.testing.assert_array_equal(values > otsu_border(values), values > best)
+
+    def test_yen_splits_at_the_border_too(self) -> None:
+        """Its threshold was the centre of a histogram bin as well
+        (2026-12-13)."""
+        changed = 0
+        axis = np.arange(100.0)
+        for seed in range(12):
+            rng = np.random.default_rng(seed)
+            mean = np.where(axis < 50, rng.uniform(1, 5), rng.uniform(6, 15))
+            image = rng.poisson(mean, size=(100, 100)).astype(float)
+            centre, edges = threshold_yen(image), np.histogram_bin_edges(image, 256)
+            right = image >= edges[np.flatnonzero(edges < centre)[-1] + 1]
+            changed += np.any((image > centre) != right)
+            with self.subTest(seed=seed):
+                domains = segment_domains(
+                    ImageStack(image[None], name="few counts"),
+                    method="yen", mode="bright", min_size=0, fill_holes=False,
+                )
+                np.testing.assert_array_equal(domains.data[0] > 0, right)
+                particles = analyze_particles(
+                    image, x_coords=axis, y_coords=axis, threshold_method="yen", gaussian_sigma=0.0,
+                    min_area=1, fill_holes=False, exclude_border=False, watershed_enabled=False,
+                )
+                np.testing.assert_array_equal(particles.labels > 0, right)
+        self.assertGreater(changed, 0)
+
+    def test_many_grey_levels(self) -> None:
+        # Two groups far apart: the border lies in the middle between them.
+        rng = np.random.default_rng(0)
+        low, high = rng.uniform(0.0, 1.0, 5000), rng.uniform(3.0, 4.0, 3000)
+        border = otsu_border(np.concatenate([low, high]))
+        self.assertAlmostEqual(border, 0.5 * (low.max() + high.min()), places=12)
+        # Groups that overlap: each bin of the histogram on one side.
+        values = rng.normal(np.repeat([0.0, 2.0], 4000), 0.8)
+        edges = np.histogram_bin_edges(values, 256)
+        above = np.histogram(values[values >= otsu_border(values)], edges)[0] > 0
+        self.assertTrue((np.histogram(values[values < otsu_border(values)], edges)[0][above] == 0).all())
+        self.assertAlmostEqual(otsu_border(values), 1.0, delta=0.1)
 
 
 class IgorGaussianTests(unittest.TestCase):

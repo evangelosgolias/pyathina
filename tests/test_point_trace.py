@@ -139,6 +139,17 @@ class PointTraceWindowTests(MainWindowTestCase):
         self.app.processEvents()
         self.assertEqual(self.dots(), [])
 
+    def test_as_many_samples_in_a_window_of_any_size(self) -> None:
+        # The line's end points go to the screen and back: one of 8 pixels
+        # had 10 samples in place of 9 in some windows (2026-12-13).
+        self.draw_line((2.0, 3.0), (10.0, 3.0))
+        for width in range(420, 900, 20):
+            self.display.resize(width, 400 + width % 170)
+            self.app.processEvents()
+            self.window.plot_line_profile()
+            with self.subTest(width=width):
+                np.testing.assert_allclose(self.window.line_profile_window._x, np.arange(9.0))
+
     def test_log_axes(self) -> None:
         self.draw_line((2.0, 3.0), (10.0, 3.0))
         self.window.plot_line_profile()

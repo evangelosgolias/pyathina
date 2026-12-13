@@ -21,6 +21,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PIL import Image
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QImage
 from PyQt6.QtTest import QTest
@@ -285,6 +286,17 @@ class ExportGraphicsTests(MainWindowTestCase):
         self.assertAlmostEqual(float(image.get("width")), 30.0, delta=0.05)
         self.assertAlmostEqual(float(image.get("height")), 20.0, delta=0.05)
 
+    def test_a_pdf_or_svg_that_cannot_be_written_is_an_error(self) -> None:
+        # Nothing was written, and the window said "Exported figure.pdf".
+        display = self._display(self._checkerboard())
+        for name, suffix in (("PDF", ".pdf"), ("SVG", ".svg")):
+            path = self.directory / f"figure{suffix}"
+            path.mkdir()  # a folder of that name: no file can be opened
+            with self.subTest(name), self.assertRaisesRegex(
+                ValueError, f"could not write the {name} file"
+            ):
+                display.write_figure(path, FigureSettings(format=name, width_pt=8 * CM))
+
     def test_export_leaves_the_window_and_its_linked_window_as_they_were(self) -> None:
         display = self._display(self._checkerboard())
         other = self._display(self._checkerboard(), name="other")
@@ -444,6 +456,20 @@ class ExportGraphicsDialogTests(unittest.TestCase):
         dialog.edit_path.setText(str(Path.home() / "figure.tiff"))
         self.assertEqual(dialog.export_settings()[0].name, "figure.tiff")
 
+    def test_only_the_formats_own_suffix_is_one(self) -> None:
+        # ".1eV" was taken for a suffix: two energies gave one Co_778.png.
+        dialog = self.dialog()
+        dialog.edit_path.setText(str(Path.home() / "Co_778.1eV"))
+        self.assertEqual(dialog.export_settings()[0].name, "Co_778.1eV.png")
+        for name, expected in (
+            ("PDF", "Co_778.1eV.pdf"), ("TIFF", "Co_778.1eV.tif"), ("PNG", "Co_778.1eV.png")
+        ):
+            dialog.cmb_format.setCurrentIndex(dialog.cmb_format.findData(name))
+            self.assertEqual(Path(dialog.edit_path.text()).name, expected)
+        # Names as datasets have them: the suffix of the file they came from.
+        dialog.edit_path.setText(str(Path.home() / "scan.tif"))
+        self.assertEqual(dialog.export_settings()[0].name, "scan.tif.png")
+
     def test_too_many_pixels_cannot_be_saved(self) -> None:
         dialog = self.dialog(square_pixels=False)
         dialog.spin_width.setValue(200.0)
@@ -526,6 +552,29 @@ class ExportGraphicsCommandTests(MainWindowTestCase):
         # The choices are offered again.
         remembered = json.loads(app_settings().value(GRAPHICS_EXPORT_SETTINGS_KEY))
         self.assertEqual(remembered["format"], "PNG")
+
+    def test_never_onto_a_file_the_data_came_from(self) -> None:
+        picture = self.directory / "photo.png"
+        Image.fromarray(np.arange(48, dtype=np.uint8).reshape(6, 8)).save(picture)
+        content = picture.read_bytes()
+        self.window.load_workspace_paths([str(picture)])
+        item = self.window.experiment.items()[-1]
+        self.assertEqual(item.name, "photo.png")
+        display = self.window.display_experiment_item(item.item_id)
+
+        def press_save(dialog) -> int:
+            self.assertEqual(Path(dialog.edit_path.text()).name, "photo_export.png")
+            dialog.edit_path.setText(str(picture))
+            dialog.accept()  # refused: the dialog stays open
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(ExportGraphicsDialog, "exec", press_save), patch(
+            "pyathina.export_dialogs.QMessageBox.warning"
+        ) as warning:
+            self.assertFalse(display.export_graphics())
+        self.assertIn("were loaded from photo.png", warning.call_args.args[2])
+        self.assertEqual(picture.read_bytes(), content)
 
     def test_file_export_graphics_menu_entry(self) -> None:
         self.window.export_menu.aboutToShow.emit()

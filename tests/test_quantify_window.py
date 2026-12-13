@@ -160,6 +160,57 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.window._factors, {})
         self.assertEqual(self.window._left_out, set())
 
+    def test_a_large_number_can_be_changed_in_its_cell(self) -> None:
+        # The cell showed 12000 as 12,000; changed to 12,500 it was 12.5
+        # (2026-12-13), as a comma is the decimal point there.
+        table = self.window.table
+        table.item(3, FACTOR).setText("12000")
+        table.item(0, SIGMA).setText("2500.4")
+        self.app.processEvents()
+        self.assertEqual((self.cell(3, FACTOR), self.cell(0, SIGMA)), ("12000", "2500"))
+        table.item(3, FACTOR).setText(self.cell(3, FACTOR).replace("0", "5", 1))
+        self.app.processEvents()
+        self.assertEqual(self.window.quantification.rows[3].population.factor, 12500.0)
+
+    def test_typed_values_go_along_with_a_fit(self) -> None:
+        # Closing a fit's window dropped what was typed for it, though the
+        # fit saved from it was listed on (2026-12-13).
+        def entry(key: str, fit_id: str) -> FitEntry:
+            fit = entries_by_id[fit_id]
+            return FitEntry(key, key, fit.model, fit.photon_energy, fit_id)
+
+        entries_by_id = {"A": self.fits[0], "B": self.fits[2]}
+        iron, carbon = (fit.model.components[0].uid for fit in entries_by_id.values())
+        self.fits = [entry("window A", "A"), entry("window B", "B")]
+        self.window.refresh_fits()
+        self.window.set_sigma("window A", iron, 0.5)
+        self.window.set_factor("window A", 3.0)
+        self.window.set_included("window B", carbon, False)
+
+        def typed() -> list:
+            return [
+                (row.population.source, row.population.sigma, row.population.factor, row.population.include)
+                for row in self.window.quantification.rows
+            ]
+
+        # The window of A closed: two fits saved from it take its place.
+        self.fits = [entry("window B", "B"), entry("saved 1", "A"), entry("saved 2", "A")]
+        self.window.refresh_fits()
+        self.assertEqual(
+            typed(),
+            [("window B", None, 1.0, False), ("saved 1", 0.5, 3.0, True), ("saved 2", 0.5, 3.0, True)],
+        )
+        # ... each with its own from then on.
+        self.window.set_factor("saved 1", None)
+        self.assertEqual([row[2] for row in typed()], [1.0, 1.0, 3.0])
+        # A window that shows the fit again, and a fit that is gone.
+        self.fits = [entry("window C", "A")]
+        self.window.refresh_fits()
+        self.assertEqual(typed(), [("window C", 0.5, 3.0, True)])
+        self.fits = [entry("window B", "B")]
+        self.window.refresh_fits()
+        self.assertEqual(typed(), [("window B", None, 1.0, True)])
+
     def test_two_lines_of_one_name_are_two_rows(self) -> None:
         # Two chemical states both called Fe 2p3/2 (Add element line twice).
         self.fits = [
@@ -283,7 +334,7 @@ class AppTests(MainWindowTestCase):
         # Saved: still one fit, the open window's.
         fit_window.save_fit()
         self.assertEqual(len(quantify.fits), 1)
-        self.assertEqual(quantify.fits[0].key, f"window:{fit_window.fit_id}")
+        self.assertEqual(quantify.fits[0].key, f"window:{fit_window.fit_key()}")
         saved = [i for i in self.window.experiment.items() if saved_fit_record(i) is not None]
         self.assertEqual([i.name for i in saved], ["Au4f_fit"])  # not its background or lines
         self.assertEqual(saved_fit_record(saved[0])["photon_energy"], 900.0)
@@ -297,6 +348,55 @@ class AppTests(MainWindowTestCase):
         self.window._remove_items_now([saved[0]])
         self.window._refresh_browser()
         self.assertEqual(quantify.fits, [])
+
+    def test_a_saved_fit_run_again_is_listed_once(self) -> None:
+        # It was counted twice: its element's share was too high (2026-12-13).
+        item = self.au4f_profile()
+        self.window.display_experiment_item(item.item_id)
+        self.app.processEvents()
+        self.window.open_peak_fit(self.window.saved_profile_windows[item.item_id], "saved")
+        fit_window = self.window.peak_fit_windows[0]
+        fit_window.add_element_line("Au", "4f").splitting.value = 3.67
+        fit_window.run_fit()
+        self.window.open_quantify()
+        quantify = self.window.quantify_window
+        fit_window.save_fit()
+        fit_window.range_region.setRegion((82.0, 90.0))
+        fit_window.run_fit()
+        quantify.refresh_fits()
+        self.assertEqual([entry.name for entry in quantify.fits], [fit_window.source_name])
+        quantify.set_factor(quantify.fits[0].key, 2.0)
+        # Without the id, as in experiments saved before: by its model.
+        saved, = (i for i in self.window.experiment.items() if saved_fit_record(i) is not None)
+        saved_fit_record(saved).pop("fit_id")
+        quantify.refresh_fits()
+        self.assertEqual(len(quantify.fits), 2)
+        fit_window.save_fit()
+        saved_fit_record(
+            next(i for i in self.window.experiment.items()
+                 if saved_fit_record(i) is not None and i is not saved)
+        ).pop("fit_id")
+        quantify.refresh_fits()
+        self.assertEqual(len(quantify.fits), 2)
+
+    def test_typed_values_stay_when_the_window_of_a_fit_is_closed(self) -> None:
+        item = self.au4f_profile()
+        self.window.display_experiment_item(item.item_id)
+        self.app.processEvents()
+        self.window.open_peak_fit(self.window.saved_profile_windows[item.item_id], "saved")
+        fit_window = self.window.peak_fit_windows[0]
+        fit_window.add_element_line("Au", "4f").splitting.value = 3.67
+        fit_window.run_fit()
+        self.window.open_quantify()
+        quantify = self.window.quantify_window
+        quantify.set_factor(quantify.fits[0].key, 2.0)
+        quantify.set_sigma(quantify.fits[0].key, fit_window.model.components[0].uid, 0.5)
+        fit_window.save_fit()
+        fit_window.close()
+        self.app.processEvents()
+        self.assertEqual([entry.name for entry in quantify.fits], ["Au4f_fit"])
+        population = quantify.quantification.rows[0].population
+        self.assertEqual((population.factor, population.sigma), (2.0, 0.5))
 
     def test_photon_energy_from_the_xps_scale_or_the_source_image(self) -> None:
         self.assertEqual(

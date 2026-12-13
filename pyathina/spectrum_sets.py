@@ -82,7 +82,7 @@ class SetSpectrum:
 def natural_key(text: str) -> tuple:
     """Sort key that puts ROI 2 before ROI 10."""
     return tuple(
-        (0, int(part), "") if part.isdigit() else (1, 0, part.casefold())
+        (0, int(part), "") if part.isdecimal() else (1, 0, part.casefold())
         for part in re.split(r"(\d+)", str(text))
         if part
     )

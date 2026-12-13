@@ -131,6 +131,25 @@ class ProcessMenuTests(MainWindowTestCase):
         saved.process_actions["background"].trigger()
         self.assertEqual(len(self.window.xps_background_windows), 1)
 
+    def test_the_tools_of_a_removed_spectrum_say_that_nothing_is_saved(self) -> None:
+        # They stay open, and their buttons did nothing, without a word
+        # (2026-12-13).
+        saved = self.saved_xps_spectrum()
+        saved.process_actions["baseline"].trigger()
+        saved.process_actions["background"].trigger()
+        [baseline] = self.window.profile_baseline_windows
+        [background] = self.window.xps_background_windows
+        self.window._remove_items_now([self.window.experiment.get(saved.item_id)])
+        for button in (baseline.btn_save_baseline, background.btn_save_background):
+            self.window.statusBar().clearMessage()
+            button.click()
+            self.assertEqual(
+                self.window.statusBar().currentMessage(),
+                "1D Data Processing: the dataset is no longer in the experiment; "
+                "nothing was saved.",
+            )
+        self.assertEqual(self.window.experiment.items(), [])
+
     def test_smooth_and_normalize_open_the_panel_on_this_curve(self) -> None:
         z, _energy, _item_id = self.z_profile()
         self.window._set_1d_operations_target(None)

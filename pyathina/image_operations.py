@@ -26,7 +26,7 @@ from pyathina.experiment import (
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
 from pyathina.console_lines import step_moves_nothing
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory
 from pyathina.resampling import nearest_fill, resample_with_gaps
 
 
@@ -134,13 +134,18 @@ def parse_remove_selection(
 
 
 def average_stack(stack: ImageStack) -> ImageStack:
-    """Average all z layers into one image while retaining source metadata."""
+    """Average all z layers into one image while retaining source metadata;
+    for a map of angles the circular mean (see angle_period)."""
     da = stack.data_array
     assert da is not None
-    # float64, or complex128 for complex values (both parts averaged).
-    averaged = np.mean(
-        np.asarray(da.data), axis=0, dtype=complex_data.working_dtype(da.dtype)
-    )
+    period = angle_period(stack)
+    if period is not None:
+        averaged = circular_block_mean(da.data, (stack.n_images, 1, 1), period)[0]
+    else:
+        # float64, or complex128 for complex values (both parts averaged).
+        averaged = np.mean(
+            np.asarray(da.data), axis=0, dtype=complex_data.working_dtype(da.dtype)
+        )
     z_values = np.asarray(da.coords["z"].values, dtype=np.float64)
     z_value = float(np.mean(z_values)) if z_values.size else 0.0
     result = xr.DataArray(
@@ -234,7 +239,7 @@ def normalize_stack_by_image(
     # float64, or complex128 when either is complex (complex division).
     dtype = complex_data.working_dtype(np.result_type(stack.data.dtype, reference.data.dtype))
     source = np.asarray(stack.data, dtype=dtype)
-    denominator = np.asarray(reference.data[0], dtype=dtype)
+    denominator = np.asarray(reference.along(stack).data[0], dtype=dtype)
     result = np.full(source.shape, np.nan, dtype=dtype)
     np.divide(
         source,
@@ -318,7 +323,7 @@ def normalize_stack_by_stack(
     # float64, or complex128 when either is complex (complex division).
     dtype = complex_data.working_dtype(np.result_type(stack.data.dtype, reference.data.dtype))
     source = np.asarray(stack.data, dtype=dtype)
-    divisor_stack = np.asarray(reference.data, dtype=dtype)
+    divisor_stack = np.asarray(reference.along(stack, layers=layers is None).data, dtype=dtype)
     if layers is None:
         if reference.n_images != stack.n_images:
             raise ValueError(
@@ -381,7 +386,7 @@ def gaussian_histogram_centre(
     if values.size == 0:
         raise ValueError("The image has no finite values.")
     low, high = float(values.min()), float(values.max())
-    if high <= low:
+    if is_flat(low, high):
         return low, False
     counts, edges = np.histogram(values, bins=int(bins), range=(low, high))
     centres = 0.5 * (edges[:-1] + edges[1:])
@@ -580,6 +585,8 @@ def angle_period(stack: ImageStack) -> float | None:
     XMLD angle map (θ and θ + 180° are one axis), a whole turn for other
     angles (directions); None when the values are not angles."""
     units = _units(stack)
+    if complex_data.is_complex(stack):
+        return None
     if units in DEGREE_UNITS:
         turn = 360.0
     elif units in RADIAN_UNITS:
@@ -587,6 +594,13 @@ def angle_period(stack: ImageStack) -> float | None:
     else:
         return None
     return turn / 2.0 if is_xmld_k2_map(stack) else turn
+
+
+def circular_mean_record(stack: ImageStack) -> dict:
+    """What the record of an average of ``stack`` says when its values are
+    angles: that the mean is circular, over which period."""
+    period = angle_period(stack)
+    return {} if period is None else {"mean": "circular", "angle_period": period}
 
 
 def period_text(stack: ImageStack) -> str:
@@ -623,11 +637,18 @@ def circular_block_mean(values: np.ndarray, factors: tuple[int, ...], period: fl
     k = 2.0 * np.pi / float(period)
     c = np.cos(k * values).reshape(shape).mean(axis=axes)
     s = np.sin(k * values).reshape(shape).mean(axis=axes)
+    return mean_direction(c, s, period, positive=not np.any(values[np.isfinite(values)] < 0.0))
+
+
+def mean_direction(c: np.ndarray, s: np.ndarray, period: float, *, positive: bool) -> np.ndarray:
+    """The angle of averaged unit vectors (``c``, ``s``) at 360°·θ/period:
+    NaN where they cancel; in (-period/2, period/2], or, ``positive``, in [0,
+    period) (see :func:`circular_block_mean`)."""
+    k = 2.0 * np.pi / float(period)
     mean = np.arctan2(s, c) / k
     mean = np.where(mean <= -period / 2.0, mean + period, mean)
     mean = np.where(np.hypot(c, s) < 1e-9, np.nan, mean)
-    finite = values[np.isfinite(values)]
-    if finite.size and float(finite.min()) >= 0.0:
+    if positive:
         mean = np.mod(mean, period)
         # np.mod(-1e-15, 360) is 360.0 in floating point: that is 0.
         mean = np.where(mean >= period, mean - period, mean)
@@ -677,6 +698,55 @@ def _turn_color_wheels(attrs: dict[str, Any], angle: float, flip_y: bool, flip_x
             record.pop("fov_rotation", None)
 
 
+def _rotation_grid(
+    stack: ImageStack, angle: float
+) -> tuple[float, float, float, float, tuple[int, int]]:
+    """How :func:`rotate_stack` turns: the cosine and sine of its sampling
+    matrix, the steps of x and y, and the (rows, columns) of the result."""
+    x_step = _linear_axis_step(stack.x_coords, "x")
+    y_step = _linear_axis_step(stack.y_coords, "y")
+    x_spacing = abs(x_step)
+    y_spacing = abs(y_step)
+    # The sampling matrix maps output (row, column) to source positions:
+    # a positive angle here turns the picture clockwise with row 0 at the
+    # top, so counter-clockwise rotation uses -angle. With one axis running
+    # backwards the windows show the rows and columns mirrored, and what
+    # turns one way in the array turns the other way there.
+    radians = np.deg2rad(-angle if x_step * y_step > 0.0 else angle)
+    cosine = float(np.cos(radians))
+    sine = float(np.sin(radians))
+    # Quarter turns exactly: cos and sin of 90 degrees are 6e-17 off.
+    if abs(sine) < 1e-12:
+        cosine, sine = float(np.sign(cosine)), 0.0
+    elif abs(cosine) < 1e-12:
+        cosine, sine = 0.0, float(np.sign(sine))
+
+    ny, nx = stack.shape2d
+    source_width = max(0, nx - 1) * x_spacing
+    source_height = max(0, ny - 1) * y_spacing
+    output_width = (
+        abs(cosine) * source_width + abs(sine) * source_height
+    )
+    output_height = (
+        abs(sine) * source_width + abs(cosine) * source_height
+    )
+    output_nx = max(
+        1,
+        int(np.ceil(output_width / x_spacing - 1e-12)) + 1,
+    )
+    output_ny = max(
+        1,
+        int(np.ceil(output_height / y_spacing - 1e-12)) + 1,
+    )
+    return cosine, sine, x_step, y_step, (output_ny, output_nx)
+
+
+def rotated_shape(stack: ImageStack, angle: float) -> tuple[int, int]:
+    """The (rows, columns) of what :func:`rotate_stack` makes: billions where
+    x and y have very different steps, which the result keeps."""
+    return _rotation_grid(stack, float(angle))[-1]
+
+
 def rotate_stack(
     stack: ImageStack,
     angle: float,
@@ -720,41 +790,20 @@ def rotate_stack(
     assert da is not None
     x_values = np.asarray(da.coords["x"].values, dtype=np.float64)
     y_values = np.asarray(da.coords["y"].values, dtype=np.float64)
-    x_step = _linear_axis_step(x_values, "x")
-    y_step = _linear_axis_step(y_values, "y")
+    cosine, sine, x_step, y_step, (output_ny, output_nx) = _rotation_grid(stack, angle)
     x_spacing = abs(x_step)
     y_spacing = abs(y_step)
-    # The sampling matrix maps output (row, column) to source positions:
-    # a positive angle here turns the picture clockwise with row 0 at the
-    # top, so counter-clockwise rotation uses -angle. With one axis running
-    # backwards the windows show the rows and columns mirrored, and what
-    # turns one way in the array turns the other way there.
-    radians = np.deg2rad(-angle if x_step * y_step > 0.0 else angle)
-    cosine = float(np.cos(radians))
-    sine = float(np.sin(radians))
-    # Quarter turns exactly: cos and sin of 90 degrees are 6e-17 off.
-    if abs(sine) < 1e-12:
-        cosine, sine = float(np.sign(cosine)), 0.0
-    elif abs(cosine) < 1e-12:
-        cosine, sine = 0.0, float(np.sign(sine))
-
     ny, nx = stack.shape2d
-    source_width = max(0, nx - 1) * x_spacing
-    source_height = max(0, ny - 1) * y_spacing
-    output_width = (
-        abs(cosine) * source_width + abs(sine) * source_height
-    )
-    output_height = (
-        abs(sine) * source_width + abs(cosine) * source_height
-    )
-    output_nx = max(
-        1,
-        int(np.ceil(output_width / x_spacing - 1e-12)) + 1,
-    )
-    output_ny = max(
-        1,
-        int(np.ceil(output_height / y_spacing - 1e-12)) + 1,
-    )
+    # As Resample: one that does not fit would freeze the computer, and
+    # unsaved work with it.
+    size, memory = 8.0 * stack.n_images * output_ny * output_nx, physical_memory()
+    if memory is not None and size > memory / 2:
+        raise ValueError(
+            f"The result would have {output_nx:,} x {output_ny:,} pixels and take "
+            f"{size / 2**30:.3g} GB; this computer has {memory / 2**30:.3g} GB. Its x and y "
+            f"pixels have different sizes ({x_spacing:.3g} and {y_spacing:.3g}): make them "
+            "alike first, with Resample or Set dataset scaling."
+        )
 
     matrix = np.array(
         [
@@ -1173,6 +1222,8 @@ IMAGE_FILTER_METHODS = {
 # The filters that are linear in the values: complex values go through
 # them as their real and imaginary parts.
 LINEAR_IMAGE_FILTERS = frozenset({"average", "gaussian", "unsharp"})
+# The filters that take means: of a map of angles, circular ones.
+AVERAGING_IMAGE_FILTERS = frozenset({"average", "gaussian"})
 EDGE_DETECTION_METHODS = {
     "sobel",
     "scharr",
@@ -1306,6 +1357,28 @@ def igor_gauss_filter(
     return result
 
 
+def median_filter(image: np.ndarray, size: int) -> np.ndarray:
+    """The median over ``size`` x ``size`` pixels of a 2D ``image``; pixels
+    beyond the edges equal the edge pixel. Refused where SciPy's table for it
+    would not fit in memory: it grows with the fourth power of the size (12 GB
+    at 201), and the system ended athina, with the unsaved work."""
+    memory = physical_memory()
+
+    def table(n: int) -> float:
+        return 8.0 * min(n, image.shape[0]) * min(n, image.shape[1]) * float(n) ** 2
+
+    if memory is not None and table(size) > memory / 4:
+        fits = size
+        while fits > 3 and table(fits) > memory / 4:
+            fits -= 2
+        raise ValueError(
+            f"A median over {size} x {size} pixels takes {table(size) / 2**30:.3g} GB of "
+            f"memory; this computer has {memory / 2**30:.3g} GB. Choose a size of {fits} or "
+            "less, or another filter."
+        )
+    return ndimage.median_filter(image, size=size, mode="nearest")
+
+
 def remove_background_by_flattening(
     stack: ImageStack,
     *,
@@ -1363,11 +1436,7 @@ def remove_background_by_flattening(
                     mode="nearest",
                 )
             else:
-                background = ndimage.median_filter(
-                    background,
-                    size=kernel_size,
-                    mode="nearest",
-                )
+                background = median_filter(background, kernel_size)
         if kind_key == "multiplicative":
             flattened = _divide_by_background(image, background, finite, index)
         else:
@@ -1446,16 +1515,21 @@ def apply_image_filter(
             stack,
         )
 
+    rows, columns = stack.shape2d
+    if method_key == "bilateral" and kernel_size > 2 * max(rows, columns):
+        # It visits every pixel of the window: hours, for a digit too many.
+        raise ValueError(
+            f"A bilateral filter over {kernel_size} x {kernel_size} pixels is larger than "
+            f"the image ({columns} x {rows})."
+        )
     data = np.asarray(stack.data, dtype=np.float64).copy()
     indices = _operation_layer_indices(
         stack,
         apply_all_layers=apply_all_layers,
         current_index=current_index,
     )
-    for index in indices:
-        original = data[index]
-        finite = np.isfinite(original)
-        filtered = _fill_nonfinite(original)
+
+    def smoothed(filtered: np.ndarray) -> np.ndarray:
         for _ in range(pass_count):
             if method_key == "average":
                 filtered = cv2.blur(
@@ -1466,11 +1540,7 @@ def apply_image_filter(
             elif method_key == "gaussian":
                 filtered = igor_gauss_filter(filtered, kernel_size)
             elif method_key == "median":
-                filtered = ndimage.median_filter(
-                    filtered,
-                    size=kernel_size,
-                    mode="nearest",
-                )
+                filtered = median_filter(filtered, kernel_size)
             elif method_key == "bilateral":
                 filtered = cv2.bilateralFilter(
                     filtered.astype(np.float32),
@@ -1488,6 +1558,21 @@ def apply_image_filter(
                     borderType=cv2.BORDER_REPLICATE,
                 )
                 filtered = filtered + (filtered - blurred)
+        return filtered
+
+    # Of angles their unit vectors are smoothed, as Binning averages them.
+    period = angle_period(stack) if method_key in AVERAGING_IMAGE_FILTERS else None
+    positive = period is not None and not np.any(data[np.isfinite(data)] < 0.0)
+    for index in indices:
+        original = data[index]
+        finite = np.isfinite(original)
+        filtered = _fill_nonfinite(original)
+        if period is None:
+            filtered = smoothed(filtered)
+        else:
+            turn = 2.0 * np.pi / period
+            c, s = (smoothed(part(turn * filtered)) for part in (np.cos, np.sin))
+            filtered = mean_direction(c, s, period, positive=positive)
         filtered[~finite] = np.nan
         data[index] = filtered
     return _stack_with_replaced_data(stack, data)
@@ -1601,32 +1686,14 @@ def detect_image_edges(
     return _stack_with_replaced_data(stack, data)
 
 
-def _otsu_threshold(values: np.ndarray) -> float:
+def _otsu_threshold(values: np.ndarray, *, dark: bool = False) -> float:
     finite = np.asarray(values, dtype=np.float64)
     finite = finite[np.isfinite(finite)]
     if finite.size == 0:
         raise ValueError("Thresholding requires at least one finite pixel.")
-    if np.allclose(finite, finite[0], rtol=0.0, atol=0.0):
-        return float(finite[0])
-    counts, edges = np.histogram(finite, bins=256)
-    centers = 0.5 * (edges[:-1] + edges[1:])
-    total = float(np.sum(counts))
-    weight_background = np.cumsum(counts, dtype=np.float64)
-    weight_foreground = total - weight_background
-    mean_background = np.cumsum(counts * centers, dtype=np.float64)
-    mean_foreground = mean_background[-1] - mean_background
-    valid = (weight_background > 0.0) & (weight_foreground > 0.0)
-    score = np.zeros_like(centers, dtype=np.float64)
-    score[valid] = (
-        weight_background[valid]
-        * weight_foreground[valid]
-        * (
-            mean_background[valid] / weight_background[valid]
-            - mean_foreground[valid] / weight_foreground[valid]
-        )
-        ** 2
-    )
-    return float(centers[int(np.nanargmax(score))])
+    if is_flat(float(finite.min()), float(finite.max())):  # all of one kind
+        return float(finite.max() if dark else finite.min())
+    return otsu_border(finite)
 
 
 def threshold_image_stack(
@@ -1670,7 +1737,7 @@ def threshold_image_stack(
         if method_key == "manual":
             limit = manual_threshold
         elif method_key == "otsu":
-            limit = _otsu_threshold(values)
+            limit = _otsu_threshold(values, dark=polarity_key == "dark")
         elif method_key == "mean":
             limit = float(np.mean(values))
         else:
@@ -1746,6 +1813,12 @@ def insert_stack_data(
         attrs.pop(key, None)
     attrs[STACKED_IMAGES_METADATA_KEY] = deepcopy(stacked_images)
     attrs[STACKED_IMAGE_SOURCES_METADATA_KEY] = deepcopy(stacked_sources)
+    marks = attrs.get(MEASUREMENT_METADATA_KEY)
+    if isinstance(marks, (list, tuple)):
+        # The marks of one layer go with it; the new layers (-1) have none.
+        layers = list(range(target.n_images))
+        layers[insertion_index:insertion_index] = [-1] * inserted_count
+        attrs[MEASUREMENT_METADATA_KEY] = _marks_on_layers(marks, layers)
     result = xr.DataArray(
         data,
         dims=("z", "y", "x"),
@@ -1785,25 +1858,27 @@ def _validate_lateral_compatibility(
             )
 
 
+def _z_axis_identity(stack: ImageStack) -> tuple[str, str]:
+    attrs = stack.data_array.coords["z"].attrs
+    return str(attrs.get("long_name", "z")), str(attrs.get("units", ""))
+
+
+def loses_z_values(target: ImageStack, addition: ImageStack) -> bool:
+    """Whether the stack's own z values (its energies, say) give way to 0,
+    1, 2, … when ``addition`` is inserted: its z axis is another one, and
+    the stack's layers are not simply numbered already."""
+    numbered = target.axis_units("z") in ("", "index") and np.array_equal(
+        target.z_coords, np.arange(target.n_images)
+    )
+    return not numbered and _z_axis_identity(target) != _z_axis_identity(addition)
+
+
 def _inserted_z_axis(
     target: ImageStack,
     additions: list[ImageStack],
     index: int,
 ) -> tuple[np.ndarray, dict]:
-    stacks = [target, *additions]
-    identities = {
-        (
-            str(
-                stack.data_array.coords["z"].attrs.get(
-                    "long_name",
-                    "z",
-                )
-            ),
-            str(stack.data_array.coords["z"].attrs.get("units", "")),
-        )
-        for stack in stacks
-    }
-    if len(identities) != 1:
+    if len({_z_axis_identity(stack) for stack in (target, *additions)}) != 1:
         size = target.n_images + sum(stack.n_images for stack in additions)
         return (
             np.arange(size, dtype=np.float64),
@@ -1995,13 +2070,11 @@ def _validated_passes(value: int) -> int:
 
 
 def _fill_nonfinite(image: np.ndarray) -> np.ndarray:
-    values = np.asarray(image, dtype=np.float64)
-    finite = np.isfinite(values)
-    if np.all(finite):
-        return values.copy()
-    finite_values = values[finite]
-    fill = float(np.median(finite_values)) if finite_values.size else 0.0
-    return np.where(finite, values, fill)
+    """``image`` for a filter, pixels without a value as their nearest
+    neighbours: filled with the image's median, they were mixed into the
+    pixels beside them (the corners a turned image leaves empty)."""
+    values = np.array(image, dtype=np.float64)
+    return nearest_fill(values, ~np.isfinite(values))
 
 
 def _stack_with_replaced_data(
@@ -2026,6 +2099,23 @@ def _stack_with_replaced_data(
         name=stack.name,
         source_path=stack.source_path,
     )
+
+
+SLAB_BYTES = 64 * 2**20
+
+
+def _in_slabs(run, array: np.ndarray, axis: int, size: int) -> np.ndarray:
+    """``run(array)``, which changes the length of ``axis`` to ``size`` and
+    works on each line along it by itself, done in slabs of some 64 MB."""
+    shape = list(array.shape)
+    shape[axis] = size
+    across = max((k for k in range(array.ndim) if k != axis), key=lambda k: shape[k])
+    result = np.empty(shape, dtype=np.float64)
+    step = max(1, SLAB_BYTES * shape[across] // max(1, result.nbytes))
+    for start in range(0, shape[across], step):
+        slab = (slice(None),) * across + (slice(start, start + step),)
+        result[slab] = run(array[slab])
+    return result
 
 
 def resample_stack(
@@ -2064,6 +2154,16 @@ def resample_stack(
     method_key = interpolation_for(stack, method_key)
     if stack.n_images == 1 and target[0] != 1:
         raise ValueError("A single image cannot be resampled along z.")
+    # As the console refuses a wave (check_wave_size): a digit too many would
+    # freeze the computer, and unsaved work with it.
+    size, memory = 8.0 * float(np.prod(target, dtype=np.float64)), physical_memory()
+    # A spline over gaps (below) works with two more arrays of that size.
+    gaps = method_key == "cubic" and not np.isfinite(stack.data).all()
+    if memory is not None and size > memory / (4 if gaps else 2):
+        raise ValueError(
+            f"The result would take {size / 2**30:.3g} GB; this computer has "
+            f"{memory / 2**30:.3g} GB. Choose a smaller size."
+        )
 
     source_shape = tuple(int(value) for value in stack.data.shape)
     da = stack.data_array
@@ -2110,10 +2210,14 @@ def resample_stack(
                     ordered, array, k=min(3, values.size - 1), axis=index,
                 )(new_values)
             else:
-                array = interp1d(
-                    ordered, array, kind=kind, axis=index,
-                    assume_sorted=True,
-                )(new_values)
+                # In slabs: interp1d takes over four times the memory of what
+                # it returns.
+                def run(part, ordered=ordered, index=index, new_values=new_values):
+                    return interp1d(
+                        ordered, part, kind=kind, axis=index, assume_sorted=True
+                    )(new_values)
+
+                array = _in_slabs(run, array, index, new_values.size)
         return array
 
     resampled = np.asarray(stack.data, dtype=np.float64).copy()
@@ -2309,9 +2413,14 @@ def crop_stack_to_roi(
     source_name: str,
     frame_index: int | None = None,
 ) -> ImageStack:
-    """Crop a complete stack to pixel ROI bounds."""
+    """Crop a complete stack to pixel ROI bounds: to what of the region lies
+    on the image."""
     x0, y0, width, height = (int(value) for value in roi_pixel)
-    if width <= 0 or height <= 0:
+    rows, columns = stack.shape2d
+    # A start left of or above the image would count from its other side.
+    x0, x1 = max(x0, 0), min(x0 + width, columns)
+    y0, y1 = max(y0, 0), min(y0 + height, rows)
+    if x1 <= x0 or y1 <= y0:
         raise ValueError("The ROI does not overlap the image.")
     da = stack.data_array
     assert da is not None
@@ -2324,8 +2433,8 @@ def crop_stack_to_roi(
         indices = [index]
     result = da.isel(
         z=indices,
-        y=slice(y0, y0 + height),
-        x=slice(x0, x0 + width),
+        y=slice(y0, y1),
+        x=slice(x0, x1),
     ).copy(deep=True)
     result.attrs = subset_layer_metadata(
         dict(da.attrs),

@@ -141,7 +141,8 @@ def common_grid(x1, y1, x2, y2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     y2 = np.asarray(y2, dtype=np.float64).reshape(-1)
     if x1.shape != y1.shape or x2.shape != y2.shape:
         raise ValueError("Each spectrum needs one value per energy.")
-    same = x1.shape == x2.shape and np.allclose(x1, x2, equal_nan=True)
+    # (allclose's own tolerance takes 7 meV at 700 eV for the same energy.)
+    same = x1.shape == x2.shape and np.allclose(x1, x2, rtol=0.0, atol=1e-9, equal_nan=True)
     keep1 = np.isfinite(x1) & np.isfinite(y1)
     if same:
         keep = keep1 & np.isfinite(y2)
@@ -152,7 +153,7 @@ def common_grid(x1, y1, x2, y2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         raise ValueError("w2 has too few points.")
     order2 = np.argsort(x2[keep2], kind="stable")
     xs2, ys2 = x2[keep2][order2], y2[keep2][order2]
-    keep = keep1 & (x1 >= xs2[0]) & (x1 <= xs2[-1])
+    keep = keep1 & (x1 >= xs2[0] - 1e-9) & (x1 <= xs2[-1] + 1e-9)
     order = np.argsort(x1[keep], kind="stable")
     xs = x1[keep][order]
     if xs.size < 8:

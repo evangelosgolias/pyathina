@@ -42,8 +42,9 @@ BROWSE_ONLY_SUFFIXES = file_formats.BROWSE_ONLY_SUFFIXES
 
 
 def _natural_sort_key(value: str) -> tuple:
+    # isdecimal, as \d: "²" is a digit too, but no number for int().
     return tuple(
-        (0, int(part)) if part.isdigit() else (1, part)
+        (0, int(part)) if part.isdecimal() else (1, part)
         for part in re.split(r"(\d+)", str(value).casefold())
     )
 

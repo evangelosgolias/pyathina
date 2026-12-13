@@ -16,6 +16,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina import complex_data, complex_dialogs
@@ -457,3 +458,31 @@ class FlowLayoutTests(unittest.TestCase):
             layout.sizeHint().width(),
             widths + hidden.sizeHint().width() + 2 * 3 + 2 * 12,
         )
+
+    def test_a_widget_that_will_show_counts_with_its_size(self) -> None:
+        # The height of an image window's toolbar once "Active" shows: the
+        # badge counted as 0 pixels wide, and narrow images opened 4% out of
+        # square, with a toolbar one row higher than foreseen (2026-12-13).
+        from PyQt6.QtWidgets import QLabel, QPushButton, QWidget
+
+        from pyathina.ui_features import FlowLayout
+
+        host = QWidget()
+        self.addCleanup(host.deleteLater)
+        layout = FlowLayout(host, spacing=3)
+        for text in ("Hist", "1:1", "Copy"):
+            layout.addWidget(QPushButton(text))
+        layout.addStretch()
+        layout.addWidget(QPushButton("Save"))
+        badge = QLabel("Active")
+        layout.addWidget(badge)
+        badge.hide()
+        widths = range(40, layout.sizeHint().width() + 200)
+        hidden = [layout.heightForWidth(width) for width in widths]
+        foreseen = [layout.height_for_width(width, shown=(badge,)) for width in widths]
+        badge.show()
+        self.assertEqual(foreseen, [layout.heightForWidth(width) for width in widths])
+        self.assertNotEqual(foreseen, hidden)
+        # The size a widget is drawn in, not the smaller one that the Mac's
+        # style tells layouts: the rows cut the Mac's own buttons off.
+        self.assertTrue(badge.testAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect))

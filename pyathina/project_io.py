@@ -6,11 +6,13 @@ import base64
 import json
 import logging
 import os
-import tempfile
+import shutil
+import stat
 from datetime import date, datetime
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import h5py
 import numpy as np
@@ -22,9 +24,10 @@ from pyathina.experiment import (
     ExperimentFolder,
     ExperimentItem,
     ExperimentNotebook,
+    format_size,
 )
 from pyathina import ondemand
-from pyathina.hdf5_parallel import read_array, write_compressed
+from pyathina.hdf5_parallel import compressed_nbytes, read_array, write_compressed
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
 
 LOGGER = logging.getLogger(__name__)
@@ -161,6 +164,12 @@ def _read_json(group: h5py.Group, name: str) -> Any:
     return _from_json_value(json.loads(str(value)))
 
 
+def _plain_text(text: Any) -> str:
+    """Text as HDF5 stores it: a NUL character in it (pasted into a note,
+    say) would stop the whole file from being written."""
+    return str(text).replace("\0", "")
+
+
 def _attr_text(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8")
@@ -180,8 +189,8 @@ def _write_stack(
 ) -> None:
     data_array = stack.data_array
     assert data_array is not None
-    group.attrs["stack_name"] = stack.name
-    group.attrs["source_path"] = stack.source_path or ""
+    group.attrs["stack_name"] = _plain_text(stack.name)
+    group.attrs["source_path"] = _plain_text(stack.source_path or "")
     _write_json(group, "data_array_name", data_array.name)
     _write_json(group, "attrs", dict(data_array.attrs))
     if shared_data is None:
@@ -305,6 +314,60 @@ def _payload_nbytes(item: ExperimentItem) -> int:
     )
 
 
+def _check_free_space(experiment: Experiment, folder: Path) -> None:
+    """Refuse a file that does not fit on its disk before it is started:
+    HDF5 2.0 crashes the program, and the unsaved work with it, when a write
+    fails."""
+    try:
+        total, _used, free = shutil.disk_usage(folder)
+    except OSError:
+        total = 0
+    if not total:
+        return  # not known, as on some network drives
+    items = experiment.items()
+    data = sum(_payload_nbytes(item) for item in items)
+    # Besides the data: metadata, and the groups and attributes of each
+    # dataset (about 20 kB).
+    besides = min(50_000_000, 5_000_000 + data) + 25_000 * len(items)
+    if free >= data + besides:
+        return
+    # Now as the data are written: compressed (counts to a quarter), and an
+    # unchanged original once with its dataset.
+    stored = 0
+    for item in items:
+        if item.profile is not None:
+            stored += compressed_nbytes(item.profile.values)
+            continue
+        stored += compressed_nbytes(item.full_stack.data)
+        if not _same_data(item.full_stack, item.original_stack):
+            stored += compressed_nbytes(item.original_stack.data)
+    needed = int(1.15 * stored) + besides
+    if free < needed:
+        raise OSError(
+            f"There is not enough free space in {folder} to save the "
+            f"experiment: it needs {format_size(needed)}, and "
+            f"{format_size(free)} is free."
+        )
+
+
+def _keep_permissions(old: Path, new: Path) -> None:
+    """Let the others open ``new`` as they could the file it replaces."""
+    try:
+        before = old.stat()
+    except OSError:
+        return  # nothing to replace
+    mode = stat.S_IMODE(before.st_mode)
+    try:
+        if before.st_gid != new.stat().st_gid:
+            os.chown(new, -1, before.st_gid)
+    except OSError:
+        mode &= ~stat.S_IRWXG  # they are for another group
+    try:
+        os.chmod(new, mode)
+    except OSError:
+        pass  # a network drive that has none
+
+
 def is_experiment_file(path: str | Path) -> bool:
     """Whether ``path`` is a native athina experiment."""
     try:
@@ -350,14 +413,11 @@ def save_experiment_hdf5(
 
     destination = Path(path).expanduser()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        prefix=f".{destination.name}.",
-        suffix=".tmp",
-        dir=destination.parent,
-        delete=False,
-    )
-    temporary = Path(handle.name)
-    handle.close()
+    _check_free_space(experiment, destination.parent)
+    # Created as any file is, for whom the umask says: a file of tempfile's
+    # is its owner's alone, and so was every experiment saved.
+    temporary = destination.with_name(f".{destination.name}.{uuid4().hex[:8]}.tmp")
+    os.close(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
     try:
         with h5py.File(temporary, "w", track_order=True) as h5:
             h5.attrs["pyathina_format"] = PROJECT_FORMAT
@@ -376,30 +436,30 @@ def save_experiment_hdf5(
             notebooks_group = h5.create_group("Notebooks", track_order=True)
             for notebook in experiment.notebooks():
                 group = notebooks_group.create_group(notebook.notebook_id)
-                group.attrs["title"] = notebook.title
+                group.attrs["title"] = _plain_text(notebook.title)
                 group.attrs["created_utc"] = notebook.created_utc
                 group.attrs["modified_utc"] = notebook.modified_utc
                 group.create_dataset(
                     "text",
-                    data=notebook.text,
+                    data=_plain_text(notebook.text),
                     dtype=_TEXT_DTYPE,
                 )
 
             folders_group = h5.create_group("folders", track_order=True)
             for folder in experiment.folders():
                 group = folders_group.create_group(folder.folder_id)
-                group.attrs["name"] = folder.name
+                group.attrs["name"] = _plain_text(folder.name)
                 group.attrs["parent_id"] = folder.parent_id or ""
                 if folder.note:
-                    group.attrs["note"] = folder.note
+                    group.attrs["note"] = _plain_text(folder.note)
 
             items_group = h5.create_group("datasets", track_order=True)
             for item in experiment.items():
                 check_cancelled()
                 group = items_group.create_group(item.item_id)
-                group.attrs["name"] = item.name
+                group.attrs["name"] = _plain_text(item.name)
                 group.attrs["parent_id"] = item.parent_id
-                group.attrs["kind"] = item.kind
+                group.attrs["kind"] = _plain_text(item.kind)
                 group.attrs["added_utc"] = item.added_utc
                 group.attrs["modified_utc"] = item.modified_utc
                 if item.profile is not None:
@@ -438,6 +498,7 @@ def save_experiment_hdf5(
                         check=check_cancelled,
                     )
         check_cancelled()
+        _keep_permissions(destination, temporary)
         os.replace(temporary, destination)
     except BaseException:
         temporary.unlink(missing_ok=True)

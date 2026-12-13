@@ -194,6 +194,23 @@ class ExperimentTests(unittest.TestCase):
         restored.stack.data[:] = 7.0
         np.testing.assert_array_equal(backup.stack.data, 1.0)
 
+    def test_restore_gives_back_the_whole_dataset_as_it_was(self) -> None:
+        # Made 4D since its backup, a stack got it back in one chunk only,
+        # and the backup was deleted.
+        stack = ImageStack(np.arange(24.0).reshape(2, 3, 4), name="img")
+        chunks = ImageStack(np.arange(48.0).reshape(2, 2, 3, 4), name="img")
+        for before, since in ((stack, chunks), (chunks, stack)):
+            with self.subTest(before=before.data.shape):
+                experiment = Experiment()
+                item = experiment.add_stack(before)
+                experiment.create_backup(item.item_id)
+                experiment.update_stack(item.item_id, since.owned_copy(), whole=True)
+                self.assertEqual(item.full_stack.data.shape, since.data.shape)
+                experiment.restore_from_backup(item.item_id)
+                np.testing.assert_array_equal(item.full_stack.data, before.data)
+                np.testing.assert_array_equal(item.original_stack.data, before.data)
+                self.assertEqual(len(experiment.items()), 1)
+
     def test_backup_reuses_one_preserved_pixel_buffer(self) -> None:
         experiment = Experiment()
         source = experiment.add_stack(self._stack("raw", 1.0))

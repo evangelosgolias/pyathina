@@ -54,7 +54,7 @@ FERMI = "Fermi edge"
 TYPED = "Typed energy"
 SETTINGS_PREFIX = "calibrate/"
 TABLE_HINT = "From athina's XPS table; type another value if your lab uses one."
-NO_FIT_LINE = "No peak in the fit: add one and run the fit"
+NO_FIT_LINE = "No fitted peak: add a peak and run the fit first"
 # Process ▾ > Calibrate energy… moves a dataset's energy axis only.
 DATASET_ONLY = (
     "Here the dataset's energy axis moves (and the open fits of it); "

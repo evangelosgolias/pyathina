@@ -25,10 +25,12 @@ from PyQt6.QtWidgets import (
 from scipy.ndimage import gaussian_filter1d
 from scipy.special import wofz
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.models import fit_unit
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
+from pyathina.ui_features import CompactDoubleSpinBox
 
 
 XAS_L23_BASELINE_TYPE = "XAS L2,3"
@@ -103,6 +105,19 @@ def _unique_sorted_nodes(nodes: Iterable[tuple[float, float]]) -> np.ndarray:
     return np.column_stack((unique_x, unique_y)).astype(np.float64)
 
 
+def _polynomial(x, y, degree: int) -> np.polynomial.Polynomial:
+    """The least-squares polynomial, fitted with x moved and scaled to −1 … 1:
+    on energies of 700 eV and more the rounding of their powers spoiled it
+    from order 5 to 7 on. Evaluate this, not the coefficients."""
+    return np.polynomial.Polynomial.fit(x, y, degree)
+
+
+def _coefficients(polynomial: np.polynomial.Polynomial) -> np.ndarray:
+    """The coefficients for x itself, the highest power first."""
+    found = polynomial.convert().coef  # without zeros at its end
+    return np.pad(found, (0, polynomial.coef.size - found.size))[::-1]
+
+
 def interpolate_baseline(
     x,
     nodes: Iterable[tuple[float, float]],
@@ -126,8 +141,7 @@ def interpolate_baseline(
         fit_degree = min(max(0, int(degree)), node_x.size - 1)
         if fit_degree == 0:
             return np.full(x_values.shape, float(np.mean(node_y)))
-        coeffs = np.polyfit(node_x, node_y, fit_degree)
-        return np.polyval(coeffs, x_values).astype(np.float64)
+        return _polynomial(node_x, node_y, fit_degree)(x_values)
     if mode == "linear" or node_x.size < 3:
         return np.interp(
             x_values,
@@ -301,7 +315,7 @@ def _model_values(kind: str, t, *coef) -> np.ndarray:
         half = _safe_width(coef[3])
         numerator = x_positive**hill
         return coef[0] + (coef[1] - coef[0]) * (
-            numerator / (1.0 + numerator + half**hill)
+            numerator / (numerator + half**hill)
         )
     if kind == "power":
         return coef[0] + coef[1] * np.clip(t_values, 1e-9, None) ** coef[2]
@@ -382,7 +396,8 @@ def _initial_fit_guess(kind: str, x, y) -> tuple[np.ndarray, tuple[np.ndarray, n
     if kind == "dblexp_peak":
         return np.array([low, amplitude, 0.08, 0.25, center]), None
     if kind == "hillequation":
-        return np.array([low, high, 2.0, 0.5]), None
+        half = float(xs[int(np.nanargmin(np.abs(ys - 0.5 * (low + high))))])
+        return np.array([low, high, 2.0, max(half, 0.05)]), None
     if kind == "power":
         return np.array([low, amplitude, 1.0]), None
     if kind == "log":
@@ -403,6 +418,23 @@ def _initial_fit_guess(kind: str, x, y) -> tuple[np.ndarray, tuple[np.ndarray, n
     return np.array([median]), None
 
 
+# The coefficients in the unit of y; in the other models the first two.
+_Y_COEFFICIENTS = {XAS_L23_BASELINE_TYPE: (0, 1, 2), "dblexp": (0, 1, 3)}
+
+
+def _fit_coefficients(model, kind: str, x, y, p0, bounds, *, maxfev: int) -> np.ndarray:
+    """``curve_fit`` of ``model``, in a unit of the data's own size."""
+    from scipy.optimize import curve_fit
+    unit = fit_unit(y)
+    units = np.ones(len(p0))
+    units[list(_Y_COEFFICIENTS.get(kind, (0, 1)))] = unit
+    low, high = bounds if bounds is not None else (-np.inf, np.inf)
+    coeffs, _cov = curve_fit(
+        model, x, y / unit, p0=p0 / units, bounds=(low / units, high / units), maxfev=maxfev
+    )
+    return coeffs * units
+
+
 def _fit_model_baseline(
     x,
     y,
@@ -413,7 +445,6 @@ def _fit_model_baseline(
     smoothing: float = 0.0,
 ) -> tuple[np.ndarray, dict]:
     from scipy.interpolate import UnivariateSpline
-    from scipy.optimize import curve_fit
     x_values = np.asarray(x, dtype=np.float64)
     y_values = np.asarray(y, dtype=np.float64)
     fit_mask = np.isfinite(x_values) & np.isfinite(y_values)
@@ -465,15 +496,17 @@ def _fit_model_baseline(
 
     p0, bounds = _initial_fit_guess(kind, t_fit, y_fit)
     fit_func = lambda values, *coef: _model_values(kind, values, *coef)
-    try:
-        coeffs, _cov = curve_fit(
-            fit_func,
-            t_fit,
-            y_fit,
-            p0=p0,
-            bounds=bounds if bounds is not None else (-np.inf, np.inf),
-            maxfev=20000,
+    if kind in {"exp", "power", "hillequation"}:
+        # These rise or fall; the fit does not find the way from one to the
+        # other. Of both starts the one nearer to the data.
+        first, second = p0[:2]
+        ends = [second, first] if kind == "hillequation" else [first + second, -second]
+        p0 = min(
+            (p0, np.concatenate([ends, p0[2:]])),
+            key=lambda start: float(np.sum((fit_func(t_fit, *start) - y_fit) ** 2)),
         )
+    try:
+        coeffs = _fit_coefficients(fit_func, kind, t_fit, y_fit, p0, bounds, maxfev=20000)
     except Exception as exc:
         LOGGER.debug(
             "Model baseline fit failed for %s; using initial guess.",
@@ -556,10 +589,11 @@ def hull_baseline(
         )
         arc_all = float(depth) * ((x_values - xs[0]) ** 2) / ((span / 2.0) ** 2)
         baseline = baseline - arc_all
+    rising = np.argsort(x_values, kind="stable")  # np.interp needs it so
     nodes = np.column_stack(
         (
             hull_x,
-            ys[indices] if spline else np.interp(hull_x, x_values, baseline),
+            ys[indices] if spline else np.interp(hull_x, x_values[rising], baseline[rising]),
         )
     )
     return np.asarray(baseline, dtype=np.float64), nodes.astype(np.float64)
@@ -626,6 +660,7 @@ def automatic_fit_baseline(
             pass
 
     iterations = max(1, min(int(iterations), 100))
+    unchanged = 1e-10 * min(1.0, fit_unit(y_values[fit_mask]))
     previous_changed: int | None = None
     baseline = np.full(y_values.shape, np.nan, dtype=np.float64)
     fit_details: dict = {}
@@ -650,7 +685,7 @@ def automatic_fit_baseline(
             offset = max(0.0, factor * float(np.nanmax(residual[fit_mask])))
             updated = np.where(working - offset > baseline, baseline, working)
         updated[~fit_mask] = working[~fit_mask]
-        changed = int(np.count_nonzero(np.abs(updated[fit_mask] - working[fit_mask]) > 1e-10))
+        changed = int(np.count_nonzero(np.abs(updated[fit_mask] - working[fit_mask]) > unchanged))
         working = updated
         used_iterations = index + 1
         if index > 12 and previous_changed is not None:
@@ -693,6 +728,7 @@ class BaselineSubtractionWindow(QMainWindow):
         self._x_label = str(x_label or "x")
         self._y_label = str(y_label or "Signal")
         self._nodes = np.empty((0, 2), dtype=np.float64)
+        self._added_nodes: list[tuple[float, float]] = []  # by clicks, the last at the end
         self._node_items: list[pg.TargetItem] = []
         self._mask_regions: list[pg.LinearRegionItem] = []
         self._baseline = np.full(self._y.shape, np.nan, dtype=np.float64)
@@ -811,11 +847,16 @@ class BaselineSubtractionWindow(QMainWindow):
         self.spin_auto_smoothing.setRange(0.0, 32767.0)
         self.spin_auto_smoothing.setDecimals(2)
         self.spin_auto_smoothing.setValue(0.0)
-        self.spin_auto_depth = QDoubleSpinBox()
+        self.spin_auto_depth = CompactDoubleSpinBox()
         self.spin_auto_depth.setRange(-1.0e12, 1.0e12)
-        self.spin_auto_depth.setDecimals(6)
+        # Room for a spectrum in A: with six decimals no depth was one.
+        self.spin_auto_depth.setDecimals(18)
         self.spin_auto_depth.setValue(0.0)
-        self.spin_auto_depth.setSingleStep(1.0)
+        finite = self._y[np.isfinite(self._y)]
+        spread = float(np.ptp(finite)) if finite.size else 0.0
+        self.spin_auto_depth.setSingleStep(
+            1.0 if spread == 0.0 or spread >= 10.0 else 10.0 ** (np.floor(np.log10(spread)) - 1.0)
+        )
         self.spin_auto_depth.setToolTip(
             "Arc hull: how far the baseline may bend towards the data between "
             "its ends, in the data's units. Above 0 for peaks, below 0 for "
@@ -1349,9 +1390,9 @@ class BaselineSubtractionWindow(QMainWindow):
                 max(0, int(self.spin_manual_degree.value())),
                 nodes.shape[0] - 1,
             )
-            coeffs = np.polyfit(nodes[:, 0], nodes[:, 1], degree)
-            return np.polyval(coeffs, x_values), {
-                "coefficients": coeffs.tolist(),
+            polynomial = _polynomial(nodes[:, 0], nodes[:, 1], degree)
+            return polynomial(x_values), {
+                "coefficients": _coefficients(polynomial).tolist(),
                 "nodes": nodes.tolist(),
             }
         if fit_type == "gauss":
@@ -1437,9 +1478,11 @@ class BaselineSubtractionWindow(QMainWindow):
         if fit_type == "poly":
             degree = max(0, int(self.spin_manual_degree.value()))
             if nodes.shape[0] >= degree + 1:
-                coeffs = np.polyfit(nodes[:, 0], nodes[:, 1], degree)
+                coeffs = _coefficients(_polynomial(nodes[:, 0], nodes[:, 1], degree))
             else:
-                coeffs = np.polyfit(finite_x, finite_y, min(degree, finite_x.size - 1))
+                coeffs = _coefficients(
+                    _polynomial(finite_x, finite_y, min(degree, finite_x.size - 1))
+                )
                 if coeffs.size < degree + 1:
                     coeffs = np.pad(coeffs, (degree + 1 - coeffs.size, 0))
             return np.asarray(coeffs, dtype=np.float64), None
@@ -1565,7 +1608,6 @@ class BaselineSubtractionWindow(QMainWindow):
         raise ValueError(f"Unsupported manual baseline type: {fit_type}")
 
     def _fit_manual_baseline(self) -> None:
-        from scipy.optimize import curve_fit
         self._clear_manual_fit()
         fit_type = str(self.cmb_manual_type.currentText())
         nodes = _unique_sorted_nodes(self._nodes)
@@ -1588,6 +1630,7 @@ class BaselineSubtractionWindow(QMainWindow):
                 y_fit,
             )
             details["initial_coefficients"] = p0.tolist()
+            polynomial = None
             if fit_type == "constant":
                 coeffs = np.array([float(np.nanmedian(y_fit))], dtype=np.float64)
             elif fit_type == "line":
@@ -1598,7 +1641,8 @@ class BaselineSubtractionWindow(QMainWindow):
                     max(0, int(self.spin_manual_degree.value())),
                     max(0, x_fit.size - 1),
                 )
-                coeffs = np.asarray(np.polyfit(x_fit, y_fit, degree), dtype=np.float64)
+                polynomial = _polynomial(x_fit, y_fit, degree)
+                coeffs = _coefficients(polynomial)
             else:
                 if x_fit.size < p0.size:
                     raise ValueError(
@@ -1611,15 +1655,13 @@ class BaselineSubtractionWindow(QMainWindow):
                         *coef,
                     )
                 )
-                coeffs, _cov = curve_fit(
-                    fit_func,
-                    x_fit,
-                    y_fit,
-                    p0=p0,
-                    bounds=bounds if bounds is not None else (-np.inf, np.inf),
-                    maxfev=30000,
+                coeffs = _fit_coefficients(
+                    fit_func, fit_type, x_fit, y_fit, p0, bounds, maxfev=30000
                 )
-            baseline = self._manual_model_values(fit_type, self._x, *coeffs)
+            baseline = (
+                self._manual_model_values(fit_type, self._x, *coeffs)
+                if polynomial is None else polynomial(self._x)
+            )
             if not np.all(np.isfinite(baseline)):
                 raise ValueError(f"{fit_type} fit produced non-finite values.")
             details["coefficients"] = np.asarray(coeffs, dtype=np.float64).tolist()
@@ -1759,7 +1801,11 @@ class BaselineSubtractionWindow(QMainWindow):
             return
         position = target_item.pos()
         self._clear_manual_fit()
+        before = tuple(self._nodes[index])
         self._nodes[index, :] = [float(position.x()), float(position.y())]
+        self._added_nodes = [
+            tuple(self._nodes[index]) if node == before else node for node in self._added_nodes
+        ]
         if deferred:
             self._schedule_baseline_refresh(rebuild_nodes=False)
         else:
@@ -1785,6 +1831,7 @@ class BaselineSubtractionWindow(QMainWindow):
                 np.array([[float(point.x()), float(point.y())]], dtype=np.float64),
             ]
         )
+        self._added_nodes.append(tuple(self._nodes[-1]))
         self._nodes = _unique_sorted_nodes(self._nodes)
         if (
             self._current_mode() == "manual"
@@ -1815,7 +1862,11 @@ class BaselineSubtractionWindow(QMainWindow):
         if self._nodes.shape[0] <= 2:
             return
         self._clear_manual_fit()
-        self._nodes = self._nodes[:-1, :]
+        nodes = [tuple(node) for node in self._nodes]
+        while self._added_nodes and self._added_nodes[-1] not in nodes:
+            self._added_nodes.pop()  # removed since, or other nodes made
+        nodes.remove(self._added_nodes.pop() if self._added_nodes else nodes[-1])
+        self._nodes = np.array(nodes, dtype=np.float64)
         self._refresh_baseline(rebuild_nodes=True)
 
     def _add_mask_region(self) -> None:
@@ -1923,7 +1974,14 @@ class BaselineSubtractionWindow(QMainWindow):
         result[mask] = values[mask]
         return result
 
+    def _finish_refresh(self) -> None:
+        """Draw a change made just before now: its result is saved."""
+        if self._baseline_refresh_timer.isActive():
+            self._baseline_refresh_timer.stop()
+            self._run_scheduled_baseline_refresh()
+
     def _emit_subtracted(self) -> None:
+        self._finish_refresh()
         corrected = self._subrange_output_values(self._y - self._baseline)
         self.result_ready.emit(
             self._x.copy(),
@@ -1933,6 +1991,7 @@ class BaselineSubtractionWindow(QMainWindow):
         )
 
     def _emit_baseline(self) -> None:
+        self._finish_refresh()
         self.result_ready.emit(
             self._x.copy(),
             self._baseline.copy(),

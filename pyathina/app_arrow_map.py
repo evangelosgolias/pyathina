@@ -427,14 +427,18 @@ class ArrowMapMixin:
         if complex_data.is_complex(angle.stack.data):
             raise ValueError(f"'{angle.name}' holds complex values: extract its phase first.")
         degrees = to_degrees(
-            angle.stack.data[self._arrow_map_layer(angle, window)], self._arrow_map_unit(angle)
+            angle.stack.along(window.stack).data[self._arrow_map_layer(angle, window)],
+            self._arrow_map_unit(angle),
         )
         weight = None
         if settings.weight_item_id:
             source = self.experiment.get(settings.weight_item_id)
             if source is None or source.stack is None or tuple(source.stack.shape2d) != degrees.shape:
                 raise ValueError("The weight map is gone, or does not have the window's pixels.")
-            weight = np.asarray(source.stack.data[self._arrow_map_layer(source, window)], dtype=np.float64)
+            weight = np.asarray(
+                source.stack.along(window.stack).data[self._arrow_map_layer(source, window)],
+                dtype=np.float64,
+            )
         return block_field(
             degrees,
             period=settings.period,

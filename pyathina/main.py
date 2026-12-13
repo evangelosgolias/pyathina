@@ -16,7 +16,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.app import MainWindow
-from pyathina import app_icon, complex_data, qt_gc, updates
+from pyathina import app_icon, complex_data, number_boxes, ondemand, qt_gc, updates
 from pyathina.diagnostics import configure_logging, install_exception_hooks
 from pyathina.preferences import Preferences
 from pyathina.settings import app_settings, migrate_legacy_names
@@ -97,11 +97,14 @@ def main() -> None:
         pass
     configure_logging()
     install_exception_hooks()
+    if sys.platform.startswith("win"):  # elsewhere they are deleted at once
+        ondemand.remove_left_behind()
     configure_plot_theme()
     app = QApplication(sys.argv)
     app_icon.install(app)  # the owl on athina's windows, Dock and taskbar
     qt_gc.install()  # garbage collection in the GUI thread only
     complex_data.install_cast_guard()  # no imaginary part dropped quietly
+    number_boxes.install(app)  # a comma is the decimal point, buttons see what is typed
     preferences = Preferences.load()
     apply_appearance(
         preferences.appearance,

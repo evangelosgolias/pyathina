@@ -60,7 +60,7 @@ from PyQt6.QtWidgets import (
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, is_flat
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.ui_features import (
@@ -180,7 +180,7 @@ def otsu_threshold(image, bins: int = 256) -> float:
     if values.size == 0:
         return 0.0
     low, high = float(values.min()), float(values.max())
-    if high <= low:
+    if is_flat(low, high):
         return low
     level = _otsu_split(values, low, high, bins)
     few = max(3, values.size // 10000)
@@ -525,6 +525,7 @@ class RGBCompositeWindow(QMainWindow):
         self._codes: np.ndarray | None = None
         self._rgb: np.ndarray | None = None
         self._present: tuple[bool, ...] = (False,) * CHANNELS
+        self._shown_names: list[str] = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(30)
@@ -814,6 +815,25 @@ class RGBCompositeWindow(QMainWindow):
         if current and found < 0:  # the dataset went away
             self._channel_changed(index)
 
+    def experiment_changed(self) -> None:
+        """Datasets were added, renamed or removed, or another experiment is
+        open: the lists offer what there is now, and a map that went away
+        leaves the image (Save made a class map without it, another one than
+        the image shown, or failed)."""
+        for index in range(CHANNELS):
+            self._fill_combo(index)
+        if self.channel_names() != self._shown_names:
+            self.refresh()
+
+    def data_changed(self, item_ids) -> None:
+        """Maps whose values changed in place: Otsu's threshold is worked out
+        again (a map divided by a reference kept the one of before)."""
+        for index, item_id in enumerate(self.channel_ids()):
+            channel = self._channel_image(index) if item_id in item_ids else None
+            if channel is not None and self.rows[index].method.currentData() == "otsu":
+                self._update_threshold(index, channel[2])
+        self.schedule_refresh()
+
     def channel_ids(self) -> list[str]:
         return [str(row.combo.currentData() or "") for row in self.rows]
 
@@ -841,7 +861,13 @@ class RGBCompositeWindow(QMainWindow):
         item = self._item_for(item_id) if item_id else None
         if item is None or item.stack is None:
             return None
-        stack = item.stack
+        # In the rows and columns of the first map, whose axes the image has.
+        first = next(
+            other.stack
+            for other in (self._item_for(key) for key in self.channel_ids() if key)
+            if other is not None and other.stack is not None
+        )
+        stack = item.stack.along(first)
         layer = 0
         if stack.n_images > 1:
             layer = max(0, min(int(self.rows[index].layer.value()), stack.n_images - 1))
@@ -872,20 +898,25 @@ class RGBCompositeWindow(QMainWindow):
         if channel is not None:
             _item, _layer, image = channel
             low, high = auto_levels(image)
+            self._set_steps(row, high - low)
             self._set_spin(row.low, low)
             self._set_spin(row.high, high)
-            self._set_steps(row, high - low)
             self._update_threshold(index, image)
         if refresh:
             self.refresh()
 
     @staticmethod
     def _set_steps(row: _Row, span: float) -> None:
-        """Arrow steps of about a hundredth of the map's range."""
+        """Arrow steps of about a hundredth of the map's range, and decimals
+        that show a millionth of it (currents of 1e-12 A all became 0). Never
+        fewer decimals: they would round a threshold typed for this map."""
         span = abs(float(span))
         step = 10.0 ** np.floor(np.log10(span / 100.0)) if np.isfinite(span) and span > 0 else 1.0
+        decimals = 4 - int(np.floor(np.log10(step)))
         for spin in (row.low, row.high, row.threshold):
             spin.setSingleStep(float(step))
+            with signals_blocked(spin):
+                spin.setDecimals(max(spin.decimals(), decimals))
 
     def _update_layer_widgets(self) -> None:
         shown = [row.layer.maximum() > 0 for row in self.rows]
@@ -924,9 +955,9 @@ class RGBCompositeWindow(QMainWindow):
             if channel is None:
                 continue
             low, high = auto_levels(channel[2])
+            self._set_steps(row, high - low)
             self._set_spin(row.low, low)
             self._set_spin(row.high, high)
-            self._set_steps(row, high - low)
             if row.method.currentData() == "low":
                 self._set_spin(row.threshold, low)
         self.refresh()
@@ -978,7 +1009,8 @@ class RGBCompositeWindow(QMainWindow):
         self._timer.stop()
         channels = self._channels()
         present = tuple(channel is not None for channel in channels)
-        names = class_names(self.channel_names())
+        self._shown_names = self.channel_names()
+        names = class_names(self._shown_names)
         self.lbl_legend.setPixmap(
             legend_pixmap(
                 self.mode, self.palette,

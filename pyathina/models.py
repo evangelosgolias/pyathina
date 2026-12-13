@@ -22,6 +22,102 @@ import numpy as np
 import xarray as xr
 
 
+# A position that came from the screen, or from a start plus a width, is off
+# by rounding (some 1e-13 pixels). Less than this, in pixels, is no difference.
+PIXEL_ROUNDING = 1e-6
+
+
+def physical_memory() -> int | None:
+    """The computer's memory in bytes, or None where it cannot be read."""
+    import psutil  # only where it is needed: athina starts sooner
+
+    try:
+        return int(psutil.virtual_memory().total)
+    except (OSError, RuntimeError):
+        return None
+
+
+def is_flat(low: float, high: float) -> bool:
+    """Whether values from ``low`` to ``high`` are one value up to rounding,
+    as of an image divided by itself or a constant one smoothed. There is
+    nothing to split: numpy makes no histogram of them ("Too many bins for
+    data range")."""
+    return not high - low > 1e-12 * max(abs(low), abs(high))
+
+
+def otsu_border(values: np.ndarray) -> float:
+    """The border between the two classes Otsu's method splits ``values``
+    into (finite ones, not :func:`is_flat`): midway between the largest of
+    the darker and the smallest of the brighter class, so that ``>=`` and
+    ``>`` give the brighter one, ``<=`` and ``<`` the darker one. The centre
+    of the darker class's last bin, as scikit-image returns it, leaves a grey
+    level in the upper half of that bin on the wrong side: a third of the
+    pixels of an image of few counts. Up to 256 grey levels are split between
+    the levels themselves, more of them between the bins of a histogram."""
+    values = np.asarray(values, dtype=np.float64).ravel()
+    levels = np.unique(values[:: 1 + values.size // 5000])
+    if levels.size <= 256:  # in all of them perhaps too, which takes longer to tell
+        levels, counts = np.unique(values, return_counts=True)
+    starts = levels[1:]  # of the brighter class, for every split
+    if levels.size > 256:
+        counts, edges = np.histogram(values, bins=256)
+        levels, starts = 0.5 * (edges[:-1] + edges[1:]), edges[1:-1]
+    darker = np.cumsum(counts, dtype=np.float64)[:-1]
+    brighter = values.size - darker
+    sums = np.cumsum(counts * levels, dtype=np.float64)
+    between = darker * brighter * (sums[:-1] / darker - (sums[-1] - sums[:-1]) / brighter) ** 2
+    return _class_border(values, starts[int(np.argmax(between))])
+
+
+def yen_border(values: np.ndarray) -> float:
+    """The border between the two classes of Yen's method (finite values, not
+    :func:`is_flat`), as :func:`otsu_border` has it: scikit-image returns the
+    centre of the darker class's last bin."""
+    from skimage.filters import threshold_yen
+
+    values = np.asarray(values, dtype=np.float64).ravel()
+    edges = np.histogram_bin_edges(values, bins=256)
+    return _class_border(values, edges[np.searchsorted(edges, threshold_yen(values))])
+
+
+def _class_border(values: np.ndarray, start: float) -> float:
+    """Midway between the largest value below ``start``, where the brighter
+    class begins, and the smallest from there on."""
+    above = values >= start
+    return float(0.5 * (values[~above].max() + values[above].min()))
+
+
+def scanned_oppositely(values, units: str, other_values, other_units: str) -> bool:
+    """Whether two z axes are one quantity scanned in opposite directions
+    (energies up, then down): one unit, ranges that overlap, as many layers,
+    and each running strictly one way. Layers that only have numbers do not
+    tell: someone who turned such a stack (Flip stack) did so to match the
+    other one."""
+    units = str(units).strip()
+    if units != str(other_units).strip() or units in ("", "index"):
+        return False
+    values, other_values = (np.asarray(axis, dtype=np.float64).ravel() for axis in (values, other_values))
+    if values.size != other_values.size or values.size < 2:
+        return False
+    if max(values.min(), other_values.min()) > min(values.max(), other_values.max()):
+        return False  # a kinetic and a binding energy, say, or two edges
+    steps, other_steps = np.diff(values), np.diff(other_values)
+    return bool(
+        np.all(steps > 0) and np.all(other_steps < 0)
+        or np.all(steps < 0) and np.all(other_steps > 0)
+    )
+
+
+def fit_unit(values) -> float:
+    """A unit to fit ``values`` in: their spread (if they are one value, its
+    size), or 1 where that is neither small nor large. The solvers stop at,
+    and step by, absolute numbers of about 1e-8: a spectrum of 1e-10 A came
+    back as it was started, one of 1e9 counts with wrong errors."""
+    low, high = float(np.min(values)), float(np.max(values))
+    spread = max(abs(low), abs(high)) if is_flat(low, high) else high - low
+    return 1.0 if spread == 0.0 or 0.1 <= spread <= 1e6 else spread
+
+
 AXES_3D = ("z", "y", "x")
 AXES_4D = ("t", "z", "y", "x")
 
@@ -47,6 +143,43 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
     first = vals[0] - (mids[0] - vals[0])
     last = vals[-1] + (vals[-1] - mids[-1])
     return np.concatenate([[first], mids, [last]]).astype(np.float64)
+
+
+def is_uneven(coords: np.ndarray) -> bool:
+    """Whether an axis runs one way in uneven steps, as energies with finer
+    steps at an edge do: a point lies more than a fiftieth of a step from its
+    place on an even axis (single precision alone is not exact)."""
+    values = np.asarray(coords, dtype=np.float64)
+    steps = np.diff(values)
+    if steps.size < 2 or not (np.all(steps >= 0.0) or np.all(steps <= 0.0)):
+        return False
+    even = np.linspace(values[0], values[-1], values.size)
+    return bool(np.max(np.abs(values - even)) > 0.02 * np.mean(np.abs(steps)))
+
+
+def even_grid(coords: np.ndarray) -> np.ndarray:
+    """The pixel to show at each point of an evenly spaced grid over an axis:
+    each pixel as it is, but on an uneven axis the one whose cell (between
+    the pixel edges) holds the point. There the grid has four points in the
+    narrowest cell, or as many as a screen can show."""
+    values = np.asarray(coords, dtype=np.float64)
+    if not is_uneven(values):
+        return np.arange(values.size)
+    edges = _coord_edges(values)
+    edges = np.abs(edges - edges[0])
+    cells = np.diff(edges)
+    most = max(2048, 2 * cells.size)
+    count = int(min(np.ceil(4.0 * edges[-1] / np.min(cells[cells > 0.0])), most))
+    points = (np.arange(count) + 0.5) * (edges[-1] / count)
+    return np.clip(np.searchsorted(edges, points, side="right") - 1, 0, cells.size - 1)
+
+
+def _rounded_span(edges: np.ndarray, low: float, high: float) -> tuple[float, float]:
+    """A span from ``low`` to ``high`` as the pixels between ``edges`` count
+    it: an end on a pixel's border is on it up to rounding. x + width came out
+    a hair past the border now and then, and took in one more column."""
+    rounding = PIXEL_ROUNDING * float(np.min(np.abs(np.diff(edges))))
+    return low + rounding, high - rounding
 
 
 def _shape_text(shape) -> str:
@@ -201,16 +334,18 @@ class ImageStack:
         da = self.data_array.copy(deep=deep)
         return ImageStack.from_xarray(da, name=self.name, source_path=self.source_path)
 
-    def owned_copy(self) -> "ImageStack":
+    def owned_copy(self, *, values: np.ndarray | None = None) -> "ImageStack":
         """A copy for a new owner (a dataset, backup or saved snapshot).
 
         Values are copied unless they are read-only, as for a large file
         read on demand: those cannot change, so the copy shares them and
         stays out of memory. Metadata and coordinates are always copied.
+        ``values``: a copy of this stack's values made already, to use.
         """
-        values = np.asarray(self.data)
-        if values.flags.writeable:
-            return self.copy(deep=True)
+        if values is None:
+            values = np.asarray(self.data)
+            if values.flags.writeable:
+                return self.copy(deep=True)
         da = self.data_array
         data_array = xr.DataArray(
             values,
@@ -232,12 +367,18 @@ class ImageStack:
         new_da = self.data_array.isel(z=keep)
         return ImageStack.from_xarray(new_da, name=self.name, source_path=self.source_path)
 
-    def along(self, other: "ImageStack") -> "ImageStack":
+    def along(self, other: "ImageStack", *, layers: bool = False) -> "ImageStack":
         """This stack with rows and columns in the order of ``other``'s axes,
         to put their values together point by point: an axis that runs the
         other way (from high to low) is turned round, values and
-        coordinates."""
+        coordinates. With ``layers`` the layers too, where the two were
+        scanned in opposite directions (:func:`scanned_oppositely`); in any
+        other case they stay in their order."""
         turned = {}
+        if layers and scanned_oppositely(
+            self.z_coords, self.axis_units("z"), other.z_coords, other.axis_units("z")
+        ):
+            turned["z"] = slice(None, None, -1)
         for axis in ("y", "x"):
             mine, theirs = (stack.data_array.coords[axis].values for stack in (self, other))
             if min(mine.size, theirs.size) > 1 and (mine[-1] < mine[0]) != (theirs[-1] < theirs[0]):
@@ -470,7 +611,7 @@ class ImageStack:
                     f"images and {first.name} {_shape_text(first.data.shape)}: "
                     "chunks must have one size."
                 )
-        values = np.stack([np.asarray(stack.along(first).data) for stack in stacks])
+        values = np.stack([np.asarray(stack.along(first, layers=True).data) for stack in stacks])
         count = len(stacks)
         if t_values is None:
             t_array = np.arange(count, dtype=np.float64)
@@ -517,10 +658,14 @@ class ImageStack:
         unit = self.axis_units(axis)
         return f"{base} ({unit})" if unit else base
 
-    def distance_label(self) -> str:
+    def distance_units(self) -> str:
+        """The unit of distances on the images: that of x and y, or none when
+        they differ (a plane profile's µm and eV)."""
         x_unit = self.axis_units("x")
-        y_unit = self.axis_units("y")
-        unit = x_unit if x_unit == y_unit else x_unit or y_unit
+        return x_unit if x_unit == self.axis_units("y") else ""
+
+    def distance_label(self) -> str:
+        unit = self.distance_units()
         return f"distance ({unit})" if unit else "distance"
 
     def axis_edges(self, axis: str) -> np.ndarray:
@@ -586,6 +731,7 @@ class ImageStack:
         descending = bool(edges[0] > edges[-1])
         if descending:
             edges = edges[::-1]
+        low, high = _rounded_span(edges, low, high)
 
         data_low = float(edges[0])
         data_high = float(edges[-1])
@@ -622,6 +768,33 @@ class ImageStack:
         return (
             (self.coord_to_pixel_float_extrapolated("x", x0), self.coord_to_pixel_float_extrapolated("y", y0)),
             (self.coord_to_pixel_float_extrapolated("x", x1), self.coord_to_pixel_float_extrapolated("y", y1)),
+        )
+
+    def line_samples_px(
+        self,
+        start_xy: tuple[float, float],
+        end_xy: tuple[float, float],
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """The pixels (x, y) at which a line is sampled on an image with an
+        uneven axis: evenly spaced in the axes' units, as line_distance_axis
+        has them, by the finest step. None on even axes, where samples evenly
+        spaced in pixels are that too."""
+        if not (is_uneven(self.x_coords) or is_uneven(self.y_coords)):
+            return None
+        (x0, y0), (x1, y1) = start_xy, end_xy
+        step_x, step_y = (
+            np.min(steps, initial=np.inf, where=steps > 0.0)
+            for steps in (np.abs(np.diff(self.x_coords)), np.abs(np.diff(self.y_coords)))
+        )
+        pixels = float(np.hypot((x1 - x0) / step_x, (y1 - y0) / step_y))
+        # A few fast frames in a long scan would ask for millions.
+        count = int(min(max(np.ceil(pixels - PIXEL_ROUNDING), 1.0), 4095.0)) + 1
+        return tuple(
+            np.array([
+                self.coord_to_pixel_float_extrapolated(axis, value)
+                for value in np.linspace(start, end, count)
+            ])
+            for axis, start, end in (("x", x0, x1), ("y", y0, y1))
         )
 
     def line_distance_axis(

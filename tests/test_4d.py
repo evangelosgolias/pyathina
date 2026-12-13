@@ -6,6 +6,7 @@ import gc
 import os
 import struct
 import tempfile
+import time
 import unittest
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
@@ -22,14 +23,17 @@ use_isolated_settings()
 import h5py
 import numpy as np
 import tifffile
-from PyQt6.QtWidgets import QInputDialog
+from PyQt6.QtCore import QPointF, QRectF
+from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox
 
 from pyathina import chunks, ondemand
+from pyathina.chunks import ChunkRunCancelled
 from pyathina.experiment import Experiment
 from pyathina.hdf5_parallel import read_array, write_compressed
 from pyathina.image_operations import layer_images, layer_labels, reverse_stack
 from pyathina.io import _file_holds_4d, choose_h5_dataset, load_stack_auto, load_stacks_from_files
 from pyathina.models import ImageStack
+from pyathina.processing import translation_transform_from_shift
 from pyathina.project_io import (
     PROJECT_VERSION,
     PROJECT_VERSION_4D,
@@ -207,6 +211,18 @@ class FileTests(unittest.TestCase):
             gc.collect()
         self.assertEqual(sorted(p.name for p in self.directory.iterdir()), ["data.h5"])
 
+    def test_files_a_crash_left_are_deleted_at_the_next_start(self) -> None:
+        # On Windows (2026-12-13): over a gigabyte each, they stayed.
+        old, new, other = (self.directory / name for name in (
+            "pyathina-4d-old.bin", "pyathina-4d-new.bin", "other-4d-old.bin"
+        ))
+        for path in (old, new, other):
+            path.write_bytes(b"values")
+        for path in (old, other):
+            os.utime(path, (time.time() - 2 * 86400,) * 2)
+        self.assertEqual(ondemand.remove_left_behind(), 1)
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir()), ["other-4d-old.bin", "pyathina-4d-new.bin"])
+
     def test_on_demand_data_are_shared_not_copied(self) -> None:
         path = self.directory / "data.npy"
         np.save(path, hyper())
@@ -220,6 +236,45 @@ class FileTests(unittest.TestCase):
         item.stack = ImageStack(np.zeros((4, 5, 6), np.float32))  # a tool result
         self.assertFalse(ondemand.is_on_demand(item.full_stack.data))
         np.testing.assert_array_equal(item.original_stack.data, hyper())
+
+    def test_a_saved_original_keeps_its_own_scale(self) -> None:
+        # With its values shared, as data read on demand have them, a saved
+        # original took the scale and metadata of its dataset (2026-12-13).
+        path = self.directory / "data.npy"
+        np.save(path, hyper())
+        for limit in ("1", None):  # on demand; in memory
+            if limit is None:
+                os.environ.pop("PYATHINA_ON_DEMAND_BYTES", None)
+            else:
+                os.environ["PYATHINA_ON_DEMAND_BYTES"] = limit
+            with self.subTest(on_demand=limit is not None):
+                experiment = Experiment()
+                item = experiment.add_stack(load_stack_auto(path))
+                values = item.full_stack.data
+                scaled = item.full_stack.data_array.assign_coords(x=np.arange(6) * 0.5)
+                scaled.attrs["note"] = "scaled"
+                item.full_stack = ImageStack.from_xarray(scaled, name="scaled")
+                item.original_stack = ImageStack.from_xarray(
+                    item.original_stack.data_array.copy(deep=False, data=values), name="original"
+                )
+                saved = save_experiment_hdf5(experiment, self.directory / "saved.h5")
+                for copy in (
+                    experiment.snapshot().get(item.item_id),
+                    experiment.snapshot(copy_arrays=False).get(item.item_id),
+                    load_experiment_hdf5(saved).get(item.item_id),
+                ):
+                    np.testing.assert_array_equal(copy.full_stack.x_coords, np.arange(6) * 0.5)
+                    np.testing.assert_array_equal(copy.original_stack.x_coords, np.arange(6))
+                    self.assertEqual(copy.full_stack.data_array.attrs.get("note"), "scaled")
+                    self.assertNotIn("note", copy.original_stack.data_array.attrs)
+                    np.testing.assert_array_equal(copy.original_stack.data, hyper())
+                # One copy of the values for both.
+                copy = experiment.snapshot().get(item.item_id)
+                self.assertTrue(np.shares_memory(copy.full_stack.data, copy.original_stack.data))
+                self.assertEqual(
+                    np.shares_memory(copy.full_stack.data, values), limit is not None
+                )
+                del item, values, scaled, copy, experiment
 
     def test_small_numpy_files_are_copied(self) -> None:
         path = self.directory / "small.npy"
@@ -305,7 +360,8 @@ class FileTests(unittest.TestCase):
             dataset.attrs["IGORWaveScaling"] = [
                 [0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [10.0, 700.0], [0.5, 2.0],
             ]
-            dataset.attrs["IGORWaveUnits"] = ["um", "um", "eV", "s"]
+            # The data units first (see test_igor_io).
+            dataset.attrs["IGORWaveUnits"] = ["ct", "um", "um", "eV", "s"]
         item = load_h5xp_experiment(path).items()[0]
         np.testing.assert_array_equal(item.full_stack.data, wave.transpose(3, 2, 1, 0))
         np.testing.assert_allclose(item.full_stack.t_coords, [2.0, 2.5, 3.0, 3.5, 4.0])
@@ -351,9 +407,13 @@ class FileTests(unittest.TestCase):
 
     def test_tiff_with_four_axes_but_no_time_is_refused(self) -> None:
         path = self.directory / "channels.tif"
-        tifffile.imwrite(path, hyper(nt=4, nz=2), imagej=True, metadata={"axes": "ZCYX"})
-        with self.assertRaisesRegex(ValueError, "no time axis"):
-            load_stack_auto(path)
+        # Three channels were taken for colours, and mixed into gray images.
+        for channels, axes in ((2, "ZCYX"), (3, "ZCYX"), (3, "TCYX")):
+            tifffile.imwrite(
+                path, hyper(nt=4, nz=channels), imagej=True, metadata={"axes": axes}
+            )
+            with self.assertRaisesRegex(ValueError, f"axes {axes}.* no time axis with slices"):
+                load_stack_auto(path)
         # A time series of colour stacks is 4D once the colours are gray.
         colour = self.directory / "colour.tif"
         rgb = np.random.default_rng(1).integers(0, 255, (3, 2, 5, 6, 3), dtype=np.uint8)
@@ -668,6 +728,148 @@ class AppTests(MainWindowTestCase):
         )
         np.testing.assert_array_equal(result.data, hyper()[:, :2])
 
+    def _add(self, values, name, chunk=0, all_chunks=False):
+        item = self.window.experiment.get(
+            self.window.add_stack_to_experiment(ImageStack(np.asarray(values, dtype=float), name=name))
+        )
+        if item.is_4d:
+            self.window.set_item_chunk(item.item_id, chunk)
+            self.window.set_item_all_chunks(item.item_id, all_chunks)
+        return item
+
+    def _made(self, command):
+        """The dataset a command makes, and the last step of its history."""
+        before = {item.item_id for item in self.window.experiment.items()}
+        command()
+        [made] = [item for item in self.window.experiment.items() if item.item_id not in before]
+        return made.full_stack.data, made.full_stack.data_array.attrs["pyathina_image_operations"][-1]
+
+    def _of_two(self, first, second, command, dialog):
+        with (
+            patch.object(self.window.workspace, "selected_item_ids", return_value=[first.item_id, second.item_id]),
+            patch(f"pyathina.app.{dialog}") as made,
+        ):
+            made.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            made.return_value.source_ids.return_value = (first.item_id, second.item_id)
+            made.return_value.expression.return_value = "w1/w2"
+            return self._made(command)
+
+    def _normalised(self, item, reference, command):
+        self.window.display_experiment_item(item.item_id)
+        self.window._set_active_window(item.item_id)
+        with (
+            patch.object(self.window, "_selected_single_reference_item", return_value=reference),
+            patch("pyathina.app.QInputDialog.getText", return_value=("", True)),
+        ):
+            return self._made(command)
+
+    def test_a_4d_reference_gives_each_chunk_its_own(self) -> None:
+        # Every chunk was divided by the chunk the reference showed.
+        signal = hyper().astype(float) + 1.0
+        factor = np.arange(2.0, 5.0)[:, None, None, None]  # 2, 3 and 4 in the chunks
+        by_stack = self.window.normalize_active_stack_by_stack
+        run = self._add(signal, "run", chunk=2, all_chunks=True)
+        data, record = self._normalised(run, self._add(signal / factor, "i0", chunk=1), by_stack)
+        np.testing.assert_allclose(data, factor * np.ones_like(signal))
+        self.assertEqual((record["chunks"], record["reference"]["chunks"]), ("all", "all"))
+        # By one layer of its own, each chunk takes its own layer.
+        with patch("pyathina.app.parse_reference_layers", return_value=0):
+            data, _record = self._normalised(run, run, by_stack)
+        np.testing.assert_allclose(data, signal / signal[:, :1])
+        images = self._add(np.broadcast_to(factor, (3, 1, 5, 6)), "flat", chunk=1)
+        data, record = self._normalised(run, images, self.window.normalize_active_stack_by_image)
+        np.testing.assert_allclose(data, signal / factor)
+        self.assertEqual(record["reference"]["chunks"], "all")
+        # Another number of chunks: the chunk shown serves all. One chunk: so too.
+        two = self._add(signal[:2] / factor[:2], "two", chunk=1)
+        data, record = self._normalised(run, two, by_stack)
+        np.testing.assert_allclose(data, signal / (signal[1] / 3.0))
+        self.assertEqual((record["chunks"], record["reference"]["chunks"]), ("all", [1]))
+        self.window.set_item_all_chunks(run.item_id, False)
+        data, record = self._normalised(run, two, by_stack)
+        np.testing.assert_allclose(data, signal[2] / (signal[1] / 3.0))
+        self.assertEqual((record["chunks"], record["reference"]["chunks"]), ([2], [1]))
+
+    def test_xmcd_and_calculate_chunk_by_chunk(self) -> None:
+        # They took the chunks shown only, whatever All chunks said.
+        signal = hyper().astype(float) + 1.0
+        factor = np.arange(2.0, 5.0)[:, None, None, None] * np.ones_like(signal)
+        plus = self._add(signal, "plus", chunk=2, all_chunks=True)
+        minus = self._add(signal / factor, "minus", chunk=1)
+
+        def xmcd(first, second):
+            return self._of_two(first, second, self.window.calculate_selected_xmcd, "XMCDSourceDialog")
+
+        def ratio(first, second):
+            return self._of_two(
+                first, second, self.window.calculate_selected_image_expression, "ImageCalculationDialog"
+            )
+
+        data, record = xmcd(plus, minus)
+        np.testing.assert_allclose(data, (factor - 1) / (factor + 1))
+        self.assertEqual([record["sources"][name]["chunks"] for name in ("w1", "w2")], ["all", "all"])
+        np.testing.assert_allclose(ratio(plus, minus)[0], factor)
+        # All chunks on for w2, or a w1 without chunks, which serves all.
+        np.testing.assert_allclose(ratio(minus, plus)[0], 1 / factor)
+        one = self._add(signal[0], "one")
+        np.testing.assert_allclose(ratio(one, plus)[0], signal[0] / signal)
+        data, record = ratio(plus, one)
+        np.testing.assert_allclose(data, signal / signal[0])
+        self.assertNotIn("chunks", record["sources"]["w2"])
+        # All chunks off: the two chunks shown, as the record says.
+        self.window.set_item_all_chunks(plus.item_id, False)
+        data, record = ratio(plus, minus)
+        np.testing.assert_allclose(data, signal[2] / (signal[1] / 3.0))
+        self.assertEqual([record["sources"][name]["chunks"] for name in ("w1", "w2")], [[2], [1]])
+
+    def test_saved_and_manual_drift_of_all_chunks(self) -> None:
+        # Both moved the layers of the chunk shown only.
+        def moved(stack):  # layer 1 one row down, two columns to the right
+            result = np.array(stack)
+            result[..., 1, 1:, 2:] = stack[..., 1, :-1, :-2]
+            return result[..., 1:, 2:]
+
+        source = self._add(np.zeros((4, 5, 6)), "corrections")
+        shifts = [(0.0, 0.0), (1.0, 2.0), (0.0, 0.0), (0.0, 0.0)]
+        source.stack.data_array.attrs["pyathina_saved_drift_corrections"] = {
+            "version": 2, "method": "correlation", "source_shape": [4, 5, 6], "models": ["translation"] * 4,
+            "shifts_yx": shifts, "transforms": [translation_transform_from_shift(shift).tolist() for shift in shifts],
+        }
+
+        def apply_saved(item, display):
+            with patch.object(self.window, "_selected_saved_drift_source", return_value=source):
+                self.window.apply_selected_saved_drift()
+
+        def move_by_hand(item, display):
+            self.window._apply_manual_drift_shifts(
+                item, display, {1: (1.0, 2.0)}, operation="manual_drift", details={}, crosshair_target=(1.0, 1.0)
+            )
+
+        values = hyper().astype(float)
+        for command in (apply_saved, move_by_hand):
+            for whole in (False, True):
+                for every in (True, False):
+                    with self.subTest(command=command.__name__, whole=whole, every=every):
+                        self.window.processing.chk_whole_pixels.setChecked(whole)
+                        item = self._add(values, "run", chunk=2, all_chunks=every)
+                        self.window.display_experiment_item(item.item_id)
+                        self.window._set_active_window(item.item_id)
+                        display = self.window.stack_display_windows[item.item_id]
+                        stopped = ChunkRunCancelled("Cancelled after 1 of 3 chunks; run is unchanged.")
+                        if every:
+                            with patch.object(self.window, "_map_chunks_with_progress", side_effect=stopped):
+                                command(item, display)
+                            np.testing.assert_array_equal(item.full_stack.data, values)
+                            self.assertIsNone(self.window.experiment.backup_for(item.item_id))
+                            self.assertIn("run is unchanged", self.window.statusBar().currentMessage())
+                        command(item, display)
+                        for chunk in range(3):
+                            expected = moved(values[chunk]) if every or chunk == 2 else values[chunk][..., 1:, 2:]
+                            np.testing.assert_allclose(item.full_stack.data[chunk][..., 1:, 2:], expected)
+                        record = item.full_stack.data_array.attrs["pyathina_image_operations"][-1]
+                        self.assertEqual(record["chunks"], "all" if every else [2])
+                        self.assertIsNotNone(self.window.experiment.backup_for(item.item_id))
+
     def test_chunk_switch_updates_windows(self) -> None:
         display = self.window.stack_display_windows[self.item_id]
         display.set_frame(3)
@@ -810,7 +1012,29 @@ class AppTests(MainWindowTestCase):
         full = self.item.full_stack
         np.testing.assert_allclose(full.data, hyper() + 0.25)
         self.assertEqual(full.data_array.attrs["alignment_shifts"].shape, (3, 4, 2))
+        self.assertEqual(full.data_array.attrs["pyathina_image_operations"][-1]["unaligned_layers"], [])
         self.assertFalse(self.window._alignment_running)
+
+    def test_drift_correction_of_all_chunks_names_chunk_and_layers(self) -> None:
+        # It gave the number of the chunk as that of the layer.
+        self.window.set_item_chunk(self.item_id, 2)  # corrected first
+        self.window.set_item_all_chunks(self.item_id, True)
+        blank = "translation [identity fallback]"
+        first, second = self._run_alignment()
+        with first as worker_class, second:
+            self.window.run_alignment()
+            for models in (["translation"] * 3 + [blank], ["translation"] * 4, ["translation", blank, blank, "translation"]):
+                self.window._on_alignment_finished(
+                    np.asarray(worker_class.call_args.kwargs["stack"]), np.zeros((4, 2)),
+                    np.repeat(np.eye(3)[None], 4, axis=0), models,
+                )
+                self.app.processEvents()
+        record = self.item.full_stack.data_array.attrs["pyathina_image_operations"][-1]
+        self.assertEqual(record["unaligned_layers"], [[], [1, 2], [3]])
+        self.assertIn(
+            "3 layer(s) could not be aligned and were left unshifted: chunk 1: 1, 2; chunk 2: 3.",
+            self.window.statusBar().currentMessage(),
+        )
 
 
 class AppUITests(MainWindowTestCase):
@@ -965,9 +1189,106 @@ class AppUITests(MainWindowTestCase):
         self.window.save_t_profile()
         (saved,) = self.items_named("hs_tprof")
         self.assertEqual(saved.profile.dims, ("t",))
+        # What Process makes of it, live or saved, keeps its axis (it was a
+        # z or a line profile, without the unit).
+        for target in (window, self.window.display_saved_profile(saved)):
+            result = self.window._save_1d_profile_operation(
+                target, "z", window._x, 2.0 * window._y, "twice", {}, display=False
+            )
+            self.assertEqual((result.kind, result.profile.dims), ("t profile", ("t",)))
+            self.assertEqual(
+                dict(result.profile.coords["t"].attrs), {"long_name": "time", "units": "s"}
+            )
+            self.assertTrue(result.name.endswith("_twice_tprof"), result.name)
         self.window.make_active_tz_map()
         (image,) = self.items_named("hs_tz")
         self.assertEqual(image.full_stack.data.shape, (1, 3, 4))
+
+    def test_profiles_follow_the_chunk_of_their_own_dataset(self) -> None:
+        # The chunk of the dataset in front moved the t-profile's mark and
+        # took the plane profile; behind it, theirs left them as they were.
+        other_id = self.window.add_stack_to_experiment(hyper_stack(name="other"))
+        self.window.display_experiment_item(other_id)
+        other = self.window.stack_display_windows[other_id]
+        for display in (self.display, other):
+            display.viewer._set_line_roi_points(QPointF(0.0, 2.0), QPointF(5.0, 2.0))
+            display.viewer.set_line_profile_defined(True)
+        self.display.viewer.set_rectangle_roi(QRectF(0.5, 0.5, 2.0, 2.0))
+        self.window.plot_z_profile(source_display=self.display)
+        self.window.plot_line_slice(source_display=self.display)
+        self.window.plot_t_profile(source_display=self.display)
+        self.window._set_active_window(other_id, other)
+
+        def shown(chunk) -> None:
+            layers = chunk * 1000 + 100 * np.arange(4.0)
+            np.testing.assert_allclose(self.window.z_profile_window._y, layers + 16.5)
+            plane = self.window.line_slice_window._slice_image
+            np.testing.assert_allclose(plane[:, 0], layers + 20.0)  # row 2, column 0
+            self.assertEqual(self.window.t_profile_window._stack_name, "hs")
+            self.assertEqual(self.window.t_profile_window.current_index_line.value(), chunk)
+
+        shown(0)
+        self.window.set_item_chunk(other_id, 2)
+        shown(0)
+        self.window.set_item_chunk(self.item_id, 1)
+        shown(1)
+
+    def test_profiles_record_their_chunk(self) -> None:
+        # hs_zprof and hs_zprof_0 of two chunks could not be told apart.
+        self.window.set_item_chunk(self.item_id, 2)
+        self.display.viewer._set_line_roi_points(QPointF(0.0, 2.0), QPointF(5.0, 2.0))
+        self.display.viewer.set_line_profile_defined(True)
+        self.display.show_roi(True)
+        self.window.plot_z_profile()
+        self.window.plot_line_profile(source_display=self.display)
+        self.window.plot_line_slice(source_display=self.display)
+        plane = self.window.line_slice_window
+        plane._set_line_roi_points(QPointF(1.0, 0.0), QPointF(4.0, 3.0))
+        plane.set_line_profile_defined(True)
+        records = [
+            window._analysis_metadata["parameters"]
+            for window in (self.window.z_profile_window, self.window.line_profile_window, plane)
+        ]
+        self.window.plot_line_profile(source_display=plane)
+        records.append(self.window.line_profile_window._analysis_metadata["parameters"])
+        for record in records:
+            self.assertEqual((record["chunk"], record["chunk_value"]), (2, 2.0))
+
+    def test_profiles_follow_a_dataset_shown_in_two_windows(self) -> None:
+        # With the second window in front, the t profile met its old image
+        # when the first had the new one, of another size: an error nobody
+        # caught. And the z profile's cursor went to the other window's layer
+        # (2026-12-13).
+        second = self.window.display_experiment_item(self.item_id)
+        self.window._set_active_window(self.item_id, second)
+        second.viewer.set_rectangle_roi(QRectF(0.5, 0.5, 2.0, 2.0))
+        second.set_frame(2)
+        self.window.plot_t_profile()
+        self.window.plot_z_profile()
+        self.app.processEvents()
+        self.window._set_active_window(self.item_id, second)
+        errors = []
+
+        def shown(mean) -> None:
+            self.assertEqual(errors, [])
+            np.testing.assert_allclose(
+                self.window.t_profile_window._y, [mean, 1000 + mean, 2000 + mean]
+            )
+            self.assertEqual(self.window.z_profile_window._current_frame_index, 2)
+            self.assertEqual((self.display.current_index, second.current_index), (0, 2))
+
+        before = 200 + 10 * 1.5 + 1.5  # layer 2, rows and columns 1 and 2
+        shown(before)
+        with (
+            patch("sys.excepthook", lambda *error: errors.append(error)),
+            patch("pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes),
+        ):
+            self.window._overwrite_with_rotation(self.item_id, 90.0, False)
+            # Turned about its centre the image has x = 0.5 … 4.5 and
+            # y = -0.5 … 4.5: the region holds what was rows 0-2, columns 2-4.
+            shown(200 + 10 * 1 + 3)
+            self.window.restore_experiment_backup(self.item_id)
+            shown(before)
 
     def test_combine_selected_stacks(self) -> None:
         first = self.window.add_stack_to_experiment(ImageStack(hyper()[0], name="a"))

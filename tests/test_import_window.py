@@ -22,9 +22,13 @@ import xarray as xr
 from PyQt6.QtCore import QItemSelectionModel, QMimeData, QPointF, Qt
 from PyQt6.QtGui import QDropEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QDialog, QPushButton
+from PyQt6.QtWidgets import QDialog, QMessageBox, QPushButton
 
-from pyathina.experiment import COPY_METADATA_KEY, Experiment
+from pyathina.experiment import (
+    COPY_METADATA_KEY,
+    STACKED_IMAGE_SOURCES_METADATA_KEY,
+    Experiment,
+)
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.models import ImageStack
 from pyathina.project_io import save_experiment_hdf5
@@ -210,6 +214,33 @@ class ImportWindowTests(MainWindowTestCase):
             # Three lines high whatever it says: the window never grows.
             self.assertEqual(note.minimumHeight(), note.maximumHeight())
 
+    def test_the_note_of_a_folder_says_what_is_made_of_it(self) -> None:
+        # It said that Load, too, makes one stack (2026-12-13).
+        from tests.test_elmitec import _write_single_frame
+
+        workspace = self.window.workspace
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "run"
+            folder.mkdir()
+            for index in (1, 2):
+                _write_single_frame(
+                    folder / f"image{index}.dat",
+                    values=np.full((4, 6), index, dtype=np.uint16),
+                    start_voltage=float(index),
+                )
+            workspace.set_root_path(directory)
+            self.app.processEvents()
+            workspace.file_tree.setCurrentIndex(workspace.file_model.index(str(folder)))
+            self.app.processEvents()
+            note = workspace.loader_help_text.text()
+            self.assertIn("<b>run</b> — a folder: Load makes a dataset of each of its DAT files", note)
+            self.assertIn("Load as stack makes them one stack", note)
+
+            self.window.load_workspace_paths([str(folder)])
+            self.window.load_workspace_stack_paths([str(folder)])
+        layers = [item.stack.n_images for item in self.window.experiment.items()]
+        self.assertEqual(layers, [1, 1, 2])
+
     def test_text_spectra_load_as_datasets(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -275,15 +306,7 @@ class ImportWindowTests(MainWindowTestCase):
         self.assertTrue(workspace.import_window.isVisible())
         workspace.import_window.close()
         # Import sits beside the keyboard-shortcut icon in the DB.
-        from PyQt6.QtWidgets import QHBoxLayout
-
-        row = next(
-            layout
-            for layout in workspace.btn_shortcuts.parentWidget()
-            .layout()
-            .findChildren(QHBoxLayout)
-            if layout.indexOf(workspace.btn_shortcuts) >= 0
-        )
+        row = workspace.btn_shortcuts.parentWidget().layout()
         # Order: Import, console, Spaces (layout icon), keyboard shortcuts.
         self.assertEqual(
             [
@@ -567,6 +590,50 @@ class ImportWindowTests(MainWindowTestCase):
             self.assertTrue(self._wait_until(lambda: experiment.items()))
             self.assertEqual(experiment.items()[0].parent_id, folder.folder_id)
 
+    def test_dropped_files_keep_their_names_in_the_drop_folder(self) -> None:
+        # Loaded into the current folder first, they got a number when that
+        # had the name.
+        experiment = self.window.experiment
+        current = experiment.create_folder("A")
+        target = experiment.create_folder("B")
+        experiment.set_current_folder(current.folder_id)
+
+        def dropped(answer: str = "") -> list[str]:
+            before = {item.item_id for item in experiment.items()}
+            with patch.object(self.window, "_choose_drop_action", return_value=answer):
+                self.window.import_dropped_files(paths, target.folder_id)
+            return [
+                experiment.item_path(item.item_id)
+                for item in experiment.items()
+                if item.item_id not in before
+            ]
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [str(Path(directory) / name) for name in ("a.npy", "xas.txt")]
+            np.save(paths[0], np.ones((3, 4)))
+            Path(paths[1]).write_text("700 1\n701 2\n", encoding="utf-8")
+            self.window.load_workspace_paths(paths)
+            self.assertEqual(
+                [experiment.item_path(item.item_id) for item in experiment.items()],
+                ["root/A/a.npy", "root/A/xas"],
+            )
+            answer = "Import as separate datasets"
+            self.assertEqual(dropped(answer), ["root/B/a.npy", "root/B/xas"])
+            self.assertEqual(dropped(answer), ["root/B/a.npy_0", "root/B/xas_0"])
+            # As one stack; spectra beside its images load on their own.
+            np.save(Path(directory) / "b.npy", np.ones((3, 4)))
+            paths.append(str(Path(directory) / "b.npy"))
+            self.window.load_workspace_stack_paths([paths[0], paths[2]])
+            [name] = [
+                item.name
+                for item in experiment.items()
+                if item.is_image and item.stack.n_images == 2
+            ]
+            self.assertEqual(
+                sorted(dropped("Import as one stack")), [f"root/B/{name}", "root/B/xas_1"]
+            )
+            self.assertEqual(experiment.current_folder_id, current.folder_id)
+
     def test_open_experiment_downloads_first_and_recent_keeps_it(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cloud.h5"
@@ -800,7 +867,7 @@ class ImportWindowTests(MainWindowTestCase):
         profile = {
             "name": "Only nested",
             "data_path": "/nested/second",
-            "axes": {},
+            "axes": {"z": {"path": "/mono", "label": "Energy", "units": "eV"}},
             "metadata": [],
         }
         settings.setValue(
@@ -826,6 +893,10 @@ class ImportWindowTests(MainWindowTestCase):
                 "/nested/second",
             )
             self.assertEqual(items[0].stack.data.shape, (1, 3, 4))
+            numbered = "z axis numbered: /mono not found"
+            self.assertIn(numbered, self.window.statusBar().currentMessage())
+            self.window.load_workspace_stack_paths([str(path)])
+            self.assertIn(numbered, self.window.statusBar().currentMessage())
 
     def test_full_hdf5_import_folder_ignores_active_profile(self) -> None:
         settings = app_settings()
@@ -1142,6 +1213,52 @@ class ImportWindowTests(MainWindowTestCase):
         )
         self.assertEqual(imported.note, "Fe/Ni bilayer")
 
+    def test_a_stack_imported_with_its_images_unpacks_into_them(self) -> None:
+        # An earlier save of an experiment holds the same ids: the stack
+        # dragged from it wrote into today's images (2026-12-13).
+        experiment = self.window.experiment
+        ids = [
+            self.window.add_stack_to_experiment(
+                ImageStack(np.full((1, 3, 4), value), name=name)
+            )
+            for name, value in (("a", 1.0), ("b", 2.0), ("c", 3.0))
+        ]
+        stacked = experiment.stack_items(ids, name="stack")
+        dragged = [*ids[:2], stacked.item_id]  # all but c
+        folder = experiment.create_folder("yesterday")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "yesterday.h5"
+            save_experiment_hdf5(experiment, path)
+            self.window.import_experiment_nodes(
+                {
+                    "source_path": str(path),
+                    "nodes": [{"type": "dataset", "id": item_id} for item_id in dragged],
+                },
+                folder.folder_id,
+            )
+        imported = {item.name: item for item in experiment.items(folder.folder_id)}
+        into = [imported["a"].item_id, imported["b"].item_id, ids[2]]
+        for stack in (imported["stack"].full_stack, imported["stack"].original_stack):
+            sources = stack.data_array.attrs[STACKED_IMAGE_SOURCES_METADATA_KEY]
+            self.assertEqual([source["source_item_id"] for source in sources], into)
+        sources = stacked.stack.data_array.attrs[STACKED_IMAGE_SOURCES_METADATA_KEY]
+        self.assertEqual([source["source_item_id"] for source in sources], ids)
+
+        imported["stack"].stack.data[:] = 50.0
+        self.window.display_experiment_item(imported["stack"].item_id)
+        self.window._set_active_window(imported["stack"].item_id)
+        with patch(
+            "pyathina.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            self.window.unpack_active_stack_to_sources()
+
+        self.assertIn(
+            "\n\nroot/yesterday/a\nroot/yesterday/b\nroot/c\n\n", question.call_args[0][2]
+        )
+        values = [float(experiment.get(item_id).stack.data.max()) for item_id in (*into, *ids)]
+        self.assertEqual(values, [50.0, 50.0, 50.0, 1.0, 2.0, 50.0])
+
     def test_browse_experiment_opens_separate_source_window(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "source.h5"
@@ -1169,6 +1286,65 @@ class ImportWindowTests(MainWindowTestCase):
             root = browser.tree.topLevelItem(0)
             self.assertEqual(root.text(0), "root")
             self.assertEqual(root.child(0).text(0), "browsed")
+
+    def test_a_scan_without_an_image_is_named_and_the_others_load(self) -> None:
+        # It came in as a dataset that no window could show.
+        def loaded() -> list[str]:
+            return [item.name for item in self.window.experiment.items()]
+
+        with tempfile.TemporaryDirectory() as directory:
+            stopped, good = (Path(directory) / name for name in ("stopped.h5", "good.npy"))
+            with h5py.File(stopped, "w") as h5:
+                h5["data"] = np.zeros((0, 3, 4))
+            np.save(good, np.ones((1, 3, 4)))
+            self.window.load_workspace_paths([str(stopped)])
+            self.assertEqual(loaded(), [])
+            self.window.load_workspace_paths([str(stopped), str(good)])
+            self.assertEqual(loaded(), ["good.npy"])
+            self.assertEqual(
+                self.window.statusBar().currentMessage(),
+                "Added 1 dataset(s) separately; not imported: no image in stopped.h5:/data",
+            )
+            with h5py.File(stopped, "a") as h5:
+                h5["dark"] = np.ones((3, 4))
+            self.window._full_hdf5_import([stopped])
+            self.assertEqual(loaded(), ["good.npy", "stopped.h5"])
+            self.assertIn(
+                "; no image in stopped.h5:/data", self.window.statusBar().currentMessage()
+            )
+
+    def test_load_browses_an_athina_experiment(self) -> None:
+        # Read as a plain HDF5 file it gave each dataset twice, as
+        # "…/current/data" and "…/original/data", without its axes.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "beamtime.h5"
+            source = Experiment()
+            source.add_stack(ImageStack(np.ones((2, 3, 4)), name="xas"))
+            save_experiment_hdf5(source, path)
+            np.save(Path(directory) / "other.npy", np.zeros((3, 4)))
+
+            self.window.load_workspace_paths([str(path)])
+
+            self.assertEqual(self.window.experiment.items(), [])
+            [browser] = self.window.experiment_browser_windows
+            self.assertEqual(browser.tree.topLevelItem(0).child(0).text(0), "xas")
+            line = "Browsing athina experiment(s) beamtime.h5: drag datasets from there"
+            self.assertEqual(self.window.statusBar().currentMessage(), line)
+
+            # With an import profile too, and the other files load.
+            with patch.object(
+                self.window, "_active_hdf5_import_profile", return_value={"data_path": "/x"}
+            ):
+                self.window.load_workspace_paths(
+                    [str(path), str(Path(directory) / "other.npy")]
+                )
+            self.assertEqual(
+                [item.name for item in self.window.experiment.items()], ["other.npy"]
+            )
+            self.assertEqual(
+                self.window.statusBar().currentMessage(),
+                f"Added 1 dataset(s) separately. {line}",
+            )
 
     def test_browse_h5xp_and_drop_igor_wave_into_data_browser(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1337,6 +1513,8 @@ class ImportWindowTests(MainWindowTestCase):
                 wave = packed.create_dataset("packed_wave", data=source_data)
                 wave.attrs["sfA"] = [0.5, 2.0]
                 wave.attrs["sfB"] = [10.0, -4.0]
+                names = packed.create_dataset("names", data=["a", "b"])
+                names.attrs["IGORWaveType"] = 0  # a text wave
                 packages = packed.create_group("Packages")
                 packages.create_dataset("ignored_wave", data=outside)
 
@@ -1352,6 +1530,11 @@ class ImportWindowTests(MainWindowTestCase):
             self.assertEqual(
                 [item.name for item in self.window.experiment.items()],
                 ["packed_wave"],
+            )
+            self.assertEqual(
+                self.window.statusBar().currentMessage(),
+                "Imported /Packed Data from igor.h5xp (not imported: 1 text wave); "
+                "save as .h5.",
             )
             imported = self.window.experiment.items()[0]
             np.testing.assert_array_equal(
@@ -1557,6 +1740,90 @@ class ImportWindowTests(MainWindowTestCase):
                 ],
                 imported_source.item_id,
             )
+
+    def _import_all(self, source: Experiment) -> dict:
+        """Save ``source``, drag its top folder in; the new items by name."""
+        before = {item.item_id for item in self.window.experiment.items()}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "other.h5"
+            save_experiment_hdf5(source, path)
+            self.window.import_experiment_nodes(
+                {
+                    "source_path": str(path),
+                    "nodes": [{"type": "folder", "id": source.root_folder_id}],
+                },
+                self.window.experiment.root_folder_id,
+            )
+        return {
+            item.name: item
+            for item in self.window.experiment.items()
+            if item.item_id not in before
+        }
+
+    def test_import_experiment_keeps_every_chunk(self) -> None:
+        # Only the chunk shown came along, without a word.
+        data = np.arange(3 * 2 * 4 * 5, dtype=np.float32).reshape(3, 2, 4, 5)
+        source = Experiment()
+        source.add_stack(
+            ImageStack(data, name="pump probe").with_linear_axis_ranges(
+                t_range=(-1.0, 3.0), axis_units={"t": "ps"}
+            )
+        )
+        imported = self._import_all(source)["pump probe"]
+        np.testing.assert_array_equal(imported.full_stack.data, data)
+        self.assertEqual(imported.full_stack.t_coords.tolist(), [-1.0, 1.0, 3.0])
+        self.assertEqual(imported.full_stack.axis_units("t"), "ps")
+        np.testing.assert_array_equal(imported.original_stack.data, data)
+
+    def test_import_experiment_keeps_links_between_datasets(self) -> None:
+        # A saved profile finds its image by its id, which is another here.
+        source = Experiment()
+        images = [
+            source.add_stack(ImageStack(np.full((1, 3, 4), value), name=name))
+            for name, value in (("cp", 1.0), ("cm", 2.0))
+        ]
+        source.stack_items([item.item_id for item in images], name="both")
+        line = xr.DataArray([1.0, 2.0], dims=("x",), coords={"x": [0.0, 1.0]})
+        line.attrs["pyathina_analysis"] = {
+            "source": {"item_id": images[1].item_id, "name": "cm"},
+            "elsewhere": {"item_id": "an id of another experiment"},
+        }
+        source.add_profile(line, name="cm_zprof", kind="z profile")
+        imported = self._import_all(source)
+        ids = {name: item.item_id for name, item in imported.items()}
+        self.assertNotEqual(ids["cm"], images[1].item_id)
+        self.assertEqual(
+            imported["cm_zprof"].metadata["pyathina_analysis"],
+            {
+                "source": {"item_id": ids["cm"], "name": "cm"},
+                "elsewhere": {"item_id": "an id of another experiment"},
+            },
+        )
+        self.assertEqual(
+            [
+                entry["source_item_id"]
+                for entry in imported["both"].metadata["StackedImageSources"]
+            ],
+            [ids["cp"], ids["cm"]],
+        )
+
+    def test_import_experiment_keeps_a_renamed_dataset_with_its_backup(self) -> None:
+        source = Experiment()
+        item = source.add_stack(ImageStack(np.full((1, 3, 4), 5.0), name="xmcd"))
+        source.create_backup(item.item_id)
+        source.update_stack(
+            item.item_id, ImageStack(np.full((1, 3, 4), 9.0), name="xmcd")
+        )
+        self.window.add_stack_to_experiment(ImageStack(np.zeros((1, 3, 4)), name="xmcd"))
+        imported = self._import_all(source)
+        # The name was taken; Restore finds a backup by its source's name.
+        self.assertEqual(sorted(imported), ["xmcd_0", "xmcd_0_undo"])
+        renamed = imported["xmcd_0"]
+        self.window.restore_experiment_backup(renamed.item_id)
+        np.testing.assert_array_equal(renamed.stack.data, np.full((1, 3, 4), 5.0))
+        self.assertEqual(
+            [item.name for item in self.window.experiment.items()], ["xmcd", "xmcd_0"]
+        )
 
     def test_dropping_source_dataset_imports_into_current_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

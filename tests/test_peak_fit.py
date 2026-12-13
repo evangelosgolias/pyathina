@@ -4,6 +4,7 @@ normalization, the fit window and saving a fit."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -22,8 +23,9 @@ from PyQt6.QtWidgets import QApplication
 
 from pyathina import peak_fit as pf
 from pyathina.analysis import get_analysis_metadata
+from pyathina.app_peak_fit import fit_map_name
 from pyathina.models import ImageStack
-from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
+from pyathina.peak_fit_window import PeakFitWindow, _fmt_error, guess_axis_mode
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -178,6 +180,132 @@ class FitTests(unittest.TestCase):
         # The model handed in is unchanged: the fit returns a copy.
         self.assertIsNone(model.components[0].position.error)
 
+    def test_the_unit_of_the_intensity_does_not_matter(self) -> None:
+        # A spectrum in A (1e-10) came back as the fit was started, and one
+        # of 1e9 counts with errors of 1e-20 (2026-12-13).
+        x, y, start = au4f()
+        line = start.components[0]
+        line.position.value, line.height.value, line.fwhm_g.value = 84.2, 700.0, 0.8
+        expected = pf.fit_model(start, x, y).model
+        self.assertAlmostEqual(expected.components[0].position.value, 84.0, delta=0.01)
+        for unit in (1e-13, 1e-10, 1e-4, 1e7, 1e10):
+            model = start.copy()
+            model.components[0].height.value *= unit
+            model.offset.value *= unit
+            fitted = pf.fit_model(model, x, y * unit).model
+            for name, scale in (("position", 1.0), ("height", unit), ("fwhm_g", 1.0), ("fwhm_l", 1.0)):
+                with self.subTest(unit=unit, name=name):
+                    this = getattr(fitted.components[0], name)
+                    other = getattr(expected.components[0], name)
+                    self.assertAlmostEqual((this.value / scale - other.value) / other.error, 0.0, places=4)
+                    self.assertAlmostEqual(this.error / scale / other.error, 1.0, places=4)
+
+    @staticmethod
+    def _line(position: float, height: float, *, width: float = 0.8, free: tuple[str, ...] = ()) -> pf.Component:
+        """A Gaussian of which only ``free`` are fitted."""
+        return pf.Component(
+            shape="gaussian",
+            position=pf.Parameter(position, "position" not in free),
+            height=pf.Parameter(height, "height" not in free),
+            fwhm_g=pf.Parameter(width, "fwhm_g" not in free),
+        )
+
+    def test_no_error_for_what_the_data_do_not_determine(self) -> None:
+        # Two lines at one place had ± 0.7 on their heights, of which only
+        # the sum is known, and a line beside the data ± 0 (2026-12-13).
+        x = np.linspace(80.0, 92.0, 241)
+        line = pf.gaussian(x, 84.0, 1.0, 0.8)
+        y = 1000.0 * line + 200.0 + np.random.default_rng(1).normal(0.0, 5.0, x.size)
+        model = pf.FitModel(background="constant", fit_range=(80.0, 92.0))
+        model.components = [self._line(84.0, height, free=("height",)) for height in (300.0, 500.0)]
+        result = pf.fit_model(model, x, y)
+        heights = [component.height for component in result.model.components]
+        self.assertAlmostEqual(sum(height.value for height in heights), 1000.0, delta=5.0)
+        for height in heights:
+            self.assertTrue(math.isnan(height.error))
+        # The offset is determined: as in the straight line y = h·line + c.
+        # (One degree of freedom less: the second height was counted.)
+        expected = result.rse * math.sqrt(
+            np.sum(line**2) / (x.size * np.sum(line**2) - np.sum(line) ** 2)
+        )
+        self.assertAlmostEqual(result.model.offset.error / expected, 1.0, places=6)
+        model.components = [
+            self._line(84.0, 900.0, free=("height",)),
+            self._line(94.0, 50.0, width=0.1, free=("position", "height", "fwhm_g")),
+        ]
+        inside, outside = pf.fit_model(model, x, y).model.components
+        self.assertLess(inside.height.error, 5.0)
+        self.assertIsNone(inside.position.error)  # fixed
+        for name in ("position", "height", "fwhm_g"):
+            self.assertTrue(math.isnan(getattr(outside, name).error), name)
+
+    def test_the_errors_of_close_lines_at_any_intensity(self) -> None:
+        # From about 1e5 on, the errors of lines that overlap came out ten
+        # times too small: the inverse of JᵀJ was cut off (2026-12-13).
+        x = np.linspace(80.0, 92.0, 241)
+        noise = np.random.default_rng(2).normal(0.0, 0.01, x.size)
+        y = pf.gaussian(x, 85.4, 0.5, 0.6) + pf.gaussian(x, 85.65, 0.4, 0.6) + 0.3 + noise
+        errors = {}
+        for unit in (1.0, 5e5):
+            model = pf.FitModel(background="constant", fit_range=(80.0, 92.0))
+            model.components = [
+                self._line(position, height * unit, width=0.6, free=("position", "height", "fwhm_g"))
+                for position, height in ((85.4, 0.5), (85.65, 0.4))
+            ]
+            model.offset.value = 0.3 * unit
+            fitted = pf.fit_model(model, x, y * unit).model
+            errors[unit] = [
+                component.position.error for component in fitted.components
+            ] + [component.height.error / unit for component in fitted.components]
+        np.testing.assert_allclose(errors[5e5], errors[1.0], rtol=0.01)
+
+    def test_the_partner_of_a_doublet_has_its_own_error(self) -> None:
+        # The table gave it the main line's, 17 times too small for a weak
+        # partner with a free ΔE (2026-12-13).
+        x = np.linspace(80.0, 92.0, 241)
+        strong, weak = pf.gaussian(x, 84.0, 1000.0, 0.9), pf.gaussian(x, 87.67, 60.0, 0.9)
+        y = strong + weak + np.random.default_rng(3).normal(0.0, 10.0, x.size)
+        model = pf.FitModel(background="none", fit_range=(80.0, 92.0))
+        line = self._line(84.0, 1000.0, width=0.9, free=("position",))
+        line.doublet, line.splitting, line.ratio = True, pf.Parameter(3.67), pf.Parameter(0.06, True)
+        model.components = [line]
+        result = pf.fit_model(model, x, y)
+        main, partner = pf.component_table(result.model)
+        # Each line finds its own position: σ / √Σ(dy/dx)².
+        for row, curve in ((main, strong), (partner, weak)):
+            expected = result.rse / math.sqrt(np.sum(np.gradient(curve, x) ** 2))
+            self.assertAlmostEqual(row["position_error"] / expected, 1.0, delta=0.02)
+        line.splitting.fixed = True
+        main, partner = pf.component_table(pf.fit_model(model, x, y).model)
+        self.assertEqual(partner["position_error"], main["position_error"])
+
+    def test_an_undetermined_error_is_kept_in_the_record(self) -> None:
+        model = pf.FitModel(components=[pf.Component()], background="none", fit_range=(0.0, 1.0))
+        line = model.components[0]
+        line.position.error, line.height.error = math.nan, 0.5
+        record = json.loads(json.dumps(pf.model_to_record(model), allow_nan=False))
+        again = pf.model_from_record(record).components[0]
+        self.assertTrue(math.isnan(again.position.error))
+        self.assertEqual(again.height.error, 0.5)
+        self.assertIsNone(again.fwhm_g.error)
+
+    def test_the_edge_of_a_scan_in_regions(self) -> None:
+        # The energies where two regions of a scan meet are there twice: the
+        # slope was infinite there, and the edge found at 700 eV (2026-12-13).
+        def spectrum(x: np.ndarray) -> np.ndarray:
+            return 0.2 + pf.step_arctan(x, 712.0, 1.0, 1.0) + np.random.default_rng(1).normal(0.0, 0.002, x.size)
+
+        once = np.arange(690.0, 740.01, 0.25)
+        for x in (once, np.sort(np.concatenate([once, [700.0, 725.0]]))):
+            with self.subTest(points=x.size):
+                y = spectrum(x)
+                self.assertAlmostEqual(pf.edge_position(x, y), 712.0, delta=0.3)
+                _normalized, details = pf.normalize_xas(x, y, pre=(690.0, 703.0), post=(730.0, 740.0))
+                self.assertAlmostEqual(details["e0"], 712.0, delta=0.3)
+                model = pf.FitModel(background="constant", fit_range=(690.0, 740.0))
+                step = pf.suggest_component(model, x, y, shape="step_arctan")
+                self.assertAlmostEqual(step.position.value, 712.0, delta=0.3)
+
     def test_linked_widths_and_fixed_values(self) -> None:
         x = np.linspace(0, 20, 401)
         y = (
@@ -295,6 +423,105 @@ class PeakFitWindowTests(unittest.TestCase):
         x = np.array([83.0, 84.0, 85.0])
         with self.assertRaisesRegex(ValueError, "four points"):
             PeakFitWindow(x, np.ones(3), source_name="short", x_label="Binding energy (eV)")
+
+    def test_the_model_for_the_pixels_of_a_normalized_spectrum(self) -> None:
+        # Fit maps fit the stack as measured: from heights near 1 the pixels
+        # in counts did not all converge (2026-12-13).
+        e, mu = fe_l23()
+        counts = 5000.0 * mu
+        for background in ("edge_steps", "linear"):
+            with self.subTest(background=background):
+                window = PeakFitWindow(e, counts, source_name="Fe", x_label="Photon energy (eV)")
+                window.apply_template("l23_edge")
+                window.set_background(background)
+                window.set_normalized(True)
+                window.run_fit()
+                normalized = window._normalization
+                model = window.map_model()
+                self.assertAlmostEqual(
+                    model.components[0].height.value / window.model.components[0].height.value,
+                    normalized["edge_step"],
+                )
+                self.assertGreater(normalized["edge_step"], 2000.0)
+                if background == "linear":
+                    # measured = step · normalized + the pre-edge line
+                    expected = (
+                        normalized["edge_step"] * window._evaluation.total
+                        + np.polyval(normalized["pre_line"], window._evaluation.x)
+                    )
+                    np.testing.assert_allclose(pf.evaluate(model, window._evaluation.x).total, expected)
+                window.set_normalized(False)
+                window.run_fit()
+                self.assertEqual(
+                    window.map_model().components[0].height.value, window.model.components[0].height.value
+                )
+
+    def test_a_value_has_the_digits_of_its_error(self) -> None:
+        # 1402.12346 ± 0.00031 was shown, copied and exported as
+        # 1402.12 ± 0.00031 (2026-12-13).
+        for value, error, text in (
+            (1402.123456, 0.000312, "1402.12346 ± 0.00031"),
+            (84.0123, 0.0094, "84.0123 ± 0.0094"),
+            (84.0123, 0.0996, "84.01 ± 0.10"),
+            (-0.0004, 0.012, "-0.000 ± 0.012"),
+            (1234.6, 123.4, "1235 ± 123"),
+            (1402.123456, None, "1402.12"),  # not fitted
+            (84.5, math.nan, "84.5 ± —"),
+            (84.5, 0.0, "84.5 ± 0"),
+            (8.30179e-07, 2.31e-10, "8.30179e-07 ± 2.3e-10"),  # an axis in m
+        ):
+            self.assertEqual(_fmt_error(value, error), text)
+        x = np.linspace(1395.0, 1410.0, 301)
+        y = 200.0 + pf.gaussian(x, 1402.1234, 1000.0, 0.9) + np.random.default_rng(1).normal(0.0, 3.0, x.size)
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Kinetic energy (eV)")
+        window.set_background("constant")
+        window.add_component("gaussian")
+        window.run_fit()
+        position = window.model.components[0].position
+        expected = f"{position.value:.5f} ± {position.error:.5f}"
+        self.assertGreater(position.error, 0.0001)
+        self.assertLess(position.error, 0.00099)
+        self.assertEqual(window.table_rows()[1][1], expected)
+
+    def test_an_undetermined_position_shows_no_number(self) -> None:
+        x = np.linspace(80.0, 92.0, 121)
+        y = 100.0 + pf.gaussian(x, 84.0, 1000.0, 1.0) + np.random.default_rng(1).normal(0.0, 3.0, x.size)
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        window.set_background("constant")
+        window.add_component("gaussian")
+        missing = window.add_component("gaussian")
+        missing.height.value, missing.height.fixed = 0.0, True
+        window.run_fit()
+        self.assertIn(" ± 0.00", window.table_rows()[1][1])
+        row = window.table_rows()[2]
+        self.assertTrue(row[1].endswith(" ± —"), row)
+        self.assertEqual(window.cards[missing.uid].rows["position"].error.text(), "± —")
+        window.copy_table()
+        self.assertIn(" ± —", QApplication.clipboard().text())
+        saved = []
+        window.result_ready.connect(saved.extend)
+        window.save_fit()
+        record = saved[0][3][pf.PEAK_FIT_METADATA_KEY]
+        json.dumps(record, allow_nan=False)
+        self.assertIsNone(record["components"][1]["position_error"])
+        window._model_edited()  # changed by hand: no errors
+        window.refresh()
+        self.assertNotIn("±", window.table_rows()[2][1])
+
+    def test_the_card_shows_and_steps_a_height_in_amperes(self) -> None:
+        # Its number box kept 9 decimals: 1e-10 was 0 (2026-12-13).
+        x, y, _truth = au4f(noise=False)
+        window = PeakFitWindow(x, y * 1e-13, source_name="TEY", x_label="Binding energy (eV)")
+        window.add_element_line("Au", "4f")
+        window.run_fit()
+        component = window.model.components[0]
+        height = component.height.value
+        self.assertAlmostEqual(height / 1e-10, 1.0, delta=0.02)
+        spin = window.cards[component.uid].rows["height"].spin
+        self.assertAlmostEqual(spin.value() / height, 1.0, places=6)
+        self.assertAlmostEqual(float(spin.text()) / height, 1.0, places=5)
+        spin.stepUp()  # one hundredth of the data's height
+        self.assertAlmostEqual((component.height.value - height) / np.ptp(window._y), 0.01, places=6)
 
     def test_width_links_never_loop_and_steps_lend_none(self) -> None:
         x, y, _truth = au4f()
@@ -688,6 +915,29 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertEqual(third.widths_from, "")
         self.assertEqual(third.fwhm_g.value, 0.7)
 
+    def test_a_drag_of_the_fit_range_is_one_step(self) -> None:
+        # It was none: Undo after it took the fit before it back (2026-12-13).
+        x, y, _truth = au4f()
+        window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+        window.add_element_line("Au", "4f")
+        window.run_fit()
+        steps = len(window._undo)
+        edge, _other = window.range_region.lines
+        for position in (80.5, 81.0, 81.5):  # as the mouse moves it
+            edge.setPos(position)
+        edge.sigPositionChangeFinished.emit(edge)  # ... and is released
+        self.assertEqual(window.model.fit_range, (81.5, 92.0))
+        self.assertEqual(len(window._undo), steps + 1)
+        self.assertFalse(window._fitted)
+        window.undo()
+        self.assertEqual(window.model.fit_range, (80.0, 92.0))
+        self.assertEqual(window.range_region.getRegion(), (80.0, 92.0))
+        self.assertTrue(window._fitted)
+        window.redo()
+        self.assertEqual(window.model.fit_range, (81.5, 92.0))
+        window.range_region.setRegion((82.0, 90.0))  # another drag, another step
+        self.assertEqual(len(window._undo), steps + 2)
+
     def test_templates_are_saved_and_applied(self) -> None:
         x, y, _truth = au4f()
         window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
@@ -699,6 +949,54 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertTrue(other.model.components[0].doublet)
         other.delete_template("Au 4f metal")
         self.assertNotIn("Au 4f metal", other._saved_templates())
+
+
+    def test_a_template_keeps_the_edge_steps(self) -> None:
+        # It kept the kind of the background only: the next spectrum got
+        # points found anew, arctan steps and their default width, and one
+        # that had opened as binding energy none (2026-12-13).
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, mu, source_name="Fe", x_label="Photon energy (eV)")
+        window.apply_template("l23_edge")
+        for name, value in (("shape", "erf"), ("width", 2.0), ("ratio", 2.2)):
+            window._edge_setting_edited(name, value)
+        window.set_edge_point(0, 703.0)
+        window.refresh()
+        points = window.model.edge_steps.points()
+        window.save_template("Fe edge")
+        self.addCleanup(window.delete_template, "Fe edge")
+        for label in ("Photon energy (eV)", "Energy (eV)"):
+            with self.subTest(label=label):
+                other = PeakFitWindow(e, 3.0 * mu, source_name="Fe b", x_label=label)
+                other.apply_template("Fe edge")
+                steps = other.model.edge_steps
+                self.assertEqual((steps.shape, steps.width, steps.ratio), ("erf", 2.0, 2.2))
+                self.assertEqual(steps.points(), points)
+                self.assertEqual(other.axis_mode(), "xas")
+                np.testing.assert_allclose(steps.levels, 3.0 * np.array(window.model.edge_steps.levels))
+                self.assertIsNotNone(other.run_fit())
+
+    def test_a_template_s_background_normalizes_its_way(self) -> None:
+        # The data stayed normalized by the edge-step points under a template
+        # with a linear background, until an Undo and Redo (2026-12-13).
+        e, mu = fe_l23()
+        window = PeakFitWindow(e, mu, source_name="Fe", x_label="Photon energy (eV)")
+        window.set_background("linear")
+        window.add_component("gaussian")
+        window.save_template("linear")
+        self.addCleanup(window.delete_template, "linear")
+        window = PeakFitWindow(e, mu, source_name="Fe", x_label="Photon energy (eV)")
+        window.set_normalized(True)
+        self.assertEqual(window._normalization["method"], "points")
+        before = window._y.copy()
+        window.apply_template("linear")
+        expected, _details = pf.normalize_xas(e, mu, **window._norm_regions)
+        np.testing.assert_array_equal(window._y, expected)
+        self.assertTrue(window.chk_normalize.isChecked())
+        self.assertIn("E0", window.lbl_norm.text())
+        window.undo()  # one step
+        np.testing.assert_array_equal(window._y, before)
+        self.assertEqual(window.model.components, [])
 
 
 class PeakFitAppTests(MainWindowTestCase):
@@ -786,6 +1084,66 @@ class PeakFitAppTests(MainWindowTestCase):
         self.assertEqual(operation["input_profiles"][0]["item_id"], item.item_id)
         self.assertEqual(operation[pf.PEAK_FIT_METADATA_KEY]["kind"], pf.FIT_KIND)
         self.assertIn("Saved Au4f_fit and 3 more", self.window.statusBar().currentMessage())
+
+    def test_the_tools_read_the_axis_of_a_loaded_spectrum(self) -> None:
+        # They saw its axis' bare name, "x": a spectrum loaded from a text
+        # file was on binding energies for Peak fitting and on kinetic ones
+        # for Background, whatever its column was called (2026-12-13).
+        cases = (
+            ("x", {"long_name": "Photon energy (eV)"}, "Photon energy (eV)", "xas", True),
+            ("x", {"long_name": "Kinetic energy", "units": "eV"}, "Kinetic energy (eV)", "kinetic", True),
+            ("x", {"long_name": "Binding energy", "units": "eV"}, "Binding energy (eV)", "binding", False),
+            ("energy", {"units": "eV"}, "energy (eV)", None, None),
+            ("x", {}, "x", None, None),
+        )
+        x = np.linspace(80.0, 92.0, 41)
+        for axis, attrs, label, mode, to_high_x in cases:
+            with self.subTest(axis=axis, attrs=attrs):
+                profile = xr.DataArray(
+                    np.hypot(x - 86.0, 1.0), dims=(axis,),
+                    coords={axis: xr.DataArray(x, dims=(axis,), attrs=attrs)},
+                )
+                item = self.window.experiment.add_profile(profile, name="loaded", kind="spectrum")
+                self.window.display_experiment_item(item.item_id)
+                viewer = self.window.saved_profile_windows[item.item_id]
+                self.assertEqual(viewer.plot_widget.getPlotItem().getAxis("bottom").labelText, label)
+                self.assertEqual(self.window._profile_target_axis_labels(viewer)[0], label)
+                if mode is None:
+                    continue
+                self.window.open_peak_fit(viewer, "saved")
+                fit = self.window.peak_fit_windows[-1]
+                self.assertEqual((fit._x_label, fit.axis_mode()), (label, mode))
+                self.window.open_xps_background_subtraction(viewer, "saved")
+                background = self.window.xps_background_windows[-1]
+                self.assertEqual(background._integrate_to_high_x(), to_high_x)
+
+    def test_the_lines_of_an_edge_keep_their_names(self) -> None:
+        # L₃ and L₂ were both saved as "L" (2026-12-13).
+        e, mu = fe_l23()
+        wave = xr.DataArray(
+            mu, dims=("energy",), name="Fe", attrs={"long_name": "TEY", "units": "A"},
+            coords={"energy": xr.DataArray(e, dims=("energy",), attrs={"long_name": "Photon energy", "units": "eV"})},
+        )
+        item = self.window.experiment.add_profile(wave, name="Fe", kind="spectrum")
+        self.window.display_experiment_item(item.item_id)
+        self.window.open_peak_fit(self.window.saved_profile_windows[item.item_id], "saved")
+        fit = self.window.peak_fit_windows[-1]
+        fit.apply_template("l23_edge")
+
+        def save() -> dict:
+            before = {i.item_id for i in self.window.experiment.items()}
+            fit.save_fit()
+            return {i.name: i.profile for i in self.window.experiment.items() if i.item_id not in before}
+
+        saved = save()
+        self.assertEqual(list(saved), ["Fe_fit", "Fe_fit_background", "Fe_fit_L3", "Fe_fit_L2"])
+        self.assertEqual({curve.attrs["units"] for curve in saved.values()}, {"A"})
+        # Normalized, they are no longer in A.
+        fit.set_normalized(True)
+        for name, curve in save().items():
+            self.assertNotIn("units", curve.attrs, name)
+            self.assertEqual(curve.attrs["long_name"], "TEY")
+        self.assertEqual(fit_map_name("L₃ area %"), "L3_area_pct")
 
     def test_palette_command(self) -> None:
         command = self.window._commands["peak_fit"]

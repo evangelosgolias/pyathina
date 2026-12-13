@@ -139,10 +139,7 @@ def _binning(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
         # The layers, rows and columns binned (of each chunk).
         "trimmed_shape": [n * f for n, f in zip(_shape(result)[-3:], (z, y, x))],
     }
-    period = ops.angle_period(stack)
-    if period is not None:  # a map of angles: circular means
-        details.update({"mean": "circular", "angle_period": period})
-    return result, details
+    return result, {**details, **ops.circular_mean_record(stack)}
 
 
 def _binning_title(record: dict) -> str:
@@ -239,15 +236,22 @@ def _rotate_by_fovrot(stack: ImageStack, record: dict) -> tuple[ImageStack, dict
     }
 
 
-def _filter(stack: ImageStack, record: dict) -> ImageStack:
-    return ops.apply_image_filter(
+def _filter(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
+    method = str(record["method"])
+    result = ops.apply_image_filter(
         stack,
-        method=str(record["method"]),
+        method=method,
         size=int(record["matrix_size"]),
         passes=int(record["passes"]),
         sigma=float(record.get("sigma", 1.0)),
         **_layer_settings(record),
     )
+    details = {
+        key: value for key, value in settings_of(record).items() if key not in ("mean", "angle_period")
+    }
+    if method in ops.AVERAGING_IMAGE_FILTERS:  # of a map of angles: circular means
+        details.update(ops.circular_mean_record(stack))
+    return result, details
 
 
 def _filter_title(record: dict) -> str:
@@ -369,7 +373,7 @@ REPEATS: dict[str, _Repeat] = {
         _remove_phase_ramp, _remove_phase_ramp_title, layered=True, records=True,
         takes="complex", leaves="complex",
     ),
-    "apply_image_filter": _Repeat(_filter, _filter_title, layered=True),
+    "apply_image_filter": _Repeat(_filter, _filter_title, layered=True, records=True),
     "remove_background_by_flattening": _Repeat(_flatten, _flatten_title, layered=True),
     "threshold_image": _Repeat(_threshold, _threshold_title, layered=True),
     "detect_image_edges": _Repeat(

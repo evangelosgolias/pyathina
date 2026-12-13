@@ -27,11 +27,13 @@ from pyathina.image_operations import (
     LIST_OF_OPERATIONS_METADATA_KEY,
 )
 from pyathina.models import ImageStack
+from pyathina.preferences import Preferences
 from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
     align_stack_to_reference,
     apply_shift,
     apply_warp,
+    drift_measured,
     round_to_whole_pixels,
     translation_transform_from_shift,
     whole_pixel_alignment,
@@ -135,21 +137,44 @@ class DriftCorrectionTests(MainWindowTestCase):
             ImageStack(np.random.rand(3, 6, 6), name="partly")
         )
         data = self.window.experiment.get(item_id).stack.data.copy()
-        self._start_fake_alignment(item_id)
-        with patch.object(self.window, "notify") as notify:
-            self.window._on_alignment_finished(
-                data,
-                np.zeros((3, 2)),
-                np.tile(np.eye(3), (3, 1, 1)),
-                ["translation", "translation [fallback]", "translation"],
-            )
-        message = notify.call_args.args[0]
-        self.assertIn("1 layer(s) could not be aligned", message)
-        self.assertIn(": 1.", message)
-        history = self.window.experiment.get(item_id).stack.data_array.attrs[
-            IMAGE_OPERATIONS_METADATA_KEY
-        ]
-        self.assertEqual(history[-1]["unaligned_layers"], [1])
+
+        def finished(models, **details):
+            """The message and the record of a run with these models."""
+            self._start_fake_alignment(item_id)
+            self.window._alignment_operation_details = details
+            with patch.object(self.window, "notify") as notify:
+                self.window._on_alignment_finished(
+                    data,
+                    np.zeros((3, 2)),
+                    np.tile(np.eye(3), (3, 1, 1)),
+                    models,
+                )
+            history = self.window.experiment.get(item_id).stack.data_array.attrs[
+                IMAGE_OPERATIONS_METADATA_KEY
+            ]
+            return notify.call_args.args[0], history[-1]
+
+        message, record = finished(
+            ["translation", "translation [identity fallback]", "translation"]
+        )
+        self.assertIn("1 layer(s) could not be aligned and were left unshifted: 1.", message)
+        self.assertEqual(record["unaligned_layers"], [1])
+        self.assertNotIn("layers_by_phase_correlation", record)
+        # Frame to frame such a layer moves with the one measured before it.
+        message, record = finished(
+            ["translation cumulative", "euclidean cumulative", "translation [identity fallback] cumulative"],
+            reference_mode="frame_to_frame_cumulative",
+        )
+        self.assertIn("1 layer(s) could not be aligned and were moved like their neighbour: 2.", message)
+        self.assertEqual(record["unaligned_layers"], [2])
+        # One that a registration left to phase correlation was moved, though
+        # it was said to be "left unshifted": the user moved it again.
+        for model in ("translation [fallback]", "translation [feature fallback]"):
+            message, record = finished(["translation", "euclidean", model])
+            self.assertIn("1 layer(s) could not be registered and were only shifted, by phase correlation: 2.", message)
+            self.assertNotIn("unshifted", message)
+            self.assertEqual((record["unaligned_layers"], record["layers_by_phase_correlation"]), ([], [2]))
+        self.assertEqual(finished(["translation", "euclidean", "affine"])[0], "Drift correction finished.")
 
     def test_drift_finish_always_clears_running_state(self) -> None:
         item_id = self.window.add_stack_to_experiment(
@@ -728,6 +753,30 @@ class DriftCorrectionTests(MainWindowTestCase):
         self.window._on_display_left_clicked(item_id, 2.0, 3.0)
         self.assertEqual(display.current_index, current)
 
+    def test_a_click_drifts_the_layer_of_the_window_clicked(self) -> None:
+        # In a second window the layer the first one showed was moved
+        # (2026-12-13).
+        data = np.zeros((4, 7, 9), dtype=np.float64)
+        for layer in range(4):
+            data[layer, 3, 2 + layer] = 1.0  # the feature goes 1 px a layer
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="clicked"))
+        first = self.window.display_experiment_item(item_id)
+        second = self.window.display_experiment_item(item_id)
+        first.set_frame(3)
+        self.window._set_active_window(item_id, second)
+        self.window.processing.btn_manual_drift.click()
+        second.viewer.set_crosshair_position(2.0, 3.0)
+        self.window.processing.btn_set_manual_anchor.click()
+        self.window.processing.chk_click_drift.setChecked(True)
+        second.set_frame(1)
+
+        second.signals.left_clicked.emit(3.0, 3.0)
+
+        moved = self.window.experiment.get(item_id).stack.data
+        # Layer 1 goes 1 px to the left, onto the anchor; the others stay.
+        self.assertEqual([int(np.argmax(layer[3])) for layer in moved], [2, 2, 4, 5])
+        self.assertEqual((first.current_index, second.current_index), (3, 2))
+
     def test_manual_quick_click_moves_selected_spot_to_anchor(self) -> None:
         data = np.zeros((2, 13, 15), dtype=np.float64)
         data[0, 4, 3] = 1.0
@@ -1028,6 +1077,30 @@ class DriftCorrectionTests(MainWindowTestCase):
         self.window._alignment_running = False
         self.window._alignment_thread = None
         self.window._alignment_worker = None
+
+    def test_the_history_names_the_interpolation_used(self) -> None:
+        # Registrations interpolate linearly, whatever Preferences says.
+        Preferences(interpolation="cubic").save(self.window.settings)
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.rand(2, 32, 32), name="cubic")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        processing = self.window.processing
+        for button, order in (
+            (processing.radio_correlation, 3),
+            (processing.radio_phase, 3),
+            (processing.radio_registration, 1),
+            (processing.radio_feature_registration, 1),
+        ):
+            button.setChecked(True)
+            with (
+                patch("pyathina.app_alignment.AlignmentWorker", return_value=MagicMock()),
+                patch("pyathina.app_alignment.create_alignment_thread", return_value=MagicMock()),
+            ):
+                self.window.run_alignment()
+            self._stop_fake_alignment()
+            self.assertEqual(self.window._alignment_operation_details["interpolation_order"], order)
 
     def test_auto_drift_selects_roi_and_reaches_worker(self) -> None:
         reference = np.zeros((96, 112), dtype=np.float32)
@@ -1510,6 +1583,30 @@ class WholePixelTests(unittest.TestCase):
         np.testing.assert_array_equal(transforms[1], translation_transform_from_shift(shifts[1]))
         self.assertEqual(models, ["translation"] * 3)
         np.testing.assert_array_equal(whole_pixel_shifts_from_transforms(transforms), shifts)
+
+    def test_layers_that_were_not_measured_stay_known(self) -> None:
+        # The message named them, unless Whole pixels was ticked.
+        from pyathina.workers import AlignmentWorker
+
+        base = np.random.default_rng(5).normal(size=(32, 36))
+        stack = np.stack([base, np.roll(base, 2, axis=0), np.full((32, 36), 3.0)])
+        results = []
+        worker = AlignmentWorker(
+            stack, reference_index=0, roi=None, method=ALIGNMENT_METHOD_CORRELATION,
+            upsample_factor=10, whole_pixels=True,
+        )
+        worker.finished.connect(lambda *result: results.append(result))
+        worker.run()
+        self.assertEqual(
+            [drift_measured(model) for model in results[0][3]], [True, True, False]
+        )
+        # What a measured layer was measured with says nothing here.
+        self.assertEqual(
+            whole_pixel_alignment(
+                stack, np.zeros((3, 2)), models=["euclidean", "multi_roi_correlation (3/5 ROI inliers)", "translation [fallback]"]
+            )[3],
+            ["translation", "translation", "translation [fallback]"],
+        )
 
     def test_the_worker_moves_layers_by_whole_pixels(self) -> None:
         from scipy.ndimage import gaussian_filter

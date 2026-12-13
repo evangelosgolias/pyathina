@@ -27,6 +27,7 @@ import code
 import functools
 import keyword
 import re
+import sys
 from collections.abc import Callable
 from contextlib import contextmanager
 from copy import deepcopy
@@ -68,6 +69,31 @@ def _unwrap(value):
     if isinstance(value, (list, tuple)):
         return type(value)(_unwrap(item) for item in value)
     return value
+
+
+def _index(key):
+    """An index for numpy. Arithmetic makes point numbers double (``idx + 1``),
+    and numpy takes only integers."""
+    if isinstance(key, (list, tuple)):
+        return type(key)(_index(part) for part in key)
+    values = _unwrap(key)
+    if isinstance(key, Wave) and values.dtype.kind == "f" and np.all(np.mod(values, 1) == 0):
+        return values.astype(np.int64)
+    return values
+
+
+def _in_double(ufunc, values):
+    """Whole-number waves as double in arithmetic, as in Igor: 8- and 16-bit
+    counts would wrap around. Comparisons and bit operations take them as
+    they are, and beside single precision numpy does not count in integers."""
+    if "d" * ufunc.nin + "->" + "d" * ufunc.nout not in ufunc.types:
+        return values
+    if any(np.asarray(value).dtype.kind not in "iub" for value in values):
+        return values
+    return [
+        value.astype(np.float64) if isinstance(value, np.ndarray) and value.dtype.kind in "iu" else value
+        for value in values
+    ]
 
 
 def _wrap(value, name: str = ""):
@@ -112,7 +138,10 @@ class Wave(NDArrayOperatorsMixin):
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         out = kwargs.pop("out", None)
         templates = [value for value in inputs if isinstance(value, Wave)]
-        result = getattr(ufunc, method)(*_unwrap(inputs), **kwargs)
+        values = _unwrap(inputs)
+        if method == "__call__" and "dtype" not in kwargs and (out is None or isinstance(out[0], Wave)):
+            values = _in_double(ufunc, values)
+        result = getattr(ufunc, method)(*values, **kwargs)
         if out is not None:
             # In-place operators (``w += 1``) store the result in ``out``.
             target = out[0]
@@ -191,7 +220,7 @@ class Wave(NDArrayOperatorsMixin):
             yield self[index]
 
     def __getitem__(self, key):
-        key = _unwrap(key)
+        key = _index(key)
         try:
             return _wrap(self._da[key], self.name)
         except (IndexError, TypeError, ValueError, KeyError):
@@ -208,7 +237,7 @@ class Wave(NDArrayOperatorsMixin):
             # Igor waves are floating point: a fractional or negative value
             # must not be truncated or wrap around in an integer image.
             self._da = self._da.astype(np.float64)
-        self._da.values[_unwrap(key)] = value
+        self._da.values[_index(key)] = value
 
     def __float__(self) -> float:
         return float(np.asarray(self._da.values))
@@ -337,9 +366,9 @@ class WaveNamespace(dict):
             super().__delitem__(key)
             return
         if self._console._find_wave(key) is not None:
-            raise TypeError(
-                f"'{key}' is a wave; use KillWaves({key}) to remove it."
-            )
+            # Printed: Python would make "name 'w' is not defined" of any error.
+            self._console.write(f"'{key}' is a wave; use KillWaves({key}) to remove it.\n")
+            return
         raise KeyError(key)
 
 
@@ -348,6 +377,15 @@ _RESERVED = {"session", "data", "np", "xr", "Wave", "__builtins__", "__name__"}
 
 
 # ------------------------------------------------------------------ console
+
+
+@contextmanager
+def _printed_errors():
+    handler, sys.excepthook = sys.excepthook, sys.__excepthook__
+    try:
+        yield
+    finally:
+        sys.excepthook = handler
 
 
 class WaveConsole(code.InteractiveConsole):
@@ -436,6 +474,17 @@ class WaveConsole(code.InteractiveConsole):
                 self.write("exit() is not available in the athina console.\n")
             except BaseException:
                 self.showtraceback()
+
+    # An error in what was typed is printed, as Python's own console prints
+    # it. Python gives it to the program's handler of unexpected errors where
+    # there is one: athina's opened "Unexpected error" for every typing error.
+    def showtraceback(self) -> None:
+        with _printed_errors():
+            super().showtraceback()
+
+    def showsyntaxerror(self, *args, **kwargs) -> None:
+        with _printed_errors():
+            super().showsyntaxerror(*args, **kwargs)
 
     @contextmanager
     def _command(self):
@@ -782,12 +831,11 @@ class WaveConsole(code.InteractiveConsole):
             if isinstance(name, Wave):
                 return name
             text = str(name)
-            if ":" in text or "/" in text:
+            item = console._find_wave(text)  # a name may have : or / in it
+            if item is None and (":" in text or "/" in text):
                 folder_text, _, leaf = re.sub(r"[:/]+$", "", text).replace("/", ":").rpartition(":")
                 folder = console._resolve_folder(folder_text or ":")
                 item = console._find_wave(leaf, folder.folder_id)
-            else:
-                item = console._find_wave(text)
             if item is None:
                 item = console.session.resolve(console._path_to_reference(text))
             return console._wave_for(item)

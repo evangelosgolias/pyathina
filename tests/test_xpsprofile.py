@@ -6,6 +6,7 @@ import numpy as np
 
 from pyathina.xpsprofile import (
     metadata_number,
+    photon_energy_from_metadata,
     start_voltage_from_metadata,
     xps_binding_energy_axis,
     xps_energy_axis,
@@ -139,6 +140,17 @@ class XPSProfileMathTests(unittest.TestCase):
         }
         self.assertEqual(start_voltage_from_metadata(attrs), 701.25)
         self.assertEqual(metadata_number(attrs, ("hv",)), 125.5)
+
+    def test_metadata_number_takes_the_value_of_the_layer(self) -> None:
+        attrs = {
+            "Start Voltage": {"value": [100.0, 101.0, 102.0], "units": "V"},
+            "hv": np.array([90.0, 95.0, 99.0]),
+            "EPP": [0.25, "eV/px"],  # not one for every layer
+        }
+        self.assertEqual(start_voltage_from_metadata(attrs, (2, 3)), 102.0)
+        self.assertEqual(start_voltage_from_metadata(attrs), 100.0)
+        self.assertEqual(photon_energy_from_metadata(attrs, (1, 3)), 95.0)
+        self.assertEqual(metadata_number(attrs, ("EPP",), (1, 3)), 0.25)
 
 
 if __name__ == "__main__":

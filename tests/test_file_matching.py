@@ -61,6 +61,17 @@ class FilenamePatternTests(unittest.TestCase):
             ],
         )
 
+    def test_folder_names_with_a_superscript(self) -> None:
+        # "²" is a digit, but no number for int().
+        for name in ("10²/img-0042-004.dat", "9/img-0042-005.dat"):
+            path = self.root / name
+            path.parent.mkdir()
+            path.write_bytes(b"x")
+        self.assertEqual(
+            self.names(find_files_matching(self.root, "*-0042-00[45]*", include_subfolders=True)),
+            ["9/img-0042-005.dat", "10²/img-0042-004.dat"],
+        )
+
     def test_pictures_beside_data_files_are_left_out(self) -> None:
         # A PNG beside a DAT file is mostly a snapshot of it; pictures
         # alone are loaded.

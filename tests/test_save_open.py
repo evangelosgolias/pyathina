@@ -104,6 +104,57 @@ class ParallelHdf5Tests(unittest.TestCase):
         self.assertFalse(np.shares_memory(restored.stack.data, restored.original_stack.data))
 
 
+class FreeSpaceTests(unittest.TestCase):
+    """HDF5 2.0 crashes the program when a write fails on a full disk, so a
+    file that does not fit must not be started."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.path = self.folder / "experiment.h5"
+        self.experiment = Experiment()
+        # 21 MB, and as much again in the original, that compress to 0.1 MB.
+        self.item = self.experiment.add_stack(
+            ImageStack(np.full((20, 512, 512), 7.0, dtype=np.float32), name="flat")
+        )
+
+    def save(self, free: float, *, total: float = 1e12):
+        with patch.object(
+            project_io.shutil, "disk_usage", return_value=(total, total - free, free)
+        ) as asked:
+            project_io.save_experiment_hdf5(self.experiment, self.path)
+        asked.assert_called_once_with(self.folder)
+
+    def test_a_file_that_does_not_fit_is_not_started(self) -> None:
+        self.path.write_bytes(b"the file saved before")
+        with self.assertRaises(OSError) as refused:
+            self.save(free=40e6)
+        self.assertEqual(
+            str(refused.exception),
+            f"There is not enough free space in {self.folder} to save the "
+            # 0.1 MB of data, and 47 MB for what comes with 42 MB of them.
+            "experiment: it needs 47 MB, and 40 MB is free.",
+        )
+        self.assertEqual(self.path.read_bytes(), b"the file saved before")
+        self.assertEqual(list(self.folder.iterdir()), [self.path])
+
+    def test_a_file_that_fits_once_compressed_is_saved(self) -> None:
+        # The data alone, not compressed, take 42 MB, and more with the rest.
+        self.save(free=48e6)
+        loaded = project_io.load_experiment_hdf5(self.path).items()[0]
+        np.testing.assert_array_equal(loaded.stack.data, self.item.stack.data)
+        # Values that do not compress: 21 MB, and the original's 0.1 MB.
+        noise = np.random.default_rng(0).integers(0, 2**32, (20, 512, 512), dtype=np.uint32)
+        self.experiment.update_stack(self.item.item_id, ImageStack(noise, name="flat"))
+        with self.assertRaisesRegex(OSError, "needs 71 MB, and 48 MB is free"):
+            self.save(free=48e6)
+
+    def test_a_disk_that_does_not_tell_its_free_space(self) -> None:
+        self.save(free=0, total=0)
+        self.assertTrue(self.path.is_file())
+
+
 class SaveFeedbackTests(MainWindowTestCase):
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
@@ -165,6 +216,45 @@ class SaveFeedbackTests(MainWindowTestCase):
         )
         self.assertFalse(self.window._saving)
         self.assertFalse(self.path("b.h5").exists())
+
+    def test_save_as_keeps_a_name_with_a_dot(self) -> None:
+        # "Sample 2.1" was saved as "Sample 2.h5", over the file of that name.
+        other = self.path("Sample 2.h5")
+        other.write_bytes(b"another experiment")
+        typed = str(self.path("Sample 2.1"))
+        with patch(
+            "pyathina.app.QFileDialog.getSaveFileName", return_value=(typed, "")
+        ), patch("pyathina.app.ask_replace_file", return_value=False) as asked:
+            self.assertTrue(self.window.save_experiment_as_dialog())
+            asked.assert_not_called()
+            saved = self.path("Sample 2.1.h5")
+            self.assertEqual(self.window.project_path, saved.resolve())
+            # There now; the dialog asked about "Sample 2.1", if at all.
+            before = saved.read_bytes()
+            self.window._mark_experiment_dirty("add_stack")
+            self.assertFalse(self.window.save_experiment_as_dialog())
+            self.assertEqual(asked.call_args.args[1], saved)
+            self.assertEqual(saved.read_bytes(), before)
+            asked.return_value = True
+            self.assertTrue(self.window.save_experiment_as_dialog())
+        with patch(  # of a whole name the dialog has asked itself
+            "pyathina.app.QFileDialog.getSaveFileName", return_value=(str(saved), "")
+        ), patch("pyathina.app.ask_replace_file") as asked:
+            self.assertTrue(self.window.save_experiment_as_dialog())
+            asked.assert_not_called()
+        self.assertEqual(other.read_bytes(), b"another experiment")
+
+    def test_a_full_disk_is_told_before_saving(self) -> None:
+        self.window.save_experiment_file(self.path())
+        before = self.path().read_bytes()
+        self.window._mark_experiment_dirty("add_stack")
+        with patch.object(
+            project_io.shutil, "disk_usage", return_value=(1e9, 1e9, 1e5)
+        ), patch("pyathina.app.QMessageBox.critical") as box:
+            self.assertFalse(self.window.save_experiment_file(self.path()))
+        self.assertIn("not enough free space", box.call_args.args[2])
+        self.assertEqual(self.path().read_bytes(), before)
+        self.assertTrue(self.window._experiment_data_dirty)
 
     def test_changes_made_while_saving_stay_unsaved(self) -> None:
         real = app_module.save_experiment_hdf5

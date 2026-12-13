@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -14,7 +15,7 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QStyle, QStyleOptionSpinBox
 from scipy.ndimage import shift as nd_shift
 
 from pyathina.models import ImageStack
@@ -34,6 +35,7 @@ from pyathina.xmcd import (
     segment_domains,
     split_stack_xmcd_indices,
 )
+from pyathina.xmld import compile_fit_function
 
 
 class XMCDTests(unittest.TestCase):
@@ -400,11 +402,17 @@ class XMCDTests(unittest.TestCase):
                 first[0] + second[0],
             )
             self.assertFalse(hasattr(window, "btn_right"))
-            window.spin_drift.setValue(2)
-            window.spin_factor.setFocus()
-            QTest.keyClick(window.spin_factor, Qt.Key.Key_Right)
-            QTest.keyClick(window.spin_factor, Qt.Key.Key_Down)
+            # A drift step typed, Return, and the arrows move w2.
+            self.assertIs(window.focusWidget(), window.viewer)
+            window.spin_drift.setFocus()
+            window.spin_drift.selectAll()
+            QTest.keyClicks(window.spin_drift, "2")
+            QTest.keyClick(window.spin_drift, Qt.Key.Key_Return)
+            self._wait_for(lambda: window.focusWidget() is window.viewer)
+            QTest.keyClick(window.focusWidget(), Qt.Key.Key_Right)
+            QTest.keyClick(window.focusWidget(), Qt.Key.Key_Down)
 
+            self.assertEqual(window.spin_drift.value(), 2.0)
             self.assertEqual(window.drift_yx, (2.0, 2.0))
             self.assertEqual(window.factor, 1.0)
             expected_shifted = nd_shift(
@@ -432,6 +440,171 @@ class XMCDTests(unittest.TestCase):
             np.testing.assert_array_equal(window._w2_shifted, second)
         finally:
             window.close()
+
+    def _wait_for(self, condition, timeout: float = 5.0) -> None:
+        end = time.monotonic() + timeout
+        while not condition() and time.monotonic() < end:
+            QTest.qWait(5)
+        self.assertTrue(condition())
+
+    def _interactive(self, w1, w2, kind=InteractiveXMCDWindow, **ranges):
+        stacks = [
+            ImageStack(np.asarray(values, dtype=float)[None], name=name).with_linear_axis_ranges(**ranges)
+            for name, values in (("w1", w1), ("w2", w2))
+        ]
+        window = kind(*stacks, w1_name="w1", w2_name="w2")
+        self.addCleanup(window.close)
+        return window
+
+    def test_a_value_too_many_never_overwrites_an_image(self) -> None:
+        # numpy writes the result into an argument too many: sqrt(w1, w2)
+        # took the dataset w2 for it (2026-12-13).
+        w1, w2 = np.full((1, 4, 4), 4.0), np.full((1, 4, 4), 9.0)
+        for formula in (
+            "sqrt(w1, w2)", "abs(w1, w2)", "phase(w1, 1)", "maximum(w1)", "where(w1, w2)", "exp()",
+            "w1 + log(w2, w1)",
+        ):
+            with self.subTest(formula=formula), self.assertRaisesRegex(ValueError, "value"):
+                evaluate_image_expression(formula, w1, w2)
+        for formula, right in (
+            ("maximum(w1, w2, w1)", 9.0), ("minimum(w2, w1, w2, 3)", 3.0), ("where(w1 - 4, w1, w2)", 9.0),
+        ):
+            with self.subTest(formula=formula):
+                np.testing.assert_array_equal(evaluate_image_expression(formula, w1, w2), right)
+        np.testing.assert_array_equal((w1, w2), np.array([4.0, 9.0])[:, None, None, None] * np.ones((1, 4, 4)))
+        with self.assertRaisesRegex(ValueError, "takes one value"):
+            compile_fit_function("K0 + K1*sin(x, K2)")
+
+    def test_arrow_keys_belong_to_the_field_that_is_edited(self) -> None:
+        # ← to correct a digit moved w2, and the digits typed were lost.
+        window = self._interactive(np.ones((6, 8)), np.ones((6, 8)))
+        field = window.spin_factor.lineEdit()
+        window.spin_factor.setFocus()
+        window.spin_factor.selectAll()
+        QTest.keyClicks(window.spin_factor, "1.25")
+        QTest.keyClick(window.spin_factor, Qt.Key.Key_Left)
+        self.assertEqual(field.cursorPosition(), 3)
+        QTest.keyClick(window.spin_factor, Qt.Key.Key_Up)
+        self.assertGreater(window.factor, 1.25)
+        low = window.hist_levels.edit_low
+        window.btn_hist.setChecked(True)
+        low.setFocus()
+        low.setText("0.5")
+        for key in (Qt.Key.Key_Left, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            QTest.keyClick(low, key)
+        self.assertEqual((low.text(), low.cursorPosition()), ("0.5", 2))
+        self.assertEqual(window.drift_yx, (0.0, 0.0))
+
+    def test_arrow_keys_move_w2_after_a_step_by_mouse(self) -> None:
+        # A click on the little arrows of Drift px gave it the keys.
+        window = self._interactive(np.ones((6, 8)), np.ones((6, 8)))
+        window.show()
+        box = window.spin_drift
+        option = QStyleOptionSpinBox()
+        box.initStyleOption(option)
+        up = box.style().subControlRect(
+            QStyle.ComplexControl.CC_SpinBox, option, QStyle.SubControl.SC_SpinBoxUp, box
+        )
+        box.setFocus()
+        step = box.value() + box.singleStep()
+        QTest.mouseClick(box, Qt.MouseButton.LeftButton, pos=up.center())
+        self.assertEqual(box.value(), step)
+        self._wait_for(lambda: window.focusWidget() is window.viewer)
+        QTest.keyClick(window.focusWidget(), Qt.Key.Key_Right)
+        self.assertEqual((box.value(), window.drift_yx), (step, (0.0, step)))
+        # A click into its text leaves them there, to correct a digit.
+        QTest.mouseClick(box.lineEdit(), Qt.MouseButton.LeftButton)
+        box.lineEdit().setFocus()
+        QTest.qWait(20)
+        QTest.keyClick(box.lineEdit(), Qt.Key.Key_Left)
+        self.assertEqual(window.drift_yx, (0.0, step))
+
+    def test_arrow_keys_move_w2_as_seen_on_falling_axes(self) -> None:
+        # Rows of falling y are drawn from the bottom up: ↑ is the next row.
+        window = self._interactive(
+            np.ones((6, 8)), np.ones((6, 8)), x_range=(7.0, 0.0), y_range=(5.0, 0.0)
+        )
+        QTest.keyClick(window.viewer, Qt.Key.Key_Up)
+        self.assertEqual(window.drift_yx, (1.0, 0.0))
+        QTest.keyClick(window.viewer, Qt.Key.Key_Right)
+        self.assertEqual(window.drift_yx, (1.0, -1.0))
+
+    def test_statistics_of_every_shape_of_area(self) -> None:
+        # w1 is 30 in a disk and 10 around it; only a rectangle was counted.
+        rows, columns = np.indices((21, 25))
+        disk = (columns - 12) ** 2 + (rows - 10) ** 2 <= 16
+        window = self._interactive(np.where(disk, 30.0, 10.0), np.full((21, 25), 10.0))
+        window.viewer.set_selection_geometry({"type": "circle", "bounds": [7.9, 5.9, 8.2, 8.2]})
+        stats = window.statistics()
+        self.assertEqual((stats["scope"], stats["roi"]["type"]), ("ROI", "circle"))
+        self.assertIsNone(stats["roi_bounds"])
+        self.assertEqual((stats["w1"]["count"], stats["w1"]["mean"]), (int(disk.sum()), 30.0))
+        self.assertEqual(stats["xmcd"]["mean"], 0.5)
+        window.viewer.set_selection_geometry({"type": "rectangle", "bounds": [7.6, 9.6, 8.8, 0.8]})
+        stats = window.statistics()
+        self.assertEqual(stats["roi_bounds"], (7.6, 9.6, 8.8, 0.8))
+        self.assertEqual((stats["w1"]["count"], stats["w1"]["mean"]), (9, 30.0))
+        window.viewer.remove_area_selection()
+        stats = window.statistics()
+        self.assertEqual((stats["scope"], stats["w1"]["count"]), ("full image", 21 * 25))
+
+    def test_statistics_of_a_result_cropped_by_itself(self) -> None:
+        rows, columns = np.indices((12, 14))
+        window = self._interactive(100.0 * rows + columns, np.ones((12, 14)))
+        window.set_stack(
+            ImageStack(window.result_stack().data[:, 4:, 6:]).with_linear_axis_ranges(
+                x_range=(6.0, 13.0), y_range=(4.0, 11.0)
+            )
+        )
+        self.assertEqual(window.statistics()["w1"]["count"], 12 * 14)
+        window.viewer.set_selection_geometry({"type": "rectangle", "bounds": [7.6, 5.6, 1.8, 0.8]})
+        stats = window.statistics()  # x = 8 and 9 in row 6, not in row 2
+        self.assertEqual((stats["w1"]["count"], stats["w1"]["mean"]), (2, 608.5))
+        w1 = np.array([608.0, 609.0])
+        self.assertAlmostEqual(stats["xmcd"]["mean"], float(np.mean((w1 - 1) / (w1 + 1))))
+
+    def test_typed_levels_are_the_result_s_not_the_sum_s(self) -> None:
+        window = self._interactive(*np.random.default_rng(0).uniform(900.0, 1100.0, (2, 12, 14)))
+        window.chk_show_sum.setChecked(True)
+        window.btn_hist.setChecked(True)
+        window.recalculate()
+        levels = window.hist_levels
+        sum_levels = window.sum_viewer.hist.getLevels()
+        self.assertLess(float(levels.edit_high.text()), 1.0)  # it showed the sum's
+        levels.edit_low.setText("-0.06")
+        levels.edit_high.setText("0.06")
+        levels.apply_fields()
+        np.testing.assert_allclose(window.viewer.hist.getLevels(), (-0.06, 0.06))
+        np.testing.assert_allclose(window.sum_viewer.hist.getLevels(), sum_levels)
+        window.btn_align.setChecked(True)  # w1 beside w2: the same for both
+        levels.edit_low.setText("950")
+        levels.edit_high.setText("1050")
+        levels.apply_fields()
+        for viewer in (window.viewer, window.sum_viewer):
+            np.testing.assert_allclose(viewer.hist.getLevels(), (950.0, 1050.0))
+
+    def test_a_formula_that_cannot_be_calculated_says_so(self) -> None:
+        window = self._interactive(
+            np.full((4, 5), 6.0), np.full((4, 5), 2.0), InteractiveImageCalculationWindow
+        )
+        self.assertTrue(window.calculated())
+        self.assertTrue(window.lbl_stats.isHidden())
+        for wrong in ("w1*w2)", "w1/(1/0)", "w3"):
+            with self.subTest(wrong):
+                window.edit_expression.setText(wrong)
+                window.edit_expression.editingFinished.emit()
+                self.assertFalse(window.lbl_stats.isHidden())
+                self.assertIn("ormula error: ", window.lbl_stats.text())
+                self.assertFalse(window.calculated())
+                np.testing.assert_array_equal(window.result_stack().data, 4.0)  # w1-w2
+        window.btn_show_stats.setChecked(True)
+        self.assertIn("Result: avg 4", window.lbl_stats.text())
+        window.btn_show_stats.setChecked(False)
+        self.assertFalse(window.lbl_stats.isHidden())
+        window.edit_expression.setText("w1*w2")  # typed only: Save calculates it
+        self.assertTrue(window.calculated())
+        np.testing.assert_array_equal(window.result_stack().data, 12.0)
+        self.assertTrue(window.lbl_stats.isHidden())
 
     def test_interactive_sum_button_and_three_cursor_warp(self) -> None:
         first = np.full((1, 9, 9), 5.0)
@@ -621,6 +794,27 @@ class XMCDTests(unittest.TestCase):
             self.assertTrue(window.chk_aspect_1_to_1.isChecked())
         finally:
             window.close()
+
+    def test_interactive_stats_take_the_pixels_between_the_roi_s_borders(self) -> None:
+        # Borders that are pixel borders up to rounding, on a µm scale.
+        image = np.random.default_rng(4).random((1, 120, 120))
+        stacks = [
+            ImageStack(image + number, name=name).with_linear_axis_ranges(
+                x_range=(0.0, 119 * 0.02), y_range=(0.0, 119 * 0.02)
+            )
+            for number, name in enumerate(("w1", "w2"))
+        ]
+        window = InteractiveXMCDWindow(*stacks, w1_name="w1", w2_name="w2")
+        self.addCleanup(window.close)
+        for first in range(1, 90, 4):
+            size = 7 + first % 5
+            corner, side = 0.02 * (first - 0.5), 0.02 * size
+            window.viewer.roi.setPos((corner, corner))
+            window.viewer.roi.setSize((side, side))
+            window.viewer.show_roi(True)
+            with self.subTest(first=first, size=size):
+                expected = image[0, first:first + size, first:first + size]
+                self.assertAlmostEqual(window.statistics()["w1"]["mean"], expected.mean())
 
     def test_interactive_stats_follow_factor_drift_and_roi(self) -> None:
         first = np.arange(1, 17, dtype=np.float64).reshape(1, 4, 4)

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import ast
+from functools import reduce
+
 import numpy as np
 import pyqtgraph as pg
 import xarray as xr
 from PyQt6.QtCore import QEvent, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QFontDatabase
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QFrame,
@@ -20,14 +23,16 @@ from PyQt6.QtWidgets import (
 )
 from pyathina.theme import set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
+from pyathina.ui_features import CompactDoubleSpinBox, defer_call, set_spin_box_width
 from scipy.ndimage import shift as nd_shift
 from scipy import ndimage as ndi
 from skimage import filters, measure, morphology
 
 from pyathina import complex_data
-from pyathina.formulas import refuse_power_chains
-from pyathina.models import ImageStack
+from pyathina.analysis import area_mask
+from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
+from pyathina.image_frame import image_frame
+from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
     HistogramLevelControls,
@@ -35,6 +40,7 @@ from pyathina.viewer import (
     build_histogram_row,
     configure_aspect_toggle,
     configure_histogram_toggle,
+    contrast_levels,
 )
 from pyathina.qt_signals import signals_blocked
 
@@ -126,7 +132,7 @@ def _real_comparison(function):
                 f"{function.__name__} compares real values: use abs(…), "
                 "real(…), imag(…) or phase(…) of complex values."
             )
-        return function(*values)
+        return reduce(function, values)
 
     return compare
 IMAGE_CALCULATION_CONSTANTS = {
@@ -146,7 +152,7 @@ def calculate_xmcd_stack(
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
     first = np.asarray(w1.data, dtype=np.float64)
-    second = float(factor) * np.asarray(w2.along(w1).data, dtype=np.float64)
+    second = float(factor) * np.asarray(w2.along(w1, layers=True).data, dtype=np.float64)
     denominator = first + second
     result = np.full(first.shape, np.nan, dtype=np.float64)
     np.divide(
@@ -183,17 +189,20 @@ def _domain_threshold(
     *,
     method: str,
     manual_threshold: float,
+    dark: bool = False,
 ) -> float:
     values = _finite_threshold_values(image)
     method = str(method).casefold()
     if method == "manual":
         return float(manual_threshold)
+    if is_flat(float(values.min()), float(values.max())):
+        return float(values.max() if dark else values.min())  # one domain
     if method == "otsu":
-        return float(filters.threshold_otsu(values))
+        return otsu_border(values)
     if method == "li":
         return float(filters.threshold_li(values))
     if method == "yen":
-        return float(filters.threshold_yen(values))
+        return yen_border(values)
     if method == "mean":
         return float(np.mean(values))
     raise ValueError(f"Unsupported domain segmentation method: {method}.")
@@ -321,6 +330,7 @@ def _segment_domain_image(
             working,
             method=method,
             manual_threshold=float(manual_threshold),
+            dark=mode == "dark",
         )
         if mode == "bright":
             foreground = (working >= threshold) & finite
@@ -501,6 +511,7 @@ def evaluate_image_expression(
     _validate_image_expression_node(tree)
     # a^b^c: Igor reads (a^b)^c, Python a^(b^c). Neither without brackets.
     refuse_power_chains(tree, formula)
+    refuse_wrong_arguments(tree)
     w1 = np.asarray(w1)
     w2 = np.asarray(w2)
     # float64, or complex128 for complex values (complex arithmetic).
@@ -519,7 +530,7 @@ def evaluate_image_expression(
                 {"__builtins__": {}},
                 namespace,
             )
-        except TypeError as exc:  # e.g. % of complex values
+        except (TypeError, ArithmeticError) as exc:  # % of complex values, 1/0
             raise ValueError(f"The formula cannot be calculated: {exc}") from exc
     result = np.asarray(result)
     return np.asarray(result, dtype=complex_data.working_dtype(result.dtype))
@@ -534,7 +545,7 @@ def calculate_image_expression_stack(
 ) -> ImageStack:
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
-    result = evaluate_image_expression(expression, w1.data, w2.along(w1).data)
+    result = evaluate_image_expression(expression, w1.data, w2.along(w1, layers=True).data)
     # float64, or complex128 when the result is complex.
     dtype = complex_data.working_dtype(result.dtype)
     if result.shape == ():
@@ -993,6 +1004,8 @@ class InteractiveXMCDWindow(QMainWindow):
             parent=self,
             on_apply=self._histogram_levels_manually_set,
             lock_widget=self.chk_lock_levels,
+            # w1 beside w2 while aligning; else the sum has levels of its own.
+            together=lambda: self._aligning,
         )
         self.histogram_row = build_histogram_row(
             buttons=(self.btn_lock_hist_sigma,),
@@ -1010,8 +1023,8 @@ class InteractiveXMCDWindow(QMainWindow):
             lambda *_: self.line_roi_finished.emit(self.item_id)
         )
         note = QLabel(
-            "Use the keyboard arrow keys to translate a private copy of w2, "
-            "or Align to put a feature of w2 on the same feature of w1. "
+            "The arrow keys move a private copy of w2 (after typing, press "
+            "Return); Align puts a feature of w2 on the same one of w1. "
             "Experimental warp uses three point pairs and always resamples "
             "from the original. The Data Browser sources are never modified."
         )
@@ -1098,6 +1111,7 @@ class InteractiveXMCDWindow(QMainWindow):
         panel.installEventFilter(self)
         for child in panel.findChildren(QWidget):
             child.installEventFilter(self)
+        self.viewer.setFocus()  # the arrow keys move w2 from the start
         self.recalculate()
 
     def _default_warp_points(self) -> np.ndarray:
@@ -1548,29 +1562,31 @@ class InteractiveXMCDWindow(QMainWindow):
         if visible:
             self.update_stats()
 
-    def _statistics_slices(self) -> tuple[slice, slice]:
-        image = np.asarray(self._result.data[0])
-        if not self.viewer.has_roi():
-            return slice(0, image.shape[0]), slice(0, image.shape[1])
-        x, y, width, height = self.viewer.get_roi_bounds()
-        x_indices = np.flatnonzero(
-            self.viewer._visible_axis_mask(
-                self._result.x_coords,
-                (x, x + width),
-            )
-        )
-        y_indices = np.flatnonzero(
-            self.viewer._visible_axis_mask(
-                self._result.y_coords,
-                (y, y + height),
-            )
-        )
-        if x_indices.size == 0 or y_indices.size == 0:
-            return slice(0, 0), slice(0, 0)
-        return (
-            slice(int(y_indices[0]), int(y_indices[-1]) + 1),
-            slice(int(x_indices[0]), int(x_indices[-1]) + 1),
-        )
+    def _statistics_scope(self) -> dict:
+        if not self.viewer.has_area_selection():
+            return {"scope": "full image", "roi_bounds": None}
+        geometry = self.viewer.selection_geometry()
+        rectangle = geometry["type"] == "rectangle"
+        return {
+            "scope": "ROI",
+            "roi_bounds": tuple(geometry["bounds"]) if rectangle else None,
+            "roi": geometry,
+        }
+
+    def _counted(self, image, stack: ImageStack) -> np.ndarray:
+        """The pixels of ``image``, on the axes of ``stack``, that the
+        statistics count: those in the area on the result, whatever its
+        shape, else all. Of w1 and w2 none once the result was turned by
+        itself (Rotate axes…): the area is another place on them."""
+        values = np.asarray(image, dtype=np.float64)
+        if not self.viewer.has_area_selection():
+            return values
+        frame = image_frame(self._result)
+        if stack is not self._result and (frame is None or not frame.untouched):
+            return values[:0]
+        return values[
+            area_mask(self.viewer.selection_geometry(), stack.x_coords, stack.y_coords)
+        ]
 
     @staticmethod
     def _summary(values: np.ndarray) -> dict[str, float | int]:
@@ -1601,19 +1617,9 @@ class InteractiveXMCDWindow(QMainWindow):
         )
 
     def statistics(self) -> dict:
-        y_slice, x_slice = self._statistics_slices()
-        w1 = np.asarray(self._w1.data[0], dtype=np.float64)[
-            y_slice, x_slice
-        ]
-        w2 = (
-            self.factor
-            * np.asarray(self._w2_shifted[0], dtype=np.float64)[
-                y_slice, x_slice
-            ]
-        )
-        xmcd = np.asarray(self._result.data[0], dtype=np.float64)[
-            y_slice, x_slice
-        ]
+        w1 = self._counted(self._w1.data[0], self._w1)
+        w2 = self.factor * self._counted(self._w2_shifted[0], self._w1)
+        xmcd = self._counted(self._result.data[0], self._result)
         w1_summary = self._summary(w1)
         w2_summary = self._summary(w2)
         xmcd_summary = self._summary(xmcd)
@@ -1627,12 +1633,7 @@ class InteractiveXMCDWindow(QMainWindow):
             else np.nan
         )
         return {
-            "scope": "ROI" if self.viewer.has_roi() else "full image",
-            "roi_bounds": (
-                tuple(float(value) for value in self.viewer.get_roi_bounds())
-                if self.viewer.has_roi()
-                else None
-            ),
+            **self._statistics_scope(),
             "factor": self.factor,
             "w1": w1_summary,
             "w2_scaled": w2_summary,
@@ -1806,31 +1807,46 @@ class InteractiveXMCDWindow(QMainWindow):
         finite = values[np.isfinite(values)]
         if finite.size == 0:
             return
-        mean = float(np.mean(finite))
-        sigma = float(np.std(finite))
-        low = mean - 3.0 * sigma
-        high = mean + 3.0 * sigma
-        if high <= low:
-            low = mean - 0.5
-            high = mean + 0.5
+        low, high = contrast_levels(finite, mean_sigma=True)
         self.viewer.hist.setLevels(low, high)
 
-    @staticmethod
-    def _arrow_direction(key: int) -> tuple[int, int] | None:
-        return {
+    def _arrow_direction(self, key: int) -> tuple[int, int] | None:
+        """(rows, columns) an arrow key moves w2 by: as seen, so against the
+        rows where y falls along them. None for other keys, and while a
+        field is edited, whose keys they are."""
+        step = {
             Qt.Key.Key_Up: (-1, 0),
             Qt.Key.Key_Down: (1, 0),
             Qt.Key.Key_Left: (0, -1),
             Qt.Key.Key_Right: (0, 1),
         }.get(key)
+        if step is None or self._field_edited():
+            return None
+        y, x = self._w1.y_coords, self._w1.x_coords
+        return (-step[0] if y[0] > y[-1] else step[0]), (-step[1] if x[0] > x[-1] else step[1])
+
+    def _field_edited(self) -> bool:
+        """Whether a text or number field of this window has the keys."""
+        return isinstance(self.focusWidget(), (QLineEdit, QAbstractSpinBox))
 
     def eventFilter(self, watched, event) -> bool:
         if event.type() == QEvent.Type.KeyPress:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._field_edited():
+                # Once the field has taken its value, the keys are the image's
+                # again: a drift step, Return, and the arrows move w2.
+                defer_call(self, self.viewer.setFocus)
             direction = self._arrow_direction(event.key())
             if direction is not None:
                 self.drift(*direction)
                 event.accept()
                 return True
+        elif (
+            event.type() in (QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel)
+            and isinstance(watched, QAbstractSpinBox)
+        ):
+            # Its little arrows, or the wheel, not its text: Drift px set so,
+            # the arrow keys move w2.
+            defer_call(self, self.viewer.setFocus)
         return super().eventFilter(watched, event)
 
     def event(self, event) -> bool:
@@ -1920,6 +1936,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self._last_formula_error = ""
         self._last_second_formula_error = ""
         self._second_result: ImageStack | None = None
+        self._calculated_expression = ""  # what the image shows
         super().__init__(
             w1,
             w2,
@@ -1988,6 +2005,15 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self._expression_text = self.expression
         self.recalculate()
 
+    def calculated(self) -> bool:
+        """Whether the image is the result of the formula in the field, for
+        Save. One that was typed only (a click on Save leaves the field with
+        the keys on a Mac) is calculated first; where that is not possible,
+        the image is still that of the formula before."""
+        if self.expression != self._calculated_expression:
+            self._expression_changed()
+        return self.expression == self._calculated_expression
+
     @property
     def second_expression(self) -> str:
         if hasattr(self, "edit_second_expression"):
@@ -2025,6 +2051,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
                 name="iCalc",
             )
             self._last_formula_error = ""
+            self._calculated_expression = self.expression
         except ValueError as exc:
             self._last_formula_error = str(exc)
         self._show_result(reset_view=self.viewer.current_image is None)
@@ -2066,24 +2093,14 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         )
 
     def statistics(self) -> dict:
-        y_slice, x_slice = self._statistics_slices()
-        result = np.asarray(self._result.data[0], dtype=np.float64)[
-            y_slice, x_slice
-        ]
+        result = self._counted(self._result.data[0], self._result)
         second_result = None
         if self._second_operation_enabled() and self._second_result is not None:
             second_result = self._summary(
-                np.asarray(self._second_result.data[0], dtype=np.float64)[
-                    y_slice, x_slice
-                ]
+                self._counted(self._second_result.data[0], self._second_result)
             )
         return {
-            "scope": "ROI" if self.viewer.has_roi() else "full image",
-            "roi_bounds": (
-                tuple(float(value) for value in self.viewer.get_roi_bounds())
-                if self.viewer.has_roi()
-                else None
-            ),
+            **self._statistics_scope(),
             "formula": self.expression,
             "drift_yx_px": self.drift_yx,
             "formula_error": self._last_formula_error,
@@ -2093,7 +2110,13 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
             "second_result": second_result,
         }
 
+    def _show_stats_toggled(self, visible: bool) -> None:
+        super()._show_stats_toggled(visible)
+        self.update_stats()
+
     def update_stats(self) -> None:
+        """The statistics, with Stats on; what is wrong with a formula shows
+        in their place in any case: the image is the one before."""
         stats = self.statistics()
         lines = [
             f"Scope: {stats['scope']}",
@@ -2118,7 +2141,11 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
                 lines.append(
                     f"Second formula error: {stats['second_formula_error']}"
                 )
+        shown = self.btn_show_stats.isChecked()
+        if not shown:
+            lines = [line for line in lines if "ormula error: " in line]
         self.lbl_stats.setText("\n".join(lines))
+        self.lbl_stats.setVisible(shown or bool(lines))
 
     def restore(self) -> None:
         self._drift_yx = [0.0, 0.0]

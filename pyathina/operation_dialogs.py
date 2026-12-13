@@ -79,6 +79,7 @@ class DatasetScalingDialog(QDialog):
         intro = QLabel(
             "Set linear coordinate scaling for each axis. Choose which "
             "one of start, step, or end is calculated from the other two. "
+            "An axis left as it is keeps its points, also uneven ones. "
             "Image values are not changed."
         )
         intro.setWordWrap(True)
@@ -137,6 +138,9 @@ class DatasetScalingDialog(QDialog):
                 ("units", "units"),
             ):
                 edits[key].setPlaceholderText(placeholder)
+                # A text longer than its field shows its beginning: a step of
+                # 2.857142857 read 85714285714.
+                edits[key].setCursorPosition(0)
             for key, label in (
                 ("start", "Start"),
                 ("step", "Step"),
@@ -159,6 +163,7 @@ class DatasetScalingDialog(QDialog):
                 lambda _index, axis=axis: self._update_axis_calculated(axis)
             )
             self._update_axis_calculated(axis)
+            edits["opened"] = self._axis_texts(axis)
             form.addRow(title, row)
         layout.addLayout(form)
 
@@ -190,6 +195,23 @@ class DatasetScalingDialog(QDialog):
         combo = self._combo(self._rows[axis], "calculated")
         return str(combo.currentData() or "step")
 
+    def _axis_texts(self, axis: str) -> dict[str, str]:
+        return {
+            key: self._line_edit(self._rows[axis], key).text().strip()
+            for key in ("start", "step", "end")
+        }
+
+    def _axis_edited(self, axis: str) -> bool:
+        """Whether another start, step or end was typed (the one calculated
+        from the other two does not count)."""
+        opened = self._rows[axis]["opened"]
+        calculated = self._axis_calculated_field(axis)
+        return any(
+            text != opened[key]
+            for key, text in self._axis_texts(axis).items()
+            if key != calculated
+        )
+
     def _axis_interval_count(self, axis: str) -> int:
         return max(0, int(self._rows[axis]["size"]) - 1)
 
@@ -211,6 +233,7 @@ class DatasetScalingDialog(QDialog):
         edit = self._line_edit(self._rows[axis], key)
         with signals_blocked(edit):
             edit.setText(self._format_scaling_value(value))
+            edit.setCursorPosition(0)
 
     def _update_axis_calculated(self, axis: str) -> None:
         row = self._rows[axis]
@@ -238,8 +261,11 @@ class DatasetScalingDialog(QDialog):
 
     def scaling(
         self,
-    ) -> tuple[dict[str, tuple[float, float]], dict[str, str], dict[str, str]]:
-        ranges: dict[str, tuple[float, float]] = {}
+    ) -> tuple[dict[str, tuple[float, float] | None], dict[str, str], dict[str, str]]:
+        """Each axis' first and last value (None: not edited, its points
+        stay, energies with finer steps at an edge among them), its label and
+        its units."""
+        ranges: dict[str, tuple[float, float] | None] = {}
         labels: dict[str, str] = {}
         units: dict[str, str] = {}
         for axis, edits in self._rows.items():
@@ -258,7 +284,7 @@ class DatasetScalingDialog(QDialog):
                 raise ValueError(
                     f"{axis.upper()} axis start/step/end are inconsistent."
                 )
-            ranges[axis] = (start, end)
+            ranges[axis] = (start, end) if self._axis_edited(axis) else None
             labels[axis] = self._line_edit(edits, "label").text().strip()
             units[axis] = self._line_edit(edits, "units").text().strip()
         return ranges, labels, units
@@ -830,7 +856,7 @@ class DomainSegmentationDialog(QDialog):
         self.spin_threshold.setDecimals(6)
         self.spin_threshold.setValue(0.0)
         self.spin_sigma = QDoubleSpinBox()
-        self.spin_sigma.setRange(0.0, 100000.0)
+        self.spin_sigma.setRange(0.0, 1000.0)  # pixels: 20000 took minutes
         self.spin_sigma.setDecimals(3)
         self.spin_sigma.setValue(0.0)
         self.spin_min_size = QSpinBox()
@@ -1043,6 +1069,7 @@ class XMLDFitDialog(QDialog):
         self.edit_angle_list = QLineEdit(
             ", ".join(f"{value:.10g}" for value in listed)
         )
+        self.edit_angle_list.setCursorPosition(0)  # shows the first angles
         self.edit_angle_list.setToolTip(
             f"One angle per layer ({self._layer_count}), in degrees, separated "
             "by commas"

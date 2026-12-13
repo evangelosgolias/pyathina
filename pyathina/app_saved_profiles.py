@@ -27,6 +27,7 @@ from pyathina.analysis import (
     z_profile_data_array,
 )
 from pyathina.experiment import ExperimentItem
+from pyathina.formatting import plain_digits
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.qt_signals import signals_blocked
@@ -128,7 +129,10 @@ class SavedProfilesMixin:
         show_on_source: bool = True,
     ) -> ExperimentItem | None:
         source_profile = self.experiment.get(str(source_profile_id))
-        if source_profile is None or source_profile.profile is None:
+        if source_profile is None:
+            self._say_dataset_gone("1D Data Processing")
+            return None
+        if source_profile.profile is None:
             return None
         metadata = get_analysis_metadata(source_profile)
         if not isinstance(metadata, dict):
@@ -158,17 +162,16 @@ class SavedProfilesMixin:
         safe_name = re.sub(
             r"[^A-Za-z0-9_.-]+",
             "_",
-            str(result_name),
+            plain_digits(result_name),
         ).strip("_") or "operation"
+        source_axis = source_profile.profile.dims[0]
+        axis_attrs = dict(source_profile.profile.coords[source_axis].attrs)
         if str(analysis_type) in {"line_profile", "xps_profile"}:
             profile = line_profile_data_array(
                 x,
                 values,
                 metadata=derived_metadata,
-                distance_attrs=result_metadata.get(
-                    "distance_axis_attrs",
-                    {"long_name": "distance"},
-                ),
+                distance_attrs=axis_attrs,
             )
             kind = "line profile"
         else:
@@ -176,10 +179,7 @@ class SavedProfilesMixin:
                 x,
                 values,
                 metadata=derived_metadata,
-                z_attrs=result_metadata.get(
-                    "z_axis_attrs",
-                    {"long_name": "z"},
-                ),
+                z_attrs=axis_attrs,
             )
             kind = "z profile"
         item = self._save_line_analysis(
@@ -333,6 +333,7 @@ class SavedProfilesMixin:
             source_item,
             analyses,
             parent=self,
+            source_stack=self._values_stack(source_item),
         )
         window.closed.connect(
             lambda closed_id: self.saved_profile_overview_windows.pop(
@@ -462,15 +463,18 @@ class SavedProfilesMixin:
             label=item.name,
             color_index=self._next_analysis_color_index(),
         )
+        source = metadata.get("source", {})
+        source_id = str(source.get("item_id", "")) if isinstance(source, dict) else ""
+        if self.experiment.get(source_id) is None:
+            # An interactive XMC(L)D result was never in the experiment (the
+            # message was that the source is "no longer present").
+            show_on_source = False
         metadata[ANALYSIS_ANNOTATION_KEY]["shown"] = bool(show_on_source)
         self._store_analysis_metadata(item, metadata)
         if show_on_source:
             self.set_analysis_geometry_visible(item.item_id, True)
         else:
-            source = metadata.get("source", {})
-            self._refresh_source_annotations(
-                str(source.get("item_id", "")) if isinstance(source, dict) else ""
-            )
+            self._refresh_source_annotations(source_id)
         return metadata
 
     def _refresh_profile_overview_for_metadata(
@@ -489,8 +493,7 @@ class SavedProfilesMixin:
         source_id = str(source_id)
         self._refresh_source_annotations(source_id)
         analyses = self._saved_analyses_for_source(source_id)
-        display = self.stack_display_windows.get(source_id)
-        if display is not None:
+        for display in self._stack_displays_for_item(source_id):
             display.set_saved_profiles_available(bool(analyses))
         if source_id in self.saved_profile_overview_windows:
             if analyses and self.experiment.get(source_id) is not None:

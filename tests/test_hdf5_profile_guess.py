@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ import numpy as np
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.hdf5_profile_guess import guess_import_profile
+from pyathina.io import load_stack_from_h5
 from tests.qt_cleanup import dispose
 
 
@@ -67,6 +69,42 @@ class GuessTests(unittest.TestCase):
             ["/entry/instrument/temperature", "/entry/title"],
         )
         self.assertEqual(guessed["metadata"][0]["units"], "K")
+
+    def test_nexus_axes_keep_their_dimensions(self) -> None:
+        # "." is a dimension without an axis. Left out of the list, it gave
+        # y the values of x, and z those of y in a cube.
+        path = self.dir / "nexus.h5"
+        for axes, expected in (
+            ([".", "across", "along"], ("", "/entry/across", "/entry/along")),
+            (["missing", "across", "along"], ("", "/entry/across", "/entry/along")),
+            (["along", "across", "."], ("/entry/along", "/entry/across", "")),
+        ):
+            with h5py.File(path, "w") as h5:
+                data = h5.create_group("entry")
+                data.attrs.update({"NX_class": "NXdata", "signal": "counts", "axes": axes})
+                data["counts"] = np.zeros((4, 4, 4))
+                data["across"] = np.arange(4.0)
+                data["along"] = np.arange(4.0) + 100
+            with self.subTest(axes=axes):
+                guessed = guess_import_profile(path)["axes"]
+                self.assertEqual(
+                    tuple(guessed[axis]["path"] for axis in ("z", "y", "x")), expected
+                )
+
+    def test_nexus_group_of_the_images_not_of_a_counter(self) -> None:
+        path = self.dir / "nexus.h5"
+        _write_nexus(path)
+        with h5py.File(path, "a") as h5:
+            for name, signal in (("a_counter", np.arange(4.0)), ("a_total", 12.0)):
+                group = h5.create_group(f"entry/{name}")
+                group.attrs.update({"NX_class": "NXdata", "signal": "counts"})
+                group["counts"] = signal
+            group = h5.create_group("entry/a_lost")
+            group.attrs.update({"NX_class": "NXdata", "signal": "counts"})
+            group["counts"] = h5py.SoftLink("/nowhere")
+        guessed = guess_import_profile(path)
+        self.assertEqual(guessed["data_path"], "/entry/data/counts")
+        self.assertEqual(guessed["axes"]["z"]["path"], "/entry/data/energy")
 
     def test_plain_file_uses_names_and_sizes(self) -> None:
         path = self.dir / "plain.h5"
@@ -136,6 +174,33 @@ class DialogTests(unittest.TestCase):
             )
 
 
+    def test_linked_datasets_are_named_by_their_path_in_this_file(self) -> None:
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "master.h5"
+            with h5py.File(Path(directory) / "data.h5", "w") as h5:
+                h5["raw/frames"] = np.zeros((3, 4, 5))
+                h5["raw/mono"] = [700.0, 701.0, 702.0]
+            with h5py.File(path, "w") as h5:
+                data = h5.create_group("entry")
+                data.attrs.update({"NX_class": "NXdata", "signal": "images"})
+                data.attrs["axes"] = ["energy"]
+                data["images"] = h5py.ExternalLink("data.h5", "/raw/frames")
+                data["energy"] = h5py.ExternalLink("data.h5", "/raw/mono")
+                data["up"] = h5py.SoftLink("/")
+            profile = guess_import_profile(path)
+            self.assertEqual(profile["data_path"], "/entry/images")
+            self.assertEqual(profile["axes"]["z"]["path"], "/entry/energy")
+            stack = load_stack_from_h5(path, import_profile=profile)
+            self.assertEqual(stack.z_coords.tolist(), [700.0, 701.0, 702.0])
+
+            dialog = HDF5ImportProfileDialog(path)
+            self.addCleanup(dispose, dialog)
+            entry = dialog.tree.topLevelItem(0).child(0)
+            paths = [entry.child(row).text(3) for row in range(entry.childCount())]
+            self.assertEqual(paths, ["/entry/energy", "/entry/images", "/entry/up"])
+
     def test_reopening_with_an_active_profile_fills_the_form(self) -> None:
         from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 
@@ -153,6 +218,94 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(again.data_path.text(), "/entry/data/counts")
         again._clear_active_profile()
 
+
+    def test_ok_keeps_a_saved_profile_that_a_guess_would_replace(self) -> None:
+        # Another beamline's file opened with a profile active: OK saved
+        # the guess under the name in the form, the active profile's.
+        from PyQt6.QtWidgets import QDialog, QMessageBox
+
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        def stored(name: str) -> dict:
+            profiles = {profile["name"]: profile for profile in dialog._load_profiles()}
+            return profiles.get(name, {})
+
+        dialog = HDF5ImportProfileDialog()
+        self.addCleanup(dispose, dialog)
+        dialog.profile_name.setText("MAXPEEM")
+        dialog.data_path.setText("/entry/tvips/data")
+        dialog._set_current_profile_active()
+        self.addCleanup(dialog._clear_active_profile)
+        mine = stored("MAXPEEM")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "other.h5"
+            _write_plain(path)
+            dialog.load_sample_file(path)
+            self.assertEqual(dialog.profile_name.text(), "MAXPEEM")
+            with patch.object(
+                QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel
+            ) as question:
+                dialog.accept()
+                self.assertIn("MAXPEEM", question.call_args.args[2])
+                self.assertIn("other.h5", question.call_args.args[2])
+                self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+                self.assertEqual(stored("MAXPEEM"), mine)
+
+                question.reset_mock()
+                dialog.profile_name.setText("Other beamline")  # no question
+                dialog.accept()
+                question.assert_not_called()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            self.assertEqual(stored("MAXPEEM"), mine)
+            self.assertEqual(stored("Other beamline")["data_path"], "/scan/detector/images")
+
+            # A profile changed by hand is saved as before, and a guess
+            # when the user says so.
+            dialog.profile_combo.setCurrentText("MAXPEEM")
+            dialog.data_path.setText("/entry/tvips/images")
+            with patch.object(QMessageBox, "question") as question:
+                dialog.accept()
+                question.assert_not_called()
+            self.assertEqual(stored("MAXPEEM")["data_path"], "/entry/tvips/images")
+            dialog.load_sample_file(path)
+            with patch.object(
+                QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
+            ):
+                dialog.accept()
+            self.assertEqual(stored("MAXPEEM")["data_path"], "/scan/detector/images")
+
+    def test_a_profile_maps_the_chunk_axis(self) -> None:
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        axes = {
+            "t": {"path": "/delays", "label": "delay", "units": "ps"},
+            "z": {"path": "/mono", "label": "energy", "units": "eV"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "movie.h5"
+            with h5py.File(path, "w") as h5:
+                h5["movie"] = np.zeros((3, 2, 4, 5))
+                h5["delays"] = [-1.5, 0.0, 7.5]
+                h5["mono"] = [706.0, 707.0]
+            profile_file = Path(directory) / "profile.json"
+            profile_file.write_text(
+                json.dumps({"name": "Pump probe", "data_path": "/movie", "axes": axes}),
+                encoding="utf-8",
+            )
+            dialog = HDF5ImportProfileDialog()
+            self.addCleanup(dispose, dialog)
+            with patch(
+                "pyathina.hdf5_profile_dialog.QFileDialog.getOpenFileName",
+                return_value=(str(profile_file), ""),
+            ):
+                dialog.btn_load_profile.click()
+            self.assertEqual(
+                [edit.text() for edit in dialog.axis_fields["t"]], ["/delays", "delay", "ps"]
+            )
+            stack = load_stack_from_h5(path, import_profile=dialog.profile())
+            self.assertEqual(stack.t_coords.tolist(), [-1.5, 0.0, 7.5])
+            self.assertEqual(stack.axis_label("t"), "delay (ps)")
+            self.assertEqual(stack.z_coords.tolist(), [706.0, 707.0])
 
     def test_delete_profile_asks_first_and_clears_active(self) -> None:
         from PyQt6.QtWidgets import QMessageBox

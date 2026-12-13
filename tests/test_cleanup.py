@@ -102,6 +102,41 @@ class CleanupTests(MainWindowTestCase):
         self.run_cleanup(threshold=5.0, untick=("hidden big",), force=True)
         self.assertEqual(sorted(self.names()), ["hidden big", "small"])
 
+    def test_a_backup_goes_with_its_dataset(self) -> None:
+        # A backup below the limit stayed, and could restore nothing
+        # (2026-12-13).
+        for shared, size in ((True, "8.0 MB"), (False, "12.0 MB")):
+            self.window.backup_experiment_item(self.hidden)
+            item = self.window.experiment.get(self.hidden)
+            if not shared:  # as after opening the experiment again
+                item.original_stack = item.original_stack.copy(deep=True)
+            with patch.object(self.window, "notify") as notify:
+                seen = self.run_cleanup(threshold=5.0, untick=("shown big",))
+            self.assertNotIn("hidden big_undo", seen["listed"])
+            self.assertIn(
+                f"delete 1 dataset(s), with 1 backup(s) ({size})",
+                seen["question"].call_args.args[2],
+            )
+            self.assertEqual(
+                notify.call_args.args[0],
+                f"Cleanup: deleted 1 dataset(s) with 1 backup(s), {size}.",
+            )
+            self.assertEqual(sorted(self.names()), ["shown big", "small"])
+            self.hidden = self.add("hidden big", (2, 500, 500))
+
+    def test_a_dataset_is_kept_while_its_backup_is_displayed(self) -> None:
+        self.window.backup_experiment_item(self.hidden)
+        backup = self.window.experiment.backup_for(self.hidden)
+        self.window.display_experiment_item(backup.item_id)
+        seen = self.run_cleanup(threshold=5.0)
+        self.assertEqual(seen["displayed"], ["yes", "yes"])
+        self.assertNotIn("backup", seen["question"].call_args.args[2])
+        self.assertIn("hidden big", self.names())
+        self.assertIn("hidden big_undo", self.names())
+        self.run_cleanup(threshold=5.0, force=True)
+        self.assertEqual(self.names(), ["small"])
+        self.assertEqual(self.window._stack_displays_for_item(backup.item_id), [])
+
     def test_nothing_above_the_threshold(self) -> None:
         with patch("pyathina.app.QInputDialog.getDouble", return_value=(1000.0, True)), \
                 patch("pyathina.app.QMessageBox.information") as info, \

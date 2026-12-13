@@ -78,6 +78,12 @@ def mark_units(x_units: str, y_units: str) -> str:
     return x_units if x_units == y_units else ""
 
 
+def scaled_units(units: str, scale_factor: float) -> str:
+    """The units of a distance times the factor of Set scale…: with one,
+    athina does not know them (100 px set to 5 are 5 of something else)."""
+    return units if scale_factor == 1.0 else ""
+
+
 def mark_values(points, scale_factor: float = 1.0, two_pi: bool = False) -> dict:
     """Distances between the first two points and the angle at the third.
 
@@ -149,12 +155,13 @@ def mark_labels(record: dict, units: str) -> tuple[str, str]:
     value with its prefix (the mark's name, else D or R), then the note."""
     kind = "angle" if record.get("kind", record.get("type")) == "angle" else "distance"
     space = "reciprocal" if record.get("space") == "reciprocal" else "direct"
+    scale = _scale(record.get("scale_factor"))
     values = mark_values(
         record["points"],
-        _scale(record.get("scale_factor")),
+        scale,
         bool(record.get("inverse_two_pi", False)),
     )
-    text = value_text(kind, values, space, units)
+    text = value_text(kind, values, space, scaled_units(units, scale))
     prefix = str(record.get("name") or "").strip() or default_prefix(kind, space)
     if prefix:
         value_label = f"{prefix} = {text}"

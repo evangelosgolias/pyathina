@@ -284,6 +284,35 @@ class IgorIOTests(unittest.TestCase):
                 },
             )
 
+    def test_units_beyond_ascii(self) -> None:
+        # "µm" is three bytes in UTF-8 (Igor 7 and later), so it lies in the
+        # header's field of four, whose bytes were read one by one ("��m").
+        # Igor 6 wrote one byte for µ, 0xB5 on Windows and on the Mac.
+        wave = np.arange(3 * 4, dtype=np.float32).reshape(3, 4)
+        utf8 = _test_ibw_bytes(wave, dim_units=["µm", "nm"], data_units="°C")
+        igor6 = bytearray(utf8)
+        # dataUnits and dimUnits[0], in the wave header after 64 bytes.
+        igor6[64 + 148 : 64 + 156] = b"\xb0C\0\0" + b"\xb5m\0\0"
+        # A unit of more than three bytes stands after the data instead;
+        # dimEUnitsSize[0] is its length.
+        longer = bytearray(_test_ibw_bytes(wave, dim_units=["", "nm"], data_units="°C"))
+        struct.pack_into("<l", longer, 20, 6)
+        longer += b"\xb5meter"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "units.ibw"
+            for case, raw, x_units in (
+                ("utf-8", utf8, "µm"),
+                ("Igor 6", igor6, "µm"),
+                ("longer", longer, "µmeter"),
+            ):
+                with self.subTest(case):
+                    path.write_bytes(bytes(raw))
+                    stack = load_ibw_stack(path)
+                    self.assertEqual(stack.axis_units("x"), x_units)
+                    self.assertEqual(stack.axis_units("y"), "nm")
+                    metadata = stack.data_array.attrs[IGOR_WAVE_METADATA_KEY]
+                    self.assertEqual(metadata["data_units"], "°C")
+
     def test_ibw_load_stack_auto_imports_3d_wave(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "volume.ibw"
@@ -375,7 +404,7 @@ class IgorIOTests(unittest.TestCase):
                     [0.5, 2.0],
                     [5.0, 100.0],
                 ]
-                volume.attrs["IGORWaveUnits"] = ["um", "um", "eV"]
+                volume.attrs["IGORWaveUnits"] = ["", "um", "um", "eV"]
 
             experiment = load_h5xp_experiment(path)
 
@@ -428,6 +457,82 @@ class IgorIOTests(unittest.TestCase):
                     "units": "um",
                 },
             )
+
+    def test_h5xp_attributes_as_igor_writes_them(self) -> None:
+        # docs.wavemetrics.com/igorpro/commands/hdf5savedata.md, /IGOR:
+        # "The wave units attribute is an N+1 row array of C strings where N
+        # is the number of dimensions in the wave. Row 0 contains the data
+        # units for the wave. Row i+1 contains the dimension units for
+        # dimension i of the wave."
+        # "Write wave dimension labels attribute named
+        # "IGORWaveDimensionLabels". … an N+1 row by M array of C strings. M
+        # is the number of dimensions. … Row 0 contains the overall label for
+        # the dimension. Row i contains the dimension label for element i-1."
+        text = h5py.string_dtype("utf-8")
+        stack = np.arange(3 * 4 * 2, dtype=np.float32).reshape(3, 4, 2)
+        spectrum = np.array([1, 5, 2], dtype=np.int16)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "xas.h5xp"
+            with h5py.File(path, "w") as h5:
+                packed = h5.create_group("Packed Data")
+                wave = packed.create_dataset("stack", data=stack)
+                wave.attrs["IGORWaveType"] = 2
+                wave.attrs["IGORWaveScaling"] = [[0, 0], [0.5, 0], [0.5, 1], [0.2, 706.0]]
+                wave.attrs.create("IGORWaveUnits", ["counts", "µm", "nm", "eV"], dtype=text)
+                wave.attrs.create(
+                    "IGORWaveDimensionLabels",
+                    [["", "height", "photon energy"], ["first row", "", ""]],
+                    dtype=text,
+                )
+                line = packed.create_dataset("spectrum", data=spectrum)
+                line.attrs["IGORWaveType"] = 0x10
+                line.attrs["IGORWaveScaling"] = [[0, 0], [0.1, 706.0]]
+                line.attrs.create("IGORWaveUnits", ["nA", "eV"], dtype=text)
+                line.attrs.create("IGORWaveDimensionLabels", [["energy"]], dtype=text)
+                # Complex: "as if its number of rows were doubled".
+                curve = packed.create_dataset("curve", data=[1.0, -1.0, 2.0, -2.0])
+                curve.attrs["IGORWaveType"] = 5
+                curve.attrs["IGORComplexWave"] = 1
+                # Left out, and said so: waves of text, of references and
+                # without points. A variable or a setting is no wave.
+                names = packed.create_dataset("names", data=["a", "b"], dtype=text)
+                names.attrs["IGORWaveType"] = 0
+                references = packed.create_dataset("references", data=[7, 8])
+                references.attrs["IGORWaveType"] = 16384
+                empty = packed.create_dataset("empty", data=np.zeros(0))
+                empty.attrs["IGORWaveType"] = 4
+                packed.create_dataset("variable", data=3.0).attrs["IGORVariable"] = 4
+                h5.create_dataset("Miscellaneous/Dash Settings", data=np.zeros(9, np.uint8))
+
+            for load in (load_h5xp_experiment, load_h5xp_packed_data_experiment):
+                with self.subTest(load.__name__):
+                    experiment = load(path)
+                    items = {item.name: item for item in experiment.items()}
+                    self.assertEqual(sorted(items), ["curve", "spectrum", "stack"])
+                    self.assertEqual(
+                        skipped_waves_summary(experiment),
+                        "not imported: 1 empty wave, 1 text wave, 1 unsupported wave",
+                    )
+                    image = items["stack"].stack
+                    np.testing.assert_array_equal(image.data, stack.transpose(2, 1, 0))
+                    self.assertEqual(
+                        [image.axis_label(axis) for axis in "xyz"],
+                        ["x (µm)", "height (nm)", "photon energy (eV)"],
+                    )
+                    np.testing.assert_allclose(image.z_coords, [706.0, 706.2])
+                    profile = items["spectrum"].profile
+                    np.testing.assert_array_equal(profile.values, spectrum)
+                    self.assertEqual(profile.attrs["units"], "nA")
+                    self.assertEqual(
+                        profile.attrs[IGOR_WAVE_METADATA_KEY]["file"], str(path.resolve())
+                    )
+                    np.testing.assert_allclose(profile.coords["x"], [706.0, 706.1, 706.2])
+                    self.assertEqual(
+                        profile.coords["x"].attrs, {"long_name": "energy", "units": "eV"}
+                    )
+                    np.testing.assert_array_equal(
+                        items["curve"].profile.values, [1 - 1j, 2 - 2j]
+                    )
 
     def test_h5xp_start_delta_produces_nonzero_end(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

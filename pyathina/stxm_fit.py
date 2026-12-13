@@ -41,6 +41,7 @@ from typing import Callable
 import numpy as np
 import xarray as xr
 
+from pyathina.formatting import plain_digits
 from pyathina.models import ImageStack
 from pyathina.stxm import STXM_METADATA_KEY
 
@@ -390,7 +391,7 @@ def _map_names(fit: ReferenceFit) -> list[str]:
 
 
 def _map_name(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(name)).strip("_") or "reference"
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(name)).strip("_") or "reference"
 
 
 def reference_fit_stacks(

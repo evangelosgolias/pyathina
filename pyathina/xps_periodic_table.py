@@ -71,6 +71,8 @@ CURVE_STYLE_PRESETS: tuple[tuple[Qt.PenStyle, str | None], ...] = (
 )
 
 
+MAX_CURVES = 18  # of the cross-section plot
+
 ELEMENT_COLORS: tuple[str, ...] = (
     "#1f77b4",  # blue
     "#d62728",  # red
@@ -887,7 +889,7 @@ class XPSPeriodicTableWindow(QMainWindow):
         if not self.cross_section_check.isChecked():
             self._set_crosshair_visible(False)
             return
-        plotted = 0
+        plotted = left_out = 0
         symbols = sorted(
             self._selected, key=lambda symbol: self._elements[symbol].atomic_number
         )
@@ -905,6 +907,9 @@ class XPSPeriodicTableWindow(QMainWindow):
             curve = curves[(element, orbital)]
             valid = curve.cross_section > 0
             if not valid.any():
+                continue
+            if plotted == MAX_CURVES:
+                left_out += 1
                 continue
             x = curve.photon_energy_ev[valid]
             y = curve.cross_section[valid]
@@ -931,8 +936,14 @@ class XPSPeriodicTableWindow(QMainWindow):
             y_values.extend((float(y.min()), float(y.max())))
             color_index_by_element[element] += 1
             plotted += 1
-            if plotted >= 18:
-                break
+        if left_out:
+            note = QLabel(
+                f"{left_out} more {'curve is' if left_out == 1 else 'curves are'} not drawn "
+                f"(at most {MAX_CURVES}): choose fewer elements",
+                self.legend_widget,
+            )
+            note.setStyleSheet("color: #111111; font-size: 13px;")
+            self.legend_layout.addWidget(note, 0, 0, 1, 6)
         if x_values and y_values:
             x_min = max(0.0, min(x_values))
             x_max = max(x_values)
@@ -973,7 +984,7 @@ class XPSPeriodicTableWindow(QMainWindow):
         marker: str | None,
     ) -> None:
         index = self.legend_layout.count() // 2
-        row = index // 3
+        row = 1 + index // 3  # the first row: what is left out
         column = (index % 3) * 2
         sample = LegendLineSample(color, line_style, marker, self.legend_widget)
         label = QLabel(label_text, self.legend_widget)

@@ -63,9 +63,12 @@ Sorting
    Opens a searchable metadata table and the dataset note.
 
 ``Set dataset scaling``
-   Edits coordinate scaling and axis units for a dataset. Drawings, marks,
-   the areas of saved profiles and the Measure cursors stay on their
-   pixels; a calibrated mark or Measure keeps the value it reads.
+   Edits coordinate scaling and axis units for a dataset. An axis whose
+   start, step and end you leave keeps its points, so uneven energies stay as
+   they are when you type only the pixel size or a unit. Drawings, marks,
+   the area and the line on the image, the areas of saved profiles and the
+   Measure cursors stay on their pixels, and a zoomed view on its part of the
+   image; a calibrated mark or Measure keeps the value it reads.
 
 ``Remove``
    Removes the selected item from the in-memory experiment.
@@ -109,9 +112,11 @@ Image display windows
 
 ``Show saved profiles``
    Opens an overview of the image's saved line, z, plane and XPS profiles,
-   each drawn on the image in its own color. On the image itself, **On
-   image** in a saved profile's window shows or hides its mark, which stays
-   as it is when the dataset is shown again (:ref:`drawing`).
+   each drawn on the image in its own color. Profiles of one kind with
+   different x axes (pixels and µm, kinetic and binding energies) get a graph
+   for each axis, on tabs of their own. On the image itself, **On image** in a
+   saved profile's window shows or hides its mark, which stays as it is when
+   the dataset is shown again (:ref:`drawing`).
 
 Profilers
 ---------
@@ -233,17 +238,20 @@ Drift correction
    correction without sub-pixel shifts: the shifts found are rounded to the
    nearest pixel and the values are copied, never interpolated, so every
    layer keeps its noise and sharpness. Unticked (the default), layers move
-   by the shifts found, interpolated (linearly for manual drift, as
-   **Preferences > Interpolation** sets for automatic drift): a half-pixel
-   shift averages neighbouring pixels, which smooths that layer's noise.
+   by the shifts found, interpolated (linearly for manual drift,
+   **Registration** and **Feature**, as **Preferences > Interpolation** sets
+   for **Correlation** and **Phase**): a half-pixel shift averages
+   neighbouring pixels, which smooths that layer's noise.
    It applies to automatic and manual corrections and to **Apply saved**,
    which then refuses corrections that turn, scale or skew a layer;
    rotation, scale and skew are off while it is ticked. It took the place
    of manual drift's **Subpixel correction**.
 
-``Image``
+``Registration``
    Uses image-registration alignment on the active stack. Optional rotation,
-   scale, and skew controls make the transform more flexible.
+   scale, and skew controls make the transform more flexible. A layer that it,
+   or **Feature**, cannot fit is only shifted, by phase correlation, and named
+   when the correction ends.
 
 ``Feature``
    Uses feature-based registration where suitable image features can be found.
@@ -277,14 +285,21 @@ Drift correction
    Sets how many automatically selected ROIs are used by auto drift.
 
 ``Use ROI``
-   Restricts drift estimation to the active rectangular ROI.
+   Restricts drift estimation to the active rectangular ROI. On images with a
+   round field of view, draw it inside the field: the field's edge stands
+   still while the sample drifts under it, and pulls a correction on the
+   whole image towards no shift. ``Auto drift`` sees to this itself.
 
 ``Cumulative``
    Estimates drift frame-to-frame and composes transforms back to the
    reference. This can help when contrast changes gradually through a stack.
+   A layer that cannot be measured (blank, say) is passed over: the next one
+   is compared with the last layer that was measured.
 
 ``Allow rotation``, ``Allow scale``, ``Allow skew``
-   Enables extra transform degrees of freedom for image registration.
+   Enables extra transform degrees of freedom for image registration. What is
+   unticked stays out, except that **Allow skew** fits a whole affine
+   transform, in which the layers can be turned and scaled too.
 
 ``Save drift metadata``
    Stores correction matrices and settings in the dataset metadata.
@@ -294,7 +309,9 @@ Drift correction
 
 ``Auto drift``
    Selects stable ROIs automatically, combines their shifts, and applies the
-   correction to the whole stack.
+   correction to the whole stack. The edge of a round field of view stands
+   still while the sample drifts under it: ROIs inside the field are taken
+   where they agree on a larger drift than those on its edge.
 
 ``Apply saved``
    Applies drift corrections already stored in the selected dataset metadata.
@@ -344,7 +361,10 @@ Processing operations
    Inserts selected images before the current layer of a stack. They need
    the stack's size in pixels and its axis units; their axes may start
    elsewhere (a scan at another position): the layers take the stack's axes,
-   as a stack made from selected images takes those of its first image.
+   as a stack made from selected images takes those of its first image. An
+   image whose z axis has another name or unit than the stack's leaves all
+   layers numbered 0, 1, 2, …: athina asks first when the stack's own z
+   values (its energies, say) would be lost. Marks stay on their image.
 
 ``Append``
    Appends selected images to the end of a stack, as Insert does.
@@ -359,7 +379,9 @@ Processing operations
    Writes each layer of a stack back into the image it came from, after
    drift correction for instance. The source needs the stack's size in
    pixels and keeps its own x and y axes, as in Igor athina. It overwrites
-   the sources without a backup (it asks first). Complex stacks unpack as
+   the sources without a backup (it asks first, naming them with their
+   folders). A stack imported from an experiment together with its images
+   writes into those imported. Complex stacks unpack as
    well; a real source given complex layers becomes complex, as in Igor
    athina (the question says which). athina refuses when it cannot tell which
    image each layer is: for 4D data and all that was made of it, and after a
@@ -369,7 +391,8 @@ Processing operations
    Restores the selected processed dataset from its backup.
 
 ``Average stack``
-   Averages all layers into one image.
+   Averages all layers into one image. Maps of angles take circular means,
+   as in **Binning**.
 
 ``Flip stack``
    Reverses layer order. In 4D data that of every chunk, as the chunks share
@@ -395,10 +418,13 @@ Processing operations
    dialog shows it): interpolated angles are wrong across the wrap.
 
 ``Normalise by image``
-   Divides an image or stack by a selected image reference.
+   Divides an image or stack by a selected image reference, which stays
+   selected in the Data Browser for the next image.
 
 ``Normalise by line``
-   Divides each image line or compatible stack axis by a selected 1D reference.
+   Divides each image line or compatible stack axis by a selected 1D
+   reference, which stays selected too. A curve scanned in the opposite
+   direction is turned round first, as in **Normalise by stack**.
 
 ``Normalise by stack``
    Divides the active stack by the stack selected in the Data Browser, as a
@@ -408,6 +434,13 @@ Processing operations
    divide every layer by reference layer N, or ``N1-N2`` to divide by the
    average of layers N1 to N2 (layers count from 0). Pixels where the
    divisor is zero become NaN.
+
+   Layer by layer, two scans in opposite directions (energies from 700 to
+   720 eV, and from 720 to 700 eV) are paired by energy: the second is
+   turned round. Layers that only have numbers are paired by number; use
+   **Flip stack** on one of the two if they were taken the other way round.
+   **XMC(L)D**, **Calculate**, **Calculate OD** and **Combine into 4D** pair
+   the layers of two stacks in the same way.
 
 ``Centre histogram``
    Subtracts from each layer the centre of a Gaussian fitted to its
@@ -450,7 +483,9 @@ Processing operations
    matrix (odd) applied a number of passes. **Gaussian smoothing** is
    Igor's ``MatrixFilter gauss``, as in Flatten, so its width follows from
    the matrix size; **Sigma / strength** sets the width of **Bilateral**
-   and **Unsharp** only.
+   and **Unsharp** only. Of a map of angles **Average** and **Gaussian**
+   take circular means, as **Binning**; the other filters work on the
+   numbers.
 
 ``Threshold``
    Creates thresholded data or masks from intensity criteria.
@@ -528,7 +563,8 @@ says so.
    Exchanges layers and chunks.
 
 ``Average chunks`` and ``Sum chunks``
-   The mean or sum of all chunks, point by point, as a new stack.
+   The mean or sum of all chunks, point by point, as a new stack. The mean
+   of maps of angles is circular, as in **Binning**.
 
 ``t profile`` and ``t–z map``
    The mean (or sum) of the selected region for every chunk, on the layer
@@ -580,7 +616,10 @@ Explore
    clockwise). The image then shows the sample as the light sees it. (**Fit
    XMLD map** does this itself, :ref:`xmld-map`.) The image grows to hold the
    corners, as with ``Rotate image…``; the pixels outside the original are
-   empty (NaN). A backup is kept; pressed again, the button restores it. The
+   empty (NaN). A backup is kept, and the button becomes ``Undo rotation``,
+   which restores it, when the rotation is the only change since the backup.
+   With another one before it (a filter, say) the button stays
+   ``Rotate (meta)``: ``Restore from backup`` would undo both. The
    command is for images as the camera took them. When the history says that
    an image was flipped or turned since (the stack that **Fit XMLD map** turned,
    say, or its maps), athina asks first: in the lab already, it would leave it.
@@ -609,7 +648,9 @@ Explore
    the measurement mode.
 
 ``Set scale``
-   Sets a measurement scale for the active image.
+   Sets a measurement scale for the active image: type the distance between
+   the two cursors. Scaled distances, also on marks, are numbers without a
+   unit.
 
 ``Reciprocal space``
    Reports measurement values in reciprocal coordinates.
@@ -774,7 +815,8 @@ stays open.
    (``Make/N=(256,256) img = gauss(x, 128, 20, y, 128, 20)``).
    **Duplicate…**: a copy under a new name. **Concatenate…**: the waves
    chosen, in the list's order, joined into one (a new dimension when they
-   have one size, unless **/NP**). **Split…**: the columns of a 2D wave, the
+   have one size, unless **/NP**); images become layers at their own z value,
+   such as the photon energy. **Split…**: the columns of a 2D wave, the
    layers of a 3D one or the chunks of a 4D one as waves of their own,
    ``<base>0``, ``<base>1``…, optionally with fewer dimensions, in another
    data folder, with the scaling copied (``SplitWave``).
@@ -798,7 +840,9 @@ stays open.
    **Restore from Backup**.
    **Rotate…**: shift the values by a number of points, wrapping around.
    **Insert points…** and **Delete points…**: rows, columns, layers or
-   chunks, with the value of inserted points.
+   chunks, with the value of inserted points. On an unevenly spaced axis
+   (photon energies with fine steps at the edge) every point that stays
+   keeps its own value; an even axis keeps its start and step, as in Igor.
 
 **Values**
    **Compose expression…**: set a wave or a variable from an expression,

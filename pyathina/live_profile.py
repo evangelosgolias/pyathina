@@ -10,6 +10,20 @@ so its line or area stays. Spaces hides a window without the signal: it sets
 
 from __future__ import annotations
 
+from pyathina.formatting import axis_unit
+
+
+def scale_basis(analysis_metadata, *labels: str) -> tuple[str, ...]:
+    """What a scale set by hand in such a window holds for: the dataset the
+    profile is of, and the units of its axes (from their ``labels``). It stays
+    while the line or area moves, and is none for another basis."""
+    source = (analysis_metadata or {}).get("source") or {}
+    return (
+        str(source.get("item_id", "")),
+        str(source.get("name", "")),
+        *(axis_unit(label) for label in labels),
+    )
+
 
 class LiveProfileHideMixin:
     """``hideEvent`` of a live profile window. The window class defines its

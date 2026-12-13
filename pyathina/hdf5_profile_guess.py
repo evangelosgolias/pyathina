@@ -12,7 +12,7 @@ from typing import Any
 import h5py
 import numpy as np
 
-from pyathina.io import choose_h5_dataset
+from pyathina.io import _is_numeric_image_dataset, choose_h5_dataset
 
 # Dataset names that usually hold each axis (lower case, compared to the
 # last path component).
@@ -57,7 +57,8 @@ def _units(obj) -> str:
 
 
 def _nexus_signal(h5: h5py.File) -> tuple[str | None, list[str]]:
-    """NeXus NXdata signal dataset and its listed axes, when present."""
+    """The first NXdata group's signal with images, and the paths of its
+    axes, one per dimension ("" where the group names none)."""
     found: list[tuple[str, list[str]]] = []
 
     def visit(name, obj):
@@ -66,7 +67,8 @@ def _nexus_signal(h5: h5py.File) -> tuple[str | None, list[str]]:
         if _text(obj.attrs.get("NX_class", "")) != "NXdata":
             return
         signal = obj.attrs.get("signal")
-        if signal is None or _text(signal) not in obj:
+        # Not a counter's or a spectrum's group, which may come first.
+        if signal is None or not _is_numeric_image_dataset(obj.get(_text(signal))):
             return
         axes = obj.attrs.get("axes", [])
         axes_list = (
@@ -79,8 +81,9 @@ def _nexus_signal(h5: h5py.File) -> tuple[str | None, list[str]]:
                 f"{obj.name.rstrip('/')}/{_text(signal)}",
                 [
                     f"{obj.name.rstrip('/')}/{axis}"
-                    for axis in axes_list
                     if axis and axis != "." and axis in obj
+                    else ""  # keeps the others at their dimensions
+                    for axis in axes_list
                 ],
             )
         )
@@ -169,14 +172,15 @@ def guess_import_profile(path: str | Path) -> dict[str, Any]:
         # NeXus lists axes in data-dimension order.
         order = ["z", "y", "x"][-len(shape):] if shape else []
         for axis, axis_path in zip(order, nexus_axes):
-            if axis_path in h5 and h5[axis_path].size == dims.get(axis):
+            if axis_path and axis_path in h5 and h5[axis_path].size == dims.get(axis):
                 dataset = h5[axis_path]
+                # Not dataset.name: a linked one may be in another file.
                 axes[axis] = {
-                    "path": dataset.name,
-                    "label": dataset.name.rsplit("/", 1)[-1],
+                    "path": axis_path,
+                    "label": axis_path.rsplit("/", 1)[-1],
                     "units": _units(dataset),
                 }
-                used.add(dataset.name)
+                used.update((axis_path, dataset.name))
         candidates = _numeric_1d(h5)
         parent = data_path.rsplit("/", 1)[0] if data_path else "/"
         for axis in ("z", "y", "x"):

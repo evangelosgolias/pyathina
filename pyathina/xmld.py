@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.complex_data import ComplexWarning
 from pyathina.figure_clipboard import make_copy_figure_button
-from pyathina.formulas import refuse_power_chains
+from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme
@@ -311,6 +311,7 @@ def compile_fit_function(
     tree = ast.parse(normalized, mode="eval")
     # a^b^c: Igor reads (a^b)^c, Python a^(b^c). Neither without brackets.
     refuse_power_chains(tree, normalized)
+    refuse_wrong_arguments(tree)
     parameter_indices: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED_AST):

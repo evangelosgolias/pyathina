@@ -32,14 +32,14 @@ from pyathina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
 )
-from pyathina.live_profile import LiveProfileHideMixin
+from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profile_measurement import (
     CURSOR_COLORS,
     style_measurement_state,
     measurement_readout_html,
 )
-from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
+from pyathina.info_cursor import LogModeWatcher, from_view, label_parts, log_axes, to_view
 from pyathina.point_trace import PointTrace, point_trace_button
 from pyathina.qt_signals import signals_blocked
 
@@ -100,6 +100,11 @@ def _watch_log_mode(window) -> None:
         plot.addItem(watcher, ignoreBounds=True)
 
 
+# Decimals of the fields for known distances, whatever their unit: with six, a
+# signal of 1e-9 became 1e-6, the smallest value there.
+DISTANCE_DECIMALS = 30
+
+
 class LineCalibrationDialog(QDialog):
     """Ask for the real distance between the two measurement cursors."""
 
@@ -123,9 +128,9 @@ class LineCalibrationDialog(QDialog):
         explanation_label.setWordWrap(True)
         layout.addRow(explanation_label)
         self.spin_distance = CompactDoubleSpinBox()
-        self.spin_distance.setRange(1e-9, 1e12)
-        self.spin_distance.setDecimals(6)
-        self.spin_distance.setValue(max(float(current_distance), 1e-9))
+        self.spin_distance.setDecimals(DISTANCE_DECIMALS)
+        self.spin_distance.setRange(10.0**-DISTANCE_DECIMALS, 1e12)
+        self.spin_distance.setValue(float(current_distance))
         layout.addRow(distance_label, self.spin_distance)
         self.edit_unit = QLineEdit(str(unit))
         self.edit_unit.setPlaceholderText("optional, e.g. nm or µm")
@@ -171,7 +176,7 @@ class DistanceCalibrationDialog(QDialog):
             (self.spin_y_distance, current_dy),
         ):
             spin.setRange(0.0, 1e12)
-            spin.setDecimals(6)
+            spin.setDecimals(DISTANCE_DECIMALS)
             spin.setValue(float(value))
             spin.setSingleStep(0.1)
         if current_dx == 0.0:
@@ -180,14 +185,14 @@ class DistanceCalibrationDialog(QDialog):
                 "Move the crosshairs apart horizontally to calibrate x."
             )
         else:
-            self.spin_x_distance.setMinimum(1e-6)
+            self.spin_x_distance.setMinimum(10.0**-DISTANCE_DECIMALS)
         if current_dy == 0.0:
             self.spin_y_distance.setEnabled(False)
             self.spin_y_distance.setToolTip(
                 "Move the crosshairs apart vertically to calibrate y."
             )
         else:
-            self.spin_y_distance.setMinimum(1e-6)
+            self.spin_y_distance.setMinimum(10.0**-DISTANCE_DECIMALS)
         layout.addRow("Known Δx:", self.spin_x_distance)
         layout.addRow("Known Δy:", self.spin_y_distance)
         buttons = QDialogButtonBox(
@@ -574,6 +579,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         return int(self._profile_width)
 
     def set_profile(self, distance_axis, profile, frame_value, stack_name, line_points, profile_width, x_label="distance", width_text=None, source_name=None, analysis_metadata=None) -> None:
+        basis = scale_basis(self._analysis_metadata, self._x_label)
         self._x = np.asarray(distance_axis, dtype=np.float64)
         self._y = np.asarray(profile, dtype=np.float64)
         self._frame_value = float(frame_value)
@@ -583,6 +589,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._x_label = str(x_label)
         self._source_name = str(source_name or stack_name)
         self._analysis_metadata = analysis_metadata
+        if self.is_calibrated() and scale_basis(analysis_metadata, self._x_label) != basis:
+            self.reset_scale()  # set for the line of another image
         self.btn_save_profile.setEnabled(self._y.size > 0)
         with signals_blocked(self.spin_profile_width):
             self.spin_profile_width.setValue(self._profile_width)
@@ -709,11 +717,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         bottom = self.plot_widget.getAxis("bottom")
         if self.is_calibrated():
             unit = self._calibration_unit
-            label = (
-                f"calibrated {self._x_label} ({unit})"
-                if unit
-                else f"calibrated {self._x_label}"
-            )
+            name, _natural_unit = label_parts(self._x_label)
+            label = f"calibrated {name} ({unit})" if unit else f"calibrated {name}"
             # Curve data stays in natural units; only the axis numbers are
             # shown scaled, matching the calibrated measurement read-outs.
             bottom.setScale(self.x_scale())
@@ -722,6 +727,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             bottom.setScale(1.0)
         self.plot_widget.setLabel("bottom", label)
         self.plot_widget.setLabel("left", "Signal")
+        self._info_cursor_traces_changed()  # it reads this axis
         self._refresh_scale_hint()
 
     def is_calibrated(self) -> bool:
@@ -925,6 +931,32 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._x_scale = 1.0
         self._y_scale = 1.0
         self._scale_annotation_raw = None
+        self._update_scale_status()
+        self._refresh_measurement_outputs()
+
+    def scale_state(self) -> dict | None:
+        """The scale set by hand, for an experiment's window layout."""
+        if self._scale_kind is None:
+            return None
+        return {
+            "kind": self._scale_kind,
+            "x_scale": self._x_scale,
+            "y_scale": self._y_scale,
+            "reference": self._calibration_reference,
+            "unit": self._calibration_unit,
+            "source": self._calibration_source,
+        }
+
+    def restore_scale_state(self, state) -> None:
+        self.reset_scale()
+        if not isinstance(state, dict):
+            return
+        self._scale_kind = str(state["kind"])
+        self._x_scale = float(state["x_scale"])
+        self._y_scale = float(state["y_scale"])
+        self._calibration_reference = tuple(float(value) for value in state["reference"])
+        self._calibration_unit = str(state["unit"])
+        self._calibration_source = str(state["source"])
         self._update_scale_status()
         self._refresh_measurement_outputs()
 

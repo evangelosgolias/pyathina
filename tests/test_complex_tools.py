@@ -18,6 +18,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6.QtCore import QPointF
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina import chunks as chunk_ops
@@ -33,6 +34,7 @@ from pyathina.processing import (
     apply_shift,
     apply_warp,
 )
+from pyathina.profile_sampling import sample_line_profile_from_points
 from pyathina.xmcd import calculate_image_expression_stack, evaluate_image_expression
 from tests.main_window_case import MainWindowTestCase
 
@@ -341,6 +343,48 @@ class ComplexToolWindowTests(MainWindowTestCase):
         np.testing.assert_allclose(profile._y, expected, rtol=1e-6)
         record = profile._analysis_metadata["parameters"]["complex_part"]
         self.assertEqual(record["part"], "phase")
+        # Show saved profiles draws that part too: it cannot draw complex
+        # values, and stopped with an error at each repaint.
+        self.window.save_z_profile()
+        self.window.show_saved_profiles_overview(self.item_id)
+        overview = self.window.saved_profile_overview_windows[self.item_id]
+        np.testing.assert_allclose(overview.image_viewer.current_image, np.angle(self.values[0]), rtol=1e-6)
+        overview.spin_layer.setValue(1)
+        np.testing.assert_allclose(overview.image_viewer.current_image, np.angle(self.values[1]), rtol=1e-6)
+        overview.close()
+
+    def test_line_and_plane_profiles_of_a_phase_do_not_mix_across_the_wrap(self) -> None:
+        # Phases of ±3 rad, 0.28 rad apart, row by row and layer by layer:
+        # between the two a line gave all values down to 0.
+        layer, row, _column = np.indices((4, 10, 12))
+        phase = np.where((layer + row) % 2 == 0, 3.0, -3.0)
+        item_id = self.window.add_stack_to_experiment(ImageStack(2.0 * np.exp(1j * phase), name="psi"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.set_complex_view("phase")
+        display.viewer._set_line_roi_points(QPointF(2.0, 3.4), QPointF(9.0, 5.6))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=display)
+        profile = self.window.line_profile_window
+        np.testing.assert_allclose(np.abs(profile._y), 3.0)
+        self.window.plot_line_slice(source_display=display)
+        plane = self.window.line_slice_window
+        np.testing.assert_allclose(np.abs(plane._slice_image), 3.0)
+        self.assertEqual(plane._analysis_metadata["parameters"]["interpolation_order"], 0)
+        # A line across the layers of that plane profile, live and saved.
+        plane._set_line_roi_points(QPointF(1.0, 0.0), QPointF(5.0, 3.0))
+        plane.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=plane)
+        np.testing.assert_allclose(np.abs(profile._y), 3.0)
+        self.window.save_plane_profile()
+        saved = next(item for item in self.window.experiment.items() if item.kind == "plane profile")
+        sample = sample_line_profile_from_points(saved.stack, 0, (1.0, 0.0), (5.0, 3.0), width_px=1)
+        np.testing.assert_allclose(np.abs(sample.profile), 3.0)
+        # The real part is interpolated as before: 2 cos 3 everywhere.
+        display.set_complex_view("real")
+        self.window.plot_line_profile(source_display=display)
+        np.testing.assert_allclose(profile._y, 2.0 * np.cos(3.0))
+        self.assertEqual(profile._analysis_metadata["parameters"]["interpolation_order"], 1)
 
     def test_average_and_partition_keep_complex_values(self) -> None:
         self.window.average_active_stack()

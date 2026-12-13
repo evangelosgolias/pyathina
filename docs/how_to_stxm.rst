@@ -50,7 +50,8 @@ without sample; ``I₀ from`` says where it comes from:
    Z-profile of an empty area of another stack), an image of the target's
    size, or a stack of its shape. When the spectrum and the stack both give
    energies in one unit, they must agree: a spectrum recorded the other way
-   round is reversed, one at other energies is refused.
+   round is reversed, one at other energies is refused. A stack recorded the
+   other way round is reversed too.
 
 **Calculate OD** saves ``<name>_od``, with the same axes, and opens it. Where
 *I* or *I₀* is not positive there is no OD (no value); the status bar says

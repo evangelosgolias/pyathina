@@ -1679,12 +1679,12 @@ def ask_scale_bar_length(parent, current: float, units: str) -> float | None:
         current,
         1e-12,
         1e300,
-        _length_decimals(current),
+        length_decimals(current),
     )
     return float(value) if accepted and value > 0.0 else None
 
 
-def _length_decimals(value: float) -> int:
+def length_decimals(value: float) -> int:
     """Decimals that show a length with five figures (a 5 nm bar in metres
     keeps its value), at least 8."""
     return min(15, max(8, 4 - math.floor(math.log10(value))))
@@ -2933,10 +2933,11 @@ class DrawingLayer(QObject):
         record = copy.deepcopy(polygon.record)
         self._discard_item(polygon)
         points = record["points"][:-1]  # the last one follows the mouse
-        # Drop repeats (a double-click adds its point twice).
+        # Drop repeats (a second click on the same place). Equal only: all
+        # corners are "close" on an image of 10 nm in metres.
         unique: list[list[float]] = []
         for point in points:
-            if not unique or not np.allclose(point, unique[-1]):
+            if not unique or point != unique[-1]:
                 unique.append(point)
         if len(unique) < 3:
             return False

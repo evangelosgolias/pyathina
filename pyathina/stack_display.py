@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import numpy as np
 import pyqtgraph.exporters
-from PyQt6.QtCore import pyqtSignal, QEvent, Qt, QTimer
+from PyQt6.QtCore import pyqtSignal, QEvent, QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
     QAction,
     QFontDatabase,
@@ -67,6 +67,7 @@ from pyathina.measurement_marks import (
     mark_units,
     mark_values,
     now_utc,
+    scaled_units,
 )
 from pyathina.models import ImageStack
 from pyathina.qt_signals import signals_blocked
@@ -79,6 +80,7 @@ from pyathina.viewer import (
     build_histogram_row,
     configure_aspect_toggle,
     configure_histogram_toggle,
+    contrast_levels,
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
     HISTOGRAM_TOGGLE_METRICS,
@@ -292,6 +294,9 @@ class StackDisplayWindow(QMainWindow):
         # () -> [{"mark_id", "geometry", "source", "text", "default_text",
         # "style", "hidden"}, …] (see ImageViewer.profile_mark_record).
         self.profile_marks: Callable[[], list[dict]] | None = None
+        # The files the experiment's data came from, from the main window:
+        # an export never replaces them.
+        self.source_files: Callable[[], set[Path]] = set
         # What the window draws on: None for the image's drawing (kept in
         # its metadata, shown by the first window open on the image), else
         # the window's own records (a second window of the image draws apart
@@ -324,7 +329,6 @@ class StackDisplayWindow(QMainWindow):
         self._measurement_two_pi = False
         self._tight_resize_running = False
         self._tight_resize_axis = "width"
-        self._tight_resize_levels = None
         self._tight_resize_ready = False
         # Viewer size from the saved window defaults, applied at first show.
         self._launch_viewer_size: tuple[int, int] | None = None
@@ -409,6 +413,9 @@ class StackDisplayWindow(QMainWindow):
             self.btn_hist_mean_sigma,
             self.btn_copy_display,
             self.btn_save_graph,
+            # The Mac's own buttons are taller: the toolbar cut them off.
+            self.btn_show_acquisition,
+            self.btn_show_profiles,
         ):
             set_button_role(button, "neutral", **HISTOGRAM_TOGGLE_METRICS)
         self.chk_lock_levels = QCheckBox("Lock")
@@ -552,11 +559,12 @@ class StackDisplayWindow(QMainWindow):
         self._tight_resize_timer.timeout.connect(
             self._apply_tight_area_resize
         )
+        # While it runs, the view changes of a Tight resize set no new contrast.
         self._tight_contrast_timer = QTimer(self)
         self._tight_contrast_timer.setSingleShot(True)
         self._tight_contrast_timer.setInterval(80)
         self._tight_contrast_timer.timeout.connect(
-            self._restore_tight_resize_contrast
+            self._contrast_update_timer.stop
         )
         self._tight_ready_timer = QTimer(self)
         self._tight_ready_timer.setSingleShot(True)
@@ -1034,7 +1042,6 @@ class StackDisplayWindow(QMainWindow):
         else:
             self._tight_resize_timer.stop()
             self._tight_contrast_timer.stop()
-            self._tight_resize_levels = None
 
     def _tight_display_became_ready(self) -> None:
         """Run the initial tight pass after the shown layout has settled."""
@@ -1235,7 +1242,6 @@ class StackDisplayWindow(QMainWindow):
         if abs(target_width - width) < 2 and abs(target_height - height) < 2:
             return
         self._tight_resize_running = True
-        self._tight_resize_levels = self.viewer.hist.getLevels()
         previous_suspend = self._suspend_contrast_updates
         self._suspend_contrast_updates = True
         try:
@@ -1245,16 +1251,6 @@ class StackDisplayWindow(QMainWindow):
             self._contrast_update_timer.stop()
             self._tight_resize_running = False
         self._tight_contrast_timer.start()
-
-    def _restore_tight_resize_contrast(self) -> None:
-        self._contrast_update_timer.stop()
-        levels = self._tight_resize_levels
-        self._tight_resize_levels = None
-        if levels is None:
-            return
-        low, high = levels
-        if np.isfinite(low) and np.isfinite(high):
-            self.viewer.hist.setLevels(float(low), float(high))
 
     @staticmethod
     def _without_profile_marks(records) -> list[dict]:
@@ -1412,6 +1408,22 @@ class StackDisplayWindow(QMainWindow):
         self.viewer.remap_measurement(map_x, map_y)
         self._update_measurement_report()
 
+    def rescale_selections(self, old_axes, new_axes, zoomed: QRectF | None) -> None:
+        """Set scaling of the image: the area, the line and the XPS markers
+        stay on their pixels too, and so does the view (``zoomed``: the area
+        it was zoomed to before), which had none of the image in it."""
+        map_x = coordinate_map(old_axes[0], new_axes[0])
+        map_y = coordinate_map(old_axes[1], new_axes[1])
+        if map_x is None or map_y is None:
+            return
+        self.viewer.remap_selections(map_x, map_y)
+        if zoomed is not None:
+            corners = (
+                QPointF(map_x(point.x()), map_y(point.y()))
+                for point in (zoomed.topLeft(), zoomed.bottomRight())
+            )
+            self.viewer.plot.vb.setRange(rect=QRectF(*corners).normalized(), padding=0.0)
+
     def measurement_values(self) -> dict:
         first, second, corner = self.viewer.measurement_points()
         values = mark_values(
@@ -1435,6 +1447,8 @@ class StackDisplayWindow(QMainWindow):
         values = self.measurement_values()
         unit = self._measurement_units()
         suffix = f" {unit}" if unit else ""
+        scaled_unit = scaled_units(unit, self._measurement_scale)
+        scaled_suffix = f" {scaled_unit}" if scaled_unit else ""
         first, second, corner = values["points"]
         positions = [
             '<span style="color:#d32f2f"><b>Cursor 1</b>: '
@@ -1458,7 +1472,7 @@ class StackDisplayWindow(QMainWindow):
             f"  Δy = {self._measurement_number(values['raw_dy'])}{suffix}",
         ]
         if self._measurement_reciprocal:
-            inverse_unit = f" {unit}⁻¹" if unit else ""
+            inverse_unit = f"{scaled_suffix}⁻¹" if scaled_unit else ""
             prefix = "2π/" if self._measurement_two_pi else "1/"
             lines.extend(
                 [
@@ -1480,11 +1494,11 @@ class StackDisplayWindow(QMainWindow):
                     "Scaled direct distance:",
                     "  D distance = "
                     f"{self._measurement_number(values['scaled_distance'])}"
-                    f"{suffix}",
+                    f"{scaled_suffix}",
                     "  D horizontal = "
-                    f"{self._measurement_number(values['scaled_dx'])}{suffix}",
+                    f"{self._measurement_number(values['scaled_dx'])}{scaled_suffix}",
                     "  D vertical = "
-                    f"{self._measurement_number(values['scaled_dy'])}{suffix}",
+                    f"{self._measurement_number(values['scaled_dy'])}{scaled_suffix}",
                 ]
             )
         if self._measurement_mode == "angle":
@@ -1518,7 +1532,7 @@ class StackDisplayWindow(QMainWindow):
             if self._measurement_reciprocal
             else values["scaled_distance"]
         )
-        unit = self._measurement_units()
+        unit = scaled_units(self._measurement_units(), self._measurement_scale)
         if self._measurement_reciprocal and unit:
             unit += "⁻¹"
         return (
@@ -1770,6 +1784,7 @@ class StackDisplayWindow(QMainWindow):
             measure=self.measure_figure,
             remembered=remembered if isinstance(remembered, dict) else None,
             title=self.windowTitle(),
+            source_files=self.source_files(),
             parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -2422,19 +2437,7 @@ class StackDisplayWindow(QMainWindow):
         if self._contrast_mode == "phase_range":
             # The wrapped phase: its whole range, as for a cyclic colour table.
             return complex_data.phase_range(self.phase_degrees)
-        if self._contrast_mode == "mean_sigma":
-            mean = float(np.mean(finite))
-            sigma = float(np.std(finite))
-            low = mean - 3.0 * sigma
-            high = mean + 3.0 * sigma
-        else:
-            low = float(np.min(finite))
-            high = float(np.max(finite))
-        if high <= low:
-            center = float(np.mean(finite))
-            low = center - 0.5
-            high = center + 0.5
-        return low, high
+        return contrast_levels(finite, mean_sigma=self._contrast_mode == "mean_sigma")
 
     def closeEvent(self, event) -> None:
         self.measurement_report.close()

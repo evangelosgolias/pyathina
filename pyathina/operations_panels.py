@@ -2728,6 +2728,7 @@ class OneDOperationsPanel(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._target = None
+        self._followed_bar = None
         self._profile_type = "line"
         self._target_label_text = "Target: no active 1D profile"
         self._smoothing_labels: dict[QWidget, QLabel] = {}
@@ -3082,6 +3083,7 @@ class OneDOperationsPanel(QWidget):
     ) -> None:
         self._target = target
         self._profile_type = str(profile_type or "line")
+        self._follow_added_curves(getattr(target, "operations_bar", None))
         if target is None:
             self._target_label_text = "Target: no active 1D profile"
             self.lbl_target.setText(self._target_label_text)
@@ -3107,6 +3109,7 @@ class OneDOperationsPanel(QWidget):
         self._target_label_text = f"Target: {label or target.windowTitle()}"
         self.lbl_target.setText(self._target_label_text)
         self.operations_bar.set_target(plot_widget, data_provider)
+        self._list_added_curves()
         self.operations_bar.set_removal_controls_visible(
             callable(getattr(target, "remove_dropped_profile", None))
         )
@@ -3171,6 +3174,25 @@ class OneDOperationsPanel(QWidget):
             y,
             name,
             details,
+        )
+
+    def _follow_added_curves(self, bar) -> None:
+        """List the curves added to the target's graph anew whenever they
+        change there (``bar``: the graph's own): Remove works by their place."""
+        if self._followed_bar is not None:
+            try:
+                self._followed_bar.extra_profiles_changed.disconnect(self._list_added_curves)
+            except (RuntimeError, TypeError):  # its window was deleted
+                pass
+        self._followed_bar = bar
+        if bar is not None:
+            bar.extra_profiles_changed.connect(self._list_added_curves)
+
+    def _list_added_curves(self) -> None:
+        """What Remove can take off the graph: the curves added to it, not
+        the comparison, which is w2 in expressions."""
+        self.operations_bar.set_extra_profile_labels(
+            [entry["name"] for entry in getattr(self._target, "_dropped_profiles", [])]
         )
 
     def _remove_extra_profile(self, index: int) -> None:

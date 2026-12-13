@@ -25,6 +25,7 @@ import atexit
 import os
 import shutil
 import tempfile
+import time
 import weakref
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -32,6 +33,7 @@ from pathlib import Path
 import numpy as np
 
 ON_DEMAND_BYTES = 1 << 30
+_PREFIX, _SUFFIX = "pyathina-4d-", ".bin"
 
 _pending_removal: set[str] = set()
 
@@ -101,7 +103,7 @@ def fill_temporary(
             f"of free disk space in {directory}; {free / 1e9:.1f} GB is free."
         )
     handle = tempfile.NamedTemporaryFile(
-        prefix="pyathina-4d-", suffix=".bin", dir=directory, delete=False
+        prefix=_PREFIX, suffix=_SUFFIX, dir=directory, delete=False
     )
     path = handle.name
     try:
@@ -144,6 +146,23 @@ def _remove(path: str) -> None:
     except OSError:
         return
     _pending_removal.discard(path)
+
+
+def remove_left_behind(older_than: float = 86400.0) -> int:
+    """Delete the temporary files of an athina that crashed, over a gigabyte
+    each; returns how many. For Windows, where they are deleted only when
+    athina quits: called as athina starts. One that another athina uses
+    cannot be deleted there; only those older than a day are tried."""
+    directory = Path(os.environ.get("PYATHINA_TEMP_DIR") or tempfile.gettempdir())
+    removed = 0
+    for path in directory.glob(f"{_PREFIX}*{_SUFFIX}"):
+        try:
+            if time.time() - path.stat().st_mtime > older_than:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 @atexit.register

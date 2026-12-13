@@ -232,6 +232,20 @@ class TestPreviewTests(_Console):
         with self.assertRaises(IgorError):
             self.console.igor.preview_assignment("Make/N=3 b")
 
+    def test_a_list_of_values_is_refused_not_stored(self) -> None:
+        # Test stored it: a held 1, 2 and 3, and Undo did not know of it.
+        self.run_lines("Make/N=6 a = p + 10; Make/N=2 where = p + 1; Make/N=2 new = p")
+        for statement in ("a = {1, 2, 3}", "a[8] = {1, 2}"):
+            with self.subTest(statement=statement):
+                with self.assertRaisesRegex(IgorError, "not lists of values"):
+                    self.console.igor.preview_assignment(statement)
+                np.testing.assert_array_equal(self.igor("a"), np.arange(10, 16))
+        self.assertEqual(self.run_lines("a = {1, 2, 3}"), "")  # a command still takes it
+        np.testing.assert_array_equal(self.igor("a"), [1, 2, 3])
+        # The points an index wave lists keep the size: Test shows them.
+        np.testing.assert_array_equal(self.console.igor.preview_assignment("a[where] = {new}")[1], [1, 0, 1])
+        np.testing.assert_array_equal(self.igor("a"), [1, 2, 3])
+
 
 class WaveDialogTests(MainWindowTestCase):
     def setUp(self) -> None:
@@ -367,7 +381,7 @@ class WaveDialogTests(MainWindowTestCase):
         insert.spin_first.setValue(3)
         insert.spin_count.setValue(2)
         insert.edit_value.setText("NaN")
-        self.assertEqual(insert.command(), "InsertPoints/M=2/V=NaN 3, 2, ff, 'my wave'")
+        self.assertEqual(insert.command(), "InsertPoints/M=2/V=(NaN) 3, 2, ff, 'my wave'")
         insert.edit_value.setText("2*pi")
         self.assertEqual(insert.command(), "InsertPoints/M=2/V=(2*pi) 3, 2, ff, 'my wave'")
         delete = self.dialog("delete_points")
@@ -400,6 +414,50 @@ class WaveDialogTests(MainWindowTestCase):
         self.assertEqual(duplicate.command(), "Duplicate ff, ff_copy")
         unwrap = self.dialog("unwrap")
         self.assertEqual(unwrap.waves.list.count(), 0)  # 1D waves only
+
+    def test_inserted_points_can_be_nan_or_inf(self) -> None:
+        # /V=NaN was refused: "/V needs a number".
+        for text, value in (("NaN", np.nan), ("-inf", -np.inf), ("1.5", 1.5)):
+            with self.subTest(text=text):
+                insert = self.dialog("insert_points")
+                insert.waves.select_ids([self.spaced])
+                insert.edit_value.setText(text)
+                insert.do_it()
+                self.assertEqual(insert.result(), QDialog.DialogCode.Accepted, insert.lbl_error.text())
+                np.testing.assert_array_equal(np.asarray(self.item("my wave").stack.data)[0, :, 0], value)
+
+    def test_names_that_igor_reads_otherwise(self) -> None:
+        # An apostrophe ended the quoted name, and x was the destination's x.
+        experiment = self.window.experiment
+        folder = experiment.create_folder("Tom's")
+        for name, parent, command in (
+            ("John's sample", None, "Rotate 1, $\"John's sample\""),
+            ('say "it\'s"', None, "Rotate 1, $\"say \\\"it's\\\"\""),
+            ("x", None, "Rotate 1, 'x'"),
+            ("S", None, "Rotate 1, 'S'"),
+            ("far", folder.folder_id, "Rotate 1, $\"root:'Tom's':far\""),
+            ("z", folder.folder_id, "Rotate 1, $\"root:'Tom's':z\""),
+        ):
+            with self.subTest(name=name):
+                item = experiment.add_stack(
+                    ImageStack(np.arange(6.0).reshape(1, 2, 3), name=name), name=name, parent_id=parent
+                )
+                self.assertEqual(item.name, name)
+                rotate = self.dialog("rotate")
+                rotate.waves.select_ids([item.item_id])
+                self.assertEqual(rotate.command(), command)
+                rotate.do_it()
+                self.assertEqual(rotate.result(), QDialog.DialogCode.Accepted, rotate.lbl_error.text())
+                self.assertEqual(np.asarray(experiment.get(item.item_id).stack.data)[0, 0, 0], 5)
+        # Compose expression made a variable x instead of changing the dataset.
+        compose = self.dialog("compose")
+        for name, expression in (("'x'", "p"), ("$\"John's sample\"", "'x'[p][q] + 1")):
+            self.assertIn(name, [compose.cmb_destination.itemText(i) for i in range(compose.cmb_destination.count())])
+            compose.cmb_destination.setCurrentText(name)
+            compose.edit_expression.setText(expression)
+            compose.do_it()
+        np.testing.assert_array_equal(np.asarray(self.item("x").stack.data)[0, 0], [0, 1, 2])
+        np.testing.assert_array_equal(np.asarray(self.item("John's sample").stack.data)[0, 0], [1, 2, 3])
 
     def test_waves_in_another_folder_get_their_path(self) -> None:
         folder = self.window.experiment.create_folder("Sample A")
@@ -451,6 +509,14 @@ class WaveDialogTests(MainWindowTestCase):
         dialog.btn_help.click()
         self.assertEqual(console.guide.search.text(), "Unwrap")
         self.assertTrue(console.guide.isVisible())
+
+    def test_killing_a_folder_closes_the_windows_of_its_datasets(self) -> None:
+        run = self.window._console_window().console.run_igor_line
+        run("NewDataFolder sub; Make/N=(4,4) root:sub:img = p; Display root:sub:img, ff")
+        open_ids = [item_id for item_id, _window in self.window._all_stack_display_entries()]
+        self.assertEqual(len(open_ids), 2)
+        run("KillDataFolder sub")
+        self.assertEqual([item_id for item_id, _window in self.window._all_stack_display_entries()], [self.ff])
 
     def test_the_waves_tab(self) -> None:
         processing = self.window.processing

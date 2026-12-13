@@ -40,7 +40,8 @@ Work through it in this order:
    the doublet's **ΔE** and **Ratio**, or a position from a reference.
 5. Press **Run fit** (⌘↩). The free values change, each with its error
    (± one standard deviation from the fit), and the table shows positions,
-   heights, widths and areas.
+   heights, widths and areas. **± —** is a value the data do not determine:
+   the heights of two lines at one place, or a line where there are no data.
 6. Look at the **residuals** (data − fit): structure that stands out of the
    noise is a missing component, or a wrong background.
 
@@ -271,9 +272,12 @@ fitted the same way. athina finds two kinds in the Data Browser:
 
 The spectra of a set are in name order (ROI 2 before ROI 10). Choose a set
 in **Set**; ◀ and ▶ step through it. The model goes along to each spectrum
-as its start; a spectrum that was fitted shows its own fit again. The
-normalization (XAS) is made again on each spectrum, with the same regions
-or points. Undo belongs to the spectrum shown: it starts afresh on the next.
+as its start; a spectrum that was fitted shows its own fit again. The axis,
+the normalization (XAS) with its regions and the energy shift of
+**Calibrate…** belong to each spectrum: one shown for the first time takes
+the axis and the normalization of the one before, made again on its data,
+and keeps its own from then on. Undo belongs to the spectrum shown: it
+starts afresh on the next.
 
 ``Fit all with this model``
    Fits every spectrum of the set from the model shown: its values, what is
@@ -302,15 +306,17 @@ Atomic % (Quantify)
 fits of every open Peak fitting window and every fit saved in the Data
 Browser with **Save fit**: the core levels of a sample are usually measured
 as separate spectra, each fitted in its own window. A saved fit whose
-window is still open is listed once. The window follows the fits as they
-are run, saved, closed or removed.
+window is still open is listed once, as the window has it now; when that
+window is closed, what was typed for it stays with the saved fit. The window
+follows the fits as they are run, saved, closed or removed.
 
 One row per fitted line (a doublet's two lines are one row); the element
 and the level come from the name of the component ("Fe 2p3/2", "O 1s
 (OH)"), as **+ Element…** names them:
 
 ``Area``
-   The area of the line inside the fit range (a doublet: both lines).
+   The area of the line inside the fit range (a doublet: both lines; a line
+   whose position lies outside the range is left out, here and in σ).
 ``σ``
    The cross section, from athina's XPS table (:doc:`xps_reference`):
    **Yeh–Lindau (photon energy)**, the photoionisation cross sections at the

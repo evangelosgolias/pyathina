@@ -41,8 +41,9 @@ Both modes
   variables (``_tmp = w1 * 0``).
 * **Arithmetic** is point by point, as in Igor, even when two waves have
   different axis values. A new wave keeps the axes and metadata of the first
-  wave of the same shape. ``np`` (numpy) and ``w1.xr`` (the xarray data) work
-  in both modes.
+  wave of the same shape. Waves of whole numbers (8- and 16-bit images) are
+  worked out in double precision, so nothing wraps around. ``np`` (numpy) and
+  ``w1.xr`` (the xarray data) work in both modes.
 * **Undo** reverts the last command line that changed, created, renamed,
   moved or killed waves or data folders (up to 10 lines back).
 * **History.** Every stored wave records the command text and its source
@@ -177,7 +178,8 @@ values.
    cs[1,] += cs[p-1]               // running sum: earlier points are already set
 
 * The destination keeps its size, number type and scaling. Integer waves
-  round, halves away from zero, as in Igor.
+  round, halves away from zero, as in Igor. The right side is worked out in
+  double precision, whatever the number types of its waves.
 * Indices past the ends of a source wave stop at the first or last point and
   print a warning (Igor's "index out of range"). A NaN index reads NaN; on
   the left side of an assignment it is an error.
@@ -188,9 +190,14 @@ values.
   columns); ``w[5] = {5,6,7}`` and ``w[][1] = {…}`` add rows or columns when
   needed. ``dest[indexWave] = expr`` and ``dest[indexWave] = {valueWave}``
   set the listed points.
-* When the right side reads the destination at other points (``w[p-1]``),
-  the points are set one by one in order, so earlier results are seen, as in
-  Igor.
+* When the right side reads the destination at other points (``w[p-1]``,
+  ``stack[p][q][r-1]``), the points are set one by one in order (rows, then
+  columns, layers and chunks), so earlier results are seen, as in Igor. So
+  ``stack = stack[p][q][r]/stack[p][q][0]`` makes layer 0 equal to 1 first and
+  then divides the other layers by 1; the console prints a note when a command
+  reads such a point. To use the values before the command, read a copy
+  (``Duplicate stack, old``). More than 200,000 such steps are refused with a
+  message.
 * ``x``, ``p``, ``y``, ``z``, ``q`` and ``r`` mean the destination's point.
   ``x`` and ``p`` can also be variables outside wave assignments, as in Igor;
   ``y z q r`` cannot. ``t`` and ``s`` are the chunk of a 4D destination; for
@@ -231,7 +238,8 @@ Names, strings and variables
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 * ``'liberal name'`` is a wave whose name has spaces or other characters
-  (``'source [bin]' *= 2``). Paths reach other folders:
+  (``'source [bin]' *= 2``), or a string where the name has an apostrophe
+  (``$"John's sample" *= 2``). Paths reach other folders:
   ``root:'Run 1':wave1``, ``:sub:wave1``, ``::wave1`` (the parent folder).
 * athina names may hold ``:``, which Igor's cannot: a dataset loaded from an
   HDF5 file is named after its path (``'scan.ptyr:/content/obj/data'``).
@@ -273,7 +281,7 @@ window commands such as ``Display/K=1`` ignore their flags.
        ``Histogram``, ``FindLevel``, ``FindLevels``, ``FindPeak``, ``FFT``
        (``/MAG``, ``/OUT=2…7``)
    * - Images and stacks
-     - ``ImageStats`` (``/BEAM`` spectra in an ROI, ``/P`` layer, ``/R`` ROI
+     - ``ImageStats`` (``/BEAM`` spectra in an ROI, ``/P`` layer, ``/C`` chunk, ``/R`` ROI
        wave with 0 inside, ``/G`` rectangle), ``ImageTransform`` (getPlane,
        getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage,
        x/y/zProjection, sumAllRows, sumAllCols, flipRows, flipCols,
@@ -318,7 +326,7 @@ Functions
        ``alog``, trigonometric and hyperbolic functions and their inverses,
        ``atan2``, ``floor``, ``ceil``, ``round``, ``trunc``, ``mod``,
        ``min``, ``max``, ``limit``, ``numtype``, ``sinc``, ``sawtooth``,
-       ``erf``, ``erfc``, ``gamma``, ``gammln``, ``factorial``, ``binomial``,
+       ``erf``, ``erfc``, ``gauss``, ``gamma``, ``gammln``, ``factorial``, ``binomial``,
        ``Pi``, ``e``, ``NaN``, ``Inf``, ``DateTime``, ``ticks``, ``cmplx``, ``real``,
        ``imag``, ``conj``, ``cabs``, ``magsqr``
    * - Noise
@@ -357,7 +365,9 @@ athina additions
 
 * ``new = expression`` with a name that does not exist makes a wave (array
   data, with the scaling of the first wave of its shape) or a variable;
-  Igor would need ``Make``, ``Duplicate`` or ``Variable`` first.
+  Igor would need ``Make``, ``Duplicate`` or ``Variable`` first. The wave is
+  in double precision, or in single precision where all waves in the
+  expression are (as imported images) and the values fit.
 * ``Bin``, ``Crop``, ``Average``, ``SelectLayers``, ``RemoveLayers``,
   ``RotateAxes`` and ``Edges`` work as operations (``Bin w1, 2`` changes
   ``w1``) and as functions (``w2 = Bin(w1, 2)`` makes ``w2``). On 4D waves
@@ -379,6 +389,10 @@ Differences from Igor Pro
   no text waves. A single image counts as 2D even
   if it came from a 3D wave, and one chunk as 3D (``Make/N=(10,10,5,1)`` is a
   3D wave).
+* An expression is complex where its values are, whatever its destination.
+  Igor works in complex numbers as soon as the destination is complex: there
+  ``cw = gnoise(1)`` is noise in both parts and ``cw = sqrt(-1)`` is i. In
+  athina write ``cmplx(gnoise(1), gnoise(1))`` and ``sqrt(cmplx(-1, 0))``.
 * No dependency formulas (``:=``), user functions, macros or flow control
   (Igor allows those only in procedures, not on the command line).
 * Graph, table and layout commands (``SetAxis``, ``Label``…) and some
@@ -400,10 +414,19 @@ Differences from Igor Pro
   :doc:`console_guide`; others (FFT, convolution, quaternions, bitwise and
   number types, …) are missing. Operators of the same precedence group from
   left to right, as in arithmetic (``a - b - c`` is ``(a - b) - c``). Its
-  result is real, as athina waves are, and takes the scaling of a wave of the
-  same size in the expression (Igor's has none).
+  result is complex where the expression is, and takes the scaling of a wave of
+  the same size in the expression (Igor's has none), but not of one that the
+  expression transposes, rotates, cuts or multiplies as a matrix. A wave that
+  exists already is overwritten only with ``/O``, as in Igor.
+* An axis may be uneven, such as photon energies with fine steps at the edge.
+  ``DeletePoints``, ``InsertPoints`` and ``Redimension`` leave every point that
+  stays its own value there; points added at an end go on with the step beside
+  them, and points put between two share the gap. ``CopyScales`` copies the
+  values to a wave of the same size. An even axis keeps its start and step, as
+  in Igor.
 * ``Differentiate`` and ``Integrate`` work along rows by default (Igor's
-  default for 1D waves); ``Smooth`` treats a multidimensional wave as 1D
+  default for 1D waves; ``/DIM=-1`` takes the whole wave as 1D); ``Smooth``
+  treats a multidimensional wave as 1D
   unless ``/DIM`` is given, as in Igor.
 * Variables belong to the console session, not to a data folder.
 
@@ -438,7 +461,9 @@ Embedded console
 Jupyter kernel
    Exposes the same live session when the optional Jupyter dependencies are
    installed (``pip install "pyathina[jupyter]"``): **Utilities > Scripting >
-   Start Jupyter kernel** copies the command that connects to it.
+   Start Jupyter kernel** copies the command that connects to it. **Stop
+   Jupyter kernel** ends it, after the command it is running, if any; it can be
+   started again.
 
 Command-line interface
    Creates, imports, lists, inspects, and processes file-backed experiments

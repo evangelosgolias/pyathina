@@ -138,7 +138,8 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    want first (**Analysis > 4D Data**).
 
 ``Angles in``
-   Degrees or radians: from the map's units, else guessed from its values.
+   Degrees or radians: from the map's units, else guessed from its values. The
+   phase of a complex image is read in the unit its window shows.
 
 ``Bin width`` and ``Symmetry``
    Bins of 1–30° (5° by default). With ``180°``, θ and θ + 180° count as one

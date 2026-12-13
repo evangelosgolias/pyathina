@@ -22,6 +22,8 @@ from pyathina.processing import (
     apply_shift,
     apply_warp,
     available_worker_count,
+    drift_measured,
+    estimate_ecc_transform,
     estimate_feature_transform,
     estimate_shift_correlation,
     estimate_shift_phase_correlation,
@@ -29,6 +31,7 @@ from pyathina.processing import (
     line_slice_from_stack,
     suggest_alignment_roi,
     suggest_alignment_rois,
+    translation_transform_from_shift,
 )
 
 
@@ -151,6 +154,25 @@ class CorrelationAlignmentTests(unittest.TestCase):
         self.assertAlmostEqual(shift_y, -2.5, delta=0.1)
         with self.assertRaises(ValueError):
             estimate_shift_correlation(np.full((16, 16), np.nan), np.ones((16, 16)))
+
+    def test_the_unit_of_the_values_does_not_matter(self) -> None:
+        # A drain current in A is all below 1e-6, and counted as blank.
+        reference = self._window_of_moved_image(0.0, 0.0).astype(np.float64)
+        moving = self._window_of_moved_image(3.0, -2.0).astype(np.float64)
+        for factor in (1.0, 1e-12, 1e12):
+            for level in (0.0, 50.0):
+                with self.subTest(factor=factor, level=level):
+                    shift, _score = estimate_shift_correlation(
+                        ((reference + level) * factor).astype(np.float32),
+                        ((moving + level) * factor).astype(np.float32),
+                    )
+                    np.testing.assert_allclose(shift, (2.0, -3.0), atol=0.1)
+        # One value up to the rounding of float32 has no contrast.
+        value = np.float32(0.1)
+        blank = np.where(reference > np.median(reference), value, np.nextafter(value, np.float32(1)))
+        for first, second in ((reference, blank), (blank, reference)):
+            with self.assertRaisesRegex(ValueError, "intensity variation"):
+                estimate_shift_correlation(first, second)
 
     def test_aligns_stack_with_correlation_method(self) -> None:
         reference = self._reference_image()
@@ -380,6 +402,87 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class AutomaticRegionTests(unittest.TestCase):
+    """Auto drift on images with a round field of view, as PEEM images have:
+    its edge, which stands still, is their strongest feature, and all the
+    regions sat on it, so the drift of the sample under it was missed."""
+
+    DRIFT = np.array([(0.0, 0.0), (3.0, -2.5), (6.0, -5.0)])
+    SIDE, MARGIN = 240, 20
+
+    @classmethod
+    def _disc(cls, radius: float, side: int) -> np.ndarray:
+        y, x = np.mgrid[:side, :side] - (side - 1) / 2
+        return gaussian_filter((x * x + y * y <= radius**2).astype(float), 1.5)
+
+    @classmethod
+    def _stack(cls, sample: np.ndarray, field=1.0) -> np.ndarray:
+        """The sample drifting under a still field of view: 100 counts where
+        it is dark, up to 2000 more where it is not, with their noise."""
+        inner = (slice(cls.MARGIN, -cls.MARGIN),) * 2
+        rng = np.random.default_rng(5)
+        return np.stack([
+            rng.poisson(100 + 2000 * field * np.clip(nd_shift(sample, step, order=1)[inner], 0, None))
+            for step in cls.DRIFT
+        ]).astype(np.float32)
+
+    @classmethod
+    def _texture(cls, contrast: float = 0.15) -> np.ndarray:
+        texture = gaussian_filter(np.random.default_rng(3).normal(size=(cls.SIDE + 2 * cls.MARGIN,) * 2), 3)
+        return 1.0 + contrast * texture / texture.std()
+
+    def _drift(self, stack: np.ndarray, rois) -> np.ndarray:
+        return align_stack_multi_roi_translation(stack, rois, 0)[1]
+
+    def test_a_round_field_of_view(self) -> None:
+        field = self._disc(108, self.SIDE)
+        y, x = np.mgrid[: self.SIDE, : self.SIDE] - (self.SIDE - 1) / 2
+        turned = self._stack(self._texture(), self._disc(90, self.SIDE))
+        turned[:, np.abs(x) + np.abs(y) > 0.75 * self.SIDE] = np.nan  # the empty corners of a turned image
+        dark_spot = 1.0 - 0.9 * self._disc(25, self.SIDE + 2 * self.MARGIN)
+        for name, stack in (
+            ("field", self._stack(self._texture(), field)),
+            ("weak contrast", self._stack(self._texture(0.05), field)),
+            ("dark object in the middle", self._stack(self._texture() * dark_spot, field)),
+            ("turned", turned),
+        ):
+            with self.subTest(name):
+                rois, details = suggest_alignment_rois(stack)
+                np.testing.assert_allclose(self._drift(stack, rois), -self.DRIFT, atol=0.25)
+                self.assertEqual(details["rois_pixel"], [list(roi) for roi in rois])
+                self.assertEqual(len(details["selected_rois"]), details["roi_count"])
+        # One region (Auto ROI count 1): inside the field as well.
+        [roi], _details = suggest_alignment_rois(stack, roi_count=1)
+        np.testing.assert_allclose(self._drift(stack, [roi]), -self.DRIFT, atol=0.25)
+
+    def test_other_images_keep_the_regions_they_had(self) -> None:
+        side = self.SIDE + 2 * self.MARGIN
+        disc = self._disc(75, side)
+        domains = gaussian_filter((self._texture() > 1.0).astype(float), 1.0)
+        corners = self._stack(self._texture())
+        y, x = np.mgrid[: self.SIDE, : self.SIDE] - (self.SIDE - 1) / 2
+        corners[:, np.abs(x) + np.abs(y) > 0.75 * self.SIDE] = np.nan
+        for name, stack, right in (
+            ("full field", self._stack(self._texture()), True),
+            ("dark domains that reach the border", self._stack(0.1 + 0.9 * domains), True),
+            # Dark around it too, but its edge drifts with the sample, and
+            # the regions within it show noise only.
+            ("bright disc on dark ground", self._stack(0.05 + 0.95 * disc), True),
+            ("dark disc in a bright field", self._stack(1.0 - 0.95 * disc), True),
+            ("empty corners", corners, True),
+            # No region is clear of the dark surroundings.
+            ("small field", self._stack(self._texture(), self._disc(42, self.SIDE)), False),
+        ):
+            with self.subTest(name):
+                rois, details = suggest_alignment_rois(stack)
+                self.assertEqual(
+                    (rois, details),
+                    processing._choose_alignment_rois(stack, 0, None, 5, 32, 7, avoid=None, measured={}),
+                )
+                if right:
+                    np.testing.assert_allclose(self._drift(stack, rois), -self.DRIFT, atol=1.0)
+
+
 class PhaseCorrelationTests(unittest.TestCase):
     """Phase correlation measures a drift whatever the edges of the region,
     a still illumination or an inverted contrast. scikit-image's, used
@@ -491,6 +594,23 @@ class LineProfileEdgeTests(unittest.TestCase):
         _distance, profile = line_profile_from_image(columns, (-0.5, 3.0), (11.5, 3.0))
         np.testing.assert_allclose(profile, np.clip(np.linspace(-0.5, 11.5, profile.size), 0, 11))
 
+    def test_a_line_of_whole_pixels_reads_those_pixels(self) -> None:
+        # Its end points come from the screen, a hair off: some had a sample
+        # too many, all of them between the pixels, or none at the border.
+        rng = np.random.default_rng(8)
+        image = rng.random((40, 320))
+        for length in range(1, 301):
+            x0 = float(rng.integers(0, 319 - length))
+            for hair in (0.0, 2e-13, -2e-13):
+                with self.subTest(length=length, hair=hair):
+                    distance, profile = line_profile_from_image(image, (x0 - hair, 7.0), (x0 + length + hair, 7.0 + hair))
+                    np.testing.assert_allclose(distance, np.arange(length + 1.0), atol=1e-9)
+                    np.testing.assert_allclose(profile, image[7, int(x0):int(x0) + length + 1], atol=1e-9)
+        for hair in (0.0, 2e-13):
+            _distance, profile = line_profile_from_image(image, (-0.5 - hair, 7.0), (319.5 + hair, 7.0))
+            self.assertEqual(profile.size, 321)
+            np.testing.assert_allclose(profile[[0, -1]], image[7, [0, -1]])
+
     def test_beyond_the_image_there_is_no_data(self) -> None:
         image = np.full((10, 12), 5.0)
         _distance, profile = line_profile_from_image(image, (-3.0, 4.0), (14.0, 4.0))
@@ -502,6 +622,24 @@ class LineProfileEdgeTests(unittest.TestCase):
         self.assertTrue(np.all(np.isnan(point)))
         _distance, plane = line_slice_from_stack(np.stack([image, 2 * image]), (0.0, 0.0), (11.0, 0.0), width_px=3)
         np.testing.assert_allclose(plane, [[5.0] * plane.shape[1], [10.0] * plane.shape[1]])
+
+    def test_an_empty_pixel_empties_only_the_samples_that_use_it(self) -> None:
+        # A dead row: the profile along the row above it was empty as well.
+        image = np.tile(np.arange(40.0), (30, 1))
+        image[16] = np.nan
+        for row in (15.0, 17.0):
+            _distance, profile = line_profile_from_image(image, (5.0, row), (30.0, row))
+            np.testing.assert_array_equal(profile, np.arange(5.0, 31.0))
+        _distance, profile = line_profile_from_image(image, (5.0, 15.5), (30.0, 15.5))
+        self.assertTrue(np.isnan(profile).all())  # half of it is the dead row
+        # One dead pixel in a band of three rows: the mean of the other two.
+        image = 10.0 * np.arange(10.0)[:, None] + np.arange(12.0)
+        image[4, 6] = np.nan
+        _distance, band = line_profile_from_image(image, (0.0, 4.0), (11.0, 4.0), width_px=3)
+        np.testing.assert_allclose(band, 40.0 + np.arange(12.0))
+        # Of two rows half a pixel off, both use it.
+        _distance, band = line_profile_from_image(image, (0.0, 4.0), (11.0, 4.0), width_px=2)
+        np.testing.assert_allclose(band, np.where(np.arange(12) == 6, np.nan, 40.0 + np.arange(12.0)))
 
 
 class RegistrationDriftTests(unittest.TestCase):
@@ -545,6 +683,73 @@ class RegistrationDriftTests(unittest.TestCase):
                         np.abs(aligned[index] - stack[0])[inner].mean(),
                         0.05 * np.abs(stack[index] - stack[0])[inner].mean(),
                     )
+
+    def test_only_what_is_allowed_is_fitted(self) -> None:
+        # With Allow scale alone Registration fitted a whole affine transform
+        # and Feature a rotation too; with Allow rotation and Allow scale
+        # Registration also skewed the layers.
+        sample = self._sample()
+        turn = np.radians(3.0)
+        middle = np.array([110.0, 110.0])
+        for layer, linear in (
+            ("scaled", np.diag([1.03, 1.03])),
+            ("turned", np.array([[np.cos(turn), -np.sin(turn)], [np.sin(turn), np.cos(turn)]])),
+            ("skewed", np.array([[1.0, 0.04], [0.0, 1.0]])),
+        ):
+            # What takes a point of the sample to its place in the layer.
+            made = np.column_stack([linear, middle - linear @ middle + (2.0, -1.0)])
+            moving = cv2.warpAffine(sample, made, (220, 220), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+            for estimate, fine in ((estimate_ecc_transform, 0.001), (estimate_feature_transform, 0.008)):
+                with self.subTest(layer=layer, estimate=estimate.__name__):
+                    scaled, _model, _quality = estimate(
+                        sample, moving, allow_rotation=False, allow_scale=True, allow_skew=False
+                    )
+                    self.assertEqual(scaled[0, 0], scaled[1, 1])
+                    self.assertEqual((scaled[0, 1], scaled[1, 0]), (0.0, 0.0))
+                    both, _model, _quality = estimate(
+                        sample, moving, allow_rotation=True, allow_scale=True, allow_skew=False
+                    )
+                    self.assertAlmostEqual(both[0, 0], both[1, 1], places=6)
+                    self.assertAlmostEqual(both[0, 1], -both[1, 0], places=6)
+                    if layer == "skewed":
+                        continue
+                    self.assertAlmostEqual(scaled[0, 0], np.sqrt(np.linalg.det(linear)), delta=fine)
+                    np.testing.assert_allclose(both[:2, :2], linear, atol=fine)
+                    # The middle of the sample is found where it went.
+                    for found in (scaled, both):
+                        # (Feature finds other points on other processors.)
+                        np.testing.assert_allclose(
+                            found[:2, :2] @ middle + found[:2, 2], middle + (2.0, -1.0),
+                            atol=0.1 if estimate is estimate_ecc_transform else 0.6,
+                        )
+
+    def test_layers_of_whole_numbers_are_turned_too(self) -> None:
+        # OpenCV warps no int32 (an Igor wave, say): every layer was only
+        # moved, by phase correlation, and its turn stayed.
+        sample = np.rint(self._sample() * 1000)
+        stack = np.stack([sample, np.rint(self._turned(sample, 3.0, 4.0, -2.0))])
+        for method in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE):
+            with self.subTest(method=method):
+                expected, *_ = align_stack_to_reference(
+                    stack.astype(np.float64), method=method, allow_rotation=True
+                )
+                aligned, _shifts, transforms, models = align_stack_to_reference(
+                    stack.astype(np.int32), method=method, allow_rotation=True
+                )
+                self.assertFalse(any("fallback" in model for model in models), models)
+                self.assertAlmostEqual(np.degrees(np.arctan2(transforms[1, 1, 0], transforms[1, 0, 0])), -3.0, delta=0.1)
+                self.assertEqual(aligned.dtype, np.int32)
+                np.testing.assert_array_equal(aligned, np.rint(expected))
+
+    def test_whole_numbers_are_warped_and_rounded(self) -> None:
+        # Each pixel takes 3/4 of its own value and 1/4 of the next one's:
+        # 1.25, 8.75, 45 and, at the border, the last value again.
+        matrix = np.array([[1, 0, 0.25], [0, 1, 0], [0, 0, 1]])
+        for kind in ("int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"):
+            with self.subTest(kind=kind):
+                warped = apply_warp(np.array([[0, 5, 20, 120]] * 3, dtype=kind), matrix)
+                self.assertEqual(warped.dtype, np.dtype(kind))
+                self.assertEqual(warped.tolist(), [[1, 9, 45, 120]] * 3)
 
     def test_feature_registration_with_rotation_only_adds_no_scale(self) -> None:
         sample = self._sample()
@@ -591,6 +796,27 @@ class GapsInDriftCorrectionTests(unittest.TestCase):
                 apply_shift(full, (1.5, -2.5), order=order),
                 nd_shift(full, (1.5, -2.5), order=order, mode="nearest", prefilter=order > 1),
             )
+
+    def test_a_warped_layer_keeps_its_gap_local(self) -> None:
+        # Apply saved drift corrections: a gap grew by a pixel up and to the
+        # left, even in the reference layer, which is not moved.
+        image = self._image()
+        full = gaussian_filter(np.random.default_rng(0).normal(size=(60, 70)), 2)
+        for kind in (np.float32, np.float64):
+            for shift, gaps in (
+                ((0.0, 0.0), [[30, 35]]),
+                ((2.0, 3.0), [[32, 38]]),
+                ((1.5, 0.0), [[31, 35], [32, 35]]),
+                ((1.5, -2.5), [[31, 32], [31, 33], [32, 32], [32, 33]]),
+            ):
+                with self.subTest(kind=kind, shift=shift):
+                    matrix = translation_transform_from_shift(shift)
+                    warped = apply_warp(image.astype(kind), matrix)
+                    self.assertEqual(warped.dtype, np.dtype(kind))
+                    self.assertEqual(np.argwhere(np.isnan(warped)).tolist(), gaps)
+                    valid = ~np.isnan(warped)
+                    np.testing.assert_allclose(warped[valid], apply_warp(full.astype(kind), matrix)[valid], atol=1e-7)
+        self.assertTrue(np.isnan(apply_warp(np.full((5, 6), np.nan), np.eye(3))).all())
 
     def test_cubic_drift_correction_of_a_stack_with_a_gap(self) -> None:
         image = self._image()
@@ -660,6 +886,44 @@ class DriftMatricesTests(unittest.TestCase):
                                 np.abs(aligned[index] - stack[0])[self.INNER].mean(),
                                 0.25 * np.abs(stack[index] - stack[0])[self.INNER].mean(),
                             )
+
+    def test_frame_to_frame_goes_on_past_a_blank_layer(self) -> None:
+        """A layer without contrast (the beam was lost) cannot be measured,
+        and the next one was compared with it: the drift from before it to
+        after it was lost, for every layer that followed."""
+        stack, moved = self._stack()
+        stack = np.concatenate([stack[:2], np.full_like(stack[:1], 0.4), stack[2:]])
+        regions = [(0, 0, 136, 64), (0, 64, 136, 64)]
+
+        def single(method):
+            return lambda **options: align_stack_to_reference(stack, method=method, **options)
+
+        runs = {method: single(method) for method in (
+            ALIGNMENT_METHOD_CORRELATION, ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE,
+        )}
+        runs["regions"] = lambda **options: align_stack_multi_roi_translation(stack, regions, **options)
+        for name, run in runs.items():
+            # From the first layer on, and from the last one back. The blank
+            # layer goes with the layer measured before it.
+            for reference, blank_as in ((0, 1), (4, 2)):
+                with self.subTest(run=name, reference=reference):
+                    _aligned, shifts, _transforms, models = run(
+                        reference_index=reference, reference_mode=ALIGNMENT_REFERENCE_CUMULATIVE
+                    )
+                    right = moved[[0, 1, blank_as, 2, 3]]
+                    right = right[reference] - right
+                    np.testing.assert_allclose(shifts, right, atol=0.6)
+                    self.assertEqual([drift_measured(model) for model in models], [True, True, False, True, True])
+            # The blank layer is the reference itself: its neighbours cannot
+            # be measured, the layers beyond are still compared with those.
+            with self.subTest(run=name, reference="the blank one"):
+                _aligned, shifts, _transforms, models = run(
+                    reference_index=2, reference_mode=ALIGNMENT_REFERENCE_CUMULATIVE
+                )
+                nothing = np.zeros(2)
+                right = [moved[1] - moved[0], nothing, nothing, nothing, moved[2] - moved[3]]
+                np.testing.assert_allclose(shifts, right, atol=0.6)
+                self.assertEqual([drift_measured(model) for model in models], [True, False, True, False, True])
 
     def test_a_layer_registration_measures_by_phase_correlation_fits_in(self) -> None:
         """Frame to frame: Registration measures a layer it could not

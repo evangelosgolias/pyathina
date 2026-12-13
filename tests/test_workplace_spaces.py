@@ -471,6 +471,38 @@ class WorkplaceSpacesTests(MainWindowTestCase):
         self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
         self.assertIn("Review", notify.call_args.args[0])
 
+    def test_a_second_window_keeps_its_space_when_the_first_closes(self) -> None:
+        # It went to the space of the window closed (2026-12-13).
+        state = self._two_spaces(active=0)
+        self.window.show_workplace_spaces()
+        item_id = self._space_image("in both")
+        first = self.window.stack_display_windows[item_id]
+        no_keys = Qt.KeyboardModifier.NoModifier
+        self.window._workplace_space_row_clicked(1, no_keys)
+        second = self.window.display_experiment_item(item_id)
+        key = f"image_instance:{second.display_id}"
+        self._wait_until(lambda: key in state["assignments"])
+        self.window._workplace_space_row_clicked(0, no_keys)
+        self.assertEqual((first.isVisible(), second.isVisible()), (True, False))
+
+        first.close()
+
+        self.assertIs(self.window.stack_display_windows[item_id], second)
+        self.assertEqual(state["assignments"][f"image:{item_id}"], "Review")
+        self.assertNotIn(key, state["assignments"])
+        self.window._workplace_space_row_clicked(1, no_keys)
+        self.assertTrue(second.isVisible())
+        self.window._workplace_space_row_clicked(0, no_keys)
+        self.assertFalse(second.isVisible())
+
+        # One in no space does not join that of the window closed either.
+        third = self.window.display_experiment_item(item_id)
+        self._wait_until(lambda: f"image_instance:{third.display_id}" in state["assignments"])
+        state["assignments"].pop(f"image_instance:{third.display_id}")
+        second.close()
+        self.assertIs(self.window.stack_display_windows[item_id], third)
+        self.assertNotIn(f"image:{item_id}", state["assignments"])
+
     def test_reopening_an_experiment_keeps_window_spaces(self) -> None:
         main_id = self._space_image("in-main")
         review_id = self._space_image("in-review")

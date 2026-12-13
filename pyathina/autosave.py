@@ -283,9 +283,7 @@ class AutosaveManager(QObject):
         path = self.recovery_path()
         project = self._project_path()
         info = {
-            "pid": os.getpid(),
-            "process_started": self._started,
-            "session": self._session,
+            **self._owner(),
             "project_path": str(project) if project else None,
             "name": project.name if project else "Untitled experiment",
             "saved_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -308,6 +306,7 @@ class AutosaveManager(QObject):
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             save_experiment_hdf5(snapshot, partial, cancelled=cancel.is_set)
+            partial.chmod(0o600)  # the experiment's folder may be private
             partial_info.write_text(json.dumps(info), encoding="utf-8")
             with self._lock:
                 if cancel.is_set() or epoch != self._epoch:
@@ -388,16 +387,33 @@ class AutosaveManager(QObject):
             delete_recovery(self.recovery_path())
         self._last_saved_key = self._state_key()
 
+    def _owner(self) -> dict:
+        """Whose recovery file it is: while this athina runs, no other one
+        offers it."""
+        return {
+            "pid": os.getpid(),
+            "process_started": self._started,
+            "session": self._session,
+        }
+
     def adopt(self, h5_path: Path) -> None:
         """Take over a recovered file, so it is cleaned up like our own."""
         target = self.recovery_path()
+        note = _sidecar(Path(h5_path))
         if Path(h5_path) == target:
             return
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                info = json.loads(note.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            # The note first, as in _write.
+            _sidecar(target).write_text(
+                json.dumps({**info, **self._owner()}), encoding="utf-8"
+            )
             os.replace(h5_path, target)
-            if _sidecar(Path(h5_path)).exists():
-                os.replace(_sidecar(Path(h5_path)), _sidecar(target))
+            note.unlink(missing_ok=True)
         except OSError:
             LOGGER.warning("Could not adopt recovery file %s", h5_path, exc_info=True)
 

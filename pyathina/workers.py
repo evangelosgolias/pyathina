@@ -105,7 +105,11 @@ class AlignmentWorker(QObject):
                 aligned = None  # free it before the whole-pixel stack
                 aligned, shifts, transforms, transform_models = (
                     whole_pixel_alignment(
-                        self.stack, shifts, mode=self.mode, cval=self.cval
+                        self.stack,
+                        shifts,
+                        models=transform_models,
+                        mode=self.mode,
+                        cval=self.cval,
                     )
                 )
         except Exception as exc:

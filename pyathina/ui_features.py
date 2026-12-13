@@ -69,6 +69,10 @@ class FlowLayout(QLayout):
         self.setSpacing(spacing)
 
     def addItem(self, item) -> None:  # noqa: N802 (Qt API)
+        # The Mac draws its own buttons larger than the size it tells a
+        # layout, into margins this one does not have: the rows cut them off.
+        if item.widget() is not None:
+            item.widget().setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self._items.append(item)
 
     def addSpacing(self, size: int) -> None:  # noqa: N802 (Qt API)
@@ -160,13 +164,17 @@ class FlowLayout(QLayout):
             widget = item.widget()
             return widget is None or not widget.isHidden() or widget in shown
 
+        def size_of(item) -> QSize:
+            # A layout gives a hidden widget no size, also one in ``shown``.
+            return item.widget().sizeHint() if item.widget() in shown else item.sizeHint()
+
         right_from = len(self._items) if self._right_from is None else self._right_from
         lines: list[list[tuple[object, int]]] = [[]]
         x = area.x()
         for index, item in enumerate(self._items[:right_from]):
             if not visible(item):
                 continue
-            width = item.sizeHint().width()
+            width = size_of(item).width()
             gap = self._gaps.get(index, 0) if lines[-1] else 0
             start = x + gap
             if lines[-1] and start + width > area.right() + 1:
@@ -178,7 +186,7 @@ class FlowLayout(QLayout):
             item for item in self._items[right_from:] if visible(item)
         ]
         if group:
-            widths = [item.sizeHint().width() for item in group]
+            widths = [size_of(item).width() for item in group]
             start = area.right() + 1 - (
                 sum(widths) + self.spacing() * (len(widths) - 1)
             )
@@ -201,10 +209,10 @@ class FlowLayout(QLayout):
         for line in lines:
             if not line:
                 continue
-            height = max(item.sizeHint().height() for item, _ in line)
+            height = max(size_of(item).height() for item, _ in line)
             if not test_only:
                 for item, start in line:
-                    hint = item.sizeHint()
+                    hint = size_of(item)
                     top = y + (height - hint.height()) // 2
                     item.setGeometry(QRect(QPoint(start, top), hint))
             y += height + self.spacing()

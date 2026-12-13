@@ -96,6 +96,8 @@ class AutosaveTests(MainWindowTestCase):
         info = json.loads(path.with_suffix(".json").read_text())
         self.assertEqual(info["pid"], os.getpid())
         self.assertIsNone(info["project_path"])
+        if os.name != "nt":  # the copy is for nobody else
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
         self.assertFalse(self.autosave.autosave_if_changed())  # nothing new
         self.add_data("second")
@@ -161,6 +163,10 @@ class AutosaveTests(MainWindowTestCase):
         self.assertTrue(fresh._experiment_has_unsaved_changes())
         self.assertFalse(crashed.exists())  # adopted by the new session
         self.assertTrue(fresh.autosave.recovery_path().exists())
+        # In use now: another athina started meanwhile was offered it.
+        self.assertEqual(find_recoverable(), [])
+        info = json.loads(fresh.autosave.recovery_path().with_suffix(".json").read_text())
+        self.assertEqual((info["pid"], info["name"]), (os.getpid(), "lost.h5"))
         self.assertNotIn(str(crashed), [str(p) for p in fresh._recent_experiment_paths])
 
     def test_startup_offer_discard_and_later(self) -> None:

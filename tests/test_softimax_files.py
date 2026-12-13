@@ -12,6 +12,7 @@ import h5py
 import numpy as np
 
 from pyathina.browser_items import IMPORTABLE_SUFFIXES
+from pyathina.igor_io import load_browsable_experiment
 from pyathina.io import (
     MATCHABLE_IMAGE_SUFFIXES,
     list_folder_stack_files,
@@ -303,6 +304,14 @@ class SoftimaxPtychographyTests(unittest.TestCase):
             [path.name for path in read_along],
             ["ptycho_000043.hdf5", "ptycho_000043_eiger.hdf5"],
         )
+
+    def test_browsing_shows_the_map_and_not_the_frames(self) -> None:
+        with TemporaryDirectory() as tmp:
+            main = self._write_scan(Path(tmp))
+            [item] = load_browsable_experiment(main).items()
+            [loaded] = load_all_stacks_from_h5(main)
+        self.assertEqual(item.name, "ptycho_000043 transmission")
+        np.testing.assert_array_equal(item.stack.data, loaded.data)
 
     def test_missing_detector_file_is_named(self) -> None:
         with TemporaryDirectory() as tmp:

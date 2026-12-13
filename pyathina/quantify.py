@@ -111,32 +111,44 @@ def _al_ka_sensitivity(element, line: str) -> float | None:
 def populations_from_model(
     model: pf.FitModel, source: str, *, photon_energy: float | None = None
 ) -> list[Population]:
-    """One population per fitted line component (steps have no area)."""
-    rows = pf.component_table(model)
-    areas: dict[str, float] = {}
-    for row in rows:
-        if row["area"] is not None and row["component"]:
-            areas[row["component"]] = areas.get(row["component"], 0.0) + float(row["area"])
+    """One population per fitted line component (steps have no area). A
+    doublet with one of its lines outside the fit range is the other line:
+    the areas are those in the range."""
+    areas = {
+        (row["component"], row["partner"]): float(row["area"])
+        for row in pf.component_table(model)
+        if row["area"] is not None and row["component"]
+    }
     populations = []
     for component in model.components:
-        if component.is_step or component.uid not in areas:
+        if component.is_step or (component.uid, False) not in areas:
             continue
         found = parse_line(component.name)
         element, line = found if found else ("", "")
         lines: tuple[str, ...] = (line,) if line else ()
-        if component.doublet and line:
+        name = component.name
+        area = areas[component.uid, False]
+        if component.doublet:
+            low, high = sorted(model.fit_range)
+            first, second = (low <= c <= high for c in pf.line_centres(model, component))
             partner = parse_line(component.partner_name())
-            if partner and partner[0] == element and partner[1] != line:
-                lines = (line, partner[1])  # Fe 2p3/2 and Fe 2p1/2
-            else:
-                lines = (_subshell(line),)  # a partner without its own level
+            own_level = bool(line and partner and partner[0] == element and partner[1] != line)
+            if second and not first and own_level:  # the partner alone
+                name, lines = component.partner_name(), (partner[1],)
+                area = areas[component.uid, True]
+            elif second or not first:
+                area += areas[component.uid, True]
+                if own_level:
+                    lines = (line, partner[1])  # Fe 2p3/2 and Fe 2p1/2
+                elif line:
+                    lines = (_subshell(line),)  # a partner without its own level
         populations.append(
             Population(
                 source=source,
-                name=component.name,
+                name=name,
                 element=element,
                 lines=lines,
-                area=areas[component.uid],
+                area=area,
                 photon_energy=photon_energy,
                 uid=component.uid,
             )

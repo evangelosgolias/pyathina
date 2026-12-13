@@ -93,7 +93,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-rotation", action="store_true", help="Allow rotation in ECC mode")
     parser.add_argument("--allow-scale", action="store_true", help="Allow scale in ECC mode")
     parser.add_argument("--allow-skew", action="store_true", help="Allow skew in ECC mode")
-    parser.add_argument("--mode", default="nearest", help="Border mode for the resampling step")
+    parser.add_argument(
+        "--mode",
+        choices=("nearest", "constant", "reflect", "mirror", "wrap"),
+        default="nearest",
+        help="Border mode for the resampling step",
+    )
     parser.add_argument("--cval", type=float, default=0.0, help="Constant fill value when mode=constant")
     parser.add_argument("--dtype", default="float32", help="Load dtype for the stack, e.g. float32 or uint16")
     parser.add_argument("--save-shifts", default=None, help="Optional .npy path for saving per-frame shifts")
@@ -107,19 +112,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _save_output_stack(path: Path, stack: np.ndarray) -> None:
-    suffix = path.suffix.lower()
-    if suffix in {".tif", ".tiff"}:
-        save_stack_tiff(path, stack)
-        return
-    if suffix == ".npy":
+    if path.suffix.lower() == ".npy":
         np.save(path, np.asarray(stack))
-        return
-    raise ValueError("Output path must end with .tif, .tiff, or .npy")
+    else:
+        save_stack_tiff(path, stack)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    # Before the run: it can take hours, and was lost over the name.
+    if Path(args.output_path).suffix.lower() not in {".tif", ".tiff", ".npy"}:
+        parser.error("the output path must end with .tif, .tiff or .npy")
 
     dtype = np.dtype(args.dtype)
     stack = load_stack_auto(args.input_path, dataset_path=args.dataset_path, dtype=dtype)

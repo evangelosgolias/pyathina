@@ -5,6 +5,7 @@ One thing Python and Igor read differently: a power of a power without
 brackets. ``2^3^2`` is ``(2^3)^2 = 64`` in Igor and ``2^(3^2) = 512`` in
 Python. :func:`refuse_power_chains` stops such a formula, so that neither
 reading is taken without the user saying which.
+:func:`refuse_wrong_arguments` stops a function with a value too many.
 """
 
 from __future__ import annotations
@@ -43,3 +44,21 @@ def refuse_power_chains(tree: ast.AST, source: str) -> None:
         stop = _offset(lines, exponent.lineno, exponent.col_offset)
         if b"(" not in data[start:stop]:
             raise ValueError(POWER_CHAIN_MESSAGE)
+
+
+def refuse_wrong_arguments(tree: ast.AST) -> None:
+    """ValueError when a function of a formula gets another number of values
+    than it takes. NumPy writes the result into an argument too many:
+    ``sqrt(w1, w2)`` into w2, which can be the dataset itself."""
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name, count = node.func.id, len(node.args)
+        if name.casefold() in ("maximum", "minimum"):
+            if count < 2:
+                raise ValueError(f"{name} compares two or more values.")
+        elif name.casefold() == "where":
+            if count != 3:
+                raise ValueError("where takes three values: where(condition, a, b).")
+        elif count != 1:
+            raise ValueError(f"{name} takes one value.")

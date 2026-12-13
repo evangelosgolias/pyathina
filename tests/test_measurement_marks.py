@@ -127,7 +127,8 @@ class ConversionTests(unittest.TestCase):
         mark = drawing_to_mark(drawing, "um")
         self.assertEqual(mark["type"], "distance")
         self.assertEqual(mark["points"], [[1.0, 2.0], [4.0, 6.0]])
-        self.assertEqual(mark["label"], "w = 10 um  n")
+        # 5 um that Set scale… made 10: of what, it does not say.
+        self.assertEqual(mark["label"], "w = 10  n")
         self.assertEqual(mark["values"]["scaled_distance"], 10.0)
         self.assertEqual(mark["layer"], 3)
         self.assertEqual(mark["created_utc"], "2026-01-01T00:00:00+00:00")
@@ -337,6 +338,34 @@ class MarkWindowTests(MainWindowTestCase):
     def attrs(self):
         return self.window.experiment.get(self.item_id).stack.data_array.attrs
 
+    def test_set_scale_takes_a_distance_of_nanometres_in_metres(self) -> None:
+        # Its field had 8 decimals: 5 nm on axes in m came up as 1e-8, and
+        # could not be typed (2026-12-13).
+        stack = ImageStack(np.zeros((1, 11, 11)), name="metres").with_linear_axis_ranges(
+            x_range=(0.0, 1e-8), y_range=(0.0, 1e-8), axis_units={"x": "m", "y": "m"}
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        self.window.start_active_measurement("distance")
+        first, second, _corner = display.viewer.measurement_targets
+        first.setPos(1e-9, 1e-9)
+        second.setPos(4e-9, 5e-9)  # 5 nm apart
+        asked = []
+
+        def ask(_parent, _title, _label, value, low, high, decimals):
+            asked.append((value, decimals))
+            return round(6.25e-9, decimals), True  # typed, as the field keeps it
+
+        with patch("pyathina.app.QInputDialog.getDouble", side_effect=ask):
+            self.window.set_active_measurement_scale()
+        value, decimals = asked[0]
+        self.assertAlmostEqual(round(value, decimals) / 5e-9, 1.0, places=4)
+        values = display.measurement_values()
+        self.assertAlmostEqual(values["raw_distance"] / 5e-9, 1.0)
+        self.assertAlmostEqual(values["scaled_distance"] / 6.25e-9, 1.0, places=4)
+
     def test_marks_and_drawing_save_under_their_own_keys(self) -> None:
         self.window.start_active_measurement("distance")
         first, second, _corner = self.display.viewer.measurement_targets
@@ -406,11 +435,11 @@ class MarkWindowTests(MainWindowTestCase):
         mark, kept = self.attrs()[MEASUREMENT_METADATA_KEY]
         self.assertEqual(mark["points"], [[2.0, 4.0], [8.0, 12.0]])
         self.assertEqual(mark["label"], "D = 10 nm")
-        self.assertEqual(kept["label"], "D = 2.5 nm")  # its value stays
+        self.assertEqual(kept["label"], "D = 2.5")  # its value stays
         self.assertEqual(self.attrs()[DRAWING_METADATA_KEY][0]["points"], [[10.0, 10.0]])
         layer = self.display.viewer.drawing_layer
         self.assertEqual(layer.item(record["id"]).label_text(), "D = 10 nm")
-        self.assertEqual(layer.item(calibrated["id"]).label_text(), "D = 2.5 nm")
+        self.assertEqual(layer.item(calibrated["id"]).label_text(), "D = 2.5")
         # Measure keeps its cursors on their pixels, and its calibration
         # still reads 2.5 between them.
         values = self.display.measurement_values()
@@ -423,7 +452,7 @@ class MarkWindowTests(MainWindowTestCase):
         self.assertEqual(float(other.stack.x_coords[-1]), 20.0)
         self.assertIsNone(other_layer.item("t"))  # the first window's
         self.assertEqual(other_layer.item("t2").record["points"], [[10.0, 10.0]])
-        self.assertEqual(other_layer.item("m2").label_text(), "D = 2.5 nm")
+        self.assertEqual(other_layer.item("m2").label_text(), "D = 2.5")
         # An edit there changes its own drawing, not the image's.
         other_layer.select(["t2"])
         self.assertTrue(other_layer.nudge(1.0, 0.0))

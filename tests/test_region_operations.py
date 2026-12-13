@@ -3,7 +3,9 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+import xarray as xr
 
+from pyathina.analysis import area_mask
 from pyathina.models import ImageStack
 from pyathina.region_operations import (
     format_region_statistics,
@@ -50,6 +52,70 @@ class PartitionTests(unittest.TestCase):
     def test_region_outside_the_image_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             partition_stack(make_stack(), (100.0, 100.0, 5.0, 5.0), source_name="w")
+
+
+class WholePixelTests(unittest.TestCase):
+    """An area whose borders are pixel borders has those pixels, whatever the
+    scale: x + width came out a hair past the border now and then, and one
+    more row or column counted (2026-12-13; about 1 area in 100 on a scale of
+    0.02 µm a pixel, 4 on an axis from high to low)."""
+
+    def axes(self):
+        for spacing, start in ((1.0, 0.0), (0.02, 0.0), (0.0137, 5.0), (-0.02, 3.0), (5 / 1024, 0.0), (25 / 1023, 0.0)):
+            coords = start + spacing * np.arange(300)
+            yield spacing, coords, ImageStack.from_xarray(xr.DataArray(
+                np.zeros((1, 300, 300)), dims=("z", "y", "x"), coords={"z": [0.0], "y": coords, "x": coords}
+            ))
+
+    def test_rectangles(self) -> None:
+        rng = np.random.default_rng(5)
+        for spacing, coords, stack in self.axes():
+            for _ in range(500):
+                (x0, x1), (y0, y1) = (sorted(rng.choice(301, 2, replace=False)) for _axis in "xy")
+                pixels = (int(x0), int(y0), int(x1 - x0), int(y1 - y0))
+                # Its borders as someone would type them, and as athina has them.
+                typed = tuple(
+                    float(v) for v in (
+                        coords[0] + spacing * (x0 - 0.5), coords[0] + spacing * (y0 - 0.5),
+                        spacing * pixels[2], spacing * pixels[3],
+                    )
+                )
+                for area in (typed, stack.pixel_roi_to_physical(pixels)):
+                    with self.subTest(spacing=spacing, pixels=pixels, area=area):
+                        self.assertEqual(stack.physical_roi_to_pixel(area), pixels)
+                        # The mask of Z-profiles and spectra, code of its own.
+                        mask = area_mask({"type": "rectangle", "bounds": area}, coords, coords)
+                        self.assertEqual(int(mask.sum()), pixels[2] * pixels[3])
+                        self.assertTrue(mask[y0:y1, x0:x1].all())
+
+    def test_a_hundredth_of_a_pixel_still_counts(self) -> None:
+        for spacing, coords, stack in self.axes():
+            for x0, width in ((10, 5), (200, 99)):
+                bounds = (
+                    coords[0] + spacing * (x0 - 0.51), coords[0] + spacing * (x0 - 0.5),
+                    spacing * (width + 0.02), spacing * width,
+                )
+                with self.subTest(spacing=spacing, x0=x0):
+                    self.assertEqual(stack.physical_roi_to_pixel(bounds), (x0 - 1, x0, width + 2, width))
+                    mask = area_mask({"type": "rectangle", "bounds": bounds}, coords, coords)
+                    self.assertEqual(int(mask.sum()), (width + 2) * width)
+
+    def test_circles(self) -> None:
+        # Their outermost pixels lie exactly on the outline.
+        rng = np.random.default_rng(6)
+        rows, columns = np.ogrid[:300, :300]
+        for spacing, coords, _stack in self.axes():
+            for _ in range(60):
+                radius = int(rng.integers(2, 30))
+                x, y = (int(v) for v in rng.integers(radius + 1, 299 - radius, 2))
+                bounds = (
+                    coords[x] - spacing * radius, coords[y] - spacing * radius, 2 * spacing * radius, 2 * spacing * radius
+                )
+                with self.subTest(spacing=spacing, radius=radius, x=x, y=y):
+                    np.testing.assert_array_equal(
+                        area_mask({"type": "circle", "bounds": bounds}, coords, coords),
+                        (columns - x) ** 2 + (rows - y) ** 2 <= radius**2,  # whole numbers
+                    )
 
 
 class StatisticsTests(unittest.TestCase):

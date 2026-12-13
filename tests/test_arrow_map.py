@@ -798,6 +798,23 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertEqual(display.arrow_count, 0)
         self.assertIn("too many to draw", dialog.lbl_status.text())
 
+    def test_maps_stored_from_high_to_low_y_lie_on_the_image(self) -> None:
+        # 90° and weight 5 in the window's first eight rows, else 0° and 1;
+        # both maps hold their rows the other way round.
+        low_y = np.indices((32, 40))[0] < 8
+        ids = []
+        for name, values in (("angle", np.where(low_y, 90.0, 0.0)), ("weight", np.where(low_y, 5.0, 1.0))):
+            turned = ImageStack(values[None, ::-1], name=name).with_linear_axis_ranges(
+                x_range=(0.0, 0.39), y_range=(0.31, 0.0)
+            )
+            turned.data_array.attrs["units"] = "deg" if name == "angle" else ""
+            ids.append(self.window.add_stack_to_experiment(turned))
+        settings = ArrowMapSettings(angle_item_id=ids[0], weight_item_id=ids[1], block=8)
+        blocks = self.window._arrow_map_field(self.display, settings)
+        self.assertAlmostEqual(float(blocks.y[0]), 0.035)
+        np.testing.assert_allclose(np.abs(blocks.angle[:, 0]), [90.0, 0.0, 0.0, 0.0], atol=1e-6)
+        np.testing.assert_allclose(blocks.weight[:, 0], [5.0, 1.0, 1.0, 1.0])
+
     def test_any_real_image_of_the_window_size_is_offered(self) -> None:
         item_id = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 5, 6)), name="other"))
         self.window.display_experiment_item(item_id)

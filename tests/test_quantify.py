@@ -116,6 +116,26 @@ class QuantifyTests(unittest.TestCase):
         result = qt.atomic_percent(populations)
         self.assertAlmostEqual(result.rows[0].sigma, photoionization_cross_section("Fe", "2p", 900.0))
 
+    def test_a_doublet_s_line_outside_the_range_is_not_counted(self) -> None:
+        # Its σ was added though its area is not in the range: Fe 2p measured
+        # over the 2p3/2 line only came out at 40 % for 50 % (2026-12-13).
+        both = qt.populations_from_model(model_of(self.fe), "Fe 2p")[0]  # 707.0 and 720.1
+        self.assertEqual(both.lines, ("2p3/2", "2p1/2"))
+        for fit_range, name, lines, share in (
+            ((700.0, 715.0), "Fe 2p3/2", ("2p3/2",), 1.0 / 1.5),
+            ((713.0, 726.0), "Fe 2p1/2", ("2p1/2",), 0.5 / 1.5),
+        ):
+            with self.subTest(fit_range=fit_range):
+                one = qt.populations_from_model(model_of(self.fe, fit_range=fit_range), "Fe 2p")[0]
+                self.assertEqual((one.name, one.lines, one.element), (name, lines, "Fe"))
+                self.assertAlmostEqual(one.area, share * both.area, delta=0.001 * both.area)
+                row, = qt.atomic_percent([one], photon_energy=900.0).rows
+                self.assertAlmostEqual(row.sigma, photoionization_cross_section("Fe", lines[0], 900.0))
+        # A partner without a name of its own: 2p3/2, not the whole 2p.
+        plain = component("Fe 2p3/2", 707.0, 100.0, doublet=("", 13.1, 0.5))
+        one = qt.populations_from_model(model_of(plain, fit_range=(700.0, 715.0)), "Fe 2p")[0]
+        self.assertEqual(one.lines, ("2p3/2",))
+
     def test_two_core_levels_of_one_element_are_pointed_out(self) -> None:
         fe3p = component("Fe 3p", 54.0, 30.0)
         model = model_of(self.fe, fe3p, fit_range=(40.0, 760.0))

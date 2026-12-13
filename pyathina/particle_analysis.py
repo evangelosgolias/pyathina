@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from scipy import ndimage as ndi
-from skimage import feature, filters, measure, morphology, restoration, segmentation
+from skimage import feature, filters, measure, restoration, segmentation
 from PyQt6.QtCore import QRectF, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
@@ -34,8 +34,9 @@ from PyQt6.QtWidgets import (
 from pyathina.cursors import wait_cursor
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
 from pyathina.viewer import (
+    FiniteLevelsImageItem,
     image_axis_items,
     install_layer_wheel_control,
     put_x_axis_on_top,
@@ -107,6 +108,40 @@ def _rolling_ball_shrink_factor(radius: int) -> int:
     return 8
 
 
+def _rolling_ball(image: np.ndarray, radius: float) -> np.ndarray:
+    """scikit-image's ``rolling_ball``, its ball cut to the part that can lie
+    over the image. The whole one takes 32 bytes times the radius squared: 260 GB
+    for a radius of 90 000, and the system ended athina."""
+    reach = [min(int(np.ceil(radius)), size - 1) for size in image.shape]
+    y, x = (np.arange(-r, r + 1, dtype=np.float64) for r in reach)
+    squares = y[:, None] ** 2 + x**2
+    ball = np.sqrt(np.clip(radius**2 - squares, 0.0, None))
+    ball[np.sqrt(squares) > radius] = np.inf
+    return restoration.rolling_ball(image, kernel=ball)
+
+
+def _within(mask: np.ndarray, radius: int) -> np.ndarray:
+    """The pixels no further than ``radius`` from one of ``mask``, which goes
+    on mirrored beyond the edges: scikit-image's dilation by a disk. By the
+    distances, as its table for the disk grows with the fourth power of the
+    radius (10 GB at 100)."""
+    if not mask.any():
+        return np.zeros(mask.shape, dtype=bool)
+    around = np.pad(mask, radius, mode="symmetric")
+    near = ndi.distance_transform_edt(~around) <= radius
+    return near[radius:-radius, radius:-radius]
+
+
+def opened(mask: np.ndarray, radius: int) -> np.ndarray:
+    """``morphology.opening(mask, disk(radius))``, radius 1 or more."""
+    return _within(~_within(~mask, radius), radius)
+
+
+def closed(mask: np.ndarray, radius: int) -> np.ndarray:
+    """``morphology.closing(mask, disk(radius))``, radius 1 or more."""
+    return ~_within(~_within(mask, radius), radius)
+
+
 def rolling_ball_background(image: np.ndarray, radius: int) -> np.ndarray:
     """Rolling-ball background, fast for large radii.
 
@@ -117,14 +152,14 @@ def rolling_ball_background(image: np.ndarray, radius: int) -> np.ndarray:
     radius = int(radius)
     factor = _rolling_ball_shrink_factor(radius)
     if factor == 1 or min(image.shape) < 4 * factor:
-        return restoration.rolling_ball(image, radius=radius)
+        return _rolling_ball(image, radius)
     height, width = image.shape
     pad_y, pad_x = (-height) % factor, (-width) % factor
     padded = np.pad(image, ((0, pad_y), (0, pad_x)), mode="edge")
     small = padded.reshape(
         padded.shape[0] // factor, factor, padded.shape[1] // factor, factor
     ).min(axis=(1, 3))
-    small_background = restoration.rolling_ball(small, radius=radius / factor)
+    small_background = _rolling_ball(small, radius / factor)
     # Block centres sit at (i + 0.5) * factor - 0.5 in full-size pixels.
     rows = (np.arange(height) + 0.5) / factor - 0.5
     cols = (np.arange(width) + 0.5) / factor - 0.5
@@ -198,8 +233,8 @@ def analyze_particles(
 
     method = str(threshold_method).casefold()
     threshold_functions = {
-        "otsu": filters.threshold_otsu,
-        "yen": filters.threshold_yen,
+        "otsu": otsu_border,
+        "yen": yen_border,
         "triangle": filters.threshold_triangle,
         "li": filters.threshold_li,
     }
@@ -221,7 +256,11 @@ def analyze_particles(
             offset=float(local_offset),
         )
     elif method in threshold_functions:
-        threshold = float(threshold_functions[method](processed[finite]))
+        low, high = float(processed[finite].min()), float(processed[finite].max())
+        if is_flat(low, high):  # no particle
+            threshold = low if str(polarity).casefold() == "dark" else high
+        else:
+            threshold = float(threshold_functions[method](processed[finite]))
     else:
         raise ValueError(f"Unsupported threshold method: {threshold_method}")
 
@@ -231,15 +270,9 @@ def analyze_particles(
         mask = processed > threshold
     mask &= finite
     if int(opening_radius) > 0:
-        mask = morphology.opening(
-            mask,
-            morphology.disk(int(opening_radius)),
-        )
+        mask = opened(mask, int(opening_radius))
     if int(closing_radius) > 0:
-        mask = morphology.closing(
-            mask,
-            morphology.disk(int(closing_radius)),
-        )
+        mask = closed(mask, int(closing_radius))
     if fill_holes:
         mask = ndi.binary_fill_holes(mask)
     initial_labels = measure.label(mask)
@@ -290,9 +323,15 @@ def analyze_particles(
     dy = _axis_step(y_coords)
     pixel_area = dx * dy
     length_scale = float(np.sqrt(pixel_area))
+    # A perimeter is counted along the pixels' sides and diagonals: a length
+    # only where they are square (to 1 %, as exact as the count).
+    square = abs(dx - dy) <= 0.01 * dy
     measurements = []
-    for region in measure.regionprops(labels, intensity_image=source):
-        perimeter_px = float(region.perimeter_crofton)
+    for region, calibrated in zip(
+        measure.regionprops(labels, intensity_image=source),
+        measure.regionprops(labels, spacing=(dy, dx)),
+    ):
+        perimeter_px = float(region.perimeter_crofton) if square else float("nan")
         area_px = float(region.area)
         centroid_y, centroid_x = region.centroid
         measurements.append(
@@ -311,7 +350,7 @@ def analyze_particles(
                     if perimeter_px > 0.0
                     else float("nan")
                 ),
-                "eccentricity": float(region.eccentricity),
+                "eccentricity": float((region if dx == dy else calibrated).eccentricity),
                 "solidity": float(region.solidity),
                 # Over the particle's pixels that have a value: filled holes
                 # and closing can take in pixels without one (NaN).
@@ -356,6 +395,22 @@ def label_stack(source: ImageStack, layer: int, labels: np.ndarray) -> ImageStac
         name=source.name,
         source_path=source.source_path,
     )
+
+
+class _NumberItem(QTableWidgetItem):
+    """A cell of the particle table: empty without a value (NaN), and sorted
+    by its number (as text, 81 comes after 613)."""
+
+    def __init__(self, value: float) -> None:
+        super().__init__(
+            str(value) if isinstance(value, int) else "" if np.isnan(value) else f"{value:.7g}"
+        )
+        self.setData(Qt.ItemDataRole.UserRole, value)
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        first, second = (item.data(Qt.ItemDataRole.UserRole) for item in (self, other))
+        # One without a value counts as the smallest.
+        return bool(first < second or (first != first and second == second))
 
 
 class ParticleAnalysisWindow(QMainWindow):
@@ -512,9 +567,9 @@ class ParticleAnalysisWindow(QMainWindow):
         # units cannot be compared: such images fill the plot.
         if stack.axis_units("x").strip() == stack.axis_units("y").strip():
             self.image_plot.setAspectLocked(True, ratio=1.0)
-        self.image_item = pg.ImageItem(axisOrder="row-major")
-        self.overlay_item = pg.ImageItem(axisOrder="row-major")
-        self.highlight_item = pg.ImageItem(axisOrder="row-major")
+        self.image_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.overlay_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.highlight_item = FiniteLevelsImageItem(axisOrder="row-major")
         self.overlay_item.setZValue(10)
         self.highlight_item.setZValue(11)
         self.image_plot.addItem(self.image_item)
@@ -577,7 +632,8 @@ class ParticleAnalysisWindow(QMainWindow):
         image = np.asarray(self.stack.data[self.current_layer], dtype=float)
         finite = image[np.isfinite(image)]
         if finite.size:
-            self.spin_manual.setValue(float(filters.threshold_otsu(finite)))
+            flat = is_flat(float(finite.min()), float(finite.max()))
+            self.spin_manual.setValue(float(finite.max() if flat else otsu_border(finite)))
 
     def parameters(self) -> dict:
         """Return the current segmentation controls."""
@@ -616,6 +672,14 @@ class ParticleAnalysisWindow(QMainWindow):
                 )
             except ValueError as exc:
                 error = str(exc)
+                # Not the particles found before, on another layer maybe:
+                # Save stored them as this layer's.
+                self.result = None
+                self._update_images()
+                self.overlay_item.clear()
+                self.table.setRowCount(0)
+                self.hist_plot.clear()
+                self.status.setText(error)
             else:
                 self._update_images()
                 self._update_table()
@@ -673,12 +737,7 @@ class ParticleAnalysisWindow(QMainWindow):
         self.table.setRowCount(len(self.result.measurements))
         for row_index, record in enumerate(self.result.measurements):
             for column_index, key in enumerate(PARTICLE_COLUMNS):
-                value = record[key]
-                item = QTableWidgetItem(
-                    str(value) if isinstance(value, int) else f"{value:.7g}"
-                )
-                item.setData(Qt.ItemDataRole.UserRole, value)
-                self.table.setItem(row_index, column_index, item)
+                self.table.setItem(row_index, column_index, _NumberItem(record[key]))
         self.table.resizeColumnsToContents()
         self.table.setSortingEnabled(True)
 
@@ -753,7 +812,8 @@ class ParticleAnalysisWindow(QMainWindow):
 
     def _layer_changed(self, layer: int) -> None:
         self.current_layer = int(layer)
-        self._initialize_manual_threshold()
+        if self.cmb_threshold.currentData() != "manual":  # one typed stays
+            self._initialize_manual_threshold()
         self.update_analysis()
 
     def _update_threshold_controls(self) -> None:
@@ -796,6 +856,8 @@ class ParticleAnalysisWindow(QMainWindow):
         """Export the current calibrated measurement table to CSV."""
         if self.result is None:
             self.update_analysis()
+        if self.result is None:  # it said why
+            return
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export particle measurements",
@@ -810,7 +872,10 @@ class ParticleAnalysisWindow(QMainWindow):
         with destination.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=PARTICLE_COLUMNS)
             writer.writeheader()
-            writer.writerows(self.result.measurements)
+            writer.writerows(
+                {key: "" if value != value else value for key, value in row.items()}  # NaN
+                for row in self.result.measurements
+            )
         self.status.setText(
             f"Exported {len(self.result.measurements)} particles to "
             f"{destination}."

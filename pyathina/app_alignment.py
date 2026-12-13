@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 
 import numpy as np
 import xarray as xr
@@ -23,7 +22,7 @@ from pyathina.experiment import (
     ExperimentItem,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
 )
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, physical_memory
 from pyathina.preferences import Preferences
 from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
@@ -35,6 +34,8 @@ from pyathina.processing import (
     apply_shift,
     apply_warp,
     available_worker_count,
+    drift_by_phase_correlation,
+    drift_measured,
     normalize_alignment_roi,
     suggest_alignment_rois,
     translation_transform_from_shift,
@@ -88,6 +89,28 @@ def repaired_saved_drift_transforms(
         ):
             repaired[index] = translation_transform_from_shift(shift)
     return repaired
+
+
+def _layers_where(models: list, test) -> list:
+    """The layers whose model passes ``test``; a list for each chunk when
+    ``models`` has one for each (empty when no chunk has such a layer)."""
+    if models and isinstance(models[0], (list, tuple)):
+        chunks = [_layers_where(list(chunk), test) for chunk in models]
+        return chunks if any(chunks) else []
+    return [index for index, model in enumerate(models) if test(str(model))]
+
+
+def _layers_text(layers: list) -> tuple[int, str]:
+    """How many layers of :func:`_layers_where`, and the first of them:
+    "2, 3", or "chunk 1: 2, 3; chunk 4: 0"."""
+    by_chunk = isinstance(layers[0], list)
+    total, left, parts = 0, 12, []
+    for chunk, found in enumerate(layers if by_chunk else [layers]):
+        total += len(found)
+        if found[:left]:
+            parts.append((f"chunk {chunk}: " if by_chunk else "") + ", ".join(map(str, found[:left])))
+        left -= len(found[:left])
+    return total, "; ".join(parts) + ("…" if total > 12 else "")
 
 
 class AlignmentMixin:
@@ -730,11 +753,14 @@ class AlignmentMixin:
         item_id: str,
         x: float,
         y: float,
+        window: StackDisplayWindow | None = None,
     ) -> None:
+        """A click in an image window, ``window``: with Click + advance it
+        drifts the layer shown there."""
         if item_id != self.active_window_id:
             return
         item = self.experiment.get(item_id)
-        display = self.stack_display_windows.get(item_id)
+        display = window if window is not None else self._target_for_id(item_id)[1]
         if item is None or display is None:
             return
         state = self._manual_drift_state(item_id)
@@ -850,16 +876,25 @@ class AlignmentMixin:
         # Whole pixels: the shifts are whole (_manual_shift_yx), and values
         # are copied (order 0), never interpolated.
         order = 0 if whole_pixels else 1
-        result = item.stack.copy(deep=True)
-        for layer, shift_yx in shifts.items():
-            if layer < 0 or layer >= result.n_images:
-                raise ValueError("Manual drift layer is outside the stack.")
-            result.data[layer] = apply_shift(
-                result.data[layer],
-                shift_yx,
-                order=order,
-                mode="nearest",
-            )
+        if any(layer < 0 or layer >= item.stack.n_images for layer in shifts):
+            raise ValueError("Manual drift layer is outside the stack.")
+
+        def moved(stack: ImageStack) -> ImageStack:
+            result = stack.copy(deep=True)
+            for layer, shift_yx in shifts.items():
+                result.data[layer] = apply_shift(
+                    result.data[layer],
+                    shift_yx,
+                    order=order,
+                    mode="nearest",
+                )
+            return result
+
+        try:
+            result = self._per_chunk(item, moved, in_place=True)
+        except ValueError as exc:  # a cancelled All chunks run
+            self.notify(str(exc))
+            return False
         if not self._ensure_processing_backup(item, display):
             return False
         serialized_shifts = [
@@ -1054,27 +1089,37 @@ class AlignmentMixin:
             except ValueError as exc:
                 QMessageBox.warning(self, "Apply saved drift corrections", str(exc))
                 return
+
+        def corrected(stack: ImageStack) -> ImageStack:
+            result = stack.copy(deep=True)
+            for layer in range(stack.n_images):
+                if whole_pixels:
+                    result.data[layer] = apply_shift(
+                        stack.data[layer],
+                        tuple(whole_shifts[layer]),
+                        order=0,
+                        mode="nearest",
+                    )
+                else:
+                    result.data[layer] = apply_warp(
+                        stack.data[layer],
+                        transforms[layer],
+                    )
+            return result
+
+        try:
+            result = self._per_chunk(target, corrected, in_place=True)
+        except ValueError as exc:  # a cancelled All chunks run
+            self.notify(str(exc))
+            return
         if not self._ensure_processing_backup(target, display):
             return
-        result = target.stack.copy(deep=True)
         if whole_pixels:
-            for layer, shift_yx in enumerate(whole_shifts):
-                result.data[layer] = apply_shift(
-                    target.stack.data[layer],
-                    tuple(shift_yx),
-                    order=0,
-                    mode="nearest",
-                )
             applied_shifts = whole_shifts
             applied_transforms = np.stack(
                 [translation_transform_from_shift(shift) for shift in whole_shifts]
             )
         else:
-            for layer, transform in enumerate(transforms):
-                result.data[layer] = apply_warp(
-                    target.stack.data[layer],
-                    transform,
-                )
             applied_shifts = shifts
             applied_transforms = transforms
         self._record_image_operation(
@@ -1099,7 +1144,7 @@ class AlignmentMixin:
         self._replace_active_processed_stack(target, display, result)
         self.notify(
             f"Applied saved drift corrections from {source.name} "
-            f"to {target.name}."
+            f"to {'every chunk of ' if result.is_4d else ''}{target.name}."
         )
 
     def run_alignment(self, auto_roi: bool = False) -> None:
@@ -1217,7 +1262,10 @@ class AlignmentMixin:
         allow_scale = self.processing.chk_allow_scale.isChecked() and not whole_pixels
         allow_skew = self.processing.chk_allow_skew.isChecked() and not whole_pixels
         interpolation_order = (
-            0 if whole_pixels else Preferences.load(self.settings).interpolation_order
+            0 if whole_pixels
+            # Registrations warp, which is always linear.
+            else 1 if alignment_method in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE)
+            else Preferences.load(self.settings).interpolation_order
         )
         self._alignment_running = True
         self._alignment_target_id = item.item_id
@@ -1403,13 +1451,7 @@ class AlignmentMixin:
 
     @staticmethod
     def _total_physical_memory_bytes() -> int | None:
-        try:
-            page_size = int(os.sysconf("SC_PAGE_SIZE"))
-            page_count = int(os.sysconf("SC_PHYS_PAGES"))
-        except (AttributeError, OSError, TypeError, ValueError):
-            return None
-        total = page_size * page_count
-        return total if total > 0 else None
+        return physical_memory()
 
     @staticmethod
     def _format_memory_size(size: int) -> str:
@@ -1600,17 +1642,17 @@ class AlignmentMixin:
                 name=item.name,
                 source_path=base_stack.source_path,
             )
-            fallback_layers = [
-                index
-                for index, model in enumerate(transform_models)
-                if "fallback" in str(model)
-            ]
+            unaligned = _layers_where(
+                list(transform_models), lambda model: not drift_measured(model)
+            )
+            by_phase = _layers_where(list(transform_models), drift_by_phase_correlation)
             self._record_image_operation(
                 aligned_stack,
                 item,
                 "drift_correction",
                 function_name="align_stack_to_reference",
-                unaligned_layers=fallback_layers,
+                unaligned_layers=unaligned,
+                **({"layers_by_phase_correlation": by_phase} if by_phase else {}),
                 **self._alignment_operation_details,
             )
             if changed_meanwhile:
@@ -1626,7 +1668,7 @@ class AlignmentMixin:
                     f"running, so it was left as it is. The drift-corrected "
                     f"result was saved as {saved.name}.",
                 )
-                self._finish_alignment_feedback(fallback_layers)
+                self._finish_alignment_feedback(unaligned, by_phase)
                 return
             if source_full is not None and not aligned_stack.is_4d:
                 # Back into the chunk it came from, whichever is shown now.
@@ -1646,9 +1688,8 @@ class AlignmentMixin:
                     whole=aligned_stack.is_4d,
                 )
             item.kind = "processed"
-            for display in self._stack_displays_for_item(item.item_id):
-                display.set_stack(item.stack, item.name)
-            display = self.stack_display_windows.get(item.item_id)
+            self._show_stack_in_windows(item)
+            _item, display = self._target_for_id(item.item_id)
             self._refresh_browser(select_id=item.item_id)
             self._update_saved_drift_selection()
             if self.active_window_id == item.item_id and display is not None:
@@ -1659,11 +1700,13 @@ class AlignmentMixin:
                         self.experiment.backup_for(item.item_id) is not None
                     ),
                 )
-            self._finish_alignment_feedback(fallback_layers)
+            self._finish_alignment_feedback(unaligned, by_phase)
             return
-        self._finish_alignment_feedback([])
+        self._finish_alignment_feedback([], [])
 
-    def _finish_alignment_feedback(self, fallback_layers: list[int]) -> None:
+    def _finish_alignment_feedback(self, unaligned: list, by_phase: list) -> None:
+        """Say that drift correction is done, and of which layers
+        (:func:`_layers_where`) it was not done as asked."""
         self.processing.progress_align.setValue(100)
         self.processing.progress_align.setFormat("Done")
         self.task_center.update_task(
@@ -1673,13 +1716,26 @@ class AlignmentMixin:
             1,
             state="finished",
         )
-        if fallback_layers:
-            shown = ", ".join(str(index) for index in fallback_layers[:12])
-            more = "…" if len(fallback_layers) > 12 else ""
+        notes = []
+        if unaligned:
+            count, names = _layers_text(unaligned)
+            cumulative = (
+                self._alignment_operation_details.get("reference_mode")
+                == ALIGNMENT_REFERENCE_CUMULATIVE
+            )
+            notes.append(
+                f"{count} layer(s) could not be aligned and were "
+                f"{'moved like their neighbour' if cumulative else 'left unshifted'}: {names}"
+            )
+        if by_phase:
+            count, names = _layers_text(by_phase)
+            notes.append(
+                f"{count} layer(s) could not be registered and were only "
+                f"shifted, by phase correlation: {names}"
+            )
+        if notes:
             self.notify(
-                f"Drift correction finished, but {len(fallback_layers)} "
-                f"layer(s) could not be aligned and were left unshifted: "
-                f"{shown}{more}.",
+                f"Drift correction finished, but {'; '.join(notes)}.",
                 timeout_ms=12000,
             )
             return

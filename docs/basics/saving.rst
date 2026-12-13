@@ -21,11 +21,15 @@ Saving
      - Reopen a recent experiment.
 
 Saving writes a temporary file first and then replaces the old one, so a crash
-while saving never damages your existing file. athina asks before closing,
+while saving never damages your existing file; who may open the file stays as
+it was. athina asks before closing,
 or opening another experiment, when there are unsaved changes.
 
 * **Unsaved changes** are shown in the Data Browser's title bar: a dot in the
   close button on macOS, an asterisk after the title elsewhere.
+* **Free space:** the new file needs room beside the old one. When the disk
+  has too little, athina says how much is needed and free before it starts,
+  and your file stays as it is.
 * **Progress:** data is compressed on several cores. A save that takes more
   than half a second shows a progress window; athina waits for it to
   finish before you continue or quit.

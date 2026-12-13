@@ -110,9 +110,8 @@ class WorkspaceTests(MainWindowTestCase):
         # The buttons sit at the top, right under the current-folder line.
         layout = workspace.data_tree.parentWidget().layout()
         rows = [layout.itemAt(i) for i in range(layout.count())]
-        buttons = next(i for i, row in enumerate(rows)
-                       if row.layout() is not None
-                       and row.layout().indexOf(workspace.btn_display) >= 0)
+        buttons = next(i for i, row in enumerate(rows) if row.widget() is workspace.action_row)
+        self.assertGreaterEqual(workspace.action_row.layout().indexOf(workspace.btn_display), 0)
         tree = next(i for i, row in enumerate(rows) if row.widget() is workspace.data_tree)
         self.assertLess(buttons, tree)
         self.assertFalse(workspace.btn_folder_menu.isHidden())
@@ -461,6 +460,118 @@ class WorkspaceTests(MainWindowTestCase):
                 profile_path.read_text(encoding="utf-8"),
             )
 
+    def test_an_export_asks_before_it_replaces_a_file(self) -> None:
+        # Two datasets of one name: the second export replaced the first.
+        with tempfile.TemporaryDirectory() as directory:
+            self._export_from(directory)
+            written = Path(directory) / "xmcd.tiff"
+            for folder, value in (("sample A", 1.0), ("sample B", 2.0)):
+                item = self.window.experiment.add_stack(
+                    ImageStack(np.full((1, 4, 5), value), name="xmcd"),
+                    parent_id=self.window.experiment.create_folder(folder).folder_id,
+                )
+                self.window._refresh_browser(select_id=item.item_id)
+                with patch.object(DatasetImageExportDialog, "exec", self._press_save), patch(
+                    "pyathina.export_dialogs.ask_replace_file", return_value=False
+                ) as asked:
+                    self.assertEqual(self.window.export_image_dialog(), value == 1.0)
+                self.assertEqual(asked.call_count, int(value == 2.0))
+                self.assertEqual(tifffile.imread(written).max(), 1.0)
+            with patch.object(DatasetImageExportDialog, "exec", self._press_save), patch(
+                "pyathina.export_dialogs.ask_replace_file", return_value=True
+            ):
+                self.assertTrue(self.window.export_image_dialog())
+            self.assertEqual(tifffile.imread(written).max(), 2.0)
+
+            # Not again when the system's Save dialog has asked already.
+            dialog = DatasetImageExportDialog(Path(directory) / "other", stack_size=1)
+            self.addCleanup(dialog.deleteLater)
+            with patch(
+                "pyathina.export_dialogs.QFileDialog.getSaveFileName",
+                return_value=(str(written), ""),
+            ), patch("pyathina.export_dialogs.ask_replace_file") as asked:
+                dialog.btn_browse.click()
+                dialog.accept()
+                asked.assert_not_called()
+                # With the suffix athina added it is another file.
+                (Path(directory) / "Co_778.1eV.tiff").write_bytes(b"x")
+                dialog.edit_path.setText(str(Path(directory) / "Co_778.1eV"))
+                dialog.accept()
+                asked.assert_called_once()
+                self.assertEqual(asked.call_args.args[1].name, "Co_778.1eV.tiff")
+
+    def test_an_export_under_a_name_too_long_says_so(self) -> None:
+        # It ended in an uncaught error: looking whether the file is there
+        # fails for such a name.
+        with tempfile.TemporaryDirectory() as directory:
+            self._export_from(directory)
+            item = self.window.experiment.add_stack(ImageStack(np.ones((1, 4, 5)), name="x" * 300))
+            self.window._refresh_browser(select_id=item.item_id)
+            with patch.object(DatasetImageExportDialog, "exec", self._press_save), patch(
+                "pyathina.app.QMessageBox.critical"
+            ) as critical, self.assertLogs("pyathina", level="ERROR"):
+                self.assertFalse(self.window.export_image_dialog())
+            critical.assert_called_once()
+            self.assertEqual(os.listdir(directory), [])
+
+    @staticmethod
+    def _press_save(dialog) -> int:
+        dialog.accept()
+        return dialog.result()
+
+    def _export_from(self, directory) -> None:
+        """Exports start in this folder (the setting is put back after)."""
+        settings = self.window.settings
+        previous = settings.value("export/last_directory", None)
+        self.addCleanup(
+            lambda: settings.remove("export/last_directory")
+            if previous is None
+            else settings.setValue("export/last_directory", previous)
+        )
+        settings.setValue("export/last_directory", str(directory))
+
+    def test_an_export_never_replaces_the_data_files(self) -> None:
+        raw = (np.arange(2 * 4 * 5).reshape(2, 4, 5) * 1000).astype(np.uint16)
+        with tempfile.TemporaryDirectory() as directory:
+            self._export_from(directory)
+            scan = Path(directory).resolve() / "scan.tiff"
+            tifffile.imwrite(scan, raw, photometric="minisblack")
+            spectrum = scan.with_name("xas.txt")
+            spectrum.write_text("700 1\n701 2\n", encoding="utf-8")
+            contents = [scan.read_bytes(), spectrum.read_bytes()]
+            self.window.load_workspace_paths([str(scan), str(spectrum)])
+            stack_item, line_item = self.window.experiment.items()
+
+            def type_the_raw_file(dialog) -> int:
+                self.assertEqual(Path(dialog.edit_path.text()).name, "scan_export.tiff")
+                dialog.cmb_scope.setCurrentIndex(1)
+                dialog.cmb_format.setCurrentText("PNG")
+                self.assertEqual(Path(dialog.edit_path.text()).name, "scan_export.png")
+                dialog.cmb_format.setCurrentText("TIFF")
+                dialog.edit_path.setText(str(scan))
+                return self._press_save(dialog)
+
+            self.window._refresh_browser(select_id=stack_item.item_id)
+            with patch.object(DatasetImageExportDialog, "exec", type_the_raw_file), patch(
+                "pyathina.export_dialogs.QMessageBox.warning"
+            ) as warning:
+                self.assertFalse(self.window.export_image_dialog())
+                self.assertIn("were loaded from scan.tiff", warning.call_args.args[2])
+
+            # A text spectrum: its file was not among the data's files.
+            self.window._refresh_browser(select_id=line_item.item_id)
+            with patch(
+                "pyathina.app.QFileDialog.getSaveFileName", return_value=(str(spectrum), "")
+            ) as save, patch("pyathina.export_dialogs.QMessageBox.warning") as warning:
+                self.assertFalse(self.window.export_profile_txt_dialog())
+                self.assertEqual(Path(save.call_args.args[2]).name, "xas_export.txt")
+                self.assertIn("were loaded from xas.txt", warning.call_args.args[2])
+            self.assertEqual([scan.read_bytes(), spectrum.read_bytes()], contents)
+            if scan.with_name("SCAN.tiff").exists():  # the Mac and Windows ignore case
+                from pyathina.export_dialogs import is_source_file
+
+                self.assertTrue(is_source_file(scan.with_name("SCAN.tiff"), {scan}))
+
     def test_dataset_export_dialog_filters_formats_by_scope(self) -> None:
         dialog = DatasetImageExportDialog(
             Path.home() / "stack",
@@ -713,6 +824,54 @@ class WorkspaceTests(MainWindowTestCase):
         for item_id, name in zip((first, second), names):
             row = self.window.workspace._browser_items[item_id]
             self.assertEqual((row.text(0), row.parent().data(0, Qt.ItemDataRole.UserRole)), (name, folder.folder_id))
+
+    def test_a_dataset_renamed_by_its_move_shows_the_new_name(self) -> None:
+        # Its row kept the old name behind the new one: the filter did not
+        # find it, and the next click on its image was taken for the user's
+        # renaming, with an "Unexpected error" box. A second window and a
+        # saved profile's window kept the old title (2026-12-13).
+        experiment, workspace = self.window.experiment, self.window.workspace
+        folder = experiment.create_folder("Destination")
+        line = xr.DataArray(np.arange(5.0), dims="x", coords={"x": np.arange(5.0)})
+        ids = []
+        for parent_id in (folder.folder_id, experiment.root_folder_id):
+            images = [
+                experiment.add_stack(
+                    ImageStack(np.zeros((1, 8, 9)), name=name), parent_id=parent_id
+                ).item_id
+                for name in ("scan", "map")
+            ]
+            profile = experiment.add_profile(line, name="line", kind="Line", parent_id=parent_id)
+            ids = [*images, profile.item_id]
+        scan, other, profile = ids
+        self.window._refresh_browser()
+        first, second = (self.window.display_experiment_item(scan) for _ in range(2))
+        front = self.window.display_experiment_item(other)
+        self.window.display_experiment_item(profile)
+        [viewer] = self.window._saved_profile_viewers_for_item(profile)
+        self.app.processEvents()  # the windows shown, each the active one in turn
+        self.window._set_active_window(other, front)
+        errors, asked = [], []
+        workspace.rename_item_to_requested.connect(lambda *args: asked.append(args))
+
+        with patch("sys.excepthook", lambda *error: errors.append(error)):
+            workspace.move_item_requested.emit(scan, folder.folder_id)
+            workspace.data_tree.itemChanged.connect(lambda *args: asked.append(args))
+            self.window._set_active_window(scan, second)
+
+        self.assertEqual((errors, asked), ([], []))
+        self.assertEqual([first.windowTitle(), second.windowTitle()], ["scan_0", "scan_0"])
+        for item_id, name, active in ((scan, "scan_0", True), (other, "map", False)):
+            row = workspace._browser_items[item_id]
+            self.assertEqual((row.text(0), row.font(0).bold()), (name, active))
+        workspace.edit_tree_filter.setText("scan_0")
+        self.assertFalse(workspace._browser_items[scan].isHidden())
+        workspace.edit_tree_filter.clear()
+
+        # Several at once.
+        self.window.move_experiment_items([other, profile], folder.folder_id)
+        self.assertEqual(front.windowTitle(), "map_0")
+        self.assertIn("line_0", viewer.windowTitle())
 
     def test_remove_button_removes_all_selected_with_one_warning(self) -> None:
         item_ids = [
@@ -1213,6 +1372,18 @@ class WorkspaceTests(MainWindowTestCase):
         workspace._header_clicked(0)  # back to Name, ascending
         self.assertFalse(workspace._sort_descending)
         self.assertEqual(header.sortIndicatorSection(), 0)
+
+    def test_a_name_with_a_superscript_after_a_number_is_listed(self) -> None:
+        # "²" counts as a digit, but int("²") fails: such a name left the
+        # Data Browser without any row.
+        self.window.experiment.create_folder("10²")
+        for name in ("flux 10²", "flux 9", "flux 10"):
+            self.window.add_stack_to_experiment(ImageStack(np.ones((1, 2, 2)), name=name))
+        root = self.window.workspace._browser_nodes[("folder", "root")]
+        self.assertEqual(
+            [root.child(i).text(0) for i in range(root.childCount())],
+            ["10²", "flux 9", "flux 10", "flux 10²"],
+        )
 
     def test_folder_rows_add_up_what_they_hold(self) -> None:
         workspace = self.window.workspace
@@ -1899,6 +2070,43 @@ class WorkspaceTests(MainWindowTestCase):
             self.window.workspace._browser_items[item_id].text(0),
             "experiment alias",
         )
+
+    def test_the_buttons_keep_their_labels_in_a_narrow_window(self) -> None:
+        # They were squeezed together: "Details" read "eta" (2026-12-13).
+        self.window.show()
+        workspace = self.window.workspace
+        buttons = [
+            workspace.btn_display, workspace.btn_folder_menu, workspace.btn_actions_menu,
+            workspace.btn_details, workspace.btn_import, workspace.btn_console,
+            workspace.btn_spaces, workspace.btn_shortcuts,
+        ]
+        for width in (700, 420, 320):
+            self.window.resize(width, 500)
+            self.app.processEvents()
+            with self.subTest(width=width):
+                row = workspace.action_row
+                for button in buttons:
+                    if button.text():  # the others are icons of a fixed width
+                        self.assertGreaterEqual(button.width(), button.sizeHint().width(), button.text())
+                    self.assertTrue(row.rect().contains(button.geometry()), button.text())
+                second_row = max(button.y() for button in buttons) > workspace.btn_import.height()
+                self.assertEqual(second_row, width < 500)
+
+    def test_restoring_a_backup_closes_every_window_of_it(self) -> None:
+        # A second window of the backup stayed open, of no dataset (2026-12-13).
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.ones((2, 8, 9)), name="scan"))
+        self.window.display_experiment_item(item_id)
+        self.window.workspace.backup_item_requested.emit(item_id)
+        backup = self.window.experiment.backup_for(item_id)
+        self.window.display_experiment_item(backup.item_id)
+        self.window.display_experiment_item(backup.item_id)  # a second one
+        windows = self.window._stack_displays_for_item(backup.item_id)
+        self.assertEqual(len(windows), 2)
+        self.window.workspace.restore_backup_requested.emit(backup.item_id)
+        self.assertIsNone(self.window.experiment.get(backup.item_id))
+        self.assertEqual(self.window._stack_displays_for_item(backup.item_id), [])
+        self.assertFalse(any(window.isVisible() for window in windows))
+        self.assertEqual(len(self.window._stack_displays_for_item(item_id)), 1)
 
     def test_browser_backup_restore_and_copy_workflow(self) -> None:
         item_id = self.window.add_stack_to_experiment(

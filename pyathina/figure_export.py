@@ -438,6 +438,8 @@ def _write_pdf(viewer, path: Path, layout: FigureLayout, texts: dict) -> None:
     )
     writer.setPageMargins(QMarginsF(0.0, 0.0, 0.0, 0.0))
     painter = QPainter(writer)
+    if not painter.isActive():  # no such folder, no permission, in use
+        raise ValueError(f"Qt could not write the PDF file {path}.")
     try:
         _paint(viewer, painter, layout)
     finally:
@@ -461,6 +463,8 @@ def _write_svg(viewer, path: Path, layout: FigureLayout, texts: dict) -> None:
         )
     )
     painter = QPainter(generator)
+    if not painter.isActive():
+        raise ValueError(f"Qt could not write the SVG file {path}.")
     try:
         _paint(viewer, painter, layout)
     finally:

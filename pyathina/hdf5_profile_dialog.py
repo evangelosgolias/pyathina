@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.hdf5_profile_guess import guess_import_profile
+from pyathina.models import AXES_4D
 from pyathina.settings import app_settings
 from pyathina.theme import set_button_role
 from pyathina.qt_signals import signals_blocked
@@ -55,6 +56,9 @@ class HDF5ImportProfileDialog(QDialog):
         self.h5_path = Path(h5_path) if h5_path else None
         self.settings = app_settings()
         self._profiles = self._load_profiles()
+        # The file the form was guessed from, until that is saved or a
+        # stored profile is chosen.
+        self._guessed_from = ""
         self.setWindowTitle(
             f"HDF5 import profile - {self.h5_path.name}"
             if self.h5_path is not None
@@ -79,8 +83,12 @@ class HDF5ImportProfileDialog(QDialog):
         self.data_path.setPlaceholderText("/entry/instrument/detector/data")
 
         self.axis_fields: dict[str, tuple[QLineEdit, QLineEdit, QLineEdit]] = {}
+        # On the Mac too: there a path of any length got 190 pixels.
         axis_layout = QFormLayout()
-        for axis, title in (("z", "Z axis"), ("y", "Y axis"), ("x", "X axis")):
+        axis_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for axis, title in (
+            ("t", "T axis (4D)"), ("z", "Z axis"), ("y", "Y axis"), ("x", "X axis")
+        ):
             path_edit = QLineEdit()
             path_edit.setPlaceholderText(f"/entry/axes/{axis}")
             label_edit = QLineEdit()
@@ -158,6 +166,7 @@ class HDF5ImportProfileDialog(QDialog):
         left.addWidget(self.tree)
 
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.addRow("Preset", self.profile_combo)
         form.addRow("Profile name", self.profile_name)
         form.addRow("Data path", self.data_path)
@@ -265,8 +274,8 @@ class HDF5ImportProfileDialog(QDialog):
         }
 
     def accept(self) -> None:
-        if self.profile_name.text().strip():
-            self._save_current_profile()
+        if self.profile_name.text().strip() and not self._save_current_profile():
+            return  # stays open, for another name
         super().accept()
 
     def _load_profiles(self) -> list[dict[str, object]]:
@@ -287,11 +296,31 @@ class HDF5ImportProfileDialog(QDialog):
             f"Active profile: {active}" if active else "Active profile: none"
         )
 
-    def _save_current_profile(self) -> None:
+    def _save_current_profile(self) -> bool:
+        """Store the form under its name; False when the user keeps the
+        stored profile that a guess would replace."""
         profile = self.profile()
         name = str(profile.get("name", "")).strip()
         if not name:
-            return
+            return True
+        # The name in the form stays when a file is opened to guess from:
+        # often the active profile's.
+        if self._guessed_from and any(
+            str(existing.get("name", "")).strip() == name and existing != profile
+            for existing in self._profiles
+        ):
+            answer = QMessageBox.question(
+                self,
+                "Replace profile",
+                f"Replace the saved HDF import profile \"{name}\" with the "
+                f"one guessed from {self._guessed_from}? To keep it, give "
+                "this one another name.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        self._guessed_from = ""
         self._profiles = [
             existing
             for existing in self._profiles
@@ -301,6 +330,7 @@ class HDF5ImportProfileDialog(QDialog):
         self._write_profiles()
         self._rebuild_profile_combo(name)
         self._update_preview()
+        return True
 
     def _set_current_profile_active(self) -> None:
         profile = self.profile()
@@ -385,6 +415,7 @@ class HDF5ImportProfileDialog(QDialog):
         self._apply_profile(profile)
 
     def _apply_profile(self, profile: dict) -> None:
+        self._guessed_from = ""
         self.profile_name.setText(str(profile.get("name", "")))
         self.data_path.setText(str(profile.get("data_path", "")))
         axes = profile.get("axes", {})
@@ -396,6 +427,7 @@ class HDF5ImportProfileDialog(QDialog):
                 mapping = {}
             edits[0].setText(str(mapping.get("path", "")))
             edits[1].setText(str(mapping.get("label", "")))
+            edits[1].setCursorPosition(0)
             edits[2].setText(str(mapping.get("units", "")))
         self.metadata_table.setRowCount(0)
         metadata = profile.get("metadata", [])
@@ -441,7 +473,7 @@ class HDF5ImportProfileDialog(QDialog):
                 "The profile 'metadata' field must be a list of objects."
             )
         normalized_axes = {}
-        for axis in ("z", "y", "x"):
+        for axis in AXES_4D:
             mapping = axes.get(axis, {})
             if not isinstance(mapping, dict):
                 raise ValueError(
@@ -540,6 +572,7 @@ class HDF5ImportProfileDialog(QDialog):
 
     def apply_guessed_profile(self, guessed: dict) -> None:
         """Fill the form from a guessed profile; every field stays editable."""
+        self._guessed_from = self.h5_path.name if self.h5_path else "a file"
         if not self.profile_name.text().strip():
             self.profile_name.setText(str(guessed.get("name", "")))
         self.data_path.setText(str(guessed.get("data_path", "")))
@@ -548,6 +581,7 @@ class HDF5ImportProfileDialog(QDialog):
             values = axes.get(axis, {}) if isinstance(axes, dict) else {}
             path_edit.setText(str(values.get("path", "")))
             label_edit.setText(str(values.get("label", "")))
+            label_edit.setCursorPosition(0)
             units_edit.setText(str(values.get("units", "")))
         self.metadata_table.setRowCount(0)
         for entry in guessed.get("metadata", []):
@@ -578,8 +612,16 @@ class HDF5ImportProfileDialog(QDialog):
             name = self.h5_path.name if self.h5_path is not None else "HDF5"
             self.tree.addTopLevelItem(QTreeWidgetItem([name, "error", str(exc), ""]))
 
-    def _populate_tree_group(self, parent_item: QTreeWidgetItem, group: h5py.Group) -> None:
+    def _populate_tree_group(
+        self,
+        parent_item: QTreeWidgetItem,
+        group: h5py.Group,
+        above: tuple[h5py.Group, ...] = (),
+    ) -> None:
+        above = (*above, group)
         for name, obj in group.items():
+            # Not obj.name: what a link leads to may be in another file.
+            path = f"{parent_item.text(3).rstrip('/')}/{name}"
             if isinstance(obj, h5py.Dataset):
                 detail = f"{tuple(obj.shape)} {obj.dtype}"
                 if obj.ndim == 0:
@@ -587,10 +629,11 @@ class HDF5ImportProfileDialog(QDialog):
                         detail = str(obj[()])
                     except Exception:
                         pass
-                item = QTreeWidgetItem([name, "dataset", detail, obj.name])
+                item = QTreeWidgetItem([name, "dataset", detail, path])
             elif isinstance(obj, h5py.Group):
-                item = QTreeWidgetItem([name, "group", "", obj.name])
-                self._populate_tree_group(item, obj)
+                item = QTreeWidgetItem([name, "group", "", path])
+                if obj not in above:  # a link back up
+                    self._populate_tree_group(item, obj, above)
             else:
                 continue
             parent_item.addChild(item)

@@ -236,6 +236,9 @@ _FUNCTIONS: dict[str, Function] = {}
 
 
 def _function(name: str, params: str = "a", *, key: str | None = None):
+    """``params`` as in igor_functions; ``e`` where the result keeps the
+    rows, columns and layers of the wave, and so its scaling."""
+
     def register(impl):
         _FUNCTIONS[(key or name).casefold()] = Function(name, impl, params, doc=impl.__doc__ or "")
         return impl
@@ -637,25 +640,25 @@ def _divide_by_norm(a: np.ndarray, axis) -> np.ndarray:
         return np.where(norm > 0, a / np.where(norm > 0, norm, 1), a)
 
 
-@_function("normalize")
+@_function("normalize", "e")
 def _normalize(call, value):
     """normalize(w): each layer divided by its magnitude (unchanged if all zero)"""
     return _divide_by_norm(_matrix(value), (-2, -1))
 
 
-@_function("normalizeCols")
+@_function("normalizeCols", "e")
 def _normalizecols(call, value):
     """normalizeCols(w): each column divided by its magnitude"""
     return _divide_by_norm(_matrix(value), -1)
 
 
-@_function("normalizeRows")
+@_function("normalizeRows", "e")
 def _normalizerows(call, value):
     """normalizeRows(w): each row divided by its magnitude"""
     return _divide_by_norm(_matrix(value), -2)
 
 
-@_function("subtractMean", "a,n")
+@_function("subtractMean", "e,n")
 def _subtractmean(call, value, option):
     """subtractMean(w, opt): w minus its mean (0), each column's (1) or each row's (2)"""
     a = _real(_matrix(value), "subtractMean")
@@ -667,14 +670,14 @@ def _subtractmean(call, value, option):
         return a - np.mean(a, axis=axes[mode], keepdims=True)
 
 
-@_function("subtractMin")
+@_function("subtractMin", "e")
 def _subtractmin(call, value):
     """subtractMin(w): w minus the smallest value of each layer"""
     a = _real(_matrix(value), "subtractMin")
     return _quietly(lambda: a - np.nanmin(a, axis=(-2, -1), keepdims=True))
 
 
-@_function("scaleCols", "a,a")
+@_function("scaleCols", "e,a")
 def _scalecols(call, value, factors):
     """scaleCols(w1, w2): each column of w1 times the point of w2 with its number"""
     a, scale = _matrix(value), _values(factors).ravel()
@@ -683,7 +686,7 @@ def _scalecols(call, value, factors):
     return a * scale[:, None]
 
 
-@_function("scaleRows", "a,a")
+@_function("scaleRows", "e,a")
 def _scalerows(call, value, factors):
     """scaleRows(w1, w2): each row of w1 times the point of w2 with its number"""
     a, scale = _matrix(value), _values(factors).ravel()
@@ -801,7 +804,7 @@ def _col(call, value, number):
     return a[..., c : c + 1, :]
 
 
-@_function("intMatrix")
+@_function("intMatrix", "e")
 def _intmatrix(call, value):
     """intMatrix(w): each point the sum of the points above and to the left of it, itself included"""
     return np.cumsum(np.cumsum(_matrix(value), axis=-1), axis=-2)
@@ -890,7 +893,7 @@ def _pointwise(name: str, params: str, doc: str, function):
             return _matching(name, function, *arrays)
 
     impl.__doc__ = doc
-    _function(name, params)(impl)
+    _function(name, params.replace("a", "e"))(impl)
 
 
 _pointwise("sq", "a", "sq(w): w*w", lambda a: a * a)
@@ -935,7 +938,7 @@ _pointwise(
 )
 
 
-@_function("replace", "a,a,a")
+@_function("replace", "e,a,a")
 def _replace(call, value, find, replacement):
     """replace(w, findVal, replacementVal): w with replacementVal for findVal"""
     a = _values(value)
@@ -947,7 +950,7 @@ def _replace(call, value, find, replacement):
     return np.where(found, new.reshape(-1)[0], a)
 
 
-@_function("clip", "a,n,n")
+@_function("clip", "e,n,n")
 def _clip(call, value, low, high):
     """clip(w, low, high): w limited to low…high (NaN and INF left alone)"""
     a = _real(_values(value), "clip")
@@ -956,7 +959,7 @@ def _clip(call, value, low, high):
         return np.where(np.isfinite(a), np.clip(a, lo, hi), a)
 
 
-@_function("within", "a,n,n,n?")
+@_function("within", "e,n,n,n?")
 def _within(call, value, low, high, other=None):
     """within(w, low, high [, opt]): 1 where low <= w <= high, else 0 (or opt)"""
     a = _real(_values(value), "within")
@@ -968,7 +971,7 @@ def _within(call, value, low, high, other=None):
         return np.where((a >= lo) & (a <= hi), 1.0, outside)
 
 
-@_function("scale", "a,n,n")
+@_function("scale", "e,n,n")
 def _scale(call, value, low, high):
     """scale(w, low, high): each layer stretched to low…high (NaN and INF left alone)"""
     a = _real(_matrix(value), "scale")

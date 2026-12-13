@@ -25,6 +25,15 @@ def compact_number(value: float, significant_digits: int = 10) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+_DIGITS = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹", "01234567890123456789")
+
+
+def plain_digits(text: str) -> str:
+    """``text`` with its subscript and superscript digits as plain ones: L₃
+    and L₂ were both "L" in the names of datasets, which keep no others."""
+    return str(text).translate(_DIGITS)
+
+
 def axis_unit(label: str) -> str:
     """The unit of an axis label like "distance (µm)", with a leading space;
     "" when the label names no unit."""

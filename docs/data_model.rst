@@ -119,7 +119,9 @@ Experimental particle measurements
 
 Particle analysis is also experimental. It converts pixel areas using the
 calibrated X and Y sampling intervals and reports centroids in the dataset
-coordinate system. Available segmentation stages include global or adaptive
+coordinate system. Perimeter and circularity are counted along the pixels, so
+they stay empty where the pixels are not square (by more than 1 %).
+Available segmentation stages include global or adaptive
 thresholds, rolling-ball background correction, Gaussian smoothing,
 morphology cleanup, border exclusion, and distance-transform watershed
 separation for touching objects. For balls larger than 10 pixels the

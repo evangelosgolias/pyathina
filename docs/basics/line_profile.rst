@@ -59,14 +59,16 @@ Good to know
 * Distance follows the X/Y calibration; it starts at 0 at the line's start.
   **Reverse** swaps the ends.
 * Values are interpolated from the data, not from the displayed colours:
-  contrast never changes a profile.
+  contrast never changes a profile. On a map of angles each point takes the
+  nearest pixel's angle, so that nothing is mixed across the wrap.
 * **⌘I** shows cursor A on the curve and reads its point number, distance
   and value under the graph; the arrow keys move it point by point
   (:ref:`cursor-a`).
 * **Mark Δ** marks a measured distance on the graph; **Spacing** marks
   consecutive features and reports their average spacing. **Clear** removes
   every mark and spacing line and brings the cursors back into view.
-  **Scale** and **Calibrate** set a distance scale.
+  **Scale** and **Calibrate** set a distance scale. It stays while the line
+  moves on its image; the profile of another image starts without it.
 * **Marquee on the graph**: zoom and **Trace calcs**, as for the
   :doc:`z-profile <z_profile>`.
 

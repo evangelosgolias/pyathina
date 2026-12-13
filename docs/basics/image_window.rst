@@ -426,7 +426,10 @@ In the Igor console, ``ModifyImage image, imCmplxMode=m`` and ``ModifyGraph
 cmplxMode(wave)=c`` choose what the windows show; ``FFT`` gives complex
 results, ``IFFT`` inverts them, ``WaveStats /C`` takes the real or
 imaginary part, the magnitude or the phase, and ``MatrixOp`` keeps complex
-results complex (:doc:`../console_guide`).
+results complex (:doc:`../console_guide`). ``Differentiate``, ``Integrate``
+and ``Smooth`` work on both parts, and ``sum``, ``mean``, ``area`` and
+``faverage`` give complex numbers; commands for real values (``MatrixFilter``,
+``ImageStats``, ``WaveMax``, a key of ``Sort`` …) say that they need them.
 
 .. _remove-from-window:
 

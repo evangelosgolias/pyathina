@@ -149,7 +149,8 @@ _IGOR_OPERATIONS = (
                   "delete rows (/M=1 columns, /M=2 layers, /M=3 chunks)"),
             Entry("Concatenate", 'Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest',
                   "join waves; waves of one size become a new dimension unless /NP "
-                  "(3D waves become the chunks of a 4D wave)", "Concatenate/O {"),
+                  "(3D waves become the chunks of a 4D wave); images keep their z value "
+                  "(photon energy) as layers", "Concatenate/O {"),
             Entry("SplitWave", 'SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave',
                   "new waves of the columns of a 2D wave, the layers of a 3D one or the chunks "
                   "of a 4D one (/SDIM: their dimensions); S_waveNames lists them", "SplitWave/N="),
@@ -209,16 +210,18 @@ _IGOR_OPERATIONS = (
     Section(
         "Operations: images and stacks",
         entries=(
-            Entry("ImageStats", "ImageStats [/P=layer /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image",
+            Entry("ImageStats", "ImageStats [/P=layer /C=chunk /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image",
                   "statistics of a layer → V_avg …; /BEAM: average, min, max of every layer in the ROI "
-                  "→ W_ISBeamAvg, W_ISBeamMin, W_ISBeamMax (ROI pixels are 0)"),
+                  "→ W_ISBeamAvg, W_ISBeamMin, W_ISBeamMax (ROI pixels are 0); 4D waves: of one chunk, "
+                  "the first without /C"),
             Entry("ImageTransform", "ImageTransform [/P=layer /G=n /BEAM={row,col} /CHIX=chunk /D=wave /METH=m /O] keyword image",
                   "getPlane, getBeam, getRow, getCol, sumPlane, sumPlanes, averageImage, x/y/zProjection, "
                   "sumAllRows, sumAllCols, flipRows, flipCols, flipPlanes, removeZplane, transposeVol; "
                   "4D waves: getChunk (→ M_Chunk), setChunk and insertChunk (/D=3D wave)"),
             Entry("MatrixFilter", "MatrixFilter [/N=n /P=passes] filter image",
                   "n×n avg, gauss, median, min, max, sharpen, sharpenmore, point, FindEdges or NaNZapMedian "
-                  "on every layer, n from 3 to 333 (odd for gauss)", "MatrixFilter/N=3 gauss "),
+                  "on every layer, n from 3 to 333 (odd for gauss); NaNZapMedian fills NaNs with the median "
+                  "around them, again and again until none is left unless /P", "MatrixFilter/N=3 gauss "),
             Entry("ImageFilter", "ImageFilter [/N=n /P=passes] filter image", "the same as MatrixFilter",
                   "ImageFilter/N=3 gauss "),
             Entry("MatrixTranspose", "MatrixTranspose [/DEST=d] matrix", "swap rows and columns"),
@@ -256,7 +259,8 @@ _IGOR_OPERATIONS = (
             Entry("SetDataFolder", "SetDataFolder path", "change the current data folder (root:a:b, :sub, ::)"),
             Entry("cd", "cd path", "the same as SetDataFolder (also cd ..)"),
             Entry("NewDataFolder", "NewDataFolder [/O /S] path", "a new data folder (/S makes it current)"),
-            Entry("KillDataFolder", "KillDataFolder [/Z] path", "remove a data folder and everything in it"),
+            Entry("KillDataFolder", "KillDataFolder [/Z] path", "remove a data folder and everything in it",
+                  "KillDataFolder folderName"),
             Entry("pwd", "pwd", "print the current data folder"),
             Entry("Dir", "Dir [path]", "list the folders, waves, variables and strings"),
         ),
@@ -312,8 +316,8 @@ _IGOR_OPERATIONS = (
 # Built-in functions by group; the syntax and text come from igor_functions.
 _IGOR_FUNCTION_GROUPS = (
     ("Functions: math", "abs sign sqrt exp ln log alog sin cos tan asin acos atan atan2 sinh cosh tanh "
-     "asinh acosh atanh floor ceil round trunc mod min max limit numtype sinc sawtooth erf erfc gamma "
-     "gammln factorial binomial poly"),
+     "asinh acosh atanh floor ceil round trunc mod min max limit numtype sinc sawtooth erf erfc gauss "
+     "gamma gammln factorial binomial poly"),
     ("Functions: constants and time", "Pi e NaN Inf DateTime ticks date time Secs2Date Secs2Time date2secs IgorVersion"),
     ("Functions: complex numbers", "cmplx real imag conj cabs magsqr"),
     ("Functions: noise", "gnoise enoise poissonNoise expNoise binomialNoise"),

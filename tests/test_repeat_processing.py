@@ -318,6 +318,16 @@ class ReviewFindingTests(unittest.TestCase):
         angles.data_array.attrs["units"] = "deg"
         _binned, details = run_step(angles, RECORDS["binning"])
         self.assertEqual(details.get("mean"), "circular")
+        gaussian = dict(RECORDS["filter"], method="gaussian")
+        for target, record, mean in (
+            (angles, gaussian, "circular"),
+            (angles, dict(gaussian, method="median", mean="circular"), None),
+            (five, dict(gaussian, mean="circular", angle_period=180.0), None),
+        ):
+            _filtered, details = run_step(target, record)
+            self.assertEqual(details.get("mean"), mean)
+            self.assertEqual(details.get("angle_period"), 360.0 if mean else None)
+            self.assertEqual(details["matrix_size"], record["matrix_size"])
 
     def test_resampling_repeats_the_method_chosen(self) -> None:
         record = dict(RECORDS["resampling"], interpolation="nearest", requested_interpolation="cubic")

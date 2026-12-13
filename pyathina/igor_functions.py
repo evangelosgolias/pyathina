@@ -25,6 +25,7 @@ from pyathina.igor_runtime import (
     FnCall,
     Function,
     IgorError,
+    _double,
     dims_of,
     format_number,
     igor_regex,
@@ -135,6 +136,8 @@ def _limit(call, num, low, high):
 @igor("numtype")
 def _numtype(call, num):
     """numtype(num): 0 normal number, 1 ±INF, 2 NaN"""
+    if np.iscomplexobj(num):  # one for each part
+        return _numtype(call, np.real(num)) + 1j * _numtype(call, np.imag(num))
     num = np.asarray(num, dtype=np.float64)
     return np.where(np.isnan(num), 2.0, np.where(np.isinf(num), 1.0, 0.0))
 
@@ -154,13 +157,27 @@ def _sawtooth(call, num):
 @igor("poly", "w,n")
 def _poly(call, coefs, x):
     """poly(coefsWave, x1): coefs[0] + coefs[1]*x1 + coefs[2]*x1^2 + …"""
-    terms = np.real(np.asarray(coefs.values)).astype(np.float64).ravel()
+    terms = _flat(coefs)
     x = np.asarray(x)
-    x = x if np.iscomplexobj(x) else x.astype(np.float64)
+    if not np.iscomplexobj(x):
+        x, terms = x.astype(np.float64), np.real(terms).astype(np.float64)
     result = np.zeros_like(x)
     with np.errstate(all="ignore"):
         for term in terms[::-1]:
             result = result * x + term
+    return result
+
+
+@igor("gauss", "n,n,n" + ",n?" * 9)
+def _gauss(call, *values):
+    """gauss(x, xc, wx [, y, yc, wy [, z, zc, wz [, t, tc, wt]]]): normalised Gaussian in 1 to 4 dimensions (center c, standard deviation w)"""
+    if len(values) % 3:
+        raise IgorError("gauss: each dimension takes a value, a center and a width")
+    result = 1.0
+    with np.errstate(all="ignore"):
+        for value, center, width in zip(values[::3], values[1::3], values[2::3]):
+            distance = np.divide(np.subtract(value, center), width)
+            result = result * np.exp(-0.5 * distance**2) / np.multiply(width, math.sqrt(2 * math.pi))
     return result
 
 
@@ -207,11 +224,14 @@ def _ticks(call):
     return float(int(_time.monotonic() * 60))
 
 
-# Complex numbers (variables only: athina waves are real).
+# Complex numbers.
 @igor("cmplx", "n,n")
 def _cmplx(call, real, imag):
     """cmplx(realPart, imagPart): a complex number"""
-    return np.asarray(real) + 1j * np.asarray(imag)
+    # Not real + 1j * imag: 0 * INF made the real part NaN.
+    result = np.empty(np.broadcast_shapes(np.shape(real), np.shape(imag)), dtype=np.complex128)
+    result.real, result.imag = real, imag
+    return result[()]
 
 
 @igor("real")
@@ -258,20 +278,26 @@ def _noise_shape(call: FnCall, *values) -> tuple:
 @igor("gnoise", "n,n?")
 def _gnoise(call, sdev, rng=None):
     """gnoise(num): Gaussian noise with standard deviation num"""
+    if np.iscomplexobj(sdev):  # noise of its own for each part
+        return _cmplx(call, _gnoise(call, np.real(sdev)), _gnoise(call, np.imag(sdev)))
     return _RNG.standard_normal(_noise_shape(call, sdev)) * sdev
 
 
 @igor("enoise", "n,n?")
 def _enoise(call, amplitude, rng=None):
     """enoise(num): uniform noise in [-num, num)"""
+    if np.iscomplexobj(amplitude):
+        return _cmplx(call, _enoise(call, np.real(amplitude)), _enoise(call, np.imag(amplitude)))
     return _RNG.uniform(-1.0, 1.0, _noise_shape(call, amplitude)) * amplitude
 
 
 @igor("poissonNoise")
 def _poisson(call, mean):
-    """poissonNoise(num): Poisson-distributed value with mean num"""
+    """poissonNoise(num): Poisson-distributed value with mean num (NaN for NaN, INF and negative num)"""
     mean = np.broadcast_to(np.asarray(mean, dtype=np.float64), _noise_shape(call, mean))
-    return _RNG.poisson(mean).astype(np.float64)
+    valid = (mean >= 0) & (mean <= 2.0**62)  # False for NaN
+    values = _RNG.poisson(np.where(valid, mean, 0.0)).astype(np.float64)
+    return np.where(valid, values, np.nan)
 
 
 @igor("expNoise")
@@ -303,14 +329,13 @@ def reseed(seed: float) -> None:
 
 
 def _per_point(function, *values):
-    """Apply a scalar function at every point of array arguments."""
+    """Apply a scalar function at every point of array arguments (the result
+    is complex where the function gives complex numbers)."""
     if all(np.ndim(v) == 0 for v in values):
         return function(*[float(np.asarray(v)) for v in values])
     arrays = np.broadcast_arrays(*[np.asarray(v, dtype=np.float64) for v in values])
-    out = np.empty(arrays[0].shape, dtype=np.float64)
-    for index in np.ndindex(out.shape):
-        out[index] = function(*[float(a[index]) for a in arrays])
-    return out
+    results = [function(*point) for point in zip(*(a.ravel().tolist() for a in arrays))]
+    return np.array(results).reshape(arrays[0].shape)
 
 
 def _flat(wave) -> np.ndarray:
@@ -343,8 +368,10 @@ def _point_range(wave, x1, x2) -> tuple[int, int]:
     return (first, last) if first <= last else (last, first)
 
 
-def _range_reduce(wave, x1, x2, reducer):
-    values = _flat(wave).astype(np.float64)
+def _range_reduce(wave, x1, x2, reducer, *, real: bool = True):
+    """``reducer`` of the points from x1 to x2, in double precision;
+    ``real`` False for one that takes complex values too."""
+    values = _flat(wave).astype(np.float64) if real else _double(_flat(wave))
     if values.size == 0:
         return math.nan
 
@@ -450,13 +477,13 @@ def _indextoscale(call, wave, index, dim):
 @igor("sum", "w,n?,n?")
 def _sum(call, wave, x1=None, x2=None):
     """sum(waveName [, x1, x2]): sum of the points (NaN if any is NaN)"""
-    return _range_reduce(wave, x1, x2, lambda v: float(np.sum(v)))
+    return _range_reduce(wave, x1, x2, lambda v: np.sum(v).item(), real=False)
 
 
 @igor("mean", "w,n?,n?")
 def _mean(call, wave, x1=None, x2=None):
     """mean(waveName [, x1, x2]): average of the points (NaN if any is NaN)"""
-    return _range_reduce(wave, x1, x2, lambda v: float(np.mean(v)) if v.size else math.nan)
+    return _range_reduce(wave, x1, x2, lambda v: np.mean(v).item() if v.size else math.nan, real=False)
 
 
 @igor("median", "w,n?,n?")
@@ -502,8 +529,8 @@ def _x_values(wave) -> np.ndarray:
     return offset + delta * np.arange(np.size(wave.values), dtype=np.float64)
 
 
-def _area(wave, x1, x2) -> float:
-    values = _flat(wave).astype(np.float64)
+def _area(wave, x1, x2):
+    values = _double(_flat(wave))
     if values.size == 0:
         return math.nan
     xs = _x_values(wave)
@@ -525,7 +552,7 @@ def _area(wave, x1, x2) -> float:
     curve = np.interp(grid, xs, values)
     if np.any(np.isnan(curve)) or np.any(np.isnan(values[(xs >= a) & (xs <= b)])):
         return math.nan
-    return sign * float(np.trapezoid(curve, grid))
+    return sign * np.trapezoid(curve, grid).item()
 
 
 @igor("area", "w,n?,n?")
@@ -619,7 +646,7 @@ def _note(call, wave):
 @igor("norm", "w")
 def _norm(call, wave):
     """norm(srcWave): square root of the sum of squares"""
-    values = np.asarray(wave.values, dtype=np.float64)
+    values = _double(np.asarray(wave.values))
     return float(np.sqrt(np.sum(np.abs(values) ** 2)))
 
 
@@ -639,8 +666,8 @@ def _interp_nd(wave, positions, ndims: int):
     from scipy.ndimage import map_coordinates
 
     dims = dims_of(wave)
-    if dims.ndims < ndims:
-        raise IgorError(f"this function needs a {ndims}D wave")
+    if dims.ndims != ndims:
+        raise IgorError(f"Interp{ndims}D needs a {ndims}D wave ('{wave.name}' has {dims.ndims} dimensions)")
     values = np.asarray(wave.values, dtype=np.float64)
     if dims.ndims == 2:
         values = values[0] if values.ndim == 3 else values
@@ -1156,25 +1183,43 @@ def _igor_date(seconds):
 # -------------------------------------------------------- objects and folders
 
 
+# WaveList's options on the number type, by their bit in WaveType's code
+# (0: athina has no waves of text, data folders or waves) ...
+_WAVELIST_TYPES = {
+    "CMPLX": 1, "SP": 2, "DP": 4, "BYTE": 8, "WORD": 0x10, "INTEGER": 0x20, "UNSIGNED": 0x40, "INT64": 0x80,
+    "TEXT": 0, "DF": 0, "WAVE": 0,
+}
+# ... and on the size, MINROWS to MAXCHUNKS, by dimension.
+_WAVELIST_SIZES = {
+    limit + name: dim for dim, name in enumerate(("ROWS", "COLS", "LAYERS", "CHUNKS")) for limit in ("MIN", "MAX")
+}
+
+
+def _has_option(wave, key: str, number: float) -> bool:
+    if key == "DIMS":
+        return _wavedims(None, wave) == number
+    if key in _WAVELIST_TYPES:
+        return bool(int(_wavetype(None, wave)) & _WAVELIST_TYPES[key]) == bool(number)
+    size = _dimsize(None, wave, _WAVELIST_SIZES[key])
+    return size >= number if key.startswith("MIN") else size <= number
+
+
 @igor("WaveList", "s,s,s", returns="s")
 def _wavelist(call, pattern, separator, options):
-    """WaveList(matchStr, separatorStr, optionsStr): names in the current data folder"""
+    """WaveList(matchStr, separatorStr, optionsStr): names in the current data folder, all of them or those that meet options such as "DIMS:2,CMPLX:0,MINROWS:5" (number type, dimensions and size)"""
     runtime = call.runtime
-    wanted_dims = None
-    for option in [o for o in options.split(",") if o.strip()]:
-        key, _, value = option.partition(":")
-        if key.strip().upper() == "DIMS":
-            wanted_dims = int(float(value))
-    names = []
-    for item in runtime.experiment.items(runtime.current_folder()):
-        if not _match(item.name, pattern):
-            continue
-        if wanted_dims is not None:
-            wave = runtime.read(item)
-            if dims_of(wave).ndims != wanted_dims:
-                continue
-        names.append(item.name)
-    return "".join(name + separator for name in names)
+    wanted = []
+    for option in [o.strip() for o in options.split(",") if o.strip()]:
+        key, _, value = option.upper().partition(":")
+        number = _str2num(call, value)
+        if key not in {"DIMS", *_WAVELIST_TYPES, *_WAVELIST_SIZES} or math.isnan(number):
+            raise IgorError(f"WaveList: the option {option} is not available in athina")
+        wanted.append((key, number))
+    return "".join(
+        item.name + separator
+        for item in runtime.experiment.items(runtime.current_folder())
+        if _match(item.name, pattern) and all(_has_option(runtime.read(item), *option) for option in wanted)
+    )
 
 
 @igor("GetDataFolder", "n", returns="s")
@@ -1263,7 +1308,7 @@ def _sortlist(call, text, separator=";", options=0):
         # (wave9 before wave10); 8 breaks ties by case, lower case first
         # (Igor: "Zx;abc;All;" with 8 gives "abc;All;Zx;").
         def key(item):
-            parts = [(0, int(part), "") if part.isdigit() else (1, 0, part.casefold()) for part in re.split(r"(\d+)", item) if part]
+            parts = [(0, int(part), "") if part.isdecimal() else (1, 0, part.casefold()) for part in re.split(r"(\d+)", item) if part]
             return (parts, item.swapcase()) if options & 8 else parts
     elif options & 4:
         key = str.casefold

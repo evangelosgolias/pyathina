@@ -33,7 +33,9 @@ Getting 4D data
   :doc:`data_browser`, right-click and choose **Combine into 4D…** (or press
   **Combine stacks → 4D** in the 4D data processing panel, below). Give a
   name and the chunk axis: label, units, first value and step. The stacks
-  become chunks in the order you selected them.
+  become chunks in the order you selected them. A stack whose energies run
+  in the opposite direction to the first one's is turned round, so that a
+  layer is one energy in every chunk.
 * **The console.** ``Make/N=(rows, columns, layers, chunks)`` or
   ``Concatenate {stack1, stack2}, ts`` in Igor mode, ``Make("ts", (t, z, y,
   x))`` in Python mode (:doc:`../scripting`).
@@ -51,7 +53,12 @@ Every stack tool works on 4D data:
 * With **All chunks** on, it runs on every chunk, with a progress window that
   can cancel. Filters, background removal, flattening, thresholds, edges,
   normalising, binning, resampling, XMCD and drift correction all do so.
-  Drift correction corrects one chunk after the other.
+  Drift correction corrects one chunk after the other; **Apply saved** and
+  manual drift move the layers of every chunk alike.
+* A second dataset (the reference of **Normalise by image** or **by stack**,
+  w1 or w2 of **XMC(L)D** and **Calculate**) gives each chunk its chunk of
+  the same number, if it is 4D with as many chunks. Otherwise the chunk it
+  shows, or all of a 3D dataset, serves every chunk.
 * What all chunks share is changed in every chunk, whatever the switch says:
   **Remove**, **Flip stack**, **Rotate axes**, **Rotate by FoVRot** and
   **Overwrite** in **Rotate image…**. Rotate by FoVRot refuses chunks that

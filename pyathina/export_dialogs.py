@@ -4,7 +4,8 @@ Image/stack…), and the graphics of an image window (Export graphics, ⇧⌘E).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+import os
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
@@ -19,6 +20,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpinBox,
@@ -52,6 +54,77 @@ STACK_EXPORT_FORMATS = {
     "GIF": (".gif", "Animated GIF files (*.gif)"),
     "WebP": DATASET_IMAGE_EXPORT_FORMATS["WebP"],
 }
+# Other spellings of the formats' suffixes that a file name may have.
+SUFFIX_ALIASES = {".tiff": ".tif", ".jpeg": ".jpg"}
+
+
+def with_format_suffix(path: Path, suffix: str, before: str = "") -> Path:
+    """``path`` with the ``suffix`` of the chosen format. Any other ending
+    belongs to the name and stays ("Co_778.1eV.png"), but for the suffix of
+    the format chosen ``before``."""
+    ending = path.suffix.lower()
+    ending = SUFFIX_ALIASES.get(ending, ending)
+    if ending == SUFFIX_ALIASES.get(suffix, suffix):
+        return path
+    name = path.stem if ending == SUFFIX_ALIASES.get(before, before) else path.name
+    return path.with_name(name + suffix)
+
+
+def is_source_file(path: Path, source_files: Collection[Path]) -> bool:
+    """Whether data of the experiment were loaded from this file, in
+    whatever case its name is typed (the Mac and Windows ignore it)."""
+    path = path.expanduser().resolve()
+    return path in source_files or any(
+        source.name.casefold() == path.name.casefold()
+        and path.exists() and source.exists() and path.samefile(source)
+        for source in source_files
+    )
+
+
+def beside_sources(path: Path, source_files: Collection[Path]) -> Path:
+    """``path``, or a name beside it when that is a file the data came
+    from, to suggest for an export."""
+    while is_source_file(path, source_files):
+        path = path.with_name(f"{path.stem}_export{path.suffix}")
+    return path
+
+
+def ask_replace_file(parent, path: Path) -> bool:
+    """Replace the file that is there? For a name that the system's Save
+    dialog, which asks this itself, did not give."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle("Replace file")
+    box.setText(f"{path.name} already exists in {path.parent}. Replace it?")
+    replace = box.addButton("Replace", QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    try:
+        box.exec()
+        return box.clickedButton() is replace
+    finally:
+        box.deleteLater()
+
+
+def may_export_to(
+    parent, path: Path, source_files: Collection[Path], *, asked: Path | None
+) -> bool:
+    """Whether an export may write ``path``: never a file the data came
+    from, and another that is there only when the user agrees. ``asked``:
+    the file the system's Save dialog has asked about."""
+    if is_source_file(path, source_files):
+        QMessageBox.warning(
+            parent,
+            "Export",
+            f"Data of this experiment were loaded from {path.name} in "
+            f"{path.parent}. Choose another name, so that the file stays as "
+            "it is.",
+        )
+        return False
+    # os.path.exists: Path.exists raises for a name too long for a file (of a
+    # dataset of a dataset of …), which the writing reports.
+    return path == asked or not os.path.exists(path) or ask_replace_file(parent, path)
 
 
 class DatasetImageExportDialog(QDialog):
@@ -62,11 +135,17 @@ class DatasetImageExportDialog(QDialog):
         stack_size: int,
         current_index: int = 0,
         complex_part: str = "",
+        source_files: Collection[Path] = (),
         parent=None,
     ) -> None:
         super().__init__(parent)
         # Complex values: the part exported, in words ("phase (rad)").
         self._complex_part = str(complex_part)
+        # The files the experiment's data came from; the suffix in the path
+        # field; the file the system's Save dialog has asked about.
+        self._source_files = source_files
+        self._suffix_shown = ""
+        self._asked: Path | None = None
         self.stack_size = max(1, int(stack_size))
         self.current_index = max(
             0,
@@ -168,7 +247,9 @@ class DatasetImageExportDialog(QDialog):
         path = Path(self.edit_path.text().strip()).expanduser()
         suffix = str(self.cmb_format.currentData())
         if path.name:
-            self.edit_path.setText(str(path.with_suffix(suffix)))
+            path = with_format_suffix(path, suffix, self._suffix_shown)
+            self.edit_path.setText(str(beside_sources(path, self._source_files)))
+        self._suffix_shown = suffix
 
     def _browse(self) -> None:
         name = self.cmb_format.currentText()
@@ -180,27 +261,21 @@ class DatasetImageExportDialog(QDialog):
             f"{file_filter};;All files (*)",
         )
         if path:
-            destination = Path(path).expanduser()
-            if destination.suffix.lower() not in {
-                suffix,
-                ".tif" if suffix == ".tiff" else suffix,
-                ".jpeg" if suffix == ".jpg" else suffix,
-            }:
-                destination = destination.with_suffix(suffix)
-            self.edit_path.setText(str(destination))
+            self._asked = Path(path).expanduser()
+            self.edit_path.setText(str(with_format_suffix(self._asked, suffix)))
+
+    def accept(self) -> None:
+        if Path(self.edit_path.text().strip()).name and not may_export_to(
+            self, self.export_settings()[0], self._source_files, asked=self._asked
+        ):
+            return  # stays open, for another name
+        super().accept()
 
     def export_settings(self) -> tuple[Path, str, str, int]:
         path = Path(self.edit_path.text().strip()).expanduser()
         if not path.name:
             raise ValueError("Choose a filename for the export.")
-        suffix = str(self.cmb_format.currentData())
-        accepted = {
-            suffix,
-            ".tif" if suffix == ".tiff" else suffix,
-            ".jpeg" if suffix == ".jpg" else suffix,
-        }
-        if path.suffix.lower() not in accepted:
-            path = path.with_suffix(suffix)
+        path = with_format_suffix(path, str(self.cmb_format.currentData()))
         return (
             path,
             str(self.cmb_format.currentText()),
@@ -225,8 +300,6 @@ GRAPHICS_FILE_FILTERS = {
     "PDF": "PDF files (*.pdf)",
     "SVG": "SVG files (*.svg)",
 }
-# Other spellings of the formats' suffixes that a file name may have.
-GRAPHICS_SUFFIX_ALIASES = {".tiff": ".tif", ".jpeg": ".jpg"}
 GRAPHICS_UNITS = (("cm", "cm"), ("in", "inches"), ("pt", "points"))
 GRAPHICS_RESOLUTIONS_DPI = (72, 150, 300, 600, 1200)
 GRAPHICS_TEXT_SIZES_PT = (7, 8, 9, 10, 12, 14)
@@ -298,9 +371,14 @@ class ExportGraphicsDialog(QDialog):
         measure: Callable[[FigureSettings], FigureLayout],
         remembered: dict | None = None,
         title: str = "",
+        source_files: Collection[Path] = (),
         parent=None,
     ) -> None:
         super().__init__(parent)
+        # As in DatasetImageExportDialog.
+        self._source_files = source_files
+        self._suffix_shown = ""
+        self._asked: Path | None = None
         self.setWindowTitle(
             f"Export graphics – {title}" if title else "Export graphics"
         )
@@ -491,7 +569,14 @@ class ExportGraphicsDialog(QDialog):
         path = Path(self.edit_path.text().strip()).expanduser()
         if not path.name:
             raise ValueError("Choose a file name for the exported graphics.")
-        return self._with_suffix(path), self.figure_settings()
+        return with_format_suffix(path, self._suffix()), self.figure_settings()
+
+    def accept(self) -> None:
+        if Path(self.edit_path.text().strip()).name and not may_export_to(
+            self, self.export_settings()[0], self._source_files, asked=self._asked
+        ):
+            return  # stays open, for another name
+        super().accept()
 
     # ------------------------------------------------------------ updates
     def _per_unit(self) -> float:
@@ -562,17 +647,14 @@ class ExportGraphicsDialog(QDialog):
     def _suffix(self) -> str:
         return FIGURE_FORMATS[self.format_name()]
 
-    def _with_suffix(self, path: Path) -> Path:
-        suffix = path.suffix.lower()
-        if GRAPHICS_SUFFIX_ALIASES.get(suffix, suffix) == self._suffix():
-            return path
-        return path.with_suffix(self._suffix())
-
     def _replace_path_suffix(self) -> None:
         # As typed (a ~ stays a ~); export_settings expands it.
         path = Path(self.edit_path.text().strip())
+        suffix = self._suffix()
         if path.name:
-            self.edit_path.setText(str(self._with_suffix(path)))
+            path = with_format_suffix(path, suffix, self._suffix_shown)
+            self.edit_path.setText(str(beside_sources(path, self._source_files)))
+        self._suffix_shown = suffix
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
@@ -582,4 +664,5 @@ class ExportGraphicsDialog(QDialog):
             f"{GRAPHICS_FILE_FILTERS[self.format_name()]};;All files (*)",
         )
         if path:
-            self.edit_path.setText(str(self._with_suffix(Path(path).expanduser())))
+            self._asked = Path(path).expanduser()
+            self.edit_path.setText(str(with_format_suffix(self._asked, self._suffix())))

@@ -33,6 +33,7 @@ from pyathina.fit_maps_dialog import (
 )
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
+from pyathina.peak_fit_window import PeakFitWindow
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -296,6 +297,78 @@ class AppTests(MainWindowTestCase):
         item = self.window.experiment.get(self.item_id)
         np.testing.assert_allclose(item.stack.z_coords, X + 0.5)
         np.testing.assert_allclose(self.window._fit_map_energies(self.fit, item), X + 0.5)
+
+    def saved_profile(self) -> str:
+        """The Z profile saved and shown."""
+        before = {item.item_id for item in self.window.experiment.items()}
+        self.window.save_z_profile()
+        (saved,) = (item.item_id for item in self.window.experiment.items() if item.item_id not in before)
+        self.window.display_experiment_item(saved)
+        return saved
+
+    def open_fit(self, item_id: str) -> PeakFitWindow:
+        self.window.open_peak_fit(self.window.saved_profile_windows[item_id], "saved")
+        return self.window.peak_fit_windows[-1]
+
+    def calibrate(self, view, item_id: str, shift: float) -> None:
+        self.window.apply_profile_calibration(
+            view, Calibration(shift, "C1", 10.0 + shift, "C1", 10.0, "dataset", True), item_id
+        )
+
+    def test_the_energies_follow_an_earlier_calibration(self) -> None:
+        # Of a saved profile, before Peak fitting was opened on it: the
+        # stack was fitted beside its lines (2026-12-13).
+        other = self.window.add_stack_to_experiment(
+            ImageStack.from_xarray(self.window.experiment.get(self.item_id).stack.data_array.copy(), name="other")
+        )
+
+        def energies(fit: PeakFitWindow, item_id: str) -> np.ndarray:
+            return self.window._fit_map_energies(fit, self.window.experiment.get(item_id))
+
+        saved = self.saved_profile()
+        np.testing.assert_array_equal(energies(self.open_fit(saved), self.item_id), X)
+        self.calibrate(self.window.saved_profile_windows[saved], saved, 0.5)
+        fit = self.open_fit(saved)
+        self.assertEqual(fit.energy_shift(), 0.0)  # the profile's axis has it
+        np.testing.assert_allclose(fit._x, X + 0.5)
+        for item_id in (self.item_id, other):
+            np.testing.assert_allclose(energies(fit, item_id), X + 0.5)
+        fit.shift_energies(0.1)  # and this spectrum alone
+        np.testing.assert_allclose(energies(fit, self.item_id), X + 0.6)
+        fit.undo()
+        # The stack's own axis is calibrated as well: not twice.
+        self.calibrate(self.window.z_profile_window, self.item_id, 0.2)
+        np.testing.assert_allclose(self.window.experiment.get(self.item_id).stack.z_coords, X + 0.2)
+        for item_id in (self.item_id, other):
+            np.testing.assert_allclose(energies(fit, item_id), X + 0.5)
+        # A profile saved from it now has the stack's calibration in its axis.
+        self.window.plot_z_profile()
+        fit = self.open_fit(self.saved_profile())
+        np.testing.assert_allclose(fit._x, X + 0.2)
+        for item_id in (self.item_id, other):
+            np.testing.assert_allclose(energies(fit, item_id), X + 0.2)
+
+    def test_the_stack_of_a_saved_profile_comes_first(self) -> None:
+        # It was the first one in the list (2026-12-13).
+        array = self.window.experiment.get(self.item_id).stack.data_array.copy()
+        second = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="second"))
+        self.window.display_experiment_item(second)
+        display = self.window.stack_display_windows[second]
+        self.window._set_active_window(second, display)
+        display.show_roi(True)
+        display.viewer.set_roi(0.0, 0.0, 1.0, 1.0)
+        self.window.plot_z_profile()
+        self.fit = self.open_fit(self.saved_profile())
+        self.run_fit()
+        seen = []
+
+        def opened(dialog) -> QDialog.DialogCode:
+            seen.append((dialog.choice().item_id, dialog.cmb_stack.count()))
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(FitMapsDialog, "exec", opened):
+            self.fit.btn_fit_maps.click()
+        self.assertEqual(seen, [(second, 2)])
 
 
 if __name__ == "__main__":

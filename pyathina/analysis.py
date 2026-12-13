@@ -13,7 +13,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.experiment import ExperimentItem
-from pyathina.models import _coord_edges
+from pyathina.models import _coord_edges, _rounded_span
 from pyathina.models import ImageStack
 
 
@@ -201,6 +201,7 @@ def area_statistic(values, statistic: str = "mean") -> np.ndarray:
 def _overlaps(coords: np.ndarray, low: float, high: float) -> bool:
     """Whether a span overlaps the image along one axis at all."""
     edges = _coord_edges(coords)
+    low, high = _rounded_span(edges, low, high)
     return bool(max(edges[0], edges[-1]) > low and min(edges[0], edges[-1]) < high)
 
 
@@ -208,6 +209,7 @@ def _touched(coords: np.ndarray, low: float, high: float) -> np.ndarray:
     """The pixels along one axis whose cells (between the pixel edges) a
     span from ``low`` to ``high`` overlaps; one pixel at least."""
     edges = _coord_edges(coords)
+    low, high = _rounded_span(edges, low, high)
     lower = np.minimum(edges[:-1], edges[1:])
     upper = np.maximum(edges[:-1], edges[1:])
     touched = (upper > low) & (lower < high)
@@ -256,7 +258,9 @@ def area_mask(geometry: dict, x_coords, y_coords) -> np.ndarray:
         ry = max((y1 - y0) / 2.0, np.finfo(float).eps)
         cx = (x0 + x1) / 2.0
         cy = (y0 + y1) / 2.0
-        return ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0
+        # On the outline up to rounding: a circle of whole pixels came out
+        # lopsided on a µm scale, without some of its outermost pixels.
+        return ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0 + 1e-9
     if kind == "polygon":
         vertices = np.asarray(geometry["points"], dtype=np.float64)
         if vertices.ndim != 2 or vertices.shape[0] < 3:
@@ -334,21 +338,23 @@ def z_profile_data_array(
     *,
     metadata: dict[str, Any],
     z_attrs: dict[str, Any],
+    axis: str = "z",
 ) -> xr.DataArray:
-    """Create a one-dimensional saved z-profile data array."""
+    """Create a one-dimensional saved z-profile data array (with ``axis``
+    "t", a t-profile: along the chunks of 4D data)."""
     values = np.asarray(profile, dtype=np.float64)
     return xr.DataArray(
         values,
-        dims=("z",),
+        dims=(axis,),
         coords={
-            "z": xr.DataArray(
+            axis: xr.DataArray(
                 np.asarray(z_values, dtype=np.float64),
-                dims=("z",),
+                dims=(axis,),
                 attrs=deepcopy(z_attrs),
             ),
         },
         attrs={
-            "analysis_type": "z_profile",
+            "analysis_type": f"{axis}_profile",
             ANALYSIS_METADATA_KEY: deepcopy(metadata),
         },
         name="signal",

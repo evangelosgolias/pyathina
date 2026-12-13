@@ -1,6 +1,15 @@
 from __future__ import annotations
 
+import os
 import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from pyathina.xps_database import (
     load_xps_elements,
@@ -9,6 +18,35 @@ from pyathina.xps_database import (
     selected_xps_lines,
     xps_element_map,
 )
+
+
+from pyathina.xps_periodic_table import MAX_CURVES, XPSPeriodicTableWindow
+from tests.qt_cleanup import dispose
+
+
+class CrossSectionPlotTests(unittest.TestCase):
+    def test_the_legend_says_how_many_curves_are_left_out(self) -> None:
+        # Of Fe, Au and Pt four curves of Pt were, without a word
+        # (2026-12-13).
+        app = QApplication.instance() or QApplication([])
+        window = XPSPeriodicTableWindow()
+        self.addCleanup(dispose, window)
+        self.assertIsNotNone(app)
+
+        def legend() -> list[str]:
+            widgets = (window.legend_layout.itemAt(i).widget() for i in range(window.legend_layout.count()))
+            return [widget.text() for widget in widgets if isinstance(widget, QLabel)]
+
+        for symbol in ("Fe", "Au", "Pt"):
+            window._toggle_element(symbol, True)
+        curves = [key for key in photoionization_curves() if key[0] in ("Fe", "Au", "Pt")]
+        *drawn, note = legend()
+        self.assertEqual(len(drawn), MAX_CURVES)
+        self.assertIn(f"{len(curves) - MAX_CURVES} more curves are not drawn", note)
+        window._toggle_element("Pt", False)
+        self.assertEqual(
+            sorted(legend()), sorted(f"{e}{o}" for e, o in curves if e != "Pt")
+        )  # all of them, and no note
 
 
 class XPSDatabaseTests(unittest.TestCase):

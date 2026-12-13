@@ -42,7 +42,9 @@ Imported image formats
    ``(t, z, y, x)``, one stack per chunk. An HDF5 import profile can map a
    ``t`` axis like the others. Loading a file without choosing a dataset
    opens its largest stack, else its largest 4D dataset, else its largest
-   image.
+   image. Datasets in other files that the file links to (a beamline's
+   master file) open like its own, when they are where the links say. An
+   athina experiment opens in Browse Experiment, to drag its datasets from.
 
    Complex datasets, such as the object and probe of a PtyPy
    reconstruction (``.ptyr``), open as complex datasets (complex64): their
@@ -77,10 +79,12 @@ Imported image formats
    of several regions are not read.
 
 ``.h5xp``
-   Igor Pro HDF5 experiments. Numeric waves retain scaling, labels, units,
-   notes, and available HDF5 attributes. Complex waves, which Igor writes
+   Igor Pro HDF5 experiments. 1D waves become profiles, waves of two to four
+   dimensions image datasets. They retain scaling, labels, units, notes, and
+   available HDF5 attributes. Complex waves, which Igor writes
    with twice the rows (the real and imaginary parts of each value one after
-   the other, marked ``IGORComplexWave``), open complex.
+   the other, marked ``IGORComplexWave``), open complex. Text and empty waves
+   are left out and counted, as for ``.pxp``.
 
 ``.pxp``
    Igor Pro packed experiments, browsed with their data folders. 1D waves
@@ -94,9 +98,12 @@ Imported image formats
    older Igor versions and from PowerPC Macs open too.
 
 ``.tif``, ``.tiff``
-   Single images and stacks (each page a layer), and hyperstacks with time
-   frames and slices (ImageJ ``TZYX``) as 4D data. Four-dimensional files
-   without a time axis (channels, for example) are not opened. Colour images
+   Single images and stacks (each page a layer, each channel of an ImageJ
+   stack too), and hyperstacks with time frames and slices (ImageJ
+   ``TZYX``) as 4D data. Pages of another size or type than the first are
+   left out; the status bar counts them. Four-dimensional files
+   without a time axis (slices and channels, for example) are not opened.
+   Files compressed with Deflate or LZW open too. Colour images
    become gray (see `Colour pictures`_). Exporting a 4D dataset as TIFF
    writes all chunks (axes ``TZYX``). TIFF holds real values, so a complex
    dataset exports the part its window shows (:ref:`complex-data`).
@@ -109,7 +116,8 @@ Imported image formats
 
 ``.npy``
    NumPy arrays normalized to the canonical ``(z, y, x)`` representation, or
-   ``(t, z, y, x)`` for 4D arrays.
+   ``(t, z, y, x)`` for 4D arrays. Complex arrays stay complex
+   (:ref:`complex-data`).
 
 ``.ibw``
    Igor binary waves of two to four dimensions; Igor's chunks become ``t``.

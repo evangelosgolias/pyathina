@@ -27,6 +27,7 @@ import numpy as np
 from scipy.special import erfc
 
 from pyathina import peak_fit as pf
+from pyathina.models import fit_unit
 
 # Lines often used to calibrate (their energies come from the XPS table).
 REFERENCE_LINES = (("Au", "4f7/2"), ("Ag", "3d5/2"), ("Cu", "2p3/2"), ("C", "1s"))
@@ -131,17 +132,23 @@ def fermi_edge(x, y, *, binding_energy: bool = True, fit_range=None) -> FermiEdg
     lower = [xs[0], step / 10.0, -np.inf, -np.inf, -np.inf]
     upper = [xs[-1], span, np.inf, np.inf, np.inf]
     start = np.clip(start, lower, upper)
-    result = least_squares(lambda v: model(v) - ys, start, bounds=(lower, upper), x_scale="jac")
+    unit = fit_unit(ys)
+    units = np.array([1.0, 1.0, unit, unit, unit])
+    result = least_squares(
+        lambda v: (model(v * units) - ys) / unit,
+        start / units,
+        bounds=(np.divide(lower, units), np.divide(upper, units)),
+        x_scale="jac",
+    )
     if not result.success:
         raise ValueError(f"The Fermi edge could not be fitted: {result.message}")
     dof = max(xs.size - start.size, 1)
     variance = 2.0 * float(result.cost) / dof
     try:
-        covariance = np.linalg.pinv(result.jac.T @ result.jac) * variance
-        error = float(math.sqrt(max(covariance[0, 0], 0.0)))
+        error = float(math.sqrt(pf.covariance_of(result.jac, variance)[0, 0]))
     except (np.linalg.LinAlgError, ValueError):
         error = None
-    position, sigma, height, tilt, base = (float(v) for v in result.x)
+    position, sigma, height, tilt, base = (float(v) for v in result.x * units)
     full = base + (height + tilt * (x - position)) * _step(
         x, position, sigma, binding_energy=binding_energy
     )

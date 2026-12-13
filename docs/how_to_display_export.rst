@@ -158,7 +158,9 @@ scale bar's label stays inside the image.
 **Image and axes only** leaves the histogram out. The axis lines and ticks
 are 1 pt wide and lie on the edge of the image, as in Igor. The dialog
 offers your last choices again and starts in the folder of your last
-export. PNG and TIFF files record their resolution and where the figure
+export. athina asks before it replaces a file, and never writes onto one that
+data of the experiment were loaded from. PNG and TIFF files record their
+resolution and where the figure
 comes from (dataset, layer, source file); PDF and SVG files carry the
 dataset's name as their title.
 
@@ -193,6 +195,9 @@ processing:
   animated WebP;
 * TIFF keeps numerical values, coordinates, and metadata;
 * rendered formats receive a JSON sidecar with metadata;
+* a file that is there is replaced only after a question, and never one that
+  data of the experiment were loaded from: for data from ``scan.tiff`` athina
+  suggests ``scan_export.tiff``;
 * complex datasets export the part their window shows (magnitude, real or
   imaginary part, or phase), which the metadata records; experiment files
   keep the complex values, and **Profile as TXT…** writes a complex curve's

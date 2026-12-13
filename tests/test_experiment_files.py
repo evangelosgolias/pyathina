@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -434,7 +435,6 @@ class ExperimentFileTests(MainWindowTestCase):
 
     def test_experiment_replacement_retains_cancelling_analysis_windows(self) -> None:
         from threading import Event
-        import time
         from tests.test_spectral_pca import mixture
         from pyathina.spectral_pca_window import SpectralPCAWindow
 
@@ -472,19 +472,39 @@ class ExperimentFileTests(MainWindowTestCase):
         finally:
             self.window._xmld_fit_thread = None
 
-    def test_main_close_waits_for_spectral_analysis_worker(self) -> None:
-        busy = MagicMock()
-        busy.is_running = True
-        self.window.spectral_pca_windows.append(busy)
-        try:
-            event = QCloseEvent()
-            with patch("pyathina.app.QMessageBox.information") as information:
-                self.window.closeEvent(event)
-            self.assertFalse(event.isAccepted())
-            information.assert_called_once()
-            busy.close.assert_not_called()
-        finally:
-            self.window.spectral_pca_windows.remove(busy)
+    def test_main_close_waits_for_a_pca(self) -> None:
+        # With a robust PCA under way every window but its own closed, and
+        # athina went on without any.
+        for windows in (self.window.spectral_pca_windows, self.window.pca_background_windows):
+            busy = MagicMock()
+            busy.is_running = True
+            windows.append(busy)
+            try:
+                event = QCloseEvent()
+                with patch("pyathina.app.QMessageBox.information") as information:
+                    self.window.closeEvent(event)
+                self.assertFalse(event.isAccepted())
+                information.assert_called_once()
+                busy.close.assert_not_called()
+            finally:
+                windows.remove(busy)
+
+    def test_a_robust_pca_tells_that_it_runs(self) -> None:
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.random.default_rng(0).random((4, 12, 14)), name="busy")
+        )
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        self.window.open_pca_background()
+        window = self.window.pca_background_windows[-1]
+        self.assertFalse(window.is_running)
+        window.update_preview()
+        self.assertTrue(window.is_running)
+        window.close()  # cancels the run, and closes after it
+        deadline = time.monotonic() + 20.0
+        while window in self.window.pca_background_windows and time.monotonic() < deadline:
+            QTest.qWait(10)
+        self.assertNotIn(window, self.window.pca_background_windows)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from pyathina.formatting import parse_finite_range
+from pyathina.formatting import parse_finite_range, plain_digits
 
 
 class ParseFiniteRangeTests(unittest.TestCase):
@@ -19,6 +19,12 @@ class ParseFiniteRangeTests(unittest.TestCase):
         ):
             with self.subTest(low=low, high=high):
                 self.assertIsNone(parse_finite_range(low, high))
+
+
+class PlainDigitTests(unittest.TestCase):
+    def test_subscripts_and_superscripts(self) -> None:
+        self.assertEqual(plain_digits("L₃ and L₂, 10⁻¹² m²"), "L3 and L2, 10⁻12 m2")
+        self.assertEqual(plain_digits("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹"), 2 * "0123456789")
 
 
 if __name__ == "__main__":

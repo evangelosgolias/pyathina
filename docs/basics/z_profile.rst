@@ -10,7 +10,7 @@ intensity inside the ROI, layer by layer.
 
    Z-profile of a rectangle on an energy stack.
 
-1. **Set scale** — calibrate or relabel the horizontal axis.
+1. **Set scale** — calibrate or relabel the horizontal axis, for this stack.
 2. **Measure** — two cursors for positions and differences.
 3. **Process ▾** — peak fitting (:doc:`../how_to_peak_fitting`),
    baseline, smoothing and normalization of this curve.

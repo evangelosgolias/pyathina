@@ -21,6 +21,7 @@ import xarray as xr
 from PyQt6.QtCore import QRectF
 from PyQt6.QtWidgets import QApplication
 
+from pyathina import peak_fit as pf
 from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
 from pyathina.analysis import get_analysis_metadata
@@ -105,6 +106,18 @@ class EdgeStepTests(unittest.TestCase):
         self.assertAlmostEqual(details["pre_level"], 0.2, places=9)
         with self.assertRaisesRegex(ValueError, "edge step is zero"):
             xe.normalize_by_points(X, np.ones_like(X), STEPS)
+
+    def test_a_small_edge_step_is_not_zero(self) -> None:
+        # Steps below 1e-12 were (2026-12-13): spectra in A.
+        for normalize in (
+            lambda y: xe.normalize_by_points(X, y, STEPS)[0],
+            lambda y: pf.normalize_xas(X, y, pre=(695.0, 703.0), post=(728.0, 745.0))[0],
+        ):
+            expected = normalize(fe_mean())
+            np.testing.assert_allclose(normalize(fe_mean() * 1e-14), expected, rtol=1e-9, atol=1e-9)
+            for zero in (np.zeros(X.size), np.full(X.size, 3e7), 1.0 + 1e-15 * (X > 715.0)):
+                with self.assertRaisesRegex(ValueError, "edge step is zero"):
+                    normalize(zero)
 
     def test_the_edges_are_found_on_the_inflection_points(self) -> None:
         found = xe.find_edge_points(X, fe_mean(), edge_set="l23", splitting=13.1)
@@ -280,6 +293,17 @@ class SumRuleTests(unittest.TestCase):
         values[10] = np.nan
         xs, first, _second = sr.common_grid(x, values, x, w2)
         self.assertEqual(xs.size, x.size - 1)
+
+    def test_energies_some_mev_apart_are_not_the_same(self) -> None:
+        # Up to 7 meV apart at 700 eV they were, and the XMCD had the slope of
+        # the white lines in it: the window gave another m_orb than its maps
+        # (2026-12-13).
+        x = np.arange(700.0, 720.0, 0.25)
+        for shift, same in ((0.005, False), (5e-10, True)):
+            with self.subTest(shift=shift):
+                xs, first, second = sr.common_grid(x, 2.0 * x, x + shift, 2.0 * (x + shift))
+                np.testing.assert_allclose(second, first if not same else 2.0 * (x + shift), rtol=1e-13)
+                self.assertEqual(xs.size, x.size if same else x.size - 1)  # below w2's first energy
 
     def test_hole_presets_and_edges_of_an_element(self) -> None:
         presets = sr.hole_presets("Fe")
@@ -735,6 +759,41 @@ class AppTests(MainWindowTestCase):
         self.window.processing.btn_sum_rules.click()
         self.app.processEvents()
         return self.window.sum_rules_window
+
+    def test_the_curves_of_loaded_spectra_have_their_own_label(self) -> None:
+        # The XMCD (edge step = 1) of two spectra in A was "TEY" in A
+        # (2026-12-13).
+        x, plus, minus = fe_spectra()
+        ids = [
+            self.window.experiment.add_profile(
+                xr.DataArray(
+                    values * 1e-10, dims=("energy",), name="TEY",
+                    coords={"energy": xr.DataArray(x, dims=("energy",), attrs={"long_name": "Photon energy", "units": "eV"})},
+                    attrs={"long_name": "TEY", "units": "A"},
+                ),
+                name=name, kind="spectrum",
+            ).item_id
+            for name, values in (("up", plus), ("down", minus))
+        ]
+        self.window._refresh_browser()
+        window = self.open()
+        for combo, item_id in zip((window.cmb_w1, window.cmb_w2), ids):
+            combo.setCurrentIndex(combo.findData(item_id))
+        self.window._update_sum_rules_spectra()
+        before = {item.item_id for item in self.window.experiment.items()}
+        window.save()
+        saved = {
+            item.name: item.profile.attrs
+            for item in self.window.experiment.items() if item.item_id not in before
+        }
+        self.assertEqual(
+            {name: (attrs["long_name"], attrs.get("units")) for name, attrs in saved.items()},
+            {
+                "up_sr_xmcd": ("XMCD (edge step = 1)", None),
+                "up_sr_xas": ("XAS (edge step = 1)", None),
+                "up_sr_steps": ("Edge steps (edge step = 1)", None),
+            },
+        )
 
     def test_the_area_or_the_whole_image_of_two_stacks(self) -> None:
         names = [label for _id, label in self.window._sum_rule_sources()]

@@ -40,10 +40,12 @@ from pyathina.analysis import (
 )
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
+from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.profile_operations import ProfileOperationsBar, operation_label, repeat_operation
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set
-from pyathina.spectrum_sets import SpectrumSet, find_sets, natural_key
+from pyathina.spectrum_sets import SetSpectrum, SpectrumSet, find_sets, natural_key
 from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
 
 X = np.linspace(80.0, 92.0, 160)
 
@@ -175,8 +177,8 @@ class SetModelTests(unittest.TestCase):
         self.assertFalse([s for s in find_sets(self.experiment) if s.kind == "areas"])
 
     def test_natural_order(self) -> None:
-        names = ["ROI 10", "ROI 2", "roi 1", "ROI 1b"]
-        self.assertEqual(sorted(names, key=natural_key), ["roi 1", "ROI 1b", "ROI 2", "ROI 10"])
+        names = ["ROI 10²", "ROI 10", "ROI 2", "roi 1", "ROI 1b"]  # "²": a digit, but no number
+        self.assertEqual(sorted(names, key=natural_key), ["roi 1", "ROI 1b", "ROI 2", "ROI 10", "ROI 10²"])
 
     def test_area_masks(self) -> None:
         x = np.arange(8.0) * 0.5
@@ -443,6 +445,226 @@ class AppTestCase(MainWindowTestCase):
         return next(s for s in find_sets(self.window.experiment) if s.key == f"areas:{image_id}")
 
 
+class PeakFitMemberTests(unittest.TestCase):
+    """What belongs to each spectrum of a set in Peak fitting: one spectrum
+    showed with the axis, the normalization, the energies and, without data
+    in the fit range, the results of another (2026-12-13)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def open(self, spectra: dict, x_label: str) -> PeakFitWindow:
+        """Peak fitting on the first of ``spectra`` (name: x, y), with all
+        of them as its set."""
+        names = tuple(spectra)
+        window = PeakFitWindow(*spectra[names[0]], source_name=names[0], x_label=x_label)
+        self.addCleanup(dispose, window)
+        window.dataset_id = names[0]
+        window.spectrum_source = lambda name: SetSpectrum(name, name, *spectra[name], x_label=x_label)
+        self.set = SpectrumSet("folder:f", "f", names, names, "folder", "f")
+        window.set_sets([self.set])
+        window.set_bar.choose(self.set.key)
+        return window
+
+    def show(self, window: PeakFitWindow, name: str) -> None:
+        window.set_bar.show_member(self.set.members.index(name))
+        self.assertEqual(window.source_name, name)
+
+    def xas(self) -> dict:
+        """Fe L₂,₃ in counts, with edge steps of 1000, 500 and 800 counts
+        (the points on them see 2.5 % less: the steps have long tails)."""
+        x = np.round(np.arange(698.0, 738.01, 0.25), 3)
+        steps = xe.EdgeSteps(pre=700.5, edges=(707.0, 720.0), post=735.0, edge_set="l23")
+        mean = 0.2 + xe.step_sum(x, steps) + pf.gaussian(x, 708.0, 3.0, 2.0) + pf.gaussian(x, 721.0, 1.2, 2.4)
+        return {"A": (x, 1000.0 * mean), "B": (x, 500.0 * mean), "C": (x, 800.0 * mean)}
+
+    def test_the_normalization_belongs_to_each(self) -> None:
+        spectra = self.xas()
+        window = self.open(spectra, "Photon energy (eV)")
+        window.apply_template("l23_edge")
+        window.run_fit()
+        counts = window.model.components[0].height.value
+        self.assertGreater(counts, 2000.0)
+        self.show(window, "B")
+        window.set_normalized(True)
+        window.run_fit()
+        share = window.model.components[0].height.value
+        self.assertAlmostEqual(share / (counts / 1000.0), 1.0, delta=0.05)
+        # A was fitted as measured. (Its fit in counts came back on the
+        # normalized data, and Save fit saved both.)
+        self.show(window, "A")
+        self.assertFalse(window.chk_normalize.isChecked())
+        np.testing.assert_array_equal(window._y, spectra["A"][1])
+        self.assertAlmostEqual(window.model.components[0].height.value, counts)
+        saved = []
+        window.result_ready.connect(saved.extend)
+        window.save_fit()
+        self.assertNotIn("fit_normalized", [name for _x, _y, name, _details in saved])
+        self.assertIsNone(saved[0][3][pf.PEAK_FIT_METADATA_KEY].get("normalization"))
+        self.show(window, "B")
+        self.assertTrue(window.chk_normalize.isChecked())
+        self.assertAlmostEqual(float(np.ptp(window._y)), float(np.ptp(spectra["B"][1])) / 500.0, delta=0.1)
+        self.assertAlmostEqual(window.model.components[0].height.value, share)
+
+    def test_one_shown_but_not_fitted_is_on_its_own_normalization(self) -> None:
+        window = self.open(self.xas(), "Photon energy (eV)")
+        window.apply_template("l23_edge")
+        self.show(window, "C")  # new: as measured, like A
+        self.assertFalse(window.chk_normalize.isChecked())
+        self.show(window, "B")
+        window.set_normalized(True)
+        window.run_fit()
+        share = window.model.components[0].height.value
+        # The model goes along, its heights in the unit C is shown in.
+        self.show(window, "C")
+        self.assertFalse(window.chk_normalize.isChecked())
+        self.assertAlmostEqual(window.model.components[0].height.value / share, 800.0, delta=24.0)
+        self.assertEqual(window.fit_set(), 3)  # Fit all: as C is shown
+        self.show(window, "B")
+        self.assertFalse(window.chk_normalize.isChecked())
+
+    def test_an_undetermined_position_in_the_results(self) -> None:
+        y = pf.evaluate(doublet_model(900.0, 700.0), X).total + np.random.default_rng(4).normal(0.0, 5.0, X.size)
+        window = self.open({"A": (X, y), "B": (X, y)}, "Binding energy (eV)")
+        window.set_background("linear")
+        for position in (84.0, 87.7, 90.0):
+            component = window.add_component("gaussian")
+            component.position.value, component.fwhm_g.value = position, 0.9
+        component.height.value, component.height.fixed = 0.0, True  # no line
+        self.assertEqual(window.fit_set(), 2)
+        for exact in (False, True):
+            _header, rows = window.set_results(exact=exact)
+            for _name, cells in rows:
+                self.assertGreater(float(cells[2]), 0.0)
+                self.assertEqual(cells[12], "—")
+        _header, ((_name, cells), _row) = window.set_results()
+        row = pf.component_table(window._set_fits["A"].result.model)[0]
+        self.assertEqual(cells[1:3], [f"{row['position']:.4f}", f"{row['position_error']:.4f}"])  # ± 0.0025
+
+    def test_the_regions_belong_to_each(self) -> None:
+        window = self.open(self.xas(), "Photon energy (eV)")
+        window.set_background("constant")  # normalized by the regions
+        window.pre_region.setRegion((698.0, 703.0))
+        window._normalization_regions_changed()
+        self.show(window, "B")
+        window.pre_region.setRegion((699.0, 705.0))
+        window._normalization_regions_changed()
+        for name, region in (("A", (698.0, 703.0)), ("B", (699.0, 705.0)), ("C", (699.0, 705.0))):
+            self.show(window, name)
+            self.assertEqual(window._norm_regions["pre"], region, name)
+            self.assertEqual(window.pre_region.getRegion(), region, name)
+
+    def test_the_axis_belongs_to_each(self) -> None:
+        x = np.linspace(390.0, 410.0, 201)
+        model = pf.FitModel(background="shirley", binding_energy=False, fit_range=(390.0, 410.0))
+        model.components.append(gaussian("N 1s", 400.0, 1000.0))
+        model.offset.value, model.shirley.value = 100.0, 0.25
+        y = pf.evaluate(model, x).total
+        window = self.open({"A": (x, y), "B": (x, 0.8 * y), "C": (x, 0.6 * y)}, "Energy (eV)")
+        window.add_component("gaussian")
+        window.run_fit()  # on binding energies, as the name of the axis says nothing
+        self.show(window, "B")
+        window.set_axis_mode("kinetic")
+        window.run_fit()
+        self.assertGreater(window.result.r_squared, 0.99999)
+        for name, mode in (("A", "binding"), ("B", "kinetic"), ("C", "kinetic"), ("A", "binding")):
+            self.show(window, name)
+            self.assertEqual(window.cmb_axis.currentData(), mode, name)
+            self.assertEqual(window.model.binding_energy, mode == "binding", name)
+        # (The box said kinetic for A too, but Run fit had the step fall to
+        # the other side, and choosing kinetic again changed nothing.)
+        window.set_axis_mode("kinetic")
+        window.run_fit()
+        self.assertGreater(window.result.r_squared, 0.99999)
+
+    def test_the_energy_shift_belongs_to_each(self) -> None:
+        y = pf.evaluate(doublet_model(900.0, 700.0), X).total
+        window = self.open({"A": (X, y), "B": (X, 0.5 * y)}, "Binding energy (eV)")
+        window.shift_energies(-0.25)  # A alone, without a fit
+        self.show(window, "B")
+        self.assertEqual(window.energy_shift(), 0.0)
+        np.testing.assert_array_equal(window._x, X)
+        self.show(window, "A")
+        self.assertEqual(window.energy_shift(), -0.25)
+        np.testing.assert_allclose(window._x, X - 0.25)
+        # Fitted, then changed and shifted on: its fit comes back, where the
+        # spectrum is now.
+        for position in (83.75, 87.45):
+            component = window.add_component("gaussian")
+            component.position.value, component.fwhm_g.value = position, 0.9
+        window.set_background("linear")
+        window.run_fit()
+        window.model.components[0].height.value = 1.0
+        window._model_edited()
+        window.shift_energies(0.5)
+        self.show(window, "B")
+        self.show(window, "A")
+        self.assertEqual(window.energy_shift(), 0.25)
+        self.assertAlmostEqual(window.model.components[0].position.value, 84.25, places=6)
+        self.assertAlmostEqual(window.model.components[0].height.value, 900.0, places=3)
+
+    def test_a_kept_fit_follows_the_calibration_of_its_dataset(self) -> None:
+        # The axis of A is calibrated elsewhere while B is shown: its fit
+        # came back beside the line, with its old R².
+        y = pf.evaluate(doublet_model(900.0, 0.0), X).total
+        energies = {"A": X, "B": X}
+        shifts = {"A": 0.0, "B": 0.0}
+        window = self.open({"A": (X, y), "B": (X, y)}, "Binding energy (eV)")
+        window.spectrum_source = lambda name: SetSpectrum(name, name, energies[name] + shifts[name], y)
+        window.follow_dataset_axis(shifts.get)
+        window.set_background("linear")
+        window.add_component("gaussian")
+        window.run_fit()
+        self.show(window, "B")
+        shifts["A"] = -0.3
+        self.assertAlmostEqual(float(window.set_results(exact=True)[1][0][1][1]), 83.7, places=6)
+        self.show(window, "A")
+        self.assertEqual(window.energy_shift(), 0.0)  # it is the dataset's
+        self.assertAlmostEqual(float(window._x[0]), 79.7)
+        self.assertAlmostEqual(window.model.components[0].position.value, 83.7, places=6)
+        np.testing.assert_allclose(window._evaluation.total, y, rtol=1e-6)
+        # Calibrated here, after a change of the model, and back.
+        window.model.components[0].height.value = 1.0
+        window._model_edited()
+        shifts["A"] = -0.5
+        window.shift_energies(-0.2)
+        self.assertAlmostEqual(float(window.set_results(exact=True)[1][0][1][1]), 83.5, places=6)
+        self.show(window, "B")
+        self.show(window, "A")
+        self.assertAlmostEqual(window.spectrum_offset(), 0.0)
+        self.assertAlmostEqual(window.model.components[0].position.value, 83.5, places=6)
+        np.testing.assert_allclose(window._evaluation.total, y, rtol=1e-6)
+
+    def test_without_data_in_the_fit_range_the_table_is_empty(self) -> None:
+        xo, xc = np.linspace(525.0, 537.0, 121), np.linspace(280.0, 292.0, 121)
+        window = self.open(
+            {
+                "O1s": (xo, 100.0 + pf.gaussian(xo, 530.0, 1000.0, 1.2)),
+                "C1s": (xc, 80.0 + pf.gaussian(xc, 285.0, 500.0, 1.2)),
+            },
+            "Binding energy (eV)",
+        )
+        window.set_background("constant")
+        window.add_component("gaussian").name = "O 1s"
+        window.run_fit()
+        self.assertIn("530", window.table_rows()[1][1])
+        self.show(window, "C1s")  # the fit range goes along: no data of C 1s in it
+        self.assertEqual(len(window.table_rows()), 1)  # it held the O 1s fit
+        self.assertEqual(window.curves(), [])
+        self.assertNotIn("R²", window.lbl_stats.text())
+        self.assertIn("fit range", window.lbl_stats.text())
+        for curve, _fill, _label in window._line_items:
+            self.assertEqual(len(curve.getData()[0]) if curve.getData()[0] is not None else 0, 0)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fit.csv"
+            window.export_csv(path)
+            self.assertNotIn("O 1s", path.read_text(encoding="utf-8"))
+        self.show(window, "O1s")
+        self.assertIn("530", window.table_rows()[1][1])
+        self.assertIn("R²", window.lbl_stats.text())
+
+
 class PeakFitSetTests(AppTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -702,6 +924,32 @@ class SumRulesSetTests(AppTestCase):
         self.assertGreater(abs(spins[self.areas[0]]), 0.1)
         self.assertLess(abs(spins[self.areas[2]]), 1e-6)  # the right half: no XMCD
         self.assertEqual(rules._set_results_window.table.rowCount(), 3)
+
+    def test_the_results_belong_to_their_w1_and_w2(self) -> None:
+        # With another w2 the table still had the moments of the old one
+        # (2026-12-13).
+        other = self.window.add_stack_to_experiment(fe_stack(-0.3, "Fe_other"))
+        self.window._refresh_browser()
+        rules = self.rules
+        spectrum_set = self.area_set(self.plus)
+        rules.set_bar.choose(spectrum_set.key)
+        self.window._update_sum_rules_spectra()
+        rules.run_set()
+        table = rules._set_results_window.table
+
+        def shown() -> list[str]:
+            return [table.item(row, 4).text() or table.item(row, 10).text() for row in range(table.rowCount())]
+
+        first = shown()
+        self.assertNotIn("not made", first)
+        rules.cmb_w2.setCurrentIndex(rules.cmb_w2.findData(other))
+        self.assertEqual(shown(), ["not made"] * 3)
+        self.window._update_sum_rules_spectra()
+        rules.run_set()
+        self.assertNotIn("not made", shown())
+        self.assertNotEqual(shown(), first)
+        rules.cmb_w2.setCurrentIndex(rules.cmb_w2.findData(self.minus))
+        self.assertEqual(shown(), ["not made"] * 3)
 
     def test_sets_need_two_stacks_of_one_size(self) -> None:
         rules = self.rules

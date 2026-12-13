@@ -7,6 +7,367 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+This release repairs what a search through all of athina found, by using it at
+random and by reading its code part by part. Under each heading, what changes
+numbers comes first: look there for results you still work with.
+
+Changed
+~~~~~~~
+
+* **Two energy scans taken in opposite directions** (700 to 720 eV, and 720 to
+  700 eV) are paired by energy in **XMC(L)D**, **Calculate**, **Normalise by
+  stack** and **by line**, **Calculate OD** with I₀ from a stack, and **Combine
+  into 4D**. They were paired layer by layer, so each result mixed two energies.
+* After **Normalise by image** and **Normalise by line** the reference stays
+  selected in the Data Browser. The result was selected before, so the next
+  image was divided by that result.
+* 4D data with **All chunks** on: **Normalise by image** and **by stack** divide
+  each chunk by the same chunk of a 4D reference (they used the one it showed
+  for all), and **XMC(L)D**, **Calculate**, **Apply saved** drift corrections and
+  manual drift work on every chunk. The history names the chunks.
+* What you type into a **number box** counts for the button pressed next. **Run
+  fit**, **Save**, **Subtract** and the like went on with the number from before,
+  as most buttons do not take the focus. A comma is the decimal point in every
+  box: 3,67 became 367, and on a computer set to Swedish or German so did 3.67.
+* **Append** and **Insert** ask first when the stack would lose its energies,
+  because the image added has none (an XMC(L)D image, say). Distance and angle
+  marks stay on their image.
+* **Exports ask before they replace a file**, and never write onto a file that
+  data of the experiment were loaded from: **Image/stack…** suggested the raw
+  ``.tiff`` file itself. ``Co_778.1eV`` and ``Co_778.9eV`` are two names now; the
+  last dot was taken for an ending, so both became ``Co_778.png``.
+* **Load** on an athina experiment opens it in **Browse Experiment**. It gave
+  every dataset twice, without axes and units.
+* In the console, ``MatrixOp`` overwrites an existing dataset only with ``/O``, as
+  in Igor, and an assignment in which a wave reads itself follows Igor's order
+  (see *Console and scripting* below).
+
+Fixed
+~~~~~
+
+Images and stacks
+^^^^^^^^^^^^^^^^^
+
+* On images with a scale (in µm, say), an area whose borders lie exactly on
+  pixel borders could take in one more row and column than it should, by
+  rounding: in **ROI stats**, **Partition region**, Z-profiles and the
+  statistics of Interactive XMC(L)D, among others. Circles and ellipses could
+  miss pixels that lie exactly on their outline.
+* **Normalise by image**, **Normalise by stack**, **Calculate OD** with I₀ from a
+  dataset, **Polar plot**, the **RGB composite**, **Only where** in the angle
+  histogram and the **arrow map** used a second dataset mirrored when its x or y
+  axis runs the other way than the first one's.
+* A formula with a value too many, such as ``sqrt(w1, w2)``, wrote its result into
+  the dataset w2, in **Calculate** and **interactive image calculation**.
+  ``maximum`` and ``minimum`` take any number of values.
+* Averages of **maps of angles**, such as an XMLD angle map, are circular means
+  in **Average stack**, **Average chunks** and the **Average** and **Gaussian**
+  filters, as in **Binning**: +89° and −89° gave 0° instead of 90°.
+* **Otsu's** threshold (**Threshold**, **Segment domains**, **Particle analysis**)
+  put one grey level on the wrong side of its split, and **Yen's** too. On images
+  of a few counts a pixel that could be a third of the pixels; on ordinary ones
+  it is less than one in a hundred.
+* **Filter**, **Flatten** and **Edges** mixed the median of the whole image into
+  the pixels beside those without a value, such as the empty corners of a turned
+  image. They use the nearest pixels now.
+* **Set dataset scaling** replaced uneven energies by evenly spaced ones when only
+  another axis or a unit was typed: an axis whose start, step and end are left
+  keeps its points. The area, the line and a zoomed view stay on their pixels;
+  they moved to others, and with them the profiles.
+* **Particle analysis**: on pixels that are not square the eccentricity was wrong;
+  the perimeter and the circularity, which are counted along the pixels, are left
+  empty there. A typed **Manual** threshold was replaced at each change of layer,
+  the table sorted its numbers as text, and a layer that cannot be analysed kept,
+  and saved, the particles of the layer before.
+* **Particle analysis** with a large radius for the rolling ball, **Opening** or
+  **Closing** took tens of GB of memory (10 GB at 100 pixels for the last two), which
+  could end athina. They need none of it now. An opening or closing larger than a side of
+  the image marked pixels that were not there.
+* **Interactive image calculation** says when a formula cannot be calculated;
+  **Save** kept the image of the formula before, with the new one in its history.
+* **Interactive XMC(L)D**: **Stats** count the pixels of any area (circles, ellipses
+  and polygons were left out), and those of w1 and w2 are right after a command
+  turned the preview. Contrast levels typed for the result no longer change the sum.
+  The arrow keys moved w2 while a number was typed: type it, press **Return**, and
+  they move w2 again. They move it the way you see on an axis that runs backwards.
+* **Normalise by line** with a complex reference uses the part its window shows,
+  and the history says which.
+* Images of one value up to rounding no longer stop the RGB composite, Particle
+  analysis, thresholds, Segment domains and the histogram with "Too many bins for
+  data range".
+* **Flatten…** and **Filter…** with a **Median** over some 200 pixels and more could end
+  athina, with the unsaved work: the memory it takes grows with the fourth power of the
+  size (12 GB at 201). A size that does not fit is refused, and the largest that does is
+  named; ``MatrixFilter`` in the console does the same.
+* **Resample**, **Rotate image…** and **Rotate by FoVRot** refuse a result larger than
+  half the computer's memory before they start: a digit too many, or an image whose x
+  and y pixels have very different sizes, could freeze the computer.
+* **Unpack to source** of a stack dragged in from an earlier save of the
+  experiment, together with its images, overwrote the experiment's own images. It
+  writes into the imported ones, and its question names the datasets.
+* **Rotate image…** says that an image has an uneven axis; it ended in an "Unexpected
+  error".
+* **Undo rotation** (**Rotate (meta)** pressed again) also undid what was done
+  before the rotation. It is offered only when the rotation is the one change
+  since the backup; otherwise use **Restore from backup**.
+* **Restore from backup** brings the whole dataset back when it became 4D since
+  the backup; it replaced one chunk. **Restore this backup** closes every window
+  of the backup.
+* **Background** with **Profile sampled from drawn line**, given up by closing the
+  image, ran all the same when the image was opened again and a line was drawn.
+* The history of **Robust PCA background** has the settings of the run that made the
+  result, not those shown when it was saved. Quitting athina while it ran closed all
+  windows but left athina running; it asks to wait or cancel first now.
+* A command that changes the size of 4D data shown in two windows ended in an
+  "Unexpected error" when a t-profile was open.
+
+Drift correction
+^^^^^^^^^^^^^^^^
+
+* **Auto drift** on images with a round field of view put its regions on the edge
+  of the field, which stands still, and so missed most of the sample's drift. It
+  takes regions inside the field now.
+* With **Cumulative** ticked, every layer after one that could not be measured (a
+  blank one, say) was off by the drift across it.
+* **Registration** and **Feature** with only **Allow scale** ticked also turned the
+  layers, and Registration skewed them, with **Allow rotation** ticked too. What is
+  unticked stays out.
+* **Registration**, **Feature** and **Apply saved** work on images of 32-bit whole
+  numbers (Igor waves, say), and **Correlation** on very small values, such as
+  currents in A. They no longer make the gaps of a layer larger than its move does.
+* The message and the history say what was done: of a layer that **Registration**
+  or **Feature** could not fit, that phase correlation shifted it (they said "left
+  unshifted"); the layers that failed also with **Whole pixels**; with **All
+  chunks** the chunk and the layer. The history of Registration named cubic
+  interpolation where it is linear.
+
+Profiles and image windows
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* A scale set in the **line profile** (**Scale**, **Calibrate**), the **Z-profile**
+  (**Set scale**) or the **plane profile** was kept for the next image, whose
+  distances or energies were then shown and saved wrongly. It holds for the image
+  it was set on.
+* In the **plane profile** of a stack with uneven energies (finer steps at an edge,
+  say) the rows were drawn evenly over the axis, away from their energies, and a
+  line profile drawn on it had its values at wrong distances.
+* **Line profiles** and **plane profiles** of a map of angles or of a phase went
+  through 0° between +179° and −179°. Each point takes the nearest pixel's angle
+  now, and a wider strip the circular mean.
+* The **XPS profile** took the **STV** and the photon energy of the first image for
+  every layer, so its energies were off by the difference.
+* An open **Z-profile** or **plane profile** went on showing, and saving, the old
+  values after its dataset was flipped, filtered, aligned or restored; so did a
+  line profile drawn on a plane profile. In the **RGB composite** a map that
+  changed kept the **Otsu** threshold of its old values.
+* With a plane profile open, the line profile stopped following the layer once the
+  line had been moved, and **Save** kept the old layer's values. **L** and
+  **Measure distance** went to the plane profile although the image was in front.
+* The dashed line in the **Z-profile** and the **plane profile** moved when another
+  image was stepped through its layers, or another 4D dataset through its chunks. Open
+  **line, plane and XPS profiles** go on following their image while its line is hidden,
+  as it is after drawing a circle with **Draw**.
+* A **line profile** along a line of a whole number of pixels had one sample too
+  many in windows of some sizes, and its samples lay between the pixels.
+* Line and plane profiles had gaps along a row of pixels beside one without values
+  (the border a drift correction leaves, say). Only the samples that use such a
+  pixel are left out now.
+* A line profile scaled with **Scale** or **Calibrate** was read wrongly by
+  **cursor A** (pixels times the new unit); its saved copy had the old unit, and
+  was drawn too short when dropped on the graph it came from.
+* With a line on the image, **Z-profile** in the marquee's menu, an open Z-profile,
+  the t-profile and the **angle histogram** did not see the area beside it.
+* The **angle histogram** of a complex image's phase could read radians as degrees,
+  and **One rose per layer** of it stopped with an error.
+* Distances no longer have a unit they do not have: along µm and eV at once, on a
+  plane profile, and after **Set scale…** in **Measure**.
+* Very small numbers were taken for zero: distances on axes in metres (the
+  reciprocal distance of a plane profile, the **Scale** dialogs, polygons of the
+  drawing tools, **Measure > Set scale**), and the levels of an RGB composite of
+  currents in A.
+* **Show saved profiles** has a tab for each x axis: profiles in pixels and in µm,
+  or in kinetic and binding energy, shared one axis with one label. It opens for
+  complex images, too.
+* Images with a pixel of Inf, as a division by zero gives: their **histogram** was empty;
+  **Hist** in **Show saved profiles** froze athina; and there, in **FFT filter**,
+  **Particle analysis** and the PCA tools they were black. Contrast and histogram follow
+  the finite values now.
+* Profiles of 4D data record their chunk, and what the 1D tools make of a
+  **t-profile** is a t-profile again, with its time axis.
+* **Presets** kept the line or area for the wrong image when another one was in
+  front, brought a circle back as a rectangle, and restored on the image of the
+  saving instead of the active one. **Compare** could take another layer than the
+  profile's.
+* Open profiles kept the old name of a dataset that was renamed or moved, and so did
+  what they saved. Saving a Z-profile of an Interactive XMC(L)D result no longer says
+  that its source is missing.
+* An experiment saved with a **line profile** open comes back with the profile's scale
+  and with its line on the image.
+* With two windows of the same image, the marquee and right-click commands of the
+  second one, **Click + advance**, the image export, **FFT filter**, **Particle
+  analysis**, the PCA tools and **Edit data** used the layer, the area or the view
+  of the first. **Background** looked for a line drawn in the second one there, too.
+* Contrast levels set within a tenth of a second after **Tight** resized an image
+  window were replaced by the ones from before.
+* Some narrow images opened with their pixels 4% out of square: the toolbar took a
+  second row when its **Active** badge showed.
+* The **RGB composite** follows maps that are removed or renamed, a new experiment,
+  and changes made in the console.
+* The **EPP** field of the XPS profile shows its whole number.
+
+Spectra and fitting
+^^^^^^^^^^^^^^^^^^^
+
+* **Peak fitting**, **Background** and **Calibrate energy…** did not see the axis
+  name of spectra loaded from text files or Igor waves: kinetic and photon energies
+  were fitted as binding energies, and a Shirley or Tougaard background was
+  computed from the wrong side.
+* **Save fit** in Peak fitting, and **Subtract** and **Save** in **Baseline** and
+  **Background**, took the name and the area that the profile showed at that moment:
+  a fit of one sample could be saved as another's after its Z-profile had moved on.
+* **Quantify** could give wrong atomic %: a fit changed after **Save fit** counted
+  twice while its window was open; σ, ÷ I₀ and unticked lines were forgotten when
+  the window was closed; 12,000 changed to 12,500 was taken as 12.5; and a doublet
+  measured over one of its lines was divided by the cross section of both.
+* **Fit maps** of a spectrum calibrated before Peak fitting was opened fitted the
+  stack beside the lines. From a normalized spectrum pixels failed to converge with
+  free positions or widths.
+* **Sum rules** took two spectra whose energies differ by a few meV as measured at
+  the same ones, which put an error on m_orb. **Results of the set…** showed the
+  moments of the old spectra after another **w1** or **w2** was chosen.
+* Fits of **very small or very large intensities** work: a spectrum in A came back as
+  it was started, and sums above 10⁷ counts had wrong errors.
+* The **±** in Peak fitting is **± —** for a value that the data do not determine (it
+  was near 0), the partner of a doublet has its own, and the errors of overlapping
+  lines above 100 000 counts are right: they could be ten times too small. A position
+  is shown, copied and exported with the digits of its ±: 1402.12346 ± 0.00031.
+* Stepping through a **set** could show one spectrum's fit on another's axis,
+  normalization or energies; each keeps its own.
+* **Normalize: edge step = 1** and **+ Step** put the edge of a scan measured in
+  regions at an energy where two regions meet.
+* A **template** brings its edge-step points, step shape, width and ratio along.
+* **Baseline**: polynomials of order 5 and above went wrong at energies of several
+  hundred eV; the nodes taken from **Auto** stood at wrong heights on a falling
+  axis; and ``hillequation``, ``exp`` and ``power`` fit the curves they are named
+  after. **Remove last** takes the node added last, and the **arc depth** takes values
+  small enough for a spectrum in A.
+* **Background** has nothing to save while its region holds fewer than two points; it
+  saved the result of the region before.
+* Curves divided by their mean, maximum or edge step no longer keep the unit of the
+  spectrum. Curves and maps of a fit at an L₂,₃ edge are named after their lines
+  (``Fe_fit_L3``); both were ``L``.
+* **Expression…**: ``maximum`` and ``minimum`` of three or more lines left out all but
+  two, every expression failed with nine or more curves on the graph, and the dialog
+  started with ``False`` instead of ``w1``. **Remove** in the 1D data processing panel
+  could take off another curve than the one named.
+* On a **log x axis**, **Trace calcs**, **Region mean** and **Region max** and the layer
+  line of the Z-profile were in the wrong place.
+* **Hampel outlier filter** takes a spike off a constant background.
+* **Calibrate** offers a line only after the fit was run, dragging the **fit range** is
+  one step of **Undo**, and the **Photoemission database** says when curves are left
+  out of its plot.
+
+Files and experiments
+^^^^^^^^^^^^^^^^^^^^^
+
+* Igor **.h5xp** files: the axes had each other's units (an energy axis in µm) and no
+  labels, and 1D waves were left out without a word. They are profiles now, as from
+  ``.pxp`` files. Units such as µm and °C of ``.ibw`` and ``.pxp`` waves are read whole.
+* With an **HDF5 import profile**, a stack whose energies did not fit its images one to
+  one (a scan that was stopped, say) had layers at 0, 1, 2… eV. It takes the energies,
+  or numbers the layers and says so. The dialog has the **T axis** of 4D data, asks
+  before a guess replaces a saved profile, and no longer guesses the values of x for y.
+* **TIFF**: a stack whose pages were written one by one came in with its first page
+  only, an ImageJ stack of three or four channels as one gray mixture, and a gray
+  picture with transparency as layers of two columns. Files compressed with LZW open.
+* **HDF5** files whose axes are attached to their data (as in netCDF), or whose images
+  are in other files they link to, load. **Browse…** opens files whose groups differ in
+  case only. A scan stopped before its first image is named in the status bar.
+* Complex ``.npy`` and ``.tif`` files load as complex datasets.
+* **Dragging from a browsed experiment**: a 4D dataset arrived with one chunk only, a
+  saved profile lost its image, and a dataset whose name was taken lost its backup.
+* **Saving onto a disk without enough free space** could end athina, with the unsaved
+  work. It says how much is needed and free before it starts.
+* **Save Experiment As…** keeps a name with a dot: "Sample 2.1" was saved as
+  ``Sample 2.h5``, over a file of that name. An experiment stays readable for the people
+  it was shared with, and an invisible NUL character in a note no longer stops saving.
+* The **original** of large 4D data took the scale and the metadata of its dataset when
+  the experiment was saved.
+* An experiment recovered from its autosave copy is not offered to a second athina
+  started meanwhile. On Windows, temporary files of 4D data that a crash left behind
+  (over 1 GB each) are deleted at the next start.
+* A PDF or SVG figure that could not be written is reported.
+
+Data Browser and windows
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+* A dataset with a superscript after a number in its name, such as "flux 10²", left the
+  Data Browser empty.
+* After a drag to a folder that holds a dataset of the same name, the next click on its
+  image ended in an "Unexpected error". The new name shows everywhere; **Undo Move**
+  brings the old one back; and files dropped on a folder get no number because another
+  folder has their name.
+* **Clean Up Experiment…** deletes the backup of a dataset with it, and says so.
+* Removing a folder, or **Average and delete**, closes the tools open on its datasets.
+  Where a window stays open, saving says that its dataset is gone.
+* With an **Interactive XMC(L)D** window in front, **Make copy** opened another dataset
+  and **Partition** did nothing; athina asks to save the result first. A filter or a
+  rotation made on the preview comes after the XMC(L)D in the history.
+* **Spaces**: with an image open in two spaces, closing its window in one moved the
+  other out of its space.
+* The buttons of the Data Browser move to a second row in a narrow window, and on the
+  Mac **Show saved profiles**, **Auto** and the buttons of the empty Data Browser are no
+  longer cut off.
+* **Set dataset scaling** shows the beginning of a number longer than its field: a
+  step of 2.857142857 read 85714285714. On the Mac the path fields of an **HDF5 import
+  profile** are as wide as the window.
+* The note in the **Import** window says what **Load** does with a folder.
+
+Console and scripting
+^^^^^^^^^^^^^^^^^^^^^
+
+* Calculations with **datasets of whole numbers** (8-, 16- or 32-bit) gave wrong numbers
+  without a message when a sum, difference or product did not fit into that type:
+  ``(a - b)/(a + b)`` of two 16-bit images, for instance. They are worked out in double
+  precision, as in Igor.
+* Assignments in which a wave reads its own earlier columns, layers or chunks
+  (``stack[][][1,] += stack[p][q][r-1]``) follow Igor's order; they used the old values.
+  So ``stack = stack[p][q][r]/stack[p][q][0]`` no longer normalises a stack to its first
+  layer, as it does not in Igor: divide by a copy. The console prints a note when a
+  command reads a point that it has set.
+* ``DeletePoints``, ``InsertPoints``, ``Redimension`` and ``CopyScales``, and the dialogs
+  of **Make/Edit data**, replaced uneven energies by even ones; ``Concatenate`` made up
+  the energies of the images it joined (700, 701, 702 eV); and ``MatrixOp`` lost them with
+  functions such as ``replaceNaNs`` or ``clip``.
+* ``MatrixFilter`` mixed the layers of 4D datasets, ``NaNZapMedian`` left holes of NaNs
+  open, ``ImageTransform/G=2`` and ``/G=3 transposeVol`` were exchanged, and ``ImageStats``
+  takes 4D datasets.
+* ``Make`` with an error in its expression replaced an existing dataset by zeros, and
+  **Test** in **Compose expression** stored a list of values. Neither changes anything now.
+  The console has Igor's ``gauss`` function.
+* ``KillDataFolder`` without a name removed everything in the current data folder.
+* Commands on **complex waves** ended in a Python error. ``Differentiate``, ``Integrate``,
+  ``Smooth``, ``sum``, ``mean``, ``area``, ``faverage`` and ``norm`` work on both parts, as in
+  Igor; others say in one line that they need real values.
+* ``Execute`` could use the old values of a wave changed by an earlier command of the same
+  text; ``WaveList`` takes Igor's options on type and size; ``Integrate`` uses the last edge
+  of the bins and ``/DIM=-1``; ``poissonNoise`` passes NaN on; ``w[*]`` is the last point;
+  ``Duplicate/O`` and ``Make/O`` do not keep the old note; and ``cmplx(1, Inf)`` keeps its
+  real part.
+* ``Crop``, and ``crop`` of ``pyathina cli apply``, with a region that starts left of or above
+  the image took pixels from its other side.
+* **Make/Edit data** works with datasets called x, y, z, t, p, q, r or s, or with an
+  apostrophe in their name, and **Insert points…** takes NaN and Inf. ``W("Fe/Co ratio")``
+  finds names with ``/`` or ``:``.
+* A typing error in the Python console opened the "Unexpected error" window.
+* **Start Jupyter kernel** said that it had started, but nothing could reach it with
+  ipykernel 7. It answers, and can be stopped and started again.
+* ``pyathina cli new`` replaces no file that exists, ``cli import`` keeps complex values, and the
+  headless alignment writes stacks of three or four layers as stacks.
+
 1.34.0 — 12 December 2026
 -------------------------
 

@@ -27,7 +27,6 @@ from pyathina.igor_runtime import (
     ListLit,
     OpCursor,
     Ref,
-    Span,
     _from_igor_array,
     _to_igor_array,
     cast_to,
@@ -220,7 +219,21 @@ def _store(runtime: IgorRuntime, item, data: xr.DataArray):
 
 def _result_dtype(dtype):
     dtype = np.dtype(dtype)
-    return dtype if np.issubdtype(dtype, np.floating) else np.dtype(np.float32)
+    return dtype if np.issubdtype(dtype, np.inexact) else np.dtype(np.float32)
+
+
+def _by_part(function, values, *, whole: bool = False) -> np.ndarray:
+    """``function(values)`` in double precision; of complex values it takes
+    the real and the imaginary part on their own, as Igor does. ``whole``:
+    the function gets the wave as 1D, rows first."""
+    if whole:
+        return _by_part(function, values.ravel()).reshape(values.shape)
+    if not np.iscomplexobj(values):
+        return function(np.asarray(values, dtype=np.float64))
+    real, imaginary = (function(np.asarray(part, dtype=np.float64)) for part in (values.real, values.imag))
+    result = np.empty(real.shape, dtype=np.complex128)
+    result.real, result.imag = real, imaginary
+    return result
 
 
 # ------------------------------------------------------------ waves
@@ -240,25 +253,30 @@ def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
         sizes = sizes[:4]
     sizes = [int(s) for s in sizes]
     overwrite = "O" in flags
-    while True:
-        folder, wave_name = cursor.target()
-        value_node = None
-        if cursor.accept("="):
-            value_node = cursor.parser.list_literal() if cursor.tok.is_op("{") else cursor.expression()
-        if runtime.find_wave(wave_name, folder, alias=False) is not None and not overwrite:
-            raise IgorError(f"Make: a wave named '{wave_name}' already exists (use /O to overwrite)")
-        if isinstance(value_node, ListLit):
-            values = runtime.list_values(value_node, cursor.ctx)
-            data = runtime.new_data(values.shape[::-1], dtype, values=values)
-            runtime.create_wave(folder, wave_name, data, overwrite=True)
-        else:
-            item = runtime.create_wave(folder, wave_name, runtime.new_data(sizes, dtype), overwrite=True)
-            if value_node is not None:
-                statement = Assign(cursor.statement.text, target=Ref(wave_name), op="=", value=value_node)
-                runtime.assign_wave(item, [], statement, cursor.ctx)
-        if not cursor.accept(","):
-            break
-    cursor.end()
+    made = []
+    try:
+        while True:
+            folder, wave_name = cursor.target()
+            value_node = None
+            if cursor.accept("="):
+                value_node = cursor.parser.list_literal() if cursor.tok.is_op("{") else cursor.expression()
+            if runtime.find_wave(wave_name, folder, alias=False) is not None and not overwrite:
+                raise IgorError(f"Make: a wave named '{wave_name}' already exists (use /O to overwrite)")
+            if isinstance(value_node, ListLit):
+                values = runtime.list_values(value_node, cursor.ctx)
+                data = runtime.new_data(values.shape[::-1], dtype, values=values)
+                value_node = None
+            else:
+                data = runtime.new_data(sizes, dtype)
+            made.append((folder, wave_name, runtime.prepare_wave(folder, wave_name, data, value_node, cursor.ctx)))
+            if not cursor.accept(","):
+                break
+        cursor.end()
+    finally:
+        runtime.forget_prepared()
+    # Only now that everything has worked: an error changes nothing.
+    for folder, wave_name, data in made:
+        runtime.create_wave(folder, wave_name, data, overwrite=True, keep_note=False)
 
 
 @operation("Duplicate", summary="Duplicate [/O /R=[a,b][c,d] or (x1,x2)] src, dest [, dest2…]", flags="RMD")
@@ -281,7 +299,7 @@ def op_duplicate(runtime, cursor, name) -> None:
             raise IgorError(f"Duplicate: a wave named '{wave_name}' already exists (use /O to overwrite)")
         if existing is not None and existing.item_id == source.item_id and not specs:
             continue
-        runtime.create_wave(folder, wave_name, data.copy(deep=True), overwrite=True)
+        runtime.create_wave(folder, wave_name, data.copy(deep=True), overwrite=True, keep_note=False)
 
 
 @operation("KillWaves", summary="KillWaves [/A/Z] name, …")
@@ -319,7 +337,7 @@ def op_rename(runtime, cursor, name) -> None:
     kind = runtime.resolve(node, cursor.ctx)
     if kind[0] == "wave":
         item = kind[1]
-        if runtime.find_wave(new_name, item.parent_id, alias=False) is not None:
+        if runtime.find_wave(new_name, item.parent_id, alias=False) not in (None, item):
             raise IgorError(f"Rename: '{new_name}' already exists")
         old = item.name
         runtime.session.rename(item, new_name)
@@ -420,8 +438,8 @@ def op_setscale(runtime, cursor, name) -> None:
     cursor.expect(",")
     units = None
     if cursor.tok.kind == "string" or (
-        cursor.tok.kind == "name"
-        and isinstance(runtime.get_variable(cursor.tok.text), str)
+        cursor.tok.kind == "name"  # a string variable or a function: WaveUnits(w, 0)
+        and (isinstance(runtime.get_variable(cursor.tok.text), str) or cursor.parser.peek().is_op("("))
     ) or cursor.tok.is_op("("):
         units = cursor.string()
         cursor.expect(",", "a wave name")
@@ -477,8 +495,9 @@ def op_copyscales(runtime, cursor, name) -> None:
         for dim in range(min(src_dims.ndims, dims.ndims)):
             offset, delta = src_dims.scaling(dim)
             size = dims.sizes[dim]
-            if "P" in flags or src_dims.sizes[dim] < 2:
-                coords = offset + delta * np.arange(size)
+            uneven = src_dims.sizes[dim] == size and not src_dims.uniform(dim)
+            if "P" in flags or src_dims.sizes[dim] < 2 or uneven:
+                coords = src_dims.to_scale(dim, np.arange(size))
             else:
                 end = src_dims.to_scale(dim, src_dims.sizes[dim] - (1 if "I" in flags else 0))
                 span = float(end) - offset
@@ -551,6 +570,29 @@ def _follow_layers(data: xr.DataArray, new: xr.DataArray, dim: int, order) -> xr
     return new
 
 
+def _own_coords(data: xr.DataArray, new: xr.DataArray, dim: int, places) -> xr.DataArray:
+    """``new``, made of ``data`` by taking out or putting in points of
+    dimension ``dim``: on an uneven axis (photon energies) each point keeps
+    its own coordinate. ``places``: the old point of every new one, between
+    two for one put there, beyond the ends for one added. An even axis keeps
+    its start and step, as in Igor."""
+    dims = Dims(data)
+    if dim >= dims.ndims or not len(places) or dims.uniform(dim):
+        return new
+    return _set_coords(new, dims.name(dim), dims.to_scale(dim, places))
+
+
+def _places_with_new(size: int, first: int, number: int) -> np.ndarray:
+    """_own_coords' places when ``number`` points go in before ``first``: at
+    the ends one step apart, else evenly into the gap."""
+    inserted = np.arange(1, number + 1)
+    if first == 0:
+        inserted = inserted - number - 1
+    elif first < size:
+        inserted = inserted / (number + 1)
+    return np.concatenate([np.arange(first), max(first - 1, 0) + inserted, np.arange(first, size)])
+
+
 def _insert_or_delete(runtime, cursor, delete: bool) -> None:
     flags = cursor.flags()
     dim = flags.choice("M", (0, 1, 2, 3), 0)
@@ -577,7 +619,7 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
             number = int(min(number, size))
             if first >= size or number == 0:
                 continue
-            order = [index for index in range(size) if not first <= index < first + number]
+            places = order = [index for index in range(size) if not first <= index < first + number]
             values = np.delete(values, np.arange(first, min(first + number, size)), axis=dim)
             if values.shape[dim] == 0:
                 values = np.zeros((0,), dtype=values.dtype)
@@ -592,7 +634,9 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
                 [np.take(values, range(first), axis=dim), cast_to(block, values.dtype), np.take(values, range(first, size), axis=dim)],
                 axis=dim,
             )
-        _store(runtime, item, _follow_layers(wave.xr, _with_values(wave.xr, values), dim, order))
+            places = _places_with_new(size, first, number)
+        new = _own_coords(wave.xr, _with_values(wave.xr, values), dim, places)
+        _store(runtime, item, _follow_layers(wave.xr, new, dim, order))
 
 
 @operation("InsertPoints", summary="InsertPoints [/M=dim /V=value] before, count, wave, …")
@@ -603,6 +647,19 @@ def op_insertpoints(runtime, cursor, name) -> None:
 @operation("DeletePoints", summary="DeletePoints [/M=dim] start, count, wave, …")
 def op_deletepoints(runtime, cursor, name) -> None:
     _insert_or_delete(runtime, cursor, delete=True)
+
+
+def _own_layer_values(data: xr.DataArray, waves) -> xr.DataArray:
+    """``data``, the ``waves`` joined along the layers: every layer with the
+    z value (the photon energy) it had, when all waves have the same units.
+    Else images are numbered, as in Igor, and a stack goes on with its step."""
+    z = [wave.xr.coords["z"] for wave in waves]
+    units = {str(coord.attrs.get("units", "")).strip() for coord in z}
+    if len(units) == 1 and not units & {"", "index"}:
+        return _set_coords(data, "z", np.concatenate([coord.values for coord in z]))
+    if all(dims_of(wave).ndims == 2 for wave in waves):
+        return _set_coords(data, "z", np.arange(len(waves)), "" if len(units) > 1 else None)
+    return data
 
 
 @operation("Concatenate", summary='Concatenate [/O/NP[=dim]/KILL] {w1, w2, …} or "w1;w2;", dest')
@@ -638,7 +695,8 @@ def op_concatenate(runtime, cursor, name) -> None:
         shapes = [a.shape for a in arrays]
         alike = all(s == shapes[0] for s in shapes)
         if alike and len(shapes[0]) < 4 and "NP" not in flags:
-            result = np.stack(arrays, axis=len(shapes[0]))
+            dim = len(shapes[0])
+            result = np.stack(arrays, axis=dim)
         else:
             shared = 0
             low = min(len(s) for s in shapes)
@@ -646,12 +704,15 @@ def op_concatenate(runtime, cursor, name) -> None:
                 shared += 1
             if alike and "NP" in flags:  # longer along the last dimension, no new one
                 shared -= 1
-            pieces = [np.reshape(a, a.shape[:shared] + (-1,), order="F") for a in arrays]
-            result = np.concatenate(pieces, axis=shared)
+            dim = shared
+            pieces = [np.reshape(a, a.shape[:dim] + (-1,), order="F") for a in arrays]
+            result = np.concatenate(pieces, axis=dim)
     if result.ndim > 4:
         raise IgorError("Concatenate: the result would have more than four dimensions")
     template = waves[0].xr
     data = _with_values(template, result)
+    if dim == 2 and any(dims_of(wave).ndims == 2 for wave in waves):
+        data = _own_layer_values(data, waves)
     runtime.create_wave(folder, dest_name, data, overwrite=True)
     if "KILL" in flags:
         for item in sources:
@@ -886,16 +947,28 @@ def _split_destination_folder(runtime, path: str) -> str:
 # -------------------------------------------------------------- analysis
 
 
-def _x_axis(dims: Dims, dim: int, xwave, point_scaling: bool) -> np.ndarray:
-    size = dims.sizes[dim]
+def _x_axis(dims: Dims, dim: int, xwave, point_scaling: bool, *, edges: bool = False) -> np.ndarray:
+    """The X of every point of a dimension, or with dim -1 of the whole wave
+    as 1D. ``edges``: an X wave of one point more has the bins' edges."""
+    size = dims.sizes[dim] if dim >= 0 else math.prod(dims.sizes)
     if point_scaling:
         return np.arange(size, dtype=np.float64)
     if xwave is not None:
         xs = np.asarray(xwave.values, dtype=np.float64).ravel()
         if xs.size < size:
             raise IgorError("the X wave has fewer points than the data")
-        return xs[:size]
+        return xs if edges and xs.size == size + 1 else xs[:size]
+    if dim < 0:
+        offset, delta = dims.scaling(0)
+        return offset + delta * np.arange(size)
     return dims.coords(dim)
+
+
+def _calculus_dim(flags, dims: Dims) -> int:
+    """Rows without /DIM; -1 for /DIM=-1, the whole wave as 1D, where that
+    is something else."""
+    dim = _dim_flag(flags, 0)
+    return 0 if dim < 0 and dims.ndims == 1 else dim
 
 
 def _calculus_jobs(runtime, cursor):
@@ -921,17 +994,16 @@ def op_differentiate(runtime, cursor, name) -> None:
         wave = runtime.read(item)
         data = wave.xr
         dims = Dims(data)
-        dim = max(_dim_flag(flags, 0), 0)
+        dim = _calculus_dim(flags, dims)
         if dim >= dims.ndims:
             raise IgorError(f"{name.capitalize()}: '{item.name}' has no dimension {dim}")
         xs = _x_axis(dims, dim, runtime.read(xitem) if xitem else None, "P" in flags)
-        values = np.asarray(data.values, dtype=np.float64)
+        axis = dims.axes[dim] if dim >= 0 else 0
 
-        axis = dims.axes[dim] if dim < dims.ndims else 0
-        y = np.moveaxis(values, axis, -1)
-        if y.shape[-1] < 2:
-            result = np.zeros_like(values)
-        else:
+        def derivative(values):
+            y = np.moveaxis(values, axis, -1)
+            if y.shape[-1] < 2:
+                return np.zeros_like(values)
             with np.errstate(all="ignore"):
                 if method in (1, 2):
                     d = np.diff(y, axis=-1) / np.diff(xs)
@@ -939,10 +1011,12 @@ def op_differentiate(runtime, cursor, name) -> None:
                     d = np.concatenate([d, edge] if method == 1 else [edge, d], axis=-1)
                 else:
                     d = np.gradient(y, xs, axis=-1, edge_order=1)
-            result = np.moveaxis(d, -1, axis)
+            return np.moveaxis(d, -1, axis)
+
+        result = _by_part(derivative, data.values, whole=dim < 0)
         out_dtype = np.asarray(wave.values).dtype if dest is None else _result_dtype(np.asarray(wave.values).dtype)
         new = data.copy(deep=False, data=cast_to(result, out_dtype))
-        if end_points == 1 and dims.sizes[dim] > 1:
+        if end_points == 1 and dim >= 0 and dims.sizes[dim] > 1:
             drop = {0: [0, -1], 1: [-1], 2: [0]}[method]
             keep = np.delete(np.arange(dims.sizes[dim]), [d % dims.sizes[dim] for d in drop])
             new = new.isel({dims.name(dim): keep})
@@ -957,27 +1031,31 @@ def op_integrate(runtime, cursor, name) -> None:
         wave = runtime.read(item)
         data = wave.xr
         dims = Dims(data)
-        dim = max(_dim_flag(flags, 0), 0)
+        dim = _calculus_dim(flags, dims)
         if dim >= dims.ndims:
             raise IgorError(f"{name.capitalize()}: '{item.name}' has no dimension {dim}")
-        xs = _x_axis(dims, dim, runtime.read(xitem) if xitem else None, "P" in flags)
-        values = np.asarray(data.values, dtype=np.float64)
-        steps = np.diff(xs) if xs.size > 1 else np.array([dims.scaling(dim)[1]])
+        if dim < 0 and method == 2:
+            raise IgorError("Integrate/METH=2 adds a point: give the dimension with /DIM=0 to 3")
+        xs = _x_axis(dims, dim, runtime.read(xitem) if xitem else None, "P" in flags, edges=True)
+        steps = np.diff(xs) if xs.size > 1 else np.array([dims.scaling(max(dim, 0))[1]])
         step0 = steps[0] if steps.size else 1.0
+        axis = dims.axes[dim] if dim >= 0 else 0
 
-        axis = dims.axes[dim]
-        y = np.moveaxis(values, axis, -1)
-        n = y.shape[-1]
-        widths = np.append(steps, steps[-1] if steps.size else step0)[:n]
-        if method == 1:
-            out = np.zeros(y.shape)
-            if n > 1:
-                out[..., 1:] = np.cumsum(0.5 * steps[: n - 1] * (y[..., :-1] + y[..., 1:]), axis=-1)
-        elif method == 2:
-            out = np.concatenate([np.zeros(y.shape[:-1] + (1,)), np.cumsum(widths * y, axis=-1)], axis=-1)
-        else:
-            out = np.cumsum(widths * y, axis=-1)
-        result = np.moveaxis(out, -1, axis)
+        def integral(values):
+            y = np.moveaxis(values, axis, -1)
+            n = y.shape[-1]
+            widths = np.append(steps, steps[-1] if steps.size else step0)[:n]
+            if method == 1:
+                out = np.zeros(y.shape)
+                if n > 1:
+                    out[..., 1:] = np.cumsum(0.5 * steps[: n - 1] * (y[..., :-1] + y[..., 1:]), axis=-1)
+            elif method == 2:
+                out = np.concatenate([np.zeros(y.shape[:-1] + (1,)), np.cumsum(widths * y, axis=-1)], axis=-1)
+            else:
+                out = np.cumsum(widths * y, axis=-1)
+            return np.moveaxis(out, -1, axis)
+
+        result = _by_part(integral, data.values, whole=dim < 0)
         out_dtype = np.asarray(wave.values).dtype if dest is None else _result_dtype(np.asarray(wave.values).dtype)
         result = cast_to(result, out_dtype)
         if method == 2:
@@ -1151,12 +1229,12 @@ def op_smooth(runtime, cursor, name) -> None:
                 return _binomial(y, passes, mode)
 
         if dim < 0 or dims.ndims == 1:
-            result = one(values.ravel()).reshape(values.shape)
+            result = _by_part(one, values, whole=True)
         else:
             if dim >= dims.ndims:
                 raise IgorError(f"Smooth: '{item.name}' has no dimension {dim}")
             axis = dims.axes[dim]
-            result = np.moveaxis(one(np.moveaxis(values, axis, -1)), -1, axis)
+            result = _by_part(lambda y: np.moveaxis(one(np.moveaxis(y, axis, -1)), -1, axis), values)
         _store(runtime, item, data.copy(deep=False, data=cast_to(result, values.dtype)))
 
 
@@ -1545,7 +1623,7 @@ def _roi_mask(runtime, cursor, flags, image_shape_yx) -> np.ndarray | None:
     return None
 
 
-@operation("ImageStats", summary="ImageStats [/P=layer /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image", flags="RECT")
+@operation("ImageStats", summary="ImageStats [/P=layer /C=chunk /R=roiWave /G={p0,p1,q0,q1} /BEAM /M=1] image", flags="RECT")
 def op_imagestats(runtime, cursor, name) -> None:
     flags = cursor.flags()
     item = cursor.wave()
@@ -1554,8 +1632,14 @@ def op_imagestats(runtime, cursor, name) -> None:
     data = wave.xr
     dims = Dims(data)
     if dims.ndims < 2:
-        raise IgorError("ImageStats: needs a 2D or 3D wave")
-    values = np.asarray(data.values, dtype=np.float64)
+        raise IgorError("ImageStats: needs a 2D, 3D or 4D wave")
+    values = np.asarray(data.values)
+    if values.ndim == 4:  # one chunk, the first without /C, as in Igor
+        chunk = int(flags.number("C", 0))
+        if not 0 <= chunk < values.shape[0]:
+            raise IgorError(f"ImageStats: '{item.name}' has no chunk {chunk}")
+        values = values[chunk]
+    values = np.asarray(values, dtype=np.float64)
     if values.ndim == 2:
         values = values[np.newaxis]
     mask = _roi_mask(runtime, cursor, flags, values.shape[1:])
@@ -1662,10 +1746,17 @@ def op_imagetransform(runtime, cursor, name) -> None:
         if igor.ndim != 3:
             raise IgorError(f"ImageTransform {keyword}: needs a 3D wave")
 
-    def in_place(values, dim: int | None = None, order=None) -> None:
+    def point(number: float, dim: int) -> int:
+        """A row, column or layer there is (-1 would be the last one)."""
+        if not 0 <= int(number) < igor.shape[dim]:
+            raise IgorError(f"ImageTransform: '{item.name}' has no {('row', 'column', 'layer')[dim]} {int(number)}")
+        return int(number)
+
+    def in_place(values, dim: int | None = None, order=None, places=()) -> None:
         """Into the wave itself; ``dim`` and ``order`` when layers or chunks
-        changed places (_follow_layers)."""
-        new = _with_values(data, values)
+        changed places (_follow_layers), ``places`` when some were taken out
+        or put in (_own_coords)."""
+        new = _own_coords(data, _with_values(data, values), dim or 0, places)
         _store(runtime, item, new if dim is None else _follow_layers(data, new, dim, order))
 
     def chunk_index(count: int, *, insert: bool = False) -> int:
@@ -1707,7 +1798,10 @@ def op_imagetransform(runtime, cursor, name) -> None:
         stack = igor if igor.ndim == 4 else igor[:, :, :, np.newaxis]
         index = chunk_index(stack.shape[3], insert=True)
         chunk = chunk_data(stack.dtype)
-        in_place(np.concatenate([stack[..., :index], chunk[..., np.newaxis], stack[..., index:]], axis=3), 3)
+        in_place(
+            np.concatenate([stack[..., :index], chunk[..., np.newaxis], stack[..., index:]], axis=3), 3,
+            places=_places_with_new(stack.shape[3], index, 1),
+        )
     elif key == "getplane":
         _new_wave(runtime, "M_ImagePlane", layer_of(plane), data, (0, 1))
     elif key == "getbeam":
@@ -1715,13 +1809,13 @@ def op_imagetransform(runtime, cursor, name) -> None:
         beam = flags.numbers("BEAM")
         if not beam or len(beam) != 2:
             raise IgorError("ImageTransform getBeam: use /BEAM={row, column}")
-        row, column = int(beam[0]), int(beam[1])
+        row, column = point(beam[0], 0), point(beam[1], 1)
         _new_wave(runtime, "W_Beam", igor[row, column, :], data, (2,))
     elif key == "getrow":
-        row = int(flags.number("G", 0))
+        row = point(flags.number("G", 0), 0)
         _new_wave(runtime, "W_ExtractedRow", layer_of(plane)[row, :], data, (1,))
     elif key == "getcol":
-        column = int(flags.number("G", 0))
+        column = point(flags.number("G", 0), 1)
         _new_wave(runtime, "W_ExtractedCol", layer_of(plane)[:, column], data, (0,))
     elif key == "sumplanes":
         need_3d()
@@ -1751,14 +1845,14 @@ def op_imagetransform(runtime, cursor, name) -> None:
     elif key == "fliprows":
         flipped = igor.copy()
         if igor.ndim == 3 and "P" in flags:
-            flipped[:, :, plane] = igor[::-1, :, plane]
+            flipped[:, :, plane] = layer_of(plane)[::-1]
         else:
             flipped = igor[::-1]
         in_place(flipped)
     elif key == "flipcols":
         flipped = igor.copy()
         if igor.ndim == 3 and "P" in flags:
-            flipped[:, :, plane] = igor[:, ::-1, plane]
+            flipped[:, :, plane] = layer_of(plane)[:, ::-1]
         else:
             flipped = igor[:, ::-1]
         in_place(flipped)
@@ -1767,17 +1861,19 @@ def op_imagetransform(runtime, cursor, name) -> None:
         in_place(igor[:, :, ::-1], 2, list(range(igor.shape[2]))[::-1])
     elif key == "removezplane":
         need_3d()
+        point(plane, 2)
         count = int(flags.number("NP", 1))
         left = np.delete(np.arange(igor.shape[2]), np.arange(plane, min(plane + count, igor.shape[2])))
         kept = igor[:, :, left]
         if "O" in flags:
-            in_place(kept, 2, left.tolist())
+            in_place(kept, 2, left.tolist(), left)
         else:
             _new_wave(runtime, "M_ReducedWave", kept, data, (0, 1))
     elif key == "transposevol":
         need_3d()
         mode = int(flags.number("G", 1))
-        orders = {1: (0, 2, 1), 2: (2, 1, 0), 3: (1, 2, 0), 4: (2, 0, 1), 5: (1, 0, 2)}
+        # Igor's table: w[p][r][q], w[r][p][q], w[r][q][p], w[q][r][p], w[q][p][r].
+        orders = {1: (0, 2, 1), 2: (1, 2, 0), 3: (2, 1, 0), 4: (2, 0, 1), 5: (1, 0, 2)}
         if mode not in orders:
             raise IgorError("ImageTransform transposeVol: /G=1 to 5")
         _new_wave(runtime, "M_VolumeTranspose", np.transpose(igor, orders[mode]), data, orders[mode])
@@ -1790,11 +1886,29 @@ def op_imagetransform(runtime, cursor, name) -> None:
         )
 
 
+def _fill_nans(image: np.ndarray, size: int) -> np.ndarray:
+    """One pass of NaNZapMedian: each NaN with a number among the ``size`` x
+    ``size`` pixels around it becomes the median of those numbers."""
+    from numpy.lib.stride_tricks import sliding_window_view
+    from scipy import ndimage
+
+    missing = np.isnan(image)
+    rows, columns = np.nonzero(missing & ndimage.maximum_filter(~missing, size, mode="nearest"))
+    before = size // 2
+    windows = sliding_window_view(np.pad(image, (before, size - 1 - before), mode="edge"), (size, size))
+    filled = image.copy()
+    step = max(1, (1 << 22) // size**2)  # a few million values at a time
+    for start in range(0, rows.size, step):
+        part = rows[start : start + step], columns[start : start + step]
+        filled[part] = np.nanmedian(windows[part].reshape(-1, size**2), axis=1)
+    return filled
+
+
 @operation("MatrixFilter", "ImageFilter", summary="MatrixFilter [/N=n /P=passes] avg|gauss|median|min|max|sharpen|point|FindEdges image")
 def op_matrixfilter(runtime, cursor, name) -> None:
     from scipy import ndimage
 
-    from pyathina.image_operations import igor_gauss_weights
+    from pyathina.image_operations import igor_gauss_weights, median_filter
 
     flags = cursor.flags()
     method = cursor.word("a filter (avg, gauss, median, min, max, …)").casefold()
@@ -1814,8 +1928,7 @@ def op_matrixfilter(runtime, cursor, name) -> None:
     images = values.astype(np.float64)
     if images.ndim == 1:
         raise IgorError(f"{name}: needs an image")
-    if images.ndim == 2:
-        images = images[np.newaxis]
+    images = images.reshape(math.prod(images.shape[:-2]), *images.shape[-2:])  # the layers of every chunk
 
     def one(image):
         if method == "avg":
@@ -1826,7 +1939,10 @@ def op_matrixfilter(runtime, cursor, name) -> None:
             out = ndimage.correlate1d(image, kernel, axis=0, mode="nearest")
             return ndimage.correlate1d(out, kernel, axis=1, mode="nearest")
         if method == "median":
-            return ndimage.median_filter(image, size, mode="nearest")
+            try:
+                return median_filter(image, size)
+            except ValueError as error:  # its table would not fit in memory
+                raise IgorError(f"{name}: {error}") from None
         if method == "min":
             return ndimage.minimum_filter(image, size, mode="nearest")
         if method == "max":
@@ -1841,15 +1957,22 @@ def op_matrixfilter(runtime, cursor, name) -> None:
         if method == "findedges":
             return np.hypot(ndimage.sobel(image, 0, mode="nearest"), ndimage.sobel(image, 1, mode="nearest"))
         if method == "nanzapmedian":
-            filled = ndimage.generic_filter(image, np.nanmedian, size=size, mode="nearest")
-            return np.where(np.isnan(image), filled, image)
+            return _fill_nans(image, size)
         raise IgorError(f"{name} {method} is not available in athina")
 
     result = images.copy()
     for index in range(images.shape[0]):
         image = images[index]
-        for _ in range(max(passes, 1)):
-            image = one(image)
+        if method == "nanzapmedian" and "P" not in flags:
+            # Igor: "automatically cycles through matrix until all NaNs are
+            # gone" (or none can be filled: an image of NaNs stays one).
+            left = math.inf
+            while np.count_nonzero(np.isnan(image)) < left:
+                left = np.count_nonzero(np.isnan(image))
+                image = one(image)
+        else:
+            for _ in range(max(passes, 1)):
+                image = one(image)
         result[index] = image
     result = result.reshape(values.shape)
     _store(runtime, item, data.copy(deep=False, data=cast_to(result, values.dtype)))
@@ -2536,7 +2659,7 @@ def op_matrixop(runtime, cursor, name) -> None:
     expression = igor_matrixop.parse(cursor)
     cursor.end()
     existing = runtime.find_wave(dest_name, folder, alias=False)
-    if existing is not None and "O" not in flags and dest_name.casefold() not in _refs(expression):
+    if existing is not None and "O" not in flags:
         raise IgorError(f"MatrixOp: '{dest_name}' already exists (use /O)")
     value = igor_matrixop.evaluate(runtime, expression, Ctx(cursor.ctx.folder_id))
     array = igor_matrixop.result(value, keep_dims="KCLS" in flags)
@@ -2558,27 +2681,6 @@ def op_matrixop(runtime, cursor, name) -> None:
         if template is not None:
             data = template.xr.copy(deep=True, data=array.reshape(template.xr.shape))
     runtime.create_wave(folder, dest_name, data, overwrite=True)
-
-
-def _refs(node) -> set:
-    names = set()
-
-    def visit(current):
-        if isinstance(current, Ref):
-            names.add(current.name.casefold())
-        for value in getattr(current, "__dict__", {}).values():
-            if isinstance(value, list):
-                for entry in value:
-                    if isinstance(entry, Span):
-                        for part in (entry.start, entry.end, entry.step):
-                            visit(part)
-                    else:
-                        visit(entry)
-            elif hasattr(value, "__dict__") and not isinstance(value, (str, float)):
-                visit(value)
-
-    visit(node)
-    return names
 
 
 @operation("FastOp", "MultiThread", summary="FastOp dest = expr; MultiThread dest = expr (same as the assignment)")
@@ -3016,6 +3118,8 @@ def op_newdatafolder(runtime, cursor, name) -> None:
 @operation("KillDataFolder", summary="KillDataFolder [/Z] path")
 def op_killdatafolder(runtime, cursor, name) -> None:
     flags = cursor.flags()
+    if cursor.at_end():  # no path would be the current folder: at root, everything
+        raise IgorError("KillDataFolder: give the data folder to remove")
     text = cursor.folder()
     cursor.end()
     try:
@@ -3031,14 +3135,15 @@ def op_killdatafolder(runtime, cursor, name) -> None:
         for item in items:
             removed = runtime.session.remove(item)
             runtime.console._transaction.append(("remove", removed))
-        for child in list(experiment.folders(folder)):
-            current = experiment.current_folder_id
-            folders, removed_items = experiment.remove_folder(child.folder_id)
-            runtime.console._transaction.append(("folder_remove", folders, removed_items, current))
+        killed = [child.folder_id for child in experiment.folders(folder)]
     else:
+        killed = [folder]
+    for folder_id in killed:
         current = experiment.current_folder_id
-        folders, removed_items = experiment.remove_folder(folder)
+        folders, removed_items = experiment.remove_folder(folder_id)
         runtime.console._transaction.append(("folder_remove", folders, removed_items, current))
+        for item in removed_items:
+            runtime.session._notify_changed(item)  # its windows close, as after KillWaves
     dict.__setitem__(runtime.variables, "V_flag", 0.0)
     runtime.session._notify_changed(None)
 
@@ -3064,20 +3169,14 @@ def op_execute(runtime, cursor, name) -> None:
     try:
         if runtime.execute_depth > 20:
             raise IgorError("Execute: too deeply nested")
+        error = None
         for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-            if not line.strip():
-                continue
-            from pyathina.igor_syntax import parse_line
-
-            try:
-                statements = parse_line(line, runtime.operations.keys())
-                for statement in statements:
-                    runtime.execute(statement)
-            except IgorError:
-                if "Z" in flags:
-                    dict.__setitem__(runtime.variables, "V_flag", 1.0)
-                    return
-                raise
+            if error is None and line.strip():
+                error = runtime.run_line(line)
+        if "Z" in flags:
+            dict.__setitem__(runtime.variables, "V_flag", 0.0 if error is None else 1.0)
+        elif error is not None:
+            raise error
     finally:
         runtime.execute_depth -= 1
 

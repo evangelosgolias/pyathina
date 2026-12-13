@@ -16,13 +16,21 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QInputDialog, QMessageBox
+from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox
 
 from pyathina import chunks
 from pyathina.console_lines import moves_nothing
+from pyathina.domain_polar import DomainPolarDialog
 from pyathina.image_frame import Frame, image_fov_rotation, image_frame, reversed_axes, turn_left
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
-from pyathina.image_operations import bin_stack, resample_stack, rotate_image_from_metadata, rotate_stack
+from pyathina.image_operations import (
+    bin_stack,
+    normalize_stack_by_image,
+    normalize_stack_by_stack,
+    resample_stack,
+    rotate_image_from_metadata,
+    rotate_stack,
+)
 from pyathina.models import ImageStack
 from pyathina.repeat_processing import run_step
 from pyathina.scripting import PyAthinaSession
@@ -316,6 +324,135 @@ class FrameWindowTests(MainWindowTestCase):
         self.front(pile)
         self.window.unpack_active_stack_to_sources()
         np.testing.assert_array_equal(self.window.experiment.get(b.item_id).stack.data, 10.0 * two.data)
+
+    def test_a_second_dataset_whose_axes_run_the_other_way_is_compared_as_seen(self) -> None:
+        # Its rows were paired by their number: an image over itself was not 1.
+        one = stack(LAB + 1.0, "one")
+        array = one.data_array.isel(x=slice(None, None, -1), y=slice(None, None, -1)) * 2.0
+        a, b = self.add(LAB + 1.0, "one"), self.add(LAB, "two")
+        self.window.experiment.update_stack(b.item_id, ImageStack.from_xarray(array, name="two"), update_name=False)
+        self.assertEqual(b.stack.y_coords[0], a.stack.y_coords[-1])
+        np.testing.assert_allclose(normalize_stack_by_image(a.stack, b.stack).data, 0.5)
+        np.testing.assert_allclose(normalize_stack_by_image(b.stack, a.stack).data, 2.0)
+        for layers in (None, 0, (0, 0)):
+            np.testing.assert_allclose(normalize_stack_by_stack(a.stack, b.stack, layers=layers).data, 0.5)
+        # I₀ from an image: −ln(1/2) everywhere.
+        self.front(a)
+        panel = self.window.processing
+        panel.cmb_stxm_i0.setCurrentIndex(panel.cmb_stxm_i0.findData("dataset"))
+        panel._fill_stxm_datasets()
+        panel.cmb_stxm_i0_dataset.setCurrentIndex(panel.cmb_stxm_i0_dataset.findData(b.item_id))
+        [density] = self.made(self.window.stxm_optical_density)
+        np.testing.assert_allclose(density.stack.data, np.log(2.0), rtol=1e-6)
+        # A polar plot with the image's 1 and 2 as degrees, and twice as much
+        # as radii.
+        def choose(dialog):
+            for combo, item in ((dialog.cmb_angle, a), (dialog.cmb_radius, b)):
+                combo.setCurrentIndex(combo.findData(item.item_id))
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(DomainPolarDialog, "exec", choose):
+            self.window.make_domain_polar_plot()
+        profile = self.window.domain_polar_windows[-1].profile
+        radii = [profile.base_radius[np.argmin(np.abs(profile.base_theta_degrees - angle))] for angle in (1.5, 2.5)]
+        np.testing.assert_allclose(radii, [2.0, 4.0])
+
+    def scan(self, z, units="eV", name="scan"):
+        """A stack whose layers hold their own energy, above 700 eV."""
+        z = np.asarray(z, dtype=float)
+        result = stack(z[:, None, None] - 690.0 + np.zeros((z.size, 4, 5)), name)
+        result.data_array = result.data_array.assign_coords(z=("z", z, {"units": units}))
+        return self.window.experiment.get(
+            self.window.add_stack_to_experiment(ImageStack.from_xarray(result.data_array, name=name))
+        )
+
+    def test_scans_in_opposite_directions_are_paired_by_energy(self) -> None:
+        # One scan up, the other down: their layers were paired by number.
+        up, down = self.scan([700, 701, 703]), self.scan([703, 701, 700])
+        for one, two in ((up, down), (down, up)):
+            ones = np.ones((3, 4, 5))
+            np.testing.assert_allclose(calculate_xmcd_stack(one.stack, two.stack).data, 0.0)
+            np.testing.assert_allclose(
+                calculate_image_expression_stack(one.stack, two.stack, expression="w1/w2").data, ones
+            )
+            np.testing.assert_allclose(normalize_stack_by_stack(one.stack, two.stack).data, ones)
+            four = chunks.combine_stacks([one.stack, two.stack], name="four")
+            np.testing.assert_array_equal(four.z_coords, one.stack.z_coords)
+            np.testing.assert_array_equal(four.data[0], four.data[1])
+            # A reference layer is the one with that number.
+            first = two.stack.data[0, 0, 0]
+            np.testing.assert_allclose(
+                normalize_stack_by_stack(one.stack, two.stack, layers=0).data, one.stack.data / first
+            )
+        self.front(up)
+        panel = self.window.processing
+        panel.cmb_stxm_i0.setCurrentIndex(panel.cmb_stxm_i0.findData("dataset"))
+        panel._fill_stxm_datasets()
+        panel.cmb_stxm_i0_dataset.setCurrentIndex(panel.cmb_stxm_i0_dataset.findData(down.item_id))
+        [density] = self.made(self.window.stxm_optical_density)
+        np.testing.assert_allclose(density.stack.data, 0.0, atol=1e-7)
+        energies = np.array([703.0, 701.0, 700.0])
+        curve = self.window.experiment.add_profile(
+            xr.DataArray(energies - 690.0, dims="energy", coords={"energy": ("energy", energies, {"units": "eV"})}),
+            name="down", kind="z profile",
+        )
+        column = self.window.experiment.get(self.window.add_stack_to_experiment(
+            ImageStack.from_xarray(down.stack.data_array[:, :1, :1], name="column")
+        ))
+        for line in (curve, column):
+            self.front(up)
+            with patch.object(self.window, "_selected_single_reference_item", return_value=line):
+                [normalised] = self.made(self.window.normalize_active_stack_by_line)
+            np.testing.assert_allclose(normalised.stack.data, 1.0)
+
+    def test_other_layers_are_paired_by_number(self) -> None:
+        # Layers that only have numbers: Flip stack turned one to match the
+        # other. Also another unit, energies that go up and down again, and
+        # energies of another edge.
+        up = self.scan([700, 701, 703])
+        for one, two in (
+            (self.scan([0, 1, 2], "index"), self.scan([2, 1, 0], "index")),
+            (self.scan([0, 1, 2], "index"), self.scan([703, 701, 700])),
+            (up, self.scan([703, 700, 701])),
+            (up, self.scan([703, 701, 701])),
+            (up, self.scan([700, 701, 703])),
+            (up, self.scan([702, 704, 705])),
+            (up, self.scan([853, 851, 850])),
+        ):
+            for result in (
+                calculate_image_expression_stack(one.stack, two.stack, expression="w2").data,
+                chunks.combine_stacks([one.stack, two.stack], name="four").data[1],
+                one.stack.data / normalize_stack_by_stack(one.stack, two.stack).data,
+            ):
+                np.testing.assert_allclose(result, two.stack.data)
+
+    def test_a_preview_turned_before_it_is_saved(self) -> None:
+        # The steps made on the preview came before its XMC(L)D in the
+        # history, and the image was taken for one as the camera took it
+        # (2026-12-13).
+        plus = self.add(1.0 + TAKEN, "plus", FoVRot=0.0)
+        minus = self.add(1.0 - TAKEN, "minus", FoVRot=0.0)
+        with patch.object(self.window, "_select_xmcd_sources", return_value=(plus, minus)):
+            self.window.open_interactive_xmcd()
+        [window] = self.window.interactive_xmcd_windows
+        self.window._set_active_window(window.item_id, window)
+        with patch.object(QInputDialog, "getItem", return_value=("YXZ", True)):
+            self.window.rotate_active_axes()
+        # The statistics of w1 are of all its pixels still; an area on the
+        # turned preview is another place on w1 and w2.
+        self.assertEqual([window.statistics()[name]["count"] for name in ("w1", "w2_scaled", "xmcd")], [TAKEN.size] * 3)
+        self.assertAlmostEqual(window.statistics()["w1"]["mean"], 1.0 + TAKEN.mean())
+        window.viewer.set_selection_geometry({"type": "rectangle", "bounds": [-0.5, -0.5, 2.0, 3.0]})
+        stats = window.statistics()
+        self.assertEqual([stats[name]["count"] for name in ("w1", "w2_scaled", "xmcd")], [0, 0, 6])
+        window.viewer.remove_area_selection()
+        [saved] = self.made(window.save_requested.emit)
+        window.close()
+        np.testing.assert_array_equal(saved.stack.data, TAKEN.transpose(0, 2, 1))
+        attrs = saved.stack.data_array.attrs
+        self.assertEqual([record["operation"] for record in attrs[HISTORY]], ["interactive_xmcd", "rotate_axes"])
+        self.assertEqual(attrs["ListOfOperations"], ["calculate_xmcd_stack", "rotate_axes"])
+        self.assertLeadsToTheLab(saved)
 
     # ----------------------------------------------------------- other steps
     def test_images_added_to_a_stack(self) -> None:
