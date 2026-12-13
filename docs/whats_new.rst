@@ -7,8 +7,8 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
-Next release
-------------
+1.34.1 — 14 December 2026
+-------------------------
 
 This release repairs what a search through all of athina found, by using it at
 random and by reading its code part by part. Under each heading, what changes
