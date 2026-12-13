@@ -341,7 +341,8 @@ class ImportWindowTests(MainWindowTestCase):
 
             self.window.workspace.file_tree.doubleClicked.emit(index)
 
-            self.assertEqual(requested, [[str(image_file)]])
+            # The file tree writes C:/ and whole names on Windows.
+            self.assertEqual([[Path(path).resolve() for path in paths] for paths in requested], [[image_file.resolve()]])
 
     def test_loader_back_forward_and_up_navigate_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -477,13 +478,13 @@ class ImportWindowTests(MainWindowTestCase):
 
             # Neither Select all nor a double-click loads it.
             workspace.file_tree.selectAll()
-            self.assertEqual(workspace._selected_paths(), [str(data)])
+            self.assertEqual([Path(path) for path in workspace._selected_paths()], [data])
             requested: list = []
             workspace.load_paths_requested.connect(requested.append)
             workspace._load_double_clicked_file(other_index)
             self.assertEqual(requested, [])
             workspace._load_double_clicked_file(data_index)
-            self.assertEqual(requested, [[str(data)]])
+            self.assertEqual([[Path(path) for path in paths] for paths in requested], [[data]])
 
     def test_import_list_offers_pictures_in_any_letter_case(self) -> None:
         workspace = self.window.workspace

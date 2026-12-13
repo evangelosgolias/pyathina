@@ -10,9 +10,9 @@ autosave folder, in the state athina's windows put a process in (see
 :func:`run_module`). The run passes when every module does; the failing
 modules' whole output is printed.
 
-``python -m unittest discover -s tests``, which GitHub Actions runs, stays
-the reference: there all modules share one process, whose state the
-modules before change for the ones after.
+``python -m unittest discover -s tests``, which GitHub Actions runs on
+Linux, stays the reference: there all modules share one process, whose state
+the modules before change for the ones after. On Windows it runs this.
 """
 
 from __future__ import annotations
@@ -104,13 +104,18 @@ def _signal_group(process: subprocess.Popen, number: int) -> None:
         pass
 
 
-def run(module: str, runs: Runs, timeout: float) -> tuple[str, int | None, str, float]:
+def run(
+    module: str, runs: Runs, timeout: float, platform: str = "offscreen"
+) -> tuple[str, int | None, str, float]:
     """``(module, exit code, output, seconds)``; the exit code is None for
     a module stopped (timed out or interrupted)."""
     if runs.stopped.is_set():
         return module, None, "not run: interrupted", 0.0
     env = dict(os.environ)
-    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["QT_QPA_PLATFORM"] = platform
+    if os.name == "nt":
+        # Offscreen Qt has no fonts there by itself: every letter is a box.
+        env.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
     with tempfile.TemporaryDirectory(prefix="pyathina-test-") as folder:
         # Each module its own settings: a module that does not isolate
         # itself (in discover, another module's import did) never reaches
@@ -143,7 +148,7 @@ def run(module: str, runs: Runs, timeout: float) -> tuple[str, int | None, str, 
                 runs.processes.discard(process)
         if runs.stopped.is_set() and code is not None and code < 0:
             code, note = None, "\nstopped: interrupted"
-        text = output.decode("utf-8", errors="replace") + note
+        text = output.decode("utf-8", errors="replace").replace("\r\n", "\n") + note
         return module, code, text, time.perf_counter() - started
 
 
@@ -178,6 +183,18 @@ def describe(code: int | None, output: str) -> str:
     return f"exit {code}"
 
 
+def show_on_github(module: str, code: int | None, output: str) -> None:
+    """On GitHub Actions: a failing module on the page of the run too (an
+    annotation), which anyone can read; its log takes a sign-in."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    lines = [line for line in output.splitlines() if line.strip() and not line.startswith("This plugin does not support")]
+    text = "\n".join(lines)[-3800:]  # GitHub keeps 4096 characters of it
+    for character, written in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+        text = text.replace(character, written)
+    print(f"::error title={module} {describe(code, output)}::{text}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("modules", nargs="*", help="test modules, as tests.test_4d (default: all)")
@@ -187,13 +204,17 @@ def main(argv: list[str] | None = None) -> int:
         help="modules run at a time",
     )
     parser.add_argument("--timeout", type=float, default=TIMEOUT_S, help="seconds a module may take")
+    parser.add_argument(
+        "--platform", default="offscreen",
+        help="Qt's platform (default: offscreen; the system's own, as windows, shows every window)",
+    )
     options = parser.parse_args(argv)
     names = options.modules or modules()
     runs = Runs()
     started = time.perf_counter()
     pool = ThreadPoolExecutor(max_workers=max(1, options.jobs))
     try:
-        results = list(pool.map(lambda name: run(name, runs, options.timeout), names))
+        results = list(pool.map(lambda name: run(name, runs, options.timeout, options.platform), names))
     except KeyboardInterrupt:
         runs.stop_all()
         pool.shutdown(wait=True, cancel_futures=True)
@@ -204,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     for module, code, output, _seconds in failed:
         print(f"===== {module}: {describe(code, output)}")
         print(output.rstrip())
+        show_on_github(module, code, output)
     total = sum(ran(output) for _module, _code, output, _seconds in results)
     print(
         f"Ran {total} tests in {len(names)} modules, {options.jobs} at a time, "

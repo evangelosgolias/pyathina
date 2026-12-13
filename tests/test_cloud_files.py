@@ -55,7 +55,7 @@ class OnlineOnlyTests(unittest.TestCase):
         online = {"/d/b.dat", "/d/c.dat"}
         with patch(
             "pyathina.cloud_files.is_online_only",
-            side_effect=lambda path: str(path) in online,
+            side_effect=lambda path: Path(path).as_posix() in online,
         ):
             found = online_only_files(["/d/a.dat", "/d/c.dat", "/d/b.dat", "/d/c.dat"])
         self.assertEqual(found, [Path("/d/c.dat"), Path("/d/b.dat")])

@@ -1608,7 +1608,7 @@ class LiveProfileTests(MainWindowTestCase):
                 "item_id": source_id,
                 "name": "source",
                 "data_browser_path": "root/Profiles/source",
-                "system_path": "/source/run",
+                "system_path": str(Path("/source/run").resolve()),  # with the drive on Windows
             },
         )
         self.assertEqual(metadata["geometry"]["type"], "line_roi")
@@ -1954,7 +1954,7 @@ class LiveProfileTests(MainWindowTestCase):
         )
         self.assertEqual(
             plane_metadata["source"]["system_path"],
-            "/source/scan.dat",
+            str(Path("/source/scan.dat").resolve()),
         )
         self.assertNotIn("axes", plane_metadata["source"])
         self.assertNotIn("attrs", plane_metadata["source"])

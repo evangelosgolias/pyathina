@@ -86,7 +86,7 @@ class SettingsIsolationTests(unittest.TestCase):
         path = os.environ[SETTINGS_FILE_ENV]
         self.assertTrue(path.endswith(".ini"))
         settings = app_settings()
-        self.assertEqual(settings.fileName(), path)
+        self.assertEqual(Path(settings.fileName()), Path(path))  # Qt writes C:/ on Windows
         settings.setValue("tests/marker", "isolated")
         settings.sync()
         self.assertEqual(app_settings().value("tests/marker"), "isolated")

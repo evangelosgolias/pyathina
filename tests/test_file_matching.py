@@ -31,7 +31,7 @@ class FilenamePatternTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def names(self, paths) -> list[str]:
-        return [str(path.relative_to(self.root)) for path in paths]
+        return [path.relative_to(self.root).as_posix() for path in paths]
 
     def test_wildcards_case_and_natural_order(self) -> None:
         self.assertEqual(

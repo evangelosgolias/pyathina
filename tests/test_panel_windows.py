@@ -70,7 +70,11 @@ class ZoomTests(unittest.TestCase):
         # not become the size it fits to later (it filled the screen again).
         self.window.resize(300, 400)
         self.window.show()
-        QTest.qWait(20)
+        # The fit to the screen that follows holds the size until it is done.
+        for _ in range(250):
+            QTest.qWait(20)
+            if self.window._fit_generation and self.window.maximumWidth() > 10000:
+                break
         self.window.resize(320, 420)
         QTest.qWait(20)
         self.assertEqual(self.window._preferred_panel_size, QSize(320, 420))

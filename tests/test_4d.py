@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import struct
 import tempfile
@@ -178,6 +179,7 @@ class FileTests(unittest.TestCase):
     def tearDown(self) -> None:
         os.environ.clear()
         os.environ.update(self._environment)
+        gc.collect()  # Windows deletes no file that is in use
         self._directory.cleanup()
 
     def test_hdf5_in_memory_and_on_demand(self) -> None:
@@ -198,7 +200,11 @@ class FileTests(unittest.TestCase):
                 self.assertFalse(stack.data.flags.writeable)
                 self.assertEqual(stack.data.dtype, np.float32)
                 np.testing.assert_array_equal(stack.data, values)
-        # Converted copies are temporary files that are already deleted.
+        # Converted copies are temporary files: deleted at once, or with
+        # their data on Windows, which keeps a file that is in use.
+        if os.name == "nt":
+            del stack
+            gc.collect()
         self.assertEqual(sorted(p.name for p in self.directory.iterdir()), ["data.h5"])
 
     def test_on_demand_data_are_shared_not_copied(self) -> None:

@@ -638,6 +638,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
     def test_rows_fill_the_dialog(self) -> None:
         # On the Mac a form keeps rows at their size hint, and a check box at
         # the end of a row was cut there ("Show gric", "Anticlockwis").
+        from PyQt6.QtCore import QPoint
         from PyQt6.QtWidgets import QFormLayout
 
         dialog = self.open()
@@ -646,7 +647,8 @@ class ArrowMapWindowTests(MainWindowTestCase):
         for check in (dialog.chk_show_grid, dialog.chk_anticlockwise):
             row = check.parentWidget()
             self.assertLessEqual(check.geometry().right(), row.width())
-            self.assertGreater(row.width(), row.sizeHint().width())
+            edge = row.mapTo(dialog, QPoint(row.width(), 0)).x()
+            self.assertAlmostEqual(edge, dialog.contentsRect().right() - dialog.layout().contentsMargins().right(), delta=2)
 
     def test_save_export_copy_and_remove(self) -> None:
         dialog = self.open()

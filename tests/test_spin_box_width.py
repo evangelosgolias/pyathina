@@ -16,6 +16,7 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
+import numpy as np
 from PyQt6.QtCore import QRect
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
@@ -29,7 +30,9 @@ from PyQt6.QtWidgets import (
 )
 
 import pyathina
+from pyathina.models import ImageStack
 from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
+from pyathina.xmcd import InteractiveXMCDWindow
 
 
 class SideBySideArrows(QProxyStyle):
@@ -85,6 +88,23 @@ class SpinBoxWidthTests(unittest.TestCase):
                 self.assertEqual(spin.width(), 86, name)
             spin.setStyle(None)
             spin.deleteLater()
+
+    @unittest.skipUnless("windows11" in QStyleFactory.keys(), "the style of Windows only")
+    def test_the_drift_field_on_windows_11(self) -> None:
+        # In Qt's own style, not one made here: 1.33's field had no room.
+        before = self.app.style().objectName()
+        self.app.setStyle(QStyleFactory.create("windows11"))
+        self.addCleanup(lambda: self.app.setStyle(QStyleFactory.create(before)))
+        images = [ImageStack(np.full((1, 40, 50), value), name="w") for value in (1.0, 2.0)]
+        window = InteractiveXMCDWindow(*images, w1_name="w1", w2_name="w2")
+        self.addCleanup(window.close)
+        window.show()
+        for spin, value in ((window.spin_drift, 0.25), (window.spin_factor, 1.02)):
+            spin.setValue(value)
+            needed = spin.fontMetrics().horizontalAdvance(spin.text())
+            self.assertGreaterEqual(self.room(spin), needed + 4)  # and the cursor
+            spin.setFixedWidth(50)
+            self.assertLess(self.room(spin), needed)
 
     def test_a_field_without_arrows_stays_as_wide(self) -> None:
         spin = QSpinBox()

@@ -366,7 +366,7 @@ class PlatformTests(LauncherTestCase):
                 with self.subTest(argv0=first), mock.patch.object(sys, "argv", [first]):
                     self.assertEqual(launcher.app_executable(), sys.executable)
         # macOS and Linux: sys.executable is the app's own program.
-        with mock.patch.object(sys, "argv", [str(program)]):
+        with mock.patch.object(launcher, "WINDOWS", False), mock.patch.object(sys, "argv", [str(program)]):
             self.assertEqual(launcher.app_executable(), sys.executable)
 
     def test_windows_starts_the_app_again_and_waits(self) -> None:
@@ -410,7 +410,7 @@ class PlatformTests(LauncherTestCase):
             self.assertEqual(len(attempts), 40)
             self.assertTrue(slept.called)
         attempts.clear()
-        with self.assertRaises(PermissionError):  # elsewhere: at once
+        with mock.patch.object(launcher, "WINDOWS", False), self.assertRaises(PermissionError):  # elsewhere: at once
             launcher.retried(replace, "a", "b")
         self.assertEqual(len(attempts), 1)
 
@@ -460,7 +460,8 @@ class PlatformTests(LauncherTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         said_out = out_file.read_bytes() if stdout_to_file else result.stdout
         said_err = result.stderr if stderr_to_pipe else err_file.read_bytes()
-        return said_out.decode("utf-8"), said_err.decode("utf-8")
+        # Lines end with a carriage return too on Windows.
+        return tuple(said.decode("utf-8").replace("\r\n", "\n") for said in (said_out, said_err))
 
     def test_windows_output_reaches_athina(self) -> None:
         lines = "athina: Checking that athina 1.11.0 starts…\nCollecting pyathina==1.11.0\n"

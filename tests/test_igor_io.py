@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import os
 import struct
 import tempfile
@@ -926,7 +927,11 @@ class IgorPackedExperimentTests(unittest.TestCase):
                             expected.data_array.coords[axis].values,
                         )
                     self.assertEqual(stack.data_array.attrs, expected.data_array.attrs)
-        # The temporary copies are deleted (unlinked) already.
+        # The temporary copies are deleted already; on Windows, which keeps a
+        # file that is in use, with their data.
+        if os.name == "nt":
+            del stack
+            gc.collect()
         self.assertFalse(list(self.directory.glob("pyathina-4d-*")))
 
     def test_pxp_large_4d_wave_is_never_read_whole(self) -> None:

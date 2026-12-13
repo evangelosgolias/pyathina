@@ -201,10 +201,13 @@ class UpdateWindowTests(MainWindowTestCase):
     def standalone(self, script: str | None = None) -> Path:
         """Run as the standalone app; its launcher is ``script`` (Python run
         with the arguments it gets), or one that does nothing."""
-        launcher = self.folder / "athina"
+        launcher = self.folder / ("athina.cmd" if os.name == "nt" else "athina")
         code = self.folder / "launcher.py"
         code.write_text(script or "import sys\n", encoding="utf-8")
-        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{code}" "$@"\n', encoding="utf-8")
+        if os.name == "nt":
+            launcher.write_text(f'@"{sys.executable}" "{code}" %*\n', encoding="utf-8")
+        else:
+            launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{code}" "$@"\n', encoding="utf-8")
         launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
         os.environ[updates.STANDALONE_ENV] = "1.10.0"
         os.environ[updates.EXECUTABLE_ENV] = str(launcher)
@@ -458,6 +461,7 @@ class MacAppCase(unittest.TestCase):
         return helper
 
 
+@unittest.skipIf(os.name == "nt", "the Mac app's helper is a /bin/sh script")
 class RestartOnMacTests(MacAppCase):
     """Restart now in the Mac app: the app is opened again (a plain open,
     never ``open -n``) only once the athina that quit has gone, so that it
@@ -553,6 +557,7 @@ class StartedByAnOlderRestartTests(MacAppCase):
         self.assertFalse(updates.started_by_an_older_restart(settings))
         self.assertIsNone(settings.value(updates.STARTED_KEY))
 
+    @unittest.skipIf(os.name == "nt", "asked in the Mac app only")
     def test_the_other_athinas_are_the_processes_of_this_program(self) -> None:
         other = self.athina_that_quits(30)
         deadline = time.monotonic() + 10
