@@ -1764,9 +1764,10 @@ def ask_wheel_range(
 ) -> tuple[float, float, float] | None:
     """Ask for a color wheel's first and last value and its rotation
     (degrees, counter-clockwise): the three, or None when cancelled.
-    ``context``: "colors" (values -> RGB), "mirrored" (a mirrored wheel of
-    an earlier athina) and "note" (what to know of the image's values, or
-    "")."""
+    ``context``: "colors" (values -> RGB), "mirrored" (a mirrored wheel, see
+    pyathina.color_wheel), "note" (what to know of the image's values, or "")
+    and "rotation" (the one an image that is not in the lab needs: at another
+    one the note says so)."""
     context = context or {}
     mirrored = bool(context.get("mirrored"))
     dialog = QDialog(parent)
@@ -1790,7 +1791,7 @@ def ask_wheel_range(
     spin_rotation.setToolTip(
         "Turns the wheel counter-clockwise: an angle φ shows at φ + this. "
         "0: every angle at its own direction, counted from the right, as an "
-        "XMLD angle map needs"
+        "XMLD angle map in the lab needs"
     )
     form.addRow("First value:", edit_first)
     form.addRow("Last value:", edit_last)
@@ -1799,16 +1800,19 @@ def ask_wheel_range(
     # Lines of their own, not wrapped: Qt counts too little height for
     # wrapping text.
     notes = [str(context["note"])] if context.get("note") else []
+    needed = context.get("rotation") or None
     if mirrored:
         notes.append(
-            "This wheel of an earlier athina is mirrored, for the camera's image.\n"
+            "This wheel is mirrored, for an image that shows the lab mirrored.\n"
             "On an image in the lab, delete it and add a new one."
         )
+    labels = []
     for text in notes:
         note = QLabel(text)
         note.setObjectName("wheel_note")
         set_label_role(note, "hint")
         outer.addWidget(note)
+        labels.append(note)
     preview = WheelPreview(context.get("colors") or (lambda values: lut_colors(None, values)))
     outer.addWidget(preview, 0, Qt.AlignmentFlag.AlignHCenter)
     buttons = QDialogButtonBox(
@@ -1821,6 +1825,16 @@ def ask_wheel_range(
         return float(edit_first.text()), float(edit_last.text()), float(spin_rotation.value())
 
     def refresh(*_args) -> None:
+        if needed is not None and labels and not mirrored:
+            # Of axes: the other end of the wheel is the same. 90° further is
+            # the angle of the other end of the signal: the user's to take.
+            apart = (float(spin_rotation.value()) - float(needed)) % 90.0
+            right = min(apart, 90.0 - apart) < 0.0051
+            labels[0].setText(
+                notes[0] if right
+                else f"⚠ At another rotation than {float(needed):g}° it shows wrong directions."
+            )
+            set_label_role(labels[0], "hint" if right else "warning")
         try:
             values = chosen()
             check_wheel_range(values[0], values[1])
@@ -1900,6 +1914,9 @@ class DrawingLayer(QObject):
         # () -> what the color wheel's dialog should say of the image's
         # values, or "".
         self.wheel_note_source: Callable[[], str] | None = None
+        # The rotation a wheel needs to show the directions of the image's
+        # values; None when they do not say.
+        self.wheel_rotation_source: Callable[[], float | None] | None = None
         self._wheel_images: dict[tuple, tuple] = {}  # key: (picture, colors)
         self._wheel_colors = 0  # counts the changes of the image's colors
         self._wheel_timer = QTimer(self)
@@ -2114,10 +2131,11 @@ class DrawingLayer(QObject):
         its id."""
         if first is None or last is None:
             wheels = [i.record for i in self._items if i.kind == "colorwheel"]
-            current = (-90.0, 90.0, 0.0)
+            needed = self._wheel_rotation_needed() or 0.0
+            current = (-90.0, 90.0, needed)
             if wheels:  # as the last one; a new wheel is never mirrored
                 turn, mirrored = wheel_turn(wheels[-1])
-                current = (wheels[-1]["first"], wheels[-1]["last"], 0.0 if mirrored else turn)
+                current = (wheels[-1]["first"], wheels[-1]["last"], needed if mirrored else turn)
             answer = self._ask_range(self._dialog_parent, *current, self._wheel_context())
             if answer is None:
                 return None
@@ -2138,16 +2156,23 @@ class DrawingLayer(QObject):
             "style": dict(KIND_STYLES["colorwheel"]),
         })
 
+    def _wheel_rotation_needed(self) -> float | None:
+        """The rotation at which a wheel shows the directions of the image's
+        values, when the image says it (an XMLD fit's map)."""
+        source = self.wheel_rotation_source
+        return source() if source is not None else None
+
     def _wheel_context(self, *, mirrored: bool = False) -> dict:
         """What the color wheel dialog shows besides the numbers: the
-        image's colors, whether the wheel is a mirrored one of an earlier
-        athina, and a note on the image's values."""
+        image's colors, whether the wheel is a mirrored one, a note on the
+        image's values, and the rotation they need."""
         source = self._color_source
         note = self.wheel_note_source
         return {
             "colors": lambda values: lut_colors(source, values),
             "mirrored": mirrored,
             "note": note() if note is not None else "",
+            "rotation": self._wheel_rotation_needed(),
         }
 
     @staticmethod

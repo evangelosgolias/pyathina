@@ -29,7 +29,7 @@ from pyathina.image_frame import image_frame, lie_alike, recorded_frame
 from pyathina.image_operations import XMLD_K2_QUANTITIES
 from pyathina.models import ImageStack
 from pyathina.window_placement import place_beside
-from pyathina.xmld_angle import fit_record, k2_meaning, value_directions
+from pyathina.xmld_angle import degrees_text, fit_record, k2_meaning, value_directions
 
 # Names that say a dataset holds angles.
 _ANGLE_WORDS = ("phase", "angle", "direction", "azimuth", "theta", "orientation")
@@ -38,6 +38,8 @@ _ANGLE_UNITS = {
     "deg": "deg", "degree": "deg", "degrees": "deg", "°": "deg",
     "rad": "rad", "radian": "rad", "radians": "rad",
 }
+# The status's links: what the arrows are to lie along.
+MATCH_WHEEL_LINK, MATCH_MAP_LINK = "Match the wheel", "Set them"
 # Names of the K2 maps of an XMLD fit (the light's angle, or a phase).
 _K2_SUFFIXES = ("xmld_angle", "xmld_phase")
 
@@ -109,7 +111,7 @@ class ArrowMapMixin:
         )
         dialog.changed.connect(lambda value, window=window: self._arrow_map_dialog_changed(window, value))
         dialog.match_wheel_requested.connect(
-            lambda window=window: self._match_arrow_map_to_wheel(window)
+            lambda window=window: self._match_arrow_map(window)
         )
         dialog.save_requested.connect(lambda window=window: self._save_arrow_map_datasets(window))
         dialog.csv_requested.connect(lambda window=window: self._export_arrow_map_csv(window))
@@ -188,8 +190,12 @@ class ArrowMapMixin:
         wanted = max(1.0, min(nx, ny) / 24.0)
         settings.block = min(BLOCK_PRESETS, key=lambda size: abs(np.log(size / wanted)))
         # Along the window's color wheel (the user's arrows once disagreed
-        # with it, 2026-12-11); without one, every angle as it is.
-        directions = self._window_wheel_directions(window)
+        # with it, 2026-12-11); without one, every angle as it is, or as an
+        # image that was not turned to the lab shows it: a wheel that does not
+        # show that is not followed.
+        directions, unturned = self._window_wheel_directions(window), self._unturned_directions(settings)
+        if unturned is not None and (directions is None or not self._along_either_end(directions, unturned)):
+            directions = unturned
         if directions is not None:
             settings.anticlockwise, settings.offset = directions
         return settings
@@ -282,6 +288,25 @@ class ArrowMapMixin:
         angle = self.experiment.get(settings.angle_item_id)
         return None if angle is None or angle.stack is None else value_directions(angle.stack)
 
+    def _unturned_directions(self, settings: ArrowMapSettings) -> tuple[bool, float] | None:
+        """(anticlockwise, offset) that arrows need on the angle map of
+        ``settings`` when it is an XMLD fit's and its image is not turned to
+        the lab; None for every other map."""
+        angle = self.experiment.get(settings.angle_item_id)
+        if angle is None or angle.stack is None or k2_meaning(angle.stack) != "angle":
+            return None
+        directions = value_directions(angle.stack)
+        if directions is None or not directions[0] or directions == (True, 0.0):
+            return None
+        return True, round(directions[1], 2)
+
+    @staticmethod
+    def _along_either_end(directions: tuple[bool, float], needed: tuple[bool, float]) -> bool:
+        """Whether ``directions`` (of a wheel, of arrows) are those ``needed``,
+        or 90° from them: the angle of the largest signal, or of the smallest."""
+        apart = (directions[1] - needed[1]) % 90.0
+        return directions[0] == needed[0] and min(apart, 90.0 - apart) < 0.0051
+
     def _arrow_map_dialog_changed(self, window, settings: ArrowMapSettings) -> None:
         """Another angle map: arrows along the light's angle of the last one
         (or 90° from it) lie along that of the new one."""
@@ -296,9 +321,10 @@ class ArrowMapMixin:
         """What is wrong with the arrows of ``settings`` on this window, as
         far as the datasets' histories say: that the angle map lies turned
         against the image, that its values are a fit's phase, or that its
-        image is not in the lab. "" when the arrows lie along the light's
+        image shows the lab mirrored. "" when the arrows lie along the light's
         angle all the same (offset and sense set by hand for such a map);
-        None when there is nothing to say."""
+        None when there is nothing to say (of an image that is only not
+        turned to the lab: _unturned_note)."""
         angle, shown = self.experiment.get(settings.angle_item_id), self.experiment.get(window.item_id)
         if angle is None or angle.stack is None:
             return None
@@ -314,7 +340,7 @@ class ArrowMapMixin:
             if turned:
                 return "⚠ The angle map lies turned against this image."
         meaning, directions = k2_meaning(angle.stack), value_directions(angle.stack)
-        if not meaning or (meaning == "angle" and directions in (None, (True, 0.0))):
+        if not meaning or (meaning == "angle" and (directions is None or directions[0])):
             return None
         if directions is not None:
             # A phase stands for either end of the wave, 90° apart.
@@ -325,11 +351,38 @@ class ArrowMapMixin:
             return "⚠ This is a fit's phase, not the light's angle. Fit the stack again."
         return "⚠ This map is not in the lab: its angles are not the directions seen. Fit the stack again."
 
-    def _match_arrow_map_to_wheel(self, window) -> None:
-        """The status's link: the arrows take the wheel's directions."""
+    def _unturned_note(self, window, settings: ArrowMapSettings) -> tuple[str, str]:
+        """(note, link) for the arrows of ``settings`` when the image of
+        their angle map is not turned to the lab: what they need, or what the
+        window's color wheel does, when one does not show the map's
+        directions. ("", "") when both do, and for every other map."""
+        needed, wheel = self._unturned_directions(settings), self._window_wheel_directions(window)
+        if needed is None:
+            return "", ""
+        if not self._along_either_end((bool(settings.anticlockwise), float(settings.offset)), needed):
+            return (
+                "⚠ This image is not turned to the lab: its arrows need Offset "
+                f"{degrees_text(needed[1])} and Anticlockwise."
+            ), MATCH_MAP_LINK
+        if wheel is not None and not self._along_either_end(wheel, needed):
+            return (
+                "⚠ The color wheel does not show them: it needs Colorwheel rotation "
+                f"{degrees_text(needed[1])}."
+            ), ""
+        return "", ""
+
+    def _match_arrow_map(self, window) -> None:
+        """The status's link: the arrows take the directions it speaks of,
+        the wheel's, or those an image that is not turned to the lab needs."""
         dialog = self._arrow_map_dialog_for(window)
-        directions = self._window_wheel_directions(window)
-        if dialog is None or directions is None:
+        if dialog is None:
+            return
+        directions = (
+            self._unturned_directions(dialog.settings())
+            if dialog.status_link == MATCH_MAP_LINK
+            else self._window_wheel_directions(window)
+        )
+        if directions is None:
             return
         settings = replace(
             dialog.settings(), anticlockwise=directions[0], offset=directions[1]
@@ -342,8 +395,8 @@ class ArrowMapMixin:
     ) -> None:
         """The dialog's status: ``lines`` (or the last ones), and, when
         arrows are drawn (``wheel_note``), a note if their angle map does not
-        fit (_angle_map_note), or, with a link, if they do not follow the
-        window's color wheel."""
+        fit (_angle_map_note), or if they do not follow the window's color
+        wheel; with a link where that sets them right."""
         if lines is not None:
             dialog.status_lines = list(lines)
             dialog.status_wheel_note = wheel_note
@@ -351,6 +404,10 @@ class ArrowMapMixin:
         note = self._angle_map_note(window, settings) if dialog.status_wheel_note else None
         if note is not None:
             dialog.set_status("\n".join([*lines, note] if note else lines))
+            return
+        note, link = self._unturned_note(window, settings) if dialog.status_wheel_note else ("", "")
+        if note:
+            dialog.set_status("\n".join([*lines, note]), link=link)
             return
         directions = self._window_wheel_directions(window) if dialog.status_wheel_note else None
         if directions is None or self._arrows_follow(settings, directions, float(settings.period)):
@@ -363,7 +420,7 @@ class ArrowMapMixin:
             dialog.set_status("\n".join(lines))
             return
         lines.append("⚠ The arrows do not lie as the color wheel shows.")
-        dialog.set_status("\n".join(lines), link="Match the wheel")
+        dialog.set_status("\n".join(lines), link=MATCH_WHEEL_LINK)
 
     def _xmld_amplitude_for(self, phase, operation, weight_choices) -> str:
         """The amplitude map of the XMLD fit a phase map comes from: by the

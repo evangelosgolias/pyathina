@@ -622,7 +622,8 @@ Explore
    ``Rotate (meta)``: ``Restore from backup`` would undo both. The
    command is for images as the camera took them. When the history says that
    an image was flipped or turned since (the stack that **Fit XMLD map** turned,
-   say, or its maps), athina asks first: in the lab already, it would leave it.
+   say, or its maps), athina asks first: in the lab already, it would leave it,
+   and one that was only flipped would be flipped back.
    A map of angles (units degrees or radians) takes each pixel's angle from the
    nearest source pixel: interpolating angles mixes them across the wrap,
    where +89° and −89° (two axes 2° apart) came out near 0°. Its values stay
@@ -715,7 +716,9 @@ Magnetism and ferroelectric tools
    polarization in the lab, to the lab (``FoVRot``, ``Flip y-axis``,
    ``Flip x-axis``), fits every pixel, and maps the light's angle where the
    signal is largest (or smallest). The map's angles are the directions seen
-   on it. :doc:`how_to_xmld_map` explains it all.
+   on it. With ``FoVRot turns the`` > ``Color wheel and arrows`` the image is
+   flipped but not turned, and the wheel and the arrows are turned instead.
+   :doc:`how_to_xmld_map` explains it all.
 
    The default model is ``K0 + K1*cos(2*(x - K2))`` with ``K1 >= 0`` and
    ``-pi/2 < K2 <= pi/2`` (the signal has a 180 degree period): K2 is the
@@ -746,7 +749,8 @@ Magnetism and ferroelectric tools
 ``Inspect XMLD fit``
    Shows how the fit describes the data, one pixel at a time. Cursor A
    appears on the image of the fit in front (the fitted stack, which is
-   ``<stack>_lab`` when the fit turned it, or one of its maps), else on the
+   ``<stack>_lab`` when the fit turned it, ``<stack>_flipped`` when it only
+   flipped it, or one of its maps), else on the
    angle map, and the ``Interactive fit of <dataset>``
    window shows the pixel's measured points (red) and fitted curve (blue).
    The line above the graph reads the pixel (p, q), the fitted parameters

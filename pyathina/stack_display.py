@@ -509,6 +509,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
 
         self.viewer = PEEMImageView(self.signals)
         self.viewer.drawing_layer.wheel_note_source = self._wheel_note
+        self.viewer.drawing_layer.wheel_rotation_source = self._wheel_rotation
         configure_histogram_toggle(
             self.btn_hist,
             self.viewer.hist,
@@ -822,11 +823,23 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         finally:
             defer_call(self, self._finish_display_restore, 0)
 
+    def _wheel_rotation(self) -> float | None:
+        """The rotation at which a color wheel shows the directions of an
+        XMLD fit's angles: 0 on an image in the lab, else what makes up for
+        the turn the image did not get. None for other images, and for one
+        that shows the lab mirrored, where no rotation does."""
+        from pyathina.xmld_angle import k2_meaning, value_directions
+
+        directions = value_directions(self.stack) if k2_meaning(self.stack) == "angle" else None
+        if directions is None or not directions[0]:
+            return None
+        return round(directions[1], 2) + 0.0
+
     def _wheel_note(self) -> str:
         """What the color wheel's dialog says of an XMLD fit's map whose
         values are not the directions seen: a phase, or the light's angle on
         an image that is not in the lab."""
-        from pyathina.xmld_angle import k2_meaning, value_directions
+        from pyathina.xmld_angle import degrees_text, k2_meaning, turn_not_made, value_directions
 
         meaning = k2_meaning(self.stack)
         if meaning == "phase":
@@ -834,6 +847,11 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
                 "This map holds a fit's phase, not the light's angle: its values are\n"
                 "no directions. Fit the stack again (Magnetism > Fit XMLD Map…)."
             )
+        if self._wheel_rotation():
+            left = turn_not_made(self.stack)
+            if left is not None:
+                return f"Set by the fit: this image was not turned by FoVRot ({degrees_text(left)})."
+            return f"This image lies turned: 0° of the lab is at {degrees_text(self._wheel_rotation())} on it."
         if meaning == "angle" and value_directions(self.stack) not in (None, (True, 0.0)):
             return (
                 "This map is not in the lab: its values are not the directions seen.\n"

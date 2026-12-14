@@ -875,6 +875,7 @@ window._refresh_browser()
 # A ring of six domains, brightest with the light along their edge, as the
 # camera takes it: the lab with its vertical axis flipped, then turned by
 # FoVRot. The fit turns the stack back (as Rotate by FoVRot) and runs there.
+from pyathina.image_operations import rotate_stack  # noqa: E402
 from pyathina.operation_dialogs import XMLDFitDialog  # noqa: E402
 from pyathina.xmld import (  # noqa: E402
     DEFAULT_XMLD_FIT_FUNCTION,
@@ -992,6 +993,67 @@ capture_beside(
 for shown in xmld_windows:
     shown.close()
 
+# The same map twice: the image turned to the lab, and only flipped, with
+# the wheel and the arrows turned in its place.
+unturned_windows = []
+for name, stack, left in (
+    ("XMLD_lab_xmld_angle", lab_stack, 0.0),
+    (
+        "XMLD_flipped_xmld_angle",
+        rotate_stack(xmld_stack(xmld_data, "XMLD_flipped"), 0.0, flip_y=True),
+        XMLD_FOV_ROTATION,
+    ),
+):
+    fitted = fit_xmld_map(np.asarray(stack.data), np.deg2rad(LIGHT))
+    here_right, here_up = seen_from(*stack.shape2d)
+    to_lab = np.deg2rad(left)
+    on_ring, _edge, _dust = lab_sample(
+        here_right * np.cos(to_lab) - here_up * np.sin(to_lab),
+        here_right * np.sin(to_lab) + here_up * np.cos(to_lab),
+    )
+    item_id = window.add_stack_to_experiment(
+        ImageStack.from_xarray(
+            xr.DataArray(
+                np.where(on_ring, np.rad2deg(fitted.coefficients[2]), np.nan)[np.newaxis],
+                dims=("z", "y", "x"),
+                coords={"z": [0.0], "y": stack.data_array.coords["y"], "x": stack.data_array.coords["x"]},
+                attrs={"units": "deg"},
+            ),
+            name=name,
+        )
+    )
+    window.display_experiment_item(item_id)
+    shown = window.stack_display_windows[item_id]
+    shown.resize(420, 500)
+    shown.viewer.hist.gradient.setColorMap(pg.colormap.get("CET-C6"))
+    shown.viewer.hist.setLevels(-90.0, 90.0)
+    shown.viewer.drawing_layer.add_color_wheel(-90.0, 90.0, rotation=-left)
+    shown.viewer.drawing_layer.clear_selection()
+    window._set_active_window(item_id, shown)
+    window.open_arrow_map_dialog()  # along the wheel
+    its_arrows = window._arrow_map_dialog_for(shown)
+    window._apply_arrow_map(
+        shown,
+        replace(
+            its_arrows.settings(), period=180, block=18, threshold=0.8, colour_mode="single", colour="#000000"
+        ),
+    )
+    its_arrows.hide()
+    window.run_command("square_image")
+    settle(150)
+    unturned_windows.append(shown)
+capture_beside(
+    "xmld-unturned",
+    [shown.viewer for shown in unturned_windows],
+    "The map turned to the lab, and not turned with a turned wheel",
+    [
+        (0, QPoint(90, 70), "Image turned", "The wheel and the arrows as they come."),
+        (1, QPoint(90, 70), "Image flipped only", "The wheel and the arrows turned by −FoVRot."),
+    ],
+)
+for shown in unturned_windows:
+    shown.close()
+
 # One pixel: the signal against the light's angle, largest at 30°.
 one_light = np.arange(-90.0, 91.0, 10.0)
 one_pixel = (
@@ -1042,6 +1104,11 @@ capture(
             (xmld_dialog.chk_flip_x, QPoint(xmld_dialog.chk_flip_x.width() + 16, 9)),
             "To the lab",
             "FoVRot from the metadata, and the flips: the stack is turned, then fitted.",
+        ),
+        (
+            (xmld_dialog.radio_turn_wheel, QPoint(xmld_dialog.radio_turn_wheel.width() + 16, 9)),
+            "What FoVRot turns",
+            "The image, or the color wheel and the arrows on its maps instead.",
         ),
         (
             (xmld_dialog.radio_smallest, QPoint(xmld_dialog.radio_smallest.width() + 16, 9)),

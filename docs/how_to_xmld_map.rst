@@ -17,6 +17,9 @@ and saves the result as a map of angles.
    you see on it. 0° is to the right, and positive angles turn anticlockwise.
    The color wheel and the arrows need no rotation.
 
+If you would rather not turn the image, let FoVRot turn the color wheel and the
+arrows instead: :ref:`xmld-unturned`.
+
 .. figure:: _static/manual/xmld-lab.png
    :alt: A ring of six domains on the camera's image, turned to the lab, and as an angle map with color wheel and arrows.
    :width: 100%
@@ -69,16 +72,16 @@ That is what **Fit XMLD Map…** does with the whole stack before it fits.
 Turning an image moves its pixels, not the light, so the light's angles stay
 as they are.
 
-The three questions
--------------------
+What the dialog asks
+--------------------
 
 .. figure:: _static/manual/xmld-fit.png
    :alt: The Fit XMLD Map dialog.
    :width: 70%
 
-   (1) The light's angles, (2) FoVRot and the flips, (3) which angle the map
-   shows, (4) the fit function it stands for; the line below it says what K2
-   is.
+   (1) The light's angles, (2) FoVRot and the flips, (3) what FoVRot turns,
+   (4) which angle the map shows, (5) the fit function it stands for; the line
+   below it says what K2 is.
 
 ``FoVRot``
    Comes from the metadata when athina finds it there, also for a stack you
@@ -92,9 +95,16 @@ The three questions
 ``Flip x-axis`` (off)
    Swaps left and right before the turn, for images mirrored that way.
 
+``FoVRot turns the``
+   ``Image``, as described above, or ``Color wheel and arrows`` in its place
+   (:ref:`xmld-unturned`). The map's angles are the same. athina starts with
+   your last choice. With FoVRot 0 there is nothing to turn, and the row is
+   greyed out.
+
 The turned stack is saved as ``<stack>_lab``, and its maps beside it. Your
 stack stays as it is. Fitting it again with the same turn uses the same
-``<stack>_lab``.
+``<stack>_lab``. A stack that is only flipped is saved as
+``<stack>_flipped``.
 
 **A stack turned before is not turned again.** A dataset's history holds every
 flip and turn athina made of its images, also before you stacked them. If they
@@ -108,6 +118,52 @@ untick **Flip y-axis** yourself: the stack is fitted as it is. Empty corners
 are a sign of such a turn, and the dialog points to them. It also says when the
 history does not tell how the images lie, as after a console command that can
 turn them, or when images that lie differently were put into one stack.
+
+.. _xmld-unturned:
+
+Turning the wheel instead of the image
+--------------------------------------
+
+Every pixel is fitted on its own, so the fit finds the same angles however the
+image lies. The turn only lets you read them as directions. With **FoVRot
+turns the** > **Color wheel and arrows**, athina leaves the turn out: it flips
+the stack, fits it, and turns the color wheel and the arrows on its maps
+instead.
+
+.. figure:: _static/manual/xmld-unturned.png
+   :alt: The same angle map twice, turned to the lab with an upright color wheel, and not turned with a turned wheel.
+   :width: 90%
+
+   The same map with FoVRot = 25°. (1) The image is turned, and the wheel and
+   arrows are as they come. (2) The image is only flipped, and the wheel and
+   the arrows are turned by −25°. In both, a domain has the color that the
+   wheel shows in the domain's own direction.
+
+**Which way does the wheel turn?** Against FoVRot. Think of the map and its
+wheel as one picture, as in (1). Turn the whole picture back by FoVRot, and you
+have (2): the image is where it was, and the wheel has turned with it, by
+−FoVRot. With FoVRot = −13°, **Colorwheel rotation** is +13°, and so is the
+**Offset** of the arrows. athina fills in both when you add a wheel or arrows to
+such a map.
+
+**The flip stays.** Without it the image is a mirror image of the lab, where
+the directions run the other way round. No rotation of the wheel can show that.
+
+* **You gain** the pixels as the camera took them: no interpolation, no empty
+  corners, no larger image.
+* **You give up** reading directions off the image itself: the lab's horizontal
+  is not horizontal on it. Use the wheel or the arrows. The angles also look a
+  little noisier, because the turn averages neighbouring pixels.
+
+If a wheel or arrows on such a map show other directions, athina says so: in
+the wheel's dialog, and in the status of the arrow map, where **Set them** puts
+the arrows right. (90° further, the angle of the other end of the signal, is
+fine too.)
+
+To have such a map in the lab later, fit ``<stack>_flipped`` again with
+**Image**. Or turn the map with **Image > Rotate Image…**, by FoVRot: its wheel
+and its arrows turn along. (Turn the amplitude map as well when the arrows take
+their weight from it: the two must have the same pixels.)
 
 What the fit finds
 ------------------
@@ -134,8 +190,9 @@ every 180°. The fit draws this wave through the measured points:
 
 So the map shows, for each pixel, **the light's angle at which it is
 brightest**. You can check that without any fit: step through the layers of
-``<stack>_lab`` and find the one where a domain is brightest. Its light angle
-is the map's value in that domain, to within half a step.
+``<stack>_lab`` (or ``<stack>_flipped``) and find the one where a domain is
+brightest. Its light angle is the map's value in that domain, to within half a
+step.
 
 (The wave is often written with a squared cosine. It is the same one:
 cos²(x − K2) = ½ + ½ cos(2(x − K2)).)
@@ -239,17 +296,18 @@ quickest way to see whether an angle is real.
 Color wheel, arrows and histogram
 ---------------------------------
 
-The map is in the lab, so every angle lies along itself, and nothing has to be
+On a map in the lab every angle lies along itself, and nothing has to be
 turned: leave **Colorwheel rotation** at 0 (:ref:`drawing`), and the arrow
 map's **Offset** at 0 with **Anticlockwise** ticked (:ref:`arrow-map`). They
 start like this. The angle histogram shows the same directions
-(:ref:`angle-histogram`).
+(:ref:`angle-histogram`). On a map that was not turned, the wheel and the arrows
+start at −FoVRot (:ref:`xmld-unturned`). The angle histogram shows the lab's
+angles there too, not the directions on the image.
 
-Those options are for other angle maps, whose 0° is not to the right or whose
-angles grow clockwise. **Rotate by FoVRot** is not for the XMLD maps either: it
-would take them out of the lab, turning the image under its angles. athina asks
-before it does that. Draw the arrows on ``<stack>_lab`` or on one of the maps:
-on your own stack, which is the camera's image, they would lie at other places.
+**Rotate by FoVRot** is not for the XMLD maps: it flips the image as well, and
+would turn it under its angles. athina asks before it does that. Draw the arrows
+on ``<stack>_lab`` (or ``<stack>_flipped``) or on one of the maps: on your own
+stack, which is the camera's image, they would lie at other places.
 
 Maps from athina 1.33 and earlier
 ---------------------------------

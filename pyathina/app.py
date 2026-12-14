@@ -165,6 +165,7 @@ from pyathina.image_frame import (
     image_frame_record,
     reversed_axes,
     settled_frame,
+    turn_left,
     turn_to_lab,
 )
 from pyathina.fft_filter import FFTFilterWindow
@@ -5943,6 +5944,13 @@ class MainWindow(
             # It is on the lab's side now (a stack Fit XMLD map turned, its
             # maps) and would go back to the camera's.
             what, then = f"{item.name} was turned already.", " An image that is in the lab would leave it."
+            now = turn_left(item.stack)
+            if now is not None and now[0]:  # flipped only
+                what = (
+                    f"{item.name} was flipped already: only a turn by {round(now[0], 2) + 0.0:g}° is left "
+                    "to the lab (Image > Rotate Image…)."
+                )
+                then = " This one would flip it back."
         else:
             missed = f"{round(abs(left[0]), 2) + 0.0:g}"
             what, then = f"{item.name} was rotated before.", f" This one would miss the lab by {missed}°."

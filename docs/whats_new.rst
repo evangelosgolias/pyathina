@@ -7,6 +7,32 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Fit XMLD map without turning the image:** **FoVRot turns the** > **Color
+  wheel and arrows** flips the stack but does not turn it, so the pixels stay as
+  the camera took them: no interpolation and no empty corners. The map holds the
+  same angles. Its color wheel and its arrows start at −FoVRot, and athina says
+  when they are set to show other directions. **Image** turns the image as
+  before; athina remembers your last choice (:ref:`xmld-unturned`).
+
+Changed
+~~~~~~~
+
+* When you rotate or flip an XMLD angle map, a color wheel that shows its
+  directions turns along, as the arrows do. It stayed behind, and was wrong by
+  the turn.
+
+Fixed
+~~~~~
+
+* **Fit XMLD map** on the Mac: the line of **Angles** showed the first five
+  only. It is as wide as the dialog now.
+
 1.35.0 — 14 December 2026
 -------------------------
 

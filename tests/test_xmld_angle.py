@@ -10,11 +10,13 @@ of athina's code."""
 from __future__ import annotations
 
 import os
+import tempfile
 import threading
 import time
 import unittest
 import warnings
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -25,7 +27,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QDialog, QDoubleSpinBox, QLabel, QMessageBox
 
 from pyathina import xmld
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
@@ -60,6 +62,7 @@ from pyathina.xmld_angle import (
     value_directions,
 )
 from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
 
 LARGEST = "K0 + K1*cos(2*(x - K2))"
 SMALLEST = "K0 - K1*cos(2*(x - K2))"
@@ -660,8 +663,11 @@ class LabTurnTests(unittest.TestCase):
             check_target(lab, [by_hand(5.0)])
 
 
-class XMLDMapWindowTests(MainWindowTestCase):
-    """Fit XMLD map through the window, as its dialog opens."""
+class _FitWindow(MainWindowTestCase):
+    """Fit XMLD map run through the window, and what its maps, wheels and
+    arrows show measured on the picture."""
+
+    CLEAR_SETTINGS = ("xmld",)  # the dialog's last choice
 
     def setUp(self) -> None:
         super().setUp()
@@ -792,17 +798,22 @@ class XMLDMapWindowTests(MainWindowTestCase):
         drawn = np.degrees(np.arctan2(-arrows.uy, arrows.ux))
         return float(np.median(apart(drawn, edge)[ring]))
 
-    def wheel_dialog(self, display) -> dict:
-        """What Color wheel… starts with on ``display``, and its note."""
+    def wheel_dialog(self, display, turned_to: float | None = None) -> dict:
+        """What Color wheel… starts with on ``display``, and its note; a wheel
+        is added as it starts, or at the rotation ``turned_to``."""
         asked = {}
 
         def ask(_parent, first, last, rotation, context):
             asked.update(rotation=rotation, note=context.get("note", ""))
-            return first, last, rotation
+            return first, last, rotation if turned_to is None else turned_to
 
         display.viewer.drawing_layer._ask_range = ask
         self.assertIsNotNone(display.viewer.drawing_layer.add_color_wheel())
         return asked
+
+
+class XMLDMapWindowTests(_FitWindow):
+    """Fit XMLD map through the window, as its dialog opens."""
 
     # ------------------------------------------------- the three questions
     def test_the_fit_turns_the_stack_and_the_map_shows_the_directions(self) -> None:
@@ -1428,9 +1439,6 @@ class XMLDMapWindowTests(MainWindowTestCase):
         self.assertLess(self.arrows_off_the_edges(display), 0.5)
 
     def test_the_maps_are_still_known_after_saving(self) -> None:
-        import tempfile
-        from pathlib import Path
-
         self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "angles.h5"
@@ -1544,6 +1552,333 @@ class XMLDMapWindowTests(MainWindowTestCase):
         dialog.edit_constraints.setPlainText("K2 > -pi/2\nK2 <= pi/2")
         self.assertEqual([radio.isChecked() for radio in radios], [False, False])
         self.assertIn("Keep K1 >= 0", dialog.label_k2.text())
+
+
+
+class UnturnedImageTests(_FitWindow):
+    """FoVRot turns the color wheel and the arrows in place of the image (the
+    user, 2026-12-14: "we do not need to rotate the image, just rotate the
+    colorwheel to the right orientation", as "A choice"). What the flipped
+    picture shows is worked out here from the sample alone."""
+
+    @staticmethod
+    def wheel(dialog) -> None:
+        dialog.radio_turn_wheel.click()
+
+    @staticmethod
+    def on_the_picture(shape, fov_rotation):
+        """On the camera's image flipped back, not turned: (on the ring, the
+        direction of its edge in the lab, the same as the picture shows it)."""
+        x, up = seen(*shape)
+        t = np.deg2rad(fov_rotation)  # the turn that is left to the lab
+        ring, edge, _disc = sample(x * np.cos(t) - up * np.sin(t), x * np.sin(t) + up * np.cos(t))
+        return ring, edge, edge - fov_rotation
+
+    def arrows_off_the_picture(self, display, fov_rotation) -> float:
+        settings = self.window._arrow_map_dialog_for(display).settings()
+        blocks = self.window._arrow_map_field(display, settings)
+        arrows = self.window._arrow_map_arrows(display, settings, blocks)
+        rows, columns = np.nonzero(np.isfinite(blocks.uniformity) & (blocks.uniformity >= 0.8))
+        ring, _edge, shown = (
+            part[rows * 6 + 3, columns * 6 + 3] for part in self.on_the_picture(display.stack.shape2d, fov_rotation)
+        )
+        self.assertGreater(np.count_nonzero(ring), 20)
+        return float(np.median(apart(np.degrees(np.arctan2(-arrows.uy, arrows.ux)), shown)[ring]))
+
+    def check(self, angle, fov_rotation, *, limit=1.0):
+        """The map holds the lab's angles, and a new wheel and new arrows show
+        them as they lie on the picture. The window."""
+        values = angle.stack.data[0]
+        ring, edge, shown = self.on_the_picture(values.shape, fov_rotation)
+        self.assertLess(float(np.median(apart(values, edge)[ring])), limit)
+        display = self.show(angle.item_id)
+        rotation = self.wheel_dialog(display)["rotation"]
+        self.assertEqual(display.viewer.drawing_layer.color_wheel_turn(), (rotation, False))
+        self.assertLess(float(np.median(apart(values + rotation, shown)[ring])), limit)
+        dialog = self.arrows(display)
+        self.assertTrue(dialog.settings().anticlockwise)
+        self.assertLess(self.arrows_off_the_picture(display, fov_rotation), 0.5)
+        self.assertNotIn("⚠", dialog.lbl_status.toolTip())
+        return display
+
+    def test_the_wheel_and_the_arrows_turn_in_place_of_the_image(self) -> None:
+        for fov_rotation, rotation in ((25.0, -25.0), (-13.2146, 13.21), (-140.0, -40.0), (90.0, 90.0)):
+            with self.subTest(fov_rotation=fov_rotation):
+                data = camera_images(fov_rotation)
+                name = f"domains{fov_rotation:g}"
+                stack_id = self.add(data, name, FoVRot=fov_rotation)
+                angle = self.fit(stack_id, self.wheel)
+                # Flipped, pixel for pixel, and nothing else: no empty corners.
+                flipped = self.item(f"{name}_flipped")
+                np.testing.assert_array_equal(flipped.stack.data, data[:, ::-1])
+                self.assertEqual(angle.name, f"{name}_flipped_xmld_angle")
+                self.assertTrue(np.isfinite(angle.stack.data).all())
+                self.assertNotIn(f"{name}_lab", self.names())
+                display = self.check(angle, fov_rotation)
+                display.close()
+                display = self.show(angle.item_id)  # its wheel is kept with the dataset
+                self.assertEqual(display.viewer.drawing_layer.color_wheel_turn(), (rotation, False))
+                display.viewer.drawing_layer.set_records([])
+                self.assertEqual(
+                    self.wheel_dialog(display),
+                    {
+                        "rotation": rotation,
+                        "note": f"Set by the fit: this image was not turned by FoVRot ({round(fov_rotation, 2):g}°).".replace("-", "−"),
+                    },
+                )
+                display.close()
+                record = angle.stack.data_array.attrs[HISTORY][-1]
+                self.assertEqual((record["turn_left_degrees"], record["turned_from"]["item_id"]), (fov_rotation, stack_id))
+                made = flipped.stack.data_array.attrs[HISTORY][-1]
+                self.assertEqual(
+                    (made["operation"], made["angle_degrees_counterclockwise"], made["vertical_flip"], made["turn_left_degrees"]),
+                    ("rotate_image", 0.0, True, fov_rotation),
+                )
+                self.assertNotIn("interpolation", made)
+        self.assertEqual(self.boxes, [])
+
+    def test_both_choices_find_the_same_angles(self) -> None:
+        stack_id = self.add(camera_images(25.0, noise=0.0), "domains", FoVRot=25.0)
+        unturned = self.fit(stack_id, self.wheel)
+        lab = self.fit(stack_id, lambda dialog: dialog.radio_turn_image.click())
+        self.assertEqual(lab.name, "domains_lab_xmld_angle")
+        self.assertLess(self.off_the_edges(lab.stack), 1.0)
+        # Turned by hand by what is left, the unturned map is the lab's.
+        turned = rotate_stack(unturned.stack, 25.0).data[0]
+        both = np.isfinite(turned) & np.isfinite(lab.stack.data[0])
+        ring, _edge, _disc = sample(*seen(*turned.shape))
+        self.assertLess(float(np.percentile(apart(turned, lab.stack.data[0])[ring & both], 90)), 0.5)
+        # Either stack is kept once.
+        self.fit(stack_id, self.wheel)
+        self.fit(stack_id, lambda dialog: dialog.radio_turn_image.click())
+        self.assertEqual({n for n in self.names() if "xmld" not in n}, {"domains", "domains_flipped", "domains_lab"})
+        # The same flip, but nothing left to turn: another stack, in the lab.
+        zero = self.fit(stack_id, lambda dialog: (self.wheel(dialog), dialog.spin_fov_rotation.setValue(0.0)))
+        self.assertEqual(zero.name, "domains_lab_0_xmld_angle")
+        self.assertEqual(image_frame(zero.stack), Frame("lab"))
+
+    def test_whatever_the_images_need_beside_the_turn(self) -> None:
+        def flip_x(dialog):
+            dialog.chk_flip_y.setChecked(False)
+            dialog.chk_flip_x.setChecked(True)
+            self.wheel(dialog)
+
+        # Mirrored the other way, and flipped already by another program, where
+        # the stack is fitted as it is.
+        self.check(self.fit(self.add(camera_images(25.0, flipped="x"), "x", FoVRot=25.0), flip_x), 25.0).close()
+
+        def no_flip(dialog):
+            dialog.spin_fov_rotation.setValue(25.0)
+            dialog.chk_flip_y.setChecked(False)
+            self.wheel(dialog)
+
+        before = self.names()
+        angle = self.fit(self.add(camera_images(25.0)[:, ::-1], "elsewhere"), no_flip)
+        self.assertEqual(angle.name, "elsewhere_xmld_angle")
+        self.assertFalse({"elsewhere_flipped", "elsewhere_lab"} & (self.names() - before))
+        self.check(angle, 25.0).close()
+        # Given by hand, where the metadata has none; the next stack starts with it.
+        angle = self.fit(self.add(camera_images(-13.0), "given"), lambda dialog: (dialog.spin_fov_rotation.setValue(-13.0), self.wheel(dialog)))
+        self.check(angle, -13.0).close()
+        XMLDFitDialog.last_fov_rotation = None
+        # Rotated by hand first: what is left of the turn.
+        rotated = self.add(camera_images(25.0), "rotated", FoVRot=25.0)
+        self.rotate_by_hand(rotated, 90.0)
+        angle = self.fit(rotated, self.wheel)
+        self.assertEqual(self.dialog.spin_fov_rotation.value(), 115.0)
+        self.check(angle, 115.0).close()
+
+    def test_a_flipped_stack_is_fitted_again(self) -> None:
+        self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)
+        flipped = self.item("domains_flipped")
+        again = self.fit(flipped.item_id)  # remembers the choice
+        self.assertTrue(self.dialog.radio_turn_wheel.isChecked())
+        self.assertEqual((self.dialog.spin_fov_rotation.value(), self.dialog.chk_flip_y.isChecked()), (25.0, False))
+        self.assertEqual(again.name, "domains_flipped_xmld_angle_0")
+        self.assertEqual(len([n for n in self.names() if "xmld" not in n]), 2)
+        self.check(again, 25.0).close()
+        lab = self.fit(flipped.item_id, lambda dialog: dialog.radio_turn_image.click())
+        self.assertEqual(lab.name, "domains_flipped_lab_xmld_angle")
+        self.assertLess(self.off_the_edges(lab.stack), 1.0)
+        self.assertEqual(self.wheel_dialog(self.show(lab.item_id)), {"rotation": 0.0, "note": ""})
+
+    def test_turned_later_the_map_is_in_the_lab(self) -> None:
+        angle = self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)
+        # Rotate by FoVRot would flip it once more: it says what is left.
+        [question] = self.turn_answering(angle.item_id, QMessageBox.StandardButton.Cancel)
+        self.assertIn(f"{angle.name} was flipped already: only a turn by 25° is left to the lab (Image > Rotate Image…).", question)
+        self.assertIn(f"{angle.name.replace('_xmld_angle', '')} was flipped already", self.turn_answering(
+            self.item("domains_flipped").item_id, QMessageBox.StandardButton.Cancel
+        )[0])
+        self.rotate_by_hand(angle.item_id, 10.0)  # some of it
+        display = self.window.stack_display_windows[angle.item_id]
+        self.assertEqual(
+            self.wheel_dialog(display),
+            {"rotation": -15.0, "note": "This image lies turned: 0° of the lab is at −15° on it."},
+        )
+        # Its wheel and its arrows turn along.
+        self.assertEqual(self.arrows(display).settings().offset, -15.0)
+        self.rotate_by_hand(angle.item_id, 15.0)
+        display = self.window.stack_display_windows[angle.item_id]
+        self.assertEqual(display.viewer.drawing_layer.color_wheel_turn(), (0.0, False))
+        self.assertEqual((display.arrow_map_settings["anticlockwise"], display.arrow_map_settings["offset"]), (True, 0.0))
+        stack = self.window.experiment.get(angle.item_id).stack
+        self.assertEqual(image_frame(stack), Frame("lab"))
+        values = stack.data[0]
+        ring, edge, _disc = sample(*seen(*values.shape))
+        self.assertLess(float(np.median(apart(values, edge)[ring & np.isfinite(values)])), 1.0)
+
+    def test_a_wheel_turns_with_the_map_it_shows(self) -> None:
+        # Left behind, a right wheel was wrong by the turn, without a word.
+        from pyathina.color_wheel import value_directions as on_wheel, wheel_turn
+
+        for fit, rotation in ((self.wheel, -25.0), (lambda dialog: dialog.radio_turn_image.click(), 0.0)):
+            angle = self.fit(self.add(camera_images(25.0)[:, ::4, ::4], f"map{rotation:g}", FoVRot=25.0), fit)
+            wheels = [
+                {"kind": "colorwheel", "first": -90.0, "last": 90.0, "rotation": value}
+                for value in (rotation, rotation + 90.0, rotation + 8.0)
+            ]
+            stack = angle.stack.copy(deep=True)
+            stack.data_array.attrs["pyathina_drawing"] = wheels
+            for turn, flips in ((25.0, ""), (-40.0, ""), (25.0, "y"), (10.0, "x"), (0.0, "yx")):
+                turned = rotate_stack(stack, turn, flip_y="y" in flips, flip_x="x" in flips)
+                drawn = turned.data_array.attrs["pyathina_drawing"]
+                self.assertEqual(drawn[2], wheels[2])  # it showed something else: the user's
+                for before, after in zip(wheels[:2], drawn):
+                    for value in (-60.0, 0.0, 35.0):
+                        direction = value + before["rotation"]
+                        direction = -direction if "y" in flips else direction
+                        direction = (180.0 - direction if "x" in flips else direction) + turn
+                        with self.subTest(rotation=before["rotation"], turn=turn, flips=flips, value=value):
+                            self.assertLess(apart(on_wheel(value, *wheel_turn(after)), direction), 1e-9)
+        # On a map of other angles a wheel shows the values as they are.
+        other = stack_of(np.ones((1, 8, 8)), "other", units="deg", pyathina_drawing=[wheels[0]])
+        self.assertEqual(rotate_stack(other, 30.0).data_array.attrs["pyathina_drawing"], [wheels[0]])
+
+    def test_a_wheel_or_arrows_that_show_other_directions_are_said(self) -> None:
+        angle = self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)
+        display = self.show(angle.item_id)
+        dialog = self.arrows(display)
+        self.assertEqual((dialog.settings().anticlockwise, dialog.settings().offset), (True, -25.0))
+        said = "⚠ This image is not turned to the lab: its arrows need Offset −25° and Anticlockwise."
+        for settings in ({"offset": 0.0}, {"offset": 25.0}, {"anticlockwise": False}):
+            dialog.changed.emit(replace(dialog.settings(), **settings))
+            self.assertIn(said, dialog.lbl_status.toolTip())
+            self.assertEqual(dialog.status_link, "Set them")
+            dialog.match_wheel_requested.emit()  # the link
+            self.assertEqual((dialog.settings().anticlockwise, dialog.settings().offset), (True, -25.0))
+            self.assertLess(self.arrows_off_the_picture(display, 25.0), 0.5)
+            self.assertNotIn("⚠", dialog.lbl_status.toolTip())
+        # The angle of the other end of the signal, 90° further, is the user's.
+        dialog.changed.emit(replace(dialog.settings(), offset=65.0))
+        self.assertNotIn("⚠", dialog.lbl_status.toolTip())
+        dialog.changed.emit(replace(dialog.settings(), offset=-25.0))
+        # A wheel left at 0 is not followed, and said to be wrong.
+        self.wheel_dialog(display, turned_to=0.0)
+        self.app.processEvents()
+        self.window._refresh_arrow_map(display)
+        self.assertIn(
+            "⚠ The color wheel does not show them: it needs Colorwheel rotation −25°.", dialog.lbl_status.toolTip()
+        )
+        display.close()
+        display = self.show(angle.item_id)
+        self.assertEqual(display.viewer.drawing_layer.color_wheel_turn(), (0.0, False))
+        self.assertEqual(self.arrows(display).settings().offset, -25.0)
+        display.close()
+        # On the fitted stack and the fit's other maps, which lie alike, too;
+        # not on the camera's images.
+        for name in ("domains_flipped", "domains_flipped_xmld_amplitude"):
+            display = self.show(self.item(name).item_id)
+            dialog = self.arrows(display)
+            self.assertEqual((dialog.settings().anticlockwise, dialog.settings().offset), (True, -25.0))
+            self.assertNotIn("⚠", dialog.lbl_status.toolTip())
+            display.close()
+        display = self.show(self.item("domains").item_id)
+        self.assertIn("⚠ The angle map lies turned against this image.", self.arrows(display).lbl_status.toolTip())
+
+    def test_the_wheels_dialog_says_when_its_rotation_is_wrong(self) -> None:
+        angle = self.fit(self.add(camera_images(-13.21), "domains", FoVRot=-13.21), self.wheel)
+        display = self.show(angle.item_id)
+        seen_notes = {}
+
+        def run(dialog):
+            rotation, note = dialog.findChild(QDoubleSpinBox, "wheel_rotation"), dialog.findChild(QLabel, "wheel_note")
+            seen_notes["start"] = (rotation.value(), note.text())
+            width = dialog.sizeHint().width()
+            for value in (0.0, -13.21, 13.21, 103.21):
+                rotation.setValue(value)
+                seen_notes[value] = note.text()
+                self.assertLessEqual(dialog.sizeHint().width(), width)
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(QDialog, "exec", run):
+            display.viewer.drawing_layer.add_color_wheel()
+        right = "Set by the fit: this image was not turned by FoVRot (−13.21°)."
+        wrong = "⚠ At another rotation than 13.21° it shows wrong directions."
+        self.assertEqual(seen_notes, {"start": (13.21, right), 0.0: wrong, -13.21: wrong, 13.21: right, 103.21: right})
+
+    def test_the_maps_are_still_known_after_saving(self) -> None:
+        self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "unturned.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+        angle = self.item("domains_flipped_xmld_angle")
+        self.assertEqual(value_directions(angle.stack), (True, -25.0))
+        self.check(angle, 25.0)
+        start = lab_start(self.item("domains_flipped").stack)
+        self.assertEqual((start.turn, start.warning), (LabTurn(25.0), False))
+        self.assertTrue(lie_alike(angle.stack, self.item("domains_flipped").stack))
+        self.assertFalse(lie_alike(angle.stack, self.item("domains").stack))
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=[self.item("domains").item_id]):
+            self.window.inspect_saved_xmld_fit()
+        [fit_window] = self.window.xmld_fit_windows
+        self.assertEqual(fit_window.display.item_id, angle.item_id)
+
+    def test_repeat_processing_leaves_the_fits_flip(self) -> None:
+        self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)
+        [step] = steps_of(self.item("domains_flipped").stack)
+        self.assertEqual(step.reason, "Fit XMLD map turns each stack itself, by its own FoVRot")
+
+    # -------------------------------------------------------------- the dialog
+    def test_the_row_in_the_dialog(self) -> None:
+        def dialog_for(**attrs) -> XMLDFitDialog:
+            dialog = XMLDFitDialog(stack_of(camera_images(0.0)[:, 40:60, 40:60], "domains", **attrs))
+            self.addCleanup(dispose, dialog)
+            return dialog
+
+        dialog = dialog_for(FoVRot=-13.21)
+        self.assertTrue(dialog.radio_turn_image.isChecked())  # as until now
+        self.assertTrue(dialog.turns_row.isEnabled())
+        self.assertEqual(dialog.lab_turn(), LabTurn(-13.21, flip_y=True))
+        dialog.radio_turn_wheel.click()
+        self.assertEqual(dialog.label_lab.text(), "Image not turned: wheel and arrows start at 13.21° instead.")
+        turn = dialog.lab_turn()
+        self.assertEqual((turn.fov_rotation, turn.flip_y, turn.turn_image, turn.left), (-13.21, True, False, -13.21))
+        self.assertEqual((turn.suffix, turn.needed), ("_flipped", True))
+        # Nothing to turn: the row is off, and a flip alone brings it to the lab.
+        dialog.spin_fov_rotation.setValue(0.0)
+        self.assertFalse(dialog.turns_row.isEnabled())
+        self.assertEqual((dialog.lab_turn(), dialog.lab_turn().suffix), (LabTurn(0.0, flip_y=True), "_lab"))
+        dialog.accept()  # (a choice that was off is not remembered)
+        self.assertTrue(dialog_for(FoVRot=-13.21).radio_turn_image.isChecked())
+        # The last choice is, for the next fit and the next start of athina.
+        dialog = dialog_for(FoVRot=-13.21)
+        dialog.radio_turn_wheel.click()
+        dialog.reject()
+        self.assertTrue(dialog_for(FoVRot=-13.21).radio_turn_image.isChecked())
+        dialog = dialog_for(FoVRot=-13.21)
+        dialog.radio_turn_wheel.click()
+        dialog.accept()
+        dialog = dialog_for(FoVRot=25.0)
+        self.assertTrue(dialog.radio_turn_wheel.isChecked())
+        self.assertEqual(dialog.label_lab.text(), "Image not turned: wheel and arrows start at −25° instead.")
+        # What the user must look at is said before that.
+        dialog = dialog_for()
+        dialog.spin_fov_rotation.setValue(25.0)
+        self.assertEqual(dialog.label_lab.text(), "Image not turned: wheel and arrows start at −25° instead.")
+        XMLDFitDialog.last_fov_rotation = 25.0
+        self.assertEqual(dialog_for().label_lab.text(), "Not in the metadata: the last one you gave.")
 
 
 if __name__ == "__main__":

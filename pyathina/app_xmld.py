@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox, QProgressDialog
 
 from pyathina.analysis import source_metadata
 from pyathina.experiment import DRAWING_METADATA_KEY, ExperimentItem
-from pyathina.image_frame import LAB_TURN, Frame, frame_record, image_frame_record, turn_left
+from pyathina.image_frame import TURN_LEFT_KEY, Frame, before_turn, frame_record, image_frame_record, turn_left
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     XMLD_K2_QUANTITIES,
@@ -129,14 +129,14 @@ class XMLDFitMixin:
                 "180° (0° and 180° are the same polarization).",
             )
             return
-        self._capture_xmld_fit_source(item)
+        turn = settings.get("lab_turn")
+        self._capture_xmld_fit_source(item, turn)
         self._xmld_fit_settings = {
             **settings,
             "angles_degrees": angles_degrees.tolist(),
             "fit_id": str(uuid.uuid4()),
         }
-        # Turned to the lab first, in the background too.
-        turn = settings.get("lab_turn")
+        # Turned to the lab, or flipped, first: in the background too.
         turn = turn if turn is not None and turn.needed else None
         snapshot = self._xmld_fit_source_snapshot.stack
         self._xmld_fit_worker = XMLDFitWorker(
@@ -159,7 +159,8 @@ class XMLDFitMixin:
             self._xmld_fit_thread.deleteLater
         )
         self._xmld_fit_progress = QProgressDialog(
-            "Fitting XMLD map..." if turn is None else "Turning the stack to the lab...",
+            "Fitting XMLD map..." if turn is None
+            else "Turning the stack to the lab..." if turn.turn_image else "Flipping the stack...",
             "",
             0,
             item.stack.shape2d[0] * item.stack.shape2d[1],
@@ -688,9 +689,9 @@ class XMLDFitMixin:
                                      sort_keys=True, default=str).encode())
         return digest.hexdigest()
 
-    def _capture_xmld_fit_source(self, item: ExperimentItem, *, copy: bool = True) -> None:
+    def _capture_xmld_fit_source(self, item: ExperimentItem, turn=None, *, copy: bool = True) -> None:
         """Keep the stack being fitted as it is now (``copy``: its values
-        too, which may change during the fit)."""
+        too, which may change during the fit). ``turn``: the dialog's."""
         self._xmld_fit_source_id = item.item_id
         self._xmld_fit_experiment = self.experiment
         self._xmld_fit_source_snapshot = replace(
@@ -703,9 +704,12 @@ class XMLDFitMixin:
         # The user said in the dialog how the stack gets to the lab, or that
         # it is there: so do the maps lie. Where the stack's history says that
         # it is not, it is not known how they do.
-        in_lab = turn_left(item.stack) in (None, (0.0, False))
+        if turn is not None and turn.left:  # left out: the wheel and arrows make up for it
+            frame = before_turn(turn.left)
+        else:
+            frame = Frame("lab") if turn_left(item.stack) in (None, (0.0, False)) else None
         self._xmld_fit_source_record.update(image_frame_record(item.stack))
-        self._xmld_fit_source_record.update(frame_record(Frame("lab") if in_lab else None))
+        self._xmld_fit_source_record.update(frame_record(frame))
         self._xmld_fit_source_record["snapshot_fingerprint"] = self._xmld_source_fingerprint(self._xmld_fit_source_snapshot.stack)
 
     def _on_xmld_fit_finished(self, result) -> None:
@@ -804,15 +808,15 @@ class XMLDFitMixin:
 
     def _save_lab_stack(self, source: ExperimentItem, turned: ImageStack, turn) -> ExperimentItem:
         """Save the stack turned to the lab for the fit as
-        ``<stack>_lab``, which the fit's maps then come from: they share its
-        pixels, so Inspect XMLD fit finds its points there. The one an
-        earlier fit saved is taken when it is the same. Returns it as the
-        fitted source."""
+        ``<stack>_lab``, or only flipped as ``<stack>_flipped``, which the
+        fit's maps then come from: they share its pixels, so Inspect XMLD fit
+        finds its points there. The one an earlier fit saved is taken when it
+        is the same. Returns it as the fitted source."""
         self._xmld_fit_settings["turned_from"] = {
             "item_id": source.item_id,
             "name": source.name,
         }
-        # The color wheel of the camera's image is none of the lab's.
+        # The color wheel of the camera's image is none of this one's.
         attrs = turned.data_array.attrs
         if isinstance(attrs.get(DRAWING_METADATA_KEY), (list, tuple)):
             attrs[DRAWING_METADATA_KEY] = [
@@ -821,33 +825,36 @@ class XMLDFitMixin:
             ]
         saved = self._same_lab_stack(source, turned, turn)
         if saved is not None:
-            self._capture_xmld_fit_source(saved, copy=False)
+            self._capture_xmld_fit_source(saved, turn, copy=False)
             return self._xmld_fit_source_snapshot
         self._record_image_operation(
             turned,
             source,
             "rotate_image",
             function_name="rotate_stack",
-            made_for=LAB_TURN,
+            made_for=turn.made_for,
             **turn.record(),
-            interpolation=interpolation_for(source.stack),
-            outside_value="NaN",
+            # A flip moves whole rows or columns: every value stays itself.
+            **({} if turn.left else {"interpolation": interpolation_for(source.stack), "outside_value": "NaN"}),
             source_shape=list(source.stack.data.shape),
             result_shape=list(turned.data.shape),
         )
-        saved = self._save_derived_image(turned, name=f"{source.name}_lab", kind="rotated image")
-        self._capture_xmld_fit_source(saved, copy=False)
+        saved = self._save_derived_image(
+            turned, name=f"{source.name}{turn.suffix}", kind="flipped image" if turn.left else "rotated image"
+        )
+        self._capture_xmld_fit_source(saved, turn, copy=False)
         return self._xmld_fit_source_snapshot
 
     def _same_lab_stack(self, source: ExperimentItem, turned: ImageStack, turn) -> ExperimentItem | None:
-        """The ``<stack>_lab`` of an earlier fit that holds the very values
-        of ``turned``, as its last operation left them; else None."""
+        """The ``<stack>_lab`` (or ``_flipped``) of an earlier fit that holds
+        the very values of ``turned``, as its last operation left them; else
+        None."""
         for item in self.experiment.items():
             history = self._xmld_fit_history(item)
             last = history[-1] if history else None
             if (
                 not isinstance(last, dict)
-                or last.get("made_for") != LAB_TURN
+                or last.get("made_for") != turn.made_for
                 or (last.get("source") or {}).get("item_id") != source.item_id
                 or any(last.get(key) != value for key, value in turn.record().items())
                 or item.kind == "backup"
@@ -875,6 +882,7 @@ class XMLDFitMixin:
         signal: str = "",
     ) -> ExperimentItem:
         assert source.stack is not None
+        turn = settings.get("lab_turn")
         data_array = xr.DataArray(
             np.asarray(values, dtype=np.float64)[np.newaxis, :, :],
             dims=("z", "y", "x"),
@@ -919,7 +927,9 @@ class XMLDFitMixin:
             left_out_pixel_count=result.left_out_count,
             closed_form_pixel_count=result.closed_form_pixels,
             source_shape=list(source.stack.data.shape),
-            # The stack turned to the lab for this fit, when it was.
+            # The turn the image did not get: the wheel and arrows have it.
+            **({TURN_LEFT_KEY: turn.left} if turn is not None and turn.left else {}),
+            # The stack turned to the lab, or flipped, for this fit, when it was.
             **(
                 {"turned_from": deepcopy(self._xmld_fit_settings["turned_from"])}
                 if "turned_from" in self._xmld_fit_settings

@@ -36,6 +36,11 @@ IMAGE_FOV_ROTATION_KEY = "image_fov_rotation_degrees"
 # What the turn Fit XMLD map makes of a stack is recorded as made for: the
 # user gave it, so the stack is in the lab after it.
 LAB_TURN = "Fit XMLD map: turned to the lab"
+# The same for a stack it only flips, because the color wheel and the arrows
+# are turned in place of the image: TURN_LEFT_KEY is the turn the user gave,
+# which is left to the lab's view.
+LAB_FLIP = "Fit XMLD map: flipped, not turned to the lab"
+TURN_LEFT_KEY = "turn_left_degrees"
 # In the record of a turn: it went the way the windows show it. Until 1.33 it
 # went the other way on an image of which one axis runs backwards.
 TURNED_AS_SEEN = "turned_as_seen"
@@ -99,6 +104,12 @@ class Frame:
             and self.flipped == other.flipped
             and abs(folded_turn(self.turn - other.turn)) < NEGLIGIBLE_TURN
         )
+
+
+def before_turn(turn: float) -> Frame:
+    """How an image lies that shows the lab's view once it is turned by
+    ``turn`` degrees, counter-clockwise as seen."""
+    return Frame("lab", turn=folded_turn(-float(turn)))
 
 
 def turn_to_lab(frame: Frame, fov_rotation: float) -> tuple[float, bool]:
@@ -217,6 +228,9 @@ def _after(image: Image, record: Mapping, backwards: tuple[bool, bool]) -> Frame
     operation, frame = operation_key(record), image.frame
     if record.get("made_for") == LAB_TURN:
         return Frame("lab")
+    if record.get("made_for") == LAB_FLIP:
+        left = record.get(TURN_LEFT_KEY)
+        return before_turn(left) if isinstance(left, (int, float)) else None
     if frame is None:
         return None
     if operation in ("rotate_image", "rotate_image_from_metadata"):

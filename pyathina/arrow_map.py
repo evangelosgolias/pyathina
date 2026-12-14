@@ -691,7 +691,7 @@ class ArrowMapDialog(QDialog):
     (layout A, opened from Magnetism > Arrow Map…)."""
 
     changed = pyqtSignal(object)  # ArrowMapSettings
-    # The status's link: give the arrows the window's color wheel's directions.
+    # The status's link: give the arrows the directions it speaks of.
     match_wheel_requested = pyqtSignal()
     save_requested = pyqtSignal()
     csv_requested = pyqtSignal()
@@ -1049,7 +1049,7 @@ class ArrowMapDialog(QDialog):
 
     def set_status(self, text: str, link: str = "") -> None:
         """``text`` (plain lines), ending with the words of the link that
-        matches the arrows to the color wheel when ``link`` is given."""
+        sets the arrows right when ``link`` is given."""
         if link:
             self.lbl_status.setTextFormat(Qt.TextFormat.RichText)
             self.lbl_status.setText(

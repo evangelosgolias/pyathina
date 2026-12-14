@@ -33,7 +33,7 @@ import numpy as np
 
 from pyathina import complex_data
 from pyathina import image_operations as ops
-from pyathina.image_frame import LAB_TURN, TURNED_AS_SEEN, image_frame
+from pyathina.image_frame import LAB_FLIP, LAB_TURN, TURNED_AS_SEEN, image_frame
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 
@@ -398,7 +398,7 @@ def steps_of(stack: ImageStack) -> list[Step]:
         reason = ""
         if repeat is None:
             reason = NOT_REPEATED.get(operation, DEFAULT_REASON)
-        elif record.get("made_for") == LAB_TURN:
+        elif record.get("made_for") in (LAB_TURN, LAB_FLIP):
             reason = "Fit XMLD map turns each stack itself, by its own FoVRot"
         elif operation == "remove_phase_ramp" and isinstance(record.get("fit_region_px"), (list, tuple)):
             reason = "fitted in a region of that dataset's pixels"

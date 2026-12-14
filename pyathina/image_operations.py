@@ -676,24 +676,46 @@ def rotate_image_from_metadata(
     return rotated, applied_rotation
 
 
-def _turn_color_wheels(attrs: dict[str, Any], angle: float, flip_y: bool, flip_x: bool) -> None:
-    """A color wheel of lab angles on the camera's image (athina 1.25 to 1.33
-    drew them, mirrored) turns with its image: in the lab it is an ordinary
-    one. The others show the map's values as they are, and stay."""
+def _fitted_directions(stack: ImageStack) -> tuple[bool, float] | None:
+    """(anticlockwise, offset) along which the light's angles of an XMLD fit's
+    map lie on its image (xmld_angle.value_directions); None for other data."""
+    from pyathina.xmld_angle import k2_meaning, value_directions
+
+    return value_directions(stack) if k2_meaning(stack) == "angle" else None
+
+
+def _turn_color_wheels(
+    attrs: dict[str, Any], angle: float, flip_y: bool, flip_x: bool, shown: tuple[bool, float] | None = None
+) -> None:
+    """A color wheel that shows how the map's angles lie on the image turns
+    with it: one of lab angles on the camera's image (athina 1.25 to 1.33 drew
+    them, mirrored), which in the lab is an ordinary one, and one at the
+    rotation that an XMLD fit's angles have on the image before the turn
+    (``shown``: _fitted_directions), or 90° from it. The others show the map's
+    values as they are, and stay."""
     records = attrs.get(DRAWING_METADATA_KEY)
     for record in records if isinstance(records, (list, tuple)) else ():
-        if not isinstance(record, dict) or record.get("kind") != "colorwheel" or record.get("frame") != "camera":
+        if not isinstance(record, dict) or record.get("kind") != "colorwheel":
             continue
-        # A value φ lies along turn - φ; a flip makes that φ - turn.
-        mirrored, turn = True, float(record.get("rotation", 0.0)) + float(record.get("fov_rotation", 0.0))
+        mirrored, turn = record.get("frame") == "camera", float(record.get("rotation", 0.0))
+        if mirrored:
+            turn += float(record.get("fov_rotation", 0.0))
+        else:
+            apart = 45.0 if shown is None or not shown[0] else (turn - shown[1]) % 90.0
+            if min(apart, 90.0 - apart) > 0.0051:
+                continue
+        # A value φ lies along turn + φ, or turn - φ on a mirrored wheel; a
+        # flip makes one the other.
         if flip_y:
             mirrored, turn = not mirrored, -turn
         if flip_x:
             mirrored, turn = not mirrored, 180.0 - turn
         turn = round(180.0 - (180.0 - turn - angle) % 360.0, 9) + 0.0
         if mirrored:
-            record["rotation"], record["fov_rotation"] = 0.0, turn
+            record["frame"], record["rotation"], record["fov_rotation"] = "camera", 0.0, turn
         else:
+            if float(record.get("last", 0.0)) - float(record.get("first", 0.0)) == 180.0:  # of axes
+                turn = 90.0 - (90.0 - turn) % 180.0
             record["frame"], record["rotation"] = "image", turn
             record.pop("fov_rotation", None)
 
@@ -898,7 +920,7 @@ def rotate_stack(
         attrs=deepcopy(dict(da.attrs)),
         name=da.name,
     )
-    _turn_color_wheels(result.attrs, angle, flip_y, flip_x)
+    _turn_color_wheels(result.attrs, angle, flip_y, flip_x, _fitted_directions(stack))
     return ImageStack.from_xarray(
         result,
         name=stack.name,

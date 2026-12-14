@@ -9,10 +9,17 @@ says which: ``K0 + K1*cos(2*(x - K2))`` has its largest signal at x = K2,
 ``K0 - K1*cos(2*(x - K2))`` its smallest. Both describe the same curve: the
 data cannot tell which of the two angles the spin axis is.
 
-The map's angles are the lab's, so the images must be too. The camera flips
-the vertical axis and turns every image by its FoVRot; the fit does the same
-once more (:class:`LabTurn`), which undoes it, and fits the turned stack.
-An angle of the map is then the direction seen on it.
+The map's angles are the lab's, however the images lie: every pixel is fitted
+on its own. To read them as directions on the image, it must lie as in the
+lab. The camera flips the vertical axis and turns every image by its FoVRot;
+the fit does the same once more (:class:`LabTurn`), which undoes it, and fits
+the turned stack. An angle of the map is then the direction seen on it.
+
+Or the fit only flips the stack, and leaves out the turn: the lab's direction
+φ then lies along φ - FoVRot on the image. So the color wheel and the arrows
+start turned by -FoVRot there (:func:`value_directions`): image and wheel
+together are the lab's picture, turned as a whole. (Without the flip no turn
+of the wheel would do: the camera's image is a mirror image.)
 
 A formula can put K2 elsewhere on the curve. athina's until 1.33,
 ``K0 + K1*sin(2*(x + K2))``, has its largest signal at x = 45° - K2: its map
@@ -27,7 +34,10 @@ from functools import lru_cache
 import numpy as np
 
 from pyathina.image_frame import (
+    LAB_FLIP,
+    LAB_TURN,
     NEGLIGIBLE_TURN,
+    TURN_LEFT_KEY,
     Frame,
     common_frame,
     folded_turn,
@@ -211,24 +221,53 @@ def value_directions(stack: ImageStack) -> tuple[bool, float] | None:
     return sense > 0.0, _folded(offset - turn)
 
 
+def turn_not_made(stack: ImageStack) -> float | None:
+    """The turn (degrees) to the lab that Fit XMLD map left out of the image
+    of its K2 map ``stack``, as long as it is still left; else None."""
+    record, left = fit_record(stack), turn_left(stack)
+    given = None if record is None else record.get(TURN_LEFT_KEY)
+    if not isinstance(given, (int, float)) or left is None or left[1]:
+        return None
+    return float(given) if abs(folded_turn(left[0] - given)) < NEGLIGIBLE_TURN else None
+
+
 # -------------------------------------------------------------- to the lab
 @dataclass(frozen=True)
 class LabTurn:
     """How a stack is brought from the camera's frame to the lab's before
     the fit: flipped first, then turned by ``fov_rotation`` degrees,
-    counter-clockwise as seen."""
+    counter-clockwise as seen. Without ``turn_image`` it is flipped only:
+    the turn is left to the color wheel and the arrows on its maps."""
 
     fov_rotation: float = 0.0
     flip_y: bool = False
     flip_x: bool = False
+    turn_image: bool = True
 
     @property
     def needed(self) -> bool:
-        return self.flip_y or self.flip_x or self.fov_rotation % 360.0 != 0.0
+        """Whether the stack's images change."""
+        return self.flip_y or self.flip_x or (self.turn_image and self.fov_rotation % 360.0 != 0.0)
+
+    @property
+    def left(self) -> float:
+        """The turn (degrees) left to the lab once it is applied."""
+        return 0.0 if self.turn_image else folded_turn(self.fov_rotation)
+
+    @property
+    def suffix(self) -> str:
+        """What the changed stack's name ends with: how its images lie."""
+        return "_flipped" if self.left else "_lab"
+
+    @property
+    def made_for(self) -> str:
+        """What its record says it was made for (see image_frame)."""
+        return LAB_FLIP if self.left else LAB_TURN
 
     def apply(self, stack: ImageStack) -> ImageStack:
+        turn = self.fov_rotation if self.turn_image else 0.0
         try:
-            return rotate_stack(stack, self.fov_rotation, flip_y=self.flip_y, flip_x=self.flip_x)
+            return rotate_stack(stack, turn, flip_y=self.flip_y, flip_x=self.flip_x)
         except ValueError as exc:
             raise ValueError(
                 f"{stack.name} cannot be turned to the lab: {exc}\n\nWith FoVRot 0 and "
@@ -238,9 +277,10 @@ class LabTurn:
     def record(self) -> dict:
         """The settings the history keeps of the turn (as Rotate image…)."""
         return {
-            "angle_degrees_counterclockwise": float(self.fov_rotation),
+            "angle_degrees_counterclockwise": float(self.fov_rotation) if self.turn_image else 0.0,
             "vertical_flip": bool(self.flip_y),
             "horizontal_flip": bool(self.flip_x),
+            **({TURN_LEFT_KEY: self.left} if self.left else {}),
         }
 
 
@@ -259,9 +299,16 @@ class LabStart:
     by_hand: float = 0.0
 
 
-def _degrees(angle: float) -> str:
+def degrees_text(angle: float) -> str:
     """"−13.21°": to a hundredth, without needless zeros."""
     return f"{round(float(angle), 2) + 0.0:g}°".replace("-", "−")
+
+
+def wheel_rotation(left: float) -> float:
+    """The rotation (degrees, counter-clockwise) of the color wheel, and the
+    arrows' offset, on an image to which the turn ``left`` is missing to the
+    lab: as much the other way. Of axes: above -90 up to 90."""
+    return _folded(-float(left))
 
 
 def lab_start(stack: ImageStack, last_fov_rotation: float | None = None) -> LabStart:
@@ -279,7 +326,7 @@ def lab_start(stack: ImageStack, last_fov_rotation: float | None = None) -> LabS
         turn, flip_y = turn_to_lab(frame, fov_rotation)
         start = LabTurn(turn, flip_y=flip_y)
         if frame.of == "camera" and max(values) - min(values) >= NEGLIGIBLE_TURN:
-            span = f"{_degrees(min(values))} to {_degrees(max(values))}"
+            span = f"{degrees_text(min(values))} to {degrees_text(max(values))}"
             return LabStart(start, f"The images differ in FoVRot: {span}.", warning=True)
         if frame.of == "camera" and any(image.fov_rotation is None for image in images):
             return LabStart(start, "FoVRot is not known of every image: check it.", warning=True)
@@ -301,7 +348,7 @@ def lab_start(stack: ImageStack, last_fov_rotation: float | None = None) -> LabS
     if frame is not None and frame.flipped:
         return LabStart(LabTurn(), "Turned by hand before: in the lab already?", warning=True)
     if frame is not None and not frame.untouched:
-        turned = _degrees(frame.turn)
+        turned = degrees_text(frame.turn)
         return LabStart(
             LabTurn(folded_turn(given + frame.turn), flip_y=True),
             f"Not in the metadata: give it plus the {turned} it was rotated." if last_fov_rotation is None

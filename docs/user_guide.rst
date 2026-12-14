@@ -243,7 +243,8 @@ orbital and spin moments from two helicity spectra (stacks or z-profiles):
 For a stack of XMLD images at several angles of the light's polarization,
 choose **Fit XMLD map**. Give the light's angles as they were set (**List each
 angle** takes angles that are not evenly spaced), and check **FoVRot** and the
-flips: athina turns the stack to the lab, then fits it. The map shows, for
+flips: athina turns the stack to the lab, then fits it (or it turns the color
+wheel and the arrows instead of the image). The map shows, for
 each pixel, the light's angle where its signal is largest, as a direction on
 the image; :doc:`how_to_xmld_map` explains it step by step. **Inspect XMLD
 fit** puts cursor A on the map and shows the fit of the pixel under it;

@@ -242,13 +242,15 @@ corner to resize it (it stays round); double-click it, or **Edit color
 wheel…** in its menu, to change it.
 
 **Colorwheel rotation** turns the wheel counter-clockwise, so that an angle φ
-shows at φ plus the rotation: for a map whose 0° is not to the right. Leave it
-at 0 for an XMLD angle map, whose angles are the directions on the image
-(:ref:`xmld-map`). The picture in the dialog shows the wheel as it will be
-drawn, its values marked. For arrows on such an image, give the arrow map the
-same number as **Offset** (:ref:`arrow-map`). A wheel drawn for the camera's
-image with athina 1.25 to 1.33 is mirrored; the dialog says it. Turned to the
-lab with its image, it becomes an ordinary one.
+shows at φ plus the rotation: for a map whose 0° is not to the right. On an
+XMLD angle map it starts at the right value: leave it at 0 when the image was
+turned to the lab, and at −FoVRot when it was not (:ref:`xmld-unturned`; the
+dialog then says when another number shows wrong directions). The picture in the
+dialog shows the wheel as it will be drawn, its values marked. For arrows on
+such an image, give the arrow map the same number as **Offset**
+(:ref:`arrow-map`). When you rotate or
+flip an XMLD angle map, a wheel that shows its directions turns along. (On the
+camera's image, which is mirrored, it is a mirrored wheel; the dialog says it.)
 
 Drawings belong to the dataset: they show on every layer (marks on their
 own), are saved with the experiment, and are copied and exported with the

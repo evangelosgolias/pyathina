@@ -9,10 +9,12 @@ period is 180°, so every color appears twice, on opposite sides, as an
 axis (θ and θ + 180°) should; for 0…360 it appears once.
 
 The wheel's **rotation** turns it counter-clockwise: a value φ then shows at
-φ + rotation, for a map whose 0° is not to the right. (A wheel of athina 1.25
-to 1.33 can be mirrored too, for lab angles on the image as the camera took
-it, frame ``"camera"``: a value φ shows at FoVRot − φ. Such wheels still draw
-so; Fit XMLD map turns the images to the lab now, so no new ones are made.)
+φ + rotation, for a map whose 0° is not to the right, as on an image that Fit
+XMLD map flipped but did not turn (rotation −FoVRot). A wheel can be mirrored
+too, frame ``"camera"``: a value φ shows at FoVRot − φ, as lab angles lie on
+the image the camera took. athina 1.25 to 1.33 offered that; now it is only
+what becomes of a wheel whose image is flipped
+(image_operations._turn_color_wheels).
 """
 
 from __future__ import annotations

@@ -6,6 +6,8 @@ images and the XMLD fit.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import Qt
@@ -34,6 +36,7 @@ from pyathina.formatting import compact_number
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.qt_signals import signals_blocked
+from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
 from pyathina.ui_features import FormNoteLabel
 from pyathina.xmld import (
@@ -46,9 +49,11 @@ from pyathina.xmld_angle import (
     LARGEST,
     SMALLEST,
     LabTurn,
+    degrees_text,
     k2_note,
     lab_start,
     signal_at_k2,
+    wheel_rotation,
 )
 
 
@@ -1009,11 +1014,15 @@ class XMCDSourceDialog(QDialog):
 
 class XMLDFitDialog(QDialog):
     """Fit XMLD map: the light's angles, how the stack gets to the lab
-    (FoVRot, flips), which angle the map shows, and the fit function."""
+    (FoVRot, flips), whether the image is turned or the color wheel and the
+    arrows on its maps, which angle the map shows, and the fit function."""
 
     # The FoVRot given for the last stack whose metadata had none: the next
     # one starts with it.
     last_fov_rotation: float | None = None
+    # What FoVRot turned in the last fit, "image" or "wheel": kept in the
+    # settings.
+    FOV_ROTATION_TURNS_KEY = "xmld/fov_rotation_turns"
 
     def __init__(self, stack: ImageStack, parent=None) -> None:
         super().__init__(parent)
@@ -1088,7 +1097,8 @@ class XMLDFitDialog(QDialog):
             "The rotation of the field of view, from the images' metadata. "
             "The stack is flipped, then turned by it (counter-clockwise as "
             "seen), kept as <name>_lab and fitted: the map's angles are then "
-            "the directions you see"
+            "the directions you see. Or it is only flipped, kept as "
+            "<name>_flipped, and the color wheel and the arrows are turned"
         )
         self.chk_flip_y = QCheckBox("Flip y-axis")
         self.chk_flip_x = QCheckBox("Flip x-axis")
@@ -1107,6 +1117,33 @@ class XMLDFitDialog(QDialog):
             check.setMinimumWidth(check.sizeHint().width())
             flip_layout.addWidget(check)
         flip_layout.addStretch(1)
+        # The image, or in its place the color wheel and the arrows: the map's
+        # angles are the lab's either way.
+        self.radio_turn_image = QRadioButton("Image")
+        self.radio_turn_wheel = QRadioButton("Color wheel and arrows")
+        self.radio_turn_image.setToolTip(
+            "The image is turned to the lab: the map's angles are the "
+            "directions you see on it, and the color wheel and the arrows "
+            "need no rotation"
+        )
+        self.radio_turn_wheel.setToolTip(
+            "The image is flipped but not turned: no interpolation, no empty "
+            "corners. The map holds the same angles, and the color wheel and "
+            "the arrows on it start turned by FoVRot the other way"
+        )
+        in_place = str(app_settings().value(self.FOV_ROTATION_TURNS_KEY, "image")) == "wheel"
+        (self.radio_turn_wheel if in_place else self.radio_turn_image).setChecked(True)
+        self._turns_group = QButtonGroup(self)
+        self.turns_row = QWidget()
+        turns_layout = QHBoxLayout(self.turns_row)
+        turns_layout.setContentsMargins(0, 0, 0, 0)
+        turns_layout.setSpacing(14)
+        for radio in (self.radio_turn_image, self.radio_turn_wheel):
+            radio.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+            radio.setMinimumWidth(radio.sizeHint().width())
+            self._turns_group.addButton(radio)
+            turns_layout.addWidget(radio)
+        turns_layout.addStretch(1)
         self.label_lab = FormNoteLabel()
         # The choice writes the fit function; a function typed below shows
         # its own choice here, or none.
@@ -1148,10 +1185,15 @@ class XMLDFitDialog(QDialog):
         form.addRow("Fit angles", self.label_fit_angles)
         form.addRow("FoVRot (deg)", self.spin_fov_rotation)
         form.addRow("", flip_row)
+        form.addRow("FoVRot turns the", self.turns_row)
         form.addRow("", self.label_lab)
         form.addRow("Map the angle of the", signal_row)
         form.addRow("Worker threads", self.spin_workers)
         layout.addLayout(form)
+        if form.fieldGrowthPolicy() == QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint:
+            # The Mac's: five of the listed angles were in view, and the form
+            # moved sideways whenever the line below FoVRot changed.
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
         layout.addWidget(QLabel("Fit function"))
         self.edit_fit_function = QLineEdit(DEFAULT_XMLD_FIT_FUNCTION)
@@ -1189,9 +1231,10 @@ class XMLDFitDialog(QDialog):
         self.spin_fov_rotation.valueChanged.connect(self._update_lab)
         self.chk_flip_y.toggled.connect(self._update_lab)
         self.chk_flip_x.toggled.connect(self._update_lab)
+        self.radio_turn_wheel.toggled.connect(self._update_lab)
         self.edit_fit_function.textChanged.connect(self._update_signal)
         self.edit_constraints.textChanged.connect(self._update_signal)
-        self._offered_turn = self.lab_turn()
+        self._offered_turn = self._given_turn()
         self._update_angles()
         self._update_lab()
         self._update_signal()
@@ -1209,25 +1252,39 @@ class XMLDFitDialog(QDialog):
             return parse_angle_list(self.edit_angle_list.text(), self._layer_count)
         return self._stepped_angles()
 
-    def lab_turn(self) -> LabTurn:
-        """How the stack is brought to the lab before the fit."""
+    def _given_turn(self) -> LabTurn:
+        """What brings the stack to the lab: the flips and FoVRot."""
         return LabTurn(
             float(self.spin_fov_rotation.value()),
             flip_y=self.chk_flip_y.isChecked(),
             flip_x=self.chk_flip_x.isChecked(),
         )
 
+    def lab_turn(self) -> LabTurn:
+        """How the stack is brought to the lab for the fit: the images
+        flipped and turned, or only flipped, with the turn left to the color
+        wheel and the arrows."""
+        given = self._given_turn()
+        turns = given.fov_rotation % 360.0 != 0.0
+        return replace(given, turn_image=not (turns and self.radio_turn_wheel.isChecked()))
+
     def _update_lab(self, *_args) -> None:
-        """Where the turn is from (lab_start), or what a change of it means.
-        Short: one line of the form (on the Mac a second one is cut off)."""
-        start, needed = self._lab_start, self.lab_turn().needed
+        """Where the turn is from (lab_start), or what a change of it means,
+        or what the wheel and arrows start at instead. Short: one line of the
+        form (on the Mac a second one is cut off)."""
+        start, given = self._lab_start, self._given_turn()
+        left = self.lab_turn().left
         text, warning = start.note, start.warning
-        if start.done and needed:
+        if start.done and given.needed:
             text, warning = "Turned already: turning it again leaves the lab.", True
-        elif start.turn.needed and not needed:
+        elif start.turn.needed and not given.needed:
             text, warning = "Not turned: right for a stack in the lab already.", True
-        elif self.lab_turn() != self._offered_turn:
+        elif given != self._offered_turn:
             text, warning = "As you set it: turned so before the fit.", False
+        if left and not warning:
+            text = f"Image not turned: wheel and arrows start at {degrees_text(wheel_rotation(left))} instead."
+        # Without a FoVRot there is nothing to turn.
+        self.turns_row.setEnabled(given.fov_rotation % 360.0 != 0.0)
         self.label_lab.setText(text)
         set_label_role(self.label_lab, "warning" if warning else "hint")
 
@@ -1274,8 +1331,12 @@ class XMLDFitDialog(QDialog):
         except ValueError as exc:
             QMessageBox.warning(self, "Fit XMLD map", str(exc))
             return
-        if self._lab_start.asks and self.lab_turn().needed:
+        if self._lab_start.asks and self._given_turn().needed:
             XMLDFitDialog.last_fov_rotation = float(self.spin_fov_rotation.value()) - self._lab_start.by_hand
+        if self.turns_row.isEnabled():  # the next fit starts with it
+            app_settings().setValue(
+                self.FOV_ROTATION_TURNS_KEY, "wheel" if self.radio_turn_wheel.isChecked() else "image"
+            )
         super().accept()
 
     def settings(self) -> dict:

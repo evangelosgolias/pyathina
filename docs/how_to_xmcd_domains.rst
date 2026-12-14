@@ -245,11 +245,14 @@ wall or in noise.
    0° points right and angles grow anticlockwise, as the image shows them
    and as the angle histogram counts them. ``Offset`` is added to every
    angle; untick ``Anticlockwise`` for angles that grow clockwise. The arrows
-   show the values of the map. An XMLD angle map needs neither: its angles are
-   the directions on the image (:ref:`xmld-map`). The **phase** map of athina
-   1.33 and earlier holds no directions, and the status says so: fit the stack
-   again. It also says when the angle map lies turned against the image, or is
-   not in the lab, as far as their histories tell.
+   show the values of the map. An XMLD angle map in the lab needs neither: its
+   angles are the directions on the image (:ref:`xmld-map`). When its image was
+   not turned to the lab, new arrows start with the offset it needs, −FoVRot,
+   and the status says when another one is set, with **Set them** to put it
+   right (:ref:`xmld-unturned`). The **phase** map of athina 1.33 and earlier
+   holds no directions, and the status says so: fit the stack again. It also
+   says when the angle map lies turned against the image, as far as their
+   histories tell.
 
    New arrows on a window with a color wheel take the wheel's rotation as
    their offset (:ref:`drawing`), so that each arrow lies along the wheel's
