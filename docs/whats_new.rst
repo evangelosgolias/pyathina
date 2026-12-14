@@ -32,6 +32,9 @@ Fixed
 
 * **Fit XMLD map** on the Mac: the line of **Angles** showed the first five
   only. It is as wide as the dialog now.
+* **Remove background** with a drawn line (1.34.1 and 1.35.0): when a
+  calculation ended at the very moment the line was finished, athina could
+  crash, or look for the line in another window of the image.
 
 1.35.0 — 14 December 2026
 -------------------------

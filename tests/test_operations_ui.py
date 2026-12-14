@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -17,7 +19,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QThread
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -2226,6 +2228,64 @@ class OperationsUITests(MainWindowTestCase):
         second.viewer._emit_line_profile_finished()
         self.assertIsNone(self.window._pending_background_removal)
         self.assertLess(np.abs(self.window.experiment.get(item_id).stack.data).max(), 1e-9)
+
+    def test_a_calculation_that_ends_while_the_line_is_drawn(self) -> None:
+        # PyQt keeps the sender of a slot in one place for all threads. A
+        # calculation that ended while the line's slot ran left there the
+        # button that had started it: the line was looked for in the wrong
+        # window, or, with the button deleted since, Python crashed.
+        begun, end = threading.Event(), threading.Event()
+
+        class Worker(QObject):
+            def run(self) -> None:  # a slot as long as the calculation
+                begun.set()
+                end.wait(20)
+                QThread.currentThread().quit()
+
+        worker, thread, button = Worker(), QThread(), QPushButton()
+        self.addCleanup(dispose, button)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+
+        def start() -> None:  # it begins while the button's slot still runs
+            thread.start()
+            self.assertTrue(begun.wait(20))
+
+        def ended(_item_id) -> None:
+            end.set()
+            self.assertTrue(thread.wait(20000))
+
+        button.clicked.connect(start)
+        self.addCleanup(lambda: (end.set(), thread.wait(20000)))
+        button.click()
+        original = np.broadcast_to(np.linspace(1.0, 4.0, 13) ** 2, (2, 8, 13)).copy()
+        item_id = self.window.add_stack_to_experiment(ImageStack(original, name="two"))
+        first = self.window.display_experiment_item(item_id)
+        second = self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id, first)
+        self.window._pending_background_removal = {
+            "item_id": item_id, "order": 2, "apply_all": True,
+        }
+        second.viewer._set_line_roi_points(QPointF(0.0, 3.0), QPointF(12.0, 3.0))
+        second.viewer.set_line_profile_defined(True)
+        with patch.object(self.window, "_on_display_line_changed", ended):
+            second.viewer._emit_line_profile_finished()
+        self.assertTrue(thread.isFinished())
+        self.assertIsNone(self.window._pending_background_removal)
+        self.assertLess(np.abs(self.window.experiment.get(item_id).stack.data).max(), 1e-9)
+
+    def test_no_slot_asks_for_its_sender(self) -> None:
+        # See the test above: hand the object over instead.
+        asking = []
+        for file in (Path(__file__).resolve().parents[1] / "pyathina").glob("**/*.py"):
+            text = file.read_text(encoding="utf-8")
+            if "sender()" in text:
+                asking += [
+                    f"{file.name}:{node.lineno}"
+                    for node in ast.walk(ast.parse(text))
+                    if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "sender"
+                ]
+        self.assertEqual(asking, [])
 
     def test_drawn_background_runs_when_line_is_finished(self) -> None:
         x_profile = np.linspace(1.0, 4.0, 13) ** 2

@@ -9700,7 +9700,11 @@ class MainWindow(
         )
         window.roi_changed.connect(self._on_display_roi_changed)
         window.line_roi_changed.connect(self._on_display_line_changed)
-        window.line_roi_finished.connect(self._on_display_line_finished)
+        window.line_roi_finished.connect(
+            lambda item_id, target=window: (
+                self._on_display_line_finished(item_id, drawn_in=target)
+            )
+        )
         window.source_geometry_requested.connect(
             self.show_analysis_geometry
         )
@@ -12978,7 +12982,18 @@ class MainWindow(
                     source_display=display,
                 )
 
-    def _on_display_line_finished(self, item_id: str) -> None:
+    def _on_display_line_finished(
+        self,
+        item_id: str,
+        drawn_in: StackDisplayWindow | None = None,
+    ) -> None:
+        """A line is drawn in an image window (``drawn_in``, where it can be
+        one of several of the image).
+
+        The window is given, not asked of ``self.sender()``: PyQt keeps the
+        sender of a slot in one place for all threads, and a calculation
+        that ended meanwhile left an older one there, of a dialog that was
+        deleted since: Python crashed (found 2026-12-14)."""
         item_key = str(item_id)
         if item_id == self.active_window_id:
             self.statusBar().showMessage("Line ROI ready.")
@@ -12996,8 +13011,7 @@ class MainWindow(
             return
         self._pending_background_removal = None
         item, display = self._target_for_id(item_id)
-        drawn_in = self.sender()
-        if isinstance(drawn_in, StackDisplayWindow) and drawn_in.item_id == item_id:
+        if drawn_in is not None and drawn_in.item_id == item_id:
             display = drawn_in  # of two windows of the image, the one with the line
         if item is None or display is None or item.kind == "backup":
             return
