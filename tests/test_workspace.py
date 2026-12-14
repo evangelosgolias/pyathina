@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -313,6 +314,40 @@ class WorkspaceTests(MainWindowTestCase):
 
         self.assertNotIn(item_id, self.window.metadata_windows)
         self.window._close_data_windows()
+
+    def test_an_image_emptied_from_the_console_closes_its_window(self) -> None:
+        """Waves may have 0 points, as in Igor. A window showing one was an
+        uncaught error, and so was its preview or opening it."""
+        self.window.show()
+        self.window.show_python_console()
+        console = self.window.python_console_window
+        failed = []
+        hook = patch.object(sys, "excepthook", lambda *error: failed.append(error[1]))
+        for mode, command in (
+            ("igor", "Make/O/N=(0, 5) w9"),
+            ("igor", "Redimension/N=(0, 5) w9"),
+            ("python", "w9 = np.zeros((0, 4, 5))"),
+            ("python", "w9 = np.zeros((3, 4, 0))"),
+            ("python", "w9 = np.zeros((2, 3, 0, 5))"),
+        ):
+            with self.subTest(command), hook:
+                item_id = self.window.add_stack_to_experiment(
+                    ImageStack(np.ones((3, 4, 5)), name="w9")
+                )
+                self.window.display_experiment_item(item_id)
+                self.app.processEvents()
+                console.set_mode(mode)
+                console.input.setText(command)
+                console.execute_current()
+                self.app.processEvents()
+                item = self.window.experiment.get(item_id)
+                self.assertTrue(item.stack.is_empty, item.full_stack.data.shape)
+                self.assertEqual(self.window._stack_displays_for_item(item_id), [])
+                self.assertIsNone(self.window.display_experiment_item(item_id))
+                self.assertIn("w9 has no pixels", self.window.statusBar().currentMessage())
+                self.assertEqual(failed, [])
+                self.window.experiment.remove(item_id)
+                self.window._refresh_browser()
 
     def test_embedded_console_can_create_a_dataset(self) -> None:
         item_id = self.window.add_stack_to_experiment(

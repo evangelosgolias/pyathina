@@ -84,8 +84,9 @@ Experiment: ⌘N new · ⌘O open · ⌘S save · ⇧⌘S save as (the **File** 
 ⇧⌘I the **Import** window (File > Import > Import Window…). They work from
 every window and are kept for these menus: no command can take them.
 
-Windows: ⌘M minimizes the front window; the **Window** menu lists every open
-window — choose one to bring it to the front.
+Windows: ⌘M minimizes the front window; ⌘Y (Ctrl+Shift+Y on Windows and Linux)
+changes the title of an image window or a graph (:ref:`window-title`); the
+**Window** menu lists every open window — choose one to bring it to the front.
 
 Images and graphs
 -----------------

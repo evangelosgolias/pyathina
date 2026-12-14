@@ -36,6 +36,7 @@ from pyathina.viewer import (
 )
 from pyathina.theme import apply_plot_theme
 from pyathina.toolbar import ToolButton
+from pyathina.window_titles import OwnTitle
 
 
 def _coord_edges(values: np.ndarray) -> np.ndarray:
@@ -52,7 +53,7 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
     )
 
 
-class SavedProfilesOverviewWindow(QMainWindow):
+class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
     closed = pyqtSignal(str)
     operation_target_changed = pyqtSignal()
 

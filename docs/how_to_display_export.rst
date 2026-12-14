@@ -162,7 +162,8 @@ export. athina asks before it replaces a file, and never writes onto one that
 data of the experiment were loaded from. PNG and TIFF files record their
 resolution and where the figure
 comes from (dataset, layer, source file); PDF and SVG files carry the
-dataset's name as their title.
+window's title: the dataset's name, or your own (:ref:`window-title`) with
+the dataset's name added.
 
 For slides, ``Copy`` (⌘C, below) is quicker: the window as you see it. The
 ``File > Export > Image/stack...`` command exports the dataset's values

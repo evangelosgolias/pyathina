@@ -14,6 +14,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable
 
 import numpy as np
@@ -204,6 +205,7 @@ from pyathina.window_placement import (
 from pyathina.shortcut_cheatsheet import ShortcutCheatsheet
 from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.baseline import BaselineSubtractionWindow
+from pyathina.window_titles import OwnTitle, title_state
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
 from pyathina.particle_analysis import (
     PARTICLE_ANALYSIS_METADATA_KEY,
@@ -621,6 +623,8 @@ class MainWindow(
             InteractiveXMCDWindow,
         ] = {}
         self._linked_views: dict[str, str] = {}
+        # The image window or graph that was in front last (a weakref).
+        self._last_titled_window = None
         self._syncing_linked_view = False
         self._syncing_linked_frame = False
         self._windows_get_new_stack = False
@@ -838,7 +842,7 @@ class MainWindow(
         # Igor's File > Save Graphics: the active image window as a figure.
         self.action_export_graphics = self.export_menu.addAction("Graphics…")
         self.action_export_graphics.triggered.connect(
-            lambda _checked=False: self.run_command("export_graphics")
+            lambda _checked=False: self.run_menu_command("export_graphics")
         )
         self.action_export_profile_txt = self.export_menu.addAction(
             "Profile as TXT…"
@@ -1574,6 +1578,8 @@ class MainWindow(
                 return True
         elif event.type() == QEvent.Type.WindowActivate:
             self._maybe_set_1d_operations_target(watched)
+            if isinstance(watched, OwnTitle):  # for Window Title…
+                self._last_titled_window = weakref.ref(watched)
             if watched not in {self, self.spaces_panel}:
                 key = self._space_key_for_window(watched)
                 if key is not None and key not in SPACE_UTILITY_WINDOW_KEYS:
@@ -2287,6 +2293,7 @@ class MainWindow(
                 "item_id": str(window.item_id),
                 "profile_display_id": str(profile_id),
                 "geometry": self._geometry_text(window),
+                **title_state(window),
                 "view_range": self._view_range_state(
                     window.plot_widget.plotItem.vb.viewRange()
                 ),
@@ -2299,6 +2306,7 @@ class MainWindow(
         overview_windows = {
             source_id: {
                 "geometry": self._geometry_text(window),
+                **title_state(window),
                 "layer": int(window.spin_layer.value()),
                 "tab": int(window.tabs.currentIndex()),
             }
@@ -9610,6 +9618,9 @@ class MainWindow(
             self.display_saved_profile(item)
             return None
         assert item.stack is not None
+        if item.stack.is_empty:
+            self.notify(f"{item.name} has no pixels to display.")
+            return None
         shown_elsewhere = any(
             other.shows_image_drawing
             for other in self._stack_displays_for_item(item.item_id)
@@ -10738,7 +10749,11 @@ class MainWindow(
 
     def _refresh_views_of_item(self, item: ExperimentItem) -> None:
         """A dataset changed in place: open windows show the new values."""
-        if item.stack is not None:
+        if item.stack is not None and item.stack.is_empty:
+            # Emptied from the console: there is nothing to show.
+            for window in self._stack_displays_for_item(item.item_id):
+                window.close()
+        elif item.stack is not None:
             self._show_stack_in_windows(item)
             self._on_datasets_changed([item.item_id])
         elif item.profile is not None:

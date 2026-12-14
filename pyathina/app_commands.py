@@ -900,6 +900,26 @@ class CommandsMixin:
         self.settings.setValue("commands/recent", self._recent_commands)
         self._rebuild_command_menus()
 
+    def run_menu_command(self, command_id: str) -> None:
+        """What a menu's entry does: run its command. On the Mac the entry's
+        key comes here too (the menu bar takes it before the window in front),
+        and the entry is on or greyed out as of the last time the menus were
+        refreshed. So where its command does not apply, another one of the
+        same key may: ⌘I is Info Cursor in the View menu, and Show metadata
+        in the Data Browser."""
+        command = self._commands.get(command_id)
+        if command is not None and not command.is_enabled():
+            key = self._effective_command_shortcuts().get(command_id, "")
+            command_id = next(
+                (
+                    other
+                    for other in self._shortcut_to_commands.get(key, [])
+                    if self._commands[other].is_enabled()
+                ),
+                command_id,
+            )
+        self.run_command(command_id)
+
     def _command_default_shortcuts(self) -> dict[str, str]:
         return {
             command_id: self._shortcut_text_from_string(
@@ -1052,7 +1072,7 @@ class CommandsMixin:
                 action = add_menu_entry(menu, label)
                 action.setEnabled(command.is_enabled())
                 action.triggered.connect(
-                    lambda _checked=False, value=command_id: self.run_command(value)
+                    lambda _checked=False, value=command_id: self.run_menu_command(value)
                 )
             if not menu.actions():
                 empty = menu.addAction("None")

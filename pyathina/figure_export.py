@@ -424,7 +424,11 @@ def write_figure(
 def _write_pdf(viewer, path: Path, layout: FigureLayout, texts: dict) -> None:
     writer = QPdfWriter(str(path))
     writer.setCreator(texts.get("Software", "athina"))
-    writer.setTitle(texts.get("Title", ""))
+    title, dataset = texts.get("Title", ""), texts.get("Dataset", "")
+    if dataset and dataset != title:
+        # A window the user gave a title: nothing else in a PDF says this.
+        title = f"{title} ({dataset})"
+    writer.setTitle(title)
     # One unit of the painter is one logical pixel, as on screen.
     writer.setResolution(int(round(layout.screen_dpi)))
     writer.setPageSize(

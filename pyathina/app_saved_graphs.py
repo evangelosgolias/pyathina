@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import QMenu, QMessageBox
 from pyathina import saved_graphs as graphs
 from pyathina.drawing import PROFILE_KIND, normalize_records, saved_records
 from pyathina.ui_features import add_menu_entry
+from pyathina.window_titles import restore_title, title_state
 
 if TYPE_CHECKING:
     from pyathina.workspace import StackDisplayWindow
@@ -41,11 +42,12 @@ class SavedGraphsMixin:
     # ------------------------------------------------ an image window's state
     def _image_window_state(self, window: StackDisplayWindow) -> dict:
         """What an experiment's layout and a saved graph keep of an image
-        window: its size and place, layer, view (zoom and pan) and display
-        state (colour table, levels, Auto or µ±3σ, Lock, Hist, 1:1,
-        Tight)."""
+        window: its size and place, the title the user gave it, layer, view
+        (zoom and pan) and display state (colour table, levels, Auto or µ±3σ,
+        Lock, Hist, 1:1, Tight)."""
         return {
             "geometry": self._geometry_text(window),
+            **title_state(window),
             "layer": int(window.current_index),
             "view_range": self._view_range_state(
                 window.viewer.plot.vb.viewRange()
@@ -67,6 +69,7 @@ class SavedGraphsMixin:
         self, window: StackDisplayWindow, state: dict
     ) -> None:
         """Give an image window the state :meth:`_image_window_state` kept."""
+        restore_title(window, state)
         self._restore_geometry_text(window, state.get("geometry"))
         window.set_frame(_whole_number(state.get("layer", 0), 0))
         window.btn_hist.setChecked(bool(state.get("hist_visible", False)))

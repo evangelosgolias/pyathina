@@ -2662,6 +2662,11 @@ def _mean_angle(angles: np.ndarray, period: float) -> np.ndarray:
     return np.where(none, np.nan, period * mean)
 
 
+# The most samples along a line, more than any image has pixels from corner to
+# corner.
+MAX_LINE_SAMPLES = 100_000
+
+
 def line_profile_from_image(
     image: np.ndarray,
     start_xy: tuple[float, float],
@@ -2692,8 +2697,10 @@ def line_profile_from_image(
     length = float(np.hypot(dx, dy))
     # One sample per pixel. The end points come from the screen: a line of 8
     # pixels measured 8.000000000000002 in windows of some sizes, and had 10
-    # samples there in place of 9.
-    n_samples = max(2, int(np.ceil(length - PIXEL_ROUNDING)) + 1)
+    # samples there in place of 9. A line drawn in a view zoomed far out can
+    # be 1e9 pixels long, nearly all of it outside the image: one per pixel
+    # took all the memory.
+    n_samples = int(min(max(np.ceil(length - PIXEL_ROUNDING), 1.0) + 1.0, MAX_LINE_SAMPLES))
 
     xs = np.linspace(x0, x1, n_samples, dtype=np.float64)
     ys = np.linspace(y0, y1, n_samples, dtype=np.float64)

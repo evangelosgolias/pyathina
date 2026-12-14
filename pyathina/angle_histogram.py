@@ -56,6 +56,7 @@ from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.ui_features import RefreshingComboBox, wrap_without_widening
+from pyathina.window_titles import OwnTitle
 from pyathina.qt_signals import signals_blocked
 
 PERIODS = (360, 180, 90)
@@ -506,7 +507,7 @@ def _csv_destination(parent, title: str, name: str) -> Path | None:
     return destination
 
 
-class AngleHistogramWindow(QMainWindow):
+class AngleHistogramWindow(OwnTitle, QMainWindow):
     """Pixels per angle of the active image window, as a rose plot that
     follows its layer, ROI, colormap and levels."""
 
@@ -1137,10 +1138,11 @@ class AngleHistogramWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._timer.stop()
         self.set_target(None)
+        self.set_own_title("")  # this window is shown again
         super().closeEvent(event)
 
 
-class AngleSeriesWindow(QMainWindow):
+class AngleSeriesWindow(OwnTitle, QMainWindow):
     """Several angle histograms side by side, on one scale (a figure)."""
 
     def __init__(

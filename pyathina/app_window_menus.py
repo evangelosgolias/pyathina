@@ -1,9 +1,10 @@
 """The Window and Help menus of the menu bar.
 
-Window: Minimize (⌘M) and Zoom of the front window, Spaces, Background
-Tasks, Bring All to Front, then every open athina window by its title, the
-front one ticked; choosing one brings it to the front. The windows stay
-separate windows: the menu only switches between them.
+Window: Minimize (⌘M) and Zoom of the front window, Window Title… (⌘Y) for
+an image window or a graph, Spaces, Background Tasks, Bring All to Front,
+then every open athina window by its title, the front one ticked; choosing
+one brings it to the front. The windows stay separate windows: the menu only
+switches between them.
 
 Help: the manual, the keyboard shortcuts, the command palette, what is new,
 Check for Updates… (in the application menu on macOS) and where to report a
@@ -26,6 +27,7 @@ from pyathina.lineslice import LineSliceWindow
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.ui_features import UserCommand, add_menu_entry, menu_text
+from pyathina.window_titles import WINDOW_TITLE_SHORTCUT, OwnTitle, ask_window_title
 from pyathina.workspace import ExperimentBrowserWindow, StackDisplayWindow
 
 MANUAL_URL = "https://evangelosgolias.github.io/pyathina/"
@@ -39,6 +41,7 @@ REPORT_PROBLEM_URL = "https://github.com/evangelosgolias/pyathina/issues/new"
 WINDOW_MENU = (
     ("minimize_window", "Minimize"),
     ("zoom_window", "Zoom"),
+    ("window_title", "Window Title…"),
     None,
     ("workplace_spaces", "Spaces"),
     ("tasks", "Background Tasks"),
@@ -92,6 +95,14 @@ class WindowMenusMixin:
                 "Zoom the front window",
                 self.zoom_front_window,
                 "Workspace",
+            ),
+            UserCommand(
+                "window_title",
+                "Change the front window's title",
+                self.change_window_title,
+                "Workspace",
+                lambda: self._window_to_title() is not None,
+                WINDOW_TITLE_SHORTCUT,
             ),
             UserCommand(
                 "bring_all_to_front",
@@ -167,7 +178,7 @@ class WindowMenusMixin:
                 self.action_help_command_palette = action
                 continue
             action.triggered.connect(
-                lambda _checked=False, value=command_id: self.run_command(value)
+                lambda _checked=False, value=command_id: self.run_menu_command(value)
             )
             added[command_id] = (action, text)
         return added
@@ -292,6 +303,60 @@ class WindowMenusMixin:
             window.showNormal()
         else:
             window.showMaximized()
+
+    # ------------------------------------------------------ window title
+    def _window_to_title(self) -> OwnTitle | None:
+        """The window Window Title… is for: the front one, if it is an image
+        window or a graph. With the Data Browser, a panel or the console in
+        front (the menu bar of Windows and Linux is the Data Browser's), the
+        image window or graph that was in front last."""
+        front = self._front_window()
+        if isinstance(front, OwnTitle):
+            return front
+        beside = (
+            None,
+            self,
+            self.processing_window,
+            self.one_d_operations_window,
+            self.four_d_processing_window,
+            *self.individual_processing_windows.values(),
+            self.spaces_panel,
+            self.task_center,
+            self.drawing_palette,
+            self.python_console_window,
+        )
+        if not any(front is window for window in beside):
+            return None  # another tool's window, a note, a dialog
+        last = self._last_titled_window
+        for window in (
+            last() if last is not None else None,
+            self._active_stack_display_window,
+        ):
+            if window is None or sip.isdeleted(window) or not window.isVisible():
+                continue
+            return window
+        return None
+
+    def change_window_title(self) -> None:
+        """Window Title… (⌘Y): ask for the title of the front image window or
+        graph. Its dataset keeps its name; an empty title brings the usual
+        one back."""
+        window = self._window_to_title()
+        if window is None:
+            return
+        before = window.own_title
+        title = ask_window_title(window)
+        if title is None or sip.isdeleted(window):
+            return
+        window.set_own_title(title)
+        if window.own_title == before:
+            return
+        self._mark_window_layout_dirty(window)
+        # What names the window, beside the Window menu.
+        self._refresh_1d_operations_target(window)
+        self._retarget_drawing_palette()
+        if self._spaces_last_window is window:
+            self.spaces_panel.set_top_window(window.windowTitle())
 
     def bring_all_windows_to_front(self) -> None:
         """Every athina window in front of other applications' windows: the

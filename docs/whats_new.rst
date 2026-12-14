@@ -7,6 +7,33 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Window > Window Title…** (**⌘Y**, as in Igor; Ctrl+Shift+Y on Windows and
+  Linux) gives an image window or a graph a title of your own. The dataset
+  keeps its name, and an empty title brings the usual one back. Titles are
+  saved with the experiment and in saved graphs (:ref:`window-title`).
+
+Fixed
+~~~~~
+
+* **⌘I** in the Data Browser (show metadata) did nothing on the Mac once a
+  command had been used on an image or a graph: **View > Info Cursor** has the
+  same key and took it.
+* With **1:1** on, an image window was painted again and again at some sizes:
+  the image flickered and athina kept the processor busy.
+* A line drawn on an image in a view zoomed far out took all the memory, and
+  athina stood still: it was sampled once per pixel, wherever it went. A line
+  has 100,000 samples at most now.
+* Emptying an image from the console while its window was open
+  (``Make/O/N=(0, 5) w``) ended in an "Unexpected error". Its window closes now,
+  and an image without pixels says so when you display it.
+* A window with a long name without spaces widened the **Spaces** panel.
+
 1.34.1 — 14 December 2026
 -------------------------
 

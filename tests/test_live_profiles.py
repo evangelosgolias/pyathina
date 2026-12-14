@@ -336,6 +336,14 @@ class LiveProfileTests(MainWindowTestCase):
             viewer._dropped_profiles[1]["curve"].opts["pen"].color().name(),
             "#8e24aa",
         )
+        # A graph the user gave a title (Window Title…) is listed by it, "&"
+        # shown as it is.
+        viewer.set_own_title("Fe & Co")
+        with patch.object(QMenu, "exec", new=capture_actions):
+            self.window.workspace._show_data_context_menu(
+                tree.visualItemRect(tree_item).center()
+            )
+        self.assertEqual(captured_targets[-1], "Fe && Co")
 
     def test_saved_profile_can_open_multiple_graph_windows(self) -> None:
         x = np.arange(4, dtype=np.float64)

@@ -84,6 +84,8 @@ def _item_acquisition_timestamp(item: ExperimentItem) -> float | None:
 
 
 def stack_thumbnail(stack: ImageStack) -> QPixmap:
+    if stack.is_empty:
+        return QPixmap()
     image = stack.data[stack.n_images // 2]
     if complex_data.is_complex(image):
         # Complex values: their magnitude, as their image windows first show.

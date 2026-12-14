@@ -86,6 +86,7 @@ from pyathina.viewer import (
     HISTOGRAM_TOGGLE_METRICS,
     PEEMImageView,
 )
+from pyathina.window_titles import OwnTitle
 from pyathina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
 
 
@@ -241,7 +242,7 @@ class MeasurementReportWindow(QDialog):
         super().closeEvent(event)
 
 
-class StackDisplayWindow(QMainWindow):
+class StackDisplayWindow(OwnTitle, QMainWindow):
     closed = pyqtSignal(str)
     activated = pyqtSignal(str)
     frame_changed = pyqtSignal(str, int)
@@ -1669,7 +1670,7 @@ class StackDisplayWindow(QMainWindow):
     def figure_metadata(self) -> dict[str, str]:
         """What an exported figure records of where it comes from."""
         metadata = {
-            "Dataset": self.windowTitle(),
+            "Dataset": self.usual_title,
             "ItemId": str(self.item_id),
             "DisplayedLayer": str(self.current_index),
             "SourcePath": str(self.stack.source_path or ""),
@@ -1712,7 +1713,7 @@ class StackDisplayWindow(QMainWindow):
         finally:
             self.viewer.drawing_layer.set_decorations_visible(True)
         image.setText("Software", "athina")
-        image.setText("Dataset", self.windowTitle())
+        image.setText("Dataset", self.usual_title)
         image.setText("ItemId", self.item_id)
         image.setText("DisplayedLayer", str(self.current_index))
         if self.is_complex:

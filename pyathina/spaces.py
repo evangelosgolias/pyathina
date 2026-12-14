@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.theme import ROLE_PROPERTY, set_button_role, set_label_role
 from pyathina.qt_signals import signals_blocked
+from pyathina.ui_features import wrap_without_widening
 
 
 class SpacesListWidget(QListWidget):
@@ -78,8 +79,7 @@ class SpacesPanel(QMainWindow):
         self.list_spaces.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
-        self.lbl_window = QLabel("Top window: none")
-        self.lbl_window.setWordWrap(True)
+        self.lbl_window = wrap_without_widening(QLabel("Top window: none"))
         help_text = QLabel(
             "Click: select space\n"
             "Shift+click: move top window to space\n"
@@ -157,3 +157,4 @@ class SpacesPanel(QMainWindow):
     def set_top_window(self, title: str | None) -> None:
         """Show which window modifier-click actions will affect."""
         self.lbl_window.setText(f"Top window: {title or 'none'}")
+        self.lbl_window.setToolTip(title or "")  # a long one may be cut

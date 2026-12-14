@@ -32,6 +32,7 @@ from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.qt_signals import signals_blocked
 from pyathina.window_placement import place_beside
+from pyathina.window_titles import restore_title
 
 
 class SavedProfilesMixin:
@@ -91,6 +92,7 @@ class SavedProfilesMixin:
                 )
                 if window is None or not isinstance(state, dict):
                     continue
+                restore_title(window, state)
                 self._restore_geometry_text(window, state.get("geometry"))
                 view = state.get("curve_view")
                 if window.is_complex and view in complex_data.CURVE_VIEWS:
@@ -106,6 +108,7 @@ class SavedProfilesMixin:
                 window = self.saved_profile_overview_windows.get(source_id)
                 if window is None or not isinstance(state, dict):
                     continue
+                restore_title(window, state)
                 self._restore_geometry_text(window, state.get("geometry"))
                 window.spin_layer.setValue(int(state.get("layer", 0)))
                 window.tabs.setCurrentIndex(int(state.get("tab", 0)))
@@ -327,6 +330,7 @@ class SavedProfilesMixin:
             source_id,
             None,
         )
+        title = previous.own_title if previous is not None else ""
         if previous is not None:
             previous.close()
         window = SavedProfilesOverviewWindow(
@@ -335,6 +339,7 @@ class SavedProfilesMixin:
             parent=self,
             source_stack=self._values_stack(source_item),
         )
+        window.set_own_title(title)
         window.closed.connect(
             lambda closed_id: self.saved_profile_overview_windows.pop(
                 closed_id,

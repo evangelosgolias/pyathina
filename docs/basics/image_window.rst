@@ -271,6 +271,27 @@ tool or a measurement closes the drawing tools.
 
 .. rst-class:: clearfix
 
+.. _window-title:
+
+Window title
+------------
+
+A window's title is its dataset's name. **Window > Window Title…** (**⌘Y**,
+as in Igor; Ctrl+Shift+Y on Windows and Linux) gives the window in front a
+title of your own: type it and press Return. Leave it empty and the usual
+title comes back.
+
+* Only the title changes. The dataset keeps its name (⌘R in the Data Browser
+  renames it), and figures and profiles made from the window still say which
+  dataset they come from. **Export graphics** offers the title as the file's
+  name.
+* It works in image windows and in graphs: profiles, angle histograms, domain
+  polar plots and peak fits. With the Data Browser or a panel in front, it
+  changes the title of the image window or graph that was in front last.
+  The **Window** menu and the lists of open graphs show your titles.
+* Your title stays when the dataset is renamed, and goes when you close the
+  window. It is saved with the experiment's windows and in a saved graph.
+
 .. _saved-graphs:
 
 Saved graphs
@@ -291,7 +312,7 @@ is the same name as ``Graph``). A saved graph keeps:
   whether **Hist**, **1:1** and **Tight** are on;
 * the layer shown, and the chunk of 4D data;
 * the drawing, measurement marks included;
-* the window's size and place.
+* the window's size and place, and its title if you gave it one.
 
 **Profiles > Saved Graphs** lists them by name, each with its dataset in
 brackets. Choose one and a new window of the dataset opens as it was saved;

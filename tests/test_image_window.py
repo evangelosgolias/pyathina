@@ -15,7 +15,8 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
+import pyqtgraph as pg
+from PyQt6.QtCore import QElapsedTimer, QEvent, QEventLoop, QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -846,6 +847,53 @@ class ImageWindowTests(MainWindowTestCase):
         confirm.assert_called_once()
         browser_remove.assert_not_called()
         self.assertIsNotNone(self.window.experiment.get(item_id))
+
+    def test_square_pixels_are_not_painted_without_end(self) -> None:
+        """With 1:1 the plot's width decides the range beside it. At some
+        window sizes narrow numbers made the plot wider, whose range had wide
+        numbers, which made it narrower again, hundreds of times a second."""
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((1, 5, 5)), name="small"))
+        display = self.window.display_experiment_item(item_id)
+        display.chk_lock_aspect.setChecked(True)
+        paints = [0]
+
+        def run(milliseconds: int) -> None:
+            clock = QElapsedTimer()
+            clock.start()
+            while clock.elapsed() < milliseconds:
+                self.app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 5)
+
+        plain = pg.GraphicsView.paintEvent
+
+        def paint(view, event) -> None:
+            paints[0] += 1
+            plain(view, event)
+
+        left = display.viewer.plot.getAxis("left")
+        with patch.object(pg.GraphicsView, "paintEvent", paint):
+            for tight in (True, False):
+                display.chk_tight_area.setChecked(tight)
+                for width in range(420, 476, 3):
+                    display.resize(width, 469)
+                    run(40)
+                    paints[0] = 0
+                    run(40)
+                    with self.subTest(tight=tight, width=width):
+                        self.assertLess(paints[0], 8)
+        # The numbers still take and give back room as they get wide and
+        # narrow: zoomed in, and the whole image again, each time.
+        display.resize(700, 600)
+        run(60)
+        widths = []
+        for _round in range(2):
+            display.viewer.plot.setRange(xRange=(1.0, 1.0004), yRange=(1.0, 1.0004), padding=0)
+            run(60)
+            widths.append(left.width())
+            display.viewer.fit_image_tight()
+            run(60)
+            widths.append(left.width())
+        self.assertGreater(widths[0], widths[1] + 15)
+        self.assertEqual(widths[2:], widths[:2])
 
     def test_image_display_starts_without_aspect_or_tight_and_restores_fit(
         self,

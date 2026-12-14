@@ -88,7 +88,7 @@ from pyathina.theme import (
     tokens as theme_tokens,
 )
 from pyathina.qt_signals import signals_blocked
-from pyathina.ui_features import FlowLayout
+from pyathina.ui_features import FlowLayout, menu_text
 
 # The parts of the Data Browser in their own modules.
 from pyathina.browser_items import (
@@ -2261,7 +2261,7 @@ class WorkspaceDock(QWidget):
             graph_targets = self._profile_graph_targets()
             if profile_ids and graph_targets:
                 for label, target in graph_targets:
-                    append_action = QAction(str(label), append_menu)
+                    append_action = QAction(menu_text(str(label)), append_menu)
                     append_action.triggered.connect(
                         lambda _checked=False,
                         ids=list(profile_ids),

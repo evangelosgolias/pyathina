@@ -28,6 +28,7 @@ from pyathina.processing import (
     estimate_shift_correlation,
     estimate_shift_phase_correlation,
     line_profile_from_image,
+    MAX_LINE_SAMPLES,
     line_slice_from_stack,
     suggest_alignment_roi,
     suggest_alignment_rois,
@@ -622,6 +623,21 @@ class LineProfileEdgeTests(unittest.TestCase):
         self.assertTrue(np.all(np.isnan(point)))
         _distance, plane = line_slice_from_stack(np.stack([image, 2 * image]), (0.0, 0.0), (11.0, 0.0), width_px=3)
         np.testing.assert_allclose(plane, [[5.0] * plane.shape[1], [10.0] * plane.shape[1]])
+
+    def test_a_line_far_beyond_the_image_takes_no_more_samples(self) -> None:
+        # Drawn in a view zoomed far out (nothing limits that): one sample per
+        # pixel took all the memory, and athina stood still.
+        image = np.full((10, 12), 5.0)
+        for far in (1e6, 1e10, 1e33):
+            with self.subTest(far=far):
+                distance, profile = line_profile_from_image(image, (-far, 4.0), (far, 4.0), width_px=3)
+                self.assertEqual((distance.size, profile.size), (MAX_LINE_SAMPLES, MAX_LINE_SAMPLES))
+                self.assertEqual(distance[-1], 2 * far)
+                values = profile[np.isfinite(profile)]
+                np.testing.assert_array_equal(values, 5.0)
+        # Every line that fits is sampled as before: one per pixel.
+        distance, _profile = line_profile_from_image(image, (0.0, 4.0), (MAX_LINE_SAMPLES - 1.0, 4.0))
+        np.testing.assert_allclose(distance, np.arange(float(MAX_LINE_SAMPLES)), rtol=1e-12)
 
     def test_an_empty_pixel_empties_only_the_samples_that_use_it(self) -> None:
         # A dead row: the profile along the row above it was empty as well.

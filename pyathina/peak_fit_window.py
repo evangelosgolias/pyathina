@@ -84,6 +84,7 @@ from pyathina.ui_features import (
     wrap_without_widening,
 )
 from pyathina.qt_signals import signals_blocked
+from pyathina.window_titles import OwnTitle
 
 AXIS_MODES = ("binding", "kinetic", "xas")
 AXIS_LABELS = {
@@ -509,7 +510,7 @@ class ElementLineDialog(QDialog):
             return None
 
 
-class PeakFitWindow(QMainWindow):
+class PeakFitWindow(OwnTitle, QMainWindow):
     """Fit a spectrum with peaks, steps and a background."""
 
     # [(x, y, name, details), …]: the fit, the background and each line.

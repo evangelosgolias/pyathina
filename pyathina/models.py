@@ -397,6 +397,12 @@ class ImageStack:
         return self.data.ndim == 4
 
     @property
+    def is_empty(self) -> bool:
+        """No pixels at all: an axis without points, as a wave may have in
+        Igor and in the console (``Make/N=(0, 5)``)."""
+        return self.data.size == 0
+
+    @property
     def n_chunks(self) -> int:
         """Number of chunks (t values); 1 for a 3D stack."""
         return int(self.data.shape[0]) if self.data.ndim == 4 else 1

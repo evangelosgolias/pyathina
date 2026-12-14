@@ -408,7 +408,7 @@ class SubjectMenusMixin:
                     if entry.tooltip:
                         action.setToolTip(entry.tooltip)
                     action.triggered.connect(
-                        lambda _checked=False, value=entry.command_id: self.run_command(value)
+                        lambda _checked=False, value=entry.command_id: self.run_menu_command(value)
                     )
                     self.subject_actions[entry.command_id] = action
                 elif isinstance(entry, Button):

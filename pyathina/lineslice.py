@@ -1023,7 +1023,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             exporter.parameters()["width"] = int(width)
         image = exporter.export(toBytes=True)
         image.setText("Software", "athina")
-        image.setText("Dataset", self.windowTitle())
+        image.setText("Dataset", self.usual_title)
         image.setText("Source", self._source_name)
         image.setText("ProfileWidth", str(self._profile_width))
         return image

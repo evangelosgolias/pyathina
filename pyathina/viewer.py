@@ -577,6 +577,34 @@ class ImageAxisItem(pg.AxisItem):
     On the edge, the line covers it at any scale.
     """
 
+    # What the plot was asked to show, and whether the numbers got less room
+    # since (_updateMaxTextSize).
+    _asked: tuple | None = None
+    _narrowed = False
+
+    def _updateMaxTextSize(self, x):
+        """The numbers beside an image take the room they need, as in
+        pyqtgraph, but get narrower only once for one view and plot size.
+
+        With square pixels the room decides the range the plot shows. At some
+        sizes narrow numbers (0 to 4) made the plot wider and its range
+        shorter, whose numbers were wide (4.5) and made the plot narrower
+        again, and so on: it was painted hundreds of times a second, without
+        end. Now the axis stays wide there."""
+        view, plot = self.linkedView(), self.parentItem()
+        asked = (
+            str(view.state["targetRange"]) if view is not None else "",
+            (plot.size().width(), plot.size().height()) if plot is not None else None,
+            str(self.style["tickFont"] and self.style["tickFont"].toString()),
+        )
+        if asked != self._asked:
+            self._asked, self._narrowed = asked, False
+        room = self.textWidth
+        if x < room and self._narrowed:
+            return
+        super()._updateMaxTextSize(x)
+        self._narrowed = self._narrowed or self.textWidth < room
+
     def generateDrawSpecs(self, p):
         specs = super().generateDrawSpecs(p)
         if specs is None:

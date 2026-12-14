@@ -1,9 +1,10 @@
 """The Window and Help menus, after Utilities, and the Operations menu
 they took Spaces and Background Tasks from.
 
-Window: Minimize (⌘M) and Zoom act on the front window; Spaces, Background
-Tasks and Bring All to Front; then every open athina window by title,
-grouped by kind, the front one ticked; choosing one brings it to the front.
+Window: Minimize (⌘M) and Zoom act on the front window, Window Title… (⌘Y)
+too (tests/test_window_titles.py); Spaces, Background Tasks and Bring All to
+Front; then every open athina window by title, grouped by kind, the front
+one ticked; choosing one brings it to the front.
 Help: the online manual, the keyboard shortcuts, the command palette, what
 is new and where to report a problem. Entries run their command, so they
 show its current key, and they are never moved by their words on macOS."""
@@ -13,6 +14,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -36,6 +38,7 @@ from pyathina.app_window_menus import (
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
 from pyathina.ui_features import add_menu_entry
+from pyathina.window_titles import WINDOW_TITLE_SHORTCUT
 from tests.main_window_case import MainWindowTestCase
 
 
@@ -187,6 +190,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
             [
                 "Minimize\tCtrl+M",
                 "Zoom",
+                f"Window Title…\t{WINDOW_TITLE_SHORTCUT} (off)",
                 "-",
                 "Spaces",
                 "Background Tasks",
@@ -466,6 +470,45 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                 ("Check for Updates…", QAction.MenuRole.ApplicationSpecificRole),
             ],
         )
+
+    def test_an_entrys_key_runs_the_command_that_applies(self) -> None:
+        """The Mac's menu bar takes ⌘I before the window in front does, for
+        View > Info Cursor as long as that entry was last on. In the Data
+        Browser the key is Show metadata's: nothing happened there once a
+        command had run on an image or graph."""
+        self.window.show()
+        display = self.show_image("Fe_L")
+        ran = []
+        for command_id in ("info_cursor", "browser_info"):
+            self.window._commands[command_id] = replace(
+                self.window._commands[command_id],
+                callback=lambda value=command_id: ran.append(value),
+            )
+        entry = self.window.subject_actions["info_cursor"]
+        self.assertTrue(entry.text().endswith("\tCtrl+I"))
+        workspace = self.window.workspace
+        with patch.object(self.window, "_front_window", return_value=display):
+            self.window.run_command("info_cursor")  # refreshes the menus
+            self.assertTrue(entry.isEnabled())
+            entry.trigger()
+        self.assertEqual(ran, ["info_cursor", "info_cursor"])
+        with (
+            patch.object(self.window, "_front_window", return_value=self.window),
+            patch.object(workspace, "data_tree_has_focus", return_value=True),
+        ):
+            entry.trigger()
+        self.assertEqual(ran[2:], ["browser_info"])
+        # Neither applies: nothing.
+        display.close()
+        self.app.processEvents()
+        entry.setEnabled(True)
+        with (
+            patch.object(self.window, "_front_window", return_value=None),
+            patch.object(workspace, "data_tree_has_focus", return_value=False),
+            patch.object(self.window, "_info_cursor_window", return_value=None),
+        ):
+            entry.trigger()
+        self.assertEqual(len(ran), 3)
 
     def test_commands_in_the_palette_and_the_cheatsheet(self) -> None:
         commands = self.window._commands

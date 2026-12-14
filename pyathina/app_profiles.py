@@ -61,6 +61,7 @@ from pyathina.profileviewer import SavedProfileWindow
 from pyathina.qt_signals import signals_blocked
 from pyathina.ui_features import defer_call
 from pyathina.window_placement import place_beside
+from pyathina.window_titles import restore_title, title_state
 from pyathina.workspace import StackDisplayWindow
 from pyathina.xmcd import InteractiveXMCDWindow
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
@@ -246,6 +247,7 @@ class LiveProfilesMixin:
         ):
             result["z_profile"] = {
                 "geometry": self._geometry_text(z_window),
+                **title_state(z_window),
                 "raw_x": z_window._raw_x.tolist(),
                 "x": z_window._x.tolist(),
                 "y": z_window._y.tolist(),
@@ -273,6 +275,7 @@ class LiveProfilesMixin:
         ):
             result["line_profile"] = {
                 "geometry": self._geometry_text(line_window),
+                **title_state(line_window),
                 "x": line_window._x.tolist(),
                 "y": line_window._y.tolist(),
                 "stack_name": line_window._stack_name,
@@ -293,6 +296,7 @@ class LiveProfilesMixin:
         ):
             result["line_slice"] = {
                 "geometry": self._geometry_text(slice_window),
+                **title_state(slice_window),
                 "distance": slice_window._distance.tolist(),
                 "z_values": slice_window._z_values.tolist(),
                 "image": slice_window._slice_image.tolist(),
@@ -386,6 +390,7 @@ class LiveProfilesMixin:
                 )
             else:
                 window.set_current_value(float(state.get("current_value", 0.0)))
+            restore_title(window, state)
             self._restore_geometry_text(window, state.get("geometry"))
             self._restore_plot_range(window.plot_widget, state)
             window.show()
@@ -405,6 +410,7 @@ class LiveProfilesMixin:
                 analysis_metadata=state.get("analysis_metadata"),
             )
             window.restore_scale_state(state.get("scale"))
+            restore_title(window, state)
             self._restore_geometry_text(window, state.get("geometry"))
             self._restore_plot_range(window.plot_widget, state)
             window.show()
@@ -425,6 +431,7 @@ class LiveProfilesMixin:
                 analysis_metadata=state.get("analysis_metadata"),
             )
             window.set_current_value(float(state.get("current_value", 0.0)))
+            restore_title(window, state)
             self._restore_geometry_text(window, state.get("geometry"))
             self._restore_plot_range(window.plot, state)
             window.show()
@@ -565,6 +572,7 @@ class LiveProfilesMixin:
             assignments.pop(key, None)
             if window.isVisible():
                 window.close()
+            window.set_own_title("")  # also when Spaces hides the window
             setattr(window, "_source_display_item_id", "")
             setattr(window, "_source_display_id", "")
 
@@ -1102,7 +1110,8 @@ class LiveProfilesMixin:
                 return
             if not visible:
                 return
-            targets.append((label, window))
+            # By the title the user gave it, if any (Window Title…).
+            targets.append((window.own_title or label, window))
 
         add_target(self.line_profile_window, "Line profile")
         add_target(self.z_profile_window, "Z profile")
@@ -2228,7 +2237,7 @@ class LiveProfilesMixin:
             data_browser_path=(
                 f"{parent_path} / live plane profile"
                 if parent_path
-                else display.windowTitle()
+                else display.usual_title
             ),
             parameters={
                 "frame_index": 0,
@@ -2277,7 +2286,7 @@ class LiveProfilesMixin:
             line_points=(sample.start_xy, sample.end_xy),
             profile_width=width,
             x_label=item.stack.distance_label(),
-            source_name=display._source_name or display.windowTitle(),
+            source_name=display._source_name or display.usual_title,
             analysis_metadata=metadata,
         )
         self.update_line_profile_comparison()

@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.experiment import ExperimentItem
 from pyathina.theme import apply_plot_theme
+from pyathina.window_titles import OwnTitle
 
 
 @dataclass(frozen=True)
@@ -284,7 +285,7 @@ class DomainPolarDialog(QDialog):
         }
 
 
-class DomainPolarPlotWindow(QMainWindow):
+class DomainPolarPlotWindow(OwnTitle, QMainWindow):
     closed = pyqtSignal(object)
 
     def __init__(

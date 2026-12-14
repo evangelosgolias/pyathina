@@ -17,6 +17,7 @@ from pyathina.profile_style import (
     load_profile_curve_style,
 )
 from pyathina.toolbar import ToolButton
+from pyathina.window_titles import OwnTitle
 
 # The Process ▾ menu of the profile windows: (key, text); "-" is a line.
 # The main window connects each entry to this window's curve.
@@ -32,7 +33,7 @@ PROCESS_ACTIONS = (
 )
 
 
-class ProfileGraphMixin:
+class ProfileGraphMixin(OwnTitle):
     """Shared appended-curve controls for 1D profile graph windows."""
 
     def _init_profile_graph_state(self) -> None:
