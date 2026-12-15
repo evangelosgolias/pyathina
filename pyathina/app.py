@@ -179,6 +179,7 @@ from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
 from pyathina.app_peak_fit import PeakFitMixin
 from pyathina.app_sets import SetsMixin
+from pyathina.app_slice_viewer import SliceViewerMixin
 from pyathina.app_stxm_fit import STXMFitMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_updates import UpdatesMixin
@@ -424,6 +425,7 @@ class MainWindow(
     LateralSizeMixin,
     RepeatProcessingMixin,
     ArrowMapMixin,
+    SliceViewerMixin,
     PeakFitMixin,
     STXMFitMixin,
     UpdatesMixin,
@@ -463,6 +465,7 @@ class MainWindow(
         self._init_alignment()
         self._init_xmld_fit()
         self._init_arrow_map()
+        self._init_slice_viewers()
         self._init_view_state()
         self._init_commands()
         self._init_tasks()
@@ -8639,6 +8642,7 @@ class MainWindow(
         window's signals, look again."""
         changed = {str(item_id) for item_id in item_ids}
         self._refresh_arrow_maps(changed)
+        self._refresh_slice_viewers(changed)
         self._replot_live_profiles(changed)
         window = self.rgb_composite_window
         if (
@@ -9959,6 +9963,9 @@ class MainWindow(
         rotation = self.image_rotation_windows.get(item_id)
         if rotation is not None and not sip.isdeleted(rotation):
             windows.append(rotation)
+        slices = self.slice_viewer_windows.get(item_id)
+        if slices is not None and not sip.isdeleted(slices):
+            windows.append(slices)
         for collection, attribute in (
             (self.particle_analysis_windows, "item_id"),
             (self.pca_background_windows, "item_id"),
@@ -10725,6 +10732,7 @@ class MainWindow(
         self._refresh_quantify()
         self._reference_fit_experiment_changed()
         self._arrow_map_experiment_changed()
+        self._refresh_slice_viewers()
         composite = self.rgb_composite_window
         if composite is not None and composite.isVisible():
             composite.experiment_changed()
@@ -12500,6 +12508,7 @@ class MainWindow(
             return
         item.chunk_index = index
         self._show_stack_in_windows(item)
+        self._refresh_slice_viewers({item.item_id})
         self._sum_rules_follow_sources()
         if item.item_id == self.active_window_id:
             self._sync_processing_target()

@@ -40,4 +40,4 @@ Good to know
 * **⌘I** shows cursor A on the slice: distance, layer value and the value
   there (:ref:`cursor-a`).
 
-See also: :doc:`line_profile` · :doc:`z_profile` · :doc:`../profilers`
+See also: :doc:`slice_viewer` · :doc:`line_profile` · :doc:`z_profile` · :doc:`../profilers`

@@ -256,6 +256,8 @@ def _after(image: Image, record: Mapping, backwards: tuple[bool, bool]) -> Frame
         # Rows become columns: flipped top to bottom, then a quarter turn
         # clockwise. Any other order puts the layers into the image.
         return frame.then(-90.0, flip_y=True) if order == "YXZ" else None
+    if operation == "slice":  # of the Slice viewer: across the layers, or one
+        return frame if record.get("axis") == "z" else None
     turned_round = record.get("reversed_axes")
     if operation == "set_dataset_scaling":
         # An axis that runs the other way now shows the image mirrored.

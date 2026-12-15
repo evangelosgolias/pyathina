@@ -1124,6 +1124,59 @@ for item in list(experiment.items()):
         experiment.remove(item.item_id)
 window._refresh_browser()
 
+# -------------------------------------------------------- 15d slice viewer
+# A made-up band map: kx, ky and the energy along the layers.
+band_kx, band_ky, band_e = np.linspace(-1.35, 0.5, 150), np.linspace(-1.6, 1.8, 200), np.linspace(42, 46, 180)
+band_energy, band_y, band_x = np.meshgrid(band_e, band_ky, band_kx, indexing="ij")
+band_r2 = band_x**2 + 1.2 * band_y**2
+
+
+def band(centre, width):
+    return np.exp(-(((band_energy - centre) / width) ** 2))
+
+
+band_map = xr.DataArray(
+    0.35
+    + 0.9 * band(45.65, 0.1) * (0.5 + 0.8 * np.exp(-band_r2 / 0.12))
+    + 0.75 * band(45.6 - 5.5 * band_r2, 0.13) * np.exp(-band_r2 / 0.6)
+    + 0.4 * band(44.7 - 2.6 * band_r2, 0.2) * np.exp(-band_r2 / 1.2)
+    + 0.45 * band(44.15 + 0.35 * np.cos(2.2 * band_y) * np.cos(2.6 * band_x), 0.22) * (1 - np.exp(-band_r2 / 0.25))
+    + np.random.default_rng(1).normal(0.0, 0.02, band_energy.shape),
+    dims=("z", "y", "x"),
+    coords={"z": band_e, "y": band_ky, "x": band_kx},
+)
+for axis, label, unit in (("x", "kx", "1/Å"), ("y", "ky", "1/Å"), ("z", "Energy", "eV")):
+    band_map.coords[axis].attrs.update(long_name=label, units=unit)
+band_id = window.add_stack_to_experiment(ImageStack.from_xarray(band_map, name="band_map"))
+window.display_experiment_item(band_id)
+band_display = window.stack_display_windows[band_id]
+window._set_active_window(band_id, band_display)
+window.open_slice_viewer()
+slices = window.slice_viewer_windows[band_id]
+slices.chk_y_up.setChecked(True)
+for axis, value in (("x", -0.38), ("y", 0.057), ("z", 44.235)):
+    slices.set_value(axis, value)
+settle()
+slices.resize(1120, 560)
+settle()
+capture(
+    "slice-viewer",
+    slices,
+    "The slice viewer",
+    [
+        (slices.views["y"].graphics, "Layers against x", "Taken at one y."),
+        (slices.views["x"].graphics, "Layers against y", "Taken at one x."),
+        ((slices.views["z"].graphics, QPoint(40, 40)), "One layer", "As the image window shows it."),
+        (slices.views["z"].edit, "Index and value", "Of each cut: type either."),
+        (slices.btn_save, "Save slice", "Keeps a cut as a dataset."),
+    ],
+)
+slices.chk_y_up.setChecked(False)
+slices.close()
+band_display.close()
+experiment.remove(band_id)
+window._refresh_browser()
+
 # ------------------------------------------------------- 16 RGB composite
 # Three element maps of one area, overlapping in places.
 def element_blob(cx: float, cy: float) -> np.ndarray:

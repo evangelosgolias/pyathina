@@ -7,6 +7,18 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **View > Slice Viewer** shows a stack in three linked views: cut along its
+  rows, its columns and its layers, as for band maps (kx, ky, energy). Drag the
+  colored lines, click, or type an index or a value to move a cut. Neighbouring
+  slices can be averaged, and a cut is saved as a dataset of its own
+  (:doc:`basics/slice_viewer`).
+
 1.36.0 — 14 December 2026
 -------------------------
 

@@ -31,6 +31,8 @@ I want to…
      - :doc:`basics/line_profile`
    * - Follow a line through every layer
      - :doc:`basics/plane_profile`
+   * - See a stack along its rows, columns and layers
+     - :doc:`basics/slice_viewer`
    * - Calculate XMCD / XMLD
      - :doc:`basics/xmcd`
    * - Map which way the domains lie (XMLD)
@@ -75,6 +77,7 @@ I want to…
    basics/z_profile
    basics/line_profile
    basics/plane_profile
+   basics/slice_viewer
    basics/xmcd
    basics/four_d
    basics/spaces

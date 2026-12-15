@@ -29,6 +29,7 @@ TOOL_WINDOWS: dict[str, str] = {
     "domain_polar_windows": CLOSES,
     "fft_filter_windows": CLOSES,
     "image_rotation_windows": CLOSES,
+    "slice_viewer_windows": CLOSES,
     "stack_display_windows": CLOSES,
     "interactive_xmcd_windows": CLOSES,
     "saved_profile_windows": CLOSES,

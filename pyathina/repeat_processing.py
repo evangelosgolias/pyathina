@@ -50,6 +50,7 @@ NOT_REPEATED = {
     "partition_region": "a region of that dataset's pixels",
     "partition_layer": "a region of that dataset's pixels",
     "partition_wave": "a region of that dataset's pixels",
+    "slice": "a slice chosen in that dataset",
     "save_current_view": "a region of that dataset's pixels",
     "robust_pca_background_extraction": "a fit: run it on each dataset",
     "particle_analysis": "an analysis: run it on each dataset",

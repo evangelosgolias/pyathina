@@ -193,6 +193,7 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         None,
         Cmd("linked_view", "Linked View", checkable=True),
         Cmd("rgb_composite", "RGB Composite…"),
+        Cmd("slice_viewer", "Slice Viewer"),
         None,
         Sub("Measure", (
             Button(_P + "btn_measure_distance", "Distance"),

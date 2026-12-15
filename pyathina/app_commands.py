@@ -435,6 +435,13 @@ class CommandsMixin:
                 lambda: image_count() >= 1,
             ),
             UserCommand(
+                "slice_viewer",
+                "Slice viewer: a stack along rows, columns and layers",
+                self.open_slice_viewer,
+                "View",
+                self.can_view_slices,
+            ),
+            UserCommand(
                 "saved_profiles_overview",
                 "Saved profiles of the active image",
                 self.show_active_saved_profiles,
