@@ -7,6 +7,17 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* The **Slice viewer** opens from the stack selected in the Data Browser, with a
+  right-click or **View > Slice Viewer**; its image need not be displayed. With
+  an image window in front it opens that image, as before
+  (:doc:`basics/slice_viewer`).
+
 1.37.0 — 16 December 2026
 -------------------------
 

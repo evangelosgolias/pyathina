@@ -23,8 +23,10 @@ color in the other two views shows where it is taken.
 Steps
 -----
 
-1. Open the stack and bring its window to the front.
-2. Choose **View > Slice Viewer** (or **⌘K**, "slice").
+1. Select the stack in the Data Browser. It need not be displayed.
+2. Right-click it and choose **Slice viewer**, or choose **View > Slice Viewer**
+   (or **⌘K**, "slice"). Of several selected stacks, each gets its window. With
+   an image window in front, the menu and ⌘K open that image.
 3. Move a cut:
 
    * drag its line in another view;
@@ -56,6 +58,8 @@ Good to know
 * A saved slice is named after its cut, such as ``map_y97``, and has the
   stack's axes with their names and units. Its history says where it was taken
   and how many slices were averaged.
+* From an image window that is open, the viewer takes the layer shown and the
+  color map; else it starts in the middle of the stack.
 * The viewer follows its dataset: processing, a new name, another chunk of 4D
   data. Of complex data it shows the magnitude, and saves the complex values.
 * The axis names come from the dataset: give your own with **Data > Change

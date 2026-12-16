@@ -1213,6 +1213,7 @@ class MainWindow(
         )
         self.workspace.combine_4d_requested.connect(self.combine_stacks_to_4d)
         self.workspace.rgb_composite_requested.connect(self.show_rgb_composite)
+        self.workspace.slice_viewer_requested.connect(self.open_slice_viewer)
         self.workspace.combine_complex_requested.connect(
             self.combine_selected_as_complex
         )

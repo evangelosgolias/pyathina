@@ -318,6 +318,67 @@ class SliceViewerTests(MainWindowTestCase):
         entry().trigger()
         self.assertEqual(list(self.window.slice_viewer_windows.values()), [viewer])  # one for each dataset
 
+    def select(self, *item_ids) -> None:
+        self.window._refresh_browser(select_id=item_ids[0])
+        if len(item_ids) > 1:
+            patcher = patch.object(self.window.workspace, "selected_item_ids", return_value=list(item_ids))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_from_the_selection_without_an_image_window(self) -> None:
+        # "This is the preferred launch method" (the user, 2026-12-16).
+        stack_id = self.window.add_stack_to_experiment(band_map())
+        one = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 4)), name="one"))
+        self.select(one)
+        self.assertFalse(self.window.can_view_slices())
+        self.select(stack_id)
+        self.assertTrue(self.window.can_view_slices())
+        self.window.run_command("slice_viewer")
+        self.assertEqual(self.window.stack_display_windows, {})
+        viewer = self.window.slice_viewer_windows[stack_id]
+        self.assertEqual(viewer.indices, {"x": 6, "y": 4, "z": 3})  # the middle of every axis
+        np.testing.assert_array_equal(viewer.views["y"].values, viewer.stack.data[:, 4])
+
+    def test_the_selection_or_the_image_in_front(self) -> None:
+        ids = [self.window.add_stack_to_experiment(band_map(name=name)) for name in ("shown", "chosen")]
+        display = self.window.display_experiment_item(ids[0])
+        self.window._set_active_window(ids[0], display)
+        self.select(ids[1])
+        for front, wanted in ((self.window, ids[1]), (None, ids[1]), (display, ids[0])):
+            with self.subTest(front=front), patch.object(self.window, "_front_window", return_value=front):
+                self.assertEqual([item.item_id for item in self.window._slice_viewer_items()], [wanted])
+        # Nothing selected: the active image. A single image selected: nothing.
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=[]):
+            self.assertEqual([item.item_id for item in self.window._slice_viewer_items()], [ids[0]])
+
+    def test_the_right_click_menu(self) -> None:
+        ids = [self.window.add_stack_to_experiment(band_map(name=name)) for name in ("a", "b")]
+        one = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 4)), name="one"))
+        self.select(*ids, one)
+        self.window.workspace._emit_slice_viewer_selected()
+        self.assertEqual(set(self.window.slice_viewer_windows), set(ids))  # one window each
+
+    def test_the_entry_of_the_right_click_menu(self) -> None:
+        stack_id = self.window.add_stack_to_experiment(band_map())
+        one = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 4)), name="one"))
+        browser = self.window.workspace
+        seen = []
+
+        def choose(menu, *_args, **_kwargs) -> None:
+            entry = next(action for action in menu.actions() if action.text() == "Slice viewer")
+            seen.append(entry.isEnabled())
+            entry.trigger()
+
+        self.window.show()
+        for item_id in (one, stack_id):
+            self.select(item_id)
+            self.app.processEvents()
+            place = browser.data_tree.visualItemRect(browser._browser_items[item_id]).center()
+            with patch("pyathina.workspace.QMenu.exec", new=choose):
+                browser._show_data_context_menu(place)
+        self.assertEqual(seen, [False, True])
+        self.assertEqual(list(self.window.slice_viewer_windows), [stack_id])
+
     def test_copy_and_the_open_experiment(self) -> None:
         viewer = self.view(band_map())
         viewer.btn_copy.click()

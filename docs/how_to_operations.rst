@@ -59,6 +59,10 @@ Sorting
    Shows one to three selected maps in one image, or their eight overlap
    classes (:doc:`how_to_rgb_composite`).
 
+``Slice viewer`` (right-click)
+   Shows each selected stack along its rows, columns and layers
+   (:doc:`basics/slice_viewer`).
+
 ``Show metadata``
    Opens a searchable metadata table and the dataset note.
 

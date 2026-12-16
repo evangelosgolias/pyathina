@@ -77,6 +77,9 @@ Everyday actions
    * - Combine stacks into 4D data
      - Right-click > **Combine into 4D…** (:doc:`four_d`)
      -
+   * - See a stack along its rows, columns and layers
+     - Select it, right-click > **Slice viewer** (:doc:`slice_viewer`)
+     -
    * - See three maps together, and where they overlap
      - Select one to three maps, right-click > **RGB composite…**
        (:doc:`../how_to_rgb_composite`)

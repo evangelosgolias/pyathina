@@ -291,6 +291,7 @@ class WorkspaceDock(QWidget):
     make_stack_requested = pyqtSignal(list)
     combine_4d_requested = pyqtSignal(list)
     rgb_composite_requested = pyqtSignal(list)
+    slice_viewer_requested = pyqtSignal(list)
     # Two real image datasets as one complex dataset (Combine as complex…).
     combine_complex_requested = pyqtSignal(list)
     make_transient_stack_requested = pyqtSignal(list)
@@ -2135,6 +2136,27 @@ class WorkspaceDock(QWidget):
             return []
         return item_ids
 
+    def stacks_among(self, item_ids) -> list:
+        """The datasets among ``item_ids`` the Slice Viewer takes: stacks of
+        two layers or more, no backups."""
+        if self._experiment is None:
+            return []
+        items = [self._experiment.get(str(item_id)) for item_id in item_ids]
+        return [
+            item
+            for item in items
+            if item is not None
+            and item.kind != "backup"
+            and item.stack is not None
+            and not item.stack.is_empty
+            and item.stack.n_images > 1
+        ]
+
+    def _emit_slice_viewer_selected(self) -> None:
+        item_ids = [item.item_id for item in self.stacks_among(self.selected_item_ids())]
+        if item_ids:
+            self.slice_viewer_requested.emit(item_ids)
+
     def _complex_pair_item_ids(self) -> list[str]:
         """The two datasets Combine as complex… would take: exactly two
         real image datasets (no backups) selected; else []."""
@@ -2356,6 +2378,11 @@ class WorkspaceDock(QWidget):
                     DataBrowserMenuAction(
                         "Display",
                         self._emit_display_selected,
+                    ),
+                    DataBrowserMenuAction(
+                        "Slice viewer",
+                        self._emit_slice_viewer_selected,
+                        enabled=bool(self.stacks_among(self.selected_item_ids())),
                     ),
                     DataBrowserMenuAction(
                         "Append to graph",
