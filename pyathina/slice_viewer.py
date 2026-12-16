@@ -22,7 +22,7 @@ import numpy as np
 import pyqtgraph as pg
 import pyqtgraph.exporters
 import xarray as xr
-from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import (
     QApplication,
@@ -48,6 +48,7 @@ from pyathina.image_operations import (
     rotate_axes,
     select_stack_layers,
 )
+from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings
@@ -230,8 +231,8 @@ class _Graphics(pg.GraphicsLayoutWidget):
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt API)
         step = self._KEYS.get(Qt.Key(event.key()))
-        if step is None:
-            super().keyPressEvent(event)
+        if step is None or event.modifiers() & Qt.KeyboardModifier.AltModifier:
+            super().keyPressEvent(event)  # ⌥ and the arrows: cursor A's
             return
         ten = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         self.stepped.emit(step[0], step[1] * (10 if ten else 1))
@@ -256,7 +257,7 @@ class SliceView(QWidget):
         self.cut = cut
         self.side = side  # where its vertical axis is, or None
         self._syncing = False
-        self._titles = ("", "")
+        self._titles = ("", "", "")
         self.manual_levels = False  # moved by the user: kept for new slices
         self.values = np.zeros((0, 0))
 
@@ -319,6 +320,8 @@ class SliceView(QWidget):
         outer.setSpacing(3)
         outer.addLayout(strip)
         outer.addWidget(self.graphics, 1)
+        self._image_rect = QRectF()
+        self._read_labels: dict = {}
 
         self.spin.valueChanged.connect(self._spin_changed)
         self.edit.editingFinished.connect(self._value_entered)
@@ -382,9 +385,9 @@ class SliceView(QWidget):
 
     # --------------------------------------------------------- what is shown
     def set_title(self, shown: str, where: str) -> None:
-        """"Energy–kx at ky", or where there is little room "at ky": what the
-        view shows is on its axes too."""
-        self._titles = (f"{shown} at {where}", f"at {where}")
+        """"Energy–kx at ky", or where there is little room "at ky" or "ky":
+        what the view shows is on its axes too."""
+        self._titles = (f"{shown} at {where}", f"at {where}", where)
         self.title.setToolTip(self._titles[0])
         self._fit_title()
 
@@ -412,8 +415,32 @@ class SliceView(QWidget):
             )
             self.image.setRect(rect)
             self.image.set_axes(across, up)
+            self._image_rect, self._coords = QRectF(rect), (across, up)
         finally:
             self._syncing = False
+
+    def make_cursor(self) -> InfoCursor:
+        """Cursor A on this view, in the view's colour: the lines in it have
+        the colours of the other two."""
+        cursor = InfoCursor(
+            self.plot,
+            image_source=self._readout,
+            keys_widget=self,
+            bar_parent=self,
+            color=self.cut.colour,
+        )
+        insert_bar_after(self.layout(), self.graphics, cursor.bar)
+        self.image.sigImageChanged.connect(cursor.schedule_refresh)
+        return cursor
+
+    def _readout(self) -> ImageReadout | None:
+        if self.values.size == 0:
+            return None
+        across, up = self._coords
+        return ImageReadout(
+            image=self.values, x=across, y=up, rect=self._image_rect,
+            extra=[f"{self._titles[1]} {self.edit.text()}"], short_digits=5, value_alone=True, **self._read_labels,
+        )
 
     def set_levels(self, low: float, high: float) -> None:
         self._syncing = True
@@ -446,6 +473,31 @@ class SliceView(QWidget):
 
     def side_width(self) -> int:
         return 0 if self.side is None else int(self.plot.getAxis(self.side).width())
+
+
+class SliceCursors(QObject):
+    """⌘I in the Slice Viewer: a cursor A on each view, shown and hidden
+    together. They read the slices and leave the cuts where they are."""
+
+    def __init__(self, views, parent=None) -> None:
+        super().__init__(parent)
+        self.cursors = {view.cut.axis: view.make_cursor() for view in views}
+        for cursor in self.cursors.values():
+            cursor.hidden.connect(self.hide)  # the × of any bar
+
+    def is_shown(self) -> bool:
+        return any(cursor.is_shown() for cursor in self.cursors.values())
+
+    def show(self) -> None:
+        for cursor in self.cursors.values():
+            cursor.show()
+
+    def hide(self) -> None:
+        for cursor in self.cursors.values():
+            cursor.hide()
+
+    def toggle(self) -> None:
+        self.hide() if self.is_shown() else self.show()
 
 
 # ------------------------------------------------------------- the window
@@ -600,6 +652,14 @@ class SliceViewerWindow(QMainWindow):
             view.edit.setToolTip(f"{axis_label(stack, axis)}: type a value for the nearest slice")
             view.set_title(f"{names[cut.up]}–{names[cut.across]}", names[axis])
             view.plot.setLabel("bottom", axis_label(stack, cut.across))
+            view._read_labels = {
+                "x_label": names[cut.across],
+                "x_units": stack.axis_units(cut.across),
+                "y_label": names[cut.up],
+                "y_units": stack.axis_units(cut.up),
+                "value_label": "|value|" if complex_data.is_complex(stack.data) else "value",
+                "value_units": str(stack.data_array.attrs.get("units", "") or ""),
+            }
             if view.side is not None:
                 view.plot.setLabel(view.side, axis_label(stack, cut.up))
         self._orient()
@@ -777,6 +837,10 @@ class SliceViewerWindow(QMainWindow):
         self.level_controls.set_visible(bool(shown) and self.chk_same.isChecked())
         self.histogram_row.setVisible(bool(shown))
         self._even_timer.start()
+
+    def make_info_cursor(self) -> SliceCursors:
+        """⌘I (see pyathina.info_cursor)."""
+        return SliceCursors(self.views.values(), self)
 
     # -------------------------------------------------------------- the axes
     def _orient(self) -> None:

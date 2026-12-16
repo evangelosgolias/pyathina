@@ -41,6 +41,12 @@ Steps
 Good to know
 ------------
 
+* **⌘I** puts a cursor A on each view, in the view's color, to read values
+  (:ref:`cursor-a`). Drag it, or hold **⌥** and press the arrow keys. The line
+  under the view gives its place and the value there, after averaging; in a
+  narrow window only the value, and the whole line in its tooltip. The cuts stay
+  where they are, and a cursor stays at its place while you step through the
+  slices. **⌘I** again hides the three.
 * **Average** averages that many neighbouring slices around each cut, against
   noise. At an end of the data there are fewer. The average is that of
   **Average Stack**: of angles the circular mean, and empty where one of the

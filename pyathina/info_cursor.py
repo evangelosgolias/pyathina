@@ -79,6 +79,10 @@ class ImageReadout:
     # More readings of the same pixel: (name, image, unit), such as the
     # phase of a complex image shown in colour.
     more_values: list[tuple[str, np.ndarray, str]] = field(default_factory=list)
+    # For bars that share a window: the digits of the numbers in all forms of
+    # the line but the whole one, and whether the value alone is the last.
+    short_digits: int | None = None
+    value_alone: bool = False
 
     def __post_init__(self) -> None:
         if is_uneven(self.x) or is_uneven(self.y):
@@ -176,14 +180,14 @@ def label_parts(label: str) -> tuple[str, str]:
     return text, ""
 
 
-def _number(value) -> str:
+def _number(value, digits: int = _DIGITS) -> str:
     try:
         number = float(value)
     except (TypeError, ValueError):
         return str(value)
     if math.isnan(number):
         return "NaN"
-    return compact_number(number, _DIGITS)
+    return compact_number(number, digits)
 
 
 def _quantity(name: str, value, unit: str = "") -> str:
@@ -263,7 +267,7 @@ class InfoBar(QFrame):
     close_requested = pyqtSignal()
     trace_chosen = pyqtSignal(int)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, color: str = CURSOR_COLOR) -> None:
         super().__init__(parent)
         self.setObjectName("infoCursorBar")
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -274,7 +278,7 @@ class InfoBar(QFrame):
         self.badge.setFixedSize(18, 18)
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.badge.setStyleSheet(
-            f"background: {CURSOR_COLOR}; color: white; border-radius: 9px;"
+            f"background: {color}; color: white; border-radius: 9px;"
             " font-weight: bold;"
         )
         self.badge.setToolTip(
@@ -417,7 +421,8 @@ class InfoCursor(QObject):
     ``image_source`` (a callable returning an ``ImageReadout`` or None)
     makes it an image cursor; otherwise it reads the traces that ``traces``
     returns as ``(name, PlotDataItem)`` (default: ``default_traces``).
-    ``keys_widget`` gets the arrow keys while the cursor shows.
+    ``keys_widget`` gets the arrow keys while the cursor shows; ``color`` is
+    the cursor's and its bar's.
     """
 
     changed = pyqtSignal()
@@ -432,30 +437,31 @@ class InfoCursor(QObject):
         traces: Callable[[], list] | None = None,
         keys_widget: QWidget | None = None,
         bar_parent: QWidget | None = None,
+        color: str = CURSOR_COLOR,
     ) -> None:
         super().__init__(bar_parent)
         self.plot = plot
         self.view_box = plot.getViewBox()
         self._image_source = image_source
         self._traces = traces or (lambda: default_traces(self.plot))
-        self.bar = InfoBar(bar_parent)
+        self.bar = InfoBar(bar_parent, color)
         self.bar.hide()
         self.bar.close_requested.connect(self.hide)
         self.bar.trace_chosen.connect(self._choose_trace)
-        pen = pg.mkPen(CURSOR_COLOR, width=2.5)
+        pen = pg.mkPen(color, width=2.5)
         self.target = pg.TargetItem(
             pos=(0.0, 0.0),
             size=13,
             symbol="o",
             pen=pen,
-            hoverPen=pg.mkPen(CURSOR_COLOR, width=4),
+            hoverPen=pg.mkPen(color, width=4),
             brush=pg.mkBrush(0, 0, 0, 0),
             hoverBrush=pg.mkBrush(0, 0, 0, 0),
             movable=True,
             label="A",
-            labelOpts={"color": CURSOR_COLOR, "offset": (9, -9)},
+            labelOpts={"color": color, "offset": (9, -9)},
         )
-        hair = pg.mkPen(CURSOR_COLOR, width=1, style=Qt.PenStyle.DashLine)
+        hair = pg.mkPen(color, width=1, style=Qt.PenStyle.DashLine)
         self.vline = pg.InfiniteLine(angle=90, movable=False, pen=hair)
         self.hline = pg.InfiniteLine(angle=0, movable=False, pen=hair)
         for item, z in ((self.vline, 68), (self.hline, 68), (self.target, 70)):
@@ -674,15 +680,20 @@ class InfoCursor(QObject):
             for name, values, unit in readout.more_values
             if np.shape(values) == image.shape
         ]
-        return info_lines(
-            f"p {self.column}, q {self.row}",
-            [
-                Quantity(readout.x_label or "x", x, readout.x_units),
-                Quantity(readout.y_label or "y", y, readout.y_units),
-            ],
-            Quantity(readout.value_label or "value", value, readout.value_units),
-            [*more, *readout.extra],
-        )
+        index = f"p {self.column}, q {self.row}"
+        where = [
+            Quantity(readout.x_label or "x", x, readout.x_units),
+            Quantity(readout.y_label or "y", y, readout.y_units),
+        ]
+        reading = Quantity(readout.value_label or "value", value, readout.value_units)
+        lines = info_lines(index, where, reading, [*more, *readout.extra])
+        if readout.short_digits:
+            for quantity in (*where, reading):
+                quantity.value = _number(quantity.value, readout.short_digits)
+            lines = [lines[0], *info_lines(index, where, reading)]
+        if readout.value_alone:
+            lines.append(reading.bare())
+        return list(dict.fromkeys(lines))
 
     def _refresh_graph(self) -> list[str]:
         traces = self._current_traces()

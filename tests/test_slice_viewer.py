@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.image_frame import image_frame
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.info_cursor import InfoBar
 from pyathina.models import ImageStack
 from pyathina.slice_viewer import (
     Y_UP_KEY,
@@ -190,6 +191,62 @@ class SliceViewerTests(MainWindowTestCase):
         QTest.keyClick(views["z"].graphics, Qt.Key.Key_PageUp, Qt.KeyboardModifier.ShiftModifier)
         self.assertEqual((viewer.indices["x"], viewer.indices["z"]), (10, 6))
 
+    def test_cursors_read_the_slices(self) -> None:
+        # ⌘I (the user, 2026-12-16: "to explore the values").
+        viewer = self.view(band_map())
+        viewer.activateWindow()
+        QTest.qWait(50)
+        QTest.keyClick(viewer.views["x"].graphics, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+        cursors = viewer._info_cursor.cursors
+        self.assertTrue(all(cursor.is_shown() and not cursor.bar.isHidden() for cursor in cursors.values()))
+        indices = dict(viewer.indices)
+        for axis, (x, y, z) in {"y": (KX[3], KY[4], ENERGY[5]), "x": (KX[6], KY[7], ENERGY[1]), "z": (KX[9], KY[0], ENERGY[2])}.items():
+            place = {"x": x, "y": y, "z": z}
+            cut = viewer.views[axis].cut
+            cursors[axis].target.setPos(place[cut.across] + 0.02, place[cut.up] - 0.02)  # dragged: it snaps
+            read = cursors[axis].values()
+            self.assertAlmostEqual(read["x"], place[cut.across])
+            self.assertAlmostEqual(read["y"], place[cut.up])
+            self.assertAlmostEqual(read["value"], law(x, y, z))
+        self.assertEqual(viewer.indices, indices)  # the cuts stay
+        line = cursors["y"].bar.text()
+        for part in ("kx = -0.8454545 1/Å", "Energy = 45.33333 eV", "value = ", "at ky 0.1 1/Å"):
+            self.assertIn(part, line)
+        # Another slice, or an average: the same place, its new value.
+        viewer.set_index("y", 1)
+        QTest.qWait(30)
+        self.assertAlmostEqual(cursors["y"].values()["value"], law(KX[3], KY[1], ENERGY[5]))
+        self.assertIn("at ky -1.18", cursors["y"].bar.text())
+        viewer.spin_average.setValue(3)
+        QTest.qWait(30)
+        self.assertAlmostEqual(cursors["y"].values()["value"], law(KX[3], KY[:3], ENERGY[5]).mean())
+        # ⌥ and the arrows, the way it goes on the screen; plain ones move the cuts.
+        viewer.activateWindow()
+        viewer.views["y"].graphics.setFocus()
+        QTest.qWait(50)
+        QTest.keyClick(viewer.views["y"].graphics, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+        self.assertAlmostEqual(cursors["y"].values()["y"], ENERGY[6])
+        self.assertEqual(viewer.indices["z"], 2)
+        cursors["z"].bar.btn_close.click()  # one × hides all, ⌘I shows them again where they were
+        self.assertFalse(viewer._info_cursor.is_shown())
+        viewer._info_cursor.toggle()
+        self.assertAlmostEqual(cursors["z"].values()["x"], KX[9])
+
+    def test_cursors_never_widen_the_window(self) -> None:
+        viewer = self.view(band_map())
+        viewer.resize(760, 480)
+        viewer.make_info_cursor().show()
+        QTest.qWait(150)
+        self.assertEqual((viewer.width(), viewer.height()), (760, 480))
+        heights = [view.box.height() for view in viewer.views.values()]
+        self.assertLess(max(heights) - min(heights), 2)
+        # With little room the value is what stays.
+        bar = viewer.views["x"].findChild(InfoBar)
+        value = viewer.views["x"].values[3, 4]
+        for text in (bar._lines[-2], bar._lines[-1]):
+            self.assertTrue(text.endswith(f"{value:.5g}"), text)
+        self.assertNotIn("…", bar.shown_text())
+
     def test_contrast_of_each_view_or_of_all(self) -> None:
         viewer = self.view(band_map())
         viewer.auto_contrast(mean_sigma=False)
@@ -245,7 +302,7 @@ class SliceViewerTests(MainWindowTestCase):
             widths = [view.box.width() for view in viewer.views.values()]
             self.assertLess(max(widths) - min(widths), 6, widths)
             self.assertEqual((viewer.width(), viewer.height()), size)
-        self.assertEqual(viewer.views["x"].title.text(), "at kx")
+        self.assertIn(viewer.views["x"].title.text(), ("at kx", "kx"))
         viewer.resize(1180, 600)
         QTest.qWait(150)
         self.assertEqual(viewer.views["x"].title.text(), "Energy–ky at kx")

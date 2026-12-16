@@ -7,6 +7,16 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **⌘I** in the **Slice viewer** puts a cursor on each of the three views to read
+  the values. Drag it, or move it with ⌥ and the arrow keys; the cuts stay where
+  they are (:doc:`basics/slice_viewer`).
+
 1.38.0 — 16 December 2026
 -------------------------
 

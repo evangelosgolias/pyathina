@@ -141,8 +141,9 @@ tooltip shows the whole line.
 
 The same cursor works on graphs (line, XPS and saved profiles: on a point of
 a trace, with a menu to pick the trace when there are several; the arrow
-keys move it point by point) and on the plane profile (:doc:`line_profile`,
-:doc:`plane_profile`). In the Data Browser ⌘I keeps showing the metadata.
+keys move it point by point), on the plane profile and in the three views of
+the Slice viewer (:doc:`line_profile`, :doc:`plane_profile`,
+:doc:`slice_viewer`). In the Data Browser ⌘I keeps showing the metadata.
 
 .. rst-class:: clearfix
 
