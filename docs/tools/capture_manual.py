@@ -1168,9 +1168,39 @@ capture(
         (slices.views["x"].graphics, "Layers against y", "Taken at one x."),
         ((slices.views["z"].graphics, QPoint(40, 40)), "One layer", "As the image window shows it."),
         (slices.views["z"].edit, "Index and value", "Of each cut: type either."),
-        (slices.btn_save, "Save slice", "Keeps a cut as a dataset."),
+        (slices.btn_save, "Save", "Keeps a cut or a profile as a dataset."),
     ],
 )
+# The profiles: docked to the first view, and the column with a line drawn.
+slices.views["y"].btn_profile.click()
+slices.draw_line("z", (-1.15, -1.05), (0.35, 1.25))
+slices.resize(1400, 640)
+settle()
+first = slices.views["y"]
+
+
+def in_view(item):
+    """A badge inside the top-right corner of a docked graph."""
+    corner = first.graphics.mapFromScene(item.sceneBoundingRect().topRight())
+    return (first.graphics, corner + QPoint(-30, 18))
+
+
+capture(
+    "slice-viewer-profiles",
+    slices,
+    "The slice viewer's profiles",
+    [
+        (slices.views["y"].btn_profile, "A view's dot", "Profiles along its two lines, docked to it."),
+        (in_view(first.top), "Along the horizontal line", "Here kx, at the energy cut."),
+        (in_view(first.dock_side), "Along the vertical line", "Here the energy, at the kx cut."),
+        (slices.btn_line, "Line and Area", "Drag in any view to draw one."),
+        (slices.panel.line.graph, "Along the line", "At the view's cut."),
+        (slices.panel.plane_graph, "The plane", "The line through every slice."),
+    ],
+)
+slices.views["y"].btn_profile.click()
+slices.remove_drawn("line")
+slices.btn_profiles.setChecked(False)
 slices.chk_y_up.setChecked(False)
 slices.close()
 band_display.close()

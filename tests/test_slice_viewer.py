@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -21,6 +21,7 @@ from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from pyathina.analysis import get_analysis_metadata
 from pyathina.image_frame import image_frame
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.info_cursor import InfoBar
@@ -322,6 +323,206 @@ class SliceViewerTests(MainWindowTestCase):
         self.assertEqual((record["operation"], record["axis_name"], record["slices"], record["source"]["item_id"]), ("slice", "kx", [5, 7], self.item_id))
         self.assertIsNone(image_frame(saved["bands_x6"].stack))
         self.assertIsNotNone(image_frame(saved["bands_z2"].stack))
+
+    # ---- profiles (layout A, the user's pick of 2026-12-18)
+    def place(self, viewer, x=5, y=4, z=3) -> None:
+        viewer.set_index("x", x), viewer.set_index("y", y), viewer.set_index("z", z)
+
+    def test_profiles_docked_to_one_view(self) -> None:
+        viewer = self.view(band_map())
+        viewer.resize(1180, 600)
+        self.place(viewer)
+        viewer.views["y"].btn_profile.click()
+        view = viewer.views["y"]  # Energy–kx at ky
+        self.assertTrue(view.docked)
+        x, values = view.top_curve.getData()
+        np.testing.assert_allclose(x, KX)
+        np.testing.assert_allclose(values, law(KX, KY[4], ENERGY[3]))
+        values, y = view.side_curve.getData()  # turned on its side
+        np.testing.assert_allclose(y, ENERGY)
+        np.testing.assert_allclose(values, law(KX[5], KY[4], ENERGY))
+        self.assertAlmostEqual(view.top_mark.value(), KX[5])
+        self.assertAlmostEqual(view.side_mark.value(), ENERGY[3])
+        # Average 3 (of ky) and lines 3 wide: the law is linear in each axis
+        # and has x*y, so the mean over a box is the law at the box's means.
+        viewer.spin_average.setValue(3)
+        viewer.spin_line_width.setValue(3)
+        np.testing.assert_allclose(view.top_curve.getData()[1], law(KX, KY[3:6].mean(), ENERGY[2:5].mean()))
+        np.testing.assert_allclose(view.side_curve.getData()[0], law(KX[4:7].mean(), KY[3:6].mean(), ENERGY))
+        # The lines show what they take: three slices around each cut.
+        bands = view.bands
+        self.assertTrue(bands["z"].isVisible() and bands["x"].isVisible())
+        np.testing.assert_allclose(bands["z"].getRegion(), viewer.stack.axis_edges("z")[[2, 5]])
+        np.testing.assert_allclose(bands["x"].getRegion(), viewer.stack.axis_edges("x")[[4, 7]])
+        self.assertFalse(viewer.views["x"].bands["z"].isVisible())  # not docked there
+        # A cut moved: the curves follow.
+        viewer.set_index("z", 5)
+        self.assertAlmostEqual(view.side_mark.value(), ENERGY[5])
+        np.testing.assert_allclose(view.top_curve.getData()[1], law(KX, KY[3:6].mean(), ENERGY[4:7].mean()))
+        # One view at a time; the graphs share the picture's axes.
+        viewer.views["z"].btn_profile.click()
+        self.assertFalse(view.docked)
+        self.assertFalse(view.btn_profile.isChecked())
+        other = viewer.views["z"]
+        QTest.qWait(80)
+        np.testing.assert_allclose(other.top.getViewBox().viewRange()[0], other.box.viewRange()[0])
+        np.testing.assert_allclose(other.dock_side.getViewBox().viewRange()[1], other.box.viewRange()[1])
+        self.assertEqual(other.dock_side.getViewBox().yInverted(), other.box.yInverted())
+        viewer.chk_y_up.click()
+        self.assertEqual(other.dock_side.getViewBox().yInverted(), other.box.yInverted())
+        other.btn_profile.click()
+        self.assertIsNone(viewer.docked_view())
+        self.assertEqual((viewer.width(), viewer.height()), (1180, 600))
+
+    def test_the_column_where_the_cuts_cross(self) -> None:
+        viewer = self.view(band_map())
+        self.place(viewer)
+        viewer.btn_profiles.click()
+        self.assertTrue(viewer.panel.isVisible())
+        crossing = viewer.panel.crossing
+        np.testing.assert_allclose(crossing["z"].curve.getData()[1], law(KX[5], KY[4], ENERGY))
+        np.testing.assert_allclose(crossing["x"].curve.getData()[1], law(KX, KY[4], ENERGY[3]))
+        np.testing.assert_allclose(crossing["y"].curve.getData()[1], law(KX[5], KY, ENERGY[3]))
+        viewer.spin_line_width.setValue(3)
+        np.testing.assert_allclose(crossing["z"].curve.getData()[1], law(KX[4:7].mean(), KY[3:6].mean(), ENERGY))
+        # Every cut line shows its band, in every view.
+        for view in viewer.views.values():
+            self.assertTrue(all(band.isVisible() for band in view.bands.values()))
+        viewer.panel.mode_buttons["area"].click()
+        self.assertFalse(any(band.isVisible() for view in viewer.views.values() for band in view.bands.values()))
+        viewer.panel.mode_buttons["crossing"].click()
+        # Dragging a mark moves its cut.
+        crossing["z"].mark.setValue(ENERGY[6] - 0.1)
+        crossing["z"].mark.sigDragged.emit(crossing["z"].mark)
+        self.assertEqual(viewer.indices["z"], 6)
+        self.assertAlmostEqual(crossing["z"].mark.value(), ENERGY[6])
+
+    def test_a_line_drawn_and_the_plane_under_it(self) -> None:
+        viewer = self.view(band_map())
+        self.place(viewer)
+        viewer.btn_line.click()
+        self.assertEqual((viewer.panel.mode(), viewer.views["x"].drawing), ("line", "line"))
+        # Drawn by a drag in the ky–kx view, as the mouse does it.
+        view = viewer.views["z"]
+        start, end = QPointF(KX[2], KY[1]), QPointF(KX[9], KY[6])
+        for done, point in ((False, QPointF(KX[4], KY[2])), (True, end)):
+            event = MagicMock()
+            event.button.return_value = Qt.MouseButton.LeftButton
+            event.buttonDownScenePos.return_value = view.box.mapViewToScene(start)
+            event.scenePos.return_value = view.box.mapViewToScene(point)
+            event.isFinish.return_value = done
+            view.box.mouseDragEvent(event)
+        self.assertFalse(viewer.btn_line.isChecked())  # drawn: the tool is off
+        self.assertIsNone(view.drawing)
+        (h0, u0), (h1, u1) = viewer.line_points()
+        np.testing.assert_allclose((h0, u0, h1, u1), (KX[2], KY[1], KX[9], KY[6]), atol=1e-9)
+        positions, profile = viewer.panel.line.curve.getData()
+        length = np.hypot(KX[9] - KX[2], KY[6] - KY[1])
+        self.assertAlmostEqual(positions[-1], length)
+        xs = KX[2] + positions / length * (KX[9] - KX[2])
+        ys = KY[1] + positions / length * (KY[6] - KY[1])
+        np.testing.assert_allclose(profile, law(xs, ys, ENERGY[3]))
+        plane = viewer.panel.plane_image.image
+        self.assertEqual(plane.shape, (ENERGY.size, positions.size))
+        np.testing.assert_allclose(plane[6], law(xs, ys, ENERGY[6]))
+        # Line width: a band along the line, three pixels wide.
+        self.assertFalse(viewer.line_band.isVisible())
+        viewer.spin_line_width.setValue(3)
+        self.assertTrue(viewer.line_band.isVisible())
+        polygon = viewer.line_band.polygon()
+        self.assertEqual(polygon.count(), 4)
+        side = polygon[0] - polygon[3]
+        pixels = np.hypot(side.x() / (KX[1] - KX[0]), side.y() / (KY[1] - KY[0]))
+        self.assertAlmostEqual(pixels, 3.0)
+        viewer.spin_line_width.setValue(1)
+        # The profile is what the view shows: with Average, of the energies averaged.
+        viewer.spin_average.setValue(3)
+        np.testing.assert_allclose(viewer.panel.line.curve.getData()[1], law(xs, ys, ENERGY[2:5].mean()))
+        # The mark on the plane moves the energy cut.
+        viewer.panel.plane_mark.setValue(ENERGY[1])
+        viewer.panel.plane_mark.sigDragged.emit(viewer.panel.plane_mark)
+        self.assertEqual(viewer.indices["z"], 1)
+        # Saved: the line profile and the plane, with where they were taken.
+        before = {item.item_id for item in self.window.experiment.items()}
+        viewer._fill_save_menu()
+        texts = [action.text() for action in viewer.save_menu.actions()]
+        self.assertIn("Line Profile", texts)
+        next(a for a in viewer.save_menu.actions() if a.text() == "Line Profile").trigger()
+        next(a for a in viewer.save_menu.actions() if a.text() == "Plane under the Line").trigger()
+        saved = {i.name: i for i in self.window.experiment.items() if i.item_id not in before}
+        self.assertEqual(set(saved), {"bands_lprof", "bands_pprof"})
+        line = saved["bands_lprof"].profile
+        np.testing.assert_allclose(line.values, law(xs, ys, ENERGY[0:3].mean()))
+        self.assertEqual(line.dims, ("distance",))
+        self.assertEqual(line.coords["distance"].attrs["units"], "1/Å")
+        record = get_analysis_metadata(saved["bands_lprof"])
+        self.assertEqual(record["source"]["item_id"], self.item_id)
+        self.assertEqual(record["geometry"]["slices"], {"z": [0, 2]})
+        self.assertEqual(record["parameters"]["source_tool"], "slice_viewer")
+        plane = saved["bands_pprof"].stack
+        np.testing.assert_allclose(plane.data[0, 4], law(xs, ys, ENERGY[4]))
+        np.testing.assert_allclose(plane.y_coords, ENERGY)
+        self.assertEqual(plane.axis_label("y"), "Energy (eV)")
+        # Taken away.
+        viewer.panel.btn_remove.click()
+        self.assertIsNone(viewer.line_roi)
+        self.assertNotIn("Line Profile", [a.text() for a in (viewer._fill_save_menu() or viewer.save_menu.actions())])
+
+    def test_a_level_line_runs_along_its_axis(self) -> None:
+        viewer = self.view(band_map())
+        self.place(viewer)
+        viewer.btn_profiles.click()
+        viewer.draw_line("y", (KX[1], ENERGY[5]), (KX[10], ENERGY[5]))  # in Energy–kx
+        positions, profile = viewer.panel.line.curve.getData()
+        np.testing.assert_allclose(positions[[0, -1]], (KX[1], KX[10]))
+        np.testing.assert_allclose(profile, law(positions, KY[4], ENERGY[5]))
+        self.assertEqual(viewer.panel.line.plot.getAxis("bottom").labelText, "kx (1/Å)")
+        # Slanted across kx and energy: a length in pixels.
+        viewer.draw_line("y", (KX[1], ENERGY[1]), (KX[4], ENERGY[5]))
+        self.assertEqual(viewer.panel.line.plot.getAxis("bottom").labelText, "distance (px)")
+        self.assertAlmostEqual(viewer.panel.line.curve.getData()[0][-1], 5.0)
+
+    def test_an_area_and_its_mean(self) -> None:
+        values = np.random.default_rng(8).normal(size=(ENERGY.size, KY.size, KX.size))
+        values[2, 3, 4] = np.nan
+        da = band_map().data_array.copy(data=values)
+        viewer = self.view(ImageStack.from_xarray(da, name="noise"))
+        self.place(viewer)
+        viewer.btn_area.click()
+        self.assertEqual(viewer.panel.mode(), "area")
+        step_x, step_y = KX[1] - KX[0], KY[1] - KY[0]
+        viewer.draw_area("z", (KX[3] - 0.3 * step_x, KY[2] - 0.3 * step_y), (3.6 * step_x, 2.6 * step_y))
+        x, curve = viewer.panel.area.curve.getData()
+        np.testing.assert_allclose(x, ENERGY)
+        np.testing.assert_allclose(curve, np.nanmean(values[:, 2:5, 3:7], axis=(1, 2)))
+        self.assertAlmostEqual(viewer.panel.area.mark.value(), ENERGY[3])
+        # Moved: the curve follows.
+        viewer.area_roi.setPos(QPointF(KX[0] - 0.3 * step_x, KY[0] - 0.3 * step_y))
+        np.testing.assert_allclose(viewer.panel.area.curve.getData()[1], np.nanmean(values[:, 0:3, 0:4], axis=(1, 2)))
+        before = {item.item_id for item in self.window.experiment.items()}
+        viewer.save_profile("area")
+        saved = [i for i in self.window.experiment.items() if i.item_id not in before]
+        self.assertEqual([i.name for i in saved], ["noise_zarea"])
+        np.testing.assert_allclose(saved[0].profile.values, np.nanmean(values[:, 0:3, 0:4], axis=(1, 2)))
+        self.assertEqual(saved[0].kind, "z profile")
+
+    def test_profiles_never_widen_the_window_and_read_with_cmd_i(self) -> None:
+        viewer = self.view(band_map())
+        viewer.resize(760, 480)
+        QTest.qWait(50)
+        viewer.btn_profiles.click()
+        viewer.views["x"].btn_profile.click()
+        viewer.draw_line("z", (KX[2], KY[1]), (KX[9], KY[6]))
+        cursors = viewer.make_info_cursor()
+        cursors.show()
+        QTest.qWait(150)
+        self.assertEqual((viewer.width(), viewer.height()), (760, 480))
+        self.assertEqual(len(cursors.cursors), 3 + 5)
+        self.place(viewer)
+        viewer.panel.set_mode("crossing")
+        viewer._show_profiles()
+        read = cursors.cursors["graph0"].values()  # along the energy
+        self.assertAlmostEqual(read["y"], law(KX[5], KY[4], read["x"]))
 
     def test_it_follows_its_dataset(self) -> None:
         viewer = self.view(band_map())

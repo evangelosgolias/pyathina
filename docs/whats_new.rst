@@ -7,6 +7,20 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Profiles in the Slice viewer**. Click a view's dot for the profiles along
+  its two lines, docked to the view. **Profiles** shows a column with the curves
+  along the three axes where the cuts cross; **Line** and **Area** draw in any
+  view for the profile along a line, the plane under it, or the mean over an
+  area. **Line width** averages across the lines, and shows on them as a band.
+  Every curve follows the cuts, and **Save** keeps one as a dataset with
+  its record (:doc:`basics/slice_viewer`).
+
 1.39.0 — 16 December 2026
 -------------------------
 

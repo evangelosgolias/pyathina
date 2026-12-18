@@ -22,18 +22,19 @@ import numpy as np
 import pyqtgraph as pg
 import pyqtgraph.exporters
 import xarray as xr
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QPainter
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QFrame,
     QHBoxLayout,
     QLineEdit,
     QMainWindow,
     QMenu,
     QPushButton,
     QSpinBox,
+    QGraphicsPolygonItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -41,10 +42,12 @@ from PyQt6.QtWidgets import (
 from pyathina import complex_data
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.formatting import compact_number
+from pyathina.icons import icon
 from pyathina.image_operations import (
     angle_period,
     average_stack,
     circular_block_mean,
+    circular_mean_record,
     rotate_axes,
     select_stack_layers,
 )
@@ -52,6 +55,17 @@ from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings
+from pyathina.slice_profile_panel import LINE_COLOUR, SliceProfilesPanel
+from pyathina.slice_profiles import (
+    area_curve,
+    averaged_range,
+    axis_attrs,
+    box_profile,
+    line_band,
+    line_plane,
+    row_mean,
+    slices_band,
+)
 from pyathina.theme import apply_plot_theme, tokens
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.ui_features import ElidedLabel, set_spin_box_width
@@ -66,6 +80,7 @@ from pyathina.viewer import (
 )
 
 Y_UP_KEY = "slice_viewer/y_up"
+MAX_LINE_WIDTH = 999
 MAX_AVERAGE = 999
 
 
@@ -91,15 +106,6 @@ _DIMENSION = {"z": 0, "y": 1, "x": 2}
 
 
 # ------------------------------------------------------------- the numbers
-def averaged_range(index: int, width: int, size: int) -> tuple[int, int]:
-    """(first, last) of the ``width`` slices around ``index``, of which those
-    beyond an end of the data are left out. An even width has its extra
-    slice on the far side."""
-    width = max(1, int(width))
-    first = int(index) - (width - 1) // 2
-    return max(0, first), min(int(size) - 1, first + width - 1)
-
-
 def slice_values(stack: ImageStack, axis: str, index: int, width: int = 1) -> np.ndarray:
     """The cut across ``axis`` at ``index``, averaged over ``width`` slices:
     rows along the view's vertical axis, columns along its horizontal one.
@@ -215,6 +221,26 @@ def number_in(text: str) -> float | None:
 
 
 # -------------------------------------------------------------- one view
+def _dot_icon(colour: str) -> QIcon:
+    """The view's dot in its colour; when on, a curve in that colour."""
+    result = QIcon()
+    for state, size in ((QIcon.State.Off, 16), (QIcon.State.On, 16)):
+        pixmap = QPixmap(size * 2, size * 2)
+        pixmap.setDevicePixelRatio(2.0)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if state == QIcon.State.Off:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colour))
+            painter.drawEllipse(QRectF(2.5, 2.5, 11.0, 11.0))
+        else:
+            painter.drawPixmap(0, 0, icon("profile", colour, size=size).pixmap(size, size))
+        painter.end()
+        result.addPixmap(pixmap, QIcon.Mode.Normal, state)
+    return result
+
+
 class _Graphics(pg.GraphicsLayoutWidget):
     """A view's plot; the arrow keys and Page Up/Down belong to the viewer."""
 
@@ -245,6 +271,7 @@ class SliceView(QWidget):
     index_chosen = pyqtSignal(str, int)  # axis, slice
     value_chosen = pyqtSignal(str, float)  # axis, coordinate
     clicked = pyqtSignal(object, QPointF)
+    drawn = pyqtSignal(object, str, QPointF, QPointF, bool)  # view, kind, start, end, done
     hovered = pyqtSignal(object, object)  # this view, a point or None
     range_changed = pyqtSignal(object)
     levels_moved = pyqtSignal(object)
@@ -261,20 +288,30 @@ class SliceView(QWidget):
         self.manual_levels = False  # moved by the user: kept for new slices
         self.values = np.zeros((0, 0))
 
-        dot = QFrame()
-        dot.setFixedSize(11, 11)
-        dot.setStyleSheet(f"background: {cut.colour}; border-radius: 5px;")
+        # The view's dot: a click docks the profiles along its two lines to
+        # it (one view at a time); then it shows a curve.
+        self.btn_profile = QToolButton()
+        self.btn_profile.setCheckable(True)
+        self.btn_profile.setAutoRaise(True)
+        self.btn_profile.setIcon(_dot_icon(cut.colour))
+        self.btn_profile.setIconSize(QSize(16, 16))
+        self.btn_profile.setFixedSize(22, 22)
+        self.btn_profile.setToolTip(
+            "Click: profiles along this view's two lines, above it and at its side"
+        )
         self.title = ElidedLabel("")
         self.title.setMinimumWidth(0)
         self.spin = QSpinBox()
         self.spin.setKeyboardTracking(False)
         set_spin_box_width(self.spin, 66)
         self.edit = QLineEdit()
-        self.edit.setFixedWidth(92)
+        # Narrower when room is short: the window never grows for it.
+        self.edit.setMinimumWidth(56)
+        self.edit.setMaximumWidth(92)
         strip = QHBoxLayout()
         strip.setContentsMargins(2, 0, 2, 0)
         strip.setSpacing(6)
-        strip.addWidget(dot)
+        strip.addWidget(self.btn_profile)
         strip.addWidget(self.title, 100)  # no wider than its text (set_title)
         strip.addWidget(self.spin)
         strip.addWidget(self.edit)
@@ -307,6 +344,18 @@ class SliceView(QWidget):
             self.plot.addItem(line)
             line.sigDragged.connect(lambda moved, axis=axis: self._line_dragged(axis, moved))
             self.lines[axis] = line
+        # What Line width takes around each line, when a profile uses it.
+        self.bands: dict[str, pg.LinearRegionItem] = {}
+        for axis, orientation in ((cut.across, "vertical"), (cut.up, "horizontal")):
+            colour = QColor(CUT_OF[axis].colour)
+            colour.setAlpha(55)
+            band = pg.LinearRegionItem(
+                orientation=orientation, movable=False, brush=pg.mkBrush(colour), pen=pg.mkPen(None)
+            )
+            band.setZValue(15)
+            band.hide()
+            self.plot.addItem(band, ignoreBounds=True)
+            self.bands[axis] = band
 
         self.hist = pg.HistogramLUTItem(orientation="horizontal")
         style_histogram_gradient_ticks(self.hist)
@@ -314,6 +363,12 @@ class SliceView(QWidget):
         self.hist.setMaximumHeight(98)
         self.graphics.addItem(self.hist, row=1, col=0)
         self.hist.hide()
+        self.docked = False
+        self.top: pg.PlotItem | None = None  # the docked profiles
+        self.dock_side: pg.PlotItem | None = None
+        self.drawing: str | None = None  # "line" or "area" while one is drawn
+        own_drag = self.box.mouseDragEvent
+        self.box.mouseDragEvent = lambda event, axis=None: self._dragged(event, axis, own_drag)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -383,6 +438,120 @@ class SliceView(QWidget):
         if not self._syncing:
             self.colours_changed.emit(self)
 
+    # ------------------------------------------------------- drawing
+    def _dragged(self, event, axis, own_drag) -> None:
+        """With Line or Area on, a drag draws one; else the view moves."""
+        if self.drawing is None or event.button() != Qt.MouseButton.LeftButton:
+            own_drag(event, axis=axis)
+            return
+        event.accept()
+        start = self.box.mapSceneToView(event.buttonDownScenePos())
+        end = self.box.mapSceneToView(event.scenePos())
+        self.drawn.emit(self, self.drawing, start, end, bool(event.isFinish()))
+
+    # ------------------------------------------------- the docked profiles
+    DOCK = 96  # the docked graphs' height (above) and width (at the side)
+    AXIS = 50  # the width of the axes beside the picture and the graph above
+    BOTTOM = 46  # the height of the axes under the picture and the side graph
+
+    def outer_side(self) -> str:
+        """Where the side graph goes: outside the axis of the view."""
+        return "left" if self.side == "left" else "right"
+
+    def _dock_graphs(self) -> None:
+        if self.top is not None:
+            return
+        self.top, self.dock_side = pg.PlotItem(), pg.PlotItem()
+        for graph in (self.top, self.dock_side):
+            graph.hideButtons()
+            graph.setMenuEnabled(False)
+            for name in ("left", "right", "top", "bottom"):
+                graph.showAxis(name, False)
+        self.top.setXLink(self.plot)
+        self.dock_side.setYLink(self.plot)
+        pen = pg.mkPen(tokens().plot_fg, width=1.2)
+        self.top_curve = self.top.plot([], [], pen=pen)
+        self.side_curve = self.dock_side.plot([], [], pen=pen)
+        self.top_mark = pg.InfiniteLine(angle=90, movable=False)
+        self.side_mark = pg.InfiniteLine(angle=0, movable=False)
+        self.top.addItem(self.top_mark, ignoreBounds=True)
+        self.dock_side.addItem(self.side_mark, ignoreBounds=True)
+        self.top.setFixedHeight(self.DOCK)
+        self.dock_side.setFixedWidth(self.DOCK)
+        value_side = self.side or "right"
+        self.top.showAxis(value_side, True)
+        self.top.getAxis(value_side).setWidth(self.AXIS)
+        self.dock_side.showAxis("bottom", True)
+        self.dock_side.getAxis("bottom").setHeight(self.BOTTOM)
+        # Too narrow for numbers: the shape, its values in the column and the views.
+        self.dock_side.getAxis("bottom").setStyle(showValues=False)
+        self.top.getAxis(value_side).setTickDensity(0.6)
+        self.dock_side.invertX(self.outer_side() == "left")
+
+    def set_docked(self, docked: bool) -> None:
+        """Show or take away the two profiles docked to the view; the
+        picture gives up the room."""
+        docked = bool(docked)
+        if docked == self.docked:
+            return
+        self.docked = docked
+        ci = self.graphics.ci
+        for item in (self.plot, self.hist, self.top, self.dock_side):
+            if item is not None and item in ci.items:
+                ci.removeItem(item)
+        value_side = self.side or "right"
+        if docked:
+            self._dock_graphs()
+            if self.side is None:  # an empty axis as wide as the top graph's
+                self.plot.showAxis("right", True)
+                self.plot.getAxis("right").setStyle(showValues=False)
+            self.plot.getAxis(value_side).setWidth(self.AXIS)
+            self.plot.getAxis("bottom").setHeight(self.BOTTOM)
+            self.dock_side.getViewBox().invertY(self.box.yInverted())
+            picture = 1 if self.outer_side() == "left" else 0
+            ci.addItem(self.top, row=0, col=picture)
+            ci.addItem(self.plot, row=1, col=picture)
+            ci.addItem(self.dock_side, row=1, col=1 - picture)
+            ci.addItem(self.hist, row=2, col=0, colspan=2)
+        else:
+            if self.side is None:
+                self.plot.showAxis("right", False)
+            self.plot.getAxis(value_side).setWidth(None)
+            self.plot.getAxis("bottom").setHeight(None)
+            ci.addItem(self.plot, row=0, col=0)
+            ci.addItem(self.hist, row=1, col=0)
+
+    def show_docked(self, top, side, *, top_mark, side_mark) -> None:
+        """The curves: ``top`` = (x, values) along the horizontal line,
+        ``side`` = (y, values) along the vertical one; each mark (value,
+        colour) is where the other line crosses."""
+        if self.top is None:
+            return
+        self.top_curve.setData(*(np.asarray(part, dtype=np.float64) for part in top))
+        values, ys = (np.asarray(part, dtype=np.float64) for part in (side[1], side[0]))
+        self.side_curve.setData(values, ys)
+        for line, graph, (value, colour), border in (
+            (self.top_mark, self.top, top_mark, side_mark[1]),
+            (self.side_mark, self.dock_side, side_mark, top_mark[1]),
+        ):
+            line.setPen(pg.mkPen(colour, width=1.5))
+            line.setValue(float(value))
+            # The frame in the colour of the line the curve runs along.
+            graph.getViewBox().setBorder(pg.mkPen(border, width=1.5))
+        self.top.enableAutoRange(axis="y")
+        self.dock_side.enableAutoRange(axis="x")
+
+    def show_band(self, axis: str, span: tuple[float, float] | None) -> None:
+        """The slices the line at ``axis`` averages, or none."""
+        band = self.bands[axis]
+        band.setVisible(span is not None)
+        if span is not None:
+            band.setRegion(span)
+
+    def orient_dock(self) -> None:
+        if self.dock_side is not None:
+            self.dock_side.getViewBox().invertY(self.box.yInverted())
+
     # --------------------------------------------------------- what is shown
     def set_title(self, shown: str, where: str) -> None:
         """"Energy–kx at ky", or where there is little room "at ky" or "ky":
@@ -392,7 +561,7 @@ class SliceView(QWidget):
         self._fit_title()
 
     def _fit_title(self) -> None:
-        room = self.width() - self.spin.width() - self.edit.width() - 11 - 4 * 6 - 4
+        room = self.width() - self.spin.width() - self.edit.width() - self.btn_profile.width() - 4 * 6 - 4
         for text in self._titles:
             width = self.title.fontMetrics().horizontalAdvance(text) + 4
             if width <= room:
@@ -472,16 +641,27 @@ class SliceView(QWidget):
         return float(low), float(high)
 
     def side_width(self) -> int:
-        return 0 if self.side is None else int(self.plot.getAxis(self.side).width())
+        """Room beside the picture: its axis, and the docked side graph."""
+        width = 0 if self.side is None else int(self.plot.getAxis(self.side).width())
+        if self.docked:
+            width += self.DOCK + int(self.graphics.ci.layout.horizontalSpacing())
+            if self.side is None:
+                width += int(self.plot.getAxis("right").width())
+        return width
 
 
 class SliceCursors(QObject):
     """⌘I in the Slice Viewer: a cursor A on each view, shown and hidden
     together. They read the slices and leave the cuts where they are."""
 
-    def __init__(self, views, parent=None) -> None:
+    def __init__(self, views, parent=None, graphs=()) -> None:
         super().__init__(parent)
         self.cursors = {view.cut.axis: view.make_cursor() for view in views}
+        # And one on each curve of the Profiles column.
+        for number, (graph, page) in enumerate(graphs):
+            cursor = InfoCursor(graph.getPlotItem(), keys_widget=graph, bar_parent=page)
+            insert_bar_after(page.layout(), graph, cursor.bar)
+            self.cursors[f"graph{number}"] = cursor
         for cursor in self.cursors.values():
             cursor.hidden.connect(self.hide)  # the × of any bar
 
@@ -505,6 +685,7 @@ class SliceViewerWindow(QMainWindow):
     """A stack in three linked cuts. One window for each dataset."""
 
     save_requested = pyqtSignal(str, list, int)  # item, [(axis, index)], width
+    profile_save_requested = pyqtSignal(str, str)  # item, which profile (profile_data)
     closed = pyqtSignal(object)
 
     def __init__(
@@ -548,10 +729,29 @@ class SliceViewerWindow(QMainWindow):
         )
         self.chk_y_up = QCheckBox("y up")
         self.chk_y_up.setChecked(app_settings().value(Y_UP_KEY, False, type=bool))
+        self.btn_profiles = ToolButton(
+            "Profiles", "profile", checkable=True,
+            tooltip="The Profiles column: curves where the cuts cross, along a line, over an area",
+        )
+        self.btn_line = ToolButton(
+            "Line", "line", checkable=True,
+            tooltip="Drag in a view to draw a line: its profile, and the plane under it",
+        )
+        self.btn_area = ToolButton(
+            "Area", "rectangle", checkable=True,
+            tooltip="Drag in a view to draw an area: its mean along the view's cut axis",
+        )
+        self.spin_line_width = QSpinBox()
+        self.spin_line_width.setRange(1, MAX_LINE_WIDTH)
+        self.spin_line_width.setSuffix(" px")
+        self.spin_line_width.setKeyboardTracking(False)
+        self.spin_line_width.setToolTip(
+            "How many pixels across each profile line are averaged"
+        )
         self.btn_copy = ToolButton("Copy", "copy", tooltip="Copy the three views as a picture")
         self.btn_save = ToolButton(
-            "Save slice", "save", primary=True,
-            tooltip="Save a slice as a dataset of its own, with its axes",
+            "Save", "save", primary=True,
+            tooltip="Save a slice or a profile as a dataset of its own, with its axes",
         )
         self.save_menu = QMenu(self.btn_save)
         self.btn_save.set_menu(self.save_menu)
@@ -561,6 +761,8 @@ class SliceViewerWindow(QMainWindow):
         toolbar.add_group(captioned(self.spin_average, "Average"))
         toolbar.add_group(self.chk_same)
         toolbar.add_group(self.chk_y_up)
+        toolbar.add_group(self.btn_profiles, self.btn_line, self.btn_area)
+        toolbar.add_group(captioned(self.spin_line_width, "Line width"))
         toolbar.add_end(self.btn_copy, self.btn_save)
         self.toolbar = toolbar
 
@@ -590,6 +792,17 @@ class SliceViewerWindow(QMainWindow):
         self._columns.setSpacing(8)
         for view in self.views.values():
             self._columns.addWidget(view, 1)
+        self.panel = SliceProfilesPanel()
+        self.panel.hide()
+        self._columns.addWidget(self.panel, 0)
+        # What is drawn: the view it is in and its ROI; and what came of it.
+        self.line_roi: pg.LineSegmentROI | None = None
+        self.area_roi: pg.RectROI | None = None
+        self.line_view: SliceView | None = None
+        self.line_band: QGraphicsPolygonItem | None = None  # its width
+        self.area_view: SliceView | None = None
+        self._line: tuple | None = None  # line_plane's result
+        self._area: np.ndarray | None = None
         central = QWidget(self)
         outer = QVBoxLayout(central)
         outer.setContentsMargins(6, 6, 6, 4)
@@ -617,6 +830,15 @@ class SliceViewerWindow(QMainWindow):
             view.colours_changed.connect(self._view_colours_changed)
             view.stepped.connect(self._view_stepped)
             view.whole_wanted.connect(self.show_everything)
+            view.drawn.connect(self._drawn)
+            view.btn_profile.toggled.connect(lambda on, view=view: self._dock_toggled(view, on))
+        self.btn_profiles.toggled.connect(self._show_panel)
+        self.btn_line.toggled.connect(lambda on: self._draw_toggled("line", on))
+        self.btn_area.toggled.connect(lambda on: self._draw_toggled("area", on))
+        self.spin_line_width.valueChanged.connect(lambda _width: self._width_changed())
+        self.panel.mode_chosen.connect(self._mode_chosen)
+        self.panel.cut_dragged.connect(self.set_value)
+        self.panel.remove_requested.connect(self.remove_drawn)
         self.btn_hist.toggled.connect(self._show_histograms)
         self.btn_auto.clicked.connect(lambda: self.auto_contrast(mean_sigma=False))
         self.btn_sigma.clicked.connect(lambda: self.auto_contrast(mean_sigma=True))
@@ -667,6 +889,7 @@ class SliceViewerWindow(QMainWindow):
             np.array_equal(getattr(before, f"{axis}_coords"), getattr(stack, f"{axis}_coords"))
             for axis in "xyz"
         )
+        self._line = self._area = None  # of the data before
         self._show_slices()
         if not same_axes:
             self.show_everything()
@@ -725,6 +948,7 @@ class SliceViewerWindow(QMainWindow):
         self.set_index(axis, self.indices[axis] + by)
 
     def _show_positions(self) -> None:
+        self._show_profiles()
         for axis, view in self.views.items():
             index = self.indices[axis]
             view._syncing = True
@@ -839,12 +1063,14 @@ class SliceViewerWindow(QMainWindow):
         self._even_timer.start()
 
     def make_info_cursor(self) -> SliceCursors:
-        """⌘I (see pyathina.info_cursor)."""
-        return SliceCursors(self.views.values(), self)
+        """⌘I (see pyathina.info_cursor): on the views and on the curves of
+        the Profiles column."""
+        return SliceCursors(self.views.values(), self, self.panel.curve_graphs())
 
     # -------------------------------------------------------------- the axes
     def _orient(self) -> None:
         self.views["z"].box.invertY(not self.chk_y_up.isChecked())
+        self.views["z"].orient_dock()
 
     def _y_up_toggled(self, up: bool) -> None:
         app_settings().setValue(Y_UP_KEY, bool(up))
@@ -875,6 +1101,8 @@ class SliceViewerWindow(QMainWindow):
         self._even_timer.start()
 
     def _even_out(self) -> None:
+        # The column takes a quarter of the window at most: the views keep room.
+        self.panel.setMaximumWidth(int(np.clip(0.24 * self.width(), self.panel.minimumWidth(), 360)))
         sides = {axis: view.side_width() for axis, view in self.views.items()}
         room = sum(view.width() for view in self.views.values()) - sum(sides.values())
         picture = max(40, room // 3)
@@ -891,6 +1119,396 @@ class SliceViewerWindow(QMainWindow):
         super().showEvent(event)
         self._even_timer.start()
 
+    # ----------------------------------------------------------- the profiles
+    def line_width(self) -> int:
+        return int(self.spin_line_width.value())
+
+    def _range(self, axis: str, width: int) -> tuple[int, int]:
+        """The slices of ``axis`` that ``width`` around its cut takes."""
+        return averaged_range(self.indices[axis], width, self.stack.data.shape[_DIMENSION[axis]])
+
+    def _coords(self, axis: str) -> np.ndarray:
+        return getattr(self.stack, f"{axis}_coords")
+
+    def _coord(self, axis: str) -> float:
+        return float(self._coords(axis)[self.indices[axis]])
+
+    def _where(self, axes) -> str:
+        """"kx -0.34 1/Å, ky 0.1 1/Å"."""
+        return ", ".join(
+            f"{axis_name(self.stack, axis)} "
+            + coordinate_text(self._coords(axis), self.indices[axis], self.stack.axis_units(axis))
+            for axis in axes
+        )
+
+    @staticmethod
+    def _shown(values: np.ndarray) -> np.ndarray:
+        return np.abs(values) if np.iscomplexobj(values) else values
+
+    @staticmethod
+    def _label(attrs: dict) -> str:
+        name, unit = str(attrs.get("long_name") or ""), str(attrs.get("units") or "")
+        return f"{name} ({unit})" if unit else name
+
+    def _show_profiles(self) -> None:
+        self._show_bands()
+        self._show_docked()
+        if self.panel.isHidden():
+            return
+        mode = self.panel.mode()
+        if mode == "crossing":
+            self._show_crossing()
+        elif mode == "line":
+            self._show_line()
+        else:
+            self._show_area()
+
+    def _show_bands(self) -> None:
+        """Line width on the lines: around the cut lines that a profile
+        uses (the docked view's two, or all of them for the crossing
+        curves), and along a drawn line."""
+        width = self.line_width()
+        crossing = not self.panel.isHidden() and self.panel.mode() == "crossing"
+        for view in self.views.values():
+            for axis in view.bands:
+                used = width > 1 and (view.docked or crossing)
+                view.show_band(axis, slices_band(self.stack, axis, *self._range(axis, width)) if used else None)
+        self._show_line_band()
+
+    def _show_line_band(self) -> None:
+        if self.line_band is None:
+            return
+        width = self.line_width()
+        self.line_band.setVisible(width > 1)
+        if width > 1:
+            cut = self.line_view.cut
+            start, end = self.line_points()
+            corners = line_band(self.stack, cut.across, cut.up, start, end, width)
+            self.line_band.setPolygon(QPolygonF([QPointF(x, y) for x, y in corners]))
+
+    # Docked to one view: along its two lines.
+    def docked_view(self) -> SliceView | None:
+        return next((view for view in self.views.values() if view.docked), None)
+
+    def _dock_toggled(self, view: SliceView, on: bool) -> None:
+        if on:
+            for other in self.views.values():
+                if other is not view and other.btn_profile.isChecked():
+                    other.btn_profile.setChecked(False)
+        view.set_docked(on)
+        self._show_bands()
+        self._show_docked()
+        self._even_timer.start()
+
+    def docked_profiles(self, view: SliceView) -> dict[str, np.ndarray]:
+        """Along the view's horizontal line (its across axis) and its
+        vertical one (its up axis): as the view, the Average slices of its
+        cut; Line width slices across each line."""
+        cut, width = view.cut, self.line_width()
+        average = self._range(cut.axis, self.average_width())
+        return {
+            cut.across: box_profile(self.stack, cut.across, {cut.axis: average, cut.up: self._range(cut.up, width)}),
+            cut.up: box_profile(self.stack, cut.up, {cut.axis: average, cut.across: self._range(cut.across, width)}),
+        }
+
+    def _show_docked(self) -> None:
+        view = self.docked_view()
+        if view is None:
+            return
+        cut, curves = view.cut, self.docked_profiles(view)
+        view.show_docked(
+            (self._coords(cut.across), self._shown(curves[cut.across])),
+            (self._coords(cut.up), self._shown(curves[cut.up])),
+            top_mark=(self._coord(cut.across), CUT_OF[cut.across].colour),
+            side_mark=(self._coord(cut.up), CUT_OF[cut.up].colour),
+        )
+
+    # The Profiles column.
+    def _show_panel(self, shown: bool) -> None:
+        self.panel.setVisible(bool(shown))
+        self._show_profiles()
+        self._even_timer.start()
+
+    def _mode_chosen(self, mode: str) -> None:
+        self.panel.set_mode(mode)
+        self._show_profiles()
+
+    def crossing_profiles(self) -> dict[str, np.ndarray]:
+        """Along each axis where the cuts cross: Line width slices of each
+        other axis."""
+        width = self.line_width()
+        return {
+            axis: box_profile(self.stack, axis, {other: self._range(other, width) for other in "xyz" if other != axis})
+            for axis in ("z", "x", "y")
+        }
+
+    def _show_crossing(self) -> None:
+        for axis, values in self.crossing_profiles().items():
+            others = [other for other in "xyz" if other != axis]
+            self.panel.crossing[axis].show(
+                self._coords(axis),
+                self._shown(values),
+                self._coord(axis),
+                title=f"along {axis_name(self.stack, axis)} at {self._where(others)}",
+                label=axis_label(self.stack, axis),
+                colour=CUT_OF[axis].colour,
+            )
+
+    # Drawn: a line and an area, in any view.
+    def _draw_toggled(self, kind: str, on: bool) -> None:
+        other = self.btn_area if kind == "line" else self.btn_line
+        if on:
+            if other.isChecked():
+                other.setChecked(False)
+            self.btn_profiles.setChecked(True)
+            self._mode_chosen(kind)
+        drawing = "line" if self.btn_line.isChecked() else "area" if self.btn_area.isChecked() else None
+        for view in self.views.values():
+            view.drawing = drawing
+
+    def _drawn(self, view: SliceView, kind: str, start: QPointF, end: QPointF, done: bool) -> None:
+        if kind == "line":
+            if self.line_view is not view:
+                self.remove_drawn("line")
+            if self.line_roi is None:
+                roi = pg.LineSegmentROI(
+                    [start, end],
+                    pen=pg.mkPen(LINE_COLOUR, width=2.5),
+                    hoverPen=pg.mkPen(LINE_COLOUR, width=4),
+                    handlePen=pg.mkPen(LINE_COLOUR),
+                )
+                roi.setZValue(30)
+                view.plot.addItem(roi)
+                roi.sigRegionChanged.connect(lambda *_args: self._drawn_moved("line"))
+                self.line_roi, self.line_view = roi, view
+                colour = QColor(LINE_COLOUR)
+                colour.setAlpha(70)
+                self.line_band = QGraphicsPolygonItem(view.box.childGroup)
+                self.line_band.setBrush(QBrush(colour))
+                self.line_band.setPen(QPen(Qt.PenStyle.NoPen))
+                self.line_band.setZValue(25)
+                self._drawn_moved("line")
+            else:
+                first, last = self.line_roi.getHandles()
+                self.line_roi.movePoint(first, start, finish=False)
+                self.line_roi.movePoint(last, end)
+        else:
+            if self.area_view is not view:
+                self.remove_drawn("area")
+            corner = QPointF(min(start.x(), end.x()), min(start.y(), end.y()))
+            size = QPointF(abs(end.x() - start.x()), abs(end.y() - start.y()))
+            if self.area_roi is None:
+                roi = pg.RectROI(corner, size, pen=pg.mkPen(LINE_COLOUR, width=2), hoverPen=pg.mkPen(LINE_COLOUR, width=3))
+                roi.setZValue(30)
+                view.plot.addItem(roi)
+                roi.sigRegionChanged.connect(lambda *_args: self._drawn_moved("area"))
+                self.area_roi, self.area_view = roi, view
+                self._drawn_moved("area")
+            else:
+                self.area_roi.setPos(corner, update=False)
+                self.area_roi.setSize(size)
+        if done:
+            (self.btn_line if kind == "line" else self.btn_area).setChecked(False)
+            self.btn_profiles.setChecked(True)  # what came of it
+            self._mode_chosen(kind)
+
+    def draw_line(self, axis: str, start, end) -> None:
+        """A line from ``start`` to ``end`` (across, up) in the view cut
+        across ``axis``, as if drawn there."""
+        self._drawn(self.views[axis], "line", QPointF(*start), QPointF(*end), True)
+
+    def draw_area(self, axis: str, corner, size) -> None:
+        """An area from ``corner`` (across, up), ``size`` wide and high."""
+        x, y = corner
+        self._drawn(self.views[axis], "area", QPointF(x, y), QPointF(x + size[0], y + size[1]), True)
+
+    def _drawn_moved(self, kind: str) -> None:
+        if kind == "line":
+            self._line = None
+            self._show_line_band()
+            if not self.panel.isHidden() and self.panel.mode() == "line":
+                self._show_line()
+        else:
+            self._area = None
+            if not self.panel.isHidden() and self.panel.mode() == "area":
+                self._show_area()
+
+    def remove_drawn(self, kind: str) -> None:
+        roi, view = (self.line_roi, self.line_view) if kind == "line" else (self.area_roi, self.area_view)
+        if roi is not None and view is not None:
+            view.plot.removeItem(roi)
+        if kind == "line":
+            if self.line_band is not None and self.line_band.scene() is not None:
+                self.line_band.scene().removeItem(self.line_band)
+            self.line_roi = self.line_view = self._line = self.line_band = None
+            self.panel.clear_line()
+        else:
+            self.area_roi = self.area_view = self._area = None
+            self.panel.clear_area()
+
+    def line_points(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        first, last = (self.line_roi.mapToParent(handle.pos()) for handle in self.line_roi.getHandles())
+        return (float(first.x()), float(first.y())), (float(last.x()), float(last.y()))
+
+    def area_bounds(self) -> tuple[float, float, float, float]:
+        corner, size = self.area_roi.pos(), self.area_roi.size()
+        return float(corner.x()), float(corner.y()), float(size.x()), float(size.y())
+
+    def line_result(self) -> tuple | None:
+        """(cut, start, end, dimension, positions, plane, attrs) of the
+        line, None without one."""
+        if self.line_roi is None:
+            return None
+        if self._line is None:
+            cut = self.line_view.cut
+            start, end = self.line_points()
+            self._line = (cut, start, end, *line_plane(self.stack, cut.axis, cut.across, cut.up, start, end, self.line_width()))
+        return self._line
+
+    def line_profile(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """Along the line, what its view shows: the mean of the plane's rows
+        of the slices the view averages."""
+        result = self.line_result()
+        if result is None:
+            return None
+        cut, positions, plane = result[0], result[4], result[5]
+        first, last = self._range(cut.axis, self.average_width())
+        return positions, row_mean(plane, first, last, angle_period(self.stack))
+
+    def _show_line(self) -> None:
+        result = self.line_result()
+        if result is None:
+            self.panel.clear_line()
+            return
+        cut, _start, _end, _dimension, positions, plane, attrs = result
+        _positions, profile = self.line_profile()
+        first, last = self._range(cut.axis, self.average_width())
+        averaged = f", {last - first + 1} slices" if last > first else ""
+        self.panel.show_line(
+            positions, self._shown(profile), cut.axis,
+            title=f"along the line at {self._where([cut.axis])}{averaged}",
+            label=self._label(attrs),
+        )
+        shown = self._shown(plane)
+        finite = shown[np.isfinite(shown)]
+        levels = contrast_levels(finite, mean_sigma=self._mean_sigma) if finite.size else (0.0, 1.0)
+        self.panel.show_plane(
+            positions, shown, self.stack.axis_edges(cut.axis), self._coord(cut.axis),
+            axis=cut.axis, colour=cut.colour, label=self._label(attrs),
+            cut_label=axis_label(self.stack, cut.axis), levels=levels,
+        )
+
+    def area_result(self) -> tuple | None:
+        """(cut, bounds, curve) of the area, None without one."""
+        if self.area_roi is None:
+            return None
+        if self._area is None:
+            cut, bounds = self.area_view.cut, self.area_bounds()
+            self._area = (cut, bounds, area_curve(self.stack, cut.axis, cut.across, cut.up, bounds))
+        return self._area
+
+    def _show_area(self) -> None:
+        result = self.area_result()
+        if result is None:
+            self.panel.clear_area()
+            return
+        cut, _bounds, curve = result
+        self.panel.show_area(
+            self._coords(cut.axis), self._shown(curve), self._coord(cut.axis),
+            axis=cut.axis, colour=cut.colour,
+            title=f"mean over the area, along {axis_name(self.stack, cut.axis)}",
+            label=axis_label(self.stack, cut.axis),
+        )
+
+    def _width_changed(self) -> None:
+        self._line = None
+        self._show_profiles()
+
+    # What Save offers, and what it saves.
+    def profile_entries(self) -> list[tuple[str, str]]:
+        """(key, menu text) of the profiles that can be saved now."""
+        entries = []
+        view = self.docked_view()
+        if view is not None:
+            for along in (view.cut.across, view.cut.up):
+                entries.append((f"dock:{view.cut.axis}:{along}", f"Along {axis_name(self.stack, along)} in {view.title.toolTip()}"))
+        if not self.panel.isHidden() and self.panel.mode() == "crossing":
+            for axis in ("z", "x", "y"):
+                entries.append((f"cross:{axis}", f"Along {axis_name(self.stack, axis)} Where the Cuts Cross"))
+        if self.line_roi is not None:
+            entries += [("line", "Line Profile"), ("plane", "Plane under the Line")]
+        if self.area_roi is not None:
+            entries.append(("area", "Mean over the Area"))
+        return entries
+
+    def profile_data(self, key: str) -> dict:
+        """What a saved profile holds: its kind, positions, values and their
+        attributes, the name's ending, and where it was taken."""
+        width, average = self.line_width(), self.average_width()
+        place = {
+            axis: {"index": int(self.indices[axis]), "coordinate": self._coord(axis), "axis_name": axis_name(self.stack, axis)}
+            for axis in "xyz"
+        }
+        common = {"cuts": place, "average": average, "line_width_px": width, **circular_mean_record(self.stack)}
+
+        def along(axis: str, values, geometry: dict) -> dict:
+            kind = "z profile" if axis == "z" else "line profile"
+            return {
+                "kind": kind, "analysis_type": kind.replace(" ", "_"), "dimension": axis,
+                "positions": self._coords(axis), "values": values, "attrs": axis_attrs(self.stack, axis),
+                "suffix": f"{axis}prof", "geometry": geometry, "parameters": common,
+            }
+
+        if key.startswith("dock:"):
+            _dock, axis, along_axis = key.split(":")
+            view = self.views[axis]
+            curves = self.docked_profiles(view)
+            cut = view.cut
+            other = cut.up if along_axis == cut.across else cut.across
+            first, last = self._range(cut.axis, average)
+            low, high = self._range(other, width)
+            geometry = {
+                "type": "slice_viewer_line", "view": axis, "along": along_axis,
+                "slices": {cut.axis: [first, last], other: [low, high]},
+            }
+            return along(along_axis, curves[along_axis], geometry)
+        if key.startswith("cross:"):
+            axis = key.split(":")[1]
+            slices = {other: list(self._range(other, width)) for other in "xyz" if other != axis}
+            return along(axis, self.crossing_profiles()[axis], {"type": "slice_viewer_crossing", "along": axis, "slices": slices})
+        if key in ("line", "plane"):
+            cut, start, end, dimension, positions, plane, attrs = self.line_result()
+            geometry = {
+                "type": "slice_viewer_drawn_line", "view": cut.axis, "across": cut.across, "up": cut.up,
+                "start": list(start), "end": list(end), "width_px": width,
+            }
+            if key == "plane":
+                return {
+                    "kind": "plane profile", "analysis_type": "plane_profile", "dimension": dimension,
+                    "positions": positions, "values": plane, "attrs": attrs, "suffix": "pprof",
+                    "cut_coords": self._coords(cut.axis), "cut_attrs": axis_attrs(self.stack, cut.axis),
+                    "geometry": geometry, "parameters": common,
+                }
+            first, last = self._range(cut.axis, average)
+            geometry["slices"] = {cut.axis: [first, last]}
+            return {
+                "kind": "line profile", "analysis_type": "line_profile", "dimension": dimension,
+                "positions": positions, "values": self.line_profile()[1], "attrs": attrs, "suffix": "lprof",
+                "geometry": geometry, "parameters": common,
+            }
+        if key == "area":
+            cut, bounds, curve = self.area_result()
+            geometry = {"type": "slice_viewer_area", "view": cut.axis, "across": cut.across, "up": cut.up, "bounds": list(bounds)}
+            data = along(cut.axis, curve, geometry)
+            data["suffix"] = f"{cut.axis}area"
+            data["parameters"] = {**common, "statistic": "mean", "empty_pixels": "left out"}
+            return data
+        raise KeyError(key)
+
+    def save_profile(self, key: str) -> None:
+        self.refresh_source()  # never save of data that were replaced
+        self.profile_save_requested.emit(self.item_id, key)
+
     # ---------------------------------------------------------- what it gives
     def _fill_save_menu(self) -> None:
         self.save_menu.clear()
@@ -901,6 +1519,12 @@ class SliceViewerWindow(QMainWindow):
         self.save_menu.addSeparator()
         action = self.save_menu.addAction("All Three")
         action.triggered.connect(lambda _checked=False: self.save_slices(list(self.views)))
+        entries = self.profile_entries()
+        if entries:
+            self.save_menu.addSeparator()
+            for key, text in entries:
+                action = self.save_menu.addAction(text)
+                action.triggered.connect(lambda _checked=False, key=key: self.save_profile(key))
 
     def save_slices(self, axes: list[str]) -> None:
         self.refresh_source()  # never save of data that were replaced

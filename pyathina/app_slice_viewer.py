@@ -7,10 +7,15 @@ from __future__ import annotations
 
 import logging
 
+import numpy as np
 import pyqtgraph as pg
+import xarray as xr
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina.analysis import ANALYSIS_METADATA_KEY, analysis_metadata
 from pyathina.colormaps import twilight_shifted
+from pyathina.models import ImageStack
+from pyathina.slice_profiles import profile_data_array
 from pyathina.image_operations import circular_mean_record
 from pyathina.slice_viewer import SliceViewerWindow, slice_record, slice_stack
 from pyathina.stack_display import StackDisplayWindow
@@ -74,6 +79,7 @@ class SliceViewerMixin:
                 parent=self,
             )
             window.save_requested.connect(self._save_slices)
+            window.profile_save_requested.connect(self._save_slice_profile)
             window.closed.connect(self._forget_slice_viewer)
             self.slice_viewer_windows[item.item_id] = window
             place_beside(window, display if display is not None else self)
@@ -147,3 +153,55 @@ class SliceViewerMixin:
             )
         self._mark_experiment_dirty("save_slice")
         self.statusBar().showMessage("Saved " + ", ".join(entry.name for entry in saved) + ".")
+
+    def _save_slice_profile(self, item_id: str, key: str) -> None:
+        """A profile of the Slice viewer as a dataset of its own: a curve as
+        the line and Z profiles are kept, the plane as a plane profile; with
+        a record of where in the stack it was taken."""
+        item = self.experiment.get(str(item_id))
+        window = self.slice_viewer_windows.get(str(item_id))
+        if item is None or item.stack is None or window is None:
+            self._say_dataset_gone("Slice viewer")
+            return
+        data = window.profile_data(key)
+        metadata = analysis_metadata(
+            data["analysis_type"],
+            item,
+            data["geometry"],
+            data_browser_path=f"{self.experiment.item_path(item.item_id) or item.name} / slice viewer",
+            parameters={"source_tool": "slice_viewer", **data["parameters"]},
+            result={
+                "x_label": window._label(data["attrs"]),
+                "y_label": "value",
+                ("distance_axis_attrs" if data["kind"] != "z profile" else "z_axis_attrs"): dict(data["attrs"]),
+            },
+        )
+        if "cut_attrs" in data:  # the plane's vertical axis
+            metadata["result"]["z_axis_attrs"] = dict(data["cut_attrs"])
+        name = f"{item.name}_{data['suffix']}"
+        if data["kind"] == "plane profile":
+            stack = _plane_stack(data, name, item.stack.source_path, metadata)
+            saved = self._save_analysis_stack(stack, kind="plane profile")
+        else:
+            profile = profile_data_array(data["dimension"], data["positions"], data["values"], data["attrs"], metadata)
+            saved = self._save_line_analysis(profile, name=name, kind=data["kind"])
+        self.statusBar().showMessage(f"Saved {saved.name}.")
+
+
+def _plane_stack(data: dict, name: str, source_path, metadata: dict) -> ImageStack:
+    """The plane under a line: one image, the line's positions along x and
+    the view's cut axis along y. Complex values stay complex."""
+    plane = np.asarray(data["values"])
+    plane = plane.astype(np.complex128 if np.iscomplexobj(plane) else np.float64)
+    data_array = xr.DataArray(
+        plane[np.newaxis],
+        dims=("z", "y", "x"),
+        coords={
+            "z": xr.DataArray([0.0], dims=("z",), attrs={"long_name": "plane", "units": "index"}),
+            "y": xr.DataArray(np.asarray(data["cut_coords"], dtype=np.float64), dims=("y",), attrs=dict(data["cut_attrs"])),
+            "x": xr.DataArray(np.asarray(data["positions"], dtype=np.float64), dims=("x",), attrs=dict(data["attrs"])),
+        },
+        attrs={"analysis_type": "plane_profile", ANALYSIS_METADATA_KEY: metadata},
+        name="signal",
+    )
+    return ImageStack.from_xarray(data_array, name=name, source_path=source_path)

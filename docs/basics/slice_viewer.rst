@@ -15,7 +15,7 @@ runs through the layers.
 2. **Layers against y**, taken at one x. The layers point up in both.
 3. **One layer**, as the image window shows it.
 4. **Index and value** of each cut: type either.
-5. **Save slice** keeps a cut as a dataset.
+5. **Save** keeps a cut, or a profile, as a dataset.
 
 Each cut has a color. Its view has a frame in that color, and the line in that
 color in the other two views shows where it is taken.
@@ -36,7 +36,7 @@ Steps
    * press the arrow keys in a view you clicked: its lines move. **Page Up** and
      **Page Down** move its own cut. With **Shift**, ten slices at once.
 
-4. Choose a cut under **Save slice**, or **All Three**.
+4. Choose a cut under **Save**, or **All Three**.
 
 Good to know
 ------------
@@ -70,6 +70,79 @@ Good to know
   data. Of complex data it shows the magnitude, and saves the complex values.
 * The axis names come from the dataset: give your own with **Data > Change
   Scaling…**.
+
+Profiles
+--------
+
+Curves through the stack, read off the views as you move the cuts.
+
+.. figure:: ../_static/manual/slice-viewer-profiles.png
+   :alt: The slice viewer with profiles docked to the first view, and the Profiles column with a line drawn in the third view.
+   :width: 100%
+
+   Profiles of a band map: docked to one view, and along a line.
+
+1. **A view's dot**: click it for the profiles along that view's two lines.
+   Click again to take them away; only one view has them at a time.
+2. **Along the horizontal line**, above the view. It shares the view's axis
+   (here kx), and the mark shows where the vertical line crosses.
+3. **Along the vertical line**, at the view's outer side, turned on its side
+   (here the energy curve). It shares the view's vertical axis.
+4. **Line** and **Area**: drag in any view to draw a line or an area.
+5. **Along the line**, at the view's cut.
+6. **The plane**: the line through every slice of the view's cut axis.
+
+**Profiles** in the toolbar shows the column on the right. Its three pages:
+
+* **Crossing**: the curves along the three axes through the place where the
+  lines cross. They follow as you drag a cut.
+* **Line**: along the line, the profile at the view's cut, and the plane under
+  the line. Drawn in the ky–kx view of a band map, the plane is the energy
+  along the line.
+* **Area**: the mean over the area, along the axis the view is cut across (the
+  energy for an area in the ky–kx view).
+
+Steps
+~~~~~
+
+1. Click a view's dot, or press **Profiles**.
+2. For a line or an area, press **Line** or **Area** and drag in a view. Drag
+   its ends, its edges or itself to move it. The trash button of the column
+   removes it.
+3. Move the cuts as usual: every curve follows. Drag a colored mark in the
+   column to move its cut.
+4. Choose a profile under **Save**.
+
+Good to know
+~~~~~~~~~~~~
+
+* **Line width** sets how many slices across each line are averaged: across
+  the two lines of a view, across the crossing curves (of each other axis) and
+  across a drawn line. Wider than one, it shows on the lines as a band: in
+  the cut's color around each cut line that a profile uses, and along a drawn
+  line. A docked profile also averages the slices that its view
+  averages (**Average**), so it is what the view shows along its line; so is the
+  profile along a drawn line.
+* These averages are those of **Average**: one empty value makes the mean
+  empty, and of angles the mean is circular. The mean over an area leaves out
+  pixels without a value, as the :doc:`Z profile <z_profile>` does, and takes
+  every pixel the area touches.
+* A level line runs along the view's horizontal axis and an upright one along
+  its vertical axis: their profiles have that axis. A slanted line has its
+  length from its first end, in the axes' unit when both have the same one.
+  Across kx and the energy a length has no unit, so it is counted in pixels of
+  the view.
+* Values between pixels along a drawn line are interpolated linearly. A map of
+  angles takes each sample from its nearest pixel.
+* Of complex data the curves show the magnitude; a saved profile keeps the
+  complex values.
+* **⌘I** puts a cursor on each curve of the column too.
+* A saved profile is named after what it is: ``map_zprof`` along the energy,
+  ``map_xprof`` along kx, ``map_lprof`` along a line, ``map_pprof`` for the
+  plane and ``map_zarea`` for an area. Its record says where in the stack it
+  was taken, which slices were averaged and how wide the line was.
+* The window never grows for the profiles: the views give up the room, and the
+  column takes a quarter of the window at most.
 
 For a cut along a line of any direction, use the :doc:`plane profile
 <plane_profile>`.

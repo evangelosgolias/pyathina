@@ -1,0 +1,262 @@
+"""The Profiles column of the Slice viewer (layout A, the user's pick of
+2026-12-18): beside the three views, what the profiles show.
+
+* **Crossing**: the curves along the three axes through the place where the
+  cuts cross.
+* **Line**: along a line drawn in a view, the profile at the view's cut and
+  the plane under the line (every slice of its cut axis).
+* **Area**: the mean over an area drawn in a view, along its cut axis.
+
+The column only shows; the numbers come from :mod:`pyathina.slice_profiles`
+through the viewer. Its marks of the cuts can be dragged to move them.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtCore import QRectF, QSize, pyqtSignal
+from PyQt6.QtWidgets import (
+    QButtonGroup,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pyathina.icons import icon
+from pyathina.theme import apply_plot_theme, tokens
+
+MODES = ("crossing", "line", "area")
+LINE_COLOUR = "#e8a33b"
+
+
+def _graph() -> pg.PlotWidget:
+    graph = pg.PlotWidget()
+    apply_plot_theme(graph)
+    graph.setMinimumSize(80, 70)
+    item = graph.getPlotItem()
+    item.hideButtons()
+    item.setMenuEnabled(False)
+    item.getAxis("left").setWidth(40)
+    return graph
+
+
+def _title(text: str) -> str:
+    return f"<span style='font-size:9pt; color:{tokens().muted}'>{text}</span>"
+
+
+class _Curve:
+    """One graph of the column: a curve and the mark of a cut on it."""
+
+    def __init__(self, axis_of_mark: str | None = None, colour: str = "#888888") -> None:
+        self.graph = _graph()
+        self.plot = self.graph.getPlotItem()
+        self.curve = self.plot.plot([], [], pen=pg.mkPen(tokens().plot_fg, width=1.3))
+        self.mark = pg.InfiniteLine(angle=90, movable=True, pen=pg.mkPen(colour, width=2), hoverPen=pg.mkPen(colour, width=4))
+        self.mark.setZValue(20)
+        self.plot.addItem(self.mark, ignoreBounds=True)
+        self.mark_axis = axis_of_mark
+
+    def show(self, x, y, mark: float | None, *, title: str, label: str, colour: str | None = None) -> None:
+        self.curve.setData(np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64))
+        self.plot.setTitle(_title(title))
+        self.plot.setLabel("bottom", label)
+        if colour is not None:
+            self.mark.setPen(pg.mkPen(colour, width=2))
+            self.mark.setHoverPen(pg.mkPen(colour, width=4))
+        self.mark.setVisible(bool(mark is not None and np.isfinite(mark)))
+        if mark is not None and np.isfinite(mark):
+            self.mark.blockSignals(True)
+            self.mark.setValue(float(mark))
+            self.mark.blockSignals(False)
+        self.plot.enableAutoRange()
+
+    def clear(self) -> None:
+        self.curve.setData([], [])
+        self.plot.setTitle("")
+        self.mark.hide()
+
+
+class SliceProfilesPanel(QWidget):
+    """The column: Crossing, Line or Area, one at a time."""
+
+    mode_chosen = pyqtSignal(str)
+    remove_requested = pyqtSignal(str)  # "line" or "area"
+    cut_dragged = pyqtSignal(str, float)  # axis, coordinate
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        self.setMinimumWidth(150)
+        self.setMaximumWidth(380)
+        self.mode_buttons: dict[str, QToolButton] = {}
+        group = QButtonGroup(self)
+        head = QHBoxLayout()
+        head.setContentsMargins(2, 0, 2, 0)
+        head.setSpacing(2)
+        tips = {
+            "crossing": "Curves along the three axes where the cuts cross",
+            "line": "Along the line drawn in a view: the profile, and the plane under it",
+            "area": "The mean over the area drawn in a view, along its cut axis",
+        }
+        for mode in MODES:
+            button = QToolButton()
+            button.setText(mode.capitalize())
+            button.setCheckable(True)
+            button.setAutoRaise(True)
+            button.setToolTip(tips[mode])
+            # The Mac style hardly marks a checked tool button.
+            theme = tokens()
+            button.setStyleSheet(
+                "QToolButton { padding: 2px 7px; border: 1px solid transparent; border-radius: 4px; }"
+                f"QToolButton:checked {{ background: {theme.on_bg}; border-color: {theme.on_border}; color: {theme.on_text}; }}"
+            )
+            group.addButton(button)
+            button.clicked.connect(lambda _checked=False, mode=mode: self.mode_chosen.emit(mode))
+            self.mode_buttons[mode] = button
+            head.addWidget(button)
+        head.addStretch(1)
+        self.btn_remove = QToolButton()
+        self.btn_remove.setIcon(icon("trash", size=16))
+        self.btn_remove.setAutoRaise(True)
+        self.btn_remove.setToolTip("Remove the line or the area")
+        self.btn_remove.clicked.connect(lambda: self.remove_requested.emit(self.mode()))
+        head.addWidget(self.btn_remove)
+
+        self.pages = QStackedWidget()
+        self.crossing = {axis: _Curve(axis) for axis in ("z", "x", "y")}
+        self.line = _Curve()
+        self.area = _Curve()
+        self.plane_graph = _graph()
+        self.plane_plot = self.plane_graph.getPlotItem()
+        self.plane_image = pg.ImageItem()
+        self.plane_plot.addItem(self.plane_image)
+        self.plane_plot.getViewBox().setDefaultPadding(0.0)
+        self.plane_plot.getViewBox().setBorder(pg.mkPen(LINE_COLOUR, width=2))
+        self.plane_mark = pg.InfiniteLine(angle=0, movable=True)
+        self.plane_mark.setZValue(20)
+        self.plane_plot.addItem(self.plane_mark, ignoreBounds=True)
+        self.line_hint = self._hint("Draw a line in a view: <b>Line</b> in the toolbar, then drag.")
+        self.area_hint = self._hint("Draw an area in a view: <b>Area</b> in the toolbar, then drag.")
+        self.page_of: dict[str, QWidget] = {}
+        for mode, graphs, hint in (
+            ("crossing", [curve.graph for curve in self.crossing.values()], None),
+            ("line", [self.line.graph, self.plane_graph], self.line_hint),
+            ("area", [self.area.graph], self.area_hint),
+        ):
+            page = QWidget()
+            column = QVBoxLayout(page)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(3)
+            if hint is not None:
+                column.addWidget(hint)
+            for position, graph in enumerate(graphs):
+                column.addWidget(graph, 3 if graph is self.plane_graph else 2)
+            self.pages.addWidget(page)
+            self.page_of[mode] = page
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(3)
+        outer.addLayout(head)
+        outer.addWidget(self.pages, 1)
+
+        for curve in (*self.crossing.values(), self.line, self.area):
+            curve.mark.sigDragged.connect(lambda line, curve=curve: self._mark_dragged(curve, line))
+        self.plane_mark.sigDragged.connect(lambda line: self._plane_mark_dragged(line))
+        self._mark_axis = {"line": None, "area": None, "plane": None}
+        self.set_mode("crossing")
+
+    @staticmethod
+    def _hint(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setStyleSheet(f"color: {tokens().muted};")
+        return label
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        return QSize(300, super().sizeHint().height())
+
+    # ----------------------------------------------------------------- modes
+    def mode(self) -> str:
+        for mode, button in self.mode_buttons.items():
+            if button.isChecked():
+                return mode
+        return "crossing"
+
+    def set_mode(self, mode: str) -> None:
+        self.mode_buttons[mode].setChecked(True)
+        self.pages.setCurrentWidget(self.page_of[mode])
+        self.btn_remove.setVisible(mode != "crossing")
+
+    # ------------------------------------------------------------ dragging
+    def _mark_dragged(self, curve: _Curve, line) -> None:
+        axis = curve.mark_axis
+        if curve is self.line:
+            axis = self._mark_axis["line"]
+        elif curve is self.area:
+            axis = self._mark_axis["area"]
+        if axis:
+            self.cut_dragged.emit(axis, float(line.value()))
+
+    def _plane_mark_dragged(self, line) -> None:
+        if self._mark_axis["plane"]:
+            self.cut_dragged.emit(self._mark_axis["plane"], float(line.value()))
+
+    # -------------------------------------------------------------- showing
+    def show_line(self, positions, profile, mark_axis: str, *, title: str, label: str) -> None:
+        self._mark_axis["line"] = None  # the line profile has no cut on it
+        self.line.show(positions, profile, None, title=title, label=label)
+        self.line_hint.hide()
+
+    def show_plane(self, positions, plane, cut_edges, cut_value: float, *, axis: str, colour: str, label: str, cut_label: str, levels) -> None:
+        self._mark_axis["plane"] = axis
+        positions = np.asarray(positions, dtype=np.float64)
+        step = (positions[-1] - positions[0]) / max(positions.size - 1, 1) if positions.size > 1 else 1.0
+        self.plane_image.setImage(np.asarray(plane, dtype=np.float64), autoLevels=False, levels=levels)
+        self.plane_image.setRect(
+            QRectF(
+                float(positions[0] - step / 2.0),
+                float(cut_edges[0]),
+                float(step * positions.size),
+                float(cut_edges[-1] - cut_edges[0]),
+            )
+        )
+        self.plane_plot.setTitle(_title("plane: along the line, every slice"))
+        self.plane_plot.setLabel("bottom", label)
+        self.plane_plot.setLabel("left", cut_label)
+        self.plane_mark.setPen(pg.mkPen(colour, width=2))
+        self.plane_mark.setHoverPen(pg.mkPen(colour, width=4))
+        self.plane_mark.blockSignals(True)
+        self.plane_mark.setValue(float(cut_value))
+        self.plane_mark.blockSignals(False)
+        self.plane_mark.show()
+        self.plane_plot.enableAutoRange()
+
+    def clear_line(self) -> None:
+        self.line.clear()
+        self.plane_image.clear()
+        self.plane_mark.hide()
+        self.plane_plot.setTitle("")
+        self.line_hint.show()
+
+    def show_area(self, x, curve, mark: float, *, axis: str, colour: str, title: str, label: str) -> None:
+        self._mark_axis["area"] = axis
+        self.area.show(x, curve, mark, title=title, label=label, colour=colour)
+        self.area_hint.hide()
+
+    def clear_area(self) -> None:
+        self.area.clear()
+        self.area_hint.show()
+
+    def curve_graphs(self) -> list[tuple[pg.PlotWidget, QWidget]]:
+        """The graphs that read with ⌘I, each with its page."""
+        return [
+            *((curve.graph, self.page_of["crossing"]) for curve in self.crossing.values()),
+            (self.line.graph, self.page_of["line"]),
+            (self.area.graph, self.page_of["area"]),
+        ]
