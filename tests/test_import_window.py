@@ -1873,5 +1873,53 @@ class ImportWindowTests(MainWindowTestCase):
             self.assertNotIn("ParentExperiment", imported[0].metadata)
 
 
+class BrowseExperimentSortingTests(unittest.TestCase):
+    """The Browse experiment window sorts by a column's title (the user,
+    2026-12-18: "Pressing size, or any other tag does not work")."""
+
+    def test_columns_sort_and_folders_stay_on_top(self) -> None:
+        from PyQt6.QtWidgets import QApplication
+
+        from pyathina.browser_tree import ExperimentBrowserWindow
+        from pyathina.experiment import Experiment
+
+        self.app = QApplication.instance() or QApplication([])
+        experiment = Experiment()
+        experiment.create_folder("zfolder", parent_id=experiment.root_folder_id)
+        for name, shape in (("wave10", (1, 10, 10)), ("wave2", (3, 20, 20)), ("Alpha", (1, 5, 5))):
+            stack = ImageStack(np.zeros(shape, np.float32), name=name)
+            experiment.add_stack(stack, name=name, kind="Igor wave", parent_id=experiment.root_folder_id)
+        experiment.add_profile(
+            xr.DataArray(np.zeros(7), dims=("x",)), name="prof", kind="Igor wave", parent_id=experiment.root_folder_id
+        )
+        window = ExperimentBrowserWindow(experiment, "/tmp/browse.pxp")
+        self.addCleanup(window.deleteLater)
+        tree = window.tree
+        root = tree.topLevelItem(0)
+
+        def names():
+            return [root.child(index).text(0) for index in range(root.childCount())]
+
+        self.assertEqual(names(), ["zfolder", "wave10", "wave2", "Alpha", "prof"])  # the file's order
+        header = tree.header()
+        window.show()
+        QTest.qWait(20)
+
+        def click(column):
+            position = header.sectionViewportPosition(column) + header.sectionSize(column) // 2
+            QTest.mouseClick(header.viewport(), Qt.MouseButton.LeftButton, pos=QPointF(position, header.height() / 2).toPoint())
+
+        click(0)
+        self.assertEqual(names(), ["zfolder", "Alpha", "prof", "wave2", "wave10"])  # wave2 before wave10
+        click(0)
+        self.assertEqual(names(), ["zfolder", "wave10", "wave2", "prof", "Alpha"])
+        click(2)  # size: 56 B, 100 B, 400 B, 4.8 kB
+        self.assertEqual(names(), ["zfolder", "prof", "Alpha", "wave10", "wave2"])
+        tree.sortByColumn(2, Qt.SortOrder.DescendingOrder)
+        self.assertEqual(names(), ["zfolder", "wave2", "wave10", "Alpha", "prof"])
+        tree.sortByColumn(1, Qt.SortOrder.AscendingOrder)  # by points: 7, 25, 100, 1200
+        self.assertEqual(names(), ["zfolder", "prof", "Alpha", "wave10", "wave2"])
+
+
 if __name__ == "__main__":
     unittest.main()

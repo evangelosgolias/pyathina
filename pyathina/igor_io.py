@@ -33,6 +33,18 @@ IGOR_SKIPPED_WAVES_KEY = "igor_skipped_waves"
 _PACKED_WAVE_RECORD = 3
 _PACKED_FOLDER_START_RECORD = 9
 _PACKED_FOLDER_END_RECORD = 10
+# Igor Pro 9 keeps its larger waves (from about 100 MB) in two kinds of
+# record that no technical note describes: a header (binary wave version 6,
+# or 8 with a long name) and the values in blocks. Worked out from files
+# Igor 9.05 wrote with known waves (2026-12-18), see _wave6_header.
+_PACKED_WAVE6_HEADER_RECORD = 43
+_PACKED_WAVE6_DATA_RECORD = 44
+_WAVE6_HEADER_BYTES = 324
+# A block of values: wave id (int32), first point (int64), number of points
+# (int64), bytes (int32), then the values, rows fastest.
+_WAVE6_BLOCK_HEAD = "iqqi"
+_WAVE6_BLOCK_HEAD_BYTES = 24
+_WAVE6_LABEL_BYTES = 32
 # Igor's number-type flag for complex waves.
 _IGOR_COMPLEX_TYPE = 0x01
 # Number types of waves of references, to data folders and to other waves.
@@ -234,6 +246,7 @@ def load_pxp_experiment(path: str | Path) -> Experiment:
     created: list[str] = []
     with source.open("rb") as handle:
         records = _packed_records(handle, source)
+        blocks = _wave6_blocks(handle, records)
         # (folder id, Igor path) from root to the current data folder.
         folders = [(experiment.root_folder_id, "root")]
         for record_type, superseded, offset, size in records:
@@ -265,6 +278,19 @@ def load_pxp_experiment(path: str | Path) -> Experiment:
                     handle,
                     offset,
                     size,
+                    source,
+                    parent_id,
+                    parent_path,
+                    skipped,
+                )
+            elif record_type == _PACKED_WAVE6_HEADER_RECORD and not superseded:
+                parent_id, parent_path = folders[-1]
+                _import_packed_wave6(
+                    experiment,
+                    handle,
+                    offset,
+                    size,
+                    blocks,
                     source,
                     parent_id,
                     parent_path,
@@ -373,8 +399,22 @@ def _import_packed_wave(
             }
         )
         return
-    wave = payload["wave"]
     name = _wave_name(b"", payload) or "wave"
+    _add_packed_payload(experiment, payload, name, source, parent_id, folder_path, skipped)
+
+
+def _add_packed_payload(
+    experiment: Experiment,
+    payload: dict[str, Any],
+    name: str,
+    source: Path,
+    parent_id: str,
+    folder_path: str,
+    skipped: list[dict[str, str]],
+) -> None:
+    """Add an unpacked wave of a packed experiment as a profile (1D) or an
+    image dataset, or note in ``skipped`` why it was left out."""
+    wave = payload["wave"]
     wave_path = f"{folder_path}:{_igor_path_name(name)}"
     values = _wave_values(wave)
     wave_type = int(wave["wave_header"].get("type", 0))
@@ -409,6 +449,205 @@ def _import_packed_wave(
         skipped.append(
             {"path": wave_path, "reason": "unreadable wave", "detail": str(exc)}
         )
+
+
+def _wave6_blocks(
+    handle: BinaryIO, records: list[tuple[int, bool, int, int]]
+) -> dict[int, list[tuple[int, int, int, int]]]:
+    """The blocks of values of Igor 9's large waves, by wave id: (first
+    point, number of points, bytes, where the values start)."""
+    blocks: dict[int, list[tuple[int, int, int, int]]] = {}
+    for record_type, superseded, offset, size in records:
+        if record_type != _PACKED_WAVE6_DATA_RECORD or superseded or size < _WAVE6_BLOCK_HEAD_BYTES:
+            continue
+        handle.seek(offset)
+        head = handle.read(_WAVE6_BLOCK_HEAD_BYTES)
+        # Igor 9 writes these in the machine's order; Macs and PCs are
+        # little-endian now.
+        wave_id, first, count, nbytes = struct.unpack("<" + _WAVE6_BLOCK_HEAD, head)
+        if nbytes != size - _WAVE6_BLOCK_HEAD_BYTES:
+            continue  # not a block as Igor 9.05 writes them
+        blocks.setdefault(wave_id, []).append((first, count, nbytes, offset + _WAVE6_BLOCK_HEAD_BYTES))
+    for parts in blocks.values():
+        parts.sort()
+    return blocks
+
+
+def _wave6_header(raw: bytes) -> dict[str, Any]:
+    """Unpack the header record of one of Igor 9's large waves (little-
+    endian; byte offsets):
+
+    0 version (6, or 8 with a long name), 8 wave id, 12 and 16 creation and
+    modification dates, 20 points (int64), 28 number type, 36 name (32
+    bytes), 68 sizes of the four dimensions (int64), 100 their steps and
+    132 their starts (double), 272 bytes of the formula, 276 of the note,
+    280 of the data units, 284 of each dimension's units, 300 of each
+    dimension's labels (32 bytes a label, from index -1), 316 of the long
+    name. From 324 those texts follow, in that order. Units have no short
+    form here: all are in the texts.
+    """
+    if len(raw) < _WAVE6_HEADER_BYTES:
+        raise ValueError("The wave's header is cut short.")
+    version = struct.unpack_from("<h", raw, 0)[0]
+    if version not in (6, 8):
+        raise ValueError(f"Unknown Igor wave version {version}.")
+    wave_id, = struct.unpack_from("<i", raw, 8)
+    npnts, = struct.unpack_from("<q", raw, 20)
+    wave_type, = struct.unpack_from("<i", raw, 28)
+    shape = [int(n) for n in struct.unpack_from("<4q", raw, 68)]
+    deltas = list(struct.unpack_from("<4d", raw, 100))
+    starts = list(struct.unpack_from("<4d", raw, 132))
+    formula_size, note_size, units_size = struct.unpack_from("<3i", raw, 272)
+    dim_units_sizes = [int(n) for n in struct.unpack_from("<4i", raw, 284)]
+    label_sizes = [int(n) for n in struct.unpack_from("<4i", raw, 300)]
+    long_name_size, = struct.unpack_from("<i", raw, 316)
+    sizes = [formula_size, note_size, units_size, *dim_units_sizes, *label_sizes, long_name_size]
+    if any(size < 0 for size in sizes) or _WAVE6_HEADER_BYTES + sum(sizes) > len(raw):
+        raise ValueError("The wave's header does not hold its texts.")
+    texts, position = [], _WAVE6_HEADER_BYTES
+    for size in sizes:
+        texts.append(raw[position : position + size])
+        position += size
+    formula, note, data_units = texts[0:3]
+    labels = [
+        [_text(block[start : start + _WAVE6_LABEL_BYTES]) for start in range(0, len(block), _WAVE6_LABEL_BYTES)]
+        for block in texts[7:11]
+    ]
+    name = _text(texts[11]) if version == 8 and long_name_size else _text(raw[36:68])
+    return {
+        "version": int(version),
+        "id": int(wave_id),
+        "npnts": int(npnts),
+        "type": int(wave_type),
+        "name": name,
+        "shape": shape,
+        "deltas": deltas,
+        "starts": starts,
+        "formula": formula,
+        "note": note,
+        "data_units": data_units,
+        "dim_units": b"".join(texts[3:7]),
+        "dim_units_sizes": dim_units_sizes,
+        "labels": labels,
+    }
+
+
+def _wave6_payload(
+    handle: BinaryIO,
+    header: dict[str, Any],
+    parts: list[tuple[int, int, int, int]],
+    *,
+    dtype=np.float32,
+) -> dict[str, Any]:
+    """A large wave as igor2 would unpack a binary wave: its values from the
+    blocks ``parts`` (see :func:`_wave6_blocks`), the rest from ``header``.
+    A large 4D wave is read on demand, chunk by chunk, as a version 5 one."""
+    try:
+        from igor2.binarywave import TYPE_TABLE
+    except ImportError as exc:
+        raise ImportError("Reading Igor waves requires the igor2 package.") from exc
+    value_type = TYPE_TABLE.get(header["type"])
+    if value_type is None:
+        raise ValueError(f"Igor number type {header['type']} is not read.")
+    value_dtype = np.dtype(value_type).newbyteorder("<")
+    shape = [n for n in header["shape"] if n > 0]
+    npnts = int(header["npnts"])
+    if not shape or int(np.prod(shape, dtype=np.int64)) != npnts:
+        raise ValueError("The wave's size does not match its dimensions.")
+    # The blocks must cover the points once, in order.
+    expected = 0
+    for first, count, nbytes, _start in parts:
+        if first != expected or nbytes != count * value_dtype.itemsize:
+            raise ValueError("The wave's values are incomplete.")
+        expected += count
+    if expected != npnts:
+        raise ValueError("The wave's values are incomplete.")
+
+    def read(first: int, count: int) -> np.ndarray:
+        """Points ``first`` to ``first + count`` (Igor's order)."""
+        values = np.empty(count, dtype=value_dtype)
+        done = 0
+        for start, size, _nbytes, where in parts:
+            low, high = max(first, start), min(first + count, start + size)
+            if low >= high:
+                continue
+            handle.seek(where + (low - start) * value_dtype.itemsize)
+            raw = handle.read((high - low) * value_dtype.itemsize)
+            if len(raw) != (high - low) * value_dtype.itemsize:
+                raise ValueError("The wave's values are cut short.")
+            values[low - first : high - first] = np.frombuffer(raw, dtype=value_dtype)
+            done += high - low
+        if done != count:
+            raise ValueError("The wave's values are incomplete.")
+        return values
+
+    if len(shape) == 4 and value_dtype.kind in "iuf" and ondemand.wants_on_demand(shape, dtype):
+        rows, columns, layers, chunks = shape
+        per_chunk = rows * columns * layers
+        data = ondemand.fill_temporary(
+            (chunks, layers, columns, rows),
+            lambda index: read(index * per_chunk, per_chunk).reshape(layers, columns, rows),
+            dtype=dtype,
+        )
+    else:
+        data = read(0, npnts).reshape(shape[::-1])
+    padded = lambda values: (list(values) + [0.0] * 4)[:4]  # noqa: E731
+    return {
+        "version": header["version"],
+        _LONG_NAME_KEY: header["name"],
+        "wave": {
+            "wave_header": {
+                "type": header["type"],
+                "npnts": npnts,
+                "nDim": [int(n) for n in header["shape"]],
+                "sfA": padded(header["deltas"]),
+                "sfB": padded(header["starts"]),
+                "bname": header["name"].encode("utf-8", errors="replace")[:31],
+                "dataUnits": b"",
+                "dimUnits": [b""] * 4,
+            },
+            "bin_header": {"dimEUnitsSize": header["dim_units_sizes"]},
+            # Igor's order (rows first), as igor2 gives the values: a view.
+            "wData": data.transpose(),
+            "formula": header["formula"],
+            "note": header["note"],
+            "data_units": header["data_units"],
+            "dimension_units": header["dim_units"],
+            "labels": header["labels"],
+        },
+    }
+
+
+def _import_packed_wave6(
+    experiment: Experiment,
+    handle: BinaryIO,
+    offset: int,
+    size: int,
+    blocks: dict[int, list[tuple[int, int, int, int]]],
+    source: Path,
+    parent_id: str,
+    folder_path: str,
+    skipped: list[dict[str, str]],
+) -> None:
+    """Add one of Igor 9's large waves (its header record in bytes
+    ``offset`` to ``offset + size``), or note why it was left out."""
+    handle.seek(offset)
+    raw = handle.read(size)
+    try:
+        header = _wave6_header(raw)
+        if header["type"] == 0:
+            skipped.append({"path": f"{folder_path}:{_igor_path_name(header['name'] or 'wave')}", "reason": "text wave"})
+            return
+        payload = _wave6_payload(handle, header, blocks.get(header["id"], []))
+    except (MemoryError, OSError):
+        raise
+    except Exception as exc:
+        name = _text(raw[36:68]) if len(raw) >= 68 else "?"
+        skipped.append(
+            {"path": f"{folder_path}:{_igor_path_name(name or '?')}", "reason": "unreadable wave", "detail": str(exc)}
+        )
+        return
+    _add_packed_payload(experiment, payload, header["name"] or "wave", source, parent_id, folder_path, skipped)
 
 
 def _igor_path_name(name: str) -> str:
@@ -796,6 +1035,8 @@ def _ibw_wave_name(path: Path, payload: dict[str, Any]) -> str:
 def _wave_name(data: bytes, payload: dict[str, Any]) -> str:
     """A binary wave's name: the long name of version 7 (read with the
     wave, or from ``data``), else the header's."""
+    if int(payload.get("version", 0)) in (6, 8):  # Igor 9's large waves
+        return str(payload.get(_LONG_NAME_KEY) or "")
     if int(payload.get("version", 0)) == 7:
         long_name = payload.get(_LONG_NAME_KEY) or _long_wave_name(data)
         if long_name:

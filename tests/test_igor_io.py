@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import gc
 import os
 import struct
@@ -186,6 +187,66 @@ def _write_test_pxp(path: Path, records, *, byte_order: str = "<") -> None:
             for record_type, data in records
         )
     )
+
+
+# Header records of Igor 9's large waves, as Igor 9.05 wrote them
+# (2026-12-18, SaveData of a data folder): "big" (1999 × 71 × 117 doubles,
+# scaled, units "energy (eV)", "gap (mm)", "phase (mm)" and "ph/s", note "a
+# note for the test", labels EnergyDim (x) and gapthree (y, index 3)),
+# "withformula" (formula root:athinaV6test:short*2) and a long name (wave
+# version 8). The tests shrink their sizes; everything else is Igor's.
+_IGOR9_BIG_HEADER = base64.b64decode(
+    "BgApiP6wfgCAuC8AlXRL55Z0S+f9Yf0AAAAAAAQAAAAAAAAAYmlnAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAADPBwAAAAAAAEcAAAAAAAAAdQAAAAAAAAAAAAAAAAAAAAAAAAAAAOA/AAAAAAAA"
+    "4D8AAAAAAADQPwAAAAAAAPA/AAAAAAAA8D8AAAAAAAAuQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEwAAAAQAAAAL"
+    "AAAACAAAAAoAAAAAAAAAIAAAAKAAAAAAAAAAAAAAAAAAAAAAAAAAYSBub3RlIGZvciB0aGUgdGVz"
+    "dHBoL3NlbmVyZ3kgKGVWKWdhcCAobW0pcGhhc2UgKG1tKUVuZXJneURpbQAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAABnYXB0aHJlZQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+)
+_IGOR9_FORMULA_HEADER = base64.b64decode(
+    "BgBUfICWmAB22i8AAnVL5wN1S+cALTEBAAAAAAQAAAAAAAAAd2l0aGZvcm11bGEAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAADQBwAAAAAAANAHAAAAAAAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAPA/AAAAAAAA"
+    "8D8AAAAAAADwPwAAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAaAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcm9vdDphdGhpbmFWNnRlc3Q6"
+    "c2hvcnQqMgA="
+)
+_IGOR9_LONG_NAME_HEADER = base64.b64decode(
+    "CACq44CWmAAYwQsAJ3VL5yd1S+cALTEBAAAAAAQAAAAAAAAAOndhdmUgbmFtZSB0b28gbG9uZzoA"
+    "AAAAAAAAAAAAAADQBwAAAAAAANAHAAAAAAAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAPA/AAAAAAAA"
+    "8D8AAAAAAADwPwAAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADQAAAAAAAAAYV92ZXJ5X2xvbmdfd2F2ZV9u"
+    "YW1lX3RoYXRfaXNfbG9uZ2VyX3RoYW5fdGhpcnR5X29uZQ=="
+)
+_PXP_WAVE9_HEADER = 43
+_PXP_WAVE9_DATA = 44
+
+
+def _igor9_wave(header: bytes, igor_values: np.ndarray, *, blocks=(), wave_type: int | None = None):
+    """The records of one of Igor 9's large waves: ``header`` with the
+    shape (and number type) of ``igor_values`` (Igor's order, rows first),
+    then its values in blocks of the sizes ``blocks`` (the rest in one)."""
+    header = bytearray(header)
+    shape = list(igor_values.shape) + [0] * (4 - igor_values.ndim)
+    struct.pack_into("<q", header, 20, igor_values.size)
+    struct.pack_into("<4q", header, 68, *shape)
+    if wave_type is not None:
+        struct.pack_into("<i", header, 28, wave_type)
+    wave_id = struct.unpack_from("<i", header, 8)[0]
+    flat = np.ravel(igor_values, order="F")
+    records, first = [(_PXP_WAVE9_HEADER, bytes(header))], 0
+    for count in [*blocks, flat.size - sum(blocks)]:
+        data = flat[first : first + count].tobytes()
+        records.append((_PXP_WAVE9_DATA, struct.pack("<iqqi", wave_id, first, count, len(data)) + data))
+        first += count
+    return records
 
 
 class IgorIOTests(unittest.TestCase):
@@ -1088,6 +1149,106 @@ class IgorPackedExperimentTests(unittest.TestCase):
         values = experiment.items()[0].full_stack.data
         self.assertTrue(ondemand.is_on_demand(values))
         np.testing.assert_array_equal(values, hyper.transpose(3, 2, 1, 0))
+
+
+class IgorLargeWaveTests(unittest.TestCase):
+    """Igor 9 keeps waves from about 100 MB in records of its own: those
+    waves were missing from imported .pxp files (the user, 2026-12-18)."""
+
+    def setUp(self) -> None:
+        self._directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self._directory.name)
+
+    def tearDown(self) -> None:
+        self._directory.cleanup()
+
+    def load(self, records):
+        path = self.directory / "igor9.pxp"
+        _write_test_pxp(path, records)
+        return load_pxp_experiment(path)
+
+    @staticmethod
+    def igor_grid(shape):
+        return np.meshgrid(*(np.arange(n, dtype=np.float64) for n in shape), indexing="ij")
+
+    def test_a_large_wave_with_its_scaling_units_note_and_labels(self) -> None:
+        p, q, r = self.igor_grid((5, 4, 3))
+        values = p + 10 * q + 100 * r
+        small = np.arange(6, dtype=np.float32).reshape(2, 3)
+        experiment = self.load(
+            [
+                (_PXP_FOLDER_START, b"maps"),
+                *_igor9_wave(_IGOR9_BIG_HEADER, values, blocks=(37,)),
+                (_PXP_WAVE, _test_ibw_bytes(small, name="small")),
+                (_PXP_FOLDER_END, b""),
+            ]
+        )
+        waves = {item.name: item for item in experiment.items()}
+        self.assertEqual(set(waves), {"big", "small"})
+        big = waves["big"].stack
+        self.assertEqual(experiment.folder_path(waves["big"].parent_id), "root/maps")
+        np.testing.assert_array_equal(big.data, values.transpose(2, 1, 0))
+        np.testing.assert_allclose(big.x_coords, 1.0 + 0.5 * np.arange(5))
+        np.testing.assert_allclose(big.y_coords, 15.0 + 0.5 * np.arange(4))
+        np.testing.assert_allclose(big.z_coords, 0.25 * np.arange(3))
+        self.assertEqual([big.axis_units(axis) for axis in "xyz"], ["energy (eV)", "gap (mm)", "phase (mm)"])
+        self.assertEqual(big.data_array.coords["x"].attrs["long_name"], "EnergyDim")
+        record = big.data_array.attrs[IGOR_WAVE_METADATA_KEY]
+        self.assertEqual((record["note"], record["data_units"], record["version"]), ("a note for the test", "ph/s", 6))
+        self.assertEqual(record["path"], "root:maps:big")
+        self.assertNotIn(IGOR_SKIPPED_WAVES_KEY, experiment.metadata)
+
+    def test_formula_long_name_one_and_four_dimensions(self) -> None:
+        line = np.arange(9, dtype=np.float64) * 0.5
+        p, q, r, s = self.igor_grid((3, 2, 2, 2))
+        hyper = p + 10 * q + 100 * r + 1000 * s
+        experiment = self.load(
+            [
+                *_igor9_wave(_IGOR9_FORMULA_HEADER, line, blocks=(4,)),
+                *_igor9_wave(_IGOR9_LONG_NAME_HEADER, hyper, blocks=(5, 7)),
+            ]
+        )
+        waves = {item.name: item for item in experiment.items()}
+        self.assertEqual(set(waves), {"withformula", "a_very_long_wave_name_that_is_longer_than_thirty_one"})
+        profile = waves["withformula"].profile
+        np.testing.assert_array_equal(profile.values, line)
+        self.assertEqual(profile.attrs[IGOR_WAVE_METADATA_KEY]["formula"], "root:athinaV6test:short*2")
+        hyper_item = waves["a_very_long_wave_name_that_is_longer_than_thirty_one"]
+        np.testing.assert_array_equal(hyper_item.full_stack.data, hyper.transpose(3, 2, 1, 0))
+
+    def test_large_4d_wave_is_read_on_demand(self) -> None:
+        p, q, r, s = self.igor_grid((3, 2, 2, 2))
+        hyper = (p + 10 * q + 100 * r + 1000 * s).astype(np.float32)
+        environment = {"PYATHINA_ON_DEMAND_BYTES": "1", "PYATHINA_TEMP_DIR": str(self.directory)}
+        with patch.dict(os.environ, environment):
+            experiment = self.load(_igor9_wave(_IGOR9_BIG_HEADER, hyper, blocks=(10,), wave_type=2))
+        values = experiment.items()[0].full_stack.data
+        self.assertTrue(ondemand.is_on_demand(values))
+        np.testing.assert_array_equal(values, hyper.transpose(3, 2, 1, 0))
+
+    def test_complex_and_integer_values(self) -> None:
+        p, q = self.igor_grid((4, 3))
+        complex_values = (p + 1j * q).astype(np.complex64)
+        words = (p * 3 - q).astype(np.int16)
+        experiment = self.load(
+            [
+                *_igor9_wave(_IGOR9_BIG_HEADER, complex_values, blocks=(5,), wave_type=3),
+                *_igor9_wave(_IGOR9_FORMULA_HEADER, words, wave_type=16),
+            ]
+        )
+        waves = {item.name: item.stack for item in experiment.items()}
+        np.testing.assert_array_equal(waves["big"].data[0], complex_values.T)
+        np.testing.assert_array_equal(waves["withformula"].data[0], words.T.astype(np.float32))
+
+    def test_values_missing_or_cut_short_are_listed(self) -> None:
+        p, q = self.igor_grid((4, 3))
+        records = _igor9_wave(_IGOR9_BIG_HEADER, p + q, blocks=(5,))
+        small = np.arange(4, dtype=np.float32)
+        experiment = self.load([*records[:2], (_PXP_WAVE, _test_ibw_bytes(small, name="kept"))])
+        self.assertEqual([item.name for item in experiment.items()], ["kept"])
+        skipped = experiment.metadata[IGOR_SKIPPED_WAVES_KEY]
+        self.assertEqual((skipped[0]["path"], skipped[0]["reason"]), ("root:big", "unreadable wave"))
+        self.assertIn("incomplete", skipped[0]["detail"])
 
 
 if __name__ == "__main__":

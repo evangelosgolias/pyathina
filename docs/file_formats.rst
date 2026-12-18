@@ -95,7 +95,8 @@ Imported image formats
    empty waves are left out: the status bar counts them and the browsed
    experiment's ``igor_skipped_waves`` metadata lists them. Variables,
    procedures, notebooks and the history are not read. Experiments from
-   older Igor versions and from PowerPC Macs open too.
+   older Igor versions and from PowerPC Macs open too, and so do the large
+   waves (from about 100 MB) that Igor Pro 9 keeps in records of their own.
 
 ``.tif``, ``.tiff``
    Single images and stacks (each page a layer, each channel of an ImageJ

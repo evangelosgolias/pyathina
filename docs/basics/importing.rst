@@ -72,7 +72,8 @@ Good to know
   :doc:`../file_formats`.
 * **Igor experiments (.pxp, .h5xp):** the browser shows their data folders,
   with 1D waves as profiles. Text and empty waves are left out; the status
-  bar says how many.
+  bar says how many. Click a column's title to sort by name, shape, size or
+  type; folders stay on top.
 * **Selected folders** contribute their DAT files.
 * **Load ID…** finds files named ``*-ID-*`` in the root folder and builds one
   ``wID`` stack. For any other part of a name, use **Load files by name**

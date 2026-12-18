@@ -7,6 +7,7 @@ experiment is empty) and those of other experiments opened to browse
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, QMimeData, QPoint, QRectF, Qt
@@ -42,7 +43,7 @@ from pyathina.browser_items import (
     _set_type_icon,
 )
 from pyathina.dataset_drops import DATASET_MIME_TYPE, decode_dataset_ids
-from pyathina.experiment import Experiment, ExperimentFolder, ROOT_FOLDER_ID
+from pyathina.experiment import Experiment, ExperimentFolder, ROOT_FOLDER_ID, data_nbytes
 from pyathina.icons import icon
 from pyathina.theme import (
     drop_target_style,
@@ -50,6 +51,45 @@ from pyathina.theme import (
     tokens as theme_tokens,
 )
 from pyathina.ui_features import defer_call, FlowLayout
+
+
+def _natural_key(text: str) -> tuple:
+    """"wave2" before "wave10"; case left aside."""
+    return tuple(
+        (0, int(part), "") if part.isdigit() else (1, 0, part)
+        for part in re.split(r"(\d+)", str(text).casefold())
+        if part
+    )
+
+
+class _SourceRow(QTreeWidgetItem):
+    """A row of a browsed experiment that sorts by what its columns mean:
+    names naturally, shapes by their points, sizes by their bytes. Folders
+    stay above datasets, whichever way a column is sorted."""
+
+    def __init__(self, texts, *, folder: bool, points: int = 0, nbytes: int = 0) -> None:
+        super().__init__(texts)
+        self.folder = bool(folder)
+        self.points = int(points)
+        self.nbytes = int(nbytes)
+
+    def _key(self, column: int):
+        if column == 1:
+            return (self.points, _natural_key(self.text(1)))
+        if column == 2:
+            return (self.nbytes, _natural_key(self.text(0)))
+        return (_natural_key(self.text(column)), _natural_key(self.text(0)))
+
+    def __lt__(self, other: QTreeWidgetItem) -> bool:
+        if not isinstance(other, _SourceRow):
+            return super().__lt__(other)
+        tree = self.treeWidget()
+        column = tree.sortColumn() if tree is not None else 0
+        if self.folder != other.folder:
+            descending = tree is not None and tree.header().sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
+            # Folders first: Qt reverses the comparison when descending.
+            return self.folder != descending
+        return self._key(column) < other._key(column)
 
 
 class ExperimentSourceTree(QTreeWidget):
@@ -73,6 +113,12 @@ class ExperimentSourceTree(QTreeWidget):
         self.setAlternatingRowColors(True)
         self.setColumnWidth(0, 240)
         self._populate()
+        # A click on a column's title sorts by it; until then the rows keep
+        # the order of the file.
+        self.header().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self.setSortingEnabled(True)
+        self.header().setSortIndicatorShown(True)
+        self.header().setSectionsClickable(True)
 
     def _populate(self) -> None:
         root = self.experiment.root_folder()
@@ -91,13 +137,16 @@ class ExperimentSourceTree(QTreeWidget):
             parent_item.addChild(folder_item)
             self._add_children(folder_item, folder.folder_id)
         for item in self.experiment.items(folder_id):
-            tree_item = QTreeWidgetItem(
+            tree_item = _SourceRow(
                 [
                     item.name,
                     _item_shape_text(item),
                     _item_size_text(item),
                     _item_type_text(item),
-                ]
+                ],
+                folder=False,
+                points=_points(item),
+                nbytes=data_nbytes(item),
             )
             _set_size_cell(tree_item, item)
             _set_type_icon(tree_item, _item_type_icon(item))
@@ -113,7 +162,7 @@ class ExperimentSourceTree(QTreeWidget):
             parent_item.addChild(tree_item)
 
     def _folder_item(self, folder: ExperimentFolder) -> QTreeWidgetItem:
-        tree_item = QTreeWidgetItem([folder.name, "", "", "folder"])
+        tree_item = _SourceRow([folder.name, "", "", "folder"], folder=True)
         _set_type_icon(tree_item, "folder")
         font = tree_item.font(0)
         font.setBold(True)
@@ -164,6 +213,17 @@ class ExperimentSourceTree(QTreeWidget):
             self.viewport().grab(self.visualItemRect(selected[0]))
         )
         drag.exec(Qt.DropAction.CopyAction)
+
+
+def _points(item) -> int:
+    """How many values a dataset has, for sorting by shape."""
+    if item.profile is not None:
+        return int(item.profile.size)
+    shape = item.full_stack.data.shape if item.is_4d else item.stack.data.shape
+    total = 1
+    for size in shape:
+        total *= int(size)
+    return total
 
 
 class ExperimentBrowserWindow(QMainWindow):

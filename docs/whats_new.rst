@@ -21,6 +21,16 @@ New
   Every curve follows the cuts, and **Save** keeps one as a dataset with
   its record (:doc:`basics/slice_viewer`).
 
+Fixed
+~~~~~
+
+* Large waves of Igor Pro 9 ``.pxp`` experiments were missing from the
+  browser: Igor 9 keeps waves from about 100 MB in records of their own, which
+  athina skipped without a word. They open now, with their scaling, units,
+  note, labels and long names (:doc:`file_formats`).
+* The columns of **Browse experiment** sort when you click their titles: by
+  name (wave2 before wave10), shape, size or type, with the folders on top.
+
 1.39.0 — 16 December 2026
 -------------------------
 
