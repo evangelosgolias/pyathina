@@ -15,6 +15,9 @@ from pyathina.slice_profiles import (
     line_band,
     line_plane,
     line_vectors,
+    path_bands,
+    path_plane,
+    path_vectors,
     profile_data_array,
     row_mean,
     slices_band,
@@ -149,6 +152,66 @@ class AngleLineTests(unittest.TestCase):
         # The mean of means is measurably off: the test would not see it otherwise.
         naive = row_mean(plane, 2, 4, 360.0)
         self.assertGreater(np.max(np.abs(np.mod(naive - expected + 180.0, 360.0) - 180.0)), 0.05)
+
+
+class PathTests(unittest.TestCase):
+    def test_segments_one_after_the_other(self) -> None:
+        stack = band_map()
+        # In the ky–kx view (one unit): a slanted piece, then a level one.
+        points = [(KX[2], KY[1]), (KX[6], KY[4]), (KX[10], KY[4])]
+        dimension, positions, plane, attrs, marks = path_plane(stack, "z", "x", "y", points)
+        first = float(np.hypot(KX[6] - KX[2], KY[4] - KY[1]))
+        self.assertEqual((dimension, attrs["units"]), ("distance", "1/Å"))
+        np.testing.assert_allclose(marks, [0.0, first, first + (KX[10] - KX[6])])
+        self.assertTrue(np.all(np.diff(positions) > 0.0))  # each sample once, the corner too
+        self.assertEqual(plane.shape, (ENERGY.size, positions.size))
+        # Where each sample lies, from its distance alone.
+        on_first = positions <= first
+        fraction = positions[on_first] / first
+        xs = np.where(on_first, 0.0, KX[6] + (positions - first))
+        ys = np.where(on_first, 0.0, KY[4])
+        xs[on_first] = KX[2] + fraction * (KX[6] - KX[2])
+        ys[on_first] = KY[1] + fraction * (KY[4] - KY[1])
+        for layer in (0, 5):
+            np.testing.assert_allclose(plane[layer], law(xs, ys, ENERGY[layer]))
+        # The corner sample is the corner.
+        corner = int(np.argmin(np.abs(positions - first)))
+        self.assertAlmostEqual(plane[3, corner], law(KX[6], KY[4], ENERGY[3]))
+
+    def test_two_points_are_the_line_and_repeated_points_do_not_count(self) -> None:
+        stack = band_map()
+        start, end = (KX[1], ENERGY[2]), (KX[8], ENERGY[2])
+        line = line_plane(stack, "y", "x", "z", start, end)
+        path = path_plane(stack, "y", "x", "z", [start, start, end, end])
+        self.assertEqual(path[0], line[0])  # a level line keeps its axis
+        np.testing.assert_array_equal(path[1], line[1])
+        np.testing.assert_array_equal(path[2], line[2])
+        self.assertEqual(path[4], [KX[1], KX[8]])
+        with self.assertRaises(ValueError):
+            path_plane(stack, "y", "x", "z", [start, start])
+
+    def test_two_units_are_travelled_in_pixels(self) -> None:
+        stack = band_map()
+        # kx and energy: 3 columns along a row, then 3 columns and 4 rows up.
+        points = [(KX[1], ENERGY[1]), (KX[4], ENERGY[1]), (KX[7], ENERGY[5])]
+        _dimension, positions, plane, attrs, marks = path_plane(stack, "y", "x", "z", points)
+        self.assertEqual(attrs["units"], "px")
+        np.testing.assert_allclose(marks, [0.0, 3.0, 8.0])
+        self.assertAlmostEqual(plane[2, -1], law(KX[7], KY[2], ENERGY[5]))
+
+    def test_bands_and_vectors_follow_the_segments(self) -> None:
+        stack = band_map()
+        points = [(KX[2], KY[1]), (KX[6], KY[4]), (KX[10], KY[4])]
+        bands = path_bands(stack, "x", "y", points, 3)
+        self.assertEqual(len(bands), 2)
+        self.assertEqual(bands[1], line_band(stack, "x", "y", points[1], points[2], 3))
+        angles = stack_of(np.random.default_rng(2).uniform(-170, 170, size=(7, 9, 12)))
+        angles.data_array.attrs["units"] = "deg"
+        vectors = path_vectors(angles, "z", "x", "y", points, 3)
+        _d, positions, plane, _a, _m = path_plane(angles, "z", "x", "y", points, 3)
+        self.assertEqual(vectors.shape, plane.shape)
+        own = np.degrees(np.angle(vectors))
+        np.testing.assert_allclose(np.mod(own - plane + 180.0, 360.0) - 180.0, 0.0, atol=1e-9)
 
 
 class BandTests(unittest.TestCase):

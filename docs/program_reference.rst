@@ -14,6 +14,7 @@ start with :doc:`getting_started` and :doc:`user_guide`.
    how_to_xmcd_domains
    how_to_xmld_map
    how_to_spectral_pca
+   how_to_band_maps
    how_to_rgb_composite
    how_to_stxm
    how_to_peak_fitting

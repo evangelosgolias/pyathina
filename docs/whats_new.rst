@@ -7,6 +7,25 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Image > Second Derivative and Curvature…** makes the broad bands of a band
+  map visible: the second derivative or the 1D curvature along an axis (the
+  layers of a stack count as one), the 2D curvature or the Laplacian over two,
+  after a box smoothing, with a preview. The result is a new dataset
+  (:doc:`how_to_band_maps`).
+* **Data > Convert Angles to k…** puts photoemission data measured against one
+  or two emission angles on axes of momentum in 1/Å, and a photon-energy scan
+  on kz with an inner potential (:doc:`how_to_band_maps`).
+* **Draw path** in the Slice viewer (it was Draw line): click several points
+  for a path such as M–Γ–K–M; the profile and the plane run along all of it,
+  with a mark at each point, and the points can be named. A drag still draws a
+  single line (:doc:`basics/slice_viewer`).
+
 1.41.0 — 19 December 2026
 -------------------------
 

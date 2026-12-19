@@ -239,6 +239,7 @@ from pyathina.lineprofile import LineProfileWindow
 from pyathina import chunks as chunk_ops
 from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.chunks import ChunkRunCancelled
+from pyathina.app_band_tools import BandToolsMixin
 from pyathina.cursors import wait_cursor
 from pyathina.models import ImageStack, scanned_oppositely
 from pyathina.xpsprofile import XPSProfileWindow
@@ -426,6 +427,7 @@ class MainWindow(
     RepeatProcessingMixin,
     ArrowMapMixin,
     SliceViewerMixin,
+    BandToolsMixin,
     PeakFitMixin,
     STXMFitMixin,
     UpdatesMixin,

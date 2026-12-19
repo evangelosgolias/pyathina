@@ -430,10 +430,10 @@ class SliceViewerTests(MainWindowTestCase):
         self.assertFalse(viewer.line_band.isVisible())
         viewer.spin_line_width.setValue(3)
         self.assertTrue(viewer.line_band.isVisible())
-        polygon = viewer.line_band.polygon()
-        self.assertEqual(polygon.count(), 4)
-        side = polygon[0] - polygon[3]
-        pixels = np.hypot(side.x() / (KX[1] - KX[0]), side.y() / (KY[1] - KY[0]))
+        (corners,) = viewer.band_corners  # one segment
+        self.assertEqual(len(corners), 4)
+        side = np.subtract(corners[0], corners[3])
+        pixels = np.hypot(side[0] / (KX[1] - KX[0]), side[1] / (KY[1] - KY[0]))
         self.assertAlmostEqual(pixels, 3.0)
         viewer.spin_line_width.setValue(1)
         # The profile is what the view shows: with Average, of the energies averaged.
@@ -468,6 +468,75 @@ class SliceViewerTests(MainWindowTestCase):
         viewer.panel.btn_remove.click()
         self.assertIsNone(viewer.line_roi)
         self.assertNotIn("Line Profile", [a.text() for a in (viewer._fill_save_menu() or viewer.save_menu.actions())])
+
+    def test_a_path_of_several_segments(self) -> None:
+        viewer = self.view(band_map())
+        self.place(viewer)
+        view = viewer.views["z"]
+        points = [(KX[2], KY[1]), (KX[6], KY[4]), (KX[10], KY[4])]
+        # Draw path: a click for each point, a double-click at the last.
+        viewer.btn_line.click()
+        indices = dict(viewer.indices)
+        for point in points:
+            view.path_clicked.emit(view, QPointF(*point), False)
+        self.assertEqual(viewer.indices, indices)  # the clicks set points, not the cuts
+        self.assertTrue(viewer.btn_line.isChecked())
+        view.path_clicked.emit(view, QPointF(*points[-1]), True)
+        self.assertFalse(viewer.btn_line.isChecked())
+        self.assertEqual(viewer.panel.mode(), "line")
+        np.testing.assert_allclose(viewer.line_points(), points)
+        # Along it: the distance travelled, the law at each place.
+        first = float(np.hypot(KX[6] - KX[2], KY[4] - KY[1]))
+        whole = first + KX[10] - KX[6]
+        positions, profile = viewer.panel.line.curve.getData()
+        self.assertAlmostEqual(positions[-1], whole)
+        on_first = positions <= first
+        xs = np.where(on_first, KX[2] + positions / first * (KX[6] - KX[2]), KX[6] + positions - first)
+        ys = np.where(on_first, KY[1] + positions / first * (KY[4] - KY[1]), KY[4])
+        np.testing.assert_allclose(profile, law(xs, ys, ENERGY[3]))
+        np.testing.assert_allclose(viewer.panel.plane_image.image[5], law(xs, ys, ENERGY[5]))
+        # Its corners are marked on both graphs, and numbered in the view.
+        marks = sorted({round(line.value(), 9) for line, plot in viewer.panel._marks if plot is viewer.panel.line.plot})
+        np.testing.assert_allclose(marks, [0.0, first, whole])
+        self.assertEqual([label.toPlainText() for label in viewer._path_labels], ["1", "2", "3"])
+        # Names label the points and the axes.
+        viewer.panel.edit_names.setText("M Γ K")
+        self.assertEqual([label.toPlainText() for label in viewer._path_labels], ["M", "Γ", "K"])
+        ticks = viewer.panel.plane_plot.getAxis("bottom")._tickLevels[0]
+        self.assertEqual([name for _value, name in ticks], ["M", "Γ", "K"])
+        # A wider line: a band for each segment.
+        viewer.spin_line_width.setValue(3)
+        self.assertEqual(len(viewer.band_corners), 2)
+        viewer.spin_line_width.setValue(1)
+        # Saved with its points.
+        before = {item.item_id for item in self.window.experiment.items()}
+        viewer.save_profile("plane")
+        (saved,) = [i for i in self.window.experiment.items() if i.item_id not in before]
+        np.testing.assert_allclose(saved.stack.x_coords, positions)
+        geometry = get_analysis_metadata(saved)["geometry"]
+        np.testing.assert_allclose(geometry["points"], points)
+        self.assertEqual(geometry["point_names"], ["M", "Γ", "K"])
+        np.testing.assert_allclose(geometry["point_positions"], [0.0, first, whole])
+        # Return ends a path too; Esc with one point leaves nothing new.
+        viewer.remove_drawn("line")
+        viewer.btn_line.click()
+        view.path_clicked.emit(view, QPointF(*points[0]), False)
+        view.path_clicked.emit(view, QPointF(*points[1]), False)
+        QTest.keyClick(view.graphics, Qt.Key.Key_Return)
+        self.assertFalse(viewer.btn_line.isChecked())
+        self.assertEqual(len(viewer.line_points()), 2)
+        viewer.remove_drawn("line")
+        viewer.btn_line.click()
+        view.path_clicked.emit(view, QPointF(*points[0]), False)
+        QTest.keyClick(view.graphics, Qt.Key.Key_Escape)
+        self.assertIsNone(viewer.line_roi)
+        self.assertFalse(viewer.btn_line.isChecked())
+        # A path given whole, and a corner dragged.
+        viewer.draw_path("z", points)
+        handle = viewer.line_roi.getHandles()[1]
+        viewer.line_roi.movePoint(handle, QPointF(KX[6], KY[6]))
+        np.testing.assert_allclose(viewer.line_points()[1], (KX[6], KY[6]))
+        self.assertAlmostEqual(viewer.panel.line.curve.getData()[0][-1], np.hypot(KX[6] - KX[2], KY[6] - KY[1]) + np.hypot(KX[10] - KX[6], KY[4] - KY[6]))
 
     def test_a_level_line_runs_along_its_axis(self) -> None:
         viewer = self.view(band_map())

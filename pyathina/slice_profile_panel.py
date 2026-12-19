@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QRectF, QSize, pyqtSignal
+from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QSizePolicy,
     QStackedWidget,
     QToolButton,
@@ -89,6 +90,7 @@ class SliceProfilesPanel(QWidget):
 
     mode_chosen = pyqtSignal(str)
     remove_requested = pyqtSignal(str)  # "line" or "area"
+    names_changed = pyqtSignal(list)  # of a path's points
     cut_dragged = pyqtSignal(str, float)  # axis, coordinate
 
     def __init__(self, parent=None) -> None:
@@ -140,8 +142,21 @@ class SliceProfilesPanel(QWidget):
         self.plane_mark = pg.InfiniteLine(angle=0, movable=True)
         self.plane_mark.setZValue(20)
         self.plane_plot.addItem(self.plane_mark, ignoreBounds=True)
-        self.line_hint = self._hint("Draw a line in a view: <b>Line</b> in the toolbar, then drag.")
-        self.area_hint = self._hint("Draw an area in a view: <b>Area</b> in the toolbar, then drag.")
+        self.line_hint = self._hint(
+            "<b>Draw path</b> in the toolbar, then drag in a view for a line, or click "
+            "the points of a path and double-click at its end."
+        )
+        self.area_hint = self._hint("<b>Draw area</b> in the toolbar, then drag in a view.")
+        self.edit_names = QLineEdit()
+        self.edit_names.setPlaceholderText("Names of the points: Γ K M")
+        self.edit_names.setToolTip(
+            "Names for the points of the path, with spaces between them:\n"
+            "they label the points in the view and the axes below"
+        )
+        self.edit_names.setClearButtonEnabled(True)
+        self.edit_names.textChanged.connect(lambda text: self.names_changed.emit(text.split()))
+        self.edit_names.hide()
+        self._marks: list = []
         self.page_of: dict[str, QWidget] = {}
         for mode, graphs, hint in (
             ("crossing", [curve.graph for curve in self.crossing.values()], None),
@@ -154,6 +169,8 @@ class SliceProfilesPanel(QWidget):
             column.setSpacing(3)
             if hint is not None:
                 column.addWidget(hint)
+            if mode == "line":
+                column.addWidget(self.edit_names)
             for position, graph in enumerate(graphs):
                 column.addWidget(graph, 3 if graph is self.plane_graph else 2)
             self.pages.addWidget(page)
@@ -253,7 +270,26 @@ class SliceProfilesPanel(QWidget):
         self.plane_mark.show()
         self.plane_plot.enableAutoRange()
 
+    def show_marks(self, marks, names) -> None:
+        """Dashed lines at the points of a path on the two graphs; with
+        ``names`` (one for each mark) they label the axes in place of the
+        numbers."""
+        for item, plot in self._marks:
+            plot.removeItem(item)
+        self._marks = []
+        self.edit_names.setVisible(True)
+        for plot in (self.line.plot, self.plane_plot):
+            for mark in marks:
+                line = pg.InfiniteLine(float(mark), angle=90, pen=pg.mkPen(LINE_COLOUR, width=1, style=Qt.PenStyle.DashLine))
+                line.setZValue(15)
+                plot.addItem(line, ignoreBounds=True)
+                self._marks.append((line, plot))
+            axis = plot.getAxis("bottom")
+            axis.setTicks([[(float(mark), str(name)) for mark, name in zip(marks, names)]] if names and marks else None)
+
     def clear_line(self) -> None:
+        self.show_marks([], [])
+        self.edit_names.hide()
         self.line.clear()
         self.plane_image.clear()
         self.plane_mark.hide()

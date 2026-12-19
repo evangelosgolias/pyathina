@@ -138,6 +138,79 @@ def line_plane(
     return "distance", np.asarray(distance, dtype=np.float64), plane, {"long_name": "distance", "units": "px"}
 
 
+def _distinct(points) -> list[tuple[float, float]]:
+    """The points of a path without a point repeated at once (a segment
+    without length has nothing to sample)."""
+    result: list[tuple[float, float]] = []
+    for point in points:
+        point = (float(point[0]), float(point[1]))
+        if not result or point != result[-1]:
+            result.append(point)
+    return result
+
+
+def path_plane(
+    stack: ImageStack,
+    axis: str,
+    across: str,
+    up: str,
+    points,
+    width: int = 1,
+) -> tuple[str, np.ndarray, np.ndarray, dict, list[float]]:
+    """:func:`line_plane` along a path through ``points`` (across, up), its
+    segments one after the other: (dimension, positions, plane, attrs of the
+    positions, the position of each point).
+
+    Two points are the line of :func:`line_plane`, with its positions. A
+    path of more has the distance travelled from its first point: in the
+    axes' unit when both have the same one, else in pixels of the view. The
+    sample at a corner is taken once."""
+    points = _distinct(points)
+    if len(points) < 2:
+        raise ValueError("A path needs two different points.")
+    if len(points) == 2:
+        dimension, positions, plane, attrs = line_plane(stack, axis, across, up, points[0], points[1], width)
+        return dimension, positions, plane, attrs, [float(positions[0]), float(positions[-1])]
+    same_unit = stack.axis_units(across) == stack.axis_units(up)
+    geometry = view_geometry(stack, across, up)
+    planes, positions, marks, travelled = [], [], [0.0], 0.0
+    for start, end in zip(points[:-1], points[1:]):
+        dimension, own, plane, _attrs = line_plane(stack, axis, across, up, start, end, width)
+        count = plane.shape[1]
+        if same_unit:
+            distance = np.linspace(0.0, float(np.hypot(end[0] - start[0], end[1] - start[1])), count)
+        elif dimension == "distance":
+            distance = np.asarray(own, dtype=np.float64)  # pixels already
+        else:
+            # A level or upright piece: its samples' places, in pixels.
+            name = "x" if dimension == across else "y"
+            pixels = np.array([geometry.coord_to_pixel_float_extrapolated(name, float(value)) for value in own])
+            distance = np.abs(pixels - pixels[0])
+        first = 1 if planes else 0  # the corner belongs to the piece before
+        planes.append(plane[:, first:])
+        positions.append(travelled + distance[first:])
+        travelled += float(distance[-1])
+        marks.append(travelled)
+    attrs = {"long_name": "distance", "units": stack.axis_units(across) if same_unit else "px"}
+    return "distance", np.concatenate(positions), np.hstack(planes), attrs, marks
+
+
+def path_vectors(stack: ImageStack, axis: str, across: str, up: str, points, width: int) -> np.ndarray:
+    """:func:`line_vectors` along the path of :func:`path_plane`."""
+    points = _distinct(points)
+    pieces = []
+    for start, end in zip(points[:-1], points[1:]):
+        vectors = line_vectors(stack, axis, across, up, start, end, width)
+        pieces.append(vectors[:, (1 if pieces else 0):])
+    return np.hstack(pieces)
+
+
+def path_bands(stack: ImageStack, across: str, up: str, points, width: int) -> list[list[tuple[float, float]]]:
+    """:func:`line_band` of each segment of a path."""
+    points = _distinct(points)
+    return [line_band(stack, across, up, start, end, width) for start, end in zip(points[:-1], points[1:])]
+
+
 def line_vectors(
     stack: ImageStack,
     axis: str,

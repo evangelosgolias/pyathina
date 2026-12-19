@@ -89,7 +89,7 @@ Curves through the stack, read off the views as you move the cuts.
    (here kx), and the mark shows where the vertical line crosses.
 3. **Along the vertical line**, at the view's outer side, turned on its side
    (here the energy curve). It shares the view's vertical axis.
-4. **Draw line** and **Draw area**: drag in any view to draw a line or an area.
+4. **Draw path** and **Draw area**: drag in any view to draw a line or an area.
 5. **Along the line**, at the view's cut.
 6. **The plane**: the line through every slice of the view's cut axis.
 
@@ -107,12 +107,17 @@ Steps
 ~~~~~
 
 1. Click a view's dot, or press **Profiles**.
-2. For a line or an area, press **Draw line** or **Draw area** and drag in a
+2. For a line or an area, press **Draw path** or **Draw area** and drag in a
    view. Drag its ends, its edges or itself to move it. **Esc** leaves drawing;
    **⌫** or the trash button of the column removes what is drawn.
-3. Move the cuts as usual: every curve follows. Drag a colored mark in the
+3. For a path of several segments (M–Γ–K–M), press **Draw path** and click its
+   points one after the other; double-click the last, or press **Return**. Its
+   profile and plane run along the whole path, with a mark at each point. Type
+   names for the points above the graphs, with spaces between them
+   (:doc:`../how_to_band_maps`).
+4. Move the cuts as usual: every curve follows. Drag a colored mark in the
    column to move its cut.
-4. Choose a profile under **Save**.
+5. Choose a profile under **Save**.
 
 Good to know
 ~~~~~~~~~~~~
@@ -160,4 +165,4 @@ Good to know
 For a cut along a line of any direction, use the :doc:`plane profile
 <plane_profile>`.
 
-See also: :doc:`plane_profile` · :doc:`z_profile` · :doc:`image_window`
+See also: :doc:`../how_to_band_maps` · :doc:`plane_profile` · :doc:`z_profile` · :doc:`image_window`

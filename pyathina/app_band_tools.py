@@ -1,0 +1,168 @@
+"""Tools for band maps in the main window (the user's picks of 2026-12-19):
+Image > Second Derivative and Curvature… and Data > Convert Angles to k…."""
+
+from __future__ import annotations
+
+import logging
+
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+
+from pyathina.band_sharpen import METHODS, sharpen_stack
+from pyathina.band_sharpen_dialog import SUFFIX, SharpenDialog
+from pyathina.cursors import wait_cursor
+from pyathina.k_conversion import ENERGY_KINDS, convert
+from pyathina.k_conversion_dialog import KConversionDialog
+from pyathina.models import ImageStack
+from pyathina.stack_display import StackDisplayWindow
+
+logger = logging.getLogger("pyathina")
+
+
+class BandToolsMixin:
+    """``self`` is the main window."""
+
+    def second_derivative_active_image(self) -> None:
+        """Image > Second Derivative and Curvature…: of the active image or
+        stack, as a new dataset (the usual: the map stays), or in its place
+        with a backup. Of complex data, the part its window shows."""
+        context = self._active_context(complex_ok=True)
+        if context is None:
+            return
+        item, display = context
+        assert item.stack is not None
+        part = self._shown_part(item, display)
+        dialog = SharpenDialog(
+            self._values_stack(item, display),
+            int(display.current_index),
+            in_place_ok=part is None,
+            parent=self,
+        )
+        dialog.stack.name = item.name
+        dialog._changed()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        settings = dialog.settings()
+        method, axes = settings["method"], tuple(settings["axes"])
+        title = METHODS[method][0]
+
+        def run(stack: ImageStack) -> ImageStack:
+            return sharpen_stack(
+                stack, method, axes,
+                width=settings["width"], times=settings["times"],
+                factor=settings["factor"], negate=settings["negate"],
+            )
+
+        details = {
+            "function_name": "sharpen_stack",
+            "method": method,
+            "axes": list(axes),
+            "smooth_box_px": settings["width"],
+            "smooth_times": settings["times"],
+            "negated": settings["negate"],
+            **({"curvature_factor": settings["factor"]} if method.startswith("curvature") else {}),
+            "derivatives": "per pixel" if len(axes) == 2 else "per axis unit",
+        }
+        if part is not None:
+            self._run_on_shown_part(
+                item, display, run, title=title, suffix=SUFFIX[method],
+                kind="derivative", record="second_derivative", details=details,
+            )
+            return
+        replaces = dialog.replaces()
+        QApplication.setOverrideCursor(wait_cursor())
+        try:
+            result = self._per_chunk(item, run, in_place=replaces)
+        except ValueError as exc:  # also a cancelled All chunks run
+            QMessageBox.warning(self, title, str(exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if replaces:
+            if not self._ensure_processing_backup(item, display):
+                return
+            self._record_image_operation(result, item, "second_derivative", **details)
+            self._replace_active_processed_stack(item, display, result)
+            self.statusBar().showMessage(f"{title} of {item.name}; backup retained.")
+            return
+        self._record_image_operation(result, item, "second_derivative", **details)
+        saved = self._save_derived_image(result, name=f"{item.name}_{SUFFIX[method]}", kind="derivative")
+        self._mark_experiment_dirty("second_derivative")
+        self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(f"{title} of {item.name} saved as {saved.name}.")
+
+    # ------------------------------------------------------- angles to k
+    def _k_conversion_item(self):
+        """The dataset Convert Angles to k… works on: the image selected in
+        the Data Browser, or, with its window in front or nothing selected,
+        the active image."""
+        active = self.experiment.get(self.active_window_id) if self.active_window_id else None
+        if isinstance(self._front_window(), StackDisplayWindow) and active is not None and active.stack is not None:
+            return active
+        for item_id in self.workspace.selected_item_ids():
+            item = self.experiment.get(item_id)
+            if item is not None and item.stack is not None:
+                return item
+        return active if active is not None and active.stack is not None else None
+
+    def can_convert_angles_to_k(self) -> bool:
+        return self._k_conversion_item() is not None
+
+    def convert_angles_to_k(self) -> None:
+        """Data > Convert Angles to k…: a new dataset on axes of k."""
+        item = self._k_conversion_item()
+        if item is None:
+            QMessageBox.information(
+                self, "Convert angles to k", "Select an image or a stack in the Data Browser first."
+            )
+            return
+        if item.is_4d:
+            QMessageBox.information(
+                self, "Convert angles to k", "4D data are not converted: extract the chunk first."
+            )
+            return
+        dialog = KConversionDialog(item.stack, self)
+        dialog.stack.name = item.name
+        dialog._changed()
+        while dialog.exec() == QDialog.DialogCode.Accepted:
+            settings = dialog.settings()
+            QApplication.setOverrideCursor(wait_cursor())
+            try:
+                result = convert(item.stack, settings)
+            except ValueError as exc:
+                QApplication.restoreOverrideCursor()
+                QMessageBox.warning(self, "Convert angles to k", str(exc))
+                continue  # the dialog again, as it was left
+            QApplication.restoreOverrideCursor()
+            self._record_image_operation(
+                result,
+                item,
+                "convert_angles_to_k",
+                function_name="k_conversion.convert",
+                energy_axis=settings.energy_axis,
+                energy_kind=ENERGY_KINDS[settings.energy_kind],
+                **(
+                    {}
+                    if settings.energy_kind == "kinetic"
+                    else {
+                        "work_function_eV": settings.work_function,
+                        **({} if settings.second == "photon" else {"photon_energy_eV": settings.photon_energy}),
+                    }
+                ),
+                angle_axis=settings.angle_axis,
+                normal_emission=settings.angle_zero,
+                **(
+                    {"second_angle_axis": settings.second_axis, "second_normal_emission": settings.second_zero}
+                    if settings.second == "angle"
+                    else {"photon_energy_axis": settings.second_axis, "inner_potential_eV": settings.inner_potential}
+                    if settings.second == "photon"
+                    else {}
+                ),
+                interpolation="linear",
+                intensity="not rescaled (no Jacobian)",
+                source_shape=list(item.stack.data.shape),
+                result_shape=list(result.data.shape),
+            )
+            saved = self._save_derived_image(result, name=f"{item.name}_k", kind="k map")
+            self._mark_experiment_dirty("convert_angles_to_k")
+            self.statusBar().showMessage(f"Converted {item.name} to k as {saved.name}.")
+            return
