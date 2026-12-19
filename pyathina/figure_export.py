@@ -67,6 +67,10 @@ class FigureSettings:
     histogram: bool = False
 
 
+# The longest side of a figure, in the window's pixels (near 1 km on paper).
+MAX_FIGURE_SIDE = 3.0e6
+
+
 @dataclass(frozen=True)
 class FigureLayout:
     """The window laid out for export, in its own (logical) pixels."""
@@ -239,6 +243,13 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
             if scale_x > 0.0 and scale_y > 0.0:
                 drawing.key_scale = math.sqrt(scale_x * scale_y)
                 drawing.relayout()
+        if not (math.isfinite(width) and math.isfinite(height)) or max(width, height) > MAX_FIGURE_SIDE:
+            # Qt takes sizes as 32-bit numbers: a size typed with a digit
+            # too many, or one the shape of a long thin image stretched.
+            raise ValueError(
+                "The figure would be too large to write "
+                f"({width / dpi:.3g} × {height / dpi:.3g} inches). Choose a smaller size."
+            )
         yield FigureLayout(
             width=width,
             height=height,

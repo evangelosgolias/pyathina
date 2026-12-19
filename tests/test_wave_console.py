@@ -229,6 +229,71 @@ class PythonConsoleTests(_ConsoleCase):
         app.processEvents()
 
 
+class UndoOwnStepsTests(_ConsoleCase):
+    mode = "igor"
+
+    def first(self) -> list[float]:
+        return [float(v) for v in self.wave("w1")[:, 0, 0]]
+
+    def test_undo_leaves_what_a_menu_did_since(self) -> None:
+        # Undo put back the wave of before the command: a flip, crop or
+        # filter done on it since (a menu replaces the stack) was lost.
+        self.run_lines("w1[0][0][0] = 100")
+        self.assertEqual(self.first(), [100.0, 12.0])
+        flipped = ImageStack(np.asarray(self.w1.stack.data)[::-1].copy(), name="w1")
+        self.experiment.update_stack(self.w1.item_id, flipped, update_name=False)
+        output = self.run_lines("Undo")
+        self.assertIn("w1 was changed since; not undone.", output)
+        self.assertNotIn("Undid", output)
+        self.assertEqual(self.first(), [12.0, 100.0])
+        # Nor do steps of before the menu come back after a later command.
+        self.run_lines("w1 += 1", "Undo")
+        self.assertEqual(self.first(), [12.0, 100.0])
+        self.assertIn("Nothing to undo", self.run_lines("Undo"))
+
+    def test_undo_still_takes_back_its_own_steps_in_a_row(self) -> None:
+        self.run_lines("w1 += 1", "w1 *= 2", "Make/N=3 fresh = p")
+        self.assertEqual(self.first(), [2.0, 26.0])
+        self.assertIn("Undid", self.run_lines("Undo"))
+        self.assertEqual([i.name for i in self.experiment.items() if i.name == "fresh"], [])
+        self.run_lines("Undo")
+        self.assertEqual(self.first(), [1.0, 13.0])
+        self.run_lines("Undo")
+        self.assertEqual(self.first(), [0.0, 12.0])
+
+    def test_a_note_is_a_step_of_its_own(self) -> None:
+        # Undo after Note took back the command before it instead.
+        self.run_lines("w1[0][0][0] = 100", 'Note w1, "measured at 300 K"')
+        self.assertIn("measured at 300 K", self.run_lines("Print note(w1)"))
+        self.run_lines("Undo")
+        self.assertEqual(self.first()[0], 100.0)
+        self.assertNotIn("300 K", self.run_lines("Print note(w1)"))
+        self.run_lines('Note w1, "first"', 'Note w1, "second"', "Undo")
+        output = self.run_lines("Print note(w1)")
+        self.assertIn("first", output)
+        self.assertNotIn("second", output)
+        self.run_lines('Note root:, "of the folder"', "Undo")
+        self.assertEqual(self.experiment.get_folder("root").note, "")
+        self.assertEqual(self.first()[0], 100.0)
+
+    def test_concatenate_kills_a_wave_given_twice_once(self) -> None:
+        output = self.run_lines("Make/N=3 a = p", "Concatenate/KILL/O {a, a}, big")
+        self.assertNotIn("error", output)
+        self.assertEqual([i.name for i in self.experiment.items() if i.name in ("a", "big")], ["big"])
+        self.run_lines("Undo")
+        self.assertEqual([i.name for i in self.experiment.items() if i.name in ("a", "big")], ["a"])
+
+    def test_a_folder_made_in_python_is_a_step(self) -> None:
+        console = WaveConsole(self.session, mode="python")
+        stream = StringIO()
+        with redirect_stdout(stream), redirect_stderr(stream):
+            console.push("w1 *= 2")
+            console.push('NewDataFolder("scratch")')
+            console.push("Undo()")
+        self.assertEqual([f.name for f in self.experiment.folders() if f.name == "scratch"], [])
+        self.assertEqual(self.first(), [0.0, 24.0])
+
+
 class ConsoleErrorTests(_ConsoleCase):
     def test_an_error_is_printed_not_reported_as_unexpected(self) -> None:
         # Python's console gives errors to sys.excepthook where a program has
@@ -269,6 +334,30 @@ class ConsoleWindowTests(unittest.TestCase):
         again.input.setText("Make/O/N=3 ramp = p^2; Print ramp")
         again.execute_current()
         self.assertIn("ramp[0]= {0,1,4}", again.output.toPlainText())
+
+    def test_an_empty_line_ends_a_python_block(self) -> None:
+        app_settings().remove(CONSOLE_MODE_KEY)
+        self.addCleanup(app_settings().remove, CONSOLE_MODE_KEY)
+        experiment = Experiment()
+        item = experiment.add_stack(ImageStack(np.zeros((2, 2, 3)), name="cp"))
+        window = PythonConsoleWindow(PyAthinaSession(experiment))
+        self.addCleanup(dispose, window)
+
+        def typed(text: str) -> str:
+            window.input.setText(text)
+            window.execute_current()
+            return window.prompt_label.text()
+
+        self.assertEqual(typed(""), ">>>")
+        self.assertEqual(typed("for name in ('cp',): W(name)[0] = -1"), "...")
+        np.testing.assert_array_equal(np.asarray(item.stack.data)[0], 0.0)
+        history = list(window.history)
+        self.assertEqual(typed(""), ">>>")  # (it stayed "..." for good)
+        np.testing.assert_array_equal(np.asarray(item.stack.data)[0], -1.0)
+        self.assertEqual(window.history, history)
+        self.assertEqual(typed("print('hello')"), ">>>")
+        self.assertIn("hello", window.output.toPlainText())
+        self.assertNotIn("SyntaxError", window.output.toPlainText())
 
 
 class ConsoleGuideTests(unittest.TestCase):

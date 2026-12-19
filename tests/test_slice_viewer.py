@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 import pyqtgraph as pg
 
 from pyathina.analysis import get_analysis_metadata
+from pyathina.formatting import compact_number
 from pyathina.image_frame import image_frame
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.info_cursor import InfoBar
@@ -538,6 +539,103 @@ class SliceViewerTests(MainWindowTestCase):
         np.testing.assert_allclose(viewer.line_points()[1], (KX[6], KY[6]))
         self.assertAlmostEqual(viewer.panel.line.curve.getData()[0][-1], np.hypot(KX[6] - KX[2], KY[6] - KY[1]) + np.hypot(KX[10] - KX[6], KY[4] - KY[6]))
 
+    def test_names_stay_with_their_points_and_end_with_their_path(self) -> None:
+        viewer = self.view(band_map())
+        self.place(viewer)
+        view = viewer.views["z"]
+        points = [(KX[2], KY[1]), (KX[6], KY[1]), (KX[10], KY[6])]
+        labels = lambda: [(label.toPlainText(), round(label.pos().x(), 6)) for label in viewer._path_labels]
+        viewer.draw_path("z", points)
+        viewer.panel.edit_names.setText("M Γ K")
+        # A point added on the second segment (the names moved to others).
+        roi = viewer.line_roi
+        roi.segmentClicked(roi.segments[1], pos=roi.segments[1].mapFromParent(QPointF(KX[8], 0.5 * (KY[1] + KY[6]))))
+        self.assertEqual(len(viewer.line_points()), 4)
+        self.assertEqual(labels(), [("M", round(KX[2], 6)), ("Γ", round(KX[6], 6)), ("?", round(viewer.line_points()[2][0], 6)), ("K", round(KX[10], 6))])
+        self.assertEqual(viewer.panel.edit_names.text().split(), ["M", "Γ", "?", "K"])
+        # And removed again.
+        roi.removeHandle(roi.getHandles()[2])
+        self.assertEqual(labels(), [("M", round(KX[2], 6)), ("Γ", round(KX[6], 6)), ("K", round(KX[10], 6))])
+        self.assertEqual(viewer.profile_data("line")["geometry"]["point_names"], ["M", "Γ", "K"])
+        # A removed path takes its names along: the next line is plain.
+        viewer.remove_drawn("line")
+        self.assertEqual((viewer.path_names, viewer.panel.edit_names.text()), ([], ""))
+        viewer.draw_line("z", (KX[1], KY[2]), (KX[9], KY[2]))
+        self.assertEqual(viewer._path_labels, [])
+        self.assertNotIn("point_names", viewer.profile_data("line")["geometry"])
+        self.assertFalse(viewer.panel.plane_plot.getAxis("bottom")._tickLevels)
+        # So does a line dragged over a named path.
+        viewer.draw_path("z", points)
+        viewer.panel.edit_names.setText("M Γ K")
+        viewer.draw_line("z", (KX[1], KY[2]), (KX[9], KY[2]))
+        self.assertEqual((viewer.path_names, viewer._path_labels), ([], []))
+
+    def test_points_left_and_clicked_twice(self) -> None:
+        viewer = self.view(band_map())
+        self.place(viewer)
+        view = viewer.views["z"]
+        # Draw path left by its button: its points are not part of the next.
+        viewer.btn_line.click()
+        for point in ((KX[1], KY[1]), (KX[3], KY[1]), (KX[3], KY[3])):
+            view.path_clicked.emit(view, QPointF(*point), False)
+        viewer.btn_line.click()
+        viewer.btn_line.click()
+        for point in ((KX[6], KY[5]), (KX[9], KY[7])):
+            view.path_clicked.emit(view, QPointF(*point), False)
+        QTest.keyClick(view.graphics, Qt.Key.Key_Return)
+        np.testing.assert_allclose(viewer.line_points(), [(KX[6], KY[5]), (KX[9], KY[7])])
+        # Two clicks at one place are one point: no path without length
+        # (Save failed on it), no point too many at the end.
+        viewer.remove_drawn("line")
+        viewer.btn_line.setChecked(True)
+        view.path_clicked.emit(view, QPointF(KX[4], KY[4]), False)
+        view.path_clicked.emit(view, QPointF(KX[4], KY[4]), False)
+        self.assertIsNone(viewer.line_roi)
+        self.assertNotIn("line", [key for key, _text in viewer.profile_entries()])
+        view.path_clicked.emit(view, QPointF(KX[8], KY[4]), False)
+        view.path_clicked.emit(view, QPointF(KX[8], KY[4]), False)
+        QTest.keyClick(view.graphics, Qt.Key.Key_Return)
+        np.testing.assert_allclose(viewer.line_points(), [(KX[4], KY[4]), (KX[8], KY[4])])
+        self.assertIn("line", [key for key, _text in viewer.profile_entries()])
+
+    def test_a_click_the_path_took_leaves_the_cuts(self) -> None:
+        viewer = self.view(band_map())
+        self.place(viewer)
+        view = viewer.views["z"]
+        moved, menus = [], []
+        view.clicked.connect(lambda *args: moved.append(args))
+        view.menu_wanted.disconnect()  # the menu itself would wait for a choice
+        view.menu_wanted.connect(lambda *args: menus.append(args))
+
+        class Click:
+            def __init__(self, button, accepted):
+                self._button, self._accepted = button, accepted
+            def button(self): return self._button
+            def isAccepted(self): return self._accepted
+            def accept(self): self._accepted = True
+            def double(self): return False
+            def scenePos(self): return view.box.sceneBoundingRect().center()
+            def screenPos(self): return QPointF(10.0, 10.0)
+
+        for button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            view._mouse_clicked(Click(button, True))
+        self.assertEqual((moved, menus), ([], []))
+        for button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            view._mouse_clicked(Click(button, False))
+        self.assertEqual((len(moved), len(menus)), (1, 1))
+
+    def test_under_the_mouse_reads_what_the_picture_shows(self) -> None:
+        stack = band_map()
+        viewer = self.view(stack)
+        self.place(viewer)
+        viewer.spin_average.setValue(3)
+        view = viewer.views["z"]
+        layer = viewer.indices["z"]
+        viewer._view_hovered(view, QPointF(KX[5], KY[4]))
+        mean = float(np.asarray(stack.data)[layer - 1 : layer + 2, 4, 5].mean())
+        self.assertAlmostEqual(float(view.values[4, 5]), mean)
+        self.assertTrue(viewer.readout.text().endswith(f"value {compact_number(mean, 6)}"), viewer.readout.text())
+
     def test_a_level_line_runs_along_its_axis(self) -> None:
         viewer = self.view(band_map())
         self.place(viewer)
@@ -719,6 +817,13 @@ class SliceViewerTests(MainWindowTestCase):
         shown = viewer.stack
         viewer.refresh_source()
         self.assertIs(viewer.stack, shown)
+        # A profile saved from it says which chunk it is of.
+        viewer.btn_profiles.click()
+        before = {item.item_id for item in self.window.experiment.items()}
+        viewer.save_profile("cross:z")
+        (saved,) = [i for i in self.window.experiment.items() if i.item_id not in before]
+        parameters = get_analysis_metadata(saved)["parameters"]
+        self.assertEqual((parameters["chunk"], parameters["chunk_value"]), (2, 2.0))
 
     def test_complex_data_show_their_magnitude(self) -> None:
         stack = ImageStack.from_xarray(band_map().data_array * 1j, name="wave")

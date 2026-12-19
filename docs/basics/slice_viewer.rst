@@ -114,7 +114,8 @@ Steps
    points one after the other; double-click the last, or press **Return**. Its
    profile and plane run along the whole path, with a mark at each point. Type
    names for the points above the graphs, with spaces between them
-   (:doc:`../how_to_band_maps`).
+   (:doc:`../how_to_band_maps`). A point added on a segment afterwards is named
+   ``?`` until you type its name; the other names stay with their points.
 4. Move the cuts as usual: every curve follows. Drag a colored mark in the
    column to move its cut.
 5. Choose a profile under **Save**.

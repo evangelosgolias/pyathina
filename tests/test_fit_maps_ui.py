@@ -371,5 +371,59 @@ class AppTests(MainWindowTestCase):
         self.assertEqual(seen, [(second, 2)])
 
 
+class ZScaleTests(MainWindowTestCase):
+    """Fit maps from a Z profile with a Z scale of its own: the maps were
+    fitted on the stack's unscaled energies, with the lines held where the
+    window found them on the scaled ones (areas 10 % low for 0.5 eV; a
+    stack in layer numbers was refused). Hunt of 19 Dec."""
+
+    def test_the_maps_use_the_energies_the_window_fitted_on(self) -> None:
+        energies = np.linspace(700.0, 720.0, 41)
+        heights = np.array([[100.0, 200.0], [300.0, 400.0]])
+        data = np.empty((41, 2, 2))
+        for row in range(2):
+            for column in range(2):
+                data[:, row, column] = pf.gaussian(energies, 710.0, heights[row, column], 2.0) + 50.0
+        # The area of a Gaussian: height × width × √(π / 4 ln 2).
+        exact = heights * 2.0 * np.sqrt(np.pi / (4.0 * np.log(2.0)))
+        window = self.window
+        array = xr.DataArray(data, dims=("z", "y", "x"), coords={"z": np.arange(41.0), "y": np.arange(2.0), "x": np.arange(2.0)})
+        item_id = window.add_stack_to_experiment(ImageStack.from_xarray(array, name="scan"))  # layer numbers
+        window.display_experiment_item(item_id)
+        display = window.stack_display_windows[item_id]
+        window._set_active_window(item_id, display)
+        display.show_roi(True)
+        display.viewer.set_roi(0.0, 0.0, 1.0, 1.0)
+        window.plot_z_profile()
+        z_profile = window.z_profile_window
+        z_profile.set_z_display_scale(start=700.0, step=0.5)  # the true energies
+        window._maybe_set_1d_operations_target(z_profile)
+        window.open_peak_fit()
+        fit = window.peak_fit_windows[-1]
+        fit.set_background("constant")
+        component = fit.add_component("gaussian")
+        component.position.value, component.height.value, component.fwhm_g.value = 710.2, 200.0, 2.2
+        fit.range_region.setRegion((702.0, 718.0))
+        fit.run_fit()
+        self.assertAlmostEqual(fit.result.model.components[0].position.value, 710.0, places=3)
+        np.testing.assert_allclose(window._fit_map_energies(fit, window.experiment.get(item_id)), energies)
+        choice = FitMapsChoice(item_id, fm.FitMapOptions(leave_out=0.0), ("area", "residual"), "maps")
+        before = {folder.folder_id for folder in window.experiment.folders("root")}
+        with patch.object(FitMapsDialog, "exec", return_value=QDialog.DialogCode.Accepted), patch.object(
+            FitMapsDialog, "choice", return_value=choice
+        ), patch.object(QMessageBox, "information") as said:
+            fit.btn_fit_maps.click()
+        self.assertFalse(said.called, said.call_args)  # it was refused: no energies in the range
+        end, new = time.monotonic() + 30.0, []
+        while time.monotonic() < end and not new:
+            QApplication.processEvents()
+            time.sleep(0.01)
+            new = [folder for folder in window.experiment.folders("root") if folder.folder_id not in before]
+        saved = {item.name: item for item in window.experiment.items(new[0].folder_id)}
+        area = next(item for name, item in saved.items() if name.endswith("area")).stack.data[0]
+        np.testing.assert_allclose(area, exact, rtol=1e-5)
+        np.testing.assert_allclose(saved["residual"].stack.data[0], 0.0, atol=1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()

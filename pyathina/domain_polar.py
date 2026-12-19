@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.experiment import ExperimentItem
+from pyathina.export_dialogs import csv_destination
 from pyathina.theme import apply_plot_theme
 from pyathina.window_titles import OwnTitle
 
@@ -414,9 +415,9 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
         )
         if not path:
             return
-        destination = Path(path).expanduser()
-        if destination.suffix.lower() != ".csv":
-            destination = destination.with_suffix(".csv")
+        destination = csv_destination(self, path)
+        if destination is None:
+            return
         values = np.column_stack(
             (
                 self.profile.base_theta_degrees,

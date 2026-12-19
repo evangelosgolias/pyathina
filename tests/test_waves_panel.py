@@ -20,7 +20,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox
 
 from pyathina import waves_dialogs as wd
 from pyathina.experiment import Experiment
@@ -458,6 +458,17 @@ class WaveDialogTests(MainWindowTestCase):
             compose.do_it()
         np.testing.assert_array_equal(np.asarray(self.item("x").stack.data)[0, 0], [0, 1, 2])
         np.testing.assert_array_equal(np.asarray(self.item("John's sample").stack.data)[0, 0], [1, 2, 3])
+        # Inserted from the Wave menu it stands in brackets: $"…" + 2 read
+        # as a string joined to a number.
+        menu = QMenu()
+        compose._fill_menu(menu, "Wave")
+        compose.cmb_destination.setCurrentText("'x'")
+        compose.edit_expression.clear()
+        next(action for action in menu.actions() if action.text() == "John's sample").trigger()
+        compose.edit_expression.insert(" + 2")
+        self.assertEqual(compose.edit_expression.text(), "($\"John's sample\") + 2")
+        compose.do_it()
+        np.testing.assert_array_equal(np.asarray(self.item("x").stack.data)[0, 0], [3, 4, 5])
 
     def test_waves_in_another_folder_get_their_path(self) -> None:
         folder = self.window.experiment.create_folder("Sample A")

@@ -65,6 +65,27 @@ class CopyValuesTests(unittest.TestCase):
         self.assertIn("values as text", window.btn_copy_figure.toolTip())
 
 
+class CopyComplexValuesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_real_and_imaginary_are_both_copied(self) -> None:
+        # Two curves are drawn in that view: the text held the real one only.
+        from pyathina.profileviewer import SavedProfileWindow
+
+        window = SavedProfileWindow("id", "wave", np.arange(3.0), np.array([1 + 2j, 3 + 4j, 5 + 6j]), x_label="k", y_label="Signal", profile_type="line", source_name="wave")
+        self.addCleanup(window.deleteLater)
+        window.set_curve_view("real_imaginary")
+        self.assertTrue(window.copy_profile_values())
+        rows = [line.split("\t") for line in QApplication.clipboard().text().splitlines()]
+        self.assertEqual(rows[0], ["k", "Signal", "Signal (imaginary)"])
+        self.assertEqual([[float(v) for v in row] for row in rows[1:]], [[0, 1, 2], [1, 3, 4], [2, 5, 6]])
+        window.set_curve_view("magnitude")
+        window.copy_profile_values()
+        self.assertEqual(QApplication.clipboard().text().splitlines()[0].split("\t"), ["k", "Signal"])
+
+
 class TakeFromBrowseExperimentTests(MainWindowTestCase):
     def test_copy_to_current_folder(self) -> None:
         source = Experiment()

@@ -25,7 +25,8 @@ stack.
    sharpened along the energy.
 3. Set **Smooth first**: a box of that many pixels, run that many times, along
    the method's axes. Derivatives amplify noise; without smoothing the result
-   is mostly noise. Two or three passes come near a Gaussian.
+   is mostly noise. Two or three passes come near a Gaussian. A box of an even
+   number of pixels is centred too (its two end pixels count half).
 4. For a curvature, set the **Curvature factor**: ``C₀`` is this factor times
    the largest squared slope. A small factor gives sharp lines and more noise;
    a large one comes near the second derivative.
@@ -116,8 +117,12 @@ Good to know
 * Each point of the result is looked up at the angle (and photon energy) it
   came from, linearly between the measured values. Outside them it is empty.
 * Intensities are not rescaled for the change of the axes (no Jacobian).
-* An angle axis counts in degrees unless its unit says ``rad``. Set units and
-  scaling with **Data > Change Scaling…**.
+* An angle axis counts in degrees unless its unit says ``rad``; **normal
+  emission** is typed in degrees either way. An energy axis in ``meV`` or
+  ``keV`` is read as such. Set units and scaling with **Data > Change
+  Scaling…**.
+* With two angles the k axes cover what was measured at every energy, the
+  lowest included.
 * kz needs binding energies or E − E_F: a kinetic energy alone does not say
   which state an electron came from when the photon energy changes.
 * 4D data are not converted: extract the chunk first. The history of the

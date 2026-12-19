@@ -125,6 +125,59 @@ class TwoAxesTests(unittest.TestCase):
             np.testing.assert_allclose(of_theta.x_coords[[0, -1]], root * np.array([u1.min(), u1.max()]))
             np.testing.assert_allclose(of_theta.y_coords[[0, -1]], root * np.array([u2.min(), u2.max()]))
 
+    def test_all_that_was_measured_is_on_the_axes(self) -> None:
+        # Angles on one side of normal emission: the lowest energy holds the
+        # smallest k. (Both ends came from the highest energy: 23 % of a
+        # 60 eV row was cut off.)
+        theta = np.linspace(20.0, 50.0, 31)
+        tilt = np.linspace(5.0, 20.0, 16)
+        energy = np.linspace(60.0, 100.0, 5)
+        values = np.ones((5, 16, 31))
+        for geometry in ("tilt", "deflector"):
+            settings = KSettings("z", "x", second="angle", second_axis="y", geometry=geometry)
+            result = convert(stack_of(values, x=theta, y=tilt, z=energy), settings)
+            a, b = np.meshgrid(np.radians(theta), np.radians(tilt))
+            if geometry == "tilt":
+                u1, u2 = np.sin(a), np.cos(a) * np.sin(b)
+            else:
+                eta = np.hypot(a, b)
+                u1, u2 = a * np.sin(eta) / eta, b * np.sin(eta) / eta
+            low, high = K_PER_ROOT_EV * np.sqrt(60.0), K_PER_ROOT_EV * np.sqrt(100.0)
+            with self.subTest(geometry=geometry):
+                np.testing.assert_allclose(result.x_coords[[0, -1]], [low * u1.min(), high * u1.max()])
+                np.testing.assert_allclose(result.y_coords[[0, -1]], [low * u2.min(), high * u2.max()])
+                # The 60 eV row has values below the smallest k of 100 eV.
+                below = result.x_coords < high * u1.min()
+                self.assertTrue(below.any() and np.isfinite(result.data[0][:, below]).any())
+
+    def test_energy_axes_in_mev_and_normal_emission_on_a_radian_axis(self) -> None:
+        theta = np.linspace(-15.0, 15.0, 31)
+        values = np.ones((4, 2, 31))
+        in_ev = stack_of(values, x=theta, y=np.arange(2.0), z=np.linspace(-0.010, 0.005, 4))
+        in_mev = stack_of(values, x=theta, y=np.arange(2.0), z=np.linspace(-10.0, 5.0, 4), units=("deg", "", "meV"))
+        settings = KSettings("z", "x", energy_kind="fermi", photon_energy=21.2, work_function=4.5)
+        expected = K_PER_ROOT_EV * np.sqrt(21.2 - 4.5 + 0.005) * np.sin(np.radians(15.0))
+        for stack in (in_ev, in_mev):  # meV were read as eV: kinetic energies 6.7 to 21.7 eV
+            np.testing.assert_allclose(convert(stack, settings).x_coords[[0, -1]], [-expected, expected])
+            np.testing.assert_allclose(k_extent(stack, settings)["kinetic_eV"], (16.69, 16.705))
+        # Normal emission is asked in degrees, also of an axis in radians
+        # (0.5° was taken off as 0.5 rad).
+        in_rad = stack_of(values, x=np.radians(theta), y=np.arange(2.0), z=np.linspace(40.0, 44.0, 4), units=("rad", "", "eV"))
+        in_deg = stack_of(values, x=theta, y=np.arange(2.0), z=np.linspace(40.0, 44.0, 4))
+        shifted = KSettings("z", "x", angle_zero=0.5)
+        np.testing.assert_allclose(convert(in_rad, shifted).x_coords, convert(in_deg, shifted).x_coords)
+        np.testing.assert_allclose(k_extent(in_rad, shifted)["angles_deg"], (-15.5, 14.5))
+
+    def test_layers_of_k_drop_the_names_of_the_source_layers(self) -> None:
+        tilt = np.linspace(-10.0, 10.0, 5)
+        values = np.ones((5, 4, 31))
+        stack = stack_of(values, x=THETA, y=np.linspace(40.0, 43.0, 4), z=tilt, units=("deg", "eV", "deg"))
+        stack.data_array.attrs["elmitec_image_metadata"] = [{"file": f"scan_{i}.dat"} for i in range(5)]
+        along_layers = convert(stack, KSettings("y", "x", second="angle", second_axis="z"))
+        self.assertNotIn("elmitec_image_metadata", along_layers.data_array.attrs)
+        in_the_image = convert(stack, KSettings("y", "x"))  # the layers stay what they were
+        self.assertEqual(in_the_image.data_array.attrs["elmitec_image_metadata"][0], {"file": "scan_0.dat"})
+
     def test_a_da30_map_reaches_about_one_inverse_angstrom(self) -> None:
         # The user's map (2026-12-19): ThetaX −18.4° to 18.6°, ThetaY ±15°,
         # 62.4 to 66.1 eV kinetic: k to about ±1.3 and ±1.07 1/Å.

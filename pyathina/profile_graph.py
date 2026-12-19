@@ -162,6 +162,12 @@ class ProfileGraphMixin(OwnTitle):
         scales = [float(plot.getAxis(name).scale) for name in ("bottom", "left")]
         labels = [str(plot.getAxis(name).labelText or default) for name, default in (("bottom", "x"), ("left", "y"))]
         columns = [(labels[0], np.asarray(x) * scales[0]), (labels[1], np.asarray(y) * scales[1])]
+        # A complex profile shown as Real + imaginary draws two curves.
+        imaginary = getattr(self, "curve_imaginary", None)
+        if imaginary is not None and imaginary.isVisible():
+            _x, values = imaginary.getData()
+            if values is not None:
+                columns.append((f"{labels[1]} (imaginary)", np.asarray(values) * scales[1]))
         for name, other_x, other_y in extra:
             columns += [(f"{name} {labels[0]}", np.asarray(other_x) * scales[0]), (str(name), np.asarray(other_y) * scales[1])]
         rows = ["\t".join(name.replace("\t", " ") for name, _values in columns)]

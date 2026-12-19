@@ -37,7 +37,7 @@ import numpy as np
 import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
-from pyathina.experiment import ExperimentFolder, ExperimentItem
+from pyathina.experiment import USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem
 from pyathina.image_operations import (
     apply_image_filter,
     average_stack,
@@ -405,6 +405,11 @@ class WaveConsole(code.InteractiveConsole):
         self._accessed: list[str] = []
         self._transaction: list[tuple] = []
         self._undo_stack: list[list[tuple]] = []
+        # What each wave looked like when the console last left it, and how
+        # often something else changed it in between: Undo puts back only
+        # what no menu or window has worked on since.
+        self._known: dict[str, object] = {}
+        self._generation: dict[str, int] = {}
         self._command_text = ""
         self._helpers: dict[str, Callable] = {}
         namespace = WaveNamespace(self)
@@ -504,6 +509,7 @@ class WaveConsole(code.InteractiveConsole):
             if self._transaction:
                 self._undo_stack.append(self._transaction)
                 del self._undo_stack[:-UNDO_DEPTH]
+                self._remember_waves(self._transaction)
             self._transaction = []
             self._cache.clear()
 
@@ -585,8 +591,33 @@ class WaveConsole(code.InteractiveConsole):
         self._add(data, key)
         return True
 
+    def _remember_waves(self, transaction: list[tuple]) -> None:
+        for entry in transaction:
+            if entry[0] in ("replace", "add"):
+                item = self.experiment.get(entry[1])
+                if item is not None:
+                    self._known[item.item_id] = item.change_signature()
+
+    def _changed_elsewhere(self, item: ExperimentItem) -> bool:
+        """Something other than the console changed the wave since the
+        console last left it."""
+        known = self._known.get(item.item_id)
+        return known is not None and item.change_signature() != known
+
+    def forget_undo(self) -> None:
+        """Another experiment was opened: nothing of the one before can be
+        taken back into it."""
+        self._undo_stack.clear()
+        self._known.clear()
+        self._generation.clear()
+        self._cache.clear()
+
     def _replace(self, item: ExperimentItem, data) -> None:
         previous = item.full_stack if item.full_stack is not None else item.profile
+        if self._changed_elsewhere(item):
+            # The steps before this one are of a wave that no longer is.
+            self._generation[item.item_id] = self._generation.get(item.item_id, 0) + 1
+            self._known.pop(item.item_id, None)
         self.session.replace(
             item,
             data,
@@ -594,7 +625,7 @@ class WaveConsole(code.InteractiveConsole):
             operation=CONSOLE_OPERATION,
             parameters=self._parameters(),
         )
-        self._transaction.append(("replace", item.item_id, previous))
+        self._transaction.append(("replace", item.item_id, previous, self._generation.get(item.item_id, 0)))
         self._cache.pop(item.item_id, None)
 
     def _add(self, data, name: str) -> ExperimentItem:
@@ -866,6 +897,7 @@ class WaveConsole(code.InteractiveConsole):
         def NewDataFolder(name):
             """NewDataFolder("name"): create a folder in the current folder."""
             folder = console.experiment.create_folder(str(name))
+            console._transaction.append(("folder_add", folder.folder_id))
             console.session._notify_changed(None)
             return console.experiment.folder_path(folder.folder_id)
 
@@ -948,10 +980,18 @@ class WaveConsole(code.InteractiveConsole):
     # ----------------------------------------------------------------- undo
     def _undo(self, transaction: list[tuple]) -> None:
         session = self.session
+        kept: list[str] = []  # changed by a menu or window since: left alone
         for entry in reversed(transaction):
             kind = entry[0]
+            if kind in ("replace", "add"):
+                item = self.experiment.get(entry[1])
+                stale = kind == "replace" and item is not None and entry[3] != self._generation.get(item.item_id, 0)
+                if item is not None and (stale or self._changed_elsewhere(item)):
+                    if item.name not in kept:
+                        kept.append(item.name)
+                    continue
             if kind == "replace":
-                _, item_id, previous = entry
+                _, item_id, previous, _generation = entry
                 item = self.experiment.get(item_id)
                 if item is None:
                     continue
@@ -962,6 +1002,21 @@ class WaveConsole(code.InteractiveConsole):
                 else:
                     item.profile = previous
                 session._notify_changed(item)
+                self._known[item_id] = item.change_signature()
+            elif kind == "note":
+                _, item_id, note = entry
+                item = self.experiment.get(item_id)
+                if item is not None:
+                    if note is None:
+                        item.metadata.pop(USER_NOTE_METADATA_KEY, None)
+                    else:
+                        item.metadata[USER_NOTE_METADATA_KEY] = note
+                    session._notify_changed(item)
+            elif kind == "folder_note":
+                _, folder_id, note = entry
+                if self.experiment.get_folder(folder_id) is not None:
+                    self.experiment.set_folder_note(folder_id, note)
+                    session._notify_changed(None)
             elif kind == "add":
                 if self.experiment.get(entry[1]) is not None:
                     session.remove(entry[1])
@@ -996,13 +1051,19 @@ class WaveConsole(code.InteractiveConsole):
                 if self.experiment.get_folder(current) is not None:
                     self.experiment.set_current_folder(current)
                 session._notify_changed(None)
-        print(f"Undid: {self._describe(transaction)}")
+        for name in kept:
+            print(f"{name} was changed since; not undone.")
+        if not kept or len(kept) < len({entry[1] for entry in transaction if entry[0] in ("replace", "add")}) or any(
+            entry[0] not in ("replace", "add") for entry in transaction
+        ):
+            print(f"Undid: {self._describe(transaction)}")
 
     def _describe(self, transaction: list[tuple]) -> str:
         names = []
         for entry in transaction:
             if entry[0].startswith("folder"):
-                names.append("data folders")
+                if "data folders" not in names:
+                    names.append("data folders")
                 continue
             item = entry[1] if isinstance(entry[1], ExperimentItem) else self.experiment.get(entry[1])
             if item is not None and item.name not in names:

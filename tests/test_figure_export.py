@@ -182,6 +182,18 @@ class ExportGraphicsTests(MainWindowTestCase):
         display.chk_lock_levels.setChecked(True)
         return display
 
+    def test_a_size_too_large_is_refused_in_words(self) -> None:
+        # A long thin image at a width with a digit too many: Qt's 32-bit
+        # sizes overflowed ("argument 2 overflowed").
+        display = self._display(np.ones((1, 4000, 2)))
+        before = self._state(display)
+        for name in ("SVG", "PDF", "PNG"):
+            with self.subTest(format=name), self.assertRaisesRegex(ValueError, "too large"):
+                display.write_figure(
+                    self.directory / f"huge.{name.lower()}", FigureSettings(format=name, width_pt=99999 * CM, dpi=300)
+                )
+            self.assertEqual(self._state(display), before)
+
     @staticmethod
     def _checkerboard(rows=60, columns=80):
         y, x = np.mgrid[0:rows, 0:columns]

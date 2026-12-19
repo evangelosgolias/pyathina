@@ -64,6 +64,24 @@ class CommandPaletteTests(_WindowTest):
         item = dialog.results.item(0)
         self.assertTrue(item.flags() & Qt.ItemFlag.ItemIsEnabled)
 
+    def test_enter_in_the_list_runs_and_does_not_pin(self) -> None:
+        commands = [UserCommand("tasks", "Show background tasks", lambda: None, "Workspace")]
+        dialog = CommandPaletteDialog(commands, set(), [])
+        self.addCleanup(dispose, dialog)
+        ran = []
+        dialog.command_triggered.connect(ran.append)
+        dialog.show()
+        dialog.results.setCurrentRow(0)
+        dialog.results.setFocus()
+        # Enter presses the dialog's default button: it was Pin.
+        self.assertTrue(dialog.btn_run.isDefault())
+        self.assertFalse(dialog.btn_pin.autoDefault())
+        QTest.keyClick(dialog.results, Qt.Key.Key_Return)
+        self.assertEqual((ran, dialog.chosen_command, dialog._favorites), (["tasks"], "tasks", set()))
+        # From the search field Enter reaches Run twice; the command runs once.
+        dialog._run()
+        self.assertEqual(ran, ["tasks"])
+
     def test_command_runs_after_the_palette_closes_in_its_context(self) -> None:
         selected = self.add("selected")
         active = self.add("front image")

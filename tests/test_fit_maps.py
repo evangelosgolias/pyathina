@@ -177,3 +177,44 @@ class FitMapTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmptyPointsTests(unittest.TestCase):
+    """Heights and background free are solved for all pixels at once: one
+    NaN among a pixel's energies made all its maps NaN, a layer of NaN made
+    every pixel NaN, and the count said all were fitted (hunt of 19 Dec)."""
+
+    def setUp(self) -> None:
+        self.x = np.linspace(700.0, 720.0, 41)
+        self.heights = (100.0, 200.0, 300.0, 400.0)
+        self.stack = np.empty((self.x.size, 2, 2))
+        for index, height in enumerate(self.heights):
+            self.stack[:, index // 2, index % 2] = pf.gaussian(self.x, 710.0, height, 2.0) + 50.0 + 0.5 * (self.x - 700.0)
+        model = pf.FitModel(background="linear", fit_range=(700.0, 720.0))
+        model.components = [
+            pf.Component(name="A", shape="gaussian", position=pf.Parameter(710.0), height=pf.Parameter(100.0), fwhm_g=pf.Parameter(2.0))
+        ]
+        self.model = pf.fit_model(model, self.x, self.stack[:, 0, 0]).model
+        # The area of a Gaussian of height h and width w: h w √(π / 4 ln 2).
+        self.areas = np.array(self.heights) * 2.0 * np.sqrt(np.pi / (4.0 * np.log(2.0)))
+
+    def test_a_pixel_missing_one_energy_is_fitted_from_the_others(self) -> None:
+        self.stack[3, 0, 1] = np.nan
+        maps = fm.fit_maps(self.model, self.x, self.stack, fm.FitMapOptions())
+        self.assertTrue(maps.linear)
+        np.testing.assert_allclose(maps.maps["A area"].ravel(), self.areas, rtol=1e-6)
+        self.assertEqual(maps.failed, 0)
+        self.assertTrue(np.all(np.isfinite(maps.maps["residual"])))
+
+    def test_a_layer_without_values_leaves_the_other_layers_to_fit(self) -> None:
+        self.stack[3] = np.nan
+        maps = fm.fit_maps(self.model, self.x, self.stack, fm.FitMapOptions())
+        np.testing.assert_allclose(maps.maps["A area"].ravel(), self.areas, rtol=1e-6)
+
+    def test_too_few_points_left_are_counted_not_called_fitted(self) -> None:
+        self.stack[2:, 1, 1] = np.nan  # two energies left in one pixel
+        maps = fm.fit_maps(self.model, self.x, self.stack, fm.FitMapOptions())
+        self.assertEqual(maps.failed, 1)
+        self.assertTrue(np.isnan(maps.maps["A area"][1, 1]))
+        self.assertTrue(np.isnan(maps.maps["A position"][1, 1]) if "A position" in maps.maps else True)
+        np.testing.assert_allclose(maps.maps["A area"].ravel()[:3], self.areas[:3], rtol=1e-6)

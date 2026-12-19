@@ -179,6 +179,44 @@ class BandToolsTests(MainWindowTestCase):
         # The scan itself stays in angles.
         self.assertEqual(self.window.experiment.get(self.item_id).stack.axis_units("x"), "deg")
 
+    def test_the_preview_has_rows_up_and_complex_data_are_refused_in_words(self) -> None:
+        # A flat band (the same in every column) must preview as a level line.
+        dialog = SharpenDialog(parabola_map(), 2)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.image.axisOrder, "row-major")
+        dialog.cmb_along.setCurrentIndex(2)  # along the energy: the plane is energy × kx
+        dialog.update_preview()
+        self.assertEqual(dialog.image.image.shape, (9, 8))
+        self.assertAlmostEqual(dialog.image.boundingRect().width(), 8.0)  # kx across
+        # Convert Angles to k of complex data: said before the dialog, once.
+        self.show(ImageStack(np.ones((3, 4, 5)) * (1 + 1j), name="obj"))
+        said = []
+        with patch.object(QMessageBox, "information", lambda *args: said.append(args[2])), patch.object(
+            KConversionDialog, "exec", side_effect=AssertionError("the dialog must not open")
+        ):
+            self.window.run_command("convert_angles_to_k")
+        self.assertEqual(len(said), 1)
+        self.assertIn("Extract", said[0])
+
+    def test_empty_datasets_and_failed_opens_are_said_in_words(self) -> None:
+        # A wave without points (the console can make one).
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((0, 4, 5)), name="w7"))
+        said = []
+        with patch.object(QMessageBox, "information", lambda *args: said.append(args[2])):
+            self.window.show_data_editor(item_id)
+        self.assertEqual(said, ["w7 has no points to edit."])
+        self.assertNotIn(item_id, self.window._data_editors)
+        self.window.workspace.select_dataset_ids([item_id]) if hasattr(self.window.workspace, "select_dataset_ids") else None
+        # A file that cannot be opened: the status bar stops saying "Opening …".
+        import tempfile
+        from pathlib import Path
+
+        broken = Path(tempfile.mkdtemp()) / "broken.h5"
+        broken.write_bytes(b"not an experiment")
+        with patch.object(QMessageBox, "critical", lambda *args: None):
+            self.window._browse_experiment_path(broken)
+        self.assertEqual(self.window.statusBar().currentMessage(), "")
+
     def test_the_menus_hold_the_two_commands(self) -> None:
         texts = lambda menu: [action.text().split("\t")[0] for action in menu.actions()]  # noqa: E731
         self.assertIn("Convert Angles to k…", texts(self.window.subject_menus["Data"]))

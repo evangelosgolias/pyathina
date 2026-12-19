@@ -910,8 +910,8 @@ class KillWavesDialog(WaveCommandDialog):
         self.waves = WaveList(self.context)
         layout.addWidget(self.waves, 1)
         hint = QLabel(
-            "Removes the waves (datasets) and their windows; the console's "
-            "Undo (⌘Z there) brings them back."
+            "Removes the waves (datasets) and their windows; typing Undo in "
+            "the console brings them back."
         )
         hint.setWordWrap(True)
         set_label_role(hint, "hint")
@@ -1050,7 +1050,9 @@ class ComposeExpressionDialog(WaveCommandDialog):
                 action.setToolTip(tip)
         elif kind == "Wave":
             for item in self._waves():
-                self._add_insert(menu, item.name, wave_ref(self.context.runtime, item))
+                ref = wave_ref(self.context.runtime, item)
+                # $"name" before + would read as a string joined to a number.
+                self._add_insert(menu, item.name, f"({ref})" if ref.startswith("$") else ref)
         elif kind == "Variable":
             for name in self._variables(strings=False) + self._variables(strings=True):
                 self._add_insert(menu, name, name)

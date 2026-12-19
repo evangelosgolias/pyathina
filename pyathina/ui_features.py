@@ -543,6 +543,10 @@ class CommandPaletteDialog(QDialog):
         button_row = QHBoxLayout()
         self.btn_pin = QPushButton("Pin")
         self.btn_run = QPushButton("Run")
+        # Enter runs, wherever the keys are (in the list it pinned: Pin was
+        # the first button, and so the one Enter pressed).
+        self.btn_pin.setAutoDefault(False)
+        self.btn_run.setDefault(True)
         button_row.addWidget(self.btn_pin)
         button_row.addStretch()
         button_row.addWidget(self.btn_run)
@@ -615,8 +619,8 @@ class CommandPaletteDialog(QDialog):
 
     def _run(self) -> None:
         command_id = self._selected_id()
-        if command_id is None:
-            return
+        if command_id is None or self.chosen_command is not None:
+            return  # (Enter in the search field also presses Run)
         # The window runs it after the palette closes (see chosen_command).
         self.chosen_command = command_id
         self.command_triggered.emit(command_id)

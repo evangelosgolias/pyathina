@@ -52,6 +52,7 @@ from pyathina.analysis import (
 )
 from pyathina.color_wheel import lut_colors, wheel_values
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.export_dialogs import csv_destination
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
@@ -500,9 +501,9 @@ def _csv_destination(parent, title: str, name: str) -> Path | None:
     )
     if not path:
         return None
-    destination = Path(path).expanduser()
-    if destination.suffix.lower() != ".csv":
-        destination = destination.with_suffix(".csv")
+    destination = csv_destination(parent, path)
+    if destination is None:
+        return None
     settings.setValue("export/last_directory", str(destination.parent))
     return destination
 
@@ -1068,6 +1069,14 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 self, "Angle histogram series", "The active image has one layer."
             )
             return
+        if stack.n_images > MAX_SERIES_ROSES:
+            QMessageBox.information(
+                self,
+                "Angle histogram series",
+                f"{item.name} has {stack.n_images} layers; a series shows up to "
+                f"{MAX_SERIES_ROSES} roses. Extract the layers to compare first.",
+            )
+            return
         images = np.asarray(stack.data)
         if complex_data.is_complex(images):  # the part the window shows
             images = complex_data.view_image(
@@ -1101,6 +1110,14 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             if left_out:
                 text += " 4D datasets are left out: extract their chunks first."
             QMessageBox.information(self, "Angle histogram series", text)
+            return
+        if len(items) > MAX_SERIES_ROSES:
+            QMessageBox.information(
+                self,
+                "Angle histogram series",
+                f"{len(items)} datasets are selected; a series shows up to "
+                f"{MAX_SERIES_ROSES} roses.",
+            )
             return
         entries = []
         try:
@@ -1140,6 +1157,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self.set_target(None)
         self.set_own_title("")  # this window is shown again
         super().closeEvent(event)
+
+
+# A rose is a plot of its own: hundreds of them take minutes to lay out.
+MAX_SERIES_ROSES = 100
 
 
 class AngleSeriesWindow(OwnTitle, QMainWindow):

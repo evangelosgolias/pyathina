@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina.band_sharpen import METHODS, sharpen_stack
 from pyathina.band_sharpen_dialog import SUFFIX, SharpenDialog
+from pyathina import complex_data
 from pyathina.cursors import wait_cursor
 from pyathina.k_conversion import ENERGY_KINDS, convert
 from pyathina.k_conversion_dialog import KConversionDialog
@@ -34,10 +35,13 @@ class BandToolsMixin:
         dialog = SharpenDialog(
             self._values_stack(item, display),
             int(display.current_index),
-            in_place_ok=part is None,
+            # An Interactive XMC(L)D preview is no dataset: it has no backup
+            # to keep (it said "backup retained" and there was none).
+            in_place_ok=part is None and item.item_id not in self._interactive_xmcd_items,
             parent=self,
         )
-        dialog.stack.name = item.name
+        # Of complex data the result is named after the part too.
+        dialog.stack.name = item.name if part is None else f"{item.name}_{part.suffix()}"
         dialog._changed()
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -120,6 +124,15 @@ class BandToolsMixin:
                 self, "Convert angles to k", "4D data are not converted: extract the chunk first."
             )
             return
+        if complex_data.is_complex(item.stack.data):
+            # (The dialog opened, refused with "Show as", and came back.)
+            QMessageBox.information(
+                self,
+                "Convert angles to k",
+                "Complex data are not converted. Extract the part to convert first:\n"
+                "right-click the image, Extract to dataset….",
+            )
+            return
         dialog = KConversionDialog(item.stack, self)
         dialog.stack.name = item.name
         dialog._changed()
@@ -161,6 +174,7 @@ class BandToolsMixin:
                     if settings.second == "photon"
                     else {}
                 ),
+                **({"points_along_k": settings.points} if settings.points else {}),
                 interpolation="linear",
                 intensity="not rescaled (no Jacobian)",
                 source_shape=list(item.stack.data.shape),

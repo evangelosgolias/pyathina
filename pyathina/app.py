@@ -240,6 +240,7 @@ from pyathina import chunks as chunk_ops
 from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.chunks import ChunkRunCancelled
 from pyathina.app_band_tools import BandToolsMixin
+from pyathina.colormaps import gradient_colormap
 from pyathina.cursors import wait_cursor
 from pyathina.models import ImageStack, scanned_oppositely
 from pyathina.xpsprofile import XPSProfileWindow
@@ -2766,6 +2767,7 @@ class MainWindow(
             imported = load_browsable_experiment(path)
         except Exception as exc:
             QApplication.restoreOverrideCursor()
+            self.statusBar().clearMessage()
             logger.exception("Browse experiment failed")
             QMessageBox.critical(
                 self,
@@ -3067,6 +3069,7 @@ class MainWindow(
             experiment = load_experiment_hdf5(path)
         except Exception as exc:
             QApplication.restoreOverrideCursor()
+            self.statusBar().clearMessage()  # it went on saying "Opening …"
             logger.exception("Open experiment failed")
             QMessageBox.critical(self, "Open experiment error", str(exc))
             return False
@@ -7313,7 +7316,7 @@ class MainWindow(
         levels = colormap = None
         try:
             levels = tuple(float(v) for v in display.viewer.hist.getLevels())
-            colormap = display.viewer.hist.gradient.colorMap()
+            colormap = gradient_colormap(display.viewer.hist.gradient)
         except Exception:  # the preview falls back to its own contrast
             logger.debug("Rotation preview without the window's colours", exc_info=True)
         window = ImageRotationWindow(
@@ -10772,6 +10775,9 @@ class MainWindow(
     def _rebind_script_session(self) -> None:
         self.script_session.experiment = self.experiment
         self.script_session.project_path = self.project_path
+        if self.python_console_window is not None:
+            # Undo there would bring waves of the experiment before into this one.
+            self.python_console_window.console.forget_undo()
 
     def _on_script_dataset_changed(
         self,
@@ -10820,6 +10826,11 @@ class MainWindow(
         """Data Browser > Edit data...: a table of the dataset's values."""
         item = self.experiment.get(str(item_id))
         if item is None or (item.stack is None and item.profile is None):
+            return
+        if item.stack is not None and item.stack.is_empty:
+            # A wave without points (made in the console): its table raised
+            # at every repaint.
+            QMessageBox.information(self, "Edit data", f"{item.name} has no points to edit.")
             return
         existing = self._data_editors.get(item.item_id)
         if existing is not None:

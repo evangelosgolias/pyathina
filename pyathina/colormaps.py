@@ -43,6 +43,17 @@ _TWILIGHT_SHIFTED_RGB = (
 )
 
 
+def gradient_colormap(gradient) -> pg.ColorMap:
+    """The colour map of a histogram's gradient. pyqtgraph gives none for a
+    gradient switched to HSV (its right-click menu): then the colours it
+    draws, as a table."""
+    try:
+        return gradient.colorMap()
+    except NotImplementedError:
+        table = np.asarray(gradient.getLookupTable(256, alpha=False), dtype=np.uint8)
+        return pg.ColorMap(np.linspace(0.0, 1.0, len(table)), table)
+
+
 def twilight_shifted() -> pg.ColorMap:
     """Return matplotlib's cyclic ``twilight_shifted`` colormap."""
     colors = np.asarray(_TWILIGHT_SHIFTED_RGB, dtype=np.ubyte)

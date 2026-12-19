@@ -130,6 +130,10 @@ def _blocks(lines: list[str], separator: str | None, decimal_comma: bool) -> lis
     for number, line in enumerate(lines):
         if not line.strip():
             continue  # blank lines do not end a run
+        if separator is not None and not any(piece.strip() for piece in _fields(line, separator)):
+            # An empty row of a spreadsheet (";;" or ",,") is a blank line
+            # too: it cut the spectrum in two, and the shorter part was lost.
+            continue
         row = None if _is_comment(line) else _row(line, separator, decimal_comma)
         if row is None:
             current = None
@@ -180,9 +184,15 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
     no two rows of numbers."""
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        raw = path.read_bytes()
     except OSError as exc:
         raise ValueError(f"{path.name}: {exc.strerror or exc}") from exc
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        # Excel's "Unicode Text", a PowerShell redirect: UTF-16 with its
+        # mark (it was refused as "not a text file").
+        text = raw.decode("utf-16", errors="replace")
+    else:
+        text = raw.decode("utf-8-sig", errors="replace")
     if "\x00" in text[:4096]:
         raise ValueError(f"{path.name} is not a text file.")
     lines = text.splitlines()

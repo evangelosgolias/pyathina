@@ -13,7 +13,7 @@ import xarray as xr
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.analysis import ANALYSIS_METADATA_KEY, analysis_metadata
-from pyathina.colormaps import twilight_shifted
+from pyathina.colormaps import gradient_colormap, twilight_shifted
 from pyathina.models import ImageStack
 from pyathina.slice_profiles import profile_data_array
 from pyathina.image_operations import circular_mean_record
@@ -78,6 +78,7 @@ class SliceViewerMixin:
                 source=lambda item_id=item.item_id: self._slice_viewer_source(item_id),
                 parent=self,
             )
+            window.source_files = self._source_data_paths
             window.save_requested.connect(self._save_slices)
             window.profile_save_requested.connect(self._save_slice_profile)
             window.closed.connect(self._forget_slice_viewer)
@@ -96,7 +97,7 @@ class SliceViewerMixin:
             if display is not None:
                 return (
                     int(display.current_index),
-                    display.viewer.hist.gradient.colorMap(),
+                    gradient_colormap(display.viewer.hist.gradient),
                     getattr(display, "_contrast_mode", ""),
                 )
         except RuntimeError:  # closed meanwhile
@@ -109,7 +110,7 @@ class SliceViewerMixin:
             try:
                 gradient = pg.GradientEditorItem()
                 gradient.loadPreset(name)
-                colormap = gradient.colorMap()
+                colormap = gradient_colormap(gradient)
             except KeyError:  # the views keep their own grey
                 logger.warning("Unknown default colormap: %s", name)
         return item.stack.n_images // 2, colormap, str(defaults.get("contrast_mode", ""))
@@ -173,7 +174,7 @@ class SliceViewerMixin:
             item,
             data["geometry"],
             data_browser_path=f"{self.experiment.item_path(item.item_id) or item.name} / slice viewer",
-            parameters={"source_tool": "slice_viewer", **data["parameters"]},
+            parameters={"source_tool": "slice_viewer", **data["parameters"], **self._chunk_details(item)},
             result={
                 "x_label": window._label(data["attrs"]),
                 "y_label": "value",

@@ -107,6 +107,20 @@ def ask_replace_file(parent, path: Path) -> bool:
         box.deleteLater()
 
 
+def csv_destination(parent, path: str | Path) -> Path | None:
+    """The file a CSV export writes for the name typed: ``.csv`` is added to
+    the whole name (``Co_778.9eV`` is not cut at its last dot), and when
+    that makes another name than the Save dialog asked about, a file of
+    that name is replaced only on a yes. None: do not write."""
+    typed = Path(path).expanduser()
+    if typed.suffix.lower() == ".csv":
+        return typed
+    destination = typed.with_name(typed.name + ".csv")
+    if destination.exists() and not ask_replace_file(parent, destination):
+        return None
+    return destination
+
+
 def may_export_to(
     parent, path: Path, source_files: Collection[Path], *, asked: Path | None
 ) -> bool:

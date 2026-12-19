@@ -184,6 +184,11 @@ class PeakFitMixin:
             )
         )
         window.dataset_id, window.dataset_note = self._profile_target_dataset(target)
+        # A Z profile's energies, one for each layer of its stack, as the
+        # window shows them (with its Z scale): Fit maps fits on these.
+        window.layer_energies = (
+            (window.dataset_id, x.copy()) if isinstance(target, ZProfileWindow) else None
+        )
         window.follow_dataset_axis(self._dataset_axis_shift)
         window.spectrum_source = self._set_spectrum
         window.set_sets(self._spectrum_sets())
@@ -740,6 +745,17 @@ class PeakFitMixin:
         before the window was opened, less what they moved the stack's own
         axis by."""
         dataset = self.experiment.get(str(window.dataset_id or ""))
+        taken = getattr(window, "layer_energies", None)
+        if (
+            taken is not None
+            and taken[0] == window.dataset_id == item.item_id
+            and taken[1].size == item.stack.n_images
+        ):
+            # The window's own stack: the energies its spectrum was fitted
+            # on. A Z scale set in the Z profile window is in them; the
+            # stack's own axis knows nothing of it (areas came out 10 % off
+            # for 0.5 eV, without a word).
+            return taken[1] + window.energy_shift()
         if dataset is None:
             offset = window.energy_shift()
         else:
@@ -906,7 +922,7 @@ class PeakFitMixin:
                 f"({kept} of {maps.kept.size} pixels fitted"
             )
             if maps.failed:
-                message += f", {maps.failed} did not converge"
+                message += f", {maps.failed} did not converge or had too few points"
             self.statusBar().showMessage(message + ")")
 
         job = BackgroundCall(work, on_done=done, parent=self)

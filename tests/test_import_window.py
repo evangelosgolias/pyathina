@@ -1934,15 +1934,36 @@ class BrowseExperimentSortingTests(unittest.TestCase):
         tree.setCurrentItem(wave2)
         self.assertTrue(window.btn_take.isEnabled())
         window.btn_take.click()
-        tree.itemActivated.emit(wave2, 0)  # Return
+        QTest.keyClick(tree, Qt.Key.Key_Return)  # the key itself: on the Mac Qt activates nothing for it
         self.assertEqual(len(taken), 2)
         self.assertEqual(taken[0]["nodes"][0]["type"], "dataset")
         self.assertEqual(taken[0]["source_path"], tree.source_path)
-        tree.itemActivated.emit(root.child(0), 0)  # a folder only opens
-        self.assertEqual(len(taken), 2)
+        tree.itemDoubleClicked.emit(wave2, 0)
+        self.assertEqual(len(taken), 3)
+        tree.itemDoubleClicked.emit(root.child(0), 0)  # a folder only opens
+        self.assertEqual(len(taken), 3)
+        tree.setCurrentItem(root.child(0))  # Return takes a folder too, as the window says
+        QTest.keyClick(tree, Qt.Key.Key_Enter)
+        self.assertEqual(taken[-1]["nodes"][0]["type"], "folder")
+        tree.setCurrentItem(wave2)
         window.filter_edit.setText("WAVE")
         shown = [root.child(i).text(0) for i in range(root.childCount()) if not root.child(i).isHidden()]
         self.assertEqual(sorted(shown), ["wave10", "wave2"])
+        # With the filter on, a folder (or Select All) stands for what shows.
+        inner = experiment.create_folder("scans", parent_id=experiment.root_folder_id)
+        for name in ("Fe_L3", "Fe_L2", "Co_L3"):
+            experiment.add_stack(ImageStack(np.zeros((1, 2, 2), np.float32), name=name), name=name, kind="Igor wave", parent_id=inner.folder_id)
+        filtered = ExperimentBrowserWindow(experiment, "/tmp/browse.pxp")
+        self.addCleanup(filtered.deleteLater)
+        filtered.filter_edit.setText("Fe_L3")
+        filtered.tree.selectAll()
+        nodes = filtered.tree.selected_nodes()
+        self.assertEqual([(node["type"], node["path"].split("/")[-1]) for node in nodes], [("dataset", "Fe_L3")])
+        filtered.filter_edit.clear()
+        filtered.tree.clearSelection()
+        scans = next(item for item in filtered.tree.findItems("scans", Qt.MatchFlag.MatchRecursive) if item.folder)
+        scans.setSelected(True)
+        self.assertEqual([node["type"] for node in filtered.tree.selected_nodes()], ["folder"])  # whole, nothing hidden
         window.filter_edit.clear()
         self.assertFalse(any(root.child(i).isHidden() for i in range(root.childCount())))
         # Every column shows whole: the type was cut off.

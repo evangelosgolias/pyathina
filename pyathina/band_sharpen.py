@@ -56,7 +56,14 @@ def box_smooth(values: np.ndarray, axes: tuple[int, ...], width: int, times: int
     # Each point from its own neighbours: SciPy's uniform filter keeps a
     # running sum, in which one pixel without a value emptied the rest of
     # its line.
-    weights = np.full(width, 1.0 / width)
+    if width % 2:
+        weights = np.full(width, 1.0 / width)
+    else:
+        # An even box has no middle pixel: laid over width + 1 pixels with
+        # half a pixel at each end, it stays centred. (A plain even kernel
+        # sits half a pixel to one side, and moved the bands by that much
+        # with every pass.)
+        weights = np.r_[0.5, np.ones(width - 1), 0.5] / width
     for _pass in range(max(1, int(times))):
         for axis in axes:
             result = ndimage.correlate1d(result, weights, axis=axis, mode="nearest")
@@ -81,7 +88,7 @@ def second_derivative(values: np.ndarray, axis: int, coords: np.ndarray | None =
     values = np.asarray(values, dtype=np.float64)
     count = values.shape[axis]
     if count < 3:
-        return np.zeros_like(values)
+        raise ValueError("A second derivative needs three points along the axis.")
     moved = np.moveaxis(values, axis, -1)
     x = np.arange(count, dtype=np.float64) if coords is None else np.asarray(coords, dtype=np.float64)
     ahead, behind = x[2:] - x[1:-1], x[1:-1] - x[:-2]

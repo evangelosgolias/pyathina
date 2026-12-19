@@ -43,7 +43,9 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import complex_data
+from pyathina.colormaps import gradient_colormap
 from pyathina.experiment import DRAWING_METADATA_KEY
+from pyathina.export_dialogs import may_export_to
 from pyathina.formatting import compact_number
 from pyathina.icons import icon
 from pyathina.image_operations import (
@@ -430,6 +432,10 @@ class SliceView(QWidget):
         self.value_chosen.emit(self.cut.axis, math.nan if value is None else value)
 
     def _mouse_clicked(self, event) -> None:
+        if event.isAccepted() and self.drawing != "line":
+            # A click the drawn path took (a point added on a segment, the
+            # menu of one of its points): the cuts stay, and one menu opens.
+            return
         if event.button() == Qt.MouseButton.RightButton:
             if self.box.sceneBoundingRect().contains(event.scenePos()):
                 event.accept()
@@ -742,6 +748,9 @@ class SliceViewerWindow(QMainWindow):
         self.stack = stack
         # The dataset as it is now (its name and data), None when it is gone.
         self._source = source
+        # The files the experiment's data were loaded from (the main window
+        # says which): Export graphics never writes onto one.
+        self.source_files: Callable[[], list] = lambda: []
         self._mean_sigma = bool(mean_sigma)
         self._busy = False
         self.indices = {"x": stack.data.shape[2] // 2, "y": stack.data.shape[1] // 2, "z": int(layer)}
@@ -850,6 +859,7 @@ class SliceViewerWindow(QMainWindow):
         self.band_corners: list = []  # of each segment, as drawn
         self._pending: list[tuple[float, float]] = []  # a path being clicked
         self.path_names: list[str] = []
+        self._named_points: list[tuple[float, float]] = []  # the path's, when last seen
         self._pending_view: SliceView | None = None
         self._path_labels: list = []
         self.area_view: SliceView | None = None
@@ -1047,6 +1057,12 @@ class SliceViewerWindow(QMainWindow):
             for axis in "xyz"
         ]
         value = np.asarray(self.stack.data)[at["z"], at["y"], at["x"]]
+        if view is not None and point is not None and not np.iscomplexobj(value):
+            # Under the mouse: what the picture shows there (the mean of the
+            # slices it averages).
+            row, column = at[view.cut.up], at[view.cut.across]
+            if row < view.values.shape[0] and column < view.values.shape[1]:
+                value = view.values[row, column]
         if np.iscomplexobj(value):
             text = f"|value| {compact_number(abs(value), 6)}"
         else:
@@ -1120,7 +1136,7 @@ class SliceViewerWindow(QMainWindow):
         self.level_controls.set_visible(self.btn_hist.isChecked() and self.chk_same.isChecked())
 
     def _view_colours_changed(self, view: SliceView) -> None:
-        colormap = view.hist.gradient.colorMap()
+        colormap = gradient_colormap(view.hist.gradient)
         for other in self.views.values():
             if other is not view:
                 other.set_colours(colormap)
@@ -1370,6 +1386,8 @@ class SliceViewerWindow(QMainWindow):
                 other.setChecked(False)
             self.btn_profiles.setChecked(True)
             self._mode_chosen(kind)
+        elif kind == "line":
+            self._pending = []  # points clicked and left: not part of the next path
         drawing = "line" if self.btn_line.isChecked() else "area" if self.btn_area.isChecked() else None
         for view in self.views.values():
             view.drawing = drawing
@@ -1377,6 +1395,7 @@ class SliceViewerWindow(QMainWindow):
     def _drawn(self, view: SliceView, kind: str, start: QPointF, end: QPointF, done: bool) -> None:
         if kind == "line":
             self._pending = []  # a drag is a line of its own
+            self._forget_names()
             self._set_path(view, [(start.x(), start.y()), (end.x(), end.y())])
         else:
             if self.area_view is not view:
@@ -1441,11 +1460,27 @@ class SliceViewerWindow(QMainWindow):
                 self.readout.setText("Click the next points of the path; double-click or Return ends it.")
             return
         if not double:  # (a double-click comes after the click that set its point)
+            if np.allclose(place, self._pending[-1], rtol=0.0, atol=self._click_reach(view)):
+                return  # the same place again (a slow double-click): one point
             self._pending.append(place)
+            if len(self._pending) == 2:
+                self._forget_names()  # those of the path this one replaces
             if len(self._pending) >= 2:
                 self._set_path(view, self._pending)
             return
         self.finish_path()
+
+    @staticmethod
+    def _click_reach(view: SliceView) -> float:
+        """How near two clicks are one place: a pixel of the screen."""
+        size = view.box.viewPixelSize()
+        return max(float(size[0]), float(size[1]), 0.0) if size else 0.0
+
+    def _forget_names(self) -> None:
+        """A new line or path starts without the names of the one before."""
+        self.path_names = []
+        self._named_points = []
+        self.panel.set_names([])
 
     def finish_path(self) -> None:
         """End the path being clicked (a double-click, Return)."""
@@ -1466,6 +1501,7 @@ class SliceViewerWindow(QMainWindow):
         """A path through ``points`` (across, up) in the view cut across
         ``axis``, as if clicked there."""
         self._pending = []
+        self._forget_names()
         self._set_path(self.views[axis], points)
         self.btn_line.setChecked(False)
         self.btn_profiles.setChecked(True)
@@ -1476,8 +1512,29 @@ class SliceViewerWindow(QMainWindow):
         x, y = corner
         self._drawn(self.views[axis], "area", QPointF(x, y), QPointF(x + size[0], y + size[1]), True)
 
+    def _names_follow_points(self) -> None:
+        """A point added to a named path or removed from it: the names stay
+        with their points (the new one gets a "?" to type over)."""
+        points = self.line_points() if self.line_roi is not None else []
+        before, self._named_points = self._named_points, points
+        if not self.path_names or abs(len(points) - len(before)) != 1 or not before:
+            return
+        longer, shorter = (points, before) if len(points) > len(before) else (before, points)
+        # The place where the two lists part.
+        at = next((i for i, place in enumerate(shorter) if not np.allclose(place, longer[i])), len(shorter))
+        names = list(self.path_names)
+        if at <= len(names):
+            if len(points) > len(before):
+                names.insert(at, "?")
+            elif at < len(names):
+                del names[at]
+            self.path_names = names
+            self.panel.set_names(names)
+            self._show_path_labels()
+
     def _drawn_moved(self, kind: str) -> None:
         if kind == "line":
+            self._names_follow_points()
             self._line = self._line_vectors = None
             self._show_line_band()
             if not self.panel.isHidden() and self.panel.mode() == "line":
@@ -1496,6 +1553,8 @@ class SliceViewerWindow(QMainWindow):
                 self.line_band.scene().removeItem(self.line_band)
             self.line_roi = self.line_view = self._line = self._line_vectors = self.line_band = None
             self._pending, self.band_corners = [], []
+            self.path_names, self._named_points = [], []
+            self.panel.set_names([])
             self._show_path_labels()
             self.panel.clear_line()
         else:
@@ -1609,7 +1668,7 @@ class SliceViewerWindow(QMainWindow):
         if not self.panel.isHidden() and self.panel.mode() == "crossing":
             for axis in ("z", "x", "y"):
                 entries.append((f"cross:{axis}", f"Along {axis_name(self.stack, axis)} Where the Cuts Cross"))
-        if self.line_roi is not None:
+        if self.line_result() is not None:  # (a path without length has none)
             entries += [("line", "Line Profile"), ("plane", "Plane under the Line")]
         if self.area_roi is not None:
             entries.append(("area", "Mean over the Area"))
@@ -1772,8 +1831,13 @@ class SliceViewerWindow(QMainWindow):
         if not path:
             return False
         destination = Path(path)
+        asked = destination
         if not destination.suffix:
-            destination = destination.with_suffix(".png")
+            destination = destination.with_name(destination.name + ".png")
+        # Never onto a file the data came from (the raw stack was replaced
+        # by a picture of the views), and another only on a yes.
+        if not may_export_to(self, destination, self.source_files(), asked=asked):
+            return False
         if not self.rendered().save(str(destination)):
             QMessageBox.critical(self, "Export graphics", f"Could not write {destination.name}.")
             return False

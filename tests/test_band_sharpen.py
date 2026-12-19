@@ -28,7 +28,8 @@ class DerivativeTests(unittest.TestCase):
         columns = np.arange(8.0)
         image = np.outer([1.0, 2.0, -1.0], columns**2)
         np.testing.assert_allclose(second_derivative(image, 1), np.outer([2.0, 4.0, -2.0], np.ones(8)))
-        self.assertEqual(second_derivative(np.ones((2, 5)), 0).tolist(), np.zeros((2, 5)).tolist())  # too short
+        with self.assertRaises(ValueError):  # two points have no second derivative (it gave zeros)
+            second_derivative(np.ones((2, 5)), 0)
 
     def test_a_sine_on_a_fine_axis(self) -> None:
         x = np.linspace(0.0, 2.0 * np.pi, 2001)
@@ -43,6 +44,21 @@ class DerivativeTests(unittest.TestCase):
         twice = np.array([[(1 + 1 + 3) / 3, (1 + 3 + 3) / 3, (3 + 3 + 5) / 3, (3 + 5 + 6) / 3, (5 + 6 + 6) / 3]])
         np.testing.assert_allclose(box_smooth(values, (1,), 3, 2), twice)
         self.assertIs(box_smooth(values, (1,), 1, 5), values)  # width 1: as it is
+
+    def test_an_even_box_stays_centred(self) -> None:
+        # Width 4 laid over five pixels, half a pixel at each end. A plain
+        # even kernel sits half a pixel to one side: every pass moved the
+        # bands by that (15 meV for 20 px × 6 on a 5 meV axis).
+        spike = np.zeros((1, 9))
+        spike[0, 4] = 8.0
+        np.testing.assert_allclose(box_smooth(spike, (1,), 4, 1), [[0, 0, 1, 2, 2, 2, 1, 0, 0]])
+        energy = np.arange(201.0)
+        band = np.exp(-(((energy - 100.0) / 12.0) ** 2))[:, None] * np.ones((1, 3))
+        for width, times in ((4, 1), (4, 3), (10, 4), (20, 6), (5, 3)):
+            sharp = sharpen_array(band, "second", (0,), width=width, times=times)
+            with self.subTest(width=width, times=times):
+                self.assertEqual(int(np.argmax(sharp[:, 1])), 100)
+                np.testing.assert_allclose(sharp[:100, 1], sharp[:100:-1, 1], atol=1e-12)  # symmetric still
 
 
 class MethodTests(unittest.TestCase):

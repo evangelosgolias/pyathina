@@ -319,10 +319,15 @@ class PythonConsoleWindow(QMainWindow):
 
     def execute_current(self) -> None:
         source = self.input.text()
-        if not source.strip():
+        # An empty line ends a Python block (for, if, def, with) and runs it.
+        ends_block = not source.strip() and self.prompt_label.text() == "..."
+        if not source.strip() and not ends_block:
             return
-        self.history.append(source)
-        self.history_index = len(self.history)
+        if ends_block:
+            source = ""
+        else:
+            self.history.append(source)
+            self.history_index = len(self.history)
         self.output.appendPlainText(f"{self.prompt_label.text()} {source}")
         self.input.clear()
         stream = StringIO()

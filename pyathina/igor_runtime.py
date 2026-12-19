@@ -69,12 +69,14 @@ def _real_only(what: str) -> IgorError:
     )
 
 
-def check_wave_size(points, itemsize: int = 8) -> None:
+def check_wave_size(points, itemsize: int = 8, *, along: float = 0.0) -> None:
     """Refuse a wave larger than half the computer's memory: making it
     would swap the computer to a halt or have the system stop athina, so a
-    slip such as Make/N=1e10 would lose unsaved work."""
+    slip such as Make/N=1e10 would lose unsaved work. ``along`` is the sum
+    of its dimensions: each point along one costs a double of scaling, and
+    as much again in the index over it (2e9 bytes in a row: 32 GB)."""
     memory = physical_memory() or 2**41
-    size = float(points) * int(itemsize)
+    size = float(points) * int(itemsize) + 16.0 * float(along)
     if not size <= memory / 2:
         raise IgorError(
             f"a wave of {float(points):g} points does not fit in memory "
@@ -1955,7 +1957,7 @@ class IgorRuntime:
         if len(igor_shape) == 4 and igor_shape[2] == 0:
             raise IgorError("a wave with chunks needs at least one layer")
         dtype = np.dtype(dtype)
-        check_wave_size(math.prod(igor_shape), dtype.itemsize)
+        check_wave_size(math.prod(igor_shape), dtype.itemsize, along=sum(igor_shape))
         if len(igor_shape) == 1:
             shape = (igor_shape[0],)
             dims = ("x",)

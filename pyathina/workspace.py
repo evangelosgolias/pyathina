@@ -2131,6 +2131,7 @@ class WorkspaceDock(QWidget):
         items = [self._experiment.get(item_id) for item_id in item_ids]
         if not 1 <= len(items) <= 3 or any(
             item is None or not item.is_image or item.stack is None or item.is_4d
+            or item.stack.is_empty  # a wave without points, made in the console
             for item in items
         ):
             return []

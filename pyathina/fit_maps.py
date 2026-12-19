@@ -158,11 +158,20 @@ def fit_maps(
     grid = _area_grid(template)
     if linear:
         unit_areas = {c.uid: pf.trapezoid(grid, _unit_lines(template, c, grid)) for c in peaks}
-        _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, progress, cancelled)
+        alone = _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, progress, cancelled)
         for component in template.components:
             positions[component.uid][kept] = float(component.position.value)
         for component in peaks:
             areas[component.uid] = heights[component.uid] * unit_areas[component.uid]
+        if alone.any():
+            # Each from its own finite points, as the Peak fitting window
+            # fits such a spectrum; too few points left: no value, counted.
+            failed = _pixel_fits(
+                template, options, x, flat, alone, heights, positions, areas,
+                residual, grid, None, cancelled,
+            )
+            for uid in positions:
+                positions[uid][alone & ~np.isfinite(residual)] = np.nan
     else:
         failed = _pixel_fits(
             template, options, x, flat, kept, heights, positions, areas,
@@ -267,7 +276,12 @@ def _data_backgrounds(template: pf.FitModel, x, xs, inside, spectra) -> np.ndarr
     return result
 
 
-def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, progress, cancelled) -> None:
+def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, progress, cancelled) -> np.ndarray:
+    """Every kept pixel at once. Returns the pixels it left alone: those
+    with a point without a value in the fit range, which need the fit of
+    their own finite points (one NaN in the product made the whole pixel
+    NaN, and a layer of NaN every pixel)."""
+    alone = np.zeros(flat.shape[1], dtype=bool)
     matrix, keys = _design(template, xs)
     fixed = _fixed_part(template, xs)
     per_pixel_background = _background_per_pixel(template)
@@ -284,6 +298,10 @@ def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, p
         stop = min(start + block, pixels)
         chosen = np.flatnonzero(kept[start:stop]) + start
         if chosen.size:
+            whole = np.all(np.isfinite(flat[np.ix_(inside, chosen)]), axis=0)
+            alone[chosen[~whole]] = True
+            chosen = chosen[whole]
+        if chosen.size:
             target = flat[np.ix_(inside, chosen)].astype(np.float64) - fixed[:, None]
             if per_pixel_background:
                 spectra = flat[:, chosen].astype(np.float64)
@@ -296,6 +314,7 @@ def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, p
                     heights[uid][chosen] = coefficients[row]
         if progress is not None:
             progress(stop, pixels)
+    return alone
 
 
 def _pixel_fits(

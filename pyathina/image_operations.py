@@ -593,7 +593,33 @@ def angle_period(stack: ImageStack) -> float | None:
         turn = 2.0 * np.pi
     else:
         return None
-    return turn / 2.0 if is_xmld_k2_map(stack) else turn
+    period = turn / 2.0 if is_xmld_k2_map(stack) else turn
+    return period if _within_one_turn(stack, period) else None
+
+
+def _within_one_turn(stack: ImageStack, period: float) -> bool:
+    """Whether the values lie within one period: from −period/2 to
+    +period/2, or from 0 to the period. An unwrapped phase goes on beyond
+    one turn: it is no direction any more, and its means are ordinary ones
+    (Binning, Average stack and the filters folded a ramp of several turns
+    back into a sawtooth). Looked up once for the same values."""
+    data = stack.data
+    key = (id(data), tuple(np.shape(data)), float(period))
+    cached = getattr(stack, "_one_turn", None)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    values = np.asarray(data)
+    if values.size == 0 or np.iscomplexobj(values):
+        within = True
+    else:
+        low, high = float(np.fmin.reduce(values, axis=None)), float(np.fmax.reduce(values, axis=None))
+        turn = period * (1.0 + 1e-6)  # π in single precision is above π
+        within = not (np.isfinite(low) and np.isfinite(high)) or max(-low, high) <= 0.5 * turn or (0.0 <= low and high <= turn)
+    try:
+        stack._one_turn = (key, within)
+    except AttributeError:  # a stack that takes no notes
+        pass
+    return within
 
 
 def circular_mean_record(stack: ImageStack) -> dict:

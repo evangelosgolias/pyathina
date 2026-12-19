@@ -241,11 +241,22 @@ def evaluate_profile_expression(
             "These profile variables are not loaded: " + ", ".join(missing)
         )
     namespace = {**_FUNCTIONS, **_CONSTANTS, **profile_values}
-    with np.errstate(all="ignore"):
-        result = eval(
-            compile(tree, "<profile-expression>", "eval"),
-            {"__builtins__": {}},
-            namespace,
+    try:
+        with np.errstate(all="ignore"):
+            result = eval(
+                compile(tree, "<profile-expression>", "eval"),
+                {"__builtins__": {}},
+                namespace,
+            )
+    except ArithmeticError as exc:
+        # 1/0 or 10**400 between plain numbers: Python's own error, which
+        # the dialogs do not expect (arrays give inf and go on).
+        raise ValueError(f"The expression cannot be worked out: {exc}.") from exc
+    if np.iscomplexobj(result):
+        # (-8)**(1/3) is 1 + 1.73j in Python: its imaginary part was
+        # dropped and w1 came back unchanged.
+        raise ValueError(
+            "The expression gives complex numbers (a root of a negative number?): write it with real values."
         )
     values = np.asarray(result, dtype=np.float64)
     if values.ndim == 0:

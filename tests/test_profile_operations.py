@@ -842,5 +842,22 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertFalse(window.btn_curve_menu.isEnabled())
 
 
+class ExpressionErrorTests(unittest.TestCase):
+    """Expression… of the 1D operations (hunt of 19 Dec)."""
+
+    def test_complex_results_and_arithmetic_errors_are_refused_in_words(self) -> None:
+        from pyathina.profile_operations import evaluate_profile_expression
+
+        w1 = np.array([1.0, 2.0, 3.0])
+        # Python's (-8)**(1/3) is complex: its imaginary part was dropped
+        # and the result was w1 itself.
+        for expression in ("w1*(-8)**(1/3)", "w1 * (1/0)", "0**-1 * w1", "w1 * 10**400"):
+            with self.subTest(expression=expression), self.assertRaises(ValueError):
+                evaluate_profile_expression(expression, w1)
+        # Arrays still follow numpy: a division by zero is inf.
+        np.testing.assert_array_equal(evaluate_profile_expression("w1 / 0", w1), [np.inf] * 3)
+        np.testing.assert_allclose(evaluate_profile_expression("w1 * 8**(1/3)", w1), 2.0 * w1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -105,7 +105,9 @@ class SharpenDialog(QDialog):
         self.plot = self.graphics.addPlot()
         self.plot.hideButtons()
         self.plot.setMenuEnabled(False)
-        self.image = pg.ImageItem()
+        # Rows are the vertical axis: pyqtgraph's own order drew the plane
+        # with its axes exchanged.
+        self.image = pg.ImageItem(axisOrder="row-major")
         self.plot.addItem(self.image)
         self.chk_preview = QCheckBox("Preview")
         self.chk_preview.setChecked(True)

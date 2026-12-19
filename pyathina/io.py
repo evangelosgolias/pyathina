@@ -1042,6 +1042,11 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                 if not layout[1]:
                     data = np.asarray(data).transpose(1, 0, 2, 3)
             data = np.asarray(data, dtype=dtype)
+            if data.ndim == 3 and _own_4d_export(tiff):
+                # athina's own 4D export with one layer in each chunk: the
+                # TIFF series drops an axis of length one, and the chunks
+                # came back as the layers of a stack.
+                data = data[:, np.newaxis]
         left_out = sum(len(one.pages) for one in tiff.series) - sum(
             len(one.pages) for one in alike
         )
@@ -1149,6 +1154,19 @@ def _pillow_tiff_pages(path: Path, pages: list) -> np.ndarray | None:
     except (OSError, SyntaxError, EOFError, Image.DecompressionBombError):
         return None
     return np.stack(images)
+
+
+def _own_4d_export(tiff) -> bool:
+    """Whether a TIFF file says it is athina's export of a 4D dataset."""
+    try:
+        said = (tiff.shaped_metadata or [{}])[0]
+    except Exception:  # no such description
+        return False
+    return (
+        isinstance(said, dict)
+        and bool(said.get("pyathina_tiff_export"))
+        and str(said.get("axes", "")).upper() == "TZYX"
+    )
 
 
 def _tiff_chunk_layout(shape, axes: str) -> tuple[tuple[int, int, int, int], bool] | None:

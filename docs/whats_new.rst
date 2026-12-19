@@ -7,6 +7,101 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+What a search for bugs through the whole program found.
+
+* **Fit maps** of a stack whose Z profile has a **Z scale** of its own were
+  fitted on the dataset's layer values, not on the energies the fit was made
+  on: the peaks came out in the wrong place, or the areas wrong.
+* **Fit maps**: one empty value (NaN) in a pixel's spectrum emptied that pixel
+  in every map, and one empty layer emptied the whole maps, while the message
+  said every pixel was fitted. Such pixels are now fitted on the points they
+  have.
+* **Second Derivative and Curvature**: a smoothing box of an even width moved
+  the bands by half a pixel for each pass. The preview of a wide map was drawn
+  with its axes exchanged. Data of fewer than three points along the axis are
+  refused in words.
+* **Convert Angles to k**:
+
+  * with two angles, the k axes were taken from the highest energy alone and
+    cut off part of what was measured at lower energies;
+  * an energy axis in meV (or keV) was read as eV;
+  * on an angle axis in radians, the normal-emission angle (typed in degrees)
+    was subtracted as radians;
+  * when the layers were converted, the result kept the layer names and
+    per-layer settings of the angles;
+  * complex data are refused before the dialog opens.
+
+* **An unwrapped phase** (values beyond one turn) was folded back into one
+  turn by Binning, Average stack and the filters that average angles as
+  directions. Such maps are now averaged as plain numbers.
+* **Slice viewer**:
+
+  * a point added to a named path, or removed from it, moved the names to
+    other points (also in the saved profile);
+  * the names of a removed path labelled the next line and its axes;
+  * points clicked with **Draw path**, then left by pressing the button again,
+    came back as the start of the next path;
+  * a click on the path to add a point also moved the cuts, and a right-click
+    on one of its points opened two menus;
+  * two clicks at one place made a path without length (Save then failed) or
+    a point too many;
+  * profiles saved from 4D data did not record their chunk;
+  * with **Average** above 1, the line below the views read one slice under
+    the mouse, not the averaged value the picture shows;
+  * **Export graphics** could write over a file the data were loaded from;
+  * it failed to open on an image whose colors were switched to HSV.
+
+* **Console**:
+
+  * **Undo** put a wave back as it was before the command, also when a menu or
+    a window had changed it since: that later work was lost. Such a wave is now
+    left alone, and Undo says so.
+  * **Note** and Python's ``NewDataFolder`` were not steps for Undo, so Undo
+    took back the command before them instead.
+  * In Python mode a ``for``, ``if``, ``def`` or ``with`` block could never be
+    run: the empty line that ends it did nothing.
+  * ``Concatenate/KILL`` with the same wave twice ended in an error.
+  * A wave of billions of points in a single row is refused before it fills
+    the memory with its scaling.
+
+* **Command palette**: Enter on a command picked in the list pinned it to
+  Favorites instead of running it.
+* **Compose expression**: a wave with an apostrophe in its name, inserted from
+  the menu before ``+``, gave "cannot combine a string and a number".
+* **Kill waves** said ⌘Z in the console brings the waves back; it is typing
+  ``Undo`` there.
+* **Browse experiment**: with a filter typed, copying a folder (or Select All)
+  also took the datasets the filter hid. Return on the selection now works on
+  the Mac, also on a folder.
+* **Text spectra**: an empty spreadsheet row (``;;``) cut the spectrum in two
+  and lost the shorter part, with the column names when it came first. Files
+  in UTF-16 (Excel's "Unicode text") were refused.
+* **Export CSV** in Angle histogram, Particle analysis and the polar domain
+  plot cut a name such as ``Co_778.9eV`` at its last dot and could replace
+  another file without asking.
+* A 4D dataset with one layer in each chunk, exported as TIFF, loaded back as
+  3D.
+* **Expression…** on a profile kept only the real part of a complex result
+  (the root of a negative number) without a word; division by zero in whole
+  numbers ended in an error.
+* **Copy values** of a complex profile shown as real and imaginary left out
+  the imaginary curve.
+* **Second Derivative** offered "with a backup" for the preview of Interactive
+  XMCD, which has none.
+* **Export graphics** of a very long, thin image at a large width ended in
+  "argument 2 overflowed"; the size is now refused in words.
+* **Angle histogram** > Series on a stack of hundreds of layers froze the
+  program for minutes; a series shows up to 100 roses.
+* **Particle analysis** could not paint a layer without values.
+* The status bar kept saying "Opening…" after a file failed to open. **Edit
+  data** and **RGB composite** ended in an error on a dataset without points.
+
 1.42.1 — 19 December 2026
 -------------------------
 

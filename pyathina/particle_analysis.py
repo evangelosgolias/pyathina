@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.cursors import wait_cursor
+from pyathina.export_dialogs import csv_destination
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
@@ -709,10 +710,12 @@ class ParticleAnalysisWindow(QMainWindow):
             float(x_edges[-1] - x_edges[0]),
             float(y_edges[-1] - y_edges[0]),
         )
-        self.image_item.setImage(
-            np.asarray(self.stack.data[self.current_layer]),
-            autoLevels=True,
-        )
+        image = np.asarray(self.stack.data[self.current_layer])
+        # Levels of its own finite values: a layer without any has none, and
+        # the item cannot paint floats without levels.
+        finite = image[np.isfinite(image)] if image.dtype.kind == "f" else image
+        low, high = (float(finite.min()), float(finite.max())) if finite.size else (0.0, 1.0)
+        self.image_item.setImage(image, levels=(low, high if high > low else low + 1.0))
         self.image_item.setRect(self._image_rect)
         self.image_plot.setLabel("top", self.stack.axis_label("x"))
         self.image_plot.setLabel("left", self.stack.axis_label("y"))
@@ -866,9 +869,9 @@ class ParticleAnalysisWindow(QMainWindow):
         )
         if not path:
             return
-        destination = Path(path)
-        if destination.suffix.lower() != ".csv":
-            destination = destination.with_suffix(".csv")
+        destination = csv_destination(self, path)
+        if destination is None:
+            return
         with destination.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=PARTICLE_COLUMNS)
             writer.writeheader()

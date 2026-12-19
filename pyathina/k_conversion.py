@@ -43,7 +43,7 @@ import xarray as xr
 from scipy import ndimage
 
 from pyathina import complex_data
-from pyathina.image_operations import RADIAN_UNITS
+from pyathina.image_operations import LAYER_METADATA_KEYS, PER_LAYER_METADATA_KEYS, RADIAN_UNITS
 from pyathina.models import ImageStack
 
 # √(2 mₑ · 1 eV) / ħ in 1/Å (CODATA 2018).
@@ -88,13 +88,24 @@ def kinetic_energy(energy, kind: str, photon_energy=0.0, work_function: float = 
     raise ValueError(f"Unknown kind of energy {kind!r}.")
 
 
+ENERGY_UNITS = {"mev": 1e-3, "ev": 1.0, "kev": 1e3}
+
+
+def energy_values(stack: ImageStack, axis: str) -> np.ndarray:
+    """The axis' energies in eV: an axis in meV or keV is scaled (it was
+    read as eV: −10 to 5 meV gave kinetic energies 15 eV apart)."""
+    values = np.asarray(getattr(stack, f"{axis}_coords"), dtype=np.float64)
+    return values * ENERGY_UNITS.get(stack.axis_units(axis).strip().casefold(), 1.0)
+
+
 def _radians(stack: ImageStack, axis: str, zero: float) -> np.ndarray:
     """The axis' angles from normal emission, in radians (the axis is in
-    degrees unless its unit says radians)."""
-    values = np.asarray(getattr(stack, f"{axis}_coords"), dtype=np.float64) - float(zero)
+    degrees unless its unit says radians). ``zero``, the angle of normal
+    emission, is in degrees whatever the axis is in, as the dialog asks it."""
+    values = np.asarray(getattr(stack, f"{axis}_coords"), dtype=np.float64)
     if stack.axis_units(axis).strip().casefold() in RADIAN_UNITS:
-        return values
-    return np.radians(values)
+        return values - np.radians(float(zero))
+    return np.radians(values - float(zero))
 
 
 def _pixel(values: np.ndarray, wanted: np.ndarray) -> np.ndarray:
@@ -160,7 +171,7 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
             "a kinetic energy does not say which state it came from."
         )
     data = np.asarray(stack.data, dtype=np.float64)
-    energy = np.asarray(getattr(stack, f"{settings.energy_axis}_coords"), dtype=np.float64)
+    energy = energy_values(stack, settings.energy_axis)
     alpha = _radians(stack, settings.angle_axis, settings.angle_zero)
     if np.any(np.abs(alpha) >= np.pi / 2.0):
         raise ValueError("Angles of 90° or more from normal emission: check the normal-emission angle and the axis' unit.")
@@ -207,16 +218,21 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
                 raise ValueError("Angles of 90° or more from normal emission on the second axis.")
             roots = K_PER_ROOT_EV * np.sqrt(kinetic())
             unit1, unit2 = two_angles_to_k(alpha[None, :], beta[:, None], settings.geometry)
-            top = float(roots.max())  # the highest energy reaches farthest
-            k1 = _even(top * float(unit1.min()), top * float(unit1.max()), count)
-            k2 = _even(top * float(unit2.min()), top * float(unit2.max()), settings.second_points or beta.size)
+            # All that was measured: with the angles on one side of normal
+            # emission the lowest energy holds the smallest k (taking both
+            # ends from the highest cut 23 % off a 60 eV row).
+            ends = (float(roots.min()), float(roots.max()))
+            reach1 = [root * float(value) for root in ends for value in (unit1.min(), unit1.max())]
+            reach2 = [root * float(value) for root in ends for value in (unit2.min(), unit2.max())]
+            k1 = _even(min(reach1), max(reach1), count)
+            k2 = _even(min(reach2), max(reach2), settings.second_points or beta.size)
             result = np.full((energy.size, k2.size, k1.size), np.nan)
             for j, root in enumerate(roots):
                 a, b = k_to_two_angles(k1[None, :] / root, k2[:, None] / root, settings.geometry)
                 result[j] = _bilinear(moved[j], _pixel(beta, b), _pixel(alpha, a))
             second_name = names[settings.second_axis]
         else:
-            photon = np.asarray(getattr(stack, f"{settings.second_axis}_coords"), dtype=np.float64)
+            photon = energy_values(stack, settings.second_axis)
             v0 = float(settings.inner_potential)
             e_kin = kinetic_energy(energy[:, None], settings.energy_kind, photon[None, :], settings.work_function)
             if not np.all(e_kin > 0.0):
@@ -246,7 +262,13 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
         new_coords[settings.angle_axis] = xr.DataArray(k1, dims=(settings.angle_axis,), attrs=_k_attrs(first_name))
         new_coords[settings.second_axis] = xr.DataArray(k2, dims=(settings.second_axis,), attrs=_k_attrs(second_name))
 
-    converted = xr.DataArray(result, dims=da.dims, coords=new_coords, attrs=deepcopy(dict(da.attrs)), name=da.name)
+    attrs = deepcopy(dict(da.attrs))
+    if "z" in (settings.angle_axis, settings.second_axis):
+        # The layers are planes of k now, each mixed from several of the
+        # source's: the names and metadata of those are not theirs.
+        for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS):
+            attrs.pop(key, None)
+    converted = xr.DataArray(result, dims=da.dims, coords=new_coords, attrs=attrs, name=da.name)
     return ImageStack.from_xarray(converted, name=stack.name, source_path=stack.source_path)
 
 
@@ -270,9 +292,9 @@ def k_extent(stack: ImageStack, settings: KSettings) -> dict:
     alpha = _radians(stack, settings.angle_axis, settings.angle_zero)
     if np.any(np.abs(alpha) >= np.pi / 2.0):
         raise ValueError("Angles of 90° or more from normal emission: check the normal-emission angle and the axis' unit.")
-    energy = np.asarray(getattr(stack, f"{settings.energy_axis}_coords"), dtype=np.float64)
+    energy = energy_values(stack, settings.energy_axis)
     if settings.second == "photon":
-        photon = np.asarray(getattr(stack, f"{settings.second_axis}_coords"), dtype=np.float64)
+        photon = energy_values(stack, settings.second_axis)
         e_kin = kinetic_energy(energy[:, None], settings.energy_kind, photon[None, :], settings.work_function)
     else:
         e_kin = kinetic_energy(energy, settings.energy_kind, settings.photon_energy, settings.work_function)

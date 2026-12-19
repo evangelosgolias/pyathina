@@ -287,6 +287,14 @@ class SliceProfilesPanel(QWidget):
             axis = plot.getAxis("bottom")
             axis.setTicks([[(float(mark), str(name)) for mark, name in zip(marks, names)]] if names and marks else None)
 
+    def set_names(self, names) -> None:
+        """Show ``names`` in the box without saying they were typed."""
+        text = " ".join(str(name) for name in names)
+        if self.edit_names.text().split() != text.split():
+            self.edit_names.blockSignals(True)
+            self.edit_names.setText(text)
+            self.edit_names.blockSignals(False)
+
     def clear_line(self) -> None:
         self.show_marks([], [])
         self.edit_names.hide()

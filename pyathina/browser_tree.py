@@ -124,7 +124,7 @@ class ExperimentSourceTree(QTreeWidget):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in (1, 2, 3):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        self.itemActivated.connect(lambda item, _column: self._activated(item))
+        self.itemDoubleClicked.connect(lambda item, _column: self._activated(item))
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_menu)
         # A click on a column's title sorts by it; until then the rows keep
@@ -148,12 +148,51 @@ class ExperimentSourceTree(QTreeWidget):
 
     # ------------------------------------------------------------- taking
     def selected_nodes(self) -> list[dict]:
-        nodes = []
-        for item in self.selectedItems():
+        """What the selection stands for, for a drag and for Copy: the
+        selected rows that show. A folder with rows hidden below it (the
+        filter is on) stands for its shown datasets only: taken whole, it
+        brought every dataset the filter had hidden."""
+        nodes, seen = [], set()
+
+        def add(item: QTreeWidgetItem) -> None:
             node = item.data(0, Qt.ItemDataRole.UserRole)
-            if isinstance(node, dict) and not item.isHidden():
+            if isinstance(node, dict) and (node.get("type"), node.get("id")) not in seen:
+                seen.add((node.get("type"), node.get("id")))
                 nodes.append({key: str(node.get(key, "")) for key in ("type", "id", "path")})
+
+        def hides(item: QTreeWidgetItem) -> bool:
+            children = [item.child(index) for index in range(item.childCount())]
+            return any(child.isHidden() or hides(child) for child in children)
+
+        def shown_datasets(item: QTreeWidgetItem) -> None:
+            for index in range(item.childCount()):
+                child = item.child(index)
+                if child.isHidden():
+                    continue
+                if getattr(child, "folder", False):
+                    shown_datasets(child)
+                else:
+                    add(child)
+
+        for item in self.selectedItems():
+            if item.isHidden():
+                continue
+            if getattr(item, "folder", False) and hides(item):
+                shown_datasets(item)
+            else:
+                add(item)
         return nodes
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        # Return takes the selection, folders too, as the window says. On the
+        # Mac Qt's views do not "activate" a row for Return (it took nothing).
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
+            event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        ):
+            self.take_selected()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def take_selected(self) -> None:
         nodes = self.selected_nodes()
@@ -161,8 +200,8 @@ class ExperimentSourceTree(QTreeWidget):
             self.take_requested.emit({"source_path": self.source_path, "nodes": nodes})
 
     def _activated(self, item: QTreeWidgetItem) -> None:
-        """Return or a double-click: a dataset is taken; a folder opens or
-        closes, as in any tree."""
+        """A double-click: a dataset is taken; a folder opens or closes, as
+        in any tree."""
         if not getattr(item, "folder", False):
             self.take_selected()
 
@@ -258,21 +297,9 @@ class ExperimentSourceTree(QTreeWidget):
         return tree_item
 
     def startDrag(self, supported_actions) -> None:
-        selected = self.selectedItems()
-        if not selected:
-            return
-        nodes = []
-        for item in selected:
-            node = item.data(0, Qt.ItemDataRole.UserRole)
-            if isinstance(node, dict):
-                nodes.append(
-                    {
-                        "type": str(node.get("type", "")),
-                        "id": str(node.get("id", "")),
-                        "path": str(node.get("path", "")),
-                    }
-                )
-        if not nodes:
+        selected = [item for item in self.selectedItems() if not item.isHidden()]
+        nodes = self.selected_nodes()
+        if not selected or not nodes:
             return
         mime_data = QMimeData()
         mime_data.setData(

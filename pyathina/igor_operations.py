@@ -544,11 +544,16 @@ def op_note(runtime, cursor, name) -> None:
         separator = "" if (not current or "NOCR" in flags) else "\r"
         current = current + separator + text
     if folder_id is not None:
+        runtime.console._transaction.append(("folder_note", folder_id, runtime.experiment.get_folder(folder_id).note))
         runtime.experiment.set_folder_note(folder_id, current)
         runtime.session._notify_changed(None)
         return
     now = datetime.now(timezone.utc).isoformat()
     existing = item.metadata.get(USER_NOTE_METADATA_KEY, {})
+    # A step of its own for Undo (it took back the command before instead).
+    runtime.console._transaction.append(
+        ("note", item.item_id, dict(existing) if isinstance(existing, dict) and existing else None)
+    )
     created = existing.get("created_utc", now) if isinstance(existing, dict) else now
     item.metadata[USER_NOTE_METADATA_KEY] = {
         "text": current.replace("\r\n", "\n").replace("\r", "\n"),
@@ -715,7 +720,7 @@ def op_concatenate(runtime, cursor, name) -> None:
         data = _own_layer_values(data, waves)
     runtime.create_wave(folder, dest_name, data, overwrite=True)
     if "KILL" in flags:
-        for item in sources:
+        for item in {item.item_id: item for item in sources}.values():  # (given twice: killed once)
             removed = runtime.session.remove(item)
             runtime.console._transaction.append(("remove", removed))
 
