@@ -188,6 +188,8 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         self.assertEqual(
             self.window_menu(),
             [
+                # ⌘W never closes the Data Browser, which is athina itself.
+                "Close Window\tCtrl+W (off)",
                 "Minimize\tCtrl+M",
                 "Zoom",
                 f"Window Title…\t{WINDOW_TITLE_SHORTCUT} (off)",
@@ -314,6 +316,21 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                 self.window.run_command("zoom_window")
         self.assertFalse(popup.isMinimized())
         self.assertFalse(popup.isMaximized())
+
+    def test_close_window_keeps_the_data_and_the_data_browser(self) -> None:
+        # ⌘W: the only key that closed a window (⌘⌫) removed its dataset too.
+        self.window.show()
+        fe = self.show_image("Fe_L")
+        items = len(self.window.experiment.items())
+        with patch.object(self.window, "_front_window", return_value=fe):
+            self.assertIn("Close Window\tCtrl+W", self.window_menu(fe)[0])
+            self.window.run_command("close_window")
+        self.app.processEvents()
+        self.assertNotIn(fe, self.window.stack_display_windows.values())  # closed
+        self.assertEqual(len(self.window.experiment.items()), items)
+        with patch.object(self.window, "_front_window", return_value=self.window):
+            self.window.close_front_window()  # the Data Browser stays
+        self.assertTrue(self.window.isVisible())
 
     def test_bring_all_to_front_raises_every_window_the_front_one_last(self) -> None:
         self.window.show()

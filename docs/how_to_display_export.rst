@@ -44,7 +44,7 @@ appear under the toolbar while ``Hist`` is on):
    compact figure view.
 
 Save graph (the disk icon before the ``Active`` badge)
-   Keep the window as it is under a name: colour table, zoom and pan,
+   Keep the window as it is under a name: color table, zoom and pan,
    display range, layer, drawing, size and place. **Profiles > Saved Graphs**
    opens it again as it was (:ref:`saved-graphs`).
 
@@ -76,7 +76,7 @@ The pane groups persistent defaults into five tabs:
 the controls; choose Apply or OK to save the reset. **Cancel** discards changes
 made since the last Apply.
 
-Right-click the colour bar of an image window for its colormaps: pyqtgraph's
+Right-click the color bar of an image window for its colormaps: pyqtgraph's
 preset gradients, its local and CET maps, and matplotlib's, by family
 (Sequential, Diverging, Cyclic, Qualitative, Miscellaneous and others).
 
@@ -219,7 +219,7 @@ The Image Processing panel also contains explicit conversions:
    Convert a legacy three-layer RGB or four-layer RGBA stack into one
    luminance image.
 
-``Grayscale → RGB (false colour)``
+``Grayscale → RGB (false color)``
    Render a scalar image through a false-color map for visual export or
    communication. This is a display/format conversion rather than a new
    physical signal.

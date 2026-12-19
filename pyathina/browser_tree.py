@@ -23,7 +23,9 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMenu,
     QPushButton,
@@ -94,6 +96,9 @@ class _SourceRow(QTreeWidgetItem):
 
 class ExperimentSourceTree(QTreeWidget):
     MIME_TYPE = "application/x-pyathina-experiment-nodes"
+    # Return, a double-click or the right-click menu: the selected rows
+    # (as a drag carries them).
+    take_requested = pyqtSignal(dict)
 
     def __init__(
         self,
@@ -111,8 +116,17 @@ class ExperimentSourceTree(QTreeWidget):
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.setAlternatingRowColors(True)
-        self.setColumnWidth(0, 240)
         self._populate()
+        # The name takes the room; shape, size and type what they need (the
+        # type was cut off, with a scroll bar, at the window's first size).
+        header = self.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.itemActivated.connect(lambda item, _column: self._activated(item))
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_menu)
         # A click on a column's title sorts by it; until then the rows keep
         # the order of the file.
         self.header().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
@@ -126,6 +140,69 @@ class ExperimentSourceTree(QTreeWidget):
         self.addTopLevelItem(root_item)
         self._add_children(root_item, root.folder_id)
         root_item.setExpanded(True)
+        # The first level open when it is short: what is in each folder.
+        folders = [root_item.child(i) for i in range(root_item.childCount()) if root_item.child(i).folder]
+        if sum(folder.childCount() for folder in folders) <= 40:
+            for folder in folders:
+                folder.setExpanded(True)
+
+    # ------------------------------------------------------------- taking
+    def selected_nodes(self) -> list[dict]:
+        nodes = []
+        for item in self.selectedItems():
+            node = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(node, dict) and not item.isHidden():
+                nodes.append({key: str(node.get(key, "")) for key in ("type", "id", "path")})
+        return nodes
+
+    def take_selected(self) -> None:
+        nodes = self.selected_nodes()
+        if nodes:
+            self.take_requested.emit({"source_path": self.source_path, "nodes": nodes})
+
+    def _activated(self, item: QTreeWidgetItem) -> None:
+        """Return or a double-click: a dataset is taken; a folder opens or
+        closes, as in any tree."""
+        if not getattr(item, "folder", False):
+            self.take_selected()
+
+    def _show_menu(self, position) -> None:
+        if not self.selected_nodes():
+            return
+        menu = QMenu(self)
+        menu.addAction("Copy to current folder", self.take_selected)
+        menu.addSeparator()
+        menu.addAction("Expand all", self.expandAll)
+        menu.addAction("Collapse all", lambda: (self.collapseAll(), self.topLevelItem(0).setExpanded(True)))
+        menu.exec(self.viewport().mapToGlobal(position))
+
+    # ------------------------------------------------------------- filter
+    def set_filter(self, text: str) -> int:
+        """Show the datasets whose name holds ``text`` (case left aside)
+        and the folders above them; how many datasets show."""
+        wanted = str(text).casefold().strip()
+
+        def visit(item: QTreeWidgetItem) -> int:
+            if not getattr(item, "folder", False):
+                shown = wanted in item.text(0).casefold()
+                item.setHidden(not shown)
+                return int(shown)
+            count = sum(visit(item.child(index)) for index in range(item.childCount()))
+            own = bool(wanted) and wanted in item.text(0).casefold()
+            if own and not count:  # a folder of that name: all of it
+                count = sum(show_all(item.child(index)) for index in range(item.childCount()))
+            item.setHidden(bool(wanted) and not count and item.parent() is not None)
+            if wanted and count:
+                item.setExpanded(True)
+            return count
+
+        def show_all(item: QTreeWidgetItem) -> int:
+            item.setHidden(False)
+            if not getattr(item, "folder", False):
+                return 1
+            return sum(show_all(item.child(index)) for index in range(item.childCount()))
+
+        return visit(self.topLevelItem(0))
 
     def _add_children(
         self,
@@ -238,12 +315,13 @@ class ExperimentBrowserWindow(QMainWindow):
         super().__init__(parent)
         self.source_path = Path(source_path).expanduser().resolve()
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.setWindowTitle(f"Browse experiment - {self.source_path.name}")
-        self.resize(520, 700)
+        self.setWindowTitle(f"Browse experiment — {self.source_path.name}")
+        self.resize(560, 700)
         central = QWidget()
         layout = QVBoxLayout(central)
         instructions = QLabel(
-            "Drag datasets or folders into a folder in the main Data Browser."
+            "Drag datasets or folders into a folder of the Data Browser, or select "
+            "them and press Return."
         )
         instructions.setWordWrap(True)
         self.tree = ExperimentSourceTree(
@@ -251,9 +329,27 @@ class ExperimentBrowserWindow(QMainWindow):
             self.source_path,
             self,
         )
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("Filter by name")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.btn_take = QPushButton("Copy to Current Folder")
+        self.btn_take.setToolTip(
+            "Copy the selected datasets and folders into the Data Browser's current folder (Return)"
+        )
+        self.btn_take.setEnabled(False)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.filter_edit, 1)
+        bottom.addWidget(self.btn_take)
         layout.addWidget(instructions)
         layout.addWidget(self.tree, stretch=1)
+        layout.addLayout(bottom)
         self.setCentralWidget(central)
+        self.take_requested = self.tree.take_requested
+        self.btn_take.clicked.connect(self.tree.take_selected)
+        self.filter_edit.textChanged.connect(self.tree.set_filter)
+        self.tree.itemSelectionChanged.connect(
+            lambda: self.btn_take.setEnabled(bool(self.tree.selected_nodes()))
+        )
 
     def closeEvent(self, event) -> None:
         self.closed.emit(self)

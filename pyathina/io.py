@@ -581,7 +581,7 @@ def rgb_to_grayscale(data: np.ndarray, sample_axis: int = -1) -> np.ndarray:
     """
     rgb = np.moveaxis(np.asarray(data), int(sample_axis), -1)
     if rgb.shape[-1] not in {3, 4}:
-        raise ValueError("RGB data must contain three or four colour samples.")
+        raise ValueError("RGB data must contain three or four color samples.")
     values = rgb[..., :3].astype(np.float64, copy=False)
     return np.tensordot(
         values,
@@ -591,7 +591,7 @@ def rgb_to_grayscale(data: np.ndarray, sample_axis: int = -1) -> np.ndarray:
 
 
 def _tiff_sample_axis(shape, axes: str, photometric: str) -> int | None:
-    """The axis that holds three or four colour samples. Channels (C) are
+    """The axis that holds three or four color samples. Channels (C) are
     colours only in an RGB file: ImageJ's are images of their own."""
     return next(
         (
@@ -1286,12 +1286,12 @@ def _png_holds_16_bit_color(path: Path) -> bool:
 
 
 def _read_16_bit_color_png(path: Path) -> np.ndarray:
-    """The red, green and blue samples of a 16-bit colour PNG file."""
+    """The red, green and blue samples of a 16-bit color PNG file."""
     import cv2
 
     raw = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     if raw is None or raw.ndim != 3 or raw.shape[-1] not in (3, 4):
-        raise ValueError(f"{path.name} could not be read as a 16-bit colour PNG.")
+        raise ValueError(f"{path.name} could not be read as a 16-bit color PNG.")
     return raw[..., 2::-1]  # OpenCV gives blue, green, red (and alpha)
 
 

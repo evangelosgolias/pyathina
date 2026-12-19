@@ -39,6 +39,7 @@ REPORT_PROBLEM_URL = "https://github.com/evangelosgolias/pyathina/issues/new"
 # (command id, menu text), or None for a line. Entries run their command,
 # so the palette, the keys and the menu do the same thing.
 WINDOW_MENU = (
+    ("close_window", "Close Window"),
     ("minimize_window", "Minimize"),
     ("zoom_window", "Zoom"),
     ("window_title", "Window Title…"),
@@ -82,6 +83,14 @@ class WindowMenusMixin:
 
     def _window_and_help_commands(self) -> list[UserCommand]:
         return [
+            UserCommand(
+                "close_window",
+                "Close the front window (the data stay)",
+                self.close_front_window,
+                "Workspace",
+                lambda: self._window_to_close() is not None,
+                "Ctrl+W",
+            ),
             UserCommand(
                 "minimize_window",
                 "Minimize the front window",
@@ -288,6 +297,17 @@ class WindowMenusMixin:
             window.activateWindow()
         except RuntimeError:  # closed meanwhile
             pass
+
+    def _window_to_close(self):
+        """The window Close Window (⌘W) closes: the front one, but never
+        the Data Browser, which is athina itself (Quit closes that)."""
+        window = self._window_menu_target()
+        return None if window is None or window is self else window
+
+    def close_front_window(self) -> None:
+        window = self._window_to_close()
+        if window is not None:
+            window.close()
 
     def minimize_front_window(self) -> None:
         window = self._window_menu_target()

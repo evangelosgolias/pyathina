@@ -23,7 +23,7 @@ width the Browser opens at:
 * **Image**: layers (insert, append, extract, save, remove, unpack), Make
   Copy, average, flip and rotate, binning and resampling, partition,
   normalise, Centre Histogram, Calculate, background, flatten, filter,
-  threshold, edges, FFT, colour and complex conversions, Restore from Backup.
+  threshold, edges, FFT, color and complex conversions, Restore from Backup.
 * **Drift**: the drift correction panel (D), Drift, Auto Drift, Apply Saved
   Drift, Manual Drift (⇧D) and its tools, Restore from Backup.
 * **View**: views and display settings, the contrast panel, Square Image,
@@ -276,7 +276,7 @@ Data Browser selection when the Data Browser is in front.
   and signal normalisation, then **Calculate PCA**. Inspect eigenimages,
   eigenspectra, and scree plot before choosing significant components. Set a
   cluster count, **Calculate clusters**, inspect spectra/maps, and save results.
-  Colours identify clusters, not chemical species. See :doc:`how_to_spectral_pca`.
+  Colors identify clusters, not chemical species. See :doc:`how_to_spectral_pca`.
 * **Robust PCA background**: run a low-rank/sparse decomposition, compare both
   components, and save the sparse foreground or low-rank background you need.
   This is a separate tool from spectral PCA.
@@ -302,7 +302,7 @@ window: it copies the figure with axes. For dataset
 interchange select the item and choose **File > Export > Image/stack...**; for curves
 choose **File > Export > Profile as TXT...**. Rendered figures reflect contrast and
 annotations. Choose numerical TIFF output when you need image values rather
-than the displayed colours. More: :doc:`how_to_display_export`.
+than the displayed colors. More: :doc:`how_to_display_export`.
 
 Notes and notebooks: :doc:`basics/metadata`. Window groups:
 :doc:`basics/spaces`. **Edit > Preferences...**

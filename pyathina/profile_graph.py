@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QPoint
-from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import QMenu
+from PyQt6.QtGui import QAction, QKeySequence, QShortcut
+from PyQt6.QtWidgets import QApplication, QMenu
 
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after
@@ -133,9 +133,51 @@ class ProfileGraphMixin(OwnTitle):
                 traces.append((name, item))
         return traces
 
+    COPY_VALUES_SHORTCUT = "Ctrl+Shift+C"
+
     def _connect_profile_graph_controls(self) -> None:
         self.curve_menu.aboutToShow.connect(self._rebuild_profile_curve_menu)
         self.btn_style.clicked.connect(self._show_profile_style_panel)
+        # The numbers as text, to paste into Igor or a spreadsheet: in the
+        # graph's right-click menu and by ⇧⌘C (Copy and ⌘C copy the picture).
+        keys = QKeySequence(self.COPY_VALUES_SHORTCUT)
+        action = QAction("Copy values", self)
+        action.setShortcut(keys)
+        action.triggered.connect(lambda _checked=False: self.copy_profile_values())
+        menu = self.plot_widget.getPlotItem().getViewBox().menu
+        menu.insertAction(menu.actions()[0] if menu.actions() else None, action)
+        self._copy_values_shortcut = QShortcut(keys, self)
+        self._copy_values_shortcut.activated.connect(self.copy_profile_values)
+        native = keys.toString(QKeySequence.SequenceFormat.NativeText)
+        self.btn_copy_figure.setToolTip(
+            f"{self.btn_copy_figure.toolTip()}\n{native} copies the values as text"
+        )
+
+    def profile_values_text(self) -> str:
+        """The curves as tab-separated text, as the axes count them: a
+        column of x and one of y for the profile and for each curve added
+        to the graph, under their names."""
+        x, y, extra = self._operation_profile_data()
+        plot = self.plot_widget.getPlotItem()
+        scales = [float(plot.getAxis(name).scale) for name in ("bottom", "left")]
+        labels = [str(plot.getAxis(name).labelText or default) for name, default in (("bottom", "x"), ("left", "y"))]
+        columns = [(labels[0], np.asarray(x) * scales[0]), (labels[1], np.asarray(y) * scales[1])]
+        for name, other_x, other_y in extra:
+            columns += [(f"{name} {labels[0]}", np.asarray(other_x) * scales[0]), (str(name), np.asarray(other_y) * scales[1])]
+        rows = ["\t".join(name.replace("\t", " ") for name, _values in columns)]
+        for index in range(max((values.size for _name, values in columns), default=0)):
+            rows.append(
+                "\t".join(repr(float(values[index])) if index < values.size else "" for _name, values in columns)
+            )
+        return "\n".join(rows) + "\n"
+
+    def copy_profile_values(self) -> bool:
+        x, _y, _extra = self._operation_profile_data()
+        if np.size(x) == 0:
+            return False
+        QApplication.clipboard().setText(self.profile_values_text())
+        self.statusBar().showMessage(f"Copied {np.size(x)} points as text.", 4000)
+        return True
 
     def _profile_graph_default_color_for_target(self, target_id: str) -> str:
         if target_id == "main":

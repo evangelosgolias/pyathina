@@ -1,5 +1,5 @@
 """The parts of an image window that show complex values: the Show as box
-and the key drawn over the image in the Phase and Colour views.
+and the key drawn over the image in the Phase and Color views.
 
 The Show as box sits in the toolbar of a complex dataset's image window
 only. Its list is a menu: the five views (pyathina.complex_data.VIEWS),
@@ -48,7 +48,7 @@ class ShowAsBox(QComboBox):
         self.setToolTip(
             "Show as: what the image shows of its complex values (the "
             "values stay complex). Magnitude |z|, real or imaginary part, "
-            "phase, or colour: hue from the phase, brightness from the "
+            "phase, or color: hue from the phase, brightness from the "
             "magnitude."
         )
         self.setAccessibleName("Show as")
@@ -102,8 +102,8 @@ class ShowAsBox(QComboBox):
                 "(scikit-image unwrap_phase).",
             ),
             (
-                "Colour wheel", self.wheel, self.wheel_toggled,
-                "The key of the Phase and Colour views in the image's corner.",
+                "Color wheel", self.wheel, self.wheel_toggled,
+                "The key of the Phase and Color views in the image's corner.",
             ),
         ):
             action = QAction(text, menu)

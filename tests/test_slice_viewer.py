@@ -570,6 +570,60 @@ class SliceViewerTests(MainWindowTestCase):
         for curve in (viewer.panel.crossing["z"].curve, viewer.views["y"].top_curve):
             self.assertEqual(pg.mkPen(curve.opts["pen"]).color().name().lower(), dark.lower())
 
+    def test_keys_menu_copy_and_export_of_the_viewer(self) -> None:
+        viewer = self.view(band_map())
+        # Esc leaves drawing; ⌫ removes what the page shows, then the rest.
+        viewer.btn_line.click()
+        QTest.keyClick(viewer.views["z"].graphics, Qt.Key.Key_Escape)
+        self.assertFalse(viewer.btn_line.isChecked())
+        self.assertIsNone(viewer.views["z"].drawing)
+        viewer.draw_area("z", (KX[2], KY[1]), (KX[5] - KX[2], KY[3] - KY[1]))
+        viewer.draw_line("z", (KX[2], KY[1]), (KX[9], KY[6]))  # the Line page shows
+        QTest.keyClick(viewer.views["z"].graphics, Qt.Key.Key_Backspace)
+        self.assertIsNone(viewer.line_roi)
+        self.assertIsNotNone(viewer.area_roi)
+        QTest.keyClick(viewer, Qt.Key.Key_Delete)
+        self.assertIsNone(viewer.area_roi)
+        # Titles are short, their whole text is the tooltip.
+        viewer.panel.set_mode("crossing")
+        viewer._show_profiles()
+        graph = viewer.panel.crossing["z"].graph
+        self.assertIn("Along Energy at kx", graph.toolTip())
+        self.assertNotIn("1/Å", viewer.panel.crossing["z"].plot.titleLabel.text)
+        # Copy and ⇧⌘E take the column with the views while it shows.
+        views_only = viewer.rendered(profiles=False)
+        with_column = viewer.rendered()
+        self.assertGreater(with_column.width(), views_only.width())
+        viewer.copy_views()
+        self.assertEqual(QApplication.clipboard().image().width(), with_column.width())
+        self.assertIn("and the profiles", viewer.readout.text())
+        target = Path(tempfile.mkdtemp()) / "slices.png"
+        with patch("pyathina.slice_viewer.QFileDialog.getSaveFileName", return_value=(str(target), "")):
+            with patch.object(self.window, "_front_window", return_value=viewer):
+                self.assertTrue(self.window._can_export_graphics())
+                self.assertTrue(self.window.export_graphics())
+        self.assertTrue(target.is_file())
+        self.assertIn("slices.png", viewer.readout.text())
+        # One view alone, from its right-click menu's command.
+        viewer.copy_view(viewer.views["x"])
+        self.assertLess(QApplication.clipboard().image().width(), views_only.width())
+
+    def test_a_new_viewer_looks_as_the_last_one_was_left(self) -> None:
+        viewer = self.view(band_map())
+        viewer.btn_profiles.click()
+        viewer.btn_hist.click()
+        viewer.spin_average.setValue(4)
+        viewer.spin_line_width.setValue(5)
+        viewer.resize(720, 500)  # the test screen is 800 wide
+        viewer.close()
+        QTest.qWait(50)
+        again = self.view(band_map(name="other"))
+        self.assertTrue(again.panel.isVisible())
+        self.assertTrue(again.btn_hist.isChecked())
+        self.assertEqual((again.width(), again.height()), (720, 500))
+        # What changes the numbers starts afresh.
+        self.assertEqual((again.spin_average.value(), again.spin_line_width.value()), (1, 1))
+
     def test_it_follows_its_dataset(self) -> None:
         viewer = self.view(band_map())
         viewer.set_index("x", 10)

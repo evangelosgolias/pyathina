@@ -42,6 +42,9 @@ Steps
 Good to know
 ------------
 
+* **⇧⌘C**, or **Copy values** in the graph's right-click menu, copies the
+  numbers as text (tab-separated, every curve of the graph with its x), to
+  paste into Igor or a spreadsheet. **Copy** and **⌘C** copy the picture.
 * A saved area is marked on its image with a short tag: ``zprof``,
   ``zprof_0``, … **On image** in its window hides or shows the mark; the
   drawing tools (⌘T) restyle it or give it another tag (:ref:`drawing`).

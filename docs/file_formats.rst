@@ -104,8 +104,8 @@ Imported image formats
    ``TZYX``) as 4D data. Pages of another size or type than the first are
    left out; the status bar counts them. Four-dimensional files
    without a time axis (slices and channels, for example) are not opened.
-   Files compressed with Deflate or LZW open too. Colour images
-   become gray (see `Colour pictures`_). Exporting a 4D dataset as TIFF
+   Files compressed with Deflate or LZW open too. Color images
+   become gray (see `Color pictures`_). Exporting a 4D dataset as TIFF
    writes all chunks (axes ``TZYX``). TIFF holds real values, so a complex
    dataset exports the part its window shows (:ref:`complex-data`).
 
@@ -162,14 +162,14 @@ holds no spectrum (notes beside the data, say) is named in the status bar,
 and the other files load. The STXM reference fit and the Spectral PCA's I₀
 read the first two numbers of each line of such files.
 
-Colour pictures
+Color pictures
 ---------------
 
-athina keeps one value per pixel. Colour TIFF, PNG, JPEG and GIF images
+athina keeps one value per pixel. Color TIFF, PNG, JPEG and GIF images
 become gray when they load: Rec. 709 luminance (0.2126 R + 0.7152 G +
 0.0722 B), with transparency ignored. The dataset's metadata says so
 (``source_color_mode``, such as ``RGB`` or ``palette``, and
-``color_conversion``). A gray picture saved in colour, with equal channels,
+``color_conversion``). A gray picture saved in color, with equal channels,
 keeps its values exactly and has no such metadata.
 
 Igor axis conversion

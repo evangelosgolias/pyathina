@@ -246,7 +246,7 @@ class SumRulesWindow(QMainWindow):
             tooltip="Maps of m_orb and m_spin^eff: the sum rules of this window in "
             "every pixel of w1 and w2 (two energy stacks)",
         )
-        self.btn_copy = ToolButton("Copy", "copy", tooltip="Copy the results, tab separated")
+        self.btn_copy = ToolButton("Copy table", "copy", tooltip="Copy the results as text, tab separated")
         self.btn_export = ToolButton(
             "Export", "export", tooltip="Save the spectra, the steps, the integrals and the results as CSV"
         )

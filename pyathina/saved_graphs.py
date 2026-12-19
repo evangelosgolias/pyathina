@@ -189,7 +189,7 @@ class SaveGraphDialog(QDialog):
         row.addWidget(self.edit_name, stretch=1)
         layout.addLayout(row)
         self.lbl_what = QLabel(
-            "Keeps the colours, zoom and pan, display range, layer, drawing "
+            "Keeps the colors, zoom and pan, display range, layer, drawing "
             f"and window size of “{dataset_name}”."
         )
         self.lbl_what.setWordWrap(True)

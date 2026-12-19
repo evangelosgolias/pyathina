@@ -85,7 +85,7 @@ def configure_histogram_toggle(
         button.setText("Hist")
         set_button_role(button, "toggle", **HISTOGRAM_TOGGLE_METRICS)
     button.setToolTip(
-        "Show or hide the image histogram, colour map, and low/high "
+        "Show or hide the image histogram, color map, and low/high "
         "level fields when available."
     )
 

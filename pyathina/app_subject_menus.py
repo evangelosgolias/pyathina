@@ -145,7 +145,7 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         Cmd("fft", "FFT"),
         Cmd("fft_filter", "FFT Filtering…"),
         None,
-        Sub("Colour", (
+        Sub("Color", (
             Button(_P + "btn_rgb_to_grayscale", "RGB → Gray"),
             Button(_P + "btn_grayscale_to_rgb", "Gray → RGB"),
         )),

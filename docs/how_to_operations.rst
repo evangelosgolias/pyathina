@@ -598,7 +598,7 @@ Explore
    Gives the active window, whatever image it shows, the grabbed range and
    **Lock** tick, colormap, **1:1** and **Tight**. With **Lock** off, the
    range holds until you change the layer or show other pixels. A class map
-   keeps its class colours. Hold Shift when you click to apply them to all
+   keeps its class colors. Hold Shift when you click to apply them to all
    visible image windows.
 
 ``Linked view``

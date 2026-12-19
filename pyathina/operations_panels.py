@@ -937,12 +937,12 @@ class ProcessingPanel(QWidget):
             tooltip="RGB → Grayscale",
         )
         self.btn_grayscale_to_rgb = QPushButton(
-            "Grayscale → RGB (false colour)"
+            "Grayscale → RGB (false color)"
         )
         self._compact_action_button(
             self.btn_grayscale_to_rgb,
             text="Gray → RGB",
-            tooltip="Grayscale → RGB (false colour)",
+            tooltip="Grayscale → RGB (false color)",
         )
         self.btn_rgb_to_grayscale.setToolTip(
             "Convert a legacy three-layer RGB or four-layer RGBA dataset "
@@ -950,7 +950,7 @@ class ProcessingPanel(QWidget):
             "converted automatically."
         )
         self.btn_grayscale_to_rgb.setToolTip(
-            "Apply a false-colour map to the active grayscale display. "
+            "Apply a false-color map to the active grayscale display. "
             "The numerical image remains unchanged."
         )
         self.btn_normalize_by_image = QPushButton("Normalise by image")

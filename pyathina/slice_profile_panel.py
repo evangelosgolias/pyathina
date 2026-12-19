@@ -63,9 +63,10 @@ class _Curve:
         self.plot.addItem(self.mark, ignoreBounds=True)
         self.mark_axis = axis_of_mark
 
-    def show(self, x, y, mark: float | None, *, title: str, label: str, colour: str | None = None) -> None:
+    def show(self, x, y, mark: float | None, *, title: str, label: str, colour: str | None = None, tip: str = "") -> None:
         self.curve.setData(np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64))
         self.plot.setTitle(_title(title))
+        self.graph.setToolTip(tip or title)  # the whole of a title cut short
         self.plot.setLabel("bottom", label)
         if colour is not None:
             self.mark.setPen(pg.mkPen(colour, width=2))
@@ -112,6 +113,8 @@ class SliceProfilesPanel(QWidget):
             button.setAutoRaise(True)
             button.setToolTip(tips[mode])
             group.addButton(button)
+            # Never squeezed to "Cr…ng": the column is as wide as its head.
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             button.clicked.connect(lambda _checked=False, mode=mode: self.mode_chosen.emit(mode))
             self.mode_buttons[mode] = button
             head.addWidget(button)
@@ -221,9 +224,9 @@ class SliceProfilesPanel(QWidget):
             self.cut_dragged.emit(self._mark_axis["plane"], float(line.value()))
 
     # -------------------------------------------------------------- showing
-    def show_line(self, positions, profile, mark_axis: str, *, title: str, label: str) -> None:
+    def show_line(self, positions, profile, mark_axis: str, *, title: str, label: str, tip: str = "") -> None:
         self._mark_axis["line"] = None  # the line profile has no cut on it
-        self.line.show(positions, profile, None, title=title, label=label)
+        self.line.show(positions, profile, None, title=title, label=label, tip=tip)
         self.line_hint.hide()
 
     def show_plane(self, positions, plane, cut_coords, cut_value: float, *, axis: str, colour: str, label: str, cut_label: str, levels) -> None:
@@ -238,7 +241,8 @@ class SliceProfilesPanel(QWidget):
             QRectF(float(across[0]), float(up[0]), float(across[-1] - across[0]), float(up[-1] - up[0]))
         )
         self.plane_image.set_axes(positions, cut_coords)
-        self.plane_plot.setTitle(_title("plane: along the line, every slice"))
+        self.plane_plot.setTitle(_title("plane under the line"))
+        self.plane_graph.setToolTip("The plane: along the line, every slice of the view's cut axis")
         self.plane_plot.setLabel("bottom", label)
         self.plane_plot.setLabel("left", cut_label)
         self.plane_mark.setPen(pg.mkPen(colour, width=2))
@@ -256,14 +260,23 @@ class SliceProfilesPanel(QWidget):
         self.plane_plot.setTitle("")
         self.line_hint.show()
 
-    def show_area(self, x, curve, mark: float, *, axis: str, colour: str, title: str, label: str) -> None:
+    def show_area(self, x, curve, mark: float, *, axis: str, colour: str, title: str, label: str, tip: str = "") -> None:
         self._mark_axis["area"] = axis
-        self.area.show(x, curve, mark, title=title, label=label, colour=colour)
+        self.area.show(x, curve, mark, title=title, label=label, colour=colour, tip=tip)
         self.area_hint.hide()
 
     def clear_area(self) -> None:
         self.area.clear()
         self.area_hint.show()
+
+    def shown_graphs(self) -> list[pg.PlotWidget]:
+        """The graphs of the page shown that hold something, top to bottom."""
+        mode = self.mode()
+        if mode == "crossing":
+            return [curve.graph for curve in self.crossing.values()]
+        if mode == "line":
+            return [] if self.line.curve.xData is None or len(self.line.curve.xData) == 0 else [self.line.graph, self.plane_graph]
+        return [] if self.area.curve.xData is None or len(self.area.curve.xData) == 0 else [self.area.graph]
 
     def curve_graphs(self) -> list[tuple[pg.PlotWidget, QWidget]]:
         """The graphs that read with ⌘I, each with its page."""

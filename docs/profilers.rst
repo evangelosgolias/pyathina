@@ -2,7 +2,7 @@ Profilers: from an image to a measurement
 =========================================
 
 Profilers turn selected image regions into curves or slices. They sample the
-**numerical image values**, not the displayed colours: changing contrast does
+**numerical image values**, not the displayed colors: changing contrast does
 not change a profile. Open the **Profilers** panel (**Window > Panels > Profilers**), activate
 your source image, and check the target name at the top.
 
@@ -121,7 +121,7 @@ How a plane profile works
 
 The tool samples the same spatial line in every layer, then places the resulting
 profiles together as an image. Horizontal position is distance along the line,
-vertical position is Z, and colour represents sampled intensity. Width controls
+vertical position is Z, and color represents sampled intensity. Width controls
 averaging across the strip, as for a line profile. Use this to see whether an edge
 moves or its intensity changes through a scan. **Save** keeps the slice
 as a dataset in the Data Browser.

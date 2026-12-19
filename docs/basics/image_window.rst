@@ -72,6 +72,8 @@ The mouse
      - The drawing tools: text, arrows and shapes on the image.
    * - ⌘I
      - Cursor A: read a pixel's value (:ref:`below <cursor-a>`).
+   * - ⌘W
+     - **Window > Close Window**: closes the window; its data stay.
    * - ⌘⌫
      - **Close and remove dataset…** (asks first).
 
@@ -309,7 +311,7 @@ one not in use, and you can type any other name. A name in use replaces
 that saved graph, after asking (case does not count, as in Igor: ``graph``
 is the same name as ``Graph``). A saved graph keeps:
 
-* the colour table;
+* the color table;
 * the zoom and pan;
 * the display range: the levels, **Auto** or **µ±3σ**, **Lock**, and
   whether **Hist**, **1:1** and **Tight** are on;
@@ -346,12 +348,12 @@ Its toolbar then has a **Show as** box between **t** and the copy button
 (other images do not have it):
 
 * **Magnitude** \|z\| (the default, as in Igor), **Real** or **Imaginary**
-  part — with the usual colours and contrast.
-* **Phase** — atan2(im, re), from −π to π, on a cyclic colour table
+  part — with the usual colors and contrast.
+* **Phase** — atan2(im, re), from −π to π, on a cyclic color table
   (twilight), so −π and π look the same. The contrast keeps the whole range
   −π…π while you change layers or zoom; **Auto** or **µ±3σ** take it from
   the values instead.
-* **Colour** — the phase as the hue (0 cyan, ±π red, as PtyPy shows it) and
+* **Color** — the phase as the hue (0 cyan, ±π red, as PtyPy shows it) and
   the magnitude as the brightness. The histogram and its levels, **Auto**
   and **µ±3σ** set the brightness.
 
@@ -360,7 +362,7 @@ The rest of the list:
 * **Phase in degrees** — −180…180° instead of −π…π.
 * **Unwrap phase** — removes the 2π jumps within each image (scikit-image's
   ``unwrap_phase``); the contrast then follows the values.
-* **Colour wheel** — the key of the Phase and Colour views in the top-right
+* **Color wheel** — the key of the Phase and Color views in the top-right
   corner of the image. Drag it elsewhere; Copy and Export graphics include
   it.
 * **Extract to dataset…** — real datasets of the **magnitude**, **magnitude
@@ -377,7 +379,7 @@ The rest of the list:
   from backup** undoes it. Right-click the image for the same command.
 
 Cursor A reads the part shown (``|z|``, ``Re``, ``Im`` or ``φ``); in the
-Colour view it adds the phase. The window's choice is kept with saved graphs
+Color view it adds the phase. The window's choice is kept with saved graphs
 and the experiment's layout.
 
 **Combine as complex…** in the Data Browser's right-click menu makes a
@@ -399,7 +401,7 @@ How the tools treat complex data:
   and imaginary parts, by the shift or the matrix each method uses.
 * **On the part shown:** Z-, line, plane, XPS and t profiles, ROI stats,
   the t–z map, domain segmentation, particle analysis and the angle
-  histogram take what the window shows (the magnitude in the Colour view);
+  histogram take what the window shows (the magnitude in the Color view);
   their results are named after it (``obj_phase_…``). Threshold, Edge
   detection, Flatten and Remove background, Centre histogram and the median
   and bilateral filters do too, but make a new dataset

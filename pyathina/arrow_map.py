@@ -58,7 +58,7 @@ PERIODS = (180, 360)
 LENGTH_MODES = ("uniformity", "fixed", "weight")
 LENGTH_TEXT = {"uniformity": "By uniformity", "fixed": "Fixed", "weight": "By weight"}
 COLOUR_MODES = ("angle", "single")
-COLOUR_TEXT = {"angle": "By angle (cyclic)", "single": "One colour"}
+COLOUR_TEXT = {"angle": "By angle (cyclic)", "single": "One color"}
 BLOCK_PRESETS = (4, 8, 16, 32)
 # More arrows than this are not drawn (the status says to take larger
 # blocks): 4 px blocks of a 2048 × 2048 image (262 144) still are; painting
@@ -834,12 +834,12 @@ class ArrowMapDialog(QDialog):
         # showed as an empty box on the Mac).
         self.btn_colour = QPushButton()
         self.btn_colour.setIconSize(QSize(26, 14))
-        self.btn_colour.setToolTip("The colour of the arrows (One colour)")
+        self.btn_colour.setToolTip("The color of the arrows (One color)")
         self.btn_colour.clicked.connect(self._choose_colour)
         layout.addWidget(self.cmb_colour)
         layout.addWidget(self.btn_colour)
         layout.addStretch()
-        form.addRow("Colour", colour_row)
+        form.addRow("Color", colour_row)
 
         size_row = QWidget()
         layout = QHBoxLayout(size_row)
@@ -1112,7 +1112,7 @@ class ArrowMapDialog(QDialog):
             self.changed.emit(self.settings())
 
     def _choose_colour(self) -> None:
-        colour = QColorDialog.getColor(self._colour, self, "Arrow colour")
+        colour = QColorDialog.getColor(self._colour, self, "Arrow color")
         if colour.isValid():
             self._colour = colour
             self._emit_changed()

@@ -2757,9 +2757,13 @@ class MainWindow(
             )
 
     def _browse_experiment_path(self, path: Path) -> None:
+        self.statusBar().showMessage(f"Reading {path.name}…")
+        QApplication.setOverrideCursor(wait_cursor())
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         try:
             imported = load_browsable_experiment(path)
         except Exception as exc:
+            QApplication.restoreOverrideCursor()
             logger.exception("Browse experiment failed")
             QMessageBox.critical(
                 self,
@@ -2767,7 +2771,9 @@ class MainWindow(
                 f"{path.name}: {exc}",
             )
             return
+        QApplication.restoreOverrideCursor()
         window = ExperimentBrowserWindow(imported, path, self)
+        window.take_requested.connect(self._take_browsed_nodes)
         window.closed.connect(
             lambda closed: self.experiment_browser_windows.remove(closed)
             if closed in self.experiment_browser_windows
@@ -2786,6 +2792,11 @@ class MainWindow(
             f"Browsing experiment {path.name}"
             + (f" ({skipped})" if skipped else "")
         )
+
+    def _take_browsed_nodes(self, payload: dict) -> None:
+        """Copy to Current Folder (or Return, a double-click) in a Browse
+        experiment window: as dragging the rows into the current folder."""
+        self.import_experiment_nodes(payload, self.experiment.current_folder_id)
 
     def import_experiment_nodes(
         self,
@@ -3046,12 +3057,18 @@ class MainWindow(
         if not self._download_with_dialog([path], "Open experiment"):
             return False
         self._last_open_refused = False
+        # A large experiment takes seconds: say that athina is at work.
+        self.statusBar().showMessage(f"Opening {Path(path).name}…")
+        QApplication.setOverrideCursor(wait_cursor())
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         try:
             experiment = load_experiment_hdf5(path)
         except Exception as exc:
+            QApplication.restoreOverrideCursor()
             logger.exception("Open experiment failed")
             QMessageBox.critical(self, "Open experiment error", str(exc))
             return False
+        QApplication.restoreOverrideCursor()
         self._close_data_windows()
         self.experiment = experiment
         self._move_undo = None  # a move of the experiment before
@@ -3295,7 +3312,7 @@ class MainWindow(
         self.action_export_graphics.setText(
             f"Graphics…\t{shortcut}" if shortcut else "Graphics…"
         )
-        self.action_export_graphics.setEnabled(self._graph_target() is not None)
+        self.action_export_graphics.setEnabled(self._can_export_graphics())
         self.action_export_profile_txt.setEnabled(
             self._profile_export_item() is not None
         )
@@ -3424,11 +3441,19 @@ class MainWindow(
     def export_image_tiff_dialog(self) -> bool:
         return self.export_image_dialog()
 
+    def _can_export_graphics(self) -> bool:
+        """An image window is active, or the Slice viewer is in front."""
+        front = self._front_window()
+        return self._graph_target() is not None or callable(getattr(front, "rendered", None))
+
     def export_graphics(self, window: StackDisplayWindow | None = None) -> bool:
         """Export graphics (⇧⌘E, File > Export > Graphics…, right-click an
         image): the active image window, or ``window``, as a figure at the
         size and resolution chosen, as Igor's Save Graphics."""
         if window is None:
+            front = self._front_window()
+            if callable(getattr(front, "rendered", None)) and hasattr(front, "export_graphics"):
+                return front.export_graphics()  # the Slice viewer in front
             window = self._graph_target()
         if window is None:
             QMessageBox.information(
@@ -5681,8 +5706,8 @@ class MainWindow(
         ]
         selected, accepted = QInputDialog.getItem(
             self,
-            "Grayscale to RGB false colour",
-            "Colour map (display/export only):",
+            "Grayscale to RGB false color",
+            "Color map (display/export only):",
             presets,
             0,
             False,
@@ -5694,13 +5719,13 @@ class MainWindow(
         except KeyError:
             QMessageBox.warning(
                 self,
-                "Cannot apply colour map",
-                f"The colour map '{selected}' is not available.",
+                "Cannot apply color map",
+                f"The color map '{selected}' is not available.",
             )
             return
         display.viewer.hist.gradient.showTicks(False)
         self.statusBar().showMessage(
-            f"Applied {selected} false colour; numerical data is unchanged."
+            f"Applied {selected} false color; numerical data is unchanged."
         )
 
     def average_experiment_item(self, item_id: str) -> None:
@@ -11837,6 +11862,13 @@ class MainWindow(
         viewer.add_context_action(
             "Show source data",
             lambda i=item_id: self.show_source_data(i),
+        )
+        viewer.add_context_action(
+            "Slice viewer",
+            lambda i=item_id: self.open_slice_viewer([i]),
+            update=lambda action, i=item_id: action.setVisible(
+                bool(self.workspace.stacks_among([i]))
+            ),
         )
         # Igor's Export Graphics, in place of pyqtgraph's Export…, which
         # exported at the window's size in screen pixels.

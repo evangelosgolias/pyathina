@@ -1925,6 +1925,29 @@ class BrowseExperimentSortingTests(unittest.TestCase):
         tree.sortByColumn(1, Qt.SortOrder.AscendingOrder)  # by points: 7, 25, 100, 1200
         self.assertEqual(names(), ["zfolder", "prof", "Alpha", "wave10", "wave2"])
 
+        # Without dragging: the button, Return or a double-click take the
+        # selected rows; the filter shows the names that hold its text.
+        taken = []
+        window.take_requested.connect(taken.append)
+        self.assertFalse(window.btn_take.isEnabled())
+        wave2 = next(root.child(i) for i in range(root.childCount()) if root.child(i).text(0) == "wave2")
+        tree.setCurrentItem(wave2)
+        self.assertTrue(window.btn_take.isEnabled())
+        window.btn_take.click()
+        tree.itemActivated.emit(wave2, 0)  # Return
+        self.assertEqual(len(taken), 2)
+        self.assertEqual(taken[0]["nodes"][0]["type"], "dataset")
+        self.assertEqual(taken[0]["source_path"], tree.source_path)
+        tree.itemActivated.emit(root.child(0), 0)  # a folder only opens
+        self.assertEqual(len(taken), 2)
+        window.filter_edit.setText("WAVE")
+        shown = [root.child(i).text(0) for i in range(root.childCount()) if not root.child(i).isHidden()]
+        self.assertEqual(sorted(shown), ["wave10", "wave2"])
+        window.filter_edit.clear()
+        self.assertFalse(any(root.child(i).isHidden() for i in range(root.childCount())))
+        # Every column shows whole: the type was cut off.
+        self.assertLessEqual(sum(header.sectionSize(c) for c in range(4)), tree.viewport().width() + 2)
+
 
 if __name__ == "__main__":
     unittest.main()

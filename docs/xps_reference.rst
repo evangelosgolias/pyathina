@@ -34,12 +34,12 @@ For multi-element plots, the visual encoding is:
    the same element keeps the same style.
 
 ``line/orbital within an element``
-   Determines the colour. Different core-level curves for the same element use
-   different colours while keeping the element's style.
+   Determines the color. Different core-level curves for the same element use
+   different colors while keeping the element's style.
 
 This keeps all curves from one element visually grouped while still allowing
 the user to distinguish individual core-level cross sections. The legend below
-the plot uses the same style and colour samples as the plotted curves. The line
+the plot uses the same style and color samples as the plotted curves. The line
 table, cross-section graph, and legend are separated by draggable horizontal
 splitter handles so their heights can be adjusted for the selected dataset.
 

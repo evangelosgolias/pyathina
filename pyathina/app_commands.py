@@ -460,7 +460,7 @@ class CommandsMixin:
                 "Export graphics of the active image (size, resolution, PDF/SVG)",
                 self.export_graphics,
                 "Plot",
-                lambda: self._graph_target() is not None,
+                self._can_export_graphics,
                 EXPORT_GRAPHICS_SHORTCUT,
             ),
             UserCommand(

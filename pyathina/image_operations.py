@@ -180,7 +180,7 @@ def rgb_stack_to_grayscale(stack: ImageStack) -> ImageStack:
     if stack.n_images not in {3, 4}:
         raise ValueError(
             "RGB conversion requires a three-layer RGB or four-layer RGBA "
-            "dataset. New colour TIFF files are converted automatically."
+            "dataset. New color TIFF files are converted automatically."
         )
     da = stack.data_array
     assert da is not None

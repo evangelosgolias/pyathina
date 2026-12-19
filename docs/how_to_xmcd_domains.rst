@@ -232,9 +232,9 @@ wall or in noise.
    weight`` (the block's mean weight over the largest). ``Hide blocks with
    uniformity below`` leaves out mixed blocks (0.5 by default).
 
-``Colour``
+``Color``
    ``By angle (cyclic)``: the hue goes once round over the period, so an
-   axis has one colour wherever it is. ``One colour``, with an edge that
+   axis has one color wherever it is. ``One color``, with an edge that
    shows on any image.
 
 ``Size``

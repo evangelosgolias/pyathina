@@ -52,13 +52,16 @@ profile window starts with it on; **Preferences > Plots** can start it off
 Good to know
 ------------
 
+* **⇧⌘C**, or **Copy values** in the graph's right-click menu, copies the
+  numbers as text (tab-separated, every curve of the graph with its x), to
+  paste into Igor or a spreadsheet. **Copy** and **⌘C** copy the picture.
 * A saved line is marked on its image with a short tag, the profile's name
   without the image's: ``lprof``, ``lprof_0``, … **On image** in its window
   hides or shows the mark; the drawing tools (⌘T) restyle it or give it
   another tag (:ref:`drawing`).
 * Distance follows the X/Y calibration; it starts at 0 at the line's start.
   **Reverse** swaps the ends.
-* Values are interpolated from the data, not from the displayed colours:
+* Values are interpolated from the data, not from the displayed colors:
   contrast never changes a profile. On a map of angles each point takes the
   nearest pixel's angle, so that nothing is mixed across the wrap.
 * **⌘I** shows cursor A on the curve and reads its point number, distance

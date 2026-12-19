@@ -26,7 +26,8 @@ Steps
 1. Select the stack in the Data Browser. It need not be displayed.
 2. Right-click it and choose **Slice viewer**, or choose **View > Slice Viewer**
    (or **⌘K**, "slice"). Of several selected stacks, each gets its window. With
-   an image window in front, the menu and ⌘K open that image.
+   an image window in front, the menu and ⌘K open that image; so does **Slice
+   viewer** in the image's right-click menu.
 3. Move a cut:
 
    * drag its line in another view;
@@ -88,7 +89,7 @@ Curves through the stack, read off the views as you move the cuts.
    (here kx), and the mark shows where the vertical line crosses.
 3. **Along the vertical line**, at the view's outer side, turned on its side
    (here the energy curve). It shares the view's vertical axis.
-4. **Line** and **Area**: drag in any view to draw a line or an area.
+4. **Draw line** and **Draw area**: drag in any view to draw a line or an area.
 5. **Along the line**, at the view's cut.
 6. **The plane**: the line through every slice of the view's cut axis.
 
@@ -106,9 +107,9 @@ Steps
 ~~~~~
 
 1. Click a view's dot, or press **Profiles**.
-2. For a line or an area, press **Line** or **Area** and drag in a view. Drag
-   its ends, its edges or itself to move it. The trash button of the column
-   removes it.
+2. For a line or an area, press **Draw line** or **Draw area** and drag in a
+   view. Drag its ends, its edges or itself to move it. **Esc** leaves drawing;
+   **⌫** or the trash button of the column removes what is drawn.
 3. Move the cuts as usual: every curve follows. Drag a colored mark in the
    column to move its cut.
 4. Choose a profile under **Save**.
@@ -139,6 +140,16 @@ Good to know
 * Of complex data the curves show the magnitude; a saved profile keeps the
   complex values.
 * **⌘I** puts a cursor on each curve of the column too.
+* **Copy** (**⌘C**) copies the three views as a picture, with the graphs of
+  the column while it shows; **File > Export > Graphics…** (**⇧⌘E**) writes
+  that picture to a file.
+* Right-click a view for its own commands: save its slice, copy it alone,
+  its profiles, draw, show everything.
+* A title in the column that is cut short shows whole when the mouse rests
+  on its graph.
+* A new viewer opens as the last one was left: its size, the column, **Hist**
+  and **Same contrast in all**. **Average** and **Line width** start at 1 each
+  time, since they change the numbers.
 * A saved profile is named after what it is: ``map_zprof`` along the energy,
   ``map_xprof`` along kx, ``map_lprof`` along a line, ``map_pprof`` for the
   plane and ``map_zarea`` for an area. Its record says where in the stack it

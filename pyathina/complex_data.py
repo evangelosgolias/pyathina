@@ -45,7 +45,7 @@ VIEW_TEXT = {
     "real": "Real",
     "imaginary": "Imaginary",
     "phase": "Phase",
-    "colour": "Colour",
+    "colour": "Color",
 }
 DEFAULT_VIEW = VIEWS[0]
 

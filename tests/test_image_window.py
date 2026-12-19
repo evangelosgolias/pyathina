@@ -687,9 +687,10 @@ class ImageWindowTests(MainWindowTestCase):
         entries = ["----" if a.isSeparator() else a.text() for a in actions]
         start = entries.index("Drawing tools")
         self.assertEqual(
-            entries[start + 1 : start + 8],
+            entries[start + 1 : start + 9],
             [
                 "Show source data",
+                "Slice viewer",
                 "Export graphics…",
                 "Extract to dataset…",
                 "Remove phase ramp…",
@@ -699,9 +700,11 @@ class ImageWindowTests(MainWindowTestCase):
             ],
         )
         # Extract and Remove phase ramp are for complex data: hidden here.
-        self.assertFalse(actions[start + 3].isVisible())
         self.assertFalse(actions[start + 4].isVisible())
-        remove_backup, close_remove = actions[start + 6], actions[start + 7]
+        self.assertFalse(actions[start + 5].isVisible())
+        # The Slice viewer is for stacks: hidden for this single image.
+        self.assertFalse(actions[start + 2].isVisible())
+        remove_backup, close_remove = actions[start + 7], actions[start + 8]
         self.assertFalse(remove_backup.isEnabled())  # no backup yet
         self.assertEqual(close_remove.shortcut().toString(), "Ctrl+Backspace")
 
@@ -1624,18 +1627,18 @@ class ImageWindowTests(MainWindowTestCase):
         # remove items, between lines of their own.
         self.assertTrue(actions[4].isSeparator())
         self.assertEqual(
-            texts[5:10],
+            texts[5:11],
             [
-                "Drawing tools", "Show source data", "Export graphics…",
+                "Drawing tools", "Show source data", "Slice viewer", "Export graphics…",
                 "Extract to dataset…", "Remove phase ramp…",
             ],
         )
-        self.assertTrue(actions[10].isSeparator())
+        self.assertTrue(actions[11].isSeparator())
         self.assertEqual(
-            texts[11:13], ["Remove backup", "Close and remove dataset…"]
+            texts[12:14], ["Remove backup", "Close and remove dataset…"]
         )
-        self.assertTrue(actions[13].isSeparator())
-        self.assertEqual(texts[14], "View All")
+        self.assertTrue(actions[14].isSeparator())
+        self.assertEqual(texts[15], "View All")
 
     def test_partition_buttons_prefer_the_marquee(self) -> None:
         item_id, display = self._marquee_test_display("button-part")

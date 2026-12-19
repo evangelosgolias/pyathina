@@ -203,8 +203,8 @@ class ComplexWindowTests(MainWindowTestCase):
         self.assertEqual(
             texts,
             [
-                "Magnitude", "Real", "Imaginary", "Phase", "Colour", "----",
-                "Phase in degrees", "Unwrap phase", "Colour wheel", "----",
+                "Magnitude", "Real", "Imaginary", "Phase", "Color", "----",
+                "Phase in degrees", "Unwrap phase", "Color wheel", "----",
                 "Extract to dataset…", "Remove phase ramp…",
             ],
         )

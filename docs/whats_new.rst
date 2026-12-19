@@ -7,6 +7,35 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+New
+~~~
+
+* **Window > Close Window** (**⌘W**) closes the window in front and keeps its
+  data. The Data Browser stays: it is athina itself.
+* **Copy values** in the Z, line and saved profile windows (**⇧⌘C**, or the
+  graph's right-click menu) copies the curves' numbers as text, to paste into
+  Igor or a spreadsheet. **Copy** and **⌘C** still copy the picture.
+* **Browse experiment** without dragging: select rows and press **Return**,
+  double-click a dataset or press **Copy to Current Folder**. A line at the
+  bottom filters by name, and every column shows whole.
+* **Slice viewer**: **Esc** leaves drawing and **⌫** removes the drawn line or
+  area; **Copy** and **⇧⌘E** take the Profiles column with the views; a
+  right-click in a view gives its commands; **Slice viewer** is in the image
+  window's right-click menu; a new viewer opens as the last one was left.
+
+Changed
+~~~~~~~
+
+* In the Slice viewer the drawing tools are **Draw line** and **Draw area**
+  (the column's pages are Line and Area), and the column's titles are shorter,
+  with their whole text as the graph's tooltip.
+* Opening an experiment, or reading one to browse, shows the wait cursor.
+* One spelling, "color", in menus, dialogs and the manual (**Image > Color**,
+  **Color wheel**). Sum rules' **Copy** is **Copy table**.
+
 1.40.1 — 19 December 2026
 -------------------------
 

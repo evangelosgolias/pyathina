@@ -14,6 +14,7 @@ saved of it: the same numbers, with the axes and metadata of the stack.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -27,10 +28,12 @@ from PyQt6.QtGui import QBrush, QColor, QIcon, QImage, QPainter, QPen, QPixmap, 
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QFileDialog,
     QHBoxLayout,
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QGraphicsPolygonItem,
@@ -82,6 +85,12 @@ from pyathina.viewer import (
 )
 
 Y_UP_KEY = "slice_viewer/y_up"
+# Looks a new viewer starts with. Average and Line width are not among them:
+# they change the numbers, which a new dataset should not meet unasked.
+PROFILES_KEY = "slice_viewer/profiles"
+HISTOGRAMS_KEY = "slice_viewer/histograms"
+SAME_CONTRAST_KEY = "slice_viewer/same_contrast"
+SIZE_KEY = "slice_viewer/size"
 MAX_LINE_WIDTH = 999
 MAX_AVERAGE = 999
 
@@ -247,6 +256,7 @@ class _Graphics(pg.GraphicsLayoutWidget):
     """A view's plot; the arrow keys and Page Up/Down belong to the viewer."""
 
     stepped = pyqtSignal(str, int)
+    drawing_key = pyqtSignal(int)  # Esc, ⌫ or Delete
 
     _KEYS = {
         Qt.Key.Key_Left: ("across", -1),
@@ -258,6 +268,10 @@ class _Graphics(pg.GraphicsLayoutWidget):
     }
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and not event.modifiers():
+            self.drawing_key.emit(int(event.key()))
+            event.accept()
+            return
         step = self._KEYS.get(Qt.Key(event.key()))
         if step is None or event.modifiers() & Qt.KeyboardModifier.AltModifier:
             super().keyPressEvent(event)  # ⌥ and the arrows: cursor A's
@@ -280,6 +294,8 @@ class SliceView(QWidget):
     colours_changed = pyqtSignal(object)
     stepped = pyqtSignal(object, str, int)
     whole_wanted = pyqtSignal()
+    menu_wanted = pyqtSignal(object, object)  # this view, where on the screen
+    drawing_key = pyqtSignal(int)
 
     def __init__(self, cut: Cut, side: str | None, parent=None) -> None:
         super().__init__(parent)
@@ -385,6 +401,7 @@ class SliceView(QWidget):
         self.graphics.scene().sigMouseClicked.connect(self._mouse_clicked)
         self.graphics.scene().sigMouseMoved.connect(self._mouse_moved)
         self.graphics.stepped.connect(lambda what, by: self.stepped.emit(self, what, by))
+        self.graphics.drawing_key.connect(self.drawing_key)
         self._wheel = install_layer_wheel_control(
             self.graphics, lambda by: self.stepped.emit(self, "cut", by)
         )
@@ -411,6 +428,11 @@ class SliceView(QWidget):
         self.value_chosen.emit(self.cut.axis, math.nan if value is None else value)
 
     def _mouse_clicked(self, event) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            if self.box.sceneBoundingRect().contains(event.scenePos()):
+                event.accept()
+                self.menu_wanted.emit(self, event.screenPos().toPoint())
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         if self.box.sceneBoundingRect().contains(event.scenePos()):
@@ -719,11 +741,16 @@ class SliceViewerWindow(QMainWindow):
         self._mean_sigma = bool(mean_sigma)
         self._busy = False
         self.indices = {"x": stack.data.shape[2] // 2, "y": stack.data.shape[1] // 2, "z": int(layer)}
-        self.resize(1180, 600)
+        size = app_settings().value(SIZE_KEY, None)
+        try:
+            width, height = (int(value) for value in str(size).split("x"))
+        except ValueError:
+            width, height = 1180, 600
+        self.resize(max(600, min(width, 6000)), max(360, min(height, 4000)))
 
         self.btn_hist = ToolButton(
             "Hist", "histogram", checkable=True,
-            tooltip="Show the histogram, colour map and levels of each view",
+            tooltip="Show the histogram, color map and levels of each view",
         )
         self.spin_average = QSpinBox()
         self.spin_average.setRange(1, MAX_AVERAGE)
@@ -742,13 +769,16 @@ class SliceViewerWindow(QMainWindow):
             "Profiles", "profile", checkable=True,
             tooltip="The Profiles column: curves where the cuts cross, along a line, over an area",
         )
+        # "Draw …": the column's pages are called Line and Area too.
         self.btn_line = ToolButton(
-            "Line", "line", checkable=True,
-            tooltip="Drag in a view to draw a line: its profile, and the plane under it",
+            "Draw line", "line", checkable=True,
+            tooltip="Drag in a view to draw a line: its profile, and the plane under it.\n"
+            "Esc leaves drawing; ⌫ removes the line",
         )
         self.btn_area = ToolButton(
-            "Area", "rectangle", checkable=True,
-            tooltip="Drag in a view to draw an area: its mean along the view's cut axis",
+            "Draw area", "rectangle", checkable=True,
+            tooltip="Drag in a view to draw an area: its mean along the view's cut axis.\n"
+            "Esc leaves drawing; ⌫ removes the area",
         )
         self.spin_line_width = QSpinBox()
         self.spin_line_width.setRange(1, MAX_LINE_WIDTH)
@@ -757,7 +787,10 @@ class SliceViewerWindow(QMainWindow):
         self.spin_line_width.setToolTip(
             "How many pixels across each profile line are averaged"
         )
-        self.btn_copy = ToolButton("Copy", "copy", tooltip="Copy the three views as a picture (⌘C)")
+        self.btn_copy = ToolButton(
+            "Copy", "copy",
+            tooltip="Copy the three views as a picture, with the Profiles column when it shows (⌘C)",
+        )
         self.btn_save = ToolButton(
             "Save", "save", primary=True,
             tooltip="Save a slice or a profile as a dataset of its own, with its axes",
@@ -841,6 +874,8 @@ class SliceViewerWindow(QMainWindow):
             view.stepped.connect(self._view_stepped)
             view.whole_wanted.connect(self.show_everything)
             view.drawn.connect(self._drawn)
+            view.menu_wanted.connect(self._view_menu)
+            view.drawing_key.connect(self.drawing_key)
             view.btn_profile.toggled.connect(lambda on, view=view: self._dock_toggled(view, on))
         self.btn_profiles.toggled.connect(self._show_panel)
         self.btn_line.toggled.connect(lambda on: self._draw_toggled("line", on))
@@ -860,6 +895,14 @@ class SliceViewerWindow(QMainWindow):
             for view in self.views.values():
                 view.set_colours(colormap)
         self._take_stack(stack, self.name)
+        # As the viewer before was left.
+        settings = app_settings()
+        self.chk_same.setChecked(settings.value(SAME_CONTRAST_KEY, False, type=bool))
+        self.btn_hist.setChecked(settings.value(HISTOGRAMS_KEY, False, type=bool))
+        self.btn_profiles.setChecked(settings.value(PROFILES_KEY, False, type=bool))
+        self.chk_same.toggled.connect(lambda on: app_settings().setValue(SAME_CONTRAST_KEY, bool(on)))
+        self.btn_hist.toggled.connect(lambda on: app_settings().setValue(HISTOGRAMS_KEY, bool(on)))
+        self.btn_profiles.toggled.connect(lambda on: app_settings().setValue(PROFILES_KEY, bool(on)))
 
     # ------------------------------------------------------------ the data
     def _take_stack(self, stack: ImageStack, name: str) -> None:
@@ -1148,11 +1191,11 @@ class SliceViewerWindow(QMainWindow):
     def _coord(self, axis: str) -> float:
         return float(self._coords(axis)[self.indices[axis]])
 
-    def _where(self, axes) -> str:
-        """"kx -0.34 1/Å, ky 0.1 1/Å"."""
+    def _where(self, axes, *, units: bool = True) -> str:
+        """"kx -0.34 1/Å, ky 0.1 1/Å"; without units where room is short."""
         return ", ".join(
             f"{axis_name(self.stack, axis)} "
-            + coordinate_text(self._coords(axis), self.indices[axis], self.stack.axis_units(axis))
+            + coordinate_text(self._coords(axis), self.indices[axis], self.stack.axis_units(axis) if units else "")
             for axis in axes
         )
 
@@ -1264,7 +1307,8 @@ class SliceViewerWindow(QMainWindow):
                 self._coords(axis),
                 self._shown(values),
                 self._coord(axis),
-                title=f"along {axis_name(self.stack, axis)} at {self._where(others)}",
+                title=f"at {self._where(others, units=False)}",
+                tip=f"Along {axis_name(self.stack, axis)} at {self._where(others)}",
                 label=axis_label(self.stack, axis),
                 colour=CUT_OF[axis].colour,
             )
@@ -1410,7 +1454,8 @@ class SliceViewerWindow(QMainWindow):
         averaged = f", {last - first + 1} slices" if last > first else ""
         self.panel.show_line(
             positions, self._shown(profile), cut.axis,
-            title=f"along the line at {self._where([cut.axis])}{averaged}",
+            title=f"line at {self._where([cut.axis], units=False)}{averaged}",
+            tip=f"Along the line at {self._where([cut.axis])}{averaged}",
             label=self._label(attrs),
         )
         shown = self._shown(plane)
@@ -1440,7 +1485,8 @@ class SliceViewerWindow(QMainWindow):
         self.panel.show_area(
             self._coords(cut.axis), self._shown(curve), self._coord(cut.axis),
             axis=cut.axis, colour=cut.colour,
-            title=f"mean over the area, along {axis_name(self.stack, cut.axis)}",
+            title="mean over the area",
+            tip=f"The mean over the area, along {axis_name(self.stack, cut.axis)}",
             label=axis_label(self.stack, cut.axis),
         )
 
@@ -1556,31 +1602,119 @@ class SliceViewerWindow(QMainWindow):
             self.item_id, [(axis, self.indices[axis]) for axis in axes], self.average_width()
         )
 
-    def rendered(self, scale: float = 2.0) -> QImage:
-        """The three views beside each other, as they are shown."""
-        pictures = []
-        for view in self.views.values():
-            exporter = pyqtgraph.exporters.ImageExporter(view.graphics.scene())
-            exporter.parameters()["width"] = max(1, int(view.graphics.width() * scale))
-            pictures.append(exporter.export(toBytes=True))
+    @staticmethod
+    def _picture(graphics, scale: float) -> QImage:
+        exporter = pyqtgraph.exporters.ImageExporter(graphics.scene())
+        exporter.parameters()["width"] = max(1, int(graphics.width() * scale))
+        return exporter.export(toBytes=True)
+
+    def rendered(self, scale: float = 2.0, *, profiles: bool | None = None) -> QImage:
+        """The three views beside each other, as they are shown; with the
+        graphs of the Profiles column at their right when it shows (or
+        ``profiles`` says so)."""
+        pictures = [self._picture(view.graphics, scale) for view in self.views.values()]
         gap = int(self._columns.spacing() * scale)
         width = sum(picture.width() for picture in pictures) + gap * (len(pictures) - 1)
-        whole = QImage(width, max(p.height() for p in pictures), QImage.Format.Format_ARGB32)
+        height = max(p.height() for p in pictures)
+        if profiles is None:
+            profiles = not self.panel.isHidden()
+        column = [self._picture(graph, scale) for graph in self.panel.shown_graphs()] if profiles else []
+        if column:
+            width += gap + max(picture.width() for picture in column)
+            height = max(height, sum(picture.height() for picture in column) + gap * (len(column) - 1))
+        whole = QImage(width, height, QImage.Format.Format_ARGB32)
         whole.fill(QColor(tokens().plot_bg))
         painter = QPainter(whole)
         x = 0
         for picture in pictures:
             painter.drawImage(x, 0, picture)
             x += picture.width() + gap
+        y = 0
+        for picture in column:
+            painter.drawImage(x, y, picture)
+            y += picture.height() + gap
         painter.end()
         whole.setText("Software", "athina")
         whole.setText("Source", self.name)
         return whole
 
+    def _copied_text(self) -> str:
+        return "the three views" + ("" if self.panel.isHidden() else " and the profiles")
+
     def copy_views(self) -> None:
         image = self.rendered()
         QApplication.clipboard().setImage(image)
-        self.readout.setText(f"Copied the three views, {image.width()} × {image.height()} px.")
+        self.readout.setText(f"Copied {self._copied_text()}, {image.width()} × {image.height()} px.")
+
+    def copy_view(self, view: SliceView) -> None:
+        image = self._picture(view.graphics, 2.0)
+        QApplication.clipboard().setImage(image)
+        self.readout.setText(f"Copied {view.title.toolTip()}, {image.width()} × {image.height()} px.")
+
+    def export_graphics(self) -> bool:
+        """⇧⌘E, File > Export > Graphics…: the picture Copy makes, as a file."""
+        settings = app_settings()
+        directory = Path(str(settings.value("export/last_directory", str(Path.home())))).expanduser()
+        if not directory.is_dir():
+            directory = Path.home()
+        name = "".join("_" if character in '\\/:*?"<>|' else character for character in self.name).strip() or "slices"
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Export graphics", str(directory / f"{name}_slices.png"),
+            "PNG (*.png);;TIFF (*.tif *.tiff);;JPEG (*.jpg *.jpeg)",
+        )
+        if not path:
+            return False
+        destination = Path(path)
+        if not destination.suffix:
+            destination = destination.with_suffix(".png")
+        if not self.rendered().save(str(destination)):
+            QMessageBox.critical(self, "Export graphics", f"Could not write {destination.name}.")
+            return False
+        settings.setValue("export/last_directory", str(destination.parent))
+        self.readout.setText(f"Exported {self._copied_text()} to {destination.name}.")
+        return True
+
+    # ------------------------------------------------------- keys and menus
+    def drawing_key(self, key: int) -> None:
+        """Esc leaves drawing; ⌫ or Delete removes what is drawn: of the
+        page the column shows, else the line, else the area."""
+        if key == Qt.Key.Key_Escape:
+            self.btn_line.setChecked(False)
+            self.btn_area.setChecked(False)
+            return
+        shown = self.panel.mode() if not self.panel.isHidden() else ""
+        drawn = {"line": self.line_roi, "area": self.area_roi}
+        for kind in ([shown] if shown in drawn else []) + ["line", "area"]:
+            if drawn[kind] is not None:
+                self.remove_drawn(kind)
+                return
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and not event.modifiers():
+            self.drawing_key(int(event.key()))
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _view_menu(self, view: SliceView, where) -> None:
+        """Right-click in a view: what the toolbar does, for this view."""
+        menu = QMenu(self)
+        menu.addAction("Save this slice", lambda: self.save_slices([view.cut.axis]))
+        menu.addAction("Copy this view", lambda: self.copy_view(view))
+        profiles = menu.addAction("Profiles along its lines")
+        profiles.setCheckable(True)
+        profiles.setChecked(view.docked)
+        profiles.triggered.connect(view.btn_profile.setChecked)
+        menu.addSeparator()
+        menu.addAction("Draw line", lambda: self.btn_line.setChecked(True))
+        menu.addAction("Draw area", lambda: self.btn_area.setChecked(True))
+        if self.line_roi is not None and self.line_view is view:
+            menu.addAction("Remove the line", lambda: self.remove_drawn("line"))
+        if self.area_roi is not None and self.area_view is view:
+            menu.addAction("Remove the area", lambda: self.remove_drawn("area"))
+        menu.addSeparator()
+        menu.addAction("Show everything", self.show_everything)
+        menu.exec(where)
 
     def copy_figure(self, _preferred=None) -> bool:
         """⌘C: the three views, as the Copy button (it copied one view and
@@ -1593,6 +1727,8 @@ class SliceViewerWindow(QMainWindow):
             view.refresh_look()
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if not (self.isMaximized() or self.isFullScreen()):
+            app_settings().setValue(SIZE_KEY, f"{self.width()}x{self.height()}")
         self._even_timer.stop()
         self.closed.emit(self)
         super().closeEvent(event)

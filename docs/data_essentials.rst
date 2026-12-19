@@ -43,7 +43,7 @@ History, notes, and persistence
 **Inspector**, **History**, and **Show metadata** let you check source files,
 processing parameters, and saved analysis geometry. Dataset notes and experiment
 notebooks keep your interpretation alongside the data. Display contrast and
-colour maps affect appearance, while processing changes numerical values.
+color maps affect appearance, while processing changes numerical values.
 
 Save the native experiment to preserve this context. Export figures for
 presentation, numerical datasets for interchange, and profiles as TXT.

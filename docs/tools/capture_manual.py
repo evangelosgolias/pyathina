@@ -1193,7 +1193,7 @@ capture(
         (slices.views["y"].btn_profile, "A view's dot", "Profiles along its two lines, docked to it."),
         (in_view(first.top), "Along the horizontal line", "Here kx, at the energy cut."),
         (in_view(first.dock_side), "Along the vertical line", "Here the energy, at the kx cut."),
-        (slices.btn_line, "Line and Area", "Drag in any view to draw one."),
+        (slices.btn_line, "Draw line and Draw area", "Drag in any view to draw one."),
         (slices.panel.line.graph, "Along the line", "At the view's cut."),
         (slices.panel.plane_graph, "The plane", "The line through every slice."),
     ],

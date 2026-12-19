@@ -388,7 +388,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         # Right of the toolbar, before the Active badge, as Copy: an icon.
         self.btn_save_graph = QPushButton()
         self.btn_save_graph.setToolTip(
-            "Save graph…: keep this window's colours, zoom and pan, display "
+            "Save graph…: keep this window's colors, zoom and pan, display "
             "range, layer and drawing under a name. Profiles > Saved Graphs "
             "recreates it."
         )

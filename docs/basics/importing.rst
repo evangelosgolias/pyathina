@@ -68,12 +68,15 @@ Good to know
 * **Stacks in one file:** a multi-page TIFF or an animated GIF loads as one
   stack, a layer per page or frame. **Load as stack** joins several such
   files, or single pictures, into one stack.
-* **Colour pictures** become gray (luminance); see
+* **Color pictures** become gray (luminance); see
   :doc:`../file_formats`.
 * **Igor experiments (.pxp, .h5xp):** the browser shows their data folders,
   with 1D waves as profiles. Text and empty waves are left out; the status
   bar says how many. Click a column's title to sort by name, shape, size or
-  type; folders stay on top.
+  type; folders stay on top. To take data without dragging, select rows and
+  press **Return**, double-click a dataset, or press **Copy to Current
+  Folder**: they go to the Data Browser's current folder. The line at the
+  bottom filters by name.
 * **Selected folders** contribute their DAT files.
 * **Load ID…** finds files named ``*-ID-*`` in the root folder and builds one
   ``wID`` stack. For any other part of a name, use **Load files by name**
