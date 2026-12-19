@@ -7,6 +7,32 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **Slice viewer**, found by a review of the new profiles:
+
+  * The plane under a drawn line was painted on an even grid: on an uneven
+    axis (energies in finer steps at an edge) its rows stood beside their
+    values. The saved plane was right.
+  * A drawn line or area stayed at its old numbers after **Change Scaling**
+    of the dataset; it is removed now.
+  * Of a map of angles, the profile along a line with both **Line width** and
+    **Average** above one was a mean of mean angles (up to a degree off in
+    noisy maps); it is one circular mean now.
+  * **⌘C** copied a single view and left a status line in the window that
+    took room from the views; it copies the three views, as **Copy**.
+  * After a switch between the light and the dark appearance the curves kept
+    their old color (black on dark).
+  * **Save** says in the viewer what it saved; ``KillWaves`` in the console
+    closes the viewer of the dataset it removed.
+
+* **Browse experiment**: sorting stopped with an error at names such as
+  ``fit_10²``.
+
 1.40.0 — 19 December 2026
 -------------------------
 

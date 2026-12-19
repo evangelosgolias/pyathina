@@ -10758,6 +10758,8 @@ class MainWindow(
                 window.close()
             for viewer in self._saved_profile_viewers_for_item(item.item_id):
                 viewer.close()
+            # The Slice viewer stayed open on data that were gone.
+            self._close_tool_windows_for_item(item.item_id)
         elif item is not None:
             self._refresh_views_of_item(item)
         self._refresh_browser(

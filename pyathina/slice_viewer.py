@@ -63,8 +63,10 @@ from pyathina.slice_profiles import (
     box_profile,
     line_band,
     line_plane,
+    line_vectors,
     row_mean,
     slices_band,
+    vectors_mean,
 )
 from pyathina.theme import apply_plot_theme, tokens
 from pyathina.toolbar import Toolbar, ToolButton, captioned
@@ -488,6 +490,13 @@ class SliceView(QWidget):
         self.top.getAxis(value_side).setTickDensity(0.6)
         self.dock_side.invertX(self.outer_side() == "left")
 
+    def refresh_look(self) -> None:
+        """Colours of the current appearance for the docked curves."""
+        if self.top is not None:
+            pen = pg.mkPen(tokens().plot_fg, width=1.2)
+            self.top_curve.setPen(pen)
+            self.side_curve.setPen(pen)
+
     def set_docked(self, docked: bool) -> None:
         """Show or take away the two profiles docked to the view; the
         picture gives up the room."""
@@ -748,7 +757,7 @@ class SliceViewerWindow(QMainWindow):
         self.spin_line_width.setToolTip(
             "How many pixels across each profile line are averaged"
         )
-        self.btn_copy = ToolButton("Copy", "copy", tooltip="Copy the three views as a picture")
+        self.btn_copy = ToolButton("Copy", "copy", tooltip="Copy the three views as a picture (⌘C)")
         self.btn_save = ToolButton(
             "Save", "save", primary=True,
             tooltip="Save a slice or a profile as a dataset of its own, with its axes",
@@ -802,6 +811,7 @@ class SliceViewerWindow(QMainWindow):
         self.line_band: QGraphicsPolygonItem | None = None  # its width
         self.area_view: SliceView | None = None
         self._line: tuple | None = None  # line_plane's result
+        self._line_vectors: np.ndarray | None = None  # of a map of angles
         self._area: np.ndarray | None = None
         central = QWidget(self)
         outer = QVBoxLayout(central)
@@ -889,7 +899,12 @@ class SliceViewerWindow(QMainWindow):
             np.array_equal(getattr(before, f"{axis}_coords"), getattr(stack, f"{axis}_coords"))
             for axis in "xyz"
         )
-        self._line = self._area = None  # of the data before
+        self._line = self._area = self._line_vectors = None  # of the data before
+        if before is not stack and not same_axes:
+            # Drawn on the axes before (Change Scaling, a crop): at those
+            # numbers the line would lie somewhere else, or nowhere.
+            self.remove_drawn("line")
+            self.remove_drawn("area")
         self._show_slices()
         if not same_axes:
             self.show_everything()
@@ -1324,7 +1339,7 @@ class SliceViewerWindow(QMainWindow):
 
     def _drawn_moved(self, kind: str) -> None:
         if kind == "line":
-            self._line = None
+            self._line = self._line_vectors = None
             self._show_line_band()
             if not self.panel.isHidden() and self.panel.mode() == "line":
                 self._show_line()
@@ -1340,7 +1355,7 @@ class SliceViewerWindow(QMainWindow):
         if kind == "line":
             if self.line_band is not None and self.line_band.scene() is not None:
                 self.line_band.scene().removeItem(self.line_band)
-            self.line_roi = self.line_view = self._line = self.line_band = None
+            self.line_roi = self.line_view = self._line = self._line_vectors = self.line_band = None
             self.panel.clear_line()
         else:
             self.area_roi = self.area_view = self._area = None
@@ -1371,9 +1386,18 @@ class SliceViewerWindow(QMainWindow):
         result = self.line_result()
         if result is None:
             return None
-        cut, positions, plane = result[0], result[4], result[5]
+        cut, start, end, positions, plane = result[0], result[1], result[2], result[4], result[5]
         first, last = self._range(cut.axis, self.average_width())
-        return positions, row_mean(plane, first, last, angle_period(self.stack))
+        period = angle_period(self.stack)
+        if period is not None and last > first and self.line_width() > 1:
+            # Angles over the width and over the slices: one circular mean
+            # of all of them, not a mean of each slice's mean angle.
+            if self._line_vectors is None:
+                self._line_vectors = line_vectors(
+                    self.stack, cut.axis, cut.across, cut.up, start, end, self.line_width()
+                )
+            return positions, vectors_mean(self._line_vectors, plane, first, last, period)
+        return positions, row_mean(plane, first, last, period)
 
     def _show_line(self) -> None:
         result = self.line_result()
@@ -1393,7 +1417,7 @@ class SliceViewerWindow(QMainWindow):
         finite = shown[np.isfinite(shown)]
         levels = contrast_levels(finite, mean_sigma=self._mean_sigma) if finite.size else (0.0, 1.0)
         self.panel.show_plane(
-            positions, shown, self.stack.axis_edges(cut.axis), self._coord(cut.axis),
+            positions, shown, self._coords(cut.axis), self._coord(cut.axis),
             axis=cut.axis, colour=cut.colour, label=self._label(attrs),
             cut_label=axis_label(self.stack, cut.axis), levels=levels,
         )
@@ -1421,7 +1445,7 @@ class SliceViewerWindow(QMainWindow):
         )
 
     def _width_changed(self) -> None:
-        self._line = None
+        self._line = self._line_vectors = None
         self._show_profiles()
 
     # What Save offers, and what it saves.
@@ -1557,6 +1581,16 @@ class SliceViewerWindow(QMainWindow):
         image = self.rendered()
         QApplication.clipboard().setImage(image)
         self.readout.setText(f"Copied the three views, {image.width()} × {image.height()} px.")
+
+    def copy_figure(self, _preferred=None) -> bool:
+        """⌘C: the three views, as the Copy button (it copied one view and
+        gave the window a status bar that stayed)."""
+        self.copy_views()
+        return True
+
+    def refresh_look(self) -> None:
+        for view in self.views.values():
+            view.refresh_look()
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._even_timer.stop()

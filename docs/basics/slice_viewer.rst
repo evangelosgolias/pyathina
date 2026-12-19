@@ -123,10 +123,12 @@ Good to know
   line. A docked profile also averages the slices that its view
   averages (**Average**), so it is what the view shows along its line; so is the
   profile along a drawn line.
-* These averages are those of **Average**: one empty value makes the mean
-  empty, and of angles the mean is circular. The mean over an area leaves out
-  pixels without a value, as the :doc:`Z profile <z_profile>` does, and takes
-  every pixel the area touches.
+* The averages of the docked and the crossing curves are those of
+  **Average**: one empty value makes the mean empty, and of angles the mean is
+  circular. Across a drawn line, pixels without a value are left out of the
+  mean, as in the :doc:`line profile <line_profile>`; so is every such pixel of
+  an area, as in the :doc:`Z profile <z_profile>`, which takes every pixel the
+  area touches.
 * A level line runs along the view's horizontal axis and an upright one along
   its vertical axis: their profiles have that axis. A slanted line has its
   length from its first end, in the axes' unit when both have the same one.

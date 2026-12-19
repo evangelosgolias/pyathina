@@ -28,7 +28,7 @@ from pyathina import complex_data
 from pyathina.analysis import ANALYSIS_METADATA_KEY, area_mask, area_statistic
 from pyathina.image_operations import angle_period, circular_block_mean, mean_direction
 from pyathina.models import ImageStack
-from pyathina.processing import line_slice_from_stack
+from pyathina.processing import line_profile_from_image, line_slice_from_stack
 
 DIMENSION = {"z": 0, "y": 1, "x": 2}
 
@@ -136,6 +136,48 @@ def line_plane(
         attrs = {"long_name": "distance", "units": stack.axis_units(across)}
         return "distance", np.linspace(0.0, length, count), plane, attrs
     return "distance", np.asarray(distance, dtype=np.float64), plane, {"long_name": "distance", "units": "px"}
+
+
+def line_vectors(
+    stack: ImageStack,
+    axis: str,
+    across: str,
+    up: str,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    width: int,
+) -> np.ndarray:
+    """For a map of angles: along the line of :func:`line_plane`, for every
+    slice, the mean over the width of the angles' unit vectors (complex, at
+    360°·θ/period; nearest pixels, those without a value left out). Their
+    direction is the plane's angle; kept as vectors they average over
+    slices into one circular mean of all the angles."""
+    geometry = view_geometry(stack, across, up)
+    first, last = (
+        tuple(geometry.coord_to_pixel_float_extrapolated(name, float(value)) for name, value in zip("xy", point))
+        for point in (start, end)
+    )
+    samples = geometry.line_samples_px(start, end)
+    turn = 2.0 * np.pi / angle_period(stack)
+    rows = []
+    for layer in cut_layers(stack, axis):
+        angles = turn * np.asarray(layer, dtype=np.float64)
+        parts = [
+            line_profile_from_image(part, first, last, width_px=int(width), interpolation_order=0, samples=samples)[1]
+            for part in (np.cos(angles), np.sin(angles))
+        ]
+        rows.append(parts[0] + 1j * parts[1])
+    return np.array(rows)
+
+
+def vectors_mean(vectors: np.ndarray, plane: np.ndarray, first: int, last: int, period: float) -> np.ndarray:
+    """The circular mean over the slices ``first`` to ``last`` of
+    :func:`line_vectors` (empty where one slice is); from 0 to the period
+    when none of the plane's angles there is negative, as other means."""
+    mean = np.mean(vectors[int(first) : int(last) + 1], axis=0)
+    angles = np.asarray(plane)[int(first) : int(last) + 1]
+    positive = not np.any(angles[np.isfinite(angles)] < 0.0)
+    return mean_direction(mean.real, mean.imag, period, positive=positive)
 
 
 def line_band(

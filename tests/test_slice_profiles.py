@@ -9,7 +9,17 @@ import numpy as np
 import xarray as xr
 
 from pyathina.models import ImageStack
-from pyathina.slice_profiles import area_curve, box_profile, line_band, line_plane, profile_data_array, row_mean, slices_band
+from pyathina.slice_profiles import (
+    area_curve,
+    box_profile,
+    line_band,
+    line_plane,
+    line_vectors,
+    profile_data_array,
+    row_mean,
+    slices_band,
+    vectors_mean,
+)
 
 KX = np.linspace(-1.35, 0.5, 12)
 KY = np.linspace(-1.6, 1.8, 9)
@@ -115,6 +125,30 @@ class LinePlaneTests(unittest.TestCase):
         fraction = positions / positions[-1]
         xs, ys = KX[2] + fraction * (KX[9] - KX[2]), KY[1] + fraction * (KY[6] - KY[1])
         np.testing.assert_allclose(plane[3], law(xs, ys, ENERGY[3]) * (1 - 3j))
+
+
+class AngleLineTests(unittest.TestCase):
+    def test_width_and_slices_are_one_circular_mean(self) -> None:
+        # Noisy angles round ±180°: a mean of each slice's mean angle is not
+        # the circular mean of all of them (0.7° off with this noise).
+        rng = np.random.default_rng(11)
+        angles = np.mod(180.0 + rng.normal(0.0, 25.0, size=(7, 9, 12)) + 180.0, 360.0) - 180.0
+        stack = stack_of(angles)
+        stack.data_array.attrs["units"] = "deg"
+        start, end = (KX[2], KY[4]), (KX[10], KY[4])  # level, on pixel centres
+        _dimension, _positions, plane, _attrs = line_plane(stack, "z", "x", "y", start, end, width=3)
+        vectors = line_vectors(stack, "z", "x", "y", start, end, 3)
+        profile = vectors_mean(vectors, plane, 2, 4, 360.0)
+        box = np.radians(angles[2:5, 3:6, 2:11])
+        expected = np.degrees(np.arctan2(np.sin(box).mean(axis=(0, 1)), np.cos(box).mean(axis=(0, 1))))
+        difference = np.mod(profile - expected + 180.0, 360.0) - 180.0
+        np.testing.assert_allclose(difference, 0.0, atol=1e-9)
+        # Each slice's own direction is the plane's angle.
+        own = np.degrees(np.angle(vectors))
+        np.testing.assert_allclose(np.mod(own - plane + 180.0, 360.0) - 180.0, 0.0, atol=1e-9)
+        # The mean of means is measurably off: the test would not see it otherwise.
+        naive = row_mean(plane, 2, 4, 360.0)
+        self.assertGreater(np.max(np.abs(np.mod(naive - expected + 180.0, 360.0) - 180.0)), 0.05)
 
 
 class BandTests(unittest.TestCase):

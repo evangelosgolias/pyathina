@@ -20,6 +20,7 @@ from PyQt6.QtCore import QEvent, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
+import pyqtgraph as pg
 
 from pyathina.analysis import get_analysis_metadata
 from pyathina.image_frame import image_frame
@@ -523,6 +524,51 @@ class SliceViewerTests(MainWindowTestCase):
         viewer._show_profiles()
         read = cursors.cursors["graph0"].values()  # along the energy
         self.assertAlmostEqual(read["y"], law(KX[5], KY[4], read["x"]))
+
+    def test_the_plane_on_an_uneven_axis_and_after_new_axes(self) -> None:
+        energies = np.array([42.0, 42.1, 42.2, 42.3, 43.0, 44.5, 46.0])
+        viewer = self.view(band_map(z=energies))
+        viewer.draw_line("z", (KX[2], KY[1]), (KX[9], KY[6]))
+        image, plot = viewer.panel.plane_image, viewer.panel.plane_plot
+        painted = image._grid  # the rows painted, evenly, for the uneven energies
+        self.assertIsNotNone(painted)
+        rect = image.mapRectToParent(image.boundingRect())
+        for index in (3, 4, 5):  # each energy lies in the rows of its own slice
+            fraction = (energies[index] - rect.top()) / rect.height()
+            row = int(fraction * painted[0].shape[0])
+            self.assertEqual(int(np.ravel(painted[0])[row]), index)
+        # ⌘C copies the three views, and no status bar comes to stay.
+        from pyathina.figure_clipboard import copy_window_figure
+
+        heights = [view.height() for view in viewer.views.values()]
+        self.assertTrue(copy_window_figure(viewer, preferred=viewer.views["x"].graphics))
+        QTest.qWait(50)
+        self.assertEqual(QApplication.clipboard().image().width(), viewer.rendered().width())
+        self.assertEqual([view.height() for view in viewer.views.values()], heights)
+        self.assertIn("Copied the three views", viewer.readout.text())
+        # New axes (Change Scaling): the line was drawn on the old ones.
+        item = self.window.experiment.get(self.item_id)
+        item.stack = band_map(x=KX * 100.0, z=energies)
+        viewer.refresh_source()
+        self.assertIsNone(viewer.line_roi)
+        self.assertNotIn("Line Profile", [text for _key, text in viewer.profile_entries()])
+        # Killed in the console: the viewer goes with its data.
+        self.window.experiment.remove(self.item_id)
+        self.window._on_script_dataset_changed(item)
+        QTest.qWait(50)
+        self.assertNotIn(self.item_id, self.window.slice_viewer_windows)
+
+    def test_curves_follow_the_appearance(self) -> None:
+        from pyathina import theme
+
+        viewer = self.view(band_map())
+        viewer.btn_profiles.click()
+        viewer.views["y"].btn_profile.click()
+        self.addCleanup(theme.apply_appearance, "light")
+        theme.apply_appearance("dark")
+        dark = theme.tokens().plot_fg
+        for curve in (viewer.panel.crossing["z"].curve, viewer.views["y"].top_curve):
+            self.assertEqual(pg.mkPen(curve.opts["pen"]).color().name().lower(), dark.lower())
 
     def test_it_follows_its_dataset(self) -> None:
         viewer = self.view(band_map())

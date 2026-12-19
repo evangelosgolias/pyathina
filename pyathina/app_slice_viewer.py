@@ -152,7 +152,11 @@ class SliceViewerMixin:
                 self._save_derived_image(result, name=f"{item.name}_{axis}{int(index)}", kind="slice")
             )
         self._mark_experiment_dirty("save_slice")
-        self.statusBar().showMessage("Saved " + ", ".join(entry.name for entry in saved) + ".")
+        message = "Saved " + ", ".join(entry.name for entry in saved) + "."
+        self.statusBar().showMessage(message)
+        window = self.slice_viewer_windows.get(str(item_id))
+        if window is not None:  # the Data Browser is usually behind it
+            window.readout.setText(message)
 
     def _save_slice_profile(self, item_id: str, key: str) -> None:
         """A profile of the Slice viewer as a dataset of its own: a curve as
@@ -186,6 +190,7 @@ class SliceViewerMixin:
             profile = profile_data_array(data["dimension"], data["positions"], data["values"], data["attrs"], metadata)
             saved = self._save_line_analysis(profile, name=name, kind=data["kind"])
         self.statusBar().showMessage(f"Saved {saved.name}.")
+        window.readout.setText(f"Saved {saved.name}.")
 
 
 def _plane_stack(data: dict, name: str, source_path, metadata: dict) -> ImageStack:

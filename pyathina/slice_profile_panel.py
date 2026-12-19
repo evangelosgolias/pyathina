@@ -28,7 +28,9 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.icons import icon
+from pyathina.models import _coord_edges
 from pyathina.theme import apply_plot_theme, tokens
+from pyathina.viewer import VisibleHistogramImageItem
 
 MODES = ("crossing", "line", "area")
 LINE_COLOUR = "#e8a33b"
@@ -109,12 +111,6 @@ class SliceProfilesPanel(QWidget):
             button.setCheckable(True)
             button.setAutoRaise(True)
             button.setToolTip(tips[mode])
-            # The Mac style hardly marks a checked tool button.
-            theme = tokens()
-            button.setStyleSheet(
-                "QToolButton { padding: 2px 7px; border: 1px solid transparent; border-radius: 4px; }"
-                f"QToolButton:checked {{ background: {theme.on_bg}; border-color: {theme.on_border}; color: {theme.on_text}; }}"
-            )
             group.addButton(button)
             button.clicked.connect(lambda _checked=False, mode=mode: self.mode_chosen.emit(mode))
             self.mode_buttons[mode] = button
@@ -133,7 +129,8 @@ class SliceProfilesPanel(QWidget):
         self.area = _Curve()
         self.plane_graph = _graph()
         self.plane_plot = self.plane_graph.getPlotItem()
-        self.plane_image = pg.ImageItem()
+        # Paints every row and column at its place, also on an uneven axis.
+        self.plane_image = VisibleHistogramImageItem()
         self.plane_plot.addItem(self.plane_image)
         self.plane_plot.getViewBox().setDefaultPadding(0.0)
         self.plane_plot.getViewBox().setBorder(pg.mkPen(LINE_COLOUR, width=2))
@@ -169,7 +166,23 @@ class SliceProfilesPanel(QWidget):
             curve.mark.sigDragged.connect(lambda line, curve=curve: self._mark_dragged(curve, line))
         self.plane_mark.sigDragged.connect(lambda line: self._plane_mark_dragged(line))
         self._mark_axis = {"line": None, "area": None, "plane": None}
+        self.refresh_look()
         self.set_mode("crossing")
+
+    def refresh_look(self) -> None:
+        """Colours of the current appearance (light or dark): the curves
+        were black on the dark background after a switch."""
+        theme = tokens()
+        for button in self.mode_buttons.values():
+            # The Mac style hardly marks a checked tool button.
+            button.setStyleSheet(
+                "QToolButton { padding: 2px 7px; border: 1px solid transparent; border-radius: 4px; }"
+                f"QToolButton:checked {{ background: {theme.on_bg}; border-color: {theme.on_border}; color: {theme.on_text}; }}"
+            )
+        for curve in (*self.crossing.values(), self.line, self.area):
+            curve.curve.setPen(pg.mkPen(theme.plot_fg, width=1.3))
+        for hint in (self.line_hint, self.area_hint):
+            hint.setStyleSheet(f"color: {theme.muted};")
 
     @staticmethod
     def _hint(text: str) -> QLabel:
@@ -213,19 +226,18 @@ class SliceProfilesPanel(QWidget):
         self.line.show(positions, profile, None, title=title, label=label)
         self.line_hint.hide()
 
-    def show_plane(self, positions, plane, cut_edges, cut_value: float, *, axis: str, colour: str, label: str, cut_label: str, levels) -> None:
+    def show_plane(self, positions, plane, cut_coords, cut_value: float, *, axis: str, colour: str, label: str, cut_label: str, levels) -> None:
         self._mark_axis["plane"] = axis
         positions = np.asarray(positions, dtype=np.float64)
-        step = (positions[-1] - positions[0]) / max(positions.size - 1, 1) if positions.size > 1 else 1.0
+        cut_coords = np.asarray(cut_coords, dtype=np.float64)
+        across, up = _coord_edges(positions), _coord_edges(cut_coords)
+        if across[-1] == across[0]:  # a line without length
+            across = np.array([across[0] - 0.5, across[0] + 0.5])
         self.plane_image.setImage(np.asarray(plane, dtype=np.float64), autoLevels=False, levels=levels)
         self.plane_image.setRect(
-            QRectF(
-                float(positions[0] - step / 2.0),
-                float(cut_edges[0]),
-                float(step * positions.size),
-                float(cut_edges[-1] - cut_edges[0]),
-            )
+            QRectF(float(across[0]), float(up[0]), float(across[-1] - across[0]), float(up[-1] - up[0]))
         )
+        self.plane_image.set_axes(positions, cut_coords)
         self.plane_plot.setTitle(_title("plane: along the line, every slice"))
         self.plane_plot.setLabel("bottom", label)
         self.plane_plot.setLabel("left", cut_label)

@@ -247,6 +247,13 @@ def refresh_theme(app=None) -> None:
                 set_button_role(widget, str(role), **style)
         if isinstance(widget, pg.GraphicsView):
             apply_plot_theme(widget)
+        # A widget with colours of its own (curves, a hint) re-makes them.
+        refresh_look = getattr(widget, "refresh_look", None)
+        if callable(refresh_look):
+            try:
+                refresh_look()
+            except RuntimeError:  # deleted C++ object
+                continue
     from pyathina.icons import refresh_icons
 
     refresh_icons(app)

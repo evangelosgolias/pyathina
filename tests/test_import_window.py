@@ -1917,6 +1917,11 @@ class BrowseExperimentSortingTests(unittest.TestCase):
         self.assertEqual(names(), ["zfolder", "prof", "Alpha", "wave10", "wave2"])
         tree.sortByColumn(2, Qt.SortOrder.DescendingOrder)
         self.assertEqual(names(), ["zfolder", "wave2", "wave10", "Alpha", "prof"])
+        # Digits that are no numbers ("10²" raised ValueError in the sort).
+        from pyathina.browser_tree import _natural_key
+
+        self.assertLess(_natural_key("fit_2²"), _natural_key("fit_10²"))
+        self.assertLess(_natural_key("x①"), _natural_key("x②"))
         tree.sortByColumn(1, Qt.SortOrder.AscendingOrder)  # by points: 7, 25, 100, 1200
         self.assertEqual(names(), ["zfolder", "prof", "Alpha", "wave10", "wave2"])
 

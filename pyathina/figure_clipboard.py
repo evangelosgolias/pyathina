@@ -126,6 +126,9 @@ def copy_window_figure(
     # Windows with a single figure may provide a tailored rendering (for
     # example, image displays embed dataset metadata). Use it unless the
     # user points at a different graph in a multi-graph window.
+    whole = getattr(window, "copy_figure", None)
+    if callable(whole):  # a window of several pictures that copies them all
+        return bool(whole(preferred))
     custom = getattr(window, "copy_displayed_image_to_clipboard", None)
     if callable(custom) and len(_visible_views(window)) == 1:
         return bool(custom())

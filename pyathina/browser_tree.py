@@ -56,8 +56,8 @@ from pyathina.ui_features import defer_call, FlowLayout
 def _natural_key(text: str) -> tuple:
     """"wave2" before "wave10"; case left aside."""
     return tuple(
-        (0, int(part), "") if part.isdigit() else (1, 0, part)
-        for part in re.split(r"(\d+)", str(text).casefold())
+        (0, int(part), "") if part.isascii() and part.isdigit() else (1, 0, part)
+        for part in re.split(r"([0-9]+)", str(text).casefold())
         if part
     )
 
