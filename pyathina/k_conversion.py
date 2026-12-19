@@ -3,15 +3,24 @@
 (and, for kz, against the photon energy) put on axes of k in 1/Å.
 
 For a free electron in the vacuum, ``k = K · √Ekin`` with
-``K = √(2 mₑ) / ħ = 0.5123167 Å⁻¹ eV^-½``. With the first angle α (along
-the analyser's slit) and the second β (the tilt across it), both from normal
-emission, the electron leaves along
-``(sin α cos β, sin β, cos α cos β)``:
+``K = √(2 mₑ) / ħ = 0.5123167 Å⁻¹ eV^-½``. α is the angle along the
+analyser's slit and β the second angle, both from normal emission:
 
 * one angle: ``k = K √Ekin sin α``;
-* two angles: ``k₁ = K √Ekin sin α cos β``, ``k₂ = K √Ekin sin β``;
+* two angles, the second a **tilt** of the sample about the slit's
+  direction (a manipulator scan): ``k₁ = K √Ekin sin α``,
+  ``k₂ = K √Ekin cos α sin β``;
+* two angles, the second set by the analyser's **deflector** (a Scienta
+  DA30 map): ``k₁ = K √Ekin α sinc η``, ``k₂ = K √Ekin β sinc η`` with
+  ``η = √(α² + β²)`` and ``sinc η = sin η / η`` (Y. Ishida and S. Shin,
+  Rev. Sci. Instrum. 89, 043903 (2018));
 * a photon-energy scan (kz): ``k∥ = K √Ekin sin α``,
   ``kz = K √(Ekin cos² α + V₀)`` with the inner potential V₀.
+
+The tilt and deflector forms and the kz one are those of erlabpy's momentum
+conversion (its Type 1/2 and DA configurations at zero offsets, signs left
+aside); the constant is also PyARPES's. Checked against both on 2026-12-19:
+athina's first two-angle form had the cosine on the other axis.
 
 The kinetic energy comes from the energy axis: itself, or
 ``hν − φ − E_B`` for a binding energy counted positive below the Fermi
@@ -62,6 +71,7 @@ class KSettings:
     second_axis: str | None = None
     second_zero: float = 0.0
     inner_potential: float = 0.0
+    geometry: str = "tilt"  # of two angles: "tilt" or "deflector"
     points: int | None = None  # of the first k axis; None: as many as angles
     second_points: int | None = None
 
@@ -97,6 +107,32 @@ def _pixel(values: np.ndarray, wanted: np.ndarray) -> np.ndarray:
     if values.size > 1 and np.any(np.diff(values) <= 0.0):
         raise ValueError("An axis to convert must rise or fall all the way.")
     return np.interp(wanted, values, index, left=np.nan, right=np.nan)
+
+
+def two_angles_to_k(alpha, beta, geometry: str):
+    """(k₁, k₂) / (K √Ekin) for the angles α along the slit and β (radians,
+    from normal emission), see the module's text."""
+    if geometry == "tilt":
+        return np.sin(alpha) * np.ones_like(beta), np.cos(alpha) * np.sin(beta)
+    if geometry == "deflector":
+        scale = np.sinc(np.hypot(alpha, beta) / np.pi)  # sin η / η
+        return alpha * scale, beta * scale
+    raise ValueError(f"Unknown geometry {geometry!r}.")
+
+
+def k_to_two_angles(k1, k2, geometry: str):
+    """The angles (α, β) in radians of ``k₁`` and ``k₂``, both already
+    divided by K √Ekin; NaN where no electron of that energy has such a k."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if geometry == "tilt":
+            alpha = np.arcsin(k1)
+            return alpha, np.arcsin(k2 / np.cos(alpha))
+        if geometry == "deflector":
+            across = np.hypot(k1, k2)
+            eta = np.arctan2(across, np.sqrt(1.0 - k1**2 - k2**2))
+            scale = np.where(across > 0.0, eta / np.where(across > 0.0, across, 1.0), 1.0)
+            return k1 * scale, k2 * scale
+    raise ValueError(f"Unknown geometry {geometry!r}.")
 
 
 def _even(low: float, high: float, count: int) -> np.ndarray:
@@ -170,19 +206,14 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
             if np.any(np.abs(beta) >= np.pi / 2.0):
                 raise ValueError("Angles of 90° or more from normal emission on the second axis.")
             roots = K_PER_ROOT_EV * np.sqrt(kinetic())
-            reach1 = roots[:, None, None] * np.sin(alpha)[None, None, :] * np.cos(beta)[None, :, None]
-            reach2 = roots[:, None] * np.sin(beta)[None, :]
-            k1 = _even(float(reach1.min()), float(reach1.max()), count)
-            k2 = _even(float(reach2.min()), float(reach2.max()), settings.second_points or beta.size)
+            unit1, unit2 = two_angles_to_k(alpha[None, :], beta[:, None], settings.geometry)
+            top = float(roots.max())  # the highest energy reaches farthest
+            k1 = _even(top * float(unit1.min()), top * float(unit1.max()), count)
+            k2 = _even(top * float(unit2.min()), top * float(unit2.max()), settings.second_points or beta.size)
             result = np.full((energy.size, k2.size, k1.size), np.nan)
             for j, root in enumerate(roots):
-                with np.errstate(invalid="ignore", divide="ignore"):
-                    sin_beta = k2 / root
-                    b = np.arcsin(sin_beta)
-                    a = np.arcsin(k1[None, :] / (root * np.cos(b)[:, None]))
-                rows = np.broadcast_to(_pixel(beta, b)[:, None], a.shape)
-                columns = _pixel(alpha, a)
-                result[j] = _bilinear(moved[j], rows, columns)
+                a, b = k_to_two_angles(k1[None, :] / root, k2[:, None] / root, settings.geometry)
+                result[j] = _bilinear(moved[j], _pixel(beta, b), _pixel(alpha, a))
             second_name = names[settings.second_axis]
         else:
             photon = np.asarray(getattr(stack, f"{settings.second_axis}_coords"), dtype=np.float64)
@@ -228,3 +259,32 @@ def _bilinear(plane: np.ndarray, rows: np.ndarray, columns: np.ndarray) -> np.nd
     )
     result[outside] = np.nan
     return result
+
+
+def k_extent(stack: ImageStack, settings: KSettings) -> dict:
+    """What a conversion would read and give, without converting: the
+    angles of the first axis in degrees, the largest kinetic energy, and the
+    k range of the first axis at that energy. For the dialog, so that a
+    wrong axis or unit shows before the conversion. ValueError as
+    :func:`convert`."""
+    alpha = _radians(stack, settings.angle_axis, settings.angle_zero)
+    if np.any(np.abs(alpha) >= np.pi / 2.0):
+        raise ValueError("Angles of 90° or more from normal emission: check the normal-emission angle and the axis' unit.")
+    energy = np.asarray(getattr(stack, f"{settings.energy_axis}_coords"), dtype=np.float64)
+    if settings.second == "photon":
+        photon = np.asarray(getattr(stack, f"{settings.second_axis}_coords"), dtype=np.float64)
+        e_kin = kinetic_energy(energy[:, None], settings.energy_kind, photon[None, :], settings.work_function)
+    else:
+        e_kin = kinetic_energy(energy, settings.energy_kind, settings.photon_energy, settings.work_function)
+    if not np.all(e_kin > 0.0):
+        raise ValueError(
+            "The kinetic energy is not positive everywhere: check the photon energy, "
+            "the work function and the kind of the energy axis."
+        )
+    top = float(np.max(e_kin))
+    reach = K_PER_ROOT_EV * np.sqrt(top) * np.sin(alpha)
+    return {
+        "angles_deg": (float(np.degrees(alpha.min())), float(np.degrees(alpha.max()))),
+        "kinetic_eV": (float(np.min(e_kin)), top),
+        "k": (float(reach.min()), float(reach.max())),
+    }

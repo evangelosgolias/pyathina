@@ -9,7 +9,7 @@ import unittest
 import numpy as np
 import xarray as xr
 
-from pyathina.k_conversion import K_PER_ROOT_EV, KSettings, convert, kinetic_energy
+from pyathina.k_conversion import K_PER_ROOT_EV, KSettings, convert, k_extent, kinetic_energy
 from pyathina.models import ImageStack
 
 ENERGY = np.linspace(40.0, 46.0, 7)  # layers
@@ -88,27 +88,62 @@ class OneAngleTests(unittest.TestCase):
 
 
 class TwoAxesTests(unittest.TestCase):
-    def test_two_angles(self) -> None:
+    def test_two_angles_tilt_and_deflector(self) -> None:
+        # The forward formulas as erlabpy has them at zero offsets (signs
+        # aside): a tilt about the slit, k_slit = k sin α and k_across =
+        # k cos α sin β; a deflector (Ishida and Shin 2018), k α sinc η and
+        # k β sinc η with η = √(α² + β²). At the angles found for a k, they
+        # must give that k back.
+        def forward(alpha, beta, geometry):
+            if geometry == "tilt":
+                return np.sin(alpha), np.cos(alpha) * np.sin(beta)
+            eta = np.hypot(alpha, beta)
+            sinc = np.where(eta > 0, np.sin(eta) / np.where(eta > 0, eta, 1.0), 1.0)
+            return alpha * sinc, beta * sinc
+
         _e, tilt, theta = grids()
-        settings = KSettings("z", "x", second="angle", second_axis="y", angle_zero=0.5, second_zero=-1.0)
-        of_theta, of_tilt = convert(stack_of(theta), settings), convert(stack_of(tilt), settings)
-        self.assertEqual(of_theta.data_array.coords["x"].attrs["long_name"], "kx")
-        self.assertEqual(of_theta.data_array.coords["y"].attrs["long_name"], "ky")
-        k1, k2 = np.meshgrid(of_theta.x_coords, of_theta.y_coords)
-        for layer in (0, 3, 6):
-            root = K_PER_ROOT_EV * np.sqrt(ENERGY[layer])
-            with np.errstate(invalid="ignore"):
-                beta = np.arcsin(k2 / root)  # k₂ = K √E sin β
-                alpha = np.arcsin(k1 / (root * np.cos(beta)))  # k₁ = K √E sin α cos β
-            expected_tilt, expected_theta = np.degrees(beta) - 1.0, np.degrees(alpha) + 0.5
-            inside = (
-                (expected_tilt >= TILT[0]) & (expected_tilt <= TILT[-1])
-                & (expected_theta >= THETA[0]) & (expected_theta <= THETA[-1])
-            )
-            self.assertGreater(inside.sum(), 300)
-            np.testing.assert_allclose(of_theta.data[layer][inside], expected_theta[inside], atol=1e-9)
-            np.testing.assert_allclose(of_tilt.data[layer][inside], expected_tilt[inside], atol=1e-9)
-            self.assertTrue(np.all(np.isnan(of_theta.data[layer][~inside])))
+        for geometry in ("tilt", "deflector"):
+            settings = KSettings("z", "x", second="angle", second_axis="y", angle_zero=0.5, second_zero=-1.0, geometry=geometry)
+            of_theta, of_tilt = convert(stack_of(theta), settings), convert(stack_of(tilt), settings)
+            self.assertEqual(of_theta.data_array.coords["x"].attrs["long_name"], "kx")
+            self.assertEqual(of_theta.data_array.coords["y"].attrs["long_name"], "ky")
+            k1, k2 = np.meshgrid(of_theta.x_coords, of_theta.y_coords)
+            for layer in (0, 3, 6):
+                root = K_PER_ROOT_EV * np.sqrt(ENERGY[layer])
+                alpha = np.radians(of_theta.data[layer] - 0.5)
+                beta = np.radians(of_tilt.data[layer] + 1.0)
+                inside = np.isfinite(alpha) & np.isfinite(beta)
+                with self.subTest(geometry=geometry, layer=layer):
+                    self.assertGreater(inside.sum(), 300)
+                    u1, u2 = forward(alpha[inside], beta[inside], geometry)
+                    np.testing.assert_allclose(root * u1, k1[inside], atol=1e-9)
+                    np.testing.assert_allclose(root * u2, k2[inside], atol=1e-9)
+            # The k axes reach as far as the highest energy takes the angles.
+            root = K_PER_ROOT_EV * np.sqrt(ENERGY[-1])
+            a, b = np.meshgrid(np.radians(THETA - 0.5), np.radians(TILT + 1.0))
+            u1, u2 = forward(a, b, geometry)
+            np.testing.assert_allclose(of_theta.x_coords[[0, -1]], root * np.array([u1.min(), u1.max()]))
+            np.testing.assert_allclose(of_theta.y_coords[[0, -1]], root * np.array([u2.min(), u2.max()]))
+
+    def test_a_da30_map_reaches_about_one_inverse_angstrom(self) -> None:
+        # The user's map (2026-12-19): ThetaX −18.4° to 18.6°, ThetaY ±15°,
+        # 62.4 to 66.1 eV kinetic: k to about ±1.3 and ±1.07 1/Å.
+        theta_x = np.linspace(-18.378, 18.571, 40)
+        theta_y = np.linspace(-15.0, 15.0, 31)
+        energy = np.linspace(62.42, 66.09, 4)
+        values = np.ones((4, 31, 40))
+        settings = KSettings("z", "x", second="angle", second_axis="y", geometry="deflector")
+        result = convert(stack_of(values, x=theta_x, y=theta_y, z=energy), settings)
+        # At β = 0 the deflector form is k sin α: 4.1649 Å⁻¹ × sin of the end angles.
+        np.testing.assert_allclose(result.x_coords[[0, -1]], [-1.3131, 1.3264], atol=2e-4)
+        np.testing.assert_allclose(result.y_coords[[0, -1]], [-1.0780, 1.0780], atol=2e-4)
+        extent = k_extent(stack_of(values, x=theta_x, y=theta_y, z=energy), settings)
+        np.testing.assert_allclose(extent["angles_deg"], (-18.378, 18.571))
+        np.testing.assert_allclose(extent["k"], 4.1649 * np.sin(np.radians([-18.378, 18.571])), atol=1e-3)
+        # The same numbers read as if they were already small: what a wrong
+        # axis gives, and what the dialog now shows before converting.
+        small = k_extent(stack_of(values, x=theta_x / 10.0, y=theta_y, z=energy), settings)
+        self.assertLess(small["k"][1], 0.14)
 
     def test_kz_from_a_photon_energy_scan(self) -> None:
         photon = np.linspace(60.0, 120.0, 31)  # y

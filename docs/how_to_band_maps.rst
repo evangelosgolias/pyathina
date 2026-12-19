@@ -69,10 +69,16 @@ have its window in front).
    function**: ``Ekin = hν − φ − E_B`` or ``hν − φ + (E − E_F)``.
 2. **Angle**: the axis of the angle along the analyser's slit, and the angle of
    **normal emission** on it.
-3. **Second axis**, for a stack: **None**; **A second angle** (the tilt across
-   the slit, with its own normal emission); or **The photon energy (kz)** with
-   the **inner potential**.
-4. Press **Convert**. The result is a new dataset ``<name>_k``.
+3. **Second axis**, for a stack: **None**; **A second angle: the sample
+   tilted** (a manipulator scan about the slit's direction); **A second angle:
+   the deflector** (a Scienta DA30 map, ThetaX along the slit and ThetaY by
+   deflection); or **The photon energy (kz)** with the **inner potential**. A
+   second angle has its own normal emission.
+4. Read the line **It reads**: the angles and kinetic energies the choices take
+   from the data, and the k range they give. It turns red, with the reason,
+   when an axis does not look like angles in degrees (another unit, or a span
+   of a few degrees only), or when the numbers cannot be.
+5. Press **Convert**. The result is a new dataset ``<name>_k``.
 
 The formulas, with ``K = 0.5123167 Å⁻¹ eV^-½``, α the first angle and β the
 second, both from normal emission:
@@ -82,18 +88,27 @@ second, both from normal emission:
 
    * - One angle
      - ``k = K √Ekin sin α``
-   * - Two angles
-     - ``k₁ = K √Ekin sin α cos β``, ``k₂ = K √Ekin sin β``
+   * - Two angles, tilted sample
+     - ``k₁ = K √Ekin sin α``, ``k₂ = K √Ekin cos α sin β``
+   * - Two angles, deflector
+     - ``k₁ = K √Ekin α sinc η``, ``k₂ = K √Ekin β sinc η``,
+       ``η = √(α² + β²)``, ``sinc η = sin η / η``
    * - Photon-energy scan
      - ``k∥ = K √Ekin sin α``, ``kz = K √(Ekin cos² α + V₀)``
 
 Good to know
 ~~~~~~~~~~~~
 
-* Check that the two-angle formula is the one of your instrument: it holds for
-  a slit along the first angle and a tilt about the axis along the slit.
-  Other geometries (a deflector, a rotation about the surface normal) need
-  other formulas, which athina does not have yet.
+* The formulas are those of the ARPES packages erlabpy (its Type 1, Type 2
+  and DA configurations at zero offsets) and, for the constant and kz, PyARPES;
+  the deflector form is Y. Ishida and S. Shin, *Rev. Sci. Instrum.* **89**,
+  043903 (2018). The signs of the k axes follow the angle axes: an axis that
+  runs the other way on your instrument stays mirrored.
+* Tilt and deflector differ by a few percent at 15° and more. Manipulator
+  offsets other than the normal-emission angles (a sample turned about its
+  normal, a polar offset during a deflector map) are not taken into account.
+* Before 1.42.1 the tilted form had its cosine on the other axis
+  (``sin α cos β``, ``sin β``): a difference of the same few percent.
 * The k axes are even and the same for all energies: at lower energies the
   measured angles reach less far, so the edges of the result are empty there.
   **Points along k** sets how many points the first k axis gets; without it, as

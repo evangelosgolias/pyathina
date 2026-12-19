@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.image_operations import ANGLE_UNITS
-from pyathina.k_conversion import ENERGY_KINDS, KSettings
+from pyathina.k_conversion import ENERGY_KINDS, KSettings, k_extent
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings
 from pyathina.theme import tokens
@@ -71,8 +71,14 @@ class KConversionDialog(QDialog):
         self.cmb_second = QComboBox()
         self.cmb_second.addItem("None", None)
         if len(self.axes) == 3:
-            self.cmb_second.addItem("A second angle", "angle")
+            self.cmb_second.addItem("A second angle: the sample tilted", "tilt")
+            self.cmb_second.addItem("A second angle: the deflector (DA30 map)", "deflector")
             self.cmb_second.addItem("The photon energy (kz)", "photon")
+        self.cmb_second.setToolTip(
+            "Tilted: a manipulator scan about the slit's direction.\n"
+            "Deflector: the analyser steers the electrons (Scienta DA30 ThetaY maps);\n"
+            "the two differ by a few percent at 15° and more."
+        )
         self.spin_second_zero = _number(0.0, "°", -89.99, 89.99)
         self.spin_inner = _number(12.0, " eV", 0.0, 100.0, 1)
         self.spin_points = QSpinBox()
@@ -103,6 +109,11 @@ class KConversionDialog(QDialog):
         form.addRow("Points along k", row(self.spin_points))
         self.lbl_result = QLabel("")
         form.addRow("Result", self.lbl_result)
+        # What the conversion reads and gives: a wrong axis or unit shows here.
+        self.lbl_reads = QLabel("")
+        self.lbl_reads.setWordWrap(True)
+        self.lbl_reads.setMinimumHeight(self.lbl_reads.fontMetrics().lineSpacing() * 3 + 4)
+        form.addRow("It reads", self.lbl_reads)
         self.note = QLabel("")
         self.note.setWordWrap(True)
         self.note.setMinimumHeight(self.note.fontMetrics().lineSpacing() * 4 + 4)
@@ -121,6 +132,8 @@ class KConversionDialog(QDialog):
         self._restore()
         for box in (self.cmb_energy, self.cmb_angle, self.cmb_second_axis, self.cmb_kind, self.cmb_second):
             box.currentIndexChanged.connect(lambda _index: self._changed())
+        for box in (self.spin_photon, self.spin_work, self.spin_zero, self.spin_second_zero):
+            box.valueChanged.connect(lambda _value: self._show_reads())
         self._changed()
 
     # ------------------------------------------------------------- choices
@@ -138,7 +151,8 @@ class KConversionDialog(QDialog):
             self.cmb_second_axis.setCurrentIndex(self.cmb_second_axis.findData(rest))
 
     def settings(self) -> KSettings:
-        second = self.cmb_second.currentData()
+        choice = self.cmb_second.currentData()
+        second = "angle" if choice in ("tilt", "deflector") else choice
         return KSettings(
             energy_axis=str(self.cmb_energy.currentData()),
             angle_axis=str(self.cmb_angle.currentData()),
@@ -150,6 +164,7 @@ class KConversionDialog(QDialog):
             second_axis=str(self.cmb_second_axis.currentData()) if second else None,
             second_zero=float(self.spin_second_zero.value()),
             inner_potential=float(self.spin_inner.value()),
+            geometry=choice if choice in ("tilt", "deflector") else "tilt",
             points=int(self.spin_points.value()) or None,
         )
 
@@ -157,7 +172,8 @@ class KConversionDialog(QDialog):
         return f"{self.stack.name}_k"
 
     def _changed(self) -> None:
-        second = self.cmb_second.currentData()
+        choice = self.cmb_second.currentData()
+        second = "angle" if choice in ("tilt", "deflector") else choice
         kinetic = self.cmb_kind.currentData() == "kinetic"
         # The photon energy: not asked of kinetic energies, nor when it is an axis.
         self.spin_photon.setEnabled(not kinetic and second != "photon")
@@ -171,15 +187,58 @@ class KConversionDialog(QDialog):
         self.lbl_result.setText(f"New dataset ({self.result_name()})")
         formula = {
             None: "k = 0.5123 Å⁻¹ · √(Ekin / eV) · sin α.",
-            "angle": "k₁ = 0.5123 Å⁻¹ · √Ekin · sin α · cos β and k₂ = 0.5123 Å⁻¹ · √Ekin · sin β, "
-            "with α along the slit and β the tilt across it.",
+            "tilt": "k₁ = 0.5123 Å⁻¹ · √Ekin · sin α and k₂ = 0.5123 Å⁻¹ · √Ekin · cos α · sin β, "
+            "with α along the slit and β the tilt about the slit's direction.",
+            "deflector": "k₁ = 0.5123 Å⁻¹ · √Ekin · α · sinc η and k₂ = 0.5123 Å⁻¹ · √Ekin · β · sinc η, "
+            "η = √(α² + β²), with α along the slit and β the deflection (Ishida and Shin, 2018).",
             "photon": "k∥ = 0.5123 Å⁻¹ · √Ekin · sin α and kz = 0.5123 Å⁻¹ · √(Ekin cos² α + V₀); "
             "needs binding energies or E − E_F.",
-        }[second]
+        }[choice]
+        self._show_reads()
         self.note.setText(
             formula + " Angles count from normal emission. Each k is looked up between the measured "
             "values linearly; outside them the result is empty. Intensities are not rescaled."
         )
+
+    def _show_reads(self) -> None:
+        """The angles and energies the choices read, and the k they give;
+        in the warning colour when they look like something else than
+        angles in degrees."""
+        settings = self.settings()
+        doubts = []
+        try:
+            if len({settings.energy_axis, settings.angle_axis, settings.second_axis}) < (3 if settings.second else 2):
+                raise ValueError("The energy and the angles need an axis each.")
+            extent = k_extent(self.stack, settings)
+        except ValueError as exc:
+            self.lbl_reads.setText(str(exc))
+            self.lbl_reads.setStyleSheet(f"color: {tokens().danger};")
+            self.btn_convert.setEnabled(False)
+            return
+        self.btn_convert.setEnabled(True)
+        unit = self.stack.axis_units(settings.angle_axis).strip()
+        low, high = extent["angles_deg"]
+        if unit.casefold() not in ANGLE_UNITS:
+            doubts.append(f"the angle axis has the unit '{unit}'" if unit else "the angle axis has no unit")
+            doubts.append("its numbers are read as degrees")
+        if high - low < 5.0:
+            doubts.append(f"the angles span only {high - low:.3g}°")
+        if settings.second == "angle":
+            other = self.stack.axis_units(settings.second_axis).strip()
+            if other.casefold() not in ANGLE_UNITS:
+                doubts.append(
+                    f"the second angle's axis has the unit '{other}'" if other else "the second angle's axis has no unit"
+                )
+        e_low, e_high = extent["kinetic_eV"]
+        k_low, k_high = extent["k"]
+        text = (
+            f"angles {low:.4g}° to {high:.4g}° from normal emission, kinetic energies "
+            f"{e_low:.5g} to {e_high:.5g} eV: k from {k_low:.3g} to {k_high:.3g} 1/Å."
+        )
+        if doubts:
+            text += " Check: " + "; ".join(doubts) + "."
+        self.lbl_reads.setText(text)
+        self.lbl_reads.setStyleSheet(f"color: {tokens().danger if doubts else tokens().text};")
 
     # ------------------------------------------------------------ remember
     def _restore(self) -> None:

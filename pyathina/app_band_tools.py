@@ -151,7 +151,11 @@ class BandToolsMixin:
                 angle_axis=settings.angle_axis,
                 normal_emission=settings.angle_zero,
                 **(
-                    {"second_angle_axis": settings.second_axis, "second_normal_emission": settings.second_zero}
+                    {
+                        "second_angle_axis": settings.second_axis,
+                        "second_normal_emission": settings.second_zero,
+                        "second_angle": "deflector" if settings.geometry == "deflector" else "sample tilt",
+                    }
                     if settings.second == "angle"
                     else {"photon_energy_axis": settings.second_axis, "inner_potential_eV": settings.inner_potential}
                     if settings.second == "photon"

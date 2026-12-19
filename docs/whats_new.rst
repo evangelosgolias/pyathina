@@ -7,6 +7,24 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **Convert Angles to k**, checked against the ARPES packages erlabpy and
+  PyARPES after a map came out ten times too small:
+
+  * Two angles with the sample tilted: the cosine was on the wrong axis. It is
+    ``k₁ = K √E sin α``, ``k₂ = K √E cos α sin β`` now (a few percent at 15°).
+  * New: **the deflector** as the second angle, for Scienta DA30 maps
+    (Ishida and Shin, 2018).
+  * The dialog says what it reads before converting: the angles, the kinetic
+    energies and the k range they give. An axis that does not look like angles
+    in degrees shows in red, with the reason: numbers that are not degrees were
+    the cause of the small map (:doc:`how_to_band_maps`).
+
 1.42.0 — 19 December 2026
 -------------------------
 

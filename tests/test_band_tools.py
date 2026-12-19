@@ -127,6 +127,18 @@ class BandToolsTests(MainWindowTestCase):
         self.assertFalse(dialog.spin_inner.isHidden())
         self.assertEqual(dialog.settings().second_axis, "y")
         self.assertEqual(dialog.result_name(), "scan_k")
+        # What it reads and gives shows before converting; doubts in words.
+        dialog.cmb_second.setCurrentIndex(dialog.cmb_second.findData("deflector"))
+        self.assertEqual((dialog.settings().second, dialog.settings().geometry), ("angle", "deflector"))
+        self.assertIn("angles -14° to 16°", dialog.lbl_reads.text())
+        self.assertIn("Check: the second angle's axis has the unit 'px'", dialog.lbl_reads.text())
+        dialog.cmb_second.setCurrentIndex(0)
+        self.assertNotIn("Check", dialog.lbl_reads.text())
+        dialog.spin_zero.setValue(-80.0)
+        self.assertIn("90°", dialog.lbl_reads.text())
+        self.assertFalse(dialog.btn_convert.isEnabled())
+        dialog.spin_zero.setValue(0.0)
+        self.assertTrue(dialog.btn_convert.isEnabled())
         # An image (energy against angle) has no third axis for a second one.
         image = angle_scan().data_array.isel(y=[0]).transpose("y", "z", "x").data
         da = xr.DataArray(image, dims=("z", "y", "x"), coords={"z": [0.0], "y": np.linspace(40, 44, 5), "x": THETA})
