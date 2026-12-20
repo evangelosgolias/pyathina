@@ -74,6 +74,8 @@ def export_image_item_tiff(
         attrs = part.attrs(attrs)
     metadata = {
         "axes": axes,
+        # (a TIFF series drops axes of length one: one chunk, one layer)
+        "pyathina_shape": [int(size) for size in data.shape],
         "pyathina_tiff_export": TIFF_EXPORT_VERSION,
         "exported_frame_index": (
             None if frame_index is None else int(frame_index)

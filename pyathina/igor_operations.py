@@ -403,7 +403,9 @@ def op_redimension(runtime, cursor, name) -> None:
             if len(new_shape) > 4:
                 raise IgorError("Redimension: athina waves have up to four dimensions")
             numpy_shape = _igor_numpy_shape(new_shape)
-            check_wave_size(math.prod(numpy_shape), max(values.dtype.itemsize, np.dtype(dtype).itemsize))
+            check_wave_size(
+                math.prod(numpy_shape), max(values.dtype.itemsize, np.dtype(dtype).itemsize), along=sum(numpy_shape)
+            )
             if reshape or dims.ndims == 1 or len(new_shape) == 1:
                 flat = values.ravel()  # Igor's memory order
                 result = np.zeros(int(np.prod(numpy_shape)), dtype=values.dtype)
@@ -630,7 +632,8 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
                 values = np.zeros((0,), dtype=values.dtype)
         else:
             others = math.prod(values.shape[:dim] + values.shape[dim + 1 :])
-            check_wave_size(others * (size + number), values.dtype.itemsize)
+            # (the new points are made in double precision first)
+            check_wave_size(others * (size + number), max(values.dtype.itemsize, 8), along=size + number)
             number = int(number)
             block_shape = list(values.shape)
             block_shape[dim] = number

@@ -78,10 +78,10 @@ class ExportTests(unittest.TestCase):
 
     def test_a_4d_export_with_one_layer_in_each_chunk_loads_as_4d(self) -> None:
         folder = Path(tempfile.mkdtemp())
-        for shape in ((5, 1, 4, 6), (5, 2, 4, 6), (3, 4, 6)):
+        for shape in ((5, 1, 4, 6), (5, 2, 4, 6), (3, 4, 6)):  # (one chunk is a 3D dataset in athina)
             values = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
             item = Experiment().add_stack(ImageStack(values, name="series"), name="series")
-            path = folder / f"series_{len(shape)}_{shape[1]}.tiff"
+            path = folder / f"series_{'_'.join(map(str, shape))}.tiff"
             export_image_item(item, path, format_name="TIFF", scope="stack")
             back = load_stack_auto(path)
             with self.subTest(shape=shape):
@@ -120,6 +120,24 @@ class RandomUseTests(unittest.TestCase):
             # ...in one row: 32 GB more for the positions along it.
             with self.assertRaises(igor_runtime.IgorError):
                 igor_runtime.check_wave_size(2e9, 1, along=2e9)
+
+    def test_insert_points_and_redimension_count_the_scaling_too(self) -> None:
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        from pyathina import igor_runtime
+        from pyathina.scripting import PyAthinaSession
+        from pyathina.wave_console import WaveConsole
+
+        experiment = Experiment()
+        console = WaveConsole(PyAthinaSession(experiment), mode="igor")
+        stream = io.StringIO()
+        with patch.object(igor_runtime, "physical_memory", return_value=32 * 2**30), redirect_stdout(stream), redirect_stderr(stream):
+            console.push("Make/B/N=4 w = p")
+            console.push("InsertPoints 0, 1e9, w")  # 1 GB of bytes: 8 GB while made, 16 GB of positions
+            console.push("Redimension/N=1.5e9 w")  # 1.5 GB of bytes, 24 GB of positions
+        self.assertEqual(stream.getvalue().count("does not fit in memory"), 2, stream.getvalue())
+        self.assertEqual(next(i for i in experiment.items() if i.name == "w").profile.size, 4)
 
     def test_particle_analysis_paints_a_layer_without_values(self) -> None:
         from pyathina.particle_analysis import ParticleAnalysisWindow

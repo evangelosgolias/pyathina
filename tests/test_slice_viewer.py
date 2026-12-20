@@ -598,6 +598,23 @@ class SliceViewerTests(MainWindowTestCase):
         np.testing.assert_allclose(viewer.line_points(), [(KX[4], KY[4]), (KX[8], KY[4])])
         self.assertIn("line", [key for key, _text in viewer.profile_entries()])
 
+    def test_points_in_one_screen_row_of_axes_in_other_units(self) -> None:
+        # One place is a screen pixel across and up, each in its own units:
+        # with metres across and eV up the second click was thrown away.
+        data = np.random.default_rng(1).normal(size=(7, 9, 12))
+        stack = ImageStack(data, name="tiny").with_linear_axis_ranges(x_range=(0.0, 11e-6), y_range=(0.0, 8e-6))
+        viewer = self.view(stack)
+        view = viewer.views["y"]  # layers against x
+        across, up = viewer._click_reach(view)
+        self.assertLess(across, 1e-6)
+        self.assertGreater(up, 1e-3)
+        viewer.btn_line.click()
+        view.path_clicked.emit(view, QPointF(2e-6, 3.0), False)
+        view.path_clicked.emit(view, QPointF(9e-6, 3.0), False)
+        view.path_clicked.emit(view, QPointF(9e-6, 3.0), False)  # the same place: one point
+        QTest.keyClick(view.graphics, Qt.Key.Key_Return)
+        np.testing.assert_allclose(viewer.line_points(), [(2e-6, 3.0), (9e-6, 3.0)])
+
     def test_a_click_the_path_took_leaves_the_cuts(self) -> None:
         viewer = self.view(band_map())
         self.place(viewer)

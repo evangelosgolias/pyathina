@@ -403,6 +403,14 @@ class DataEditorWindow(QMainWindow):
         delegate.commitData.emit(editor)
         delegate.closeEditor.emit(editor, QAbstractItemDelegate.EndEditHint.NoHint)
 
+    def show_values(self, values) -> None:
+        """Other values of the same shape, with nothing typed waiting: the
+        dataset changed elsewhere."""
+        self.commit_pending_edit()
+        self._source = np.asarray(values)
+        self.model.refresh()
+        self._update_state()
+
     def _update_state(self) -> None:
         count = len(self._edits)
         self.changed_cells = count

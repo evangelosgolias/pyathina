@@ -37,6 +37,19 @@ class UnwrappedPhaseTests(unittest.TestCase):
         opposite[0], opposite[1] = 179.0, -179.0
         np.testing.assert_allclose(np.abs(average_stack(stack_of(opposite, "deg")).data), 180.0)
 
+    def test_directions_kept_in_another_window_stay_directions(self) -> None:
+        # −180…180 with 30° added: one turn all the same. 1.42.2 asked for
+        # −180…180 or 0…360 and averaged this map as plain numbers, so the
+        # mean of 209° and −149° (2° apart) came out opposite, at 30°.
+        values = np.zeros((2, 2, 2))
+        values[0], values[1] = 209.0, -149.0
+        stack = stack_of(values, "deg")
+        self.assertEqual(angle_period(stack), 360.0)
+        mean = average_stack(stack).data[0]
+        np.testing.assert_allclose(np.mod(mean, 360.0), 210.0)
+        self.assertEqual(angle_period(stack_of(np.linspace(30.0, 389.0, 8).reshape(2, 2, 2), "deg")), 360.0)
+        self.assertIsNone(angle_period(stack_of(np.linspace(30.0, 391.0, 8).reshape(2, 2, 2), "deg")))
+
     def test_the_answer_follows_new_values(self) -> None:
         stack = stack_of(np.linspace(0.0, 6.0, 8).reshape(2, 2, 2), "rad")
         self.assertIsNotNone(angle_period(stack))

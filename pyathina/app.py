@@ -90,6 +90,7 @@ from pyathina.experiment import (
     Experiment,
     ExperimentItem,
     format_size,
+    keep_drawing_keys,
     with_new_ids,
 )
 from pyathina.data_browser_menu import show_shortcut_hint
@@ -5307,6 +5308,7 @@ class MainWindow(
                     profile.values,
                     x_label=x_label,
                 )
+            self._refresh_added_curves(item)
         self._refresh_browser(select_id=item.item_id)
         self.statusBar().showMessage(f"Updated scaling for {item.name}")
 
@@ -7431,6 +7433,10 @@ class MainWindow(
         result = self._rotated_stack(item, angle, flip_y, in_place=True)
         if result is None or not self._ensure_processing_backup(item, display):
             return
+        # Text, shapes and marks were drawn on the image as it lay: they would
+        # stay at their old places while their features move (the backup
+        # keeps them; color wheels and scale bars turn or stay).
+        keep_drawing_keys(result.data_array.attrs)
         self._replace_active_processed_stack(item, display, result)
         updated = self.experiment.get(item.item_id)
         window = self.image_rotation_windows.get(item.item_id)
@@ -8080,6 +8086,7 @@ class MainWindow(
             self._windows_get_new_stack = False
         for window in windows:
             window.frame_changed.emit(window.item_id, window.current_index)
+        self._refresh_data_editor(item)
 
     def remove_active_images(self) -> None:
         context = self._active_context(complex_ok=True)
@@ -10813,13 +10820,84 @@ class MainWindow(
             self._show_stack_in_windows(item)
             self._on_datasets_changed([item.item_id])
         elif item.profile is not None:
-            viewers = self._saved_profile_viewers_for_item(item.item_id)
+            self._show_profile_in_windows(item)
+        self._refresh_data_editor(item)
+        if self.active_window_id == item.item_id:
+            self._sync_processing_target()
+
+    def _show_profile_in_windows(self, item: ExperimentItem) -> None:
+        """A saved profile changed: its windows show the new values and keep
+        what they hold (they were closed and one opened anew, without the
+        second window, the added curves, the zoom and the place), and so do
+        the graphs it was added to."""
+        profile = item.profile
+        viewers = self._saved_profile_viewers_for_item(item.item_id)
+        if profile.ndim != 1:
             for viewer in viewers:
                 viewer.close()
             if viewers:
                 self.display_saved_profile(item)
-        if self.active_window_id == item.item_id:
-            self._sync_processing_target()
+            return
+        x = np.asarray(profile.coords[profile.dims[0]].values, dtype=np.float64)
+        result = (get_analysis_metadata(item) or {}).get("result", {})
+        x_label = str(result.get("x_label", self._profile_axis_label(profile)))
+        for viewer in viewers:
+            box = viewer.plot_widget.getPlotItem().getViewBox()
+            (left, right), (bottom, top) = box.viewRange()
+            viewer.set_profile(x, profile.values, x_label=x_label)
+            viewer.set_profile_name(item.name)
+            finite = x[np.isfinite(x)]
+            if finite.size and left <= float(finite.max()) and right >= float(finite.min()):
+                # The part looked at, while it still holds points.
+                box.setRange(xRange=(left, right), yRange=(bottom, top), padding=0.0)
+        self._refresh_added_curves(item)
+
+    def _refresh_added_curves(self, item: ExperimentItem) -> None:
+        """Curves of ``item`` added to other graphs take its values as they
+        are now: w1 / w2 there divided by those of when it was added, under
+        the dataset's name."""
+        if item.profile is None or item.profile.ndim != 1:
+            return
+        for window in QApplication.topLevelWidgets():
+            entries = getattr(window, "_dropped_profiles", None)
+            if not entries or not any(entry.get("item_id") == item.item_id for entry in entries):
+                continue
+            window.update_dropped_profile(
+                item.item_id,
+                self._profile_part_name(item),
+                self._dropped_profile_x(window, item.profile),
+                self._profile_values(item),
+            )
+            self._refresh_1d_operations_target(window)
+
+    def _refresh_data_editor(self, item: ExperimentItem) -> None:
+        """Edit data of a dataset that changed elsewhere shows the new
+        numbers, while nothing typed in it waits to be applied (then Apply
+        asks, as before)."""
+        editor = self._data_editors.get(item.item_id)
+        if editor is None:
+            return
+        try:
+            if editor._edits:
+                return
+            if item.stack is not None:
+                stack = item.stack
+                chunk = getattr(editor, "chunk", None)
+                if chunk is not None:
+                    if not item.is_4d or chunk >= item.full_stack.n_chunks:
+                        return
+                    stack = item.full_stack.chunk(chunk)
+                values = np.asarray(stack.data)
+            elif item.profile is not None:
+                values = np.asarray(item.profile.values)
+            else:
+                return
+            if np.iscomplexobj(values) or tuple(values.shape) != editor.shape:
+                return
+            editor.show_values(values)
+            editor.signature_box[0] = item.change_signature()
+        except RuntimeError:  # closed meanwhile
+            self._data_editors.pop(item.item_id, None)
 
     # -------------------------------------------------------------- edit data
     def show_data_editor(self, item_id: str) -> None:
@@ -10877,6 +10955,7 @@ class MainWindow(
             parent=self,
         )
         editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        editor.signature_box, editor.chunk = signature_box, chunk
         # A bound method on "closed" (not a lambda on "destroyed", which
         # could run during teardown after self is gone).
         editor.closed.connect(self._forget_data_editor)

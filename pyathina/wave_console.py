@@ -601,6 +601,8 @@ class WaveConsole(code.InteractiveConsole):
     def _changed_elsewhere(self, item: ExperimentItem) -> bool:
         """Something other than the console changed the wave since the
         console last left it."""
+        if any(entry[0] in ("replace", "add") and entry[1] == item.item_id for entry in self._transaction):
+            return False  # this command line's own change (w=2; w+=1)
         known = self._known.get(item.item_id)
         return known is not None and item.change_signature() != known
 

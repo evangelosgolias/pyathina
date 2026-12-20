@@ -466,6 +466,21 @@ class ProfileGraphMixin(OwnTitle):
         self._refresh_profile_legend()
         self._profile_graph_update_extra_labels()
 
+    def update_dropped_profile(self, item_id: str, name: str, x, y) -> None:
+        """The added curves of one dataset take its values (and name) as
+        they are now."""
+        x_values = np.asarray(x, dtype=np.float64)
+        y_values = np.asarray(y, dtype=np.float64)
+        for entry in self._dropped_profiles:
+            if entry.get("item_id") != str(item_id):
+                continue
+            if str(entry.get("original_name", entry["name"])) != str(name):
+                entry["name"] = entry["original_name"] = str(name)
+            entry["x"], entry["y"] = x_values, y_values
+            entry["curve"].setData(x_values, y_values)
+        self._refresh_profile_legend()
+        self._profile_graph_update_extra_labels()
+
     def remove_dropped_profile(self, index: int) -> None:
         if not 0 <= int(index) < len(self._dropped_profiles):
             return

@@ -737,6 +737,28 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         for widget in (self.lbl_first, self.edit_first, self.lbl_second, self.edit_second):
             widget.setVisible(crystal)
         self.spin_threshold.setEnabled(bool(self.cmb_only.currentData()))
+        self._fit_threshold_decimals()
+
+    def _fit_threshold_decimals(self) -> None:
+        """Decimals that show a millionth of the Only where map's range (four
+        turned a threshold of 5e-6 into 0). Never fewer: they would round a
+        threshold typed already."""
+        item = self._item_for(str(self.cmb_only.currentData() or ""))
+        if item is None or item.stack is None or complex_data.is_complex(item.stack.data):
+            return
+        values = np.asarray(item.stack.data)
+        with np.errstate(invalid="ignore"):
+            low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
+        span = float(high) - float(low)
+        if not np.isfinite(span) or span <= 0.0:
+            return
+        step = 10.0 ** np.floor(np.log10(span / 100.0))
+        decimals = min(4 - int(np.floor(np.log10(step))), 15)
+        self.spin_threshold.setSingleStep(float(step))
+        if decimals > self.spin_threshold.decimals():
+            self.spin_threshold.blockSignals(True)
+            self.spin_threshold.setDecimals(decimals)
+            self.spin_threshold.blockSignals(False)
 
     # -------------------------------------------------------------- target
     @property
@@ -1122,8 +1144,11 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         entries = []
         try:
             for item in items:
+                # In the window's rows and columns: the ROI and the Only
+                # where map are places on the sample, and a dataset stored
+                # from high y to low was counted in other pixels.
                 entries.append(
-                    (item.name, self.count(np.asarray(item.stack.data[0]), window, 0))
+                    (item.name, self.count(np.asarray(item.stack.along(window.stack).data[0]), window, 0))
                 )
         except LookupError as exc:
             QMessageBox.information(self, "Angle histogram series", str(exc))

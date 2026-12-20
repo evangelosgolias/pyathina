@@ -261,6 +261,25 @@ class UndoOwnStepsTests(_ConsoleCase):
         self.run_lines("Undo")
         self.assertEqual(self.first(), [0.0, 12.0])
 
+    def test_a_line_that_changes_a_wave_twice_is_undone_whole(self) -> None:
+        # Its second change took the first for a menu's (1.42.2).
+        for line, after in (("w1 = 2; w1 += 1", 3.0), ("w1[0][0][0] = 7; w1[1][0][0] = 8", 7.0)):
+            self.run_lines("w1 = 1")
+            self.run_lines(line)
+            self.assertEqual(self.first()[0], after)
+            output = self.run_lines("Undo")
+            self.assertIn("Undid: w1", output)
+            self.assertNotIn("changed since", output)
+            np.testing.assert_array_equal(self.wave("w1"), 1.0)
+        console = WaveConsole(self.session, mode="python")
+        stream = StringIO()
+        with redirect_stdout(stream), redirect_stderr(stream):
+            console.push("w1 = w1*0 + 2")
+            console.push("w1 = w1*2; w1 = w1 + 1")
+            console.push("Undo()")
+        self.assertNotIn("changed since", stream.getvalue())
+        np.testing.assert_array_equal(self.wave("w1"), 2.0)
+
     def test_a_note_is_a_step_of_its_own(self) -> None:
         # Undo after Note took back the command before it instead.
         self.run_lines("w1[0][0][0] = 100", 'Note w1, "measured at 300 K"')

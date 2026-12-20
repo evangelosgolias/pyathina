@@ -157,19 +157,21 @@ class ArrowMapMixin:
         return angle_like + others, weights
 
     @staticmethod
-    def _arrow_map_unit(item) -> str:
+    def _arrow_map_unit(item, layer: int = 0) -> str:
         """"degrees" or "radians": from the units, else from the values of
-        the first layer (radians when all lie within ±2π and spread over
-        more than half a radian, as the angle histogram reads them)."""
+        the layer the arrows take (radians when all lie within ±2π and
+        spread over more than half a radian, as the angle histogram reads
+        the layer it counts)."""
         stack = item.stack
         units = str(stack.data_array.attrs.get("units", "") or "")
-        return guess_angle_unit(np.asarray(stack.data[0]), units)
+        layer = min(max(int(layer), 0), stack.n_images - 1)
+        return guess_angle_unit(np.asarray(stack.data[layer]), units)
 
-    def _arrow_map_unit_note(self, item) -> str:
+    def _arrow_map_unit_note(self, item, layer: int = 0) -> str:
         """How the angles were read, when the dataset has no angle units."""
         if _units_of(item):
             return ""
-        if self._arrow_map_unit(item) == "radians":
+        if self._arrow_map_unit(item, layer) == "radians":
             return "No units: read as radians (values within ±2π)."
         return "No units: read as degrees."
 
@@ -483,10 +485,9 @@ class ArrowMapMixin:
             raise ValueError(f"'{angle.name}' does not have the window's pixels.")
         if complex_data.is_complex(angle.stack.data):
             raise ValueError(f"'{angle.name}' holds complex values: extract its phase first.")
-        degrees = to_degrees(
-            angle.stack.along(window.stack).data[self._arrow_map_layer(angle, window)],
-            self._arrow_map_unit(angle),
-        )
+        layer = self._arrow_map_layer(angle, window)
+        # (the unit of the layer shown: it was guessed from the first one)
+        degrees = to_degrees(angle.stack.along(window.stack).data[layer], self._arrow_map_unit(angle, layer))
         weight = None
         if settings.weight_item_id:
             source = self.experiment.get(settings.weight_item_id)
@@ -558,7 +559,8 @@ class ArrowMapMixin:
         self._watch_arrow_map_window(window)
         if dialog is not None:
             lines = self._arrow_map_status(arrows, blocks, settings)
-            note = self._arrow_map_unit_note(self.experiment.get(settings.angle_item_id))
+            angle = self.experiment.get(settings.angle_item_id)
+            note = self._arrow_map_unit_note(angle, self._arrow_map_layer(angle, window))
             self._show_arrow_map_status(window, dialog, settings, lines + ([note] if note else []))
 
     @staticmethod

@@ -168,7 +168,7 @@ def fit_maps(
             # fits such a spectrum; too few points left: no value, counted.
             failed = _pixel_fits(
                 template, options, x, flat, alone, heights, positions, areas,
-                residual, grid, None, cancelled,
+                residual, grid, progress, cancelled,
             )
             for uid in positions:
                 positions[uid][alone & ~np.isfinite(residual)] = np.nan

@@ -1042,11 +1042,14 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                 if not layout[1]:
                     data = np.asarray(data).transpose(1, 0, 2, 3)
             data = np.asarray(data, dtype=dtype)
-            if data.ndim == 3 and _own_4d_export(tiff):
-                # athina's own 4D export with one layer in each chunk: the
-                # TIFF series drops an axis of length one, and the chunks
-                # came back as the layers of a stack.
-                data = data[:, np.newaxis]
+            own_shape = _own_4d_export(tiff)
+            if own_shape is not None and data.ndim < 4:
+                # athina's own 4D export with one chunk, or one layer in each
+                # chunk: the TIFF series drops an axis of length one.
+                if int(np.prod(own_shape)) == data.size:
+                    data = data.reshape(own_shape)
+                elif data.ndim == 3:  # written before the shape was (1.42.2)
+                    data = data[:, np.newaxis]
         left_out = sum(len(one.pages) for one in tiff.series) - sum(
             len(one.pages) for one in alike
         )
@@ -1156,17 +1159,24 @@ def _pillow_tiff_pages(path: Path, pages: list) -> np.ndarray | None:
     return np.stack(images)
 
 
-def _own_4d_export(tiff) -> bool:
-    """Whether a TIFF file says it is athina's export of a 4D dataset."""
+def _own_4d_export(tiff) -> tuple[int, ...] | None:
+    """The shape a TIFF file says it holds when it is athina's export of a 4D
+    dataset (() when written before the shape was), else None."""
     try:
         said = (tiff.shaped_metadata or [{}])[0]
     except Exception:  # no such description
-        return False
-    return (
+        return None
+    if not (
         isinstance(said, dict)
         and bool(said.get("pyathina_tiff_export"))
         and str(said.get("axes", "")).upper() == "TZYX"
-    )
+    ):
+        return None
+    try:
+        shape = tuple(int(size) for size in said.get("pyathina_shape") or ())
+    except (TypeError, ValueError):
+        return ()
+    return shape if len(shape) == 4 else ()
 
 
 def _tiff_chunk_layout(shape, axes: str) -> tuple[tuple[int, int, int, int], bool] | None:

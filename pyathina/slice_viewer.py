@@ -1460,7 +1460,8 @@ class SliceViewerWindow(QMainWindow):
                 self.readout.setText("Click the next points of the path; double-click or Return ends it.")
             return
         if not double:  # (a double-click comes after the click that set its point)
-            if np.allclose(place, self._pending[-1], rtol=0.0, atol=self._click_reach(view)):
+            reach = self._click_reach(view)
+            if all(abs(new - old) <= near for new, old, near in zip(place, self._pending[-1], reach)):
                 return  # the same place again (a slow double-click): one point
             self._pending.append(place)
             if len(self._pending) == 2:
@@ -1471,10 +1472,11 @@ class SliceViewerWindow(QMainWindow):
         self.finish_path()
 
     @staticmethod
-    def _click_reach(view: SliceView) -> float:
-        """How near two clicks are one place: a pixel of the screen."""
+    def _click_reach(view: SliceView) -> tuple[float, float]:
+        """How near two clicks are one place: a pixel of the screen, across
+        and up (the two axes may be metres and eV)."""
         size = view.box.viewPixelSize()
-        return max(float(size[0]), float(size[1]), 0.0) if size else 0.0
+        return (abs(float(size[0])), abs(float(size[1]))) if size else (0.0, 0.0)
 
     def _forget_names(self) -> None:
         """A new line or path starts without the names of the one before."""

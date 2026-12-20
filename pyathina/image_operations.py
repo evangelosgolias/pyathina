@@ -598,11 +598,12 @@ def angle_period(stack: ImageStack) -> float | None:
 
 
 def _within_one_turn(stack: ImageStack, period: float) -> bool:
-    """Whether the values lie within one period: from −period/2 to
-    +period/2, or from 0 to the period. An unwrapped phase goes on beyond
-    one turn: it is no direction any more, and its means are ordinary ones
-    (Binning, Average stack and the filters folded a ramp of several turns
-    back into a sawtooth). Looked up once for the same values."""
+    """Whether the values span no more than one period, wherever it starts
+    (−180…180, 0…360, or such a map with 30° added). An unwrapped phase goes
+    on beyond one turn: it is no direction any more, and its means are
+    ordinary ones (Binning, Average stack and the filters folded a ramp of
+    several turns back into a sawtooth). Looked up once for the same
+    values."""
     data = stack.data
     key = (id(data), tuple(np.shape(data)), float(period))
     cached = getattr(stack, "_one_turn", None)
@@ -614,7 +615,7 @@ def _within_one_turn(stack: ImageStack, period: float) -> bool:
     else:
         low, high = float(np.fmin.reduce(values, axis=None)), float(np.fmax.reduce(values, axis=None))
         turn = period * (1.0 + 1e-6)  # π in single precision is above π
-        within = not (np.isfinite(low) and np.isfinite(high)) or max(-low, high) <= 0.5 * turn or (0.0 <= low and high <= turn)
+        within = not (np.isfinite(low) and np.isfinite(high)) or high - low <= turn
     try:
         stack._one_turn = (key, within)
     except AttributeError:  # a stack that takes no notes

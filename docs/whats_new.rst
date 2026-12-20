@@ -7,6 +7,55 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+A second search for bugs, in the windows the last one did not reach and in
+the fixes of 1.42.2 themselves.
+
+* Three faults that came with 1.42.2:
+
+  * **Console Undo** refused a line that changes one wave twice
+    (``w = 2; w += 1``) with "was changed since", and left it half done.
+  * **A map of directions kept in another range** than −180…180 or 0…360 (such
+    a map with 30° added, say) was averaged as plain numbers by Binning,
+    Average stack and the averaging filters: across the wrap the mean came out
+    opposite. Any map that spans no more than one turn is a map of directions
+    again.
+  * **Slice viewer, Draw path**: in a view whose axes have very different
+    units (metres across, eV up) the second click of a path was thrown away.
+
+* **Angle histogram** > Series > one rose per dataset counted a dataset stored
+  the other way round (y from high to low) in other pixels than the ROI or
+  the **Only where** map names.
+* **Arrow map** of a stack without units guessed degrees or radians from the
+  first layer and took the arrows from the layer shown: 120° was read as
+  120 rad. It reads the layer the arrows take, as the angle histogram does.
+* **A curve added to another graph** kept the values it had when it was added.
+  After its dataset changed, **Custom calculation…** and **Normalise to
+  profile…** (``w1 / w2``) divided by the old values under the dataset's name.
+  Added curves follow their dataset now.
+* **A saved profile's window** was closed and opened anew at every change of
+  the profile (console, Edit data): a second window of it, curves added to
+  it, the zoom and the window's place were lost. The windows stay and show
+  the new values.
+* **Edit data** kept showing the old numbers after the dataset changed
+  elsewhere. With nothing typed in it, the table follows.
+* **Rotate image** > Overwrite left text, shapes and marks at their old places
+  while their features moved. They are left out of the rotated image, as for a
+  new image (Restore from backup brings them back); color wheels and scale
+  bars stay.
+* **Angle histogram**, **Only where**: the threshold had four decimals, so a
+  map of small numbers (1e-6) could not be thresholded.
+* **Fit maps**: pixels fitted one by one because of empty points now move the
+  progress bar.
+* **Insert points** and **Redimension** to billions of points in one row froze
+  the program while it filled the memory with the wave's scaling; they are
+  refused in words, as Make is.
+
 1.42.3 — 20 December 2026
 -------------------------
 
