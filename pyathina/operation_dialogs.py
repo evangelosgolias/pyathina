@@ -1021,8 +1021,10 @@ class XMLDFitDialog(QDialog):
     # one starts with it.
     last_fov_rotation: float | None = None
     # What FoVRot turned in the last fit, "image" or "wheel": kept in the
-    # settings.
-    FOV_ROTATION_TURNS_KEY = "xmld/fov_rotation_turns"
+    # settings. "wheel" to start with since 1.42.3; before, every fit stored
+    # the "image" it started with under "xmld/fov_rotation_turns", chosen or
+    # not, so that one is not read.
+    FOV_ROTATION_TURNS_KEY = "xmld/fov_rotation_turns_choice"
 
     def __init__(self, stack: ImageStack, parent=None) -> None:
         super().__init__(parent)
@@ -1131,7 +1133,7 @@ class XMLDFitDialog(QDialog):
             "corners. The map holds the same angles, and the color wheel and "
             "the arrows on it start turned by FoVRot the other way"
         )
-        in_place = str(app_settings().value(self.FOV_ROTATION_TURNS_KEY, "image")) == "wheel"
+        in_place = str(app_settings().value(self.FOV_ROTATION_TURNS_KEY, "wheel")) != "image"
         (self.radio_turn_wheel if in_place else self.radio_turn_image).setChecked(True)
         self._turns_group = QButtonGroup(self)
         self.turns_row = QWidget()

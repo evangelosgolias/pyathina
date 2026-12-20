@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pyathina.settings import use_isolated_settings
+from pyathina.settings import app_settings, use_isolated_settings
 
 use_isolated_settings()
 
@@ -813,7 +813,11 @@ class _FitWindow(MainWindowTestCase):
 
 
 class XMLDMapWindowTests(_FitWindow):
-    """Fit XMLD map through the window, as its dialog opens."""
+    """Fit XMLD map through the window, with the image turned to the lab."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        app_settings().setValue(XMLDFitDialog.FOV_ROTATION_TURNS_KEY, "image")
 
     # ------------------------------------------------- the three questions
     def test_the_fit_turns_the_stack_and_the_map_shows_the_directions(self) -> None:
@@ -1847,27 +1851,37 @@ class UnturnedImageTests(_FitWindow):
             self.addCleanup(dispose, dialog)
             return dialog
 
+        # It starts with the wheel (the user, 2026-12-20), also where a fit
+        # of before stored the "image" it had started with.
+        app_settings().setValue("xmld/fov_rotation_turns", "image")
         dialog = dialog_for(FoVRot=-13.21)
-        self.assertTrue(dialog.radio_turn_image.isChecked())  # as until now
+        self.assertTrue(dialog.radio_turn_wheel.isChecked())
         self.assertTrue(dialog.turns_row.isEnabled())
-        self.assertEqual(dialog.lab_turn(), LabTurn(-13.21, flip_y=True))
-        dialog.radio_turn_wheel.click()
         self.assertEqual(dialog.label_lab.text(), "Image not turned: wheel and arrows start at 13.21° instead.")
         turn = dialog.lab_turn()
         self.assertEqual((turn.fov_rotation, turn.flip_y, turn.turn_image, turn.left), (-13.21, True, False, -13.21))
         self.assertEqual((turn.suffix, turn.needed), ("_flipped", True))
+        dialog.radio_turn_image.click()
+        self.assertEqual(dialog.lab_turn(), LabTurn(-13.21, flip_y=True))
         # Nothing to turn: the row is off, and a flip alone brings it to the lab.
         dialog.spin_fov_rotation.setValue(0.0)
         self.assertFalse(dialog.turns_row.isEnabled())
         self.assertEqual((dialog.lab_turn(), dialog.lab_turn().suffix), (LabTurn(0.0, flip_y=True), "_lab"))
         dialog.accept()  # (a choice that was off is not remembered)
-        self.assertTrue(dialog_for(FoVRot=-13.21).radio_turn_image.isChecked())
+        self.assertTrue(dialog_for(FoVRot=-13.21).radio_turn_wheel.isChecked())
         # The last choice is, for the next fit and the next start of athina.
         dialog = dialog_for(FoVRot=-13.21)
-        dialog.radio_turn_wheel.click()
+        dialog.radio_turn_image.click()
         dialog.reject()
-        self.assertTrue(dialog_for(FoVRot=-13.21).radio_turn_image.isChecked())
+        self.assertTrue(dialog_for(FoVRot=-13.21).radio_turn_wheel.isChecked())
         dialog = dialog_for(FoVRot=-13.21)
+        dialog.radio_turn_image.click()
+        dialog.accept()
+        for _again in range(2):  # and it stays
+            dialog = dialog_for(FoVRot=25.0)
+            self.assertTrue(dialog.radio_turn_image.isChecked())
+            dialog.accept()
+        dialog = dialog_for(FoVRot=25.0)
         dialog.radio_turn_wheel.click()
         dialog.accept()
         dialog = dialog_for(FoVRot=25.0)

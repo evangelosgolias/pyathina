@@ -7,6 +7,16 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* **Fit XMLD map**: **FoVRot turns the** starts with **Color wheel and
+  arrows**: the image is flipped but not turned (:ref:`xmld-unturned`). A
+  choice of **Image** is remembered for the next fit, as before.
+
 1.42.2 — 19 December 2026
 -------------------------
 

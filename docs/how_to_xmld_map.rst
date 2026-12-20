@@ -12,13 +12,15 @@ and saves the result as a map of angles.
 
 1. Select the stack in the Data Browser, then **Magnetism > Fit XMLD Map…**
 2. Give the light's angles as you set them, and check **FoVRot** and the
-   flips. athina turns the stack to the lab, then fits it.
-3. Read the map: the angles of ``<stack>_lab_xmld_angle`` are the directions
-   you see on it. 0° is to the right, and positive angles turn anticlockwise.
-   The color wheel and the arrows need no rotation.
+   flips. athina flips the stack, then fits it.
+3. Read the map, ``<stack>_flipped_xmld_angle``, by a color wheel or arrows:
+   its angles are directions in the lab, and athina starts both turned by
+   −FoVRot, so that they fit the image (:ref:`xmld-unturned`).
 
-If you would rather not turn the image, let FoVRot turn the color wheel and the
-arrows instead: :ref:`xmld-unturned`.
+To read the directions off the image itself, set **FoVRot turns the** to
+**Image**: athina turns the stack to the lab before the fit. On
+``<stack>_lab_xmld_angle`` 0° is to the right, positive angles turn
+anticlockwise, and the color wheel and the arrows need no rotation.
 
 .. figure:: _static/manual/xmld-lab.png
    :alt: A ring of six domains on the camera's image, turned to the lab, and as an angle map with color wheel and arrows.
@@ -68,7 +70,10 @@ axis, then turn the image by FoVRot, counter-clockwise as you see it. A flip
 and a turn done twice cancel out. The image then shows the sample as the light
 sees it, and a direction on it is the direction in the lab.
 
-That is what **Fit XMLD Map…** does with the whole stack before it fits.
+That is what **Fit XMLD Map…** does with the whole stack before it fits when
+**FoVRot turns the** is set to **Image**. It starts with **Color wheel and
+arrows**: the stack is only flipped, and the turn is left to them
+(:ref:`xmld-unturned`).
 Turning an image moves its pixels, not the light, so the light's angles stay
 as they are.
 
@@ -96,10 +101,10 @@ What the dialog asks
    Swaps left and right before the turn, for images mirrored that way.
 
 ``FoVRot turns the``
-   ``Image``, as described above, or ``Color wheel and arrows`` in its place
+   ``Color wheel and arrows``, or the ``Image`` as described above
    (:ref:`xmld-unturned`). The map's angles are the same. athina starts with
-   your last choice. With FoVRot 0 there is nothing to turn, and the row is
-   greyed out.
+   ``Color wheel and arrows``, and after that with your last choice. With
+   FoVRot 0 there is nothing to turn, and the row is greyed out.
 
 The turned stack is saved as ``<stack>_lab``, and its maps beside it. Your
 stack stays as it is. Fitting it again with the same turn uses the same
