@@ -151,7 +151,9 @@ def guess_angle_unit(values, units: str = "") -> str:
     finite = finite[np.isfinite(finite)]
     if (
         finite.size
-        and float(np.max(np.abs(finite))) <= 2.0 * np.pi + 1e-9
+        # 2π stored as float32 is 6.2831855, above 2π in float64: a map of
+        # atan2 + π with one pixel at 2π was read as degrees.
+        and float(np.max(np.abs(finite))) <= 2.0 * np.pi * (1.0 + 1e-6)
         and float(np.ptp(finite)) > 0.5
     ):
         return "radians"

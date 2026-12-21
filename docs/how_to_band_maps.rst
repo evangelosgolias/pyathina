@@ -45,8 +45,9 @@ Good to know
   derivatives per pixel, so that an energy and a momentum weigh alike.
 * The curvature is that of P. Zhang et al., *Rev. Sci. Instrum.* **82**, 043712
   (2011); the 2D form here gives both axes the same weight. ``C₀`` is taken
-  over the whole dataset; the preview takes it over the plane it shows, so its
-  contrast can differ a little from the result's.
+  over each layer, as in the preview; for a method along the layers it is
+  taken over the whole dataset, and the preview's contrast can differ a little
+  from the result's.
 * The preview shows the layer in the window, or, for a method along the
   layers, the cut through the middle of the other axis.
 * A pixel without a value leaves its neighbourhood (the box and one pixel)

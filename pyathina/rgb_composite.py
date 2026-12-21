@@ -1263,6 +1263,10 @@ class RGBCompositeWindow(QMainWindow):
     def save_class_map(self):
         """Save the class of each pixel (0 none … 7 all three; NaN where a
         map has no value)."""
+        if self._timer.isActive():
+            # A change waits to be shown: the picture (and the menu of
+            # classes) were of the maps before it, of other sizes maybe.
+            self.refresh()
         if self._rgb is None:
             return None
         codes = self.class_codes()
@@ -1282,6 +1286,10 @@ class RGBCompositeWindow(QMainWindow):
 
     def save_class_mask(self, code: int):
         """Save one class as a mask: 1 in it, 0 elsewhere (NaN: no data)."""
+        if self._timer.isActive():
+            # A change waits to be shown: the picture (and the menu of
+            # classes) were of the maps before it, of other sizes maybe.
+            self.refresh()
         if self._rgb is None:
             return None
         codes = self.class_codes()

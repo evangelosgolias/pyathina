@@ -346,6 +346,9 @@ class FrameWindowTests(MainWindowTestCase):
         np.testing.assert_allclose(density.stack.data, np.log(2.0), rtol=1e-6)
         # A polar plot with the image's 1 and 2 as degrees, and twice as much
         # as radii.
+        # (In degrees by its units: without them values of 1 and 2 are read
+        # as radians, as the angle histogram and the arrow map read them.)
+        a.stack.data_array.attrs["units"] = "deg"
         def choose(dialog):
             for combo, item in ((dialog.cmb_angle, a), (dialog.cmb_radius, b)):
                 combo.setCurrentIndex(combo.findData(item.item_id))

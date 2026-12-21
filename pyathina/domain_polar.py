@@ -165,7 +165,8 @@ class DomainPolarDialog(QDialog):
         intro = QLabel(
             "Pair every polar-angle pixel with the radius pixel at the same "
             "position, aggregate radii in angular bins, and apply the chosen "
-            "domain symmetry. Angle values are interpreted in degrees."
+            "domain symmetry. Angle values are read in the units chosen "
+            "below (set from the dataset's units, or guessed from its values)."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -196,6 +197,10 @@ class DomainPolarDialog(QDialog):
         self.cmb_angle_unit = QComboBox()
         self.cmb_angle_unit.addItem("Degrees", "degrees")
         self.cmb_angle_unit.addItem("Radians", "radians")
+        # A phase map in rad read as degrees came out as one bin.
+        self._items = {str(item.item_id): item for item in items}
+        self.cmb_angle.currentIndexChanged.connect(self._angle_unit_from_dataset)
+        self._angle_unit_from_dataset()
         self.cmb_direction = QComboBox()
         self.cmb_direction.addItem("Counter-clockwise", "ccw")
         self.cmb_direction.addItem("Clockwise", "clockwise")
@@ -212,6 +217,10 @@ class DomainPolarDialog(QDialog):
         self.spin_bin_width.setSingleStep(0.5)
         self.spin_bin_width.setValue(1.0)
         self.spin_bin_width.setSuffix("°")
+        # The bins fill the period exactly: the width used is shown (7° of
+        # 180° was used as 6.92° without a word).
+        self.spin_bin_width.editingFinished.connect(self._snap_bin_width)
+        self.cmb_periodicity.currentIndexChanged.connect(self._snap_bin_width)
         self.spin_smoothing = QSpinBox()
         self.spin_smoothing.setRange(1, 101)
         self.spin_smoothing.setSingleStep(2)
@@ -250,6 +259,25 @@ class DomainPolarDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _angle_unit_from_dataset(self, *_args) -> None:
+        from pyathina.angle_histogram import guess_angle_unit
+
+        item = self._items.get(str(self.cmb_angle.currentData() or ""))
+        stack = getattr(item, "stack", None)
+        if stack is None or np.iscomplexobj(stack.data):
+            return  # complex data: refused when plotted
+        unit = guess_angle_unit(
+            np.asarray(stack.data[0]), str(stack.data_array.attrs.get("units", "") or "")
+        )
+        index = self.cmb_angle_unit.findData(unit)
+        if index >= 0:
+            self.cmb_angle_unit.setCurrentIndex(index)
+
+    def _snap_bin_width(self, *_args) -> None:
+        periodicity = int(self.cmb_periodicity.currentData())
+        bins = max(4, int(round(periodicity / float(self.spin_bin_width.value()))))
+        self.spin_bin_width.setValue(periodicity / bins)
 
     def _choose_color(self) -> None:
         color = QColorDialog.getColor(QColor(self._color), self)

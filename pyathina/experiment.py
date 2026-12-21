@@ -1079,9 +1079,17 @@ class Experiment:
             {},
         )
         restored.name = source.name
-        if source.full_stack is not None:
-            # What was drawn since the backup stays when the pixels did.
-            keep_what_is_drawn(source.full_stack, restored)
+        # What was drawn since the backup stays when the pixels did.
+        self.restored_drawing_kept = source.full_stack is not None and keep_what_is_drawn(
+            source.full_stack, restored
+        )
+        # The note typed last: an older one in the backup replaced a newer
+        # one without a word (only when there was one at the backup).
+        present_note = source.metadata.get(USER_NOTE_METADATA_KEY)
+        if present_note is None:
+            restored.data_array.attrs.pop(USER_NOTE_METADATA_KEY, None)
+        else:
+            restored.data_array.attrs[USER_NOTE_METADATA_KEY] = deepcopy(present_note)
         source = self.update_stack(
             source.item_id,
             restored,

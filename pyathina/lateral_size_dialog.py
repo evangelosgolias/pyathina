@@ -105,7 +105,8 @@ class LateralSizeDialog(QDialog):
         layout.addLayout(sides)
         self.side_buttons[where if where in WHERE else BOTH].setChecked(True)
         self.lbl_sides = QLabel(
-            "Start: the first rows and columns (smallest x and y).\n"
+            "Start: the first rows and columns as stored (the smallest x and y\n"
+            "only where the axes rise).\n"
             "Both ends: half at each end, an odd one at the end."
         )
         self.lbl_sides.setWordWrap(True)

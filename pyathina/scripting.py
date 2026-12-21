@@ -242,6 +242,8 @@ class PyAthinaSession:
             Callable[[ExperimentItem | None, str, str], int] | None
         ) = None
         self._lock = RLock()
+        # Backups removed with their dataset, to come back with it.
+        self._removed_backups: dict[str, ExperimentItem] = {}
 
     def list(self) -> list[dict[str, Any]]:
         """Return compact descriptions of all datasets."""
@@ -417,6 +419,13 @@ class PyAthinaSession:
         """
         with self._lock:
             item = self.resolve(reference)
+            if item.kind == "backup":
+                # As the menus: a backup is only restored or removed (after
+                # e_undo = 5, Restore gave 5).
+                raise ValueError(
+                    f"'{item.name}' is a backup: restore it or remove it; "
+                    "it cannot be changed."
+                )
             source_items = [self.resolve(source) for source in (sources or [])]
             data = _keep_calibration(item, data)
             if item.profile is not None:
@@ -492,17 +501,35 @@ class PyAthinaSession:
             self.axes_before[item.item_id] = change
 
     def remove(self, reference: str | ExperimentItem) -> ExperimentItem:
-        """Remove a dataset from the experiment and return it."""
+        """Remove a dataset from the experiment and return it; its ``_undo``
+        backup goes with it, as from the Data Browser (left behind, it could
+        not be restored, and blocked every operation on a new dataset of the
+        name). :meth:`restore` brings both back."""
         with self._lock:
+            if (
+                isinstance(reference, ExperimentItem)
+                and self.experiment.get(reference.item_id) is None
+            ):
+                return reference  # gone with its dataset (KillWaves/A)
             item = self.resolve(reference)
+            backup = self.experiment.backup_for(item.item_id)
             self.experiment.remove(item.item_id)
+            if backup is not None:
+                self.experiment.remove(backup.item_id)
+                self._removed_backups[item.item_id] = backup
+        if backup is not None:
+            self._notify_changed(backup)  # its windows close too
         self._notify_changed(item)
         return item
 
     def restore(self, item: ExperimentItem) -> ExperimentItem:
-        """Put back a dataset removed with :meth:`remove`."""
+        """Put back a dataset removed with :meth:`remove`, with its backup."""
         with self._lock:
-            self.experiment.insert_item(item)
+            if self.experiment.get(item.item_id) is None:
+                self.experiment.insert_item(item)
+            backup = self._removed_backups.pop(item.item_id, None)
+            if backup is not None and self.experiment.get(backup.item_id) is None:
+                self.experiment.insert_item(backup)
         self._notify_changed(item)
         return item
 

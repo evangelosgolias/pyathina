@@ -7,6 +7,63 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+A fifth search for bugs: numbers checked on the same data stored another
+way, every dialog, and what should survive a backup, an undo or Open.
+
+Wrong numbers:
+
+* **Undo of an energy calibration after Restore from backup** shifted the
+  energies a second time (700 eV became 698 eV): the backup was from before
+  the calibration. Undo and Redo now leave a dataset whose energies no longer
+  (or already) hold the calibration as it is, with a message.
+* **Domain polar plot** started on Degrees whatever the angle map held: a
+  phase map in rad gave one bin at 3.5° in place of two at 30° and 120°. The
+  unit is set from the dataset (its units, or its values). A typed bin width
+  is shown as the one used (7° of 180° is 6.92°: whole bins fill the period).
+* **A map of angles in radians stored as 32-bit numbers** (as files load)
+  with one pixel at exactly 2π was read as degrees by the angle histogram and
+  the arrow map.
+* **Second derivative and curvature of a stack**: C₀ was taken over the
+  whole stack, so a dim layer beside a bright one came out as a plain second
+  derivative, unlike the preview. Each layer is scaled by itself, as the
+  preview shows.
+
+Data changed or lost:
+
+* **KillWaves in the console** left the dataset's ``_undo`` backup behind; it
+  could not be restored and blocked every operation on a new dataset of the
+  same name. The backup goes with its dataset, and Undo brings both back.
+* **The console could write into a backup** (``e_undo = 5``,
+  ``Duplicate/O f, f_undo``): Restore then gave the wrong data, or none. It
+  is refused, as in the menus.
+* **Restore from backup** replaced a note typed after the backup with the
+  older one, without a word. The note typed last stays.
+* **A dataset note typed and not saved** was lost on Escape or Close without
+  a question. The window asks.
+* **Windows in a space that was not selected when saving** did not come back
+  with Open, Revert or a recovered autosave.
+
+Dialogs and windows:
+
+* **Restore from backup** after a rotation left a second window's own
+  drawing on the pixels of the turned image.
+* **RGB composite**: Save class mask or class map right after a map changed
+  size (in the console, say) raised an error; it shows that the maps differ
+  in size, as the window does.
+* **Set Dataset Scaling** refused a new Start on an axis of one point (a
+  single image's energy) until End was typed too.
+* **Remove image(s)**: the prompt says that a count starts at the layer
+  shown, and the status line names the layers removed.
+* **Set Equal Lateral Dimensions**: the hint says Start removes the first
+  rows and columns as stored (the smallest x and y only where the axes
+  rise).
+
 1.42.6 — 21 December 2026
 -------------------------
 

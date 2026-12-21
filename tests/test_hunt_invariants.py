@@ -116,6 +116,17 @@ class UnitsTests(unittest.TestCase):
         self.assertLess(max(sums) - min(sums), 1e-3 * min(sums))
 
 
+class AngleUnitTests(unittest.TestCase):
+    def test_a_radians_map_in_float32_with_a_pixel_at_two_pi(self) -> None:
+        # 2π in float32 is 6.2831855: the whole map was read as degrees.
+        from pyathina.angle_histogram import guess_angle_unit
+
+        values = np.linspace(0.0, 2.0 * np.pi, 400).reshape(20, 20)
+        self.assertEqual(guess_angle_unit(values), "radians")
+        self.assertEqual(guess_angle_unit(values.astype(np.float32)), "radians")
+        self.assertEqual(guess_angle_unit(np.linspace(0.0, 6.4, 50)), "degrees")
+
+
 class EmptyAreaTests(unittest.TestCase):
     def test_smoothing_before_segmenting_does_not_mix_the_median_in(self) -> None:
         # Beside an empty (NaN) area the image's median was smoothed into the

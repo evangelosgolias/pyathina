@@ -99,6 +99,15 @@ def second_derivative(values: np.ndarray, axis: int, coords: np.ndarray | None =
     return np.moveaxis(result, -1, axis)
 
 
+def _flat_layers_kept(c0):
+    """A layer that does not change has no curvature (0, as its derivatives
+    are): any C₀ gives that; only when every layer is flat there is nothing
+    to scale."""
+    if np.ndim(c0) and np.any(c0 > 0.0):
+        return np.where(c0 > 0.0, c0, 1.0)
+    return c0
+
+
 def sharpen_array(
     values: np.ndarray,
     method: str,
@@ -120,6 +129,15 @@ def sharpen_array(
     if np.iscomplexobj(values):
         raise ValueError("Complex data: choose a part to show first (Show as).")
     smooth = box_smooth(values, axes, width, times)
+    # C₀ of each layer, when the method works within the layers (a stack of
+    # band maps): over the whole stack a dim layer was scaled by the bright
+    # one, and its curvature came out as a plain second derivative.
+    per_layer = smooth.ndim == 3 and 0 not in axes
+    over = (1, 2) if per_layer else None
+
+    def largest_of(squares):
+        found = np.nanmax(squares, axis=over, keepdims=per_layer, initial=0.0)
+        return np.where(np.isfinite(found), found, 0.0) if per_layer else float(found)
     if method in ("second", "curvature"):
         axis = axes[0]
         along = coords[0] if coords else None
@@ -128,9 +146,9 @@ def sharpen_array(
             result = second
         else:
             first = first_derivative(smooth, axis, along)
-            largest = float(np.nanmax(first**2, initial=0.0))
-            c0 = float(factor) * largest
-            if not c0 > 0.0:
+            c0 = float(factor) * largest_of(first**2)
+            c0 = _flat_layers_kept(c0)
+            if not np.all(c0 > 0.0):
                 raise ValueError("The data do not change along this axis: there is no curvature to scale.")
             result = second / (c0 + first**2) ** 1.5
     else:
@@ -141,9 +159,9 @@ def sharpen_array(
             result = faa + fbb
         else:
             fab = first_derivative(fa, b)
-            largest = float(np.nanmax(fa**2 + fb**2, initial=0.0))
-            c0 = float(factor) * largest
-            if not c0 > 0.0:
+            c0 = float(factor) * largest_of(fa**2 + fb**2)
+            c0 = _flat_layers_kept(c0)
+            if not np.all(c0 > 0.0):
                 raise ValueError("The data do not change over these axes: there is no curvature to scale.")
             c = 1.0 / c0
             result = ((1.0 + c * fa**2) * fbb - 2.0 * c * fa * fb * fab + (1.0 + c * fb**2) * faa) / (

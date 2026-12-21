@@ -342,6 +342,21 @@ class AppTests(MainWindowTestCase):
         fit.undo()  # the fit, not a calibration: the dataset stays
         np.testing.assert_allclose(self.window.experiment.get(item_id).stack.z_coords, z)
 
+    def test_two_calibrations_undone_in_turn(self) -> None:
+        # Undo of the first after Undo of the second left the dataset at the
+        # first shift while the window went back (review of the fifth hunt).
+        item_id, fit = self.stack_fit()
+        z = self.window.experiment.get(item_id).stack.z_coords.copy()
+        self.calibrate(fit, calibration(0.3, "dataset"))
+        self.calibrate(fit, calibration(0.2, "dataset"))
+        fit.undo()
+        fit.undo()
+        np.testing.assert_allclose(self.window.experiment.get(item_id).stack.z_coords, z)
+        self.assertEqual(fit.energy_shift(), 0.0)
+        fit.redo()
+        fit.redo()
+        np.testing.assert_allclose(self.window.experiment.get(item_id).stack.z_coords, z + 0.5)
+
     def test_the_other_fits_of_the_dataset_after_undo(self) -> None:
         # Each window takes its shift back with its own Undo; the dataset's
         # axis goes with the window it was moved from. Fit maps put the

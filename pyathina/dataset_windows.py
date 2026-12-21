@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtWidgets import (
+    QMessageBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -30,7 +31,36 @@ from pyathina.metadata_view import MetadataView
 from pyathina.theme import set_label_role
 
 
-class MetadataDialog(QDialog):
+class _AsksBeforeLosingTheNote:
+    """Escape, Close or the window's close button with a typed note that was
+    not saved asked nothing, and the text was gone."""
+
+    def close_without_asking(self) -> None:
+        """Closed by the program (the experiment or the folder went)."""
+        self.loaded_note = self.note_edit.toPlainText()
+        self.close()
+
+    def reject(self) -> None:
+        if self.note_edit.toPlainText() != self.loaded_note:
+            answer = QMessageBox.question(
+                self,
+                "Unsaved note",
+                "Save the note before closing?",
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save,
+            )
+            if answer == QMessageBox.StandardButton.Cancel:
+                return
+            if answer == QMessageBox.StandardButton.Save:
+                self.btn_save_note.click()
+                if self.note_edit.toPlainText() != self.loaded_note:
+                    return  # not saved (refused, or the dataset is gone)
+        super().reject()
+
+
+class MetadataDialog(_AsksBeforeLosingTheNote, QDialog):
     closed = pyqtSignal(str)
     note_saved = pyqtSignal(str, str)
 
@@ -56,6 +86,7 @@ class MetadataDialog(QDialog):
             "Add observations, interpretation, or analysis context..."
         )
         self.note_edit.setPlainText(note_text)
+        self.loaded_note = note_text
         self.btn_save_note = QPushButton("Save note")
         self.btn_save_note.clicked.connect(
             lambda: self.note_saved.emit(
@@ -79,9 +110,13 @@ class MetadataDialog(QDialog):
 
     def update_item(self, item: ExperimentItem) -> None:
         self.metadata_view.set_metadata(_metadata_dict(item))
+        note = item.metadata.get(USER_NOTE_METADATA_KEY, {})
+        text = str(note.get("text", "")) if isinstance(note, dict) else str(note or "")
+        if self.note_edit.toPlainText() == text:
+            self.loaded_note = text  # saved
 
 
-class FolderNoteDialog(QDialog):
+class FolderNoteDialog(_AsksBeforeLosingTheNote, QDialog):
     """A Data Browser folder's note, written like a dataset note."""
 
     closed = pyqtSignal(str)

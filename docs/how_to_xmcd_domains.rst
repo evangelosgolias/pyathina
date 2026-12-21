@@ -81,8 +81,10 @@ plot**) when you have two same-shaped maps:
    A map where the matching pixel stores the radial value to aggregate.
 
 For each pixel pair, athina bins the radius according to the angle. The
-default angular bin width is 1°. Angle units can be degrees or radians, with
-degrees as the default.
+default angular bin width is 1° (a width is rounded to whole bins of the
+period). Angle units can be degrees or radians: the dialog starts on the angle
+map's units, or, without units, on radians when all its values lie within ±2π
+and spread over more than half a radian, else on degrees.
 
 Choose the domain periodicity:
 

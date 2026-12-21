@@ -501,12 +501,29 @@ class PeakFitMixin:
             return
         actions = list(reversed(entry["actions"])) if undo else entry["actions"]
         delta = -entry["delta"] if undo else entry["delta"]
+        # A dataset whose energies no longer carry this calibration (Restore
+        # from backup took it away: 700 eV became 698 eV), or carry it
+        # already, is not shifted: its calibration note says which. A later
+        # calibration or any other operation keeps the note.
+        record_id = entry["record"]["id"]
+        left = []
+        for kind, item_id in entry["actions"]:
+            item = self.experiment.get(item_id)
+            if (
+                kind == "axis"
+                and item is not None
+                and self._carries_calibration(item, record_id) != undo
+                and item.name not in left
+            ):
+                left.append(item.name)
         changed = False
         for kind, item_id in actions:
             item = self.experiment.get(item_id)
             if item is None:
                 continue
             if kind == "axis":
+                if item.name in left:
+                    continue
                 self._shift_dataset_energies(item, delta, entry["record"], undo=undo)
             else:
                 self._note_calibration(item, entry["record"], remove=undo)
@@ -515,6 +532,18 @@ class PeakFitMixin:
         if changed:
             self._mark_experiment_dirty("energy calibration")
             self._refresh_browser()
+        if left:
+            self.notify(
+                f"{'Undo' if undo else 'Redo'} of the energy calibration left "
+                f"{', '.join(left)} as it is: its energies "
+                f"{'no longer' if undo else 'already'} hold it (restored from a backup, say)."
+            )
+
+    @staticmethod
+    def _carries_calibration(item: ExperimentItem, record_id: str) -> bool:
+        """Whether the dataset's metadata hold the note of a calibration."""
+        notes = item.metadata.get(CALIBRATION_METADATA_KEY) or []
+        return any(isinstance(note, dict) and note.get("id") == record_id for note in notes)
 
     def _shift_dataset_energies(
         self, item: ExperimentItem, delta: float, record: dict, *, undo: bool

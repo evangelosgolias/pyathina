@@ -254,6 +254,12 @@ class DatasetScalingDialog(QDialog):
         except ValueError:
             return
         interval_count = self._axis_interval_count(axis)
+        if interval_count == 0 and "start" in values and calculated != "start":
+            # One point: its end is its start (a new Start was refused as
+            # "inconsistent" until End was typed too).
+            self._set_axis_text(axis, "end", values["start"])
+            if calculated == "end":
+                return
         if calculated == "end":
             value = values["start"] + values["step"] * interval_count
         elif calculated == "step":
@@ -279,6 +285,8 @@ class DatasetScalingDialog(QDialog):
             end = self._axis_numeric_value(axis, "end")
             step = self._axis_numeric_value(axis, "step")
             interval_count = self._axis_interval_count(axis)
+            if interval_count == 0:
+                end = start
             expected_end = start + step * interval_count
             if not np.isclose(
                 expected_end,

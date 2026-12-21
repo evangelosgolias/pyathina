@@ -2276,11 +2276,10 @@ class MainWindow(
 
     @staticmethod
     def _keep_in_layout(window: StackDisplayWindow) -> bool:
-        """An open image window goes into the layout; one hidden by a
-        space too when it has a drawing of its own (else it would be lost)."""
-        return window.isVisible() or bool(
-            window.own_drawing and getattr(window, "_hidden_by_spaces_view", False)
-        )
+        """An open image window goes into the layout, also one a space hides:
+        windows keep their space when the experiment is opened again (one in
+        a space not selected at saving never came back)."""
+        return window.isVisible() or bool(getattr(window, "_hidden_by_spaces_view", False))
 
     def _current_workspace_layout_state(self) -> dict:
         windows = {}
@@ -2311,7 +2310,7 @@ class MainWindow(
                 **({"curve_view": window.curve_view} if window.is_complex else {}),
             }
             for profile_id, window in self._all_saved_profile_entries()
-            if window.isVisible()
+            if window.isVisible() or getattr(window, "_hidden_by_spaces_view", False)
         }
         overview_windows = {
             source_id: {
@@ -2321,7 +2320,7 @@ class MainWindow(
                 "tab": int(window.tabs.currentIndex()),
             }
             for source_id, window in self.saved_profile_overview_windows.items()
-            if window.isVisible()
+            if window.isVisible() or getattr(window, "_hidden_by_spaces_view", False)
         }
         state = {
             "schema_version": 1,
@@ -3639,7 +3638,7 @@ class MainWindow(
         self.folder_note_windows.clear()
         for window in windows:
             try:
-                window.close()
+                getattr(window, "close_without_asking", window.close)()
             except RuntimeError:
                 # The native Qt dialog may already have been deleted after
                 # QDialog.reject(), before its Python wrapper is collected.
@@ -4910,7 +4909,7 @@ class MainWindow(
             if folder is None:
                 self.folder_note_windows.pop(folder_id, None)
                 try:
-                    dialog.close()
+                    getattr(dialog, "close_without_asking", dialog.close)()
                 except RuntimeError:
                     pass
                 continue
@@ -5443,6 +5442,10 @@ class MainWindow(
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot restore backup", str(exc))
             return
+        if not getattr(self.experiment, "restored_drawing_kept", True):
+            # The image's own drawing is the backup's; a window that draws
+            # apart kept what was drawn on the moved pixels.
+            self._drawing_lost_its_place(source.item_id, None)
         # Every window of the backup, which is gone: a second one stayed open.
         self._close_tool_windows_for_item(backup.item_id)
         for backup_window in self._stack_displays_for_item(backup.item_id):
@@ -8162,8 +8165,10 @@ class MainWindow(
             self,
             "Remove image(s)",
             (
-                "Enter a count, or 0-based layers/ranges such as "
-                "0,3,5-8 (layer indices are 0-based):"
+                # "2" on layer 4 removed layers 4 and 5, not layer 2.
+                f"Enter a count of layers from the one shown (layer "
+                f"{display.current_index}) on, or 0-based layers/ranges "
+                "such as 0,3,5-8 (one layer alone: 2-2):"
             ),
         )
         if not accepted:
@@ -8203,8 +8208,10 @@ class MainWindow(
             result,
             layers=[index for index in range(item.stack.n_images) if index not in gone],
         )
+        named = ", ".join(str(name) for name in removed_names[:6])
+        more = ", …" if len(removed_names) > 6 else ""
         self.statusBar().showMessage(
-            f"Removed {len(indices)} layer(s) from {item.name}."
+            f"Removed {len(indices)} layer(s) from {item.name}: {named}{more}."
         )
 
     def extract_active_images(self) -> None:
@@ -10851,6 +10858,8 @@ class MainWindow(
 
     def _rebind_script_session(self) -> None:
         self.script_session.experiment = self.experiment
+        # Backups kept for an Undo of the experiment before (no longer possible).
+        self.script_session._removed_backups.clear()
         self.script_session.project_path = self.project_path
         if self.python_console_window is not None:
             # Undo there would bring waves of the experiment before into this one.
