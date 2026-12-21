@@ -17,6 +17,7 @@ the windows are :mod:`pyathina.peak_fit_window`,
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from copy import deepcopy
@@ -46,7 +47,7 @@ from pyathina.fit_maps_dialog import (
     spaced,
 )
 from pyathina.formatting import plain_digits
-from pyathina.image_operations import append_operation_name
+from pyathina.image_operations import LIST_OF_OPERATIONS_METADATA_KEY, append_operation_name
 from pyathina.models import ImageStack
 from pyathina.moment_maps import bin_stack
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
@@ -589,7 +590,15 @@ class PeakFitMixin:
                 )
             }
         )
-        profile.attrs = append_operation_name(dict(profile.attrs), "energy_calibration")
+        if undo:
+            # The step goes out of the history with its shift (it read
+            # "energy_calibration" twice with the axis back as before).
+            names = list(profile.attrs.get(LIST_OF_OPERATIONS_METADATA_KEY, []) or [])
+            if "energy_calibration" in names:
+                del names[len(names) - 1 - names[::-1].index("energy_calibration")]
+                profile.attrs = {**profile.attrs, LIST_OF_OPERATIONS_METADATA_KEY: names}
+        else:
+            profile.attrs = append_operation_name(dict(profile.attrs), "energy_calibration")
         item.profile = profile
         x_label = self._profile_axis_label(profile)
         for viewer in self._saved_profile_viewers_for_item(item.item_id):
@@ -905,6 +914,11 @@ class PeakFitMixin:
         x = self._fit_map_energies(window, item)
         offset = float(x[0] - float(np.asarray(item.stack.z_coords)[0]))
         data = item.stack.data
+        # The stack and chunk the maps are made of: the user may crop it or
+        # step to another chunk meanwhile (the save then failed, or recorded
+        # the chunk shown at the end).
+        stack_then = item.stack
+        chunks_then = [int(item.current_chunk)] if item.is_4d else None
         source = window.source_name
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
@@ -944,7 +958,15 @@ class PeakFitMixin:
                 self.statusBar().showMessage(f"{label}: failed.")
                 QMessageBox.warning(self, "Fit maps", f"No maps were made:\n{error}")
                 return
-            folder = self._save_fit_maps(maps, item, model, choice, offset, source)
+            try:
+                folder = self._save_fit_maps(
+                    maps, item, model, choice, offset, source, stack=stack_then, chunks=chunks_then
+                )
+            except Exception as exc:  # the task must not stay "running"
+                logging.getLogger(__name__).exception("Saving fit maps failed")
+                self.task_center.update_task(task_id, label, 0, 1, state="failed")
+                QMessageBox.warning(self, "Fit maps", f"The maps could not be saved:\n{exc}")
+                return
             self.task_center.update_task(task_id, label, 1, 1, state="finished")
             kept = int(np.count_nonzero(maps.kept))
             message = (
@@ -978,13 +1000,18 @@ class PeakFitMixin:
         choice: FitMapsChoice,
         offset: float,
         source: str,
+        *,
+        stack: ImageStack | None = None,
+        chunks: list[int] | None = None,
     ):
-        """The chosen maps as images in a new folder, on the stack's x and y
-        (binned: the mean of each block), each with how it was made."""
-        folder = self._new_folder(choice.folder)
+        """The chosen maps as images in a new folder, on the x and y of
+        ``stack`` (the one the maps were made of; the item's by default;
+        binned: the mean of each block), each with how it was made."""
+        stack = item.stack if stack is None else stack
         rows, columns = maps.kept.shape
         binning = maps.binning
-        coords = item.stack.data_array.coords
+        coords = stack.data_array.coords
+        folder = self._new_folder(choice.folder)
 
         def binned(axis: str, count: int) -> xr.DataArray:
             values = np.asarray(coords[axis].values, dtype=np.float64)
@@ -1021,12 +1048,13 @@ class PeakFitMixin:
                 attrs={"quantity": maps.labels.get(key, key), "units": FIT_MAP_UNITS.get(kind, "")},
                 name=name,
             )
-            stack = ImageStack.from_xarray(data_array, name=name, source_path=item.stack.source_path)
+            map_stack = ImageStack.from_xarray(data_array, name=name, source_path=stack.source_path)
             self._record_image_operation(
-                stack, item, "peak_fit_maps", function_name="fit_maps", map=key, **record
+                map_stack, item, "peak_fit_maps", function_name="fit_maps", map=key,
+                **({"chunks": chunks} if chunks is not None else {}), **record
             )
             self.experiment.add_stack(
-                stack, name=name, kind="fit map", derived=True, parent_id=folder.folder_id
+                map_stack, name=name, kind="fit map", derived=True, parent_id=folder.folder_id
             )
         self._refresh_browser(select_id=folder.folder_id)
         return folder

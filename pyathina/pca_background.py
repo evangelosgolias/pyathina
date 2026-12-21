@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack
+from pyathina.resampling import nearest_fill
 from pyathina.viewer import (
     FiniteLevelsImageItem,
     image_axis_items,
@@ -397,14 +398,17 @@ class RobustPCABackgroundModel:
         if not np.isfinite(sigma) or sigma < 0.0:
             raise ValueError("Background smoothing sigma must be non-negative.")
         if sigma > 0.0:
+            # Empty pixels hold the image's median for the decomposition;
+            # smoothed in, it pulled the background beside a NaN border
+            # (2952 for 2380): the nearest value there, as Filter does.
             background = np.asarray(
                 [
                     ndimage.gaussian_filter(
-                        layer,
+                        nearest_fill(layer, ~layer_finite),
                         sigma=sigma,
                         mode="nearest",
                     )
-                    for layer in background
+                    for layer, layer_finite in zip(background, finite)
                 ]
             )
             foreground = filled - background

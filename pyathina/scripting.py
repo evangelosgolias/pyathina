@@ -244,6 +244,9 @@ class PyAthinaSession:
         self._lock = RLock()
         # Backups removed with their dataset, to come back with it.
         self._removed_backups: dict[str, ExperimentItem] = {}
+        # Set by the GUI: why a dataset cannot be removed now (its drift
+        # correction is running), or None. The menus refuse that already.
+        self.removal_refused: Callable[[ExperimentItem], str | None] | None = None
 
     def list(self) -> list[dict[str, Any]]:
         """Return compact descriptions of all datasets."""
@@ -514,6 +517,9 @@ class PyAthinaSession:
             ):
                 return reference  # gone with its dataset (KillWaves/A)
             item = self.resolve(reference)
+            refused = self.removal_refused(item) if self.removal_refused is not None else None
+            if refused:
+                raise ValueError(refused)
             backup = None if keep_backup else self.experiment.backup_for(item.item_id)
             self.experiment.remove(item.item_id)
             if backup is not None:
@@ -631,6 +637,18 @@ class PyAthinaSession:
             return result
         if isinstance(data, xr.DataArray):
             array = data
+            # A part taken with an index (s[1], ts[:, 1]) keeps where it was
+            # taken as a coordinate of no dimension: the layer's energy goes
+            # back as its z (it was z = 0 "index"); the others would clash
+            # with the axes taken by place (a series of a 4D wave lost all).
+            if array.ndim == 2 and "z" not in array.dims and "z" in array.coords and array.coords["z"].ndim == 0:
+                array = array.expand_dims("z")
+            scalars = [name for name, coord in array.coords.items() if coord.ndim == 0 and name not in array.dims]
+            if scalars:
+                array = array.drop_vars(scalars)
+            if array.ndim == 2 and "z" in array.dims:
+                # s[:, 0]: a (z, x) image, taken by place as (y, x).
+                array = array.rename(dict(zip(array.dims, ("y", "x"))))
             if array.ndim == 2:
                 array = array.expand_dims(z=[0.0])
             if array.ndim not in (3, 4):

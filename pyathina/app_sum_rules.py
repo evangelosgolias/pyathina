@@ -10,6 +10,8 @@ itself is :mod:`pyathina.sum_rules_window`."""
 
 from __future__ import annotations
 
+import logging
+
 import re
 import warnings
 from copy import deepcopy
@@ -454,7 +456,9 @@ class SumRulesMixin:
             )
             return
         names = xe.EDGE_SETS[sr.EDGES[window.settings.edge]["edge_set"]]["names"]
-        split_text = f"{names[0]} | {names[1]} split ({window.result.split:.1f} eV)"
+        # In the stacks' energy unit (0.71125 keV read "0.7 eV").
+        energy_unit = first.stack.axis_units("z") or "eV"
+        split_text = f"{names[0]} | {names[1]} split ({window.result.split:.6g} {energy_unit})"
         dialog = MomentMapsDialog(
             (first.name, second.name),
             shape,
@@ -486,6 +490,8 @@ class SumRulesMixin:
         # Pixel by position (w2 stored with an axis the other way was paired
         # with its mirrored pixels).
         data1, data2 = first.stack.data, second.stack.along(first.stack).data
+        # The stack the maps are made of: cropped meanwhile, the save failed.
+        first_then, chunks_then = first.stack, ([int(first.current_chunk)] if first.is_4d else None)
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
         progress = Progress(
@@ -528,7 +534,15 @@ class SumRulesMixin:
                 self.statusBar().showMessage(f"{label}: failed.")
                 QMessageBox.warning(self, "Moment maps", f"No maps were made:\n{error}")
                 return
-            folder = self._save_moment_maps(maps, first, second, settings, options)
+            try:
+                folder = self._save_moment_maps(
+                    maps, first, second, settings, options, stack=first_then, chunks=chunks_then
+                )
+            except Exception as exc:  # the task must not stay "running"
+                logging.getLogger(__name__).exception("Saving moment maps failed")
+                self.task_center.update_task(task_id, label, 0, 1, state="failed")
+                QMessageBox.warning(self, "Moment maps", f"The maps could not be saved:\n{exc}")
+                return
             self.task_center.update_task(task_id, label, 1, 1, state="finished")
             kept = int(np.count_nonzero(maps.kept))
             self.statusBar().showMessage(
@@ -548,9 +562,14 @@ class SumRulesMixin:
         second: ExperimentItem,
         settings: sr.SumRuleSettings,
         options: MomentMapOptions,
+        *,
+        stack: ImageStack | None = None,
+        chunks: list[int] | None = None,
     ):
-        """The maps as images in a new folder (in the current one), each
-        with how it was made."""
+        """The maps as images in a new folder (in the current one), on the x
+        and y of ``stack`` (the one of w1 they were made of; w1's by
+        default), each with how it was made."""
+        stack = first.stack if stack is None else stack
         parent_id = self.experiment.current_folder_id
         taken = {
             folder.name.casefold() for folder in self.experiment.folders(parent_id)
@@ -562,7 +581,7 @@ class SumRulesMixin:
         folder = self.experiment.create_folder(name, parent_id=parent_id)
         rows, columns = maps.orbital.shape
         binning = maps.binning
-        coords = first.stack.data_array.coords
+        coords = stack.data_array.coords
 
         def binned(axis: str, count: int) -> xr.DataArray:
             values = np.asarray(coords[axis].values, dtype=np.float64)
@@ -583,6 +602,10 @@ class SumRulesMixin:
         w2_source = source_metadata(
             second, data_browser_path=self.experiment.item_path(second.item_id)
         )
+        # p, q and r are integrals over the energy: in the stacks' unit
+        # (labelled eV while they held keV).
+        energy_unit = stack.axis_units("z") or "eV"
+        map_units = {key: energy_unit for key in ("p", "q", "r")}
         for key in options.maps:
             quantity = mm.MAP_NAMES[key]
             data_array = xr.DataArray(
@@ -595,23 +618,24 @@ class SumRulesMixin:
                     "y": y,
                     "x": x,
                 },
-                attrs={"quantity": mm.MAP_LABELS[key], "units": MAP_UNITS[key]},
+                attrs={"quantity": mm.MAP_LABELS[key], "units": map_units.get(key, MAP_UNITS[key])},
                 name=quantity,
             )
-            stack = ImageStack.from_xarray(
-                data_array, name=quantity, source_path=first.stack.source_path
+            map_stack = ImageStack.from_xarray(
+                data_array, name=quantity, source_path=stack.source_path
             )
             self._record_image_operation(
-                stack,
+                map_stack,
                 first,
                 "xmcd_moment_maps",
                 function_name="pixel_moments",
                 map=key,
                 w2_source=w2_source,
+                **({"chunks": chunks} if chunks is not None else {}),
                 **record,
             )
             self.experiment.add_stack(
-                stack, name=quantity, kind="moment map", derived=True,
+                map_stack, name=quantity, kind="moment map", derived=True,
                 parent_id=folder.folder_id,
             )
         self._refresh_browser(select_id=folder.folder_id)

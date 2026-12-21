@@ -3194,6 +3194,15 @@ def op_killdatafolder(runtime, cursor, name) -> None:
             return
         raise
     experiment = runtime.experiment
+    # The dataset being drift corrected stays, as with KillWaves (the menus
+    # refuse such a folder too).
+    refused = runtime.session.removal_refused
+    if refused is not None:
+        for item_id in experiment.descendant_item_ids(folder):
+            item = experiment.get(item_id)
+            said = refused(item) if item is not None else None
+            if said:
+                raise IgorError(f"KillDataFolder: {said}")
     if folder == experiment.root_folder_id:
         items = list(experiment.items(folder))
         for item in items:

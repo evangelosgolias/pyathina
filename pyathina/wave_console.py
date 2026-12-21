@@ -82,6 +82,19 @@ def _index(key):
     return values
 
 
+def _same_axes_and_attributes(stored: xr.DataArray, changed: xr.DataArray) -> bool:
+    """Whether ``changed`` has the axes, coordinates and attributes of
+    ``stored`` (axes or units set through w.xr were dropped)."""
+    try:
+        return bool(
+            stored.coords.to_dataset().identical(changed.coords.to_dataset())
+            and stored.attrs.keys() == changed.attrs.keys()
+            and xr.DataArray(0, attrs=stored.attrs).identical(xr.DataArray(0, attrs=changed.attrs))
+        )
+    except Exception:  # attributes that do not compare: as before
+        return True
+
+
 def _in_double(ufunc, values):
     """Whole-number waves as double in arithmetic, as in Igor: 8- and 16-bit
     counts would wrap around. Comparisons and bit operations take them as
@@ -90,8 +103,10 @@ def _in_double(ufunc, values):
         return values
     if any(np.asarray(value).dtype.kind not in "iub" for value in values):
         return values
+    # True/false waves too: (cp > 5) + (cm > 5) is 2 where both hold (numpy
+    # gave a logical or, 1, and refused -), as in Igor.
     return [
-        value.astype(np.float64) if isinstance(value, np.ndarray) and value.dtype.kind in "iu" else value
+        value.astype(np.float64) if isinstance(value, np.ndarray) and value.dtype.kind in "iub" else value
         for value in values
     ]
 
@@ -139,14 +154,31 @@ class Wave(NDArrayOperatorsMixin):
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         out = kwargs.pop("out", None)
+        # where= with out=: numpy leaves the other points of out as they
+        # were; computed apart, they were undefined values (and a wave as
+        # the mask recursed).
+        where = kwargs.pop("where", True)
+        where = np.asarray(_unwrap(where)) if where is not True else True
         templates = [value for value in inputs if isinstance(value, Wave)]
         values = _unwrap(inputs)
         if method == "__call__" and "dtype" not in kwargs and (out is None or isinstance(out[0], Wave)):
             values = _in_double(ufunc, values)
+        if where is not True and out is None:
+            kwargs["where"] = where
         result = getattr(ufunc, method)(*values, **kwargs)
         if out is not None:
             # In-place operators (``w += 1``) store the result in ``out``.
             target = out[0]
+            current = np.asarray(_unwrap(target))
+            if np.shape(result) != current.shape:
+                # numpy refuses this; the wave became another size, without
+                # its axes (img += s of a stack).
+                raise ValueError(
+                    f"operands could not be broadcast to the size of the wave "
+                    f"{tuple(current.shape)} (the result is {tuple(np.shape(result))})"
+                )
+            if where is not True:
+                result = np.where(where, result, current)
             if isinstance(target, Wave):
                 target._set_values(result)
                 return target
@@ -430,6 +462,9 @@ class WaveConsole(code.InteractiveConsole):
         self._generation: dict[str, int] = {}
         self._command_text = ""
         self._helpers: dict[str, Callable] = {}
+        # The commands' own spellings (Smooth, W, cd): only these are not
+        # stored as waves when assigned to.
+        self._helper_names: set[str] = set()
         namespace = WaveNamespace(self)
         dict.__setitem__(namespace, "__builtins__", builtins)
         dict.__setitem__(namespace, "__name__", "__console__")
@@ -604,7 +639,9 @@ class WaveConsole(code.InteractiveConsole):
                 )
             self._replace(item, data)
             return True
-        if data is None or key in _RESERVED or key.casefold() in self._helpers:
+        # A command's name in another case (w for W, smooth for Smooth) is a
+        # name like any other: w = w1 * 2 stored nothing.
+        if data is None or key in _RESERVED or key in self._helper_names:
             return False
         self._add(data, key)
         return True
@@ -683,7 +720,7 @@ class WaveConsole(code.InteractiveConsole):
             stored = item.full_stack.data_array if item.full_stack is not None else item.profile
             if stored.shape == wave.shape and np.array_equal(
                 np.asarray(stored.values), wave.values, equal_nan=True
-            ):
+            ) and _same_axes_and_attributes(stored, wave._da):
                 continue
             self._replace(item, wave._da.copy(deep=True))
 
@@ -726,6 +763,11 @@ class WaveConsole(code.InteractiveConsole):
         experiment = self.experiment
         if text in ("", ":", "."):
             return experiment.get_folder(self._current_folder_id())
+        if text.startswith("::") and "/" not in text:
+            # Igor's parent folder: each colon after the first goes one up
+            # ("::a" was the current folder's a, "cd('::')" stayed put).
+            leading = len(text) - len(text.lstrip(":"))
+            text = ":" + "..:" * (leading - 1) + text[leading:]
         parts = re.split(r"[:/]", text)
         if parts[0].casefold() == "root":
             folder = experiment.root_folder()
@@ -884,9 +926,19 @@ class WaveConsole(code.InteractiveConsole):
             text = str(name)
             item = console._find_wave(text)  # a name may have : or / in it
             if item is None and (":" in text or "/" in text):
-                folder_text, _, leaf = re.sub(r"[:/]+$", "", text).replace("/", ":").rpartition(":")
-                folder = console._resolve_folder(folder_text or ":")
-                item = console._find_wave(leaf, folder.folder_id)
+                # Folder and name split at each separator in turn: the name
+                # may hold ":" or "/" itself (scan.h5:/entry/data).
+                for match in re.finditer(r"[:/]", text):
+                    folder_text, leaf = text[: match.end()], text[match.end():]
+                    if not leaf:
+                        continue
+                    try:
+                        folder = console._resolve_folder(folder_text)
+                    except (KeyError, ValueError):
+                        continue
+                    item = console._find_wave(leaf, folder.folder_id)
+                    if item is not None:
+                        break
             if item is None:
                 item = console.session.resolve(console._path_to_reference(text))
             return console._wave_for(item)
@@ -939,16 +991,20 @@ class WaveConsole(code.InteractiveConsole):
 
         # -- numbers ---------------------------------------------------------
         def mean(wave):
-            """mean(w): mean of all points (NaN ignored)."""
-            return float(np.nanmean(np.asarray(wave, dtype=np.float64)))
+            """mean(w): mean of all points (NaN ignored); complex for a
+            complex wave."""
+            values = np.asarray(wave)
+            if np.iscomplexobj(values):  # failed on the app's cast guard
+                return complex(np.nanmean(values.astype(np.complex128)))
+            return float(np.nanmean(values.astype(np.float64)))
 
         def WaveMax(wave):
-            """WaveMax(w): largest value."""
-            return float(np.nanmax(np.asarray(wave, dtype=np.float64)))
+            """WaveMax(w): largest value (of the real part of a complex wave)."""
+            return float(np.nanmax(np.real(np.asarray(wave)).astype(np.float64)))
 
         def WaveMin(wave):
-            """WaveMin(w): smallest value."""
-            return float(np.nanmin(np.asarray(wave, dtype=np.float64)))
+            """WaveMin(w): smallest value (of the real part of a complex wave)."""
+            return float(np.nanmin(np.real(np.asarray(wave)).astype(np.float64)))
 
         def numpnts(wave):
             """numpnts(w): number of points."""
@@ -992,10 +1048,33 @@ class WaveConsole(code.InteractiveConsole):
         others = [W, mean, WaveMax, WaveMin, numpnts]
         for function in [*transforms, *actions, *others]:
             self._helpers[function.__name__.casefold()] = function
+            self._helper_names.add(function.__name__)
             dict.__setitem__(self.locals, function.__name__, function)
         for short, function in (("cd", SetDataFolder), ("ls", WaveList), ("pwd", GetDataFolder)):
             self._helpers[short] = function
+            self._helper_names.add(short)
             dict.__setitem__(self.locals, short, function)
+
+        # Python's help() and input() read the terminal athina was started
+        # from: the console froze until something was typed there.
+        def help(thing=None):  # noqa: A001 - the console's own help
+            """help(x): the documentation of x; help(): the console's commands."""
+            if thing is None:
+                Commands()
+                return
+            import pydoc
+
+            print(pydoc.render_doc(thing, renderer=pydoc.plaintext))
+
+        def input(prompt=""):  # noqa: A001
+            """input() cannot be answered in the console."""
+            raise RuntimeError(
+                "input() cannot be answered in athina's console: give the value "
+                "in the line instead."
+            )
+
+        for function in (help, input):
+            dict.__setitem__(self.locals, function.__name__, function)
 
     # ----------------------------------------------------------------- undo
     def _undo(self, transaction: list[tuple]) -> None:

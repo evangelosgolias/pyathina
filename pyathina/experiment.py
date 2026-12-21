@@ -388,6 +388,9 @@ def format_size(nbytes: int) -> str:
     return f"{int(value)} B"
 
 
+# The experiment's dictionaries are iterated over copies (list(...)): the
+# Jupyter kernel's thread adds and removes datasets while the GUI thread
+# saves or autosaves ("OrderedDict mutated during iteration").
 class Experiment:
     """Own folders, datasets, notebooks, and experiment-wide metadata.
 
@@ -443,12 +446,12 @@ class Experiment:
         copy.metadata = deepcopy(self.metadata)
         copy.current_folder_id = self.current_folder_id
         copy._folders = OrderedDict(
-            (key, replace(folder)) for key, folder in self._folders.items()
+            (key, replace(folder)) for key, folder in list(self._folders.items())
         )
         copy._notebooks = OrderedDict(
-            (key, deepcopy(notebook)) for key, notebook in self._notebooks.items()
+            (key, deepcopy(notebook)) for key, notebook in list(self._notebooks.items())
         )
-        for key, item in self._items.items():
+        for key, item in list(self._items.items()):
             full = item.full_stack
             stack = copied_stack(full) if full is not None else None
             original = item.original_stack
@@ -488,7 +491,7 @@ class Experiment:
             return list(self._items.values())
         parent = str(parent_id)
         return [
-            item for item in self._items.values() if item.parent_id == parent
+            item for item in list(self._items.values()) if item.parent_id == parent
         ]
 
     def folders(self, parent_id: str | None = None) -> list[ExperimentFolder]:
@@ -498,7 +501,7 @@ class Experiment:
         parent = str(parent_id)
         return [
             folder
-            for folder in self._folders.values()
+            for folder in list(self._folders.values())
             if folder.parent_id == parent
         ]
 
@@ -520,7 +523,7 @@ class Experiment:
         dataset that changed (a drawing or a note, changed in place, is not
         a replacement)."""
         changed = []
-        for item in self._items.values():
+        for item in list(self._items.values()):
             signature = item.change_signature()
             previous = self._signatures.get(item.item_id)
             if previous is not None and previous != signature:
@@ -624,7 +627,7 @@ class Experiment:
         if any(
             folder.parent_id == parent.folder_id
             and folder.name.casefold() == folder_name.casefold()
-            for folder in self._folders.values()
+            for folder in list(self._folders.values())
         ):
             raise ValueError(
                 f"A data folder named '{folder_name}' already exists here."
@@ -650,7 +653,7 @@ class Experiment:
             sibling.parent_id == folder.parent_id
             and sibling.folder_id != folder.folder_id
             and sibling.name.casefold() == folder_name.casefold()
-            for sibling in self._folders.values()
+            for sibling in list(self._folders.values())
         ):
             raise ValueError(
                 f"A data folder named '{folder_name}' already exists here."
@@ -691,7 +694,7 @@ class Experiment:
             sibling.parent_id == target.folder_id
             and sibling.folder_id != folder.folder_id
             and sibling.name.casefold() == folder.name.casefold()
-            for sibling in self._folders.values()
+            for sibling in list(self._folders.values())
         ):
             raise ValueError(
                 f"A data folder named '{folder.name}' already exists here."
@@ -930,7 +933,7 @@ class Experiment:
             sibling.parent_id == item.parent_id
             and sibling.item_id != item.item_id
             and sibling.name.casefold() == item_name.casefold()
-            for sibling in self._items.values()
+            for sibling in list(self._items.values())
         ):
             raise ValueError(
                 f"A dataset named '{item_name}' already exists here."
@@ -1026,7 +1029,7 @@ class Experiment:
         if any(
             item.parent_id == source.parent_id
             and item.name.casefold() == expected_name.casefold()
-            for item in self._items.values()
+            for item in list(self._items.values())
         ):
             raise ValueError(
                 f"A dataset named '{expected_name}' already exists here."
@@ -1162,7 +1165,7 @@ class Experiment:
         changed = True
         while changed:
             changed = False
-            for child in self._folders.values():
+            for child in list(self._folders.values()):
                 if (
                     child.parent_id in folder_ids
                     and child.folder_id not in folder_ids
@@ -1183,11 +1186,11 @@ class Experiment:
 
     def folder_has_contents(self, folder_id: str) -> bool:
         folder_id = str(folder_id)
-        if any(item.parent_id == folder_id for item in self._items.values()):
+        if any(item.parent_id == folder_id for item in list(self._items.values())):
             return True
         return any(
             folder.parent_id == folder_id
-            for folder in self._folders.values()
+            for folder in list(self._folders.values())
         )
 
     def descendant_item_ids(self, folder_id: str) -> list[str]:
@@ -1196,7 +1199,7 @@ class Experiment:
         folder_ids.add(folder_id)
         return [
             item.item_id
-            for item in self._items.values()
+            for item in list(self._items.values())
             if item.parent_id in folder_ids
         ]
 
@@ -1259,7 +1262,7 @@ class Experiment:
         base = str(proposed).strip() or "Untitled Notebook"
         used = {
             notebook.title.casefold()
-            for notebook in self._notebooks.values()
+            for notebook in list(self._notebooks.values())
             if notebook.notebook_id != exclude_id
         }
         if base.casefold() not in used:
@@ -1283,7 +1286,7 @@ class Experiment:
             parent_id = pending.pop()
             children = [
                 folder.folder_id
-                for folder in self._folders.values()
+                for folder in list(self._folders.values())
                 if folder.parent_id == parent_id
                 and folder.folder_id not in descendants
             ]
@@ -1308,7 +1311,7 @@ class Experiment:
         base = str(proposed).strip() or "Untitled"
         used = {
             item.name.casefold()
-            for item in self._items.values()
+            for item in list(self._items.values())
             if item.parent_id == parent_id and item.item_id != exclude_id
         }
         if base.casefold() not in used:

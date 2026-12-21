@@ -568,6 +568,13 @@ class MainWindow(
         # Igor's ModifyImage imCmplxMode and ModifyGraph cmplxMode (the Igor
         # console runs in this thread).
         self.script_session.complex_view_requested = self._console_complex_view
+        # KillWaves (or a notebook's session.remove) of the dataset being
+        # drift corrected was accepted, and the result dropped.
+        self.script_session.removal_refused = lambda item: (
+            f"'{item.name}' is being drift corrected: wait for it to finish."
+            if self._alignment_running and item.item_id == self._alignment_target_id
+            else None
+        )
         self.python_console_window: PythonConsoleWindow | None = None
         self.jupyter_kernel = JupyterKernelController(self.script_session)
 
@@ -2713,7 +2720,7 @@ class MainWindow(
         is_pxp = source_path.suffix.casefold() == ".pxp"
         try:
             experiment = (
-                load_pxp_experiment(source_path) if is_pxp
+                load_pxp_experiment(source_path, skip_packages=True) if is_pxp
                 else load_h5xp_packed_data_experiment(source_path)
             )
         except Exception as exc:
@@ -6646,12 +6653,42 @@ class MainWindow(
         item, display = context
         assert item.stack is not None
         if self._shown_part(item, display) is not None:
+            # The shifts as for real data (none were recorded): filled in
+            # while the part runs, recorded after it.
+            part_shifts: list = []
+            part_unfitted: list = []
+            # As below: by chunk index (the shown chunk runs first), one
+            # chunk's as a flat list.
+            every = item.is_4d and item.all_chunks
+            part_by_chunk: dict[int, tuple[list, list]] = {}
+
+            def centre_part(stack: ImageStack) -> ImageStack:
+                result, layer_shifts, failed = centre_stack_histograms(stack)
+                info = stack.chunk_info
+                part_by_chunk[info.index if info is not None else 0] = (
+                    list(layer_shifts), list(failed)
+                )
+                order = sorted(part_by_chunk)
+                part_shifts[:] = (
+                    [part_by_chunk[i][0] for i in order] if every else list(layer_shifts)
+                )
+                part_unfitted[:] = (
+                    [part_by_chunk[i][1] for i in order] if every else list(failed)
+                )
+                return result
+
             self._run_on_shown_part(
                 item, display,
-                lambda stack: centre_stack_histograms(stack)[0],
+                centre_part,
                 title="Centre histogram", suffix="centred", kind="processed",
                 record="centre_histogram",
-                details={"function_name": "centre_stack_histograms"},
+                details={
+                    "function_name": "centre_stack_histograms",
+                    "method": "subtract the centre of a Gaussian fitted to a 256-bin "
+                    "histogram of each layer",
+                    "shifts": part_shifts,
+                    "unfitted_layers": part_unfitted,
+                },
             )
             return
         # Per chunk index: every chunk of 4D data runs the shown one first.
@@ -7317,7 +7354,9 @@ class MainWindow(
                 details={
                     "function_name": "threshold_image_stack",
                     "method": method,
-                    "threshold": threshold,
+                    # The Manual field only for Manual (greyed out, it was
+                    # recorded as the threshold of Otsu, Mean, Median).
+                    **({"threshold": threshold} if method == "manual" else {}),
                     "polarity": polarity,
                     "output": output,
                     "apply_to": "all_layers" if apply_all else "current_layer",
@@ -7338,7 +7377,7 @@ class MainWindow(
             "threshold_image",
             function_name="threshold_image_stack",
             method=method,
-            threshold=threshold,
+            **({"threshold": threshold} if method == "manual" else {}),
             polarity=polarity,
             output=output,
             apply_to=(
@@ -7611,7 +7650,8 @@ class MainWindow(
                     "method": method,
                     "matrix_size": size,
                     "passes": passes,
-                    "thresholds": {"low": low, "high": high},
+                    # Canny's thresholds for Canny only.
+                    **({"thresholds": {"low": low, "high": high}} if method == "canny" else {}),
                     "apply_to": "all_layers" if apply_all else "current_layer",
                     "current_layer": int(layer),
                 },
@@ -7632,7 +7672,7 @@ class MainWindow(
             method=method,
             matrix_size=size,
             passes=passes,
-            thresholds={"low": low, "high": high},
+            **({"thresholds": {"low": low, "high": high}} if method == "canny" else {}),
             apply_to=(
                 "all_layers" if apply_all else "current_layer"
             ),
@@ -7750,6 +7790,15 @@ class MainWindow(
                 candidate.item_id for candidate in selected
             ],
             inserted_names=added_labels,
+            # The chunk each 4D dataset gave (its layer names did not say).
+            **(
+                {"inserted_chunks": {
+                    candidate.item_id: int(candidate.current_chunk)
+                    for candidate in selected if candidate.is_4d
+                }}
+                if any(candidate.is_4d for candidate in selected)
+                else {}
+            ),
             # How all the images lie now, or that they do not lie alike.
             **image_frame_record(target.stack, *additions),
         )
@@ -12654,6 +12703,15 @@ class MainWindow(
             "roi": rectangular_roi_metadata(item, region, region_pixel),
             "even": bool(even),
             "square": bool(square),
+            # The pixels kept, after the trim to even sizes or a square (the
+            # region drawn alone did not say which).
+            "kept_pixels": {
+                axis: [
+                    int(np.argmin(np.abs(np.asarray(getattr(item.stack, f"{axis}_coords")) - value)))
+                    for value in (float(getattr(result, f"{axis}_coords")[0]), float(getattr(result, f"{axis}_coords")[-1]))
+                ]
+                for axis in ("x", "y")
+            },
         }
         if layer is not None:
             details["source_layer"] = int(layer)
@@ -13403,6 +13461,21 @@ class MainWindow(
             )
             event.ignore()
             return
+        # Fit maps, moment maps, a reference fit… still working: quitting
+        # dropped their results without a word.
+        running = list(self._background_calls)  # taken out when each ends
+        if running and not self._suppress_close_save_prompt:
+            answer = QMessageBox.question(
+                self,
+                "Work still running",
+                f"{len(running)} task(s) still running in the background (see "
+                "Window > Background Tasks) will be lost. Quit anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         # Unapplied Edit data changes first (they would be lost silently:
         # the editors are destroyed with this window).
         if not self._close_data_editors(ask=not self._suppress_close_save_prompt):

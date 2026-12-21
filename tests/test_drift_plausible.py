@@ -73,5 +73,49 @@ class AskFirstTests(MainWindowTestCase):
         np.testing.assert_allclose(now, before + 1.0)
 
 
+class TheQuestionWhileTheThreadEndsTests(MainWindowTestCase):
+    """In the real flow the worker's end also queues the thread's clean-up,
+    which ran inside the question's own event loop and forgot the dataset:
+    Apply then applied nothing (1.42.9)."""
+
+    def start(self):
+        window = self.window
+        window._suppress_close_save_prompt = True
+        data = np.random.default_rng(0).normal(size=(3, 40, 50))
+        item_id = window.add_stack_to_experiment(ImageStack(data, name="drift"))
+        window.display_experiment_item(item_id)
+        window._set_active_window(item_id)
+        with patch("pyathina.app_alignment.AlignmentWorker", return_value=MagicMock()), patch(
+            "pyathina.app_alignment.create_alignment_thread", return_value=MagicMock()
+        ):
+            window.run_alignment()
+        return item_id, data
+
+    def answer(self, button):
+        def exec_(box):
+            self.window._cleanup_alignment_thread()  # what the queued slot does meanwhile
+            return button
+        return exec_
+
+    def finish(self, button):
+        item_id, data = self.start()
+        transforms = np.repeat(np.eye(3)[None], 3, axis=0)
+        with patch.object(QMessageBox, "exec", self.answer(button)):
+            self.window._on_alignment_finished(data + 1.0, np.array([[0, 0], [1.0, 0], [0, 30.0]]), transforms, ["translation"] * 3)
+        QApplication.processEvents()
+        return item_id, data
+
+    def test_apply_applies(self) -> None:
+        item_id, data = self.finish(QMessageBox.StandardButton.Apply)
+        np.testing.assert_allclose(self.window.experiment.get(item_id).stack.data, data + 1.0)
+
+    def test_cancel_leaves_no_backup_and_no_running_task(self) -> None:
+        item_id, data = self.finish(QMessageBox.StandardButton.Cancel)
+        np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, data)
+        self.assertIsNone(self.window.experiment.backup_for(item_id))
+        title, _progress = self.window.task_center._rows["alignment"]
+        self.assertTrue(title.text().endswith("cancelled"), title.text())
+
+
 if __name__ == "__main__":
     unittest.main()

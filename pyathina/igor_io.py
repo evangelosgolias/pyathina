@@ -227,7 +227,7 @@ def load_h5xp_packed_data_experiment(path: str | Path) -> Experiment:
     return experiment
 
 
-def load_pxp_experiment(path: str | Path) -> Experiment:
+def load_pxp_experiment(path: str | Path, *, skip_packages: bool = False) -> Experiment:
     """Import the data folders and numeric waves of an Igor Pro packed
     experiment (``.pxp``).
 
@@ -296,9 +296,15 @@ def load_pxp_experiment(path: str | Path) -> Experiment:
                     parent_path,
                     skipped,
                 )
+    if skip_packages:
+        # Open leaves out Igor's root:Packages (the procedures' own waves),
+        # as it does for .h5xp files: one experiment opened as two others.
+        for folder in experiment.folders(experiment.root_folder_id):
+            if folder.name == "Packages":
+                experiment.remove_folder(folder.folder_id)
     # Children were created after their parents: remove empty ones first.
     for folder_id in reversed(created):
-        if not experiment.folder_has_contents(folder_id):
+        if experiment.get_folder(folder_id) is not None and not experiment.folder_has_contents(folder_id):
             experiment.remove_folder(folder_id)
     if skipped:
         experiment.metadata[IGOR_SKIPPED_WAVES_KEY] = skipped
@@ -768,6 +774,11 @@ def _ibw_payload_to_stack(
         version,
         igor_path=igor_path,
     )
+    # Igor's data units of an image too (SetScale d …, "deg"): a 1D wave
+    # kept them, a map of angles lost them.
+    data_units = _ibw_data_units(wave)
+    if data_units:
+        metadata = {**metadata, "units": data_units}
     data_array = xr.DataArray(
         data,
         dims=AXES_4D if data.ndim == 4 else AXES_3D,
@@ -1338,6 +1349,9 @@ def _h5_wave(
             name=name,
         )
     data = _igor_array_to_zyx(source_data)
+    units = _string_vector(attrs.get("IGORWaveUnits"), 1)  # the data's, first
+    if any(units):
+        metadata["units"] = units[0]
     data_array = xr.DataArray(
         data,
         dims=AXES_4D if data.ndim == 4 else AXES_3D,
@@ -1459,13 +1473,21 @@ def _coords_from_source_axes(
     else:
         z_meta = {"values": np.array([0.0]), "units": "index", "label": "layer"}
     coords = {
-        "z": _coord("z", z_meta, "layer", "index"),
+        "z": _coord("z", z_meta, "layer", _numbered_units(z_meta)),
         "y": _coord("y", y_meta, "y", ""),
         "x": _coord("x", x_meta, "x", ""),
     }
     if len(source_shape) == 4:
-        coords = {"t": _coord("t", axis_info[3], "t", "index"), **coords}
+        coords = {"t": _coord("t", axis_info[3], "t", _numbered_units(axis_info[3])), **coords}
     return coords
+
+
+def _numbered_units(metadata: dict[str, Any]) -> str:
+    """"index" for an axis Igor left unscaled (0, 1, 2, …); "" for one with
+    a scaling of its own but no units (energies set with SetScale/P z 700,
+    0.5, "" were read as layer numbers, and Make stack renumbered them)."""
+    values = np.asarray(metadata.get("values", []), dtype=np.float64)
+    return "index" if np.array_equal(values, np.arange(values.size, dtype=np.float64)) else ""
 
 
 def _coord(

@@ -69,7 +69,7 @@ REGION_TIP = (
     "of w1 (of w2 when w1 is a profile), the same pixels in the other stack, "
     "or the whole image"
 )
-# How far the post-edge point moves for the stability line (x units: eV).
+# How far the post-edge point moves for the stability line (eV).
 STABILITY_SHIFT = 2.0
 SET_HINT = (
     "A set: two or more Z profiles saved from areas of an image of the size "
@@ -962,7 +962,8 @@ class SumRulesWindow(QMainWindow):
         edge = prefs["edge"]
         element = prefs["element"] if prefs["element"] in sr.ELEMENTS[edge] else ""
         holes = prefs["holes"]
-        guess = xe.guess_edges(self._x, 0.5 * (self._w1 + self._w2))
+        # The edges are known in eV: energies in keV are told none.
+        guess = xe.guess_edges(self._x * self._ev_per_unit(), 0.5 * (self._w1 + self._w2))
         self._guessed = (guess.edge_set, guess.symbol)
         if guess.edge_set in sr.EDGES and guess.symbol in sr.ELEMENTS[guess.edge_set]:
             if guess.symbol != element:
@@ -990,7 +991,8 @@ class SumRulesWindow(QMainWindow):
         n_h, when they show another element than the spectra before them and
         than ``settings`` (else it is left as it is: an edge, element or n_h
         the user chose stays)."""
-        guess = xe.guess_edges(self._x, 0.5 * (self._w1 + self._w2))
+        # The edges are known in eV: energies in keV are told none.
+        guess = xe.guess_edges(self._x * self._ev_per_unit(), 0.5 * (self._w1 + self._w2))
         guessed, self._guessed = self._guessed, (guess.edge_set, guess.symbol)
         if guessed == self._guessed:
             return
@@ -1330,7 +1332,9 @@ class SumRulesWindow(QMainWindow):
             self._draw_raw()
             self._show_message(self.error)
             return
-        self.stable = sr.stability(self._x, self._w1, self._w2, self.settings, STABILITY_SHIFT)
+        self.stable = sr.stability(
+            self._x, self._w1, self._w2, self.settings, STABILITY_SHIFT / self._ev_per_unit()
+        )
         self.uncertainty = sr.noise_uncertainty(self._x, self._w1, self._w2, self.settings)
         self._draw()
         self._show_results()
@@ -1597,6 +1601,11 @@ class SumRulesWindow(QMainWindow):
             )
         rows += [[name, value, "", row_unit] for name, value, row_unit in settings_rows]
         return rows
+
+    def _ev_per_unit(self) -> float:
+        """eV in one unit of the energy axis: 1000 in keV (the edges of the
+        guess and the stability shift are in eV), else 1."""
+        return 1000.0 if self._x_unit().strip().casefold() == "kev" else 1.0
 
     def _x_unit(self) -> str:
         label = self._x_label

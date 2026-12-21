@@ -515,6 +515,11 @@ def rotate_axes(
     if source_for_output["z"] != "z":
         for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS):
             attrs.pop(key, None)
+    if any(source != output for output, source in source_for_output.items()):
+        # Drift measured along the old axes (a drift along y stayed saved
+        # as dy after x and y were swapped).
+        for key in ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY):
+            attrs.pop(key, None)
     result = xr.DataArray(
         data,
         dims=("z", "y", "x"),
@@ -2498,6 +2503,32 @@ def crop_stack_to_roi(
     )
 
 
+SAVED_DRIFT_METADATA_KEY = "pyathina_saved_drift_corrections"  # as app_alignment
+
+
+def _saved_drift_on_layers(saved, indices: list[int], n_images: int):
+    """Saved drift corrections after the stack keeps the layers ``indices``
+    (in that order): each layer's correction goes with it, as
+    alignment_shifts does (they stayed in the old order, and Apply saved
+    moved each layer by another one's). None when there are none."""
+    if not isinstance(saved, dict):
+        return None
+    updated = deepcopy(saved)
+    for key in ("shifts_yx", "transforms", "models"):
+        value = saved.get(key)
+        if isinstance(value, (list, tuple)) and len(value) == n_images:
+            updated[key] = [deepcopy(value[index]) for index in indices]
+    shape = saved.get("source_shape")
+    if isinstance(shape, (list, tuple)) and len(shape) == 3:
+        updated["source_shape"] = [len(indices), *list(shape)[1:]]
+    reference = saved.get("reference_index")
+    if isinstance(reference, int) and reference in indices:
+        updated["reference_index"] = list(indices).index(reference)
+    elif isinstance(reference, int):
+        updated.pop("reference_index", None)  # its layer went: none of these
+    return updated
+
+
 def subset_layer_metadata(
     attrs: dict[str, Any],
     indices: list[int],
@@ -2554,6 +2585,10 @@ def subset_layer_metadata(
     marks = attrs.get(MEASUREMENT_METADATA_KEY)
     if isinstance(marks, (list, tuple)):
         result[MEASUREMENT_METADATA_KEY] = marks_on_layers(marks, indices)
+
+    saved = _saved_drift_on_layers(attrs.get(SAVED_DRIFT_METADATA_KEY), indices, n_images)
+    if saved is not None:
+        result[SAVED_DRIFT_METADATA_KEY] = saved
 
     if not found_layer_metadata:
         # The files they were loaded from, or "<source>[layer]".

@@ -1264,9 +1264,12 @@ class AlignmentMixin:
             ):
                 alignment_method = ALIGNMENT_METHOD_CORRELATION
         backup = self.experiment.backup_for(item.item_id)
+        self._alignment_made_backup = None
         if backup is None:
             try:
                 backup = self.experiment.create_backup(item.item_id)
+                # Taken away again when the user declines the result.
+                self._alignment_made_backup = backup.item_id
             except ValueError as exc:
                 QMessageBox.warning(
                     self,
@@ -1565,13 +1568,14 @@ class AlignmentMixin:
             shifts = np.stack([run["results"][i][0] for i in order])
             transforms = np.stack([run["results"][i][1] for i in order])
             transform_models = [run["results"][i][2] for i in order]
+        # The question below runs its own event loop, in which the thread's
+        # queued clean-up forgets the dataset (Apply then applied nothing).
+        target_id = self._alignment_target_id
         try:
             if not self._accept_alignment_shifts(shifts, np.shape(aligned_data)[-2:]):
-                self.statusBar().showMessage(
-                    "Drift correction not applied: the dataset is as it was."
-                )
-                self.processing.progress_align.setValue(0)
+                self._decline_alignment_result(target_id)
                 return
+            self._alignment_target_id = target_id
             self._apply_alignment_result(
                 aligned_data,
                 shifts,
@@ -1587,11 +1591,43 @@ class AlignmentMixin:
                 "The dataset was left unchanged.",
             )
         finally:
+            if self._alignment_thread is None:
+                # The clean-up ran meanwhile (in the question's event loop):
+                # the dataset was held only for this result.
+                self._alignment_target_id = None
             self._alignment_source_stack = None
             self._alignment_source_full = None
             self._alignment_running = False
             self._sync_processing_target()
             self.processing.set_alignment_running(False)
+
+    def _decline_alignment_result(self, target_id: str | None) -> None:
+        """Cancel in the question: the dataset as it was, without the backup
+        this run made, and the task marked as cancelled."""
+        made = getattr(self, "_alignment_made_backup", None)
+        self._alignment_made_backup = None
+        backup = self.experiment.backup_for(target_id) if target_id else None
+        item = self.experiment.get(target_id or "")
+        # Changed meanwhile (the console, a menu): the backup now also
+        # serves that change, and stays.
+        source_full = getattr(self, "_alignment_source_full", None)
+        unchanged = item is not None and (
+            item.full_stack is source_full
+            if source_full is not None
+            else item.stack is getattr(self, "_alignment_source_stack", None)
+        )
+        if made is not None and unchanged and backup is not None and backup.item_id == made:
+            self.experiment.remove(made)
+            self._refresh_browser(select_id=target_id)
+        self.task_center.update_task(
+            "alignment",
+            f"Drift correction: {item.name}" if item is not None else "Drift correction",
+            0,
+            1,
+            state="cancelled",
+        )
+        self.statusBar().showMessage("Drift correction not applied: the dataset is as it was.")
+        self.processing.progress_align.setValue(0)
 
     def _accept_alignment_shifts(self, shifts, image_shape) -> bool:
         """Whether to apply a drift correction: yes, unless some layer would
@@ -1740,6 +1776,16 @@ class AlignmentMixin:
                 function_name="align_stack_to_reference",
                 unaligned_layers=unaligned,
                 **({"layers_by_phase_correlation": by_phase} if by_phase else {}),
+                # What this run did: alignment_shifts and the saved
+                # corrections hold the last run's only.
+                **(
+                    {}
+                    if "chunk_shifts_yx" in self._alignment_operation_details
+                    else {
+                        "shifts_yx": np.asarray(shifts, dtype=np.float64).tolist(),
+                        "models": [str(model) for model in transform_models],
+                    }
+                ),
                 **self._alignment_operation_details,
             )
             if changed_meanwhile:

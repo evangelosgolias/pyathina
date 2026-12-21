@@ -7,6 +7,89 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+A seventh search for bugs: what athina records of how a dataset was made,
+work that runs in the background while you go on, and the magnetism tools
+end to end. Each fix came with a test that failed before it.
+
+* **Drift correction, "Apply the correction anyway?"** (new in 1.42.9)
+  applied nothing: while the question was open the finished run forgot its
+  dataset. It applies now. **Cancel** also takes away the backup the run
+  made and marks the task as cancelled (it stayed "running").
+* **A notebook (Jupyter) cell that adds or removes datasets** made autosave
+  and File > Save fail while it ran.
+* **Fit maps and Moment maps of a stack changed while they ran** (cropped in
+  the console, say) failed to save and left the task "running"; on a 4D
+  dataset they recorded the chunk shown at the end. They are saved on the
+  axes, and recorded with the chunk, they were made of.
+* **Quitting while Fit maps, Moment maps or a reference fit run** lost them
+  without a word: athina asks.
+* **KillWaves in the console** (or a notebook's ``session.remove``) of the
+  dataset being drift corrected was accepted; it is refused, as in the menus.
+* **Robust PCA background with smoothing** beside empty (NaN) pixels, such as
+  a drift-corrected border, mixed the image's median in (2952 for 2380 next
+  to the border). The nearest value is used there.
+* **Sum rules with energies in keV**: no element was guessed (m_orb and
+  m_spin were 3× too small until Fe was picked by hand), the stability line
+  was missing, the moment maps p, q, r were labelled eV and the Moment maps
+  dialog showed the split in eV.
+
+Igor files (your real experiments read right in every value; these are in
+metadata they do not carry):
+
+* **Data units of image waves** (``SetScale d …, "deg"``) were dropped by the
+  .ibw, .pxp and .h5xp readers (1D waves kept them): a map of angles was not
+  taken for one, and ``WaveUnits(w,-1)`` gave "". They are kept.
+* **Layers scaled without units** (``SetScale/P z 700,0.5,""``) were read as
+  layer numbers ("index"): Make stack then numbered them, and the energies
+  were gone. Only an unscaled axis counts as numbered.
+* **File > Open of an Igor .pxp** brought in Igor's root:Packages (the
+  procedures' own waves), which Open leaves out of an .h5xp: the same
+  experiment opened as two different ones.
+
+The console in Python mode:
+
+* **True/false waves added up as a logical or**: ``(cp > 5) + (cm > 5)`` was 1
+  where both held (2 in Igor and now), and ``-`` failed.
+* **A part taken with an index lost its axes when stored**: ``layer = s[1]``
+  was stored at z = 0 "index" instead of its energy, a series of one layer of
+  a 4D wave lost every axis, and ``s[:, 0]`` failed.
+* **``np.add(w, 100, out=w, where=mask)``** wrote undefined values where the
+  mask was false (a wave as the mask recursed).
+* **An in-place operation changed a wave's size** (``img += s`` made one image
+  a stack, without its axes); it is refused, as numpy does.
+* **``W('::a')``** wrote into the current folder's ``a``, and ``cd('::')``
+  stayed put: ``::`` is the parent folder, as in Igor. A path to a dataset
+  whose name holds ``:`` (``root:sub:scan.h5:/entry/data``) failed.
+* **A name like a command in another case** (``w = w1 * 2``, ``smooth = …``)
+  stored nothing.
+* **Axes and attributes changed through ``w.xr``** were dropped without a word.
+* **``mean`` of a complex wave** failed (and ``WaveMax``/``WaveMin``).
+* **``help()`` and ``input()``** froze athina, waiting for the terminal it was
+  started from.
+
+What athina records of how a dataset was made:
+
+* **Saved drift corrections** stayed in the old layer order after Flip stack,
+  Remove image(s) or Extract (Apply saved then moved each layer by another
+  layer's correction), and stayed after Rotate axes swapped x and y. They
+  follow the layers now, and go with Rotate axes.
+* **Each drift correction records its shifts** (they were kept only for the
+  last run).
+* **Threshold** with Otsu, Mean or Median recorded the greyed-out Manual value
+  as its threshold, and **Edges** other than Canny recorded Canny's
+  thresholds; they record only what was used.
+* **Energy calibration undone on a saved profile** stayed in its history.
+* **Centre histogram** on a part of complex data recorded no shifts;
+  **Partition** recorded the region drawn but not the pixels kept after the
+  trim to even sizes or a square; **Append/Insert** of a 4D dataset did not
+  record which chunk went in.
+
 1.42.9 — 21 December 2026
 -------------------------
 
