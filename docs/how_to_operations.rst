@@ -309,7 +309,12 @@ Drift correction
    Stores correction matrices and settings in the dataset metadata.
 
 ``Drift``
-   Runs drift correction with the selected method and settings.
+   Runs drift correction with the selected method and settings. When a layer
+   would move by more than a tenth of the image (and more than 8 pixels),
+   which drift hardly ever does, athina asks before applying the correction (**Cancel** leaves the
+   stack as it was): images that differ too much to compare, such as XMLD
+   images at other light angles, give a false correlation peak. Draw a region
+   on a feature all layers share, or try another method.
 
 ``Auto drift``
    Selects stable ROIs automatically, combines their shifts, and applies the

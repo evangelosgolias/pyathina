@@ -113,6 +113,39 @@ def _layers_text(layers: list) -> tuple[int, str]:
     return total, "; ".join(parts) + ("…" if total > 12 else "")
 
 
+
+# A drift is implausible beyond a tenth of the image, and never below this
+# many pixels (a small or binned image drifts by a few pixels all the same).
+IMPLAUSIBLE_DRIFT_FRACTION = 0.1
+IMPLAUSIBLE_DRIFT_MIN_PX = 8.0
+
+
+def implausible_drift_limits(image_shape) -> tuple[float, float]:
+    """(along y, along x) beyond which a drift shift is implausible."""
+    return tuple(
+        max(IMPLAUSIBLE_DRIFT_FRACTION * float(n), IMPLAUSIBLE_DRIFT_MIN_PX) for n in image_shape
+    )
+
+
+def implausible_shifts(shifts, image_shape) -> list[tuple[str, float]]:
+    """(label, size in px) of each layer whose drift shift is beyond
+    :func:`implausible_drift_limits` along y or x: "3", or "chunk 2 layer 3"
+    for a 4D run (``shifts`` (layers, 2) or (chunks, layers, 2), as
+    (dy, dx))."""
+    values = np.asarray(shifts, dtype=np.float64)
+    if values.ndim < 2 or values.shape[-1] != 2:
+        return []
+    limit_y, limit_x = implausible_drift_limits(image_shape)
+    found = []
+    for index in np.ndindex(values.shape[:-1]):
+        dy, dx = values[index]
+        if not (np.isfinite(dy) and np.isfinite(dx)):
+            continue
+        if abs(dy) > limit_y or abs(dx) > limit_x:
+            label = str(index[-1]) if len(index) == 1 else f"chunk {index[0]} layer {index[1]}"
+            found.append((label, float(np.hypot(dy, dx))))
+    return found
+
 class AlignmentMixin:
     """The drift correction methods of MainWindow (``self`` is the main
     window)."""
@@ -1533,6 +1566,12 @@ class AlignmentMixin:
             transforms = np.stack([run["results"][i][1] for i in order])
             transform_models = [run["results"][i][2] for i in order]
         try:
+            if not self._accept_alignment_shifts(shifts, np.shape(aligned_data)[-2:]):
+                self.statusBar().showMessage(
+                    "Drift correction not applied: the dataset is as it was."
+                )
+                self.processing.progress_align.setValue(0)
+                return
             self._apply_alignment_result(
                 aligned_data,
                 shifts,
@@ -1553,6 +1592,42 @@ class AlignmentMixin:
             self._alignment_running = False
             self._sync_processing_target()
             self.processing.set_alignment_running(False)
+
+    def _accept_alignment_shifts(self, shifts, image_shape) -> bool:
+        """Whether to apply a drift correction: yes, unless some layer would
+        move by more than a tenth of the image, which drift hardly ever does
+        (images too different to compare give a false peak: on XMLD images
+        of other light angles shifts of 200 to 550 px came back). Then the
+        user is asked; Cancel is the default."""
+        suspect = implausible_shifts(shifts, image_shape)
+        if not suspect:
+            return True
+        limit = max(implausible_drift_limits(image_shape))
+        sizes = [size for _label, size in suspect]
+        labels = [label for label, _size in suspect]
+        shown = ", ".join(labels[:8]) + (", …" if len(labels) > 8 else "")
+        span = (
+            f"{min(sizes):.0f} px" if round(min(sizes)) == round(max(sizes))
+            else f"{min(sizes):.0f} to {max(sizes):.0f} px"
+        )
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Drift correction")
+        box.setText(
+            f"Some shifts look wrong: {'layer' if len(labels) == 1 else 'layers'} "
+            f"{shown} would move by {span} (more than a tenth of the image, "
+            f"{limit:.0f} px here)."
+        )
+        box.setInformativeText(
+            "The images may differ too much to compare (another contrast, a "
+            "weak feature). Draw a region on a feature that all layers share, "
+            "or use another method.\n\nApply the correction anyway?"
+        )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Apply
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        return box.exec() == QMessageBox.StandardButton.Apply
 
     def _apply_alignment_result(
         self,

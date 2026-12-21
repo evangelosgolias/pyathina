@@ -7,6 +7,27 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* **Drift correction asks before it applies a shift larger than a tenth of
+  the image** (and than 8 pixels). On images too different to compare (XMLD images at other
+  light angles, say) the correlation peak can be a false one: on a real
+  stack athina moved layers by 200 to 550 pixels without a word. The
+  question names the layers; **Cancel** leaves the stack as it was.
+
+Tests
+~~~~~
+
+* **Reference tests**: the 31 cases of the comparison with Igor athina
+  (7 December), with athina's results frozen and checked against Igor
+  athina's and the right answers; the invariants of 34 image operations;
+  and, on the developer's machine, XMCD and an XMLD map of real
+  measurements against Igor athina and an independent least-squares fit.
+
 1.42.8 — 21 December 2026
 -------------------------
 
