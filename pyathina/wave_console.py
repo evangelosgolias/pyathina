@@ -1024,17 +1024,24 @@ class WaveConsole(code.InteractiveConsole):
                 session._notify_changed(item)
                 self._known[item_id] = item.change_signature()
             elif kind == "note":
-                _, item_id, note = entry
+                _, item_id, note, *written = entry
                 item = self.experiment.get(item_id)
-                if item is not None:
+                if item is not None and written and item.metadata.get(USER_NOTE_METADATA_KEY) != written[0]:
+                    if item.name not in kept:
+                        kept.append(item.name)  # typed elsewhere since
+                elif item is not None:
                     if note is None:
                         item.metadata.pop(USER_NOTE_METADATA_KEY, None)
                     else:
                         item.metadata[USER_NOTE_METADATA_KEY] = note
                     session._notify_changed(item)
             elif kind == "folder_note":
-                _, folder_id, note = entry
-                if self.experiment.get_folder(folder_id) is not None:
+                _, folder_id, note, *written = entry
+                folder = self.experiment.get_folder(folder_id)
+                if folder is not None and written and folder.note != written[0]:
+                    if folder.name not in kept:
+                        kept.append(folder.name)
+                elif folder is not None:
                     self.experiment.set_folder_note(folder_id, note)
                     session._notify_changed(None)
             elif kind == "add":
@@ -1073,8 +1080,9 @@ class WaveConsole(code.InteractiveConsole):
                 session._notify_changed(None)
         for name in kept:
             print(f"{name} was changed since; not undone.")
-        if not kept or len(kept) < len({entry[1] for entry in transaction if entry[0] in ("replace", "add")}) or any(
-            entry[0] not in ("replace", "add") for entry in transaction
+        checked = ("replace", "add", "note", "folder_note")  # may be left
+        if not kept or len(kept) < len({entry[1] for entry in transaction if entry[0] in checked}) or any(
+            entry[0] not in checked for entry in transaction
         ):
             print(f"Undid: {self._describe(transaction)}")
 

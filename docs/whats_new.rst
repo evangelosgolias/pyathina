@@ -7,6 +7,65 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+A sixth search for bugs: a fresh reading of everything changed since 1.42.1,
+files loaded together, the spectra windows driven as a user does, and the
+console against Igor's own pages.
+
+Wrong numbers:
+
+* **Fit maps** from a normalised XAS spectrum with a **Constant** or **None**
+  background gave areas off by up to 80 % (the pre-edge line the
+  normalisation took off had no place in the pixels' model). It goes back as
+  a line.
+* **Custom calculation** and **Normalise to profile** made up a value where
+  w2 has none (a NaN point was interpolated across): ``w1 / w2`` is NaN
+  there, as in Igor.
+* **ImageStats /G** with a rectangle beyond the image gave the statistics of
+  the part inside and ``V_flag`` = 0; as in Igor it computes nothing and sets
+  ``V_flag`` = −1. ``binomial`` gave 0 for NaN or INF (NaN in Igor).
+
+Data changed or lost:
+
+* **The console turning an image into a 1D wave** (``Redimension/N=2400 img``)
+  removed its ``_undo`` backup since 1.42.7. It stays.
+* **Undo of** ``Note`` **in the console** threw away a note typed in the Info
+  window since. It is left, and the console says so.
+* **Console** ``Reverse``, ``Sort``, ``IndexSort`` and ``Rotate`` **in place**
+  moved the pixels and left text, shapes and marks where they were. They are
+  left out, as after ``flipRows``.
+
+Files:
+
+* **Load matching** and **Load ID** ignored the active HDF5 import profile
+  (each file's largest dataset was taken) and left out the remarks on TIFF
+  pages and axes.
+* **The "._" files a Mac leaves on USB drives and network shares** made Load
+  matching, Load ID and a dropped folder load nothing, with an error about
+  another file. They are left out.
+* **A text .dat spectrum or a 1D Igor wave** among the images stopped Load as
+  stack, a dropped folder and Load matching. In Load as stack each spectrum
+  becomes a dataset of its own, as the manual says; a folder or a pattern
+  takes only the images.
+* **All Datasets of HDF5 Files…** on an athina experiment imported its stored
+  arrays (twice, without axes). The experiment is browsed, as Load does.
+* **HDF5 import profile**: the Preview names missing axis paths and axis
+  values of another length than the data.
+* **Text spectra in Windows-1252** got units "�m" and "�C".
+
+Windows and console:
+
+* **A saved profile's window** kept its old y range after the console or a
+  script changed the values (since 1.42.4): the curve could be off screen.
+  A zoom of the user stays while it shows points.
+* ``poissonNoise`` of one number, and a ``{list}`` of complex values for a
+  complex wave, ended in a Python error.
+
 1.42.7 — 21 December 2026
 -------------------------
 

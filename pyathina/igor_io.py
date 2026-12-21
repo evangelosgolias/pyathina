@@ -672,6 +672,26 @@ def load_ibw_profile(path: str | Path, dtype=np.float64) -> xr.DataArray:
     return _ibw_payload_to_profile(source, payload, dtype=dtype)
 
 
+def ibw_is_profile(path: str | Path) -> bool:
+    """Whether an Igor binary wave is one-dimensional (a spectrum), from its
+    header alone. Versions 1 to 3 hold only 1D waves."""
+    try:
+        with open(Path(path).expanduser(), "rb") as handle:
+            head = handle.read(_WAVE5_HEADER_BYTES)
+    except OSError:
+        return False
+    if len(head) < 2:
+        return False
+    byte_order = ">" if head[0] == 0 else "<"
+    version = struct.unpack_from(f"{byte_order}h", head, 0)[0]
+    if version in (1, 2, 3):
+        return True
+    if version not in (5, 7) or len(head) < 148:
+        return False
+    shape = struct.unpack_from(f"{byte_order}4l", head, 132)
+    return sum(1 for n in shape if n > 0) == 1
+
+
 def load_ibw(path: str | Path) -> ImageStack | xr.DataArray:
     """Load a numeric Igor binary wave: a 1D wave as a profile (as
     :func:`load_ibw_profile`), a 2D to 4D wave as an image stack (as

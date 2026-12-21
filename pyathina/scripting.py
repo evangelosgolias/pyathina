@@ -500,7 +500,9 @@ class PyAthinaSession:
                 change = (earlier[0], None if earlier[1] is None else new_xy)
             self.axes_before[item.item_id] = change
 
-    def remove(self, reference: str | ExperimentItem) -> ExperimentItem:
+    def remove(
+        self, reference: str | ExperimentItem, *, keep_backup: bool = False
+    ) -> ExperimentItem:
         """Remove a dataset from the experiment and return it; its ``_undo``
         backup goes with it, as from the Data Browser (left behind, it could
         not be restored, and blocked every operation on a new dataset of the
@@ -512,7 +514,7 @@ class PyAthinaSession:
             ):
                 return reference  # gone with its dataset (KillWaves/A)
             item = self.resolve(reference)
-            backup = self.experiment.backup_for(item.item_id)
+            backup = None if keep_backup else self.experiment.backup_for(item.item_id)
             self.experiment.remove(item.item_id)
             if backup is not None:
                 self.experiment.remove(backup.item_id)

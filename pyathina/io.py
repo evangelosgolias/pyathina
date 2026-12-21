@@ -1406,8 +1406,10 @@ def find_files_matching(
         path
         for path in candidates
         if path.is_file()
+        and not _hidden(path)
         and path.suffix.casefold() in suffixes
         and regex.fullmatch(path.name.casefold())
+        and not _text_dat(path)
     ]
 
     def order(path: Path) -> tuple[Any, ...]:
@@ -1449,15 +1451,43 @@ def stack_name_from_pattern(pattern: str, fallback: str) -> str:
     return core
 
 
+def _hidden(path: Path) -> bool:
+    """A name starting with a dot: the "._" files a Mac leaves on USB drives
+    and network shares (not images: nothing loaded, with a wrong error)."""
+    return path.name.startswith(".")
+
+
+def _text_dat(path: Path) -> bool:
+    """A ``.dat`` file of text spectra (no Elmitec image header): no layer."""
+    if path.suffix.casefold() != ".dat":
+        return False
+    from pyathina.cloud_files import is_online_only
+
+    if is_online_only(path):
+        return False  # not read here: that would download it (the loader reads it once local)
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(512)
+    except OSError:
+        return False  # the image reader says what is wrong
+    if not head or head.startswith(b"UKSOFT2001") or b"\x00" in head:
+        return False  # empty, an Elmitec image, or binary: not text
+    # Lines of numbers: a spectrum (anything else the image reader judges).
+    return b"\n" in head and any(chr(byte).isdigit() for byte in head)
+
+
 def list_dat_files_in_folder(path: str | Path) -> list[Path]:
-    """Return naturally sorted DAT files from a folder."""
+    """Return naturally sorted DAT files (Elmitec images) from a folder."""
     folder = Path(path)
     if not folder.is_dir():
         raise ValueError(f"Not a folder: {folder}")
     files = [
         child
         for child in folder.iterdir()
-        if child.is_file() and child.suffix.casefold() == ".dat"
+        if child.is_file()
+        and not _hidden(child)
+        and child.suffix.casefold() == ".dat"
+        and not _text_dat(child)
     ]
     files.sort(key=_natural_path_key)
     if not files:
@@ -1480,6 +1510,7 @@ def list_folder_stack_files(path: str | Path) -> list[Path]:
             child
             for child in folder.iterdir()
             if child.is_file()
+            and not _hidden(child)
             and child.suffix.casefold() == stxm_hdr.STXM_HEADER_SUFFIX
             and stxm_hdr.is_stxm_header(child)
         ),

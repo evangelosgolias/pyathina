@@ -183,8 +183,12 @@ def _gauss(call, *values):
 
 @igor("binomial", "n,n")
 def _binomial(call, n, k):
-    """binomial(n, k): n!/(k!(n-k)!)"""
-    return special.comb(n, k, exact=False)
+    """binomial(n, k): n!/(k!(n-k)!) (NaN when n or k is NaN or INF)"""
+    n, k = np.asarray(n, dtype=np.float64), np.asarray(k, dtype=np.float64)
+    finite = np.isfinite(n) & np.isfinite(k)
+    # Igor: NaN; scipy gave 0 (and inf for an infinite n).
+    result = np.where(finite, special.comb(np.where(finite, n, 0.0), np.where(finite, k, 0.0), exact=False), np.nan)
+    return result if result.ndim else float(result)
 
 
 @igor("Pi", "")
@@ -296,8 +300,10 @@ def _poisson(call, mean):
     """poissonNoise(num): Poisson-distributed value with mean num (NaN for NaN, INF and negative num)"""
     mean = np.broadcast_to(np.asarray(mean, dtype=np.float64), _noise_shape(call, mean))
     valid = (mean >= 0) & (mean <= 2.0**62)  # False for NaN
-    values = _RNG.poisson(np.where(valid, mean, 0.0)).astype(np.float64)
-    return np.where(valid, values, np.nan)
+    # One number gave an int, which has no astype ("poissonNoise(10)").
+    values = np.asarray(_RNG.poisson(np.where(valid, mean, 0.0)), dtype=np.float64)
+    result = np.where(valid, values, np.nan)
+    return result if result.ndim else float(result)
 
 
 @igor("expNoise")

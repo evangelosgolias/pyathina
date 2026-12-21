@@ -702,6 +702,42 @@ class HDF5ImportProfileDialog(QDialog):
                     lines.append(f"Data path not found: {data_path}")
                 else:
                     lines.append("Data path is empty; automatic dataset selection will be used.")
+                # The axes too (missing paths, or values of another length
+                # than the data along that axis, were not reported).
+                data = h5[data_path] if data_path and data_path in h5 else None
+                shape = tuple(data.shape) if isinstance(data, h5py.Dataset) else ()
+                if len(shape) == 2:
+                    shape = (1, *shape)  # one layer, as the loader reads it
+                place = {"x": -1, "y": -2, "z": -3, "t": -4}
+                for axis, fields in self.profile().get("axes", {}).items():
+                    path = str(fields.get("path", "")) if isinstance(fields, dict) else ""
+                    if not path:
+                        continue
+                    node = h5.get(path)
+                    if not isinstance(node, h5py.Dataset):
+                        lines.append(f"{axis} axis: path not found: {path}")
+                        continue
+                    count = int(node.size)
+                    index = place.get(axis)
+                    along = (
+                        shape[index]
+                        if index is not None and len(shape) >= -index
+                        else None
+                    )
+                    if along is None and shape:
+                        lines.append(f"{axis} axis: {path}: not used, the data has no {axis} axis")
+                    elif along is not None and count < along:
+                        lines.append(
+                            f"{axis} axis: {path} holds {count} values, the data "
+                            f"{along} along {axis}: it is numbered instead"
+                        )
+                    elif along is not None and count > along:
+                        lines.append(
+                            f"{axis} axis: {path} holds {count} values, the data "
+                            f"{along} along {axis}: the first {along} are used"
+                        )
+                    else:
+                        lines.append(f"{axis} axis: {path} ({count} value{'s' if count != 1 else ''})")
                 for mapping in self.profile().get("metadata", []):
                     path = str(mapping.get("path", ""))
                     label = str(mapping.get("label", "")) or Path(path).name

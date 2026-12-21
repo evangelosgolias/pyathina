@@ -1227,9 +1227,13 @@ class ProfileOperationsBar(QWidget):
                     f"{label} has insufficient finite points.",
                 )
                 return
-            order = np.argsort(profile_x[finite])
-            source_x = profile_x[finite][order]
-            source_y = profile_y[finite][order]
+            # Every point with an energy, also those without a value: a NaN
+            # of w2 stays NaN (it was interpolated across, and w1 / w2 made
+            # up a value where w2 has none).
+            placed = np.isfinite(profile_x)
+            order = np.argsort(profile_x[placed], kind="stable")
+            source_x = profile_x[placed][order]
+            source_y = profile_y[placed][order]
             aligned_profiles[f"w{index}"] = np.interp(
                 x,
                 source_x,

@@ -212,9 +212,18 @@ def _select(
     return selected
 
 
-def _store(runtime: IgorRuntime, item, data: xr.DataArray):
-    """Write new data (any shape) into an existing wave."""
-    return runtime.replace_data(item, data)
+def _store(runtime: IgorRuntime, item, data: xr.DataArray, *, pixels_moved: bool = False):
+    """Write new data (any shape) into an existing wave. ``pixels_moved``:
+    the values went to other points under the same axes (a flip, a sort, a
+    rotation of the points), which nothing else can tell: text, shapes and
+    marks drawn on the image have no place on it any more."""
+    if not pixels_moved:
+        return runtime.replace_data(item, data)
+    runtime.session.pixels_moved.add(item.item_id)
+    try:
+        return runtime.replace_data(item, data)
+    finally:
+        runtime.session.pixels_moved.discard(item.item_id)
 
 
 def _result_dtype(dtype):
@@ -546,22 +555,28 @@ def op_note(runtime, cursor, name) -> None:
         separator = "" if (not current or "NOCR" in flags) else "\r"
         current = current + separator + text
     if folder_id is not None:
-        runtime.console._transaction.append(("folder_note", folder_id, runtime.experiment.get_folder(folder_id).note))
+        old_note = runtime.experiment.get_folder(folder_id).note
         runtime.experiment.set_folder_note(folder_id, current)
+        # With the note written: Undo leaves a note changed since alone.
+        runtime.console._transaction.append(
+            ("folder_note", folder_id, old_note, runtime.experiment.get_folder(folder_id).note)
+        )
         runtime.session._notify_changed(None)
         return
     now = datetime.now(timezone.utc).isoformat()
     existing = item.metadata.get(USER_NOTE_METADATA_KEY, {})
     # A step of its own for Undo (it took back the command before instead).
-    runtime.console._transaction.append(
-        ("note", item.item_id, dict(existing) if isinstance(existing, dict) and existing else None)
-    )
+    old_note = dict(existing) if isinstance(existing, dict) and existing else None
     created = existing.get("created_utc", now) if isinstance(existing, dict) else now
-    item.metadata[USER_NOTE_METADATA_KEY] = {
+    written = {
         "text": current.replace("\r\n", "\n").replace("\r", "\n"),
         "created_utc": created,
         "modified_utc": now,
     }
+    item.metadata[USER_NOTE_METADATA_KEY] = written
+    # With the note written: Undo leaves a note typed since (in the Info
+    # window) alone, as it does data changed elsewhere.
+    runtime.console._transaction.append(("note", item.item_id, old_note, dict(written)))
     runtime.session._notify_changed(item)
 
 
@@ -758,7 +773,10 @@ def op_sort(runtime, cursor, name) -> None:
         igor = _to_igor_array(values, dims)
         if igor.shape[0] != length:
             raise IgorError(f"Sort: '{item.name}' has {igor.shape[0]} rows, the key {length}")
-        _store(runtime, item, _with_values(wave.xr, igor[order]))
+        _store(
+            runtime, item, _with_values(wave.xr, igor[order]),
+            pixels_moved=not np.array_equal(order, np.arange(order.size)),
+        )
 
 
 def _dim_flag(flags, default: int) -> int:
@@ -788,6 +806,9 @@ def op_reverse(runtime, cursor, name) -> None:
         data = wave.xr
         dims = Dims(data)
         values = np.asarray(data.values)
+        # Turned under the same axes (the whole wave, or with /P): the
+        # drawing has no place (with the axes turned too, it keeps its own).
+        moved = dim < 0 and dims.ndims > 1 or "P" in flags
         if dim < 0 and dims.ndims > 1:
             new_values = values.ravel()[::-1].reshape(values.shape)
             new = data.copy(deep=False, data=new_values)
@@ -803,13 +824,15 @@ def op_reverse(runtime, cursor, name) -> None:
             if "P" not in flags:
                 coords = dims.coords(use)[::-1]
                 new = _set_coords(new, dims.name(use), coords)
-        _write_result(runtime, cursor, item, dest, new)
+        _write_result(runtime, cursor, item, dest, new, pixels_moved=moved)
 
 
-def _write_result(runtime, cursor, item, dest_node, data: xr.DataArray) -> None:
+def _write_result(
+    runtime, cursor, item, dest_node, data: xr.DataArray, *, pixels_moved: bool = False
+) -> None:
     """In place, or into /D=dest (created or overwritten)."""
     if dest_node is None:
-        _store(runtime, item, data)
+        _store(runtime, item, data, pixels_moved=pixels_moved)
         return
     folder, dest_name = cursor.target(dest_node)
     runtime.create_wave(folder, dest_name, data, overwrite=True)
@@ -837,7 +860,7 @@ def op_rotate(runtime, cursor, name) -> None:
                 new = _set_coords(new, dims.name(0), offset - moved * delta + delta * np.arange(dims.sizes[0]))
         else:
             new = data.copy(deep=False, data=np.roll(values.ravel(), shift).reshape(values.shape))
-        _store(runtime, item, new)
+        _store(runtime, item, new, pixels_moved=dims.ndims > 1 and shift % max(values.size, 1) != 0)
 
 
 @operation("Unwrap", summary="Unwrap modulus, wave, …")
@@ -1610,6 +1633,10 @@ class _LevelSearch:
         return (point + second[0][0]) / 2, (x + second[0][1]) / 2
 
 
+class _RectangleOutside(Exception):
+    """ImageStats /G beyond the image (or start after end)."""
+
+
 def _roi_mask(runtime, cursor, flags, image_shape_yx) -> np.ndarray | None:
     """Pixels inside the ROI (Igor: ROI wave pixels equal to 0)."""
     node = flags.name_node("R")
@@ -1625,6 +1652,13 @@ def _roi_mask(runtime, cursor, flags, image_shape_yx) -> np.ndarray | None:
         if len(rect) != 4:
             raise IgorError("ImageStats: /G={startP, endP, startQ, endQ}")
         p0, p1, q0, q1 = (int(v) for v in rect)
+        rows_y, columns_x = image_shape_yx
+        if flags.numbers("G") is not None and not (
+            0 <= p0 <= p1 < columns_x and 0 <= q0 <= q1 < rows_y
+        ):
+            # Igor: a rectangle beyond the image is not used; V_flag = -1
+            # (the statistics of the part inside were given instead).
+            raise _RectangleOutside()
         mask = np.zeros(image_shape_yx, dtype=bool)
         mask[max(q0, 0) : q1 + 1, max(p0, 0) : p1 + 1] = True
         return mask
@@ -1650,7 +1684,11 @@ def op_imagestats(runtime, cursor, name) -> None:
     values = np.asarray(values, dtype=np.float64)
     if values.ndim == 2:
         values = values[np.newaxis]
-    mask = _roi_mask(runtime, cursor, flags, values.shape[1:])
+    try:
+        mask = _roi_mask(runtime, cursor, flags, values.shape[1:])
+    except _RectangleOutside:
+        dict.__setitem__(runtime.variables, "V_flag", -1.0)
+        return
     if "BEAM" in flags:
         selected = values[:, mask] if mask is not None else values.reshape(values.shape[0], -1)
         with np.errstate(all="ignore"):
@@ -2338,7 +2376,10 @@ def op_indexsort(runtime, cursor, name) -> None:
         igor = _to_igor_array(np.asarray(wave.values), dims_of(wave))
         if igor.shape[0] != order.size or np.any((order < 0) | (order >= igor.shape[0])):
             raise IgorError(f"IndexSort: the index does not fit '{item.name}'")
-        _store(runtime, item, _with_values(wave.xr, igor[order]))
+        _store(
+            runtime, item, _with_values(wave.xr, igor[order]),
+            pixels_moved=not np.array_equal(order, np.arange(order.size)),
+        )
 
 
 @operation("MatrixTranspose", summary="MatrixTranspose [/DEST=d] matrix")

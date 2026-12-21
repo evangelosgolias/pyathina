@@ -545,7 +545,7 @@ Functions: math
    * - ``factorial(n)``
      - n!
    * - ``binomial(n, k)``
-     - n!/(k!(n-k)!)
+     - n!/(k!(n-k)!) (NaN when n or k is NaN or INF)
    * - ``poly(coefsWave, x1)``
      - coefs[0] + coefs[1]\*x1 + coefs[2]\*x1^2 + …
 

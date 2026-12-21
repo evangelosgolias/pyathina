@@ -270,6 +270,11 @@ def is_number(value) -> bool:
     return isinstance(value, (int, float, complex, np.number)) and not isinstance(value, bool)
 
 
+def _list_dtype(values) -> np.dtype:
+    """complex128 when a value of a {list} is complex, else float64."""
+    return np.dtype(np.complex128 if any(isinstance(v, complex) for v in values) else np.float64)
+
+
 def as_float(value):
     """Python number for 0-d results, arrays stay arrays."""
     if isinstance(value, np.ndarray):
@@ -1837,7 +1842,8 @@ class IgorRuntime:
 
     def list_values(self, node: ListLit, ctx: Ctx) -> np.ndarray:
         """``{1,2,3}`` → shape (3,); ``{{1,2,3},{4,5,6}}`` → (2, 3): one
-        row of the result per Igor column."""
+        row of the result per Igor column. With a complex value among them
+        the block is complex (it ended in Python's TypeError)."""
         rows = []
         nested = any(isinstance(item, ListLit) for item in node.items)
         if nested:
@@ -1846,11 +1852,12 @@ class IgorRuntime:
                     raise IgorError("mixing values and {lists} in one list")
                 rows.append([self.number(value, ctx) for value in item.items])
             width = max(len(row) for row in rows) if rows else 0
-            data = np.zeros((len(rows), width), dtype=np.float64)
+            data = np.zeros((len(rows), width), dtype=_list_dtype(value for row in rows for value in row))
             for index, row in enumerate(rows):
                 data[index, : len(row)] = row
             return data
-        return np.array([self.number(value, ctx) for value in node.items], dtype=np.float64)
+        values = [self.number(value, ctx) for value in node.items]
+        return np.array(values, dtype=_list_dtype(values))
 
     # -- writing waves -----------------------------------------------------
     def write_values(self, item: ExperimentItem, values: np.ndarray) -> None:
@@ -1872,7 +1879,10 @@ class IgorRuntime:
             self._reads.pop(item.item_id, None)
             return self.experiment.get(item.item_id)
         folder_id, name = item.parent_id, item.name
-        removed = self.session.remove(item)
+        # Replaced by data of another kind (an image by a 1D wave): its
+        # backup stays in the experiment, as before 1.42.7 (it was gone with
+        # it, kept only in the console's Undo, and not saved).
+        removed = self.session.remove(item, keep_backup=True)
         self.console._transaction.append(("remove", removed))
         self._reads.pop(item.item_id, None)
         return self.add_wave(folder_id, name, data)

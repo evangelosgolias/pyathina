@@ -192,7 +192,12 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         # mark (it was refused as "not a text file").
         text = raw.decode("utf-16", errors="replace")
     else:
-        text = raw.decode("utf-8-sig", errors="replace")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            # Windows-1252 (an older Windows program): µm and °C came out as
+            # "�m" and "�C". Its bytes all decode there, as igor_io does.
+            text = raw.decode("cp1252", errors="replace")
     if "\x00" in text[:4096]:
         raise ValueError(f"{path.name} is not a text file.")
     lines = text.splitlines()

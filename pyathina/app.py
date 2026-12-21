@@ -220,6 +220,7 @@ from pyathina.igor_io import (
     load_browsable_experiment,
     load_h5xp_packed_data_experiment,
     load_pxp_experiment,
+    ibw_is_profile,
     load_ibw,
     skipped_waves_summary,
 )
@@ -269,6 +270,7 @@ from pyathina.ui_features import TaskCenterWindow, ToastLabel
 from pyathina.cloud_files import (
     BackgroundDownload,
     cloud_name,
+    is_online_only,
     online_only_files,
     total_size,
 )
@@ -4072,11 +4074,19 @@ class MainWindow(
             logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))
             return
+        # Told by their contents: read once local (a read of an online-only
+        # file downloads it on the GUI thread).
+        self._when_local(files, lambda: self._load_stack_files(files, folder_id))
+
+    def _load_stack_files(self, files: list[Path], folder_id: str | None) -> None:
         # Spectra are no layers: each becomes a dataset of its own, and the
         # images, if any, make the stack.
+        # By content too: a .dat file of text spectra (not an Elmitec
+        # image) or a 1D Igor wave stopped the whole stack.
         spectra = [
             path for path in files
-            if path.suffix.casefold() in SPECTRUM_FILE_SUFFIXES
+            if self._is_text_spectrum_path(path)
+            or (self._is_igor_binary_wave_path(path) and ibw_is_profile(path))
         ]
         images = [path for path in files if path not in spectra]
         if spectra:
@@ -4116,8 +4126,11 @@ class MainWindow(
             for path in root.iterdir()
             if (
                 path.is_file()
+                and not path.name.startswith(".")  # a Mac's "._" files
                 and marker in path.name
                 and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
+                # Not read while online only (it would download now).
+                and (is_online_only(path) or not self._is_text_spectrum_path(path))
             )
         )
         if not matches:
@@ -4133,6 +4146,7 @@ class MainWindow(
                 stack = load_stacks_from_files(
                     matches,
                     name=f"w{identifier}",
+                    h5_import_profile=self._active_hdf5_import_profile(),
                 )
             except Exception as exc:
                 logger.exception("Load ID to stack failed")
@@ -4145,6 +4159,7 @@ class MainWindow(
             self.add_stack_to_experiment(stack)
             self.statusBar().showMessage(
                 f"Added {stack.name} from {len(matches)} matching file(s)"
+                + import_remarks([stack])
             )
 
         self._when_local(matches, load)
@@ -4271,6 +4286,9 @@ class MainWindow(
                 stack = load_stacks_from_files(
                     matches,
                     name=stack_name_from_pattern(pattern, root.name),
+                    # As Load as stack: the profile says which dataset of an
+                    # HDF5 file is the image (each file's largest was taken).
+                    h5_import_profile=self._active_hdf5_import_profile(),
                 )
             except Exception as exc:
                 QApplication.restoreOverrideCursor()
@@ -4288,6 +4306,7 @@ class MainWindow(
             name = item.name if item is not None else stack.name
             self.statusBar().showMessage(
                 f"Added {name} from {len(matches)} file(s) matching {pattern}"
+                + import_remarks([stack])
             )
             added.append(item_id)
 
@@ -4347,7 +4366,9 @@ class MainWindow(
         files = [
             child
             for child in path.iterdir()
-            if child.is_file() and child.suffix.lower() in HDF5_FILE_EXTENSIONS
+            if child.is_file()
+            and not child.name.startswith(".")
+            and child.suffix.lower() in HDF5_FILE_EXTENSIONS
         ]
         files.sort(key=lambda item: item.name.casefold())
         if not files:
@@ -4420,6 +4441,14 @@ class MainWindow(
         self._when_local(files, lambda: self._full_hdf5_import_now(files))
 
     def _full_hdf5_import_now(self, files: list[Path]) -> None:
+        # athina experiments are browsed, as Load does: read as plain HDF5
+        # files their stored arrays came in twice, without axes or names.
+        experiments = [path for path in files if is_experiment_file(path)]
+        if experiments:
+            self.browse_experiment_paths(experiments)
+            files = [path for path in files if path not in experiments]
+            if not files:
+                return
         try:
             imported = []
             empty = []
@@ -10955,12 +10984,37 @@ class MainWindow(
         for viewer in viewers:
             box = viewer.plot_widget.getPlotItem().getViewBox()
             (left, right), (bottom, top) = box.viewRange()
+            x_auto, y_auto = (bool(flag) for flag in box.autoRangeEnabled())
+            # A window's auto range is off from its start (and after
+            # Autoscale): a view that showed the whole curve was not zoomed.
+            old_x, old_y = np.asarray(viewer._x), np.asarray(viewer._y)
+            seen = np.isfinite(old_x) & np.isfinite(old_y)
+            whole = not seen.any() or (
+                left <= float(old_x[seen].min()) and right >= float(old_x[seen].max())
+                and bottom <= float(old_y[seen].min()) and top >= float(old_y[seen].max())
+            )
             viewer.set_profile(x, profile.values, x_label=x_label)
             viewer.set_profile_name(item.name)
+            # The zoom of the user stays while it still shows points; a view
+            # left to fit the data fits the new values (y stayed at -0.05 to
+            # 1.05 after prof = prof*1000 + 500: the curve was off screen).
             finite = x[np.isfinite(x)]
-            if finite.size and left <= float(finite.max()) and right >= float(finite.min()):
-                # The part looked at, while it still holds points.
-                box.setRange(xRange=(left, right), yRange=(bottom, top), padding=0.0)
+            if x_auto or whole or not (
+                finite.size and left <= float(finite.max()) and right >= float(finite.min())
+            ):
+                continue
+            box.setRange(xRange=(left, right), padding=0.0)
+            values = np.asarray(viewer._y, dtype=np.float64)  # as drawn (complex: the part shown)
+            shown = values[(x >= left) & (x <= right) & np.isfinite(values)]
+            if (
+                not y_auto
+                and shown.size
+                and bottom <= float(np.max(shown))
+                and top >= float(np.min(shown))
+            ):
+                box.setRange(yRange=(bottom, top), padding=0.0)
+            else:
+                box.enableAutoRange(axis="y")
         self._refresh_added_curves(item)
 
     def _refresh_added_curves(self, item: ExperimentItem) -> None:

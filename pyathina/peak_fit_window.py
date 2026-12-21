@@ -1135,6 +1135,16 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             )
             for component in model.components:
                 component.height.value *= step
+            if model.background in ("constant", "none"):
+                # The pre-edge line the normalization took off goes back as
+                # a line: a level alone (or nothing) could not hold it, and
+                # the areas took the difference (+80 % with None).
+                if model.background == "none":
+                    model.offset.value = 0.0
+                    model.offset.fixed = True
+                model.slope.value = 0.0
+                model.slope.fixed = model.offset.fixed
+                model.background = "linear"
             left = pf._x_left(model, self._x)
             model.offset.value = step * model.offset.value + level + slope * left
             model.slope.value = step * model.slope.value + slope

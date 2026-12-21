@@ -8,3 +8,7 @@ dist/
 *.egg-info/
 docs/_build/
 public/
+
+# Left by patch
+*.orig
+*.rej
