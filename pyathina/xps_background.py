@@ -220,7 +220,9 @@ def tougaard_xps_background(
     if auto_scale:
         anchor_index = 0 if integrate_to_high_x else region_y.size - 1
         denominator = float(shape[anchor_index])
-        numerator = float(region_y[anchor_index] - endpoint)
+        # The mean of "Edge average" at this end too, as at the other end
+        # and in Linear and Shirley (one noisy point set the scale).
+        numerator = float((left if integrate_to_high_x else right) - endpoint)
         if abs(denominator) > np.finfo(float).eps:
             effective_scale = numerator / denominator
     background = endpoint + effective_scale * shape

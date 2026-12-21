@@ -848,6 +848,7 @@ class PeakFitMixin:
             stacks,
             current=own.item_id if own is not None else None,
             trial=lambda item_id, options: self._try_fit_maps(window, model, item_id, options),
+            unit=window.energy_unit(),
             parent=window,
         )
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
@@ -1008,6 +1009,14 @@ class PeakFitMixin:
         ``stack`` (the one the maps were made of; the item's by default;
         binned: the mean of each block), each with how it was made."""
         stack = item.stack if stack is None else stack
+        energy_unit = stack.axis_units("z").strip()
+        if energy_unit.casefold() in {"", "index"}:
+            energy_unit = "eV"
+
+        def units_of(kind: str) -> str:
+            # Positions in the stack's energies (keV maps were labelled eV).
+            return energy_unit if kind == "position" else FIT_MAP_UNITS.get(kind, "")
+
         rows, columns = maps.kept.shape
         binning = maps.binning
         coords = stack.data_array.coords
@@ -1045,7 +1054,7 @@ class PeakFitMixin:
                     "y": y,
                     "x": x,
                 },
-                attrs={"quantity": maps.labels.get(key, key), "units": FIT_MAP_UNITS.get(kind, "")},
+                attrs={"quantity": maps.labels.get(key, key), "units": units_of(kind)},
                 name=name,
             )
             map_stack = ImageStack.from_xarray(data_array, name=name, source_path=stack.source_path)

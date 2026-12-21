@@ -177,6 +177,14 @@ def pixel_moments(
     # of each stack every energy (ascending) comes from.
     layers1 = np.argsort(x, kind="stable")
     x = x[layers1]
+    repeated = np.flatnonzero(np.diff(x) <= 0)
+    if repeated.size and x.size >= 8 and np.all(np.isfinite(x)):
+        first, second = sorted(int(layer) for layer in layers1[repeated[0] : repeated[0] + 2])
+        raise ValueError(
+            f"The stacks have the energy {x[repeated[0]]:g} twice (layers {first} and "
+            f"{second}): moment maps need each energy once. Remove one of those "
+            "layers first."
+        )
     if x.size < 8 or not np.all(np.diff(x) > 0):
         raise ValueError("The stacks need at least eight different energies.")
     layers2 = layers1

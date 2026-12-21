@@ -952,6 +952,11 @@ def rotate_stack(
         attrs=deepcopy(dict(da.attrs)),
         name=da.name,
     )
+    if float(angle) % 360.0 or flip_y or flip_x:
+        # Drift measured on the old rows and columns (as rotate_axes): kept
+        # unturned, Apply saved on the partner stack doubled the drift.
+        for key in ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY):
+            result.attrs.pop(key, None)
     _turn_color_wheels(result.attrs, angle, flip_y, flip_x, _fitted_directions(stack))
     return ImageStack.from_xarray(
         result,

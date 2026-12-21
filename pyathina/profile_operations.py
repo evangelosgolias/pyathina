@@ -417,6 +417,26 @@ def _parse_coefficients(text: str) -> np.ndarray:
     return values
 
 
+def aligned_profile_values(x, profile_x, profile_y) -> np.ndarray:
+    """A second profile's values at the energies ``x`` (w2 of Normalise to
+    profile and Formula). The same energies: point by point (a repeated
+    energy, as a region scan's boundary, took the second value for both).
+    Otherwise interpolated, a repeated energy counting as the mean of its
+    values, and NaN outside w2's energies."""
+    x = np.asarray(x, dtype=np.float64)
+    profile_x = np.asarray(profile_x, dtype=np.float64)
+    profile_y = np.asarray(profile_y, dtype=np.float64)
+    if profile_x.shape == x.shape and np.array_equal(profile_x, x, equal_nan=True):
+        return profile_y.copy()
+    # Every point with an energy, also those without a value: a NaN of w2
+    # stays NaN (it was interpolated across, and w1 / w2 made up a value
+    # where w2 has none).
+    placed = np.isfinite(profile_x)
+    source_x, inverse, counts = np.unique(profile_x[placed], return_inverse=True, return_counts=True)
+    source_y = np.bincount(inverse, weights=profile_y[placed], minlength=source_x.size) / counts
+    return np.interp(x, source_x, source_y, left=np.nan, right=np.nan)
+
+
 def _loess_smooth(
     x_values,
     y_values,
@@ -453,8 +473,10 @@ def _loess_smooth(
                     ]
                 )
             if bandwidth <= 0.0 or not np.isfinite(bandwidth):
+                # Repeated energies only within reach: the next one out, so
+                # they get their mean (the whole range fitted everything).
                 positive = distances[distances > 0.0]
-                bandwidth = float(np.max(positive)) if positive.size else 1.0
+                bandwidth = float(np.min(positive)) if positive.size else 1.0
             scaled = distances / bandwidth
             weights = np.where(
                 scaled < 1.0,
@@ -1227,20 +1249,7 @@ class ProfileOperationsBar(QWidget):
                     f"{label} has insufficient finite points.",
                 )
                 return
-            # Every point with an energy, also those without a value: a NaN
-            # of w2 stays NaN (it was interpolated across, and w1 / w2 made
-            # up a value where w2 has none).
-            placed = np.isfinite(profile_x)
-            order = np.argsort(profile_x[placed], kind="stable")
-            source_x = profile_x[placed][order]
-            source_y = profile_y[placed][order]
-            aligned_profiles[f"w{index}"] = np.interp(
-                x,
-                source_x,
-                source_y,
-                left=np.nan,
-                right=np.nan,
-            )
+            aligned_profiles[f"w{index}"] = aligned_profile_values(x, profile_x, profile_y)
         try:
             result = evaluate_profile_expression(
                 dialog.expression(),

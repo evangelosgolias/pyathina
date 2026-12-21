@@ -908,14 +908,17 @@ def edge_steps_ready(model: FitModel) -> bool:
     return True
 
 
-def initialize_edge_steps(model: FitModel, x, y, *, edge_set: str | None = None) -> None:
+def initialize_edge_steps(
+    model: FitModel, x, y, *, edge_set: str | None = None, ev_per_unit: float = 1.0
+) -> None:
     """The points of the edge-steps background: kept (their levels taken
     from the data) while they lie in the fit range, else found in it (the
     edges on the inflection points). ``edge_set`` finds them again for that
     set ("l23", "m45" or "k"). The first time, without ``edge_set``, the
     edges are guessed from the energy range (:func:`xas_edges.guess_edges`:
     two white lines of an element there, else one edge). ValueError when
-    nothing can be found."""
+    nothing can be found. ``ev_per_unit``: eV in one unit of ``x`` (1000 in
+    keV), as the edges of the guess are in eV."""
     xs, ys = in_range(model, x, y)
     current = model.edge_steps
     if edge_set is None and current is not None and xs.size:
@@ -931,13 +934,15 @@ def initialize_edge_steps(model: FitModel, x, y, *, edge_set: str | None = None)
             options.update(width=current.width, average=current.average)
     guessing = edge_set is None and current is None
     splitting = None
+    per_unit = float(ev_per_unit) if ev_per_unit else 1.0
     if guessing:
-        guess = xe.guess_edges(xs, ys)
-        chosen, splitting = guess.edge_set, guess.splitting
+        guess = xe.guess_edges(xs * per_unit, ys)
+        chosen = guess.edge_set
+        splitting = None if guess.splitting is None else guess.splitting / per_unit
     elif chosen != "k":
-        guess = xe.guess_edges(xs, ys)
-        if guess.edge_set == chosen:
-            splitting = guess.splitting
+        guess = xe.guess_edges(xs * per_unit, ys)
+        if guess.edge_set == chosen and guess.splitting is not None:
+            splitting = guess.splitting / per_unit
     try:
         found = xe.find_edge_points(xs, ys, edge_set=chosen, splitting=splitting, **options)
     except ValueError:
@@ -948,13 +953,13 @@ def initialize_edge_steps(model: FitModel, x, y, *, edge_set: str | None = None)
     model.edge_steps = found.steps
 
 
-def initialize_edge_background(model: FitModel, x, y) -> None:
+def initialize_edge_background(model: FitModel, x, y, *, ev_per_unit: float = 1.0) -> None:
     """Starting values of the background of an absorption edge: from the
     pre-edge (the low-energy end of the fit range), so the edge step stays
     for the steps; the points of edge steps (:func:`initialize_edge_steps`)."""
     if model.background == "edge_steps":
         try:
-            initialize_edge_steps(model, x, y)
+            initialize_edge_steps(model, x, y, ev_per_unit=ev_per_unit)
         except ValueError:
             pass
         return

@@ -38,6 +38,34 @@ end to end. Each fix came with a test that failed before it.
   m_spin were 3× too small until Fe was picked by hand), the stability line
   was missing, the moment maps p, q, r were labelled eV and the Moment maps
   dialog showed the split in eV.
+* **Peak fitting of an absorption spectrum in keV** guessed one edge for an
+  L₃,₂ spectrum (one step, no L₂ step): the white-line areas came out 17 and
+  21 % low. The edges are those found in eV. In **Fit maps** of a keV stack
+  "Positions, within ± 0.3 eV" let the lines move ±0.3 keV; the position map
+  was labelled eV and the dialog showed the fit range in eV.
+* **Rotate image** (90°, any angle, flip) kept the stack's saved drift
+  corrections, measured on the old rows and columns: applied to a partner
+  stack rotated the same way, they doubled its drift. They are left out, as
+  for Rotate axes.
+* **Particle analysis, "Exclude border particles"** kept particles cut by an
+  empty (NaN) border, as drift correction leaves (85 of a particle's 113
+  pixels). A particle touching an empty region that reaches the edge is left
+  out; an empty pixel inside the image is not border.
+* **Reference fit, Particle analysis and FFT filter of a 4D dataset**
+  recorded the chunk shown when the result was saved, not the one analysed.
+* **Loess smoothing with a repeated energy** (a region scan's boundary, or
+  two sweeps put together) replaced those points by a fit of the whole
+  spectrum: 2.17 for 1.14. They get their mean.
+* **Tougaard background, "Edge average"** was used at one end only: the
+  scaled end met one point, so noise there changed the area twice as much.
+* **Normalise to profile and Formula (w2)** with a repeated energy divided
+  both points by the second value of w2 (3.75 for 3). The same energies are
+  taken point by point; a repeated one otherwise counts as its mean.
+* **Moment maps of stacks with an energy measured twice** said "at least
+  eight different energies"; it names the energy and its layers.
+* **Reference fit records** held a keV stack's energy shift under
+  ``shift_eV``, in keV; it is ``shift``, in the stack's unit (older records
+  are read as before).
 
 * **O 1s and O 2s** in the XPS line tables, Add line and Calibrate were the
   X-ray Data Booklet's values for O\ :sub:`2` gas, measured against the vacuum

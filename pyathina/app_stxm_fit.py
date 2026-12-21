@@ -195,6 +195,8 @@ class STXMFitMixin:
         label = f"Reference fit of {item.name}"
         experiment = self.experiment
         data = stack.data
+        # The chunk fitted: the one shown when the maps are saved was recorded.
+        chunks_then = [int(item.current_chunk)] if item.is_4d else None
         folder_name = window.folder_name()
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
@@ -241,7 +243,7 @@ class STXMFitMixin:
                 QMessageBox.warning(self, "Reference fit", f"No maps were made:\n{error}")
                 return
             try:
-                folder = self._save_reference_fit(fit, item, stack, folder_name)
+                folder = self._save_reference_fit(fit, item, stack, folder_name, chunks=chunks_then)
             except Exception as exc:  # noqa: BLE001 (said, not left running)
                 self.task_center.update_task(task_id, label, 0, 1, state="failed")
                 self.statusBar().showMessage(f"{label}: the maps were not saved.")
@@ -263,7 +265,9 @@ class STXMFitMixin:
         self._background_calls.append(job)
         job.start()
 
-    def _save_reference_fit(self, fit: sf.ReferenceFit, item, stack, folder_name: str):
+    def _save_reference_fit(
+        self, fit: sf.ReferenceFit, item, stack, folder_name: str, *, chunks: list[int] | None = None
+    ):
         """The maps as images in a new folder, each with how it was made."""
         folder = self._new_folder(folder_name)
         source = {
@@ -275,7 +279,7 @@ class STXMFitMixin:
             record = map_stack.data_array.attrs[STXM_METADATA_KEY]
             self._record_image_operation(
                 map_stack, item, "reference_fit", function_name="fit_references",
-                map=record["map"],
+                map=record["map"], **({"chunks": chunks} if chunks is not None else {}),
             )
             self.experiment.add_stack(
                 map_stack, name=map_stack.name, kind=MAP_KIND, derived=True,

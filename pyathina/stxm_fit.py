@@ -115,7 +115,9 @@ class Reference:
             "source": self.source,
             "energy_range": [float(self.energies[0]), float(self.energies[-1])],
             "points": int(self.energies.size),
-            "shift_eV": self.shift,
+            # In the unit of the energies (the map's z_units): "shift_eV"
+            # held a keV stack's shift in keV.
+            "shift": self.shift,
         }
         if self.kind == "mass":
             record["density_g_cm3"] = float(self.density)
@@ -136,7 +138,7 @@ class Reference:
             kind=str(record.get("kind") or "od"),
             density=record.get("density_g_cm3"),
             source=str(record.get("source") or ""),
-            shift=float(record.get("shift_eV") or 0.0),
+            shift=float(record.get("shift", record.get("shift_eV")) or 0.0),
         )
 
 

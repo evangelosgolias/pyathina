@@ -183,6 +183,25 @@ class ParticleAnalysisResult:
     parameters: dict
 
 
+def _clear_empty_border(mask: np.ndarray, finite: np.ndarray) -> np.ndarray:
+    """Particles touching an empty (NaN) region that reaches the image's edge,
+    as drift correction leaves: that is the image's real border. Empty pixels
+    enclosed by values are not border."""
+    empty = ~np.asarray(finite, dtype=bool)
+    if not empty.any() or not mask.any():
+        return mask
+    regions, _count = ndi.label(empty)
+    edge = np.unique(np.concatenate([regions[0], regions[-1], regions[:, 0], regions[:, -1]]))
+    edge = edge[edge > 0]
+    if edge.size == 0:
+        return mask
+    outside = ndi.binary_dilation(np.isin(regions, edge), structure=np.ones((3, 3), bool))
+    particles, _count = ndi.label(mask, structure=np.ones((3, 3), bool))
+    touching = np.unique(particles[outside & mask])
+    touching = touching[touching > 0]
+    return mask & ~np.isin(particles, touching)
+
+
 def analyze_particles(
     image: np.ndarray,
     *,
@@ -283,6 +302,7 @@ def analyze_particles(
     mask = keep[initial_labels]
     if exclude_border:
         mask = segmentation.clear_border(mask)
+        mask = _clear_empty_border(mask, finite)
 
     if watershed_enabled and np.any(mask):
         distance = ndi.distance_transform_edt(mask)

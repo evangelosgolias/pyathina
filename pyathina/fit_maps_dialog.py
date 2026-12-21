@@ -66,7 +66,7 @@ class FitMapsChoice:
     folder: str
 
 
-def describe_model(model: pf.FitModel) -> str:
+def describe_model(model: pf.FitModel, unit: str = "eV") -> str:
     """What the model is, as in: Model: Fe 2p3/2 + Fe 2p1/2 (doublet) and
     satellite; Shirley background; fit range 700–730 eV."""
     parts = []
@@ -81,7 +81,7 @@ def describe_model(model: pf.FitModel) -> str:
     text = f"Model: {lines}; {pf.BACKGROUND_LABELS.get(model.background, model.background)} background"
     if model.fit_range is not None:
         low, high = sorted(float(v) for v in model.fit_range)
-        text += f"; fit range {low:g}–{high:g} eV"
+        text += f"; fit range {low:g}–{high:g} {unit or 'eV'}"
     return text + "."
 
 
@@ -106,9 +106,14 @@ class FitMapsDialog(QDialog):
         *,
         current: str | None = None,
         trial: Callable[[str, fm.FitMapOptions], str] | None = None,
+        unit: str = "eV",
         parent=None,
     ) -> None:
+        """``unit``: of the energy axis. The ± of the positions is asked in
+        eV and given to the fit in that unit."""
         super().__init__(parent)
+        self._unit = str(unit or "eV")
+        self._ev_per_unit = 1000.0 if self._unit.strip().casefold() == "kev" else 1.0
         self.setWindowTitle("Fit maps")
         self.setMinimumWidth(500)
         self._model = model
@@ -119,7 +124,7 @@ class FitMapsDialog(QDialog):
 
         heading = QLabel("Fit every pixel with this model")
         set_label_role(heading, "heading")
-        about = wrap_without_widening(QLabel(describe_model(model)))
+        about = wrap_without_widening(QLabel(describe_model(model, self._unit)))
         set_label_role(about, "hint")
 
         self.cmb_stack = QComboBox()
@@ -279,7 +284,7 @@ class FitMapsDialog(QDialog):
             heights=self.chk_heights.isChecked(),
             background=self.chk_background.isChecked(),
             positions=self.chk_positions.isChecked(),
-            position_window=float(self.spin_window.value()),
+            position_window=float(self.spin_window.value()) / self._ev_per_unit,
             widths=self.chk_widths.isChecked(),
             binning=int(self.cmb_binning.currentData() or 1),
             leave_out=self.spin_leave_out.value() / 100.0,
@@ -342,7 +347,7 @@ class FitMapsDialog(QDialog):
         settings.setValue(SETTINGS_PREFIX + "leave_out", int(self.spin_leave_out.value()))
         for name in ("heights", "background", "positions", "widths"):
             settings.setValue(SETTINGS_PREFIX + name, "true" if getattr(options, name) else "false")
-        settings.setValue(SETTINGS_PREFIX + "position_window", float(options.position_window))
+        settings.setValue(SETTINGS_PREFIX + "position_window", float(self.spin_window.value()))
         settings.setValue(
             SETTINGS_PREFIX + "maps",
             [key for key, box in self.map_boxes.items() if box.isChecked()],

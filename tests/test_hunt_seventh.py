@@ -89,6 +89,18 @@ class SavedDriftFollowsTheLayersTests(unittest.TestCase):
         self.assertEqual([dy for dy, _dx in kept["shifts_yx"]], [1.0, 3.0])
         self.assertEqual(kept["source_shape"], [2, 16, 16])
 
+    def test_rotate_image_drops_the_drift_measured_on_other_rows(self) -> None:
+        # Kept unturned: applied to the partner stack it doubled the drift.
+        from pyathina.image_operations import rotate_stack
+
+        for angle, flip in ((90.0, False), (0.0, True), (30.0, False)):
+            with self.subTest(angle=angle, flip=flip):
+                attrs = rotate_stack(self.stack_with_saved_drift(), angle, flip_y=flip).data_array.attrs
+                self.assertNotIn(self.SAVED, attrs)
+                self.assertNotIn("alignment_shifts", attrs)
+        kept = rotate_stack(self.stack_with_saved_drift(), 0.0).data_array.attrs
+        self.assertIn(self.SAVED, kept)
+
     def test_rotate_axes_drops_the_drift_of_other_axes(self) -> None:
         # A drift along y stayed saved as dy after x and y were swapped.
         from pyathina.image_operations import rotate_axes
@@ -553,6 +565,142 @@ class IgorFilesTests(unittest.TestCase):
         self.assertEqual(items["plain"].stack.data_array.z.attrs["units"], "index")
         made = experiment.stack_items([items["lowE"].item_id, items["highE"].item_id], name="both")
         np.testing.assert_array_equal(made.stack.z_coords, np.r_[700 + 0.5 * np.arange(4), 702 + 0.5 * np.arange(4)])
+
+
+class ChunkOfTheToolWindowsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PyQt6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_particle_analysis_records_the_chunk_it_analysed(self) -> None:
+        # Opened on chunk 1, saved after stepping to chunk 0: recorded [0].
+        from PyQt6.QtWidgets import QApplication
+
+        from pyathina.app import MainWindow
+
+        window = MainWindow()
+        window._suppress_close_save_prompt = True
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        rows, columns = 40, 50
+        yy, xx = np.mgrid[0:rows, 0:columns]
+
+        def image(count: int) -> np.ndarray:
+            values = np.full((rows, columns), 10.0)
+            for k in range(count):
+                values[((yy - 20) ** 2 + (xx - 6 - 10 * k) ** 2) <= 9] = 50.0
+            return values
+
+        data = np.stack([np.stack([image(1), image(1)]), np.stack([image(4), image(4)])])
+        array = xr.DataArray(
+            data, dims=("t", "z", "y", "x"),
+            coords={"t": [0.0, 1.0], "z": [0.0, 1.0], "y": np.arange(rows) * 1.0, "x": np.arange(columns) * 1.0},
+        )
+        item_id = window.add_stack_to_experiment(ImageStack.from_xarray(array, name="series"))
+        window.display_experiment_item(item_id)
+        window._set_active_window(item_id, window.stack_display_windows[item_id])
+        window.set_item_chunk(item_id, 1)
+        window.open_particle_analysis()
+        analysis = window.particle_analysis_windows[-1]
+        analysis.chk_watershed.setChecked(False)
+        analysis.spin_min_area.setValue(5)
+        analysis.update_analysis()
+        window.set_item_chunk(item_id, 0)
+        QApplication.processEvents()
+        analysis.save_particle_map()
+        [saved] = [item for item in window.experiment.items() if item.name.endswith("_particles")]
+        record = saved.stack.data_array.attrs["pyathina_image_operations"][-1]
+        self.assertEqual(int(np.nanmax(saved.stack.data)), 4)
+        self.assertEqual(record["chunks"], [1])
+
+
+class ParticlesAtAnEmptyBorderTests(unittest.TestCase):
+    def test_a_particle_cut_by_an_empty_border_is_left_out(self) -> None:
+        # Drift correction leaves the border empty (NaN): a disc cut by it
+        # was kept with 85 of its 113 pixels. A NaN hole inside stays inside.
+        from pyathina.particle_analysis import analyze_particles
+
+        rows, columns, empty = 60, 80, 8
+        yy, xx = np.mgrid[0:rows, 0:columns]
+        image = np.full((rows, columns), 100.0)
+        for cy, cx in ((30, 10), (30, 40), (15, 65)):
+            image[((yy - cy) ** 2 + (xx - cx) ** 2) <= 36] = 250.0
+        image[45, 40] = np.nan  # a lone empty pixel inside, beside no particle
+        with_border = image.copy()
+        with_border[:, :empty] = np.nan
+        x = np.arange(columns) * 0.1
+        y = np.arange(rows) * 0.1
+        options = dict(gaussian_sigma=0.0, watershed_enabled=False, exclude_border=True, min_area=10)
+        bordered = analyze_particles(with_border, x_coords=x, y_coords=y, **options)
+        cropped = analyze_particles(with_border[:, empty:], x_coords=x[empty:], y_coords=y, **options)
+        self.assertEqual(
+            sorted(int(m["area_px"]) for m in bordered.measurements),
+            sorted(int(m["area_px"]) for m in cropped.measurements),
+        )
+        self.assertEqual(len(bordered.measurements), 2)
+        # An empty pixel touching a particle inside the image does not count as border.
+        inside = image.copy()
+        inside[30, 47] = np.nan
+        kept = analyze_particles(inside, x_coords=x, y_coords=y, **options)
+        self.assertEqual(len(kept.measurements), 3)
+
+
+class SpectraWithRepeatedEnergiesTests(unittest.TestCase):
+    def test_w2_point_by_point_on_the_same_energies(self) -> None:
+        # A region scan measures 705 eV twice: w1 / w2 gave 3.75 at one.
+        from pyathina.profile_operations import aligned_profile_values
+
+        energies = np.array([701, 702, 703, 704, 705, 705, 706, 707.0])
+        i0 = np.array([10, 10, 10, 10, 10, 8, 8, 8.0])
+        np.testing.assert_array_equal(aligned_profile_values(energies, energies, i0), i0)
+        # Other energies: a repeated one counts as the mean of its values.
+        np.testing.assert_allclose(
+            aligned_profile_values(np.array([704.5, 705.0, 705.5]), energies, i0), [9.5, 9.0, 8.5]
+        )
+        # Outside w2's energies: no value.
+        self.assertTrue(np.isnan(aligned_profile_values(np.array([700.0]), energies, i0)).all())
+
+    def test_loess_gives_repeated_energies_their_mean(self) -> None:
+        # The fallback bandwidth was the whole range: a fit of everything.
+        from pyathina.profile_operations import _loess_smooth
+
+        x = np.repeat(np.arange(100.0), 2)
+        y = np.where(np.abs(x - 50) < 1, 5.0, 1.0) + np.tile([0.1, -0.1], 100)
+        smoothed = _loess_smooth(x, y, span_percent=1.0, robust_iterations=0)
+        np.testing.assert_allclose(smoothed[x == 50], 5.0)
+        np.testing.assert_allclose(smoothed[x == 10], 1.0)
+
+    def test_tougaard_meets_the_edge_average(self) -> None:
+        # The scaled end met one point, not the mean of "Edge average".
+        from pyathina.xps_background import tougaard_xps_background
+
+        x = np.linspace(280.0, 300.0, 201)
+        y = 100.0 + 50.0 * np.exp(-((x - 290.0) / 1.5) ** 2) + 20.0 * (x > 290.0)
+        y_noisy = y.copy()
+        y_noisy[0] += 10.0  # one noisy point at the end it is scaled to
+        background, _details = tougaard_xps_background(x, y_noisy, edge_points=11, auto_scale=True)
+        self.assertAlmostEqual(float(background[0]), float(np.mean(y_noisy[:11])), places=6)
+        self.assertAlmostEqual(float(background[-1]), float(np.mean(y_noisy[-11:])), places=6)
+
+
+class PeakFitInKeVTests(unittest.TestCase):
+    def test_edge_steps_of_a_kev_spectrum_are_those_in_ev(self) -> None:
+        # In keV the guess found no L3/L2 pair and drew one step: the white
+        # line areas came out 17 and 21 % low.
+        from pyathina import peak_fit as pf
+        from tests.test_peak_fit import fe_l23
+
+        e, mu = fe_l23()
+        in_ev = pf.FitModel(background="edge_steps", fit_range=(700.0, 730.0), binding_energy=False)
+        pf.initialize_edge_steps(in_ev, e, mu)
+        in_kev = pf.FitModel(background="edge_steps", fit_range=(0.7, 0.73), binding_energy=False)
+        pf.initialize_edge_steps(in_kev, e / 1000.0, mu, ev_per_unit=1000.0)
+        self.assertEqual(in_kev.edge_steps.edge_set, in_ev.edge_steps.edge_set)
+        np.testing.assert_allclose(
+            np.asarray(in_kev.edge_steps.points()) * 1000.0, in_ev.edge_steps.points(), rtol=0, atol=1e-6
+        )
 
 
 class SumRulesInKeVTests(unittest.TestCase):

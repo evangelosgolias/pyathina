@@ -1226,11 +1226,23 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             self._sync_model_widgets()
         self._update_normalization_widgets()
 
+    def energy_unit(self) -> str:
+        """The energy axis's unit, from its name ("Photon energy (keV)");
+        eV when it names none."""
+        label = self._x_label
+        unit = label[label.rfind("(") + 1 : -1].strip() if "(" in label and label.endswith(")") else ""
+        return unit or "eV"
+
+    def _ev_per_unit(self) -> float:
+        """eV in one unit of the energy axis: 1000 in keV (the edges guessed
+        are in eV), else 1."""
+        return 1000.0 if self.energy_unit().casefold() == "kev" else 1.0
+
     def _initialize_background(self, model: pf.FitModel | None = None) -> None:
         model = self.model if model is None else model
         if self.axis_mode() == "xas":
             before = self._normalizing_points(model)
-            pf.initialize_edge_background(model, self._x, self._y)
+            pf.initialize_edge_background(model, self._x, self._y, ev_per_unit=self._ev_per_unit())
             if model is self.model and self._normalizing_points(model) != before:
                 # Points found again: normalized by them.
                 self._renormalize_by_points()
@@ -1453,7 +1465,9 @@ class PeakFitWindow(OwnTitle, QMainWindow):
                 return
             work = self.model.copy()
             try:
-                pf.initialize_edge_steps(work, self._x, self._y, edge_set=str(value))
+                pf.initialize_edge_steps(
+                    work, self._x, self._y, edge_set=str(value), ev_per_unit=self._ev_per_unit()
+                )
             except ValueError as exc:
                 self.lbl_stats.setText(str(exc))
                 self._refresh_edge_editor()
@@ -1788,7 +1802,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             )
             return
         try:
-            pf.initialize_edge_steps(model, self._x, self._y, edge_set=edge_set)
+            pf.initialize_edge_steps(model, self._x, self._y, edge_set=edge_set, ev_per_unit=self._ev_per_unit())
         except ValueError as exc:
             self.lbl_stats.setText(str(exc))
             return

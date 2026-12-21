@@ -7171,6 +7171,10 @@ class MainWindow(
         # The part of complex data analysed, for the result's name.
         source_name = self._part_name(item, display)
         part_details = self._part_details(item, display)
+        if item.is_4d:
+            # The chunk analysed (the window keeps it): the one shown at
+            # Save was recorded.
+            part_details = {**(part_details or {}), "chunks": [int(item.current_chunk)]}
         window.save_requested.connect(
             lambda source_id, result, metadata, name=source_name, details=part_details: (
                 self._save_particle_analysis(
@@ -7411,7 +7415,16 @@ class MainWindow(
             initial_layer=initial_layer,
             parent=self,
         )
-        window.save_requested.connect(self._save_fft_filtered_image)
+        if item.is_4d:
+            # The chunk filtered (the window keeps it), not the one shown at Save.
+            chunk = [int(item.current_chunk)]
+            window.save_requested.connect(
+                lambda source_id, result, details, chunk=chunk: self._save_fft_filtered_image(
+                    source_id, result, {**details, "chunks": chunk} if isinstance(details, dict) else details
+                )
+            )
+        else:
+            window.save_requested.connect(self._save_fft_filtered_image)
         window.closed.connect(self._remove_fft_filter_window)
         self.fft_filter_windows.append(window)
         place_beside(window, self._placement_anchor())

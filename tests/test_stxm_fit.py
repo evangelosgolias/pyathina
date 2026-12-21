@@ -131,7 +131,11 @@ class FitTests(unittest.TestCase):
         np.testing.assert_allclose(fit.maps[:, 0, 0], [10.0, 4.0], atol=2e-3)
         self.assertFalse(fit.used[-1])  # 720 eV − 0.4 lies beyond its range
         self.assertTrue(fit.used[-2])
-        self.assertEqual(measured.record()["shift_eV"], 0.4)
+        self.assertEqual(measured.record()["shift"], 0.4)
+        # Records written before (the shift as "shift_eV") are read too.
+        older = {key: value for key, value in measured.record().items() if key != "shift"}
+        older["shift_eV"] = 0.4
+        self.assertEqual(sf.Reference.from_record(older).shift, 0.4)
         with self.assertRaisesRegex(ValueError, "shift"):
             sf.Reference("x", E, R1.values, shift=float("nan"))
 

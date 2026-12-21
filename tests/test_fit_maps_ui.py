@@ -151,6 +151,15 @@ class DialogTests(unittest.TestCase):
         without = self.dialog([StackChoice("a", "s", (40, 12, 16))])
         self.assertTrue(without.btn_try.isHidden())
 
+    def test_an_energy_axis_in_kev(self) -> None:
+        # The ± box was taken as keV (±0.3 keV = 300 eV) and the texts said eV.
+        dialog = self.dialog([StackChoice("a", "s", (40, 12, 16))], unit="keV")
+        dialog.chk_positions.setChecked(True)
+        dialog.spin_window.setValue(0.3)
+        self.assertEqual(dialog.spin_window.suffix(), " eV")
+        self.assertAlmostEqual(dialog.options().position_window, 0.0003)
+        self.assertTrue(describe_model(two_peaks(), unit="keV").endswith("fit range 5–20 keV."))
+
     def test_words(self) -> None:
         model = two_peaks()
         model.components[0].doublet = True

@@ -145,6 +145,11 @@ class MomentMapTests(unittest.TestCase):
             mm.pixel_moments(X, w1, w2[:, :, :0], self.settings, split=self.split)
         with self.assertRaisesRegex(ValueError, "one energy per layer"):
             mm.pixel_moments(X[:-1], w1, w2, self.settings, split=self.split)
+        # A repeated energy is named, not "at least eight different energies".
+        twice = X.copy()
+        twice[5] = twice[4]
+        with self.assertRaisesRegex(ValueError, f"{twice[4]:g} twice.*layers 4 and 5"):
+            mm.pixel_moments(twice, w1, w2, self.settings, split=self.split)
         settings = fe_settings(polarization=0.0)
         with self.assertRaisesRegex(ValueError, "P_c"):
             mm.pixel_moments(X, w1, w2, settings, split=self.split)
