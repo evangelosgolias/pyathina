@@ -103,10 +103,11 @@ def _in_double(ufunc, values):
         return values
     if any(np.asarray(value).dtype.kind not in "iub" for value in values):
         return values
-    # True/false waves too: (cp > 5) + (cm > 5) is 2 where both hold (numpy
-    # gave a logical or, 1, and refused -), as in Igor.
+    # True/false waves stay numpy's (masks): + of two is a logical or, as
+    # p[(p > 50) + (p < 10)] means in Python. Counted as numbers (Igor's
+    # 1 + 1 = 2) they indexed points 0, 1 and 2 without a word.
     return [
-        value.astype(np.float64) if isinstance(value, np.ndarray) and value.dtype.kind in "iub" else value
+        value.astype(np.float64) if isinstance(value, np.ndarray) and value.dtype.kind in "iu" else value
         for value in values
     ]
 
@@ -159,6 +160,11 @@ class Wave(NDArrayOperatorsMixin):
         # the mask recursed).
         where = kwargs.pop("where", True)
         where = np.asarray(_unwrap(where)) if where is not True else True
+        if method != "__call__":
+            # A reduction's where= picks the points it takes: numpy's own.
+            if where is not True:
+                kwargs["where"] = where
+            where = True
         templates = [value for value in inputs if isinstance(value, Wave)]
         values = _unwrap(inputs)
         if method == "__call__" and "dtype" not in kwargs and (out is None or isinstance(out[0], Wave)):
@@ -928,7 +934,9 @@ class WaveConsole(code.InteractiveConsole):
             if item is None and (":" in text or "/" in text):
                 # Folder and name split at each separator in turn: the name
                 # may hold ":" or "/" itself (scan.h5:/entry/data).
-                for match in re.finditer(r"[:/]", text):
+                # The last first: root:sub:a is sub's a, as before (not a
+                # wave of root called "sub:a").
+                for match in reversed(list(re.finditer(r"[:/]", text))):
                     folder_text, leaf = text[: match.end()], text[match.end():]
                     if not leaf:
                         continue

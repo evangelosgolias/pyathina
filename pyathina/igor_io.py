@@ -302,6 +302,8 @@ def load_pxp_experiment(path: str | Path, *, skip_packages: bool = False) -> Exp
         for folder in experiment.folders(experiment.root_folder_id):
             if folder.name == "Packages":
                 experiment.remove_folder(folder.folder_id)
+        # Nor are its text waves "not imported".
+        skipped = [entry for entry in skipped if not str(entry.get("path", "")).startswith("root:Packages:")]
     # Children were created after their parents: remove empty ones first.
     for folder_id in reversed(created):
         if experiment.get_folder(folder_id) is not None and not experiment.folder_has_contents(folder_id):

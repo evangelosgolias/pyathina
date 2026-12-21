@@ -44,13 +44,12 @@ class PythonModeTests(unittest.TestCase):
         item = next(item for item in self.experiment.items() if item.name == name)
         return np.asarray(item.full_stack.data if item.full_stack is not None else item.profile)
 
-    def test_comparisons_add_up_as_numbers(self) -> None:
-        # (cp > 5) + (cm > 5) gave 1 where both were true; - failed.
-        self.add("cp", [[[1.0, 6.0, 7.0, 2.0]]])
-        self.add("cm", [[[6.0, 1.0, 8.0, 3.0]]])
-        self.run_lines("n = (cp > 5) + (cm > 5)", "d = (cp > 5) - (cm > 5)")
-        np.testing.assert_array_equal(self.values("n").ravel(), [1, 1, 2, 0])
-        np.testing.assert_array_equal(self.values("d").ravel(), [-1, 1, 0, 0])
+    def test_true_false_waves_stay_masks(self) -> None:
+        # Kept as numpy's: + of two masks is a logical or (a decision of
+        # 21 December 2026; as numbers they indexed points 0, 1 and 2).
+        self.add("p", np.arange(0.0, 100.0, 10.0).reshape(1, 1, 10))
+        said = self.run_lines("print(mean(p[(p > 50) + (p < 10)]))", "print(mean(p[(p > 20) * (p < 90)]))")
+        self.assertEqual(said.split(), [str(np.mean([0.0, 60, 70, 80, 90])), "55.0"])
 
     def test_out_with_where_leaves_the_other_points(self) -> None:
         # The points where the mask is false got undefined values.

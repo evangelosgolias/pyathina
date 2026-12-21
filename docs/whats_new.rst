@@ -39,6 +39,13 @@ end to end. Each fix came with a test that failed before it.
   was missing, the moment maps p, q, r were labelled eV and the Moment maps
   dialog showed the split in eV.
 
+* **O 1s and O 2s** in the XPS line tables, Add line and Calibrate were the
+  X-ray Data Booklet's values for O\ :sub:`2` gas, measured against the vacuum
+  level (543.1 and 41.6 eV): an oxide's O 1s fitted at 530 eV was calibrated
+  by +13.1 eV. They are the solid-state values of Igor athina's table again
+  (531.0 and 23.0 eV). (N 1s, F 1s and Cl 2p of the booklet are gas-phase
+  values too; they are left as they are for now.)
+
 Igor files (your real experiments read right in every value; these are in
 metadata they do not carry):
 
@@ -54,8 +61,6 @@ metadata they do not carry):
 
 The console in Python mode:
 
-* **True/false waves added up as a logical or**: ``(cp > 5) + (cm > 5)`` was 1
-  where both held (2 in Igor and now), and ``-`` failed.
 * **A part taken with an index lost its axes when stored**: ``layer = s[1]``
   was stored at z = 0 "index" instead of its energy, a series of one layer of
   a 4D wave lost every axis, and ``s[:, 0]`` failed.

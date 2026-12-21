@@ -641,7 +641,10 @@ class PyAthinaSession:
             # taken as a coordinate of no dimension: the layer's energy goes
             # back as its z (it was z = 0 "index"); the others would clash
             # with the axes taken by place (a series of a 4D wave lost all).
-            if array.ndim == 2 and "z" not in array.dims and "z" in array.coords and array.coords["z"].ndim == 0:
+            if (
+                array.ndim == 2 and "z" not in array.dims and "z" in array.coords
+                and array.coords["z"].ndim == 0 and array.coords["z"].dtype.kind in "iuf"
+            ):  # (a label, s.sel(z="cp"), is dropped as before)
                 array = array.expand_dims("z")
             scalars = [name for name, coord in array.coords.items() if coord.ndim == 0 and name not in array.dims]
             if scalars:

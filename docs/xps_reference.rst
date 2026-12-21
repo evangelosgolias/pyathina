@@ -79,8 +79,13 @@ an audited core-level value differs beyond that tolerance, athina uses the
 online value while keeping the source reference in code and documentation.
 
 The current consistency check found ``1168`` overlapping ATH/LG4X core-level
-binding-energy values. ``1164`` matched within ``0.2 eV``. The following four
-entries are intentionally overridden by :mod:`pyathina.xps_reference`:
+binding-energy values. ``1164`` matched within ``0.2 eV``. The following
+entries are intentionally overridden by :mod:`pyathina.xps_reference`. O 1s
+and O 2s keep the ATH values ``531.0`` and ``23.0 eV``: the X-ray Data
+Booklet's ``543.1`` and ``41.6 eV`` are those of O\ :sub:`2` gas, relative to the
+vacuum level, while athina's binding energies are those of solids, relative
+to the Fermi level. (N 1s, F 1s and Cl 2p of the booklet are also gas-phase
+values; they have no ATH value to fall back on.)
 
 .. list-table::
    :header-rows: 1
@@ -95,16 +100,6 @@ entries are intentionally overridden by :mod:`pyathina.xps_reference`:
      - ``286.0 eV``
      - ``284.2 eV``
      - ``-1.8 eV``
-   * - O
-     - ``1s``
-     - ``531.0 eV``
-     - ``543.1 eV``
-     - ``+12.1 eV``
-   * - O
-     - ``2s``
-     - ``23.0 eV``
-     - ``41.6 eV``
-     - ``+18.6 eV``
    * - Cd
      - ``4d5/2``
      - ``0.7 eV``

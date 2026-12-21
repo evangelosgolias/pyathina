@@ -15,12 +15,18 @@ class XPSReferenceTests(unittest.TestCase):
     def test_core_level_overrides_use_online_values(self) -> None:
         expected = {
             ("C", "1s"): (284.2, 286.0),
-            ("O", "1s"): (543.1, 531.0),
-            ("O", "2s"): (41.6, 23.0),
             ("Cd", "4d5/2"): (10.7, 0.7),
         }
+        # O 1s and O 2s keep the solid-state ATH values: XDB's are O2 gas,
+        # relative to the vacuum level.
+        solid = {("O", "1s"): (531.0, 543.1), ("O", "2s"): (23.0, 41.6)}
 
-        self.assertEqual(set(CORE_LEVEL_OVERRIDES), set(expected))
+        self.assertEqual(set(CORE_LEVEL_OVERRIDES), set(expected) | set(solid))
+        for key, (value, replaced) in solid.items():
+            override = CORE_LEVEL_OVERRIDES[key]
+            self.assertEqual(override.source_key, "ath_xdb")
+            self.assertAlmostEqual(override.value_ev, value)
+            self.assertAlmostEqual(resolve_core_level_energy(*key, replaced), value)
         for key, (online, local) in expected.items():
             override = CORE_LEVEL_OVERRIDES[key]
             self.assertEqual(override.source_key, "lg4x_elementdata")

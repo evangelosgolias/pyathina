@@ -65,8 +65,9 @@ class XPSDatabaseTests(unittest.TestCase):
             for line in oxygen.core_lines
         }
 
-        self.assertEqual(values["1s"], 543.1)
-        self.assertEqual(values["2s"], 41.6)
+        # The solid's, not the X-ray Data Booklet's O2 gas value (543.1, 41.6).
+        self.assertEqual(values["1s"], 531.0)
+        self.assertEqual(values["2s"], 23.0)
 
     def test_selected_lines_support_be_ke_display(self) -> None:
         lines = selected_xps_lines(["C"], include_core=True, include_auger=True)

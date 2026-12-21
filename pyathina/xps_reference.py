@@ -91,21 +91,25 @@ CORE_LEVEL_OVERRIDES: Mapping[tuple[str, str], CoreLevelOverride] = {
         source_key="lg4x_elementdata",
         note="LG4X value replaces the discrepant ATH C 1s entry.",
     ),
+    # The X-ray Data Booklet's O 1s 543.1 and O 2s 41.6 eV are of O2 gas,
+    # relative to the vacuum level; binding energies here are of solids,
+    # relative to the Fermi level (an oxide's O 1s fitted at 530 eV was
+    # calibrated by +13.1 eV against 543.1). The ATH values are those.
     ("O", "1s"): CoreLevelOverride(
         element="O",
         orbital="1s",
-        value_ev=543.1,
-        supersedes_ev=531.0,
-        source_key="lg4x_elementdata",
-        note="LG4X value replaces the discrepant ATH O 1s entry.",
+        value_ev=531.0,
+        supersedes_ev=543.1,
+        source_key="ath_xdb",
+        note="Solid-state value (ATH); the XDB value 543.1 eV is O2 gas, vacuum level.",
     ),
     ("O", "2s"): CoreLevelOverride(
         element="O",
         orbital="2s",
-        value_ev=41.6,
-        supersedes_ev=23.0,
-        source_key="lg4x_elementdata",
-        note="LG4X value replaces the discrepant ATH O 2s entry.",
+        value_ev=23.0,
+        supersedes_ev=41.6,
+        source_key="ath_xdb",
+        note="Solid-state value (ATH); the XDB value 41.6 eV is O2 gas, vacuum level.",
     ),
     ("Cd", "4d5/2"): CoreLevelOverride(
         element="Cd",
