@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina.resampling import nearest_fill
 from pyathina.theme import set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import CompactDoubleSpinBox, defer_call, set_spin_box_width
@@ -276,8 +277,9 @@ def _segment_domain_image(
     if not np.any(finite):
         raise ValueError("Domain segmentation requires finite image values.")
     if smoothing_sigma > 0:
-        fill_value = float(np.nanmedian(working[finite]))
-        smoothed_input = np.where(finite, working, fill_value)
+        # The nearest value, as Filter does: the image's median there turned
+        # domain pixels beside empty corners "neutral".
+        smoothed_input = nearest_fill(working, ~finite)
         working = ndi.gaussian_filter(smoothed_input, float(smoothing_sigma))
         working[~finite] = np.nan
 

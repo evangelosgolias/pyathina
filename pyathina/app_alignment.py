@@ -1090,22 +1090,34 @@ class AlignmentMixin:
                 QMessageBox.warning(self, "Apply saved drift corrections", str(exc))
                 return
 
+        measured_on = source.stack
+
         def corrected(stack: ImageStack) -> ImageStack:
-            result = stack.copy(deep=True)
-            for layer in range(stack.n_images):
+            # The saved shifts are in the rows and columns of the dataset they
+            # were measured on: a stack stored with x or y the other way is
+            # turned to it first, and back (it got twice the drift there).
+            turned = stack.along(measured_on) if measured_on is not None else stack
+            result = turned.copy(deep=True)
+            for layer in range(turned.n_images):
                 if whole_pixels:
                     result.data[layer] = apply_shift(
-                        stack.data[layer],
+                        turned.data[layer],
                         tuple(whole_shifts[layer]),
                         order=0,
                         mode="nearest",
                     )
                 else:
                     result.data[layer] = apply_warp(
-                        stack.data[layer],
+                        turned.data[layer],
                         transforms[layer],
                     )
-            return result
+            if turned is stack:
+                return result
+            back = result.along(stack)
+            # The stack as it was, with the corrected values in its own order.
+            own = stack.copy(deep=True)
+            own.data[...] = back.data
+            return own
 
         try:
             result = self._per_chunk(target, corrected, in_place=True)

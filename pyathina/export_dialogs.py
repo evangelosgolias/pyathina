@@ -460,6 +460,9 @@ class ExportGraphicsDialog(QDialog):
         self.cmb_dpi = QComboBox()
         self.cmb_dpi.setEditable(True)
         self.cmb_dpi.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        # Qt completes what is typed to the first entry that starts with it:
+        # 120 became 1200 dpi.
+        self.cmb_dpi.setCompleter(None)
         for dpi in GRAPHICS_RESOLUTIONS_DPI:
             suffix = " (screen)" if dpi == 72 else ""
             self.cmb_dpi.addItem(f"{dpi} dpi{suffix}", float(dpi))
@@ -537,7 +540,7 @@ class ExportGraphicsDialog(QDialog):
     def dpi(self) -> float:
         """The resolution typed or chosen (72 dpi when it cannot be read)."""
         text = self.cmb_dpi.currentText().lower().replace("dpi", "")
-        text = text.replace("(screen)", "").strip()
+        text = text.replace("(screen)", "").strip().replace(",", ".")
         try:
             value = float(text)
         except ValueError:

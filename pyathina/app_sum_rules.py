@@ -322,7 +322,10 @@ class SumRulesMixin:
         record = {}
         for variable, item in zip(("w1", "w2"), items):
             if self._sum_rule_stack(item):
-                values = self._layer_means(item.stack.data, mask)
+                # Pixel by position, as the area was drawn on the first stack:
+                # a stack stored with y or x the other way gave the spectrum
+                # of the mirrored place.
+                values = self._layer_means(item.stack.along(stacks[0].stack).data, mask)
                 x = np.asarray(item.stack.z_coords, dtype=np.float64)
                 labels.append(item.stack.axis_label("z"))
             else:
@@ -480,7 +483,9 @@ class SumRulesMixin:
         x1 = np.asarray(first.stack.z_coords, dtype=np.float64)
         x2 = np.asarray(second.stack.z_coords, dtype=np.float64)
         same = x1.shape == x2.shape and np.allclose(x1, x2, rtol=0.0, atol=1e-9)
-        data1, data2 = first.stack.data, second.stack.data
+        # Pixel by position (w2 stored with an axis the other way was paired
+        # with its mirrored pixels).
+        data1, data2 = first.stack.data, second.stack.along(first.stack).data
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
         progress = Progress(

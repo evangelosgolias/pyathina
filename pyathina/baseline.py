@@ -425,7 +425,13 @@ _Y_COEFFICIENTS = {XAS_L23_BASELINE_TYPE: (0, 1, 2), "dblexp": (0, 1, 3)}
 def _fit_coefficients(model, kind: str, x, y, p0, bounds, *, maxfev: int) -> np.ndarray:
     """``curve_fit`` of ``model``, in a unit of the data's own size."""
     from scipy.optimize import curve_fit
-    unit = fit_unit(y)
+    # Always the data's own spread: with bounds the solver does not scale the
+    # coefficients itself, and counts of 1e3 (fit_unit gives 1 there) ended
+    # away from the least-squares fit, differently in every unit.
+    low_y, high_y = float(np.min(y)), float(np.max(y))
+    unit = high_y - low_y
+    if not (np.isfinite(unit) and unit > 0.0):
+        unit = fit_unit(y)
     units = np.ones(len(p0))
     units[list(_Y_COEFFICIENTS.get(kind, (0, 1)))] = unit
     low, high = bounds if bounds is not None else (-np.inf, np.inf)

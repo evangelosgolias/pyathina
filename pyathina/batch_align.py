@@ -128,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     dtype = np.dtype(args.dtype)
     stack = load_stack_auto(args.input_path, dataset_path=args.dataset_path, dtype=dtype)
 
+    if stack.is_4d:
+        parser.error("the input holds a 4D dataset; alignment needs one stack of images")
     total = int(stack.n_images)
     if args.auto_roi and args.roi is not None:
         parser.error("--auto-roi cannot be combined with --roi")

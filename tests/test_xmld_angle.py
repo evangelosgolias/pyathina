@@ -1605,6 +1605,25 @@ class UnturnedImageTests(_FitWindow):
         self.assertNotIn("⚠", dialog.lbl_status.toolTip())
         return display
 
+    def test_block_angles_saved_from_the_arrows_know_the_image_was_not_turned(self) -> None:
+        # "Save as datasets…": the block angles came without the fit's
+        # history, and new arrows or a wheel on them lay 25° off.
+        stack_id = self.add(camera_images(25.0), "blocks", FoVRot=25.0)
+        angle = self.fit(stack_id, self.wheel)
+        display = self.show(angle.item_id)
+        self.assertEqual(self.arrows(display).settings().offset, -25.0)
+        display.viewer.drawing_layer.add_record({"kind": "text", "pin": "image", "points": [[5.0, 5.0]], "text": "a"})
+        self.window._save_arrow_map_datasets(display)
+        block = self.item(f"{angle.name}_block6_angle")
+        self.assertEqual(block.stack.data_array.attrs["units"], "deg")
+        shown = self.show(block.item_id)
+        self.assertNotIn("text", [record["kind"] for record in shown.viewer.drawing_layer.records()])
+        self.window._set_active_window(shown.item_id, shown)
+        self.window.open_arrow_map_dialog()
+        settings = self.window._arrow_map_dialog_for(shown).settings()
+        self.assertEqual((settings.offset, settings.period, settings.anticlockwise), (-25.0, 180.0, True))
+        self.assertEqual(self.wheel_dialog(shown)["rotation"], -25.0)
+
     def test_the_wheel_and_the_arrows_turn_in_place_of_the_image(self) -> None:
         for fov_rotation, rotation in ((25.0, -25.0), (-13.2146, 13.21), (-140.0, -40.0), (90.0, 90.0)):
             with self.subTest(fov_rotation=fov_rotation):

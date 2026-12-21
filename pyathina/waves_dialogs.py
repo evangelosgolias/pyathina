@@ -958,6 +958,9 @@ class ComposeExpressionDialog(WaveCommandDialog):
         self.cmb_destination = QComboBox()
         self.cmb_destination.setEditable(True)
         self.cmb_destination.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        # Qt completes what is typed to the first entry that starts with it:
+        # the new name w1 became w10, and w10 was overwritten.
+        self.cmb_destination.setCompleter(None)
         inner.addWidget(self.cmb_destination)
         top.addWidget(destination, 1)
         assignment = QGroupBox("Assignment")

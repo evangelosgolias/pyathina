@@ -1856,14 +1856,24 @@ def op_imagetransform(runtime, cursor, name) -> None:
             flipped[:, :, plane] = layer_of(plane)[::-1]
         else:
             flipped = igor[::-1]
-        in_place(flipped)
+        # Text, shapes and marks drawn on the image would stay behind.
+        runtime.session.pixels_moved.add(item.item_id)
+        try:
+            in_place(flipped)
+        finally:
+            runtime.session.pixels_moved.discard(item.item_id)
     elif key == "flipcols":
         flipped = igor.copy()
         if igor.ndim == 3 and "P" in flags:
             flipped[:, :, plane] = layer_of(plane)[:, ::-1]
         else:
             flipped = igor[:, ::-1]
-        in_place(flipped)
+        # Text, shapes and marks drawn on the image would stay behind.
+        runtime.session.pixels_moved.add(item.item_id)
+        try:
+            in_place(flipped)
+        finally:
+            runtime.session.pixels_moved.discard(item.item_id)
     elif key == "flipplanes":
         need_3d()
         in_place(igor[:, :, ::-1], 2, list(range(igor.shape[2]))[::-1])
@@ -2350,7 +2360,12 @@ def op_matrixtranspose(runtime, cursor, name) -> None:
         folder, dest_name = cursor.target(dest_node)
         runtime.create_wave(folder, dest_name, data, overwrite=True)
     else:
-        _store(runtime, item, data)
+        # A square image keeps its axes' sizes: nothing else can tell.
+        runtime.session.pixels_moved.add(item.item_id)
+        try:
+            _store(runtime, item, data)
+        finally:
+            runtime.session.pixels_moved.discard(item.item_id)
 
 
 def _fourier_destination(runtime, cursor, flags, item, default: str | None):

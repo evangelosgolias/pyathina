@@ -7,6 +7,85 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+A third search for bugs: the drawing tools driven by mouse, what leaves the
+program (figures, tables, scripts), the RGB composite, experiments saved and
+opened again, and the calculations checked on the same data stored another
+way (an axis from high to low, other units).
+
+Wrong numbers:
+
+* **XMCD sum rules** of two stacks, and the **moment maps**: a second stack
+  stored with y or x from high to low was used mirrored. The area's spectrum
+  came from the mirrored place and each map pixel was paired with the mirrored
+  one. The two are paired by position now, as everywhere else.
+* **Apply saved drift correction** to a stack stored with x or y the other way
+  than the one the drift was measured on moved it the wrong way along that
+  axis: twice the drift instead of none.
+* **Fit XMLD map** with a function that is fitted pixel by pixel (not the
+  default one, which is solved exactly): on very small values (a dependence of
+  about 1e-6 or less, as for currents in A) or very large ones the fit stopped
+  at once in part of the pixels, with K2 up to 11° off and no error counted.
+  The result no longer depends on the unit of the values.
+* **Baseline, XAS L2,3**: the fit depended on the unit of the intensity, and
+  for spectra in counts it was not the least-squares fit (the baseline at the
+  L3 edge differed by a few per cent of the edge step). It is the same fit in
+  every unit now. The other baseline types are fitted the same way.
+* **Segment (domains)** with smoothing: beside empty (NaN) areas, such as the
+  corners a rotation leaves, the image's median was smoothed into the pixels
+  and they came out "neutral". The nearest value is taken there, as Filter
+  does.
+* **A measurement mark after ``SetScale`` or ``CopyScales`` in the console**
+  stayed at its old coordinates and showed a wrong distance (12 nm for 12 µm).
+  Text, shapes, marks, the Measure cursors and a second window's drawing stay
+  on their pixels now, as after Data > Set scaling.
+* **Arrow map > Save as datasets…** of an XMLD map that was not turned by
+  FoVRot: new arrows or a color wheel on the saved block angles forgot the
+  turn and lay off by FoVRot. The saved angles keep the fit's history.
+
+Data changed or lost:
+
+* **Compose expression**: a new destination name was completed to an existing
+  one that starts with it (``w1`` became ``w10``), and that dataset was
+  overwritten.
+* **Export graphics**: a typed resolution of 120 was completed to 1200 dpi
+  (60 to 600, 30 to 300); ``137,5`` with a decimal comma became 72 dpi.
+* **A saved RGB composite whose map was deleted** took another dataset of the
+  same name (in another folder) with the old map's levels. It takes its own
+  layer, as the manual says, unless the dataset found holds the same values.
+* **Python console**: ``w[0][0][0] = 42`` on an integer wave, or on data read
+  from a file on demand, changed nothing and said nothing. It is refused with
+  the way to write it (``w[0, 0, 0] = 42``).
+* **Scripts**: ``session.add`` and ``session.replace`` of xarray data whose
+  axes are not called z, y, x dropped every axis. They are taken by position,
+  with their coordinates and units.
+
+Drawings and windows:
+
+* **Rotate by FoVRot** and console commands that move the
+  pixels (``DeletePoints``, ``InsertPoints``, ``Redimension``,
+  ``MatrixTranspose``, ``ImageTransform flipRows``/``flipCols``) left text,
+  shapes and marks at their old places while the features moved; Rotate image
+  > Overwrite did so in a second window of the image. They are left out now
+  (scale bars and color wheels stay); a backup keeps them.
+* **A second window's measurement marks** did not go with their layer after
+  Remove image(s), Flip stack, Insert or Append.
+* **Arrows that take a 4D map of angles** shown in another window stayed at
+  the old chunk when the chunk changed.
+* **After Open experiment** the last window restored was the active one, not
+  the one that was active when saving, and the experiment counted as changed
+  at once.
+* **RGB composite**: choosing a map of huge values with a narrow spread raised
+  an error from the threshold.
+* **Command line**: ``apply`` with a layer that does not exist or a number
+  where a list is needed, and ``pyathina.batch_align`` on a 4D file, ended in
+  a Python traceback; they end in one line.
+
 1.42.4 — 21 December 2026
 -------------------------
 

@@ -90,6 +90,7 @@ from pyathina.experiment import (
     Experiment,
     ExperimentItem,
     format_size,
+    DRAWING_KEY_KINDS,
     keep_drawing_keys,
     with_new_ids,
 )
@@ -256,7 +257,7 @@ from pyathina.project_io import (
     load_experiment_hdf5,
     save_experiment_hdf5,
 )
-from pyathina.scripting import PyAthinaSession
+from pyathina.scripting import PyAthinaSession, image_axes_change
 from pyathina.scripting_ui import (
     JupyterKernelController,
     PythonConsoleWindow,
@@ -2443,6 +2444,24 @@ class MainWindow(
         active_id = str(layout.get("active_item_id", ""))
         if active_id in self.stack_display_windows:
             self._set_active_window(active_id)
+            # Each window opened sends its own activation a moment later: the
+            # last one restored became the active one, and the experiment
+            # counted as changed at once.
+            QTimer.singleShot(0, lambda: self._front_restored_window(active_id))
+
+    def _front_restored_window(self, item_id: str) -> None:
+        window = self.stack_display_windows.get(item_id)
+        layout = self.experiment.metadata.get(CURRENT_WORKSPACE_LAYOUT_METADATA_KEY)
+        if (
+            window is None
+            or not isinstance(layout, dict)
+            or str(layout.get("active_item_id", "")) != item_id
+        ):
+            return  # another experiment by now
+        if window.isVisible():
+            window.raise_()
+            window.activateWindow()
+        self._set_active_window(item_id)
 
     @staticmethod
     def _geometry_text(window) -> str:
@@ -5230,36 +5249,14 @@ class MainWindow(
             # The drawing and the marks stay on their pixels.
             old_xy = self._stack_xy_values(item.full_stack)
             new_xy = self._stack_xy_values(scaled_stack)
-            moved = rescaled_drawing(
-                scaled_stack.data_array.attrs,
-                old_xy,
-                new_xy,
-                mark_units(
-                    scaled_stack.axis_units("x"), scaled_stack.axis_units("y")
-                ),
-            )
-            if moved is not None:
-                scaled_stack.data_array.attrs = moved
-            self._rescale_saved_geometry(
-                item.item_id,
-                old_xy,
-                new_xy,
-                {"x": scaled_stack.axis_units("x"), "y": scaled_stack.axis_units("y")},
-            )
+            self._drawing_to_new_axes(item.item_id, scaled_stack, old_xy, new_xy)
             item = self.experiment.update_stack(
                 item.item_id,
                 scaled_stack,
                 update_name=False,
                 whole=True,
             )
-            windows = self._stack_displays_for_item(item.item_id)
-            zoomed = [window.viewer.zoomed_area() for window in windows]
-            self._refresh_views_of_item(item)  # every window of the image
-            for window, area in zip(windows, zoomed):
-                window.rescale_measurement(old_xy, new_xy)  # Measure too
-                window.rescale_own_drawing(old_xy, new_xy)  # a second window's
-                window.rescale_selections(old_xy, new_xy, area)
-            self._rescale_xps_scale(item.item_id, old_xy, new_xy)
+            self._windows_to_new_axes(item, old_xy, new_xy)
             # The open profiles follow when the Data Browser is refreshed.
         else:
             assert item.profile is not None
@@ -5311,6 +5308,55 @@ class MainWindow(
             self._refresh_added_curves(item)
         self._refresh_browser(select_id=item.item_id)
         self.statusBar().showMessage(f"Updated scaling for {item.name}")
+
+    def _drawing_to_new_axes(self, item_id: str, stack: ImageStack, old_xy, new_xy) -> None:
+        """The x and y values of an image change from ``old_xy`` to
+        ``new_xy`` (same pixels): the drawing and the marks in ``stack``'s
+        metadata, and its saved profiles' geometry, stay on their pixels."""
+        moved = rescaled_drawing(
+            stack.data_array.attrs,
+            old_xy,
+            new_xy,
+            mark_units(stack.axis_units("x"), stack.axis_units("y")),
+        )
+        if moved is not None:
+            stack.data_array.attrs = moved
+        self._rescale_saved_geometry(
+            item_id,
+            old_xy,
+            new_xy,
+            {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
+        )
+
+    def _windows_to_new_axes(self, item: ExperimentItem, old_xy, new_xy) -> None:
+        """After _drawing_to_new_axes, with the new stack stored: every
+        window of the image shows it, with what it holds on the same pixels."""
+        windows = self._stack_displays_for_item(item.item_id)
+        zoomed = [window.viewer.zoomed_area() for window in windows]
+        self._refresh_views_of_item(item)  # every window of the image
+        for window, area in zip(windows, zoomed):
+            window.rescale_measurement(old_xy, new_xy)  # Measure too
+            window.rescale_own_drawing(old_xy, new_xy)  # a second window's
+            window.rescale_selections(old_xy, new_xy, area)
+        self._rescale_xps_scale(item.item_id, old_xy, new_xy)
+
+    def _drawing_lost_its_place(self, item_id: str, attrs: dict | None) -> None:
+        """The pixels of an image move (turned, axes swapped, rows taken
+        out): text, shapes and marks would stay at their old places while
+        their features move. Of the drawing in ``attrs`` (the new image's)
+        and of the windows that draw apart, only the scale bars and color
+        wheels stay; a backup keeps the rest."""
+        if attrs is not None:
+            keep_drawing_keys(attrs)
+        for window in self._stack_displays_for_item(item_id):
+            if window.own_drawing is not None:
+                window.use_own_drawing(
+                    [
+                        record
+                        for record in window.own_drawing
+                        if record.get("kind") in DRAWING_KEY_KINDS
+                    ]
+                )
 
     def _rescale_saved_geometry(self, source_id: str, old_axes, new_axes, axis_units) -> None:
         """Set scaling of an image: its saved profiles keep where they were
@@ -5812,7 +5858,9 @@ class MainWindow(
             source_layers=list(range(item.stack.n_images)),
             result_layers=list(range(item.stack.n_images - 1, -1, -1)),
         )
-        self._replace_active_processed_stack(item, display, result)
+        self._replace_active_processed_stack(
+            item, display, result, layers=list(range(item.stack.n_images - 1, -1, -1))
+        )
         self.statusBar().showMessage(
             f"Reversed the layer order of {'every chunk of ' if item.is_4d else ''}{item.name}."
         )
@@ -5880,6 +5928,8 @@ class MainWindow(
             source_axes=source_axis_metadata,
             archived_source_layer_metadata=archived_layer_metadata,
         )
+        # The drawing stays as it is: no backup is made here that would keep
+        # it, and the same rotation again puts it back on its features.
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
             f"Rotated axes of {item.name} to {permutation}."
@@ -5962,6 +6012,8 @@ class MainWindow(
         )
         if not self._ensure_processing_backup(item, display):
             return
+        # Drawn on the image as it lay (see _overwrite_with_rotation).
+        self._drawing_lost_its_place(item.item_id, result.data_array.attrs)
         self._replace_active_processed_stack(item, display, result)
         angles = " (a map of angles: each pixel its nearest pixel's angle)" if is_angle_map(item.stack) else ""
         self.statusBar().showMessage(
@@ -7436,7 +7488,7 @@ class MainWindow(
         # Text, shapes and marks were drawn on the image as it lay: they would
         # stay at their old places while their features move (the backup
         # keeps them; color wheels and scale bars turn or stay).
-        keep_drawing_keys(result.data_array.attrs)
+        self._drawing_lost_its_place(item.item_id, result.data_array.attrs)
         self._replace_active_processed_stack(item, display, result)
         updated = self.experiment.get(item.item_id)
         window = self.image_rotation_windows.get(item.item_id)
@@ -7669,7 +7721,11 @@ class MainWindow(
             # How all the images lie now, or that they do not lie alike.
             **image_frame_record(target.stack, *additions),
         )
-        self._replace_active_processed_stack(target, display, result)
+        layers = list(range(target.stack.n_images))
+        layers[insertion_index:insertion_index] = [-1] * (
+            result.n_images - target.stack.n_images
+        )
+        self._replace_active_processed_stack(target, display, result, layers=layers)
         self.statusBar().showMessage(
             f"{'Appended' if append else 'Inserted'} "
             f"{len(added_labels)} layer(s) in {target.name}."
@@ -8048,9 +8104,17 @@ class MainWindow(
         result: ImageStack,
         *,
         whole: bool = False,
+        layers: list[int] | None = None,
     ) -> None:
         """Store a processing result; ``whole`` replaces a 4D dataset with
-        ``result`` (whatever its dimensions) instead of one chunk."""
+        ``result`` (whatever its dimensions) instead of one chunk.
+        ``layers``: the old number of each layer the stack has now (-1: a
+        new one), when their order or number changed."""
+        if layers is not None:
+            # The image's own marks went with their layers in the result; a
+            # window that draws apart keeps its own.
+            for window in self._stack_displays_for_item(item.item_id):
+                window.renumber_own_layers(layers)
         if item.item_id in self._interactive_xmcd_items:
             item.stack = result
             display.set_stack(result, item.name)
@@ -8132,7 +8196,13 @@ class MainWindow(
             removed_layers=list(indices),
             removed_layer_names=removed_names,
         )
-        self._replace_active_processed_stack(item, display, result)
+        gone = {int(index) for index in indices}
+        self._replace_active_processed_stack(
+            item,
+            display,
+            result,
+            layers=[index for index in range(item.stack.n_images) if index not in gone],
+        )
         self.statusBar().showMessage(
             f"Removed {len(indices)} layer(s) from {item.name}."
         )
@@ -10801,7 +10871,9 @@ class MainWindow(
             # The Slice viewer stayed open on data that were gone.
             self._close_tool_windows_for_item(item.item_id)
         elif item is not None:
-            self._refresh_views_of_item(item)
+            self._script_image_to_new_axes(item)
+        if item is not None:
+            self.script_session.axes_before.pop(item.item_id, None)
         self._refresh_browser(
             select_id=item.item_id if item is not None and not removed else None
         )
@@ -10809,6 +10881,36 @@ class MainWindow(
             self.statusBar().showMessage(
                 f"Console {'removed' if removed else 'updated'} {item.name}"
             )
+
+    def _script_image_to_new_axes(self, item: ExperimentItem) -> None:
+        """The console or a script changed ``item``: its windows show it.
+        When its x and y values changed on the same pixels (SetScale; the
+        session moved the image's own drawing), what the windows hold and
+        its saved profiles' geometry move too, as after Data > Set scaling;
+        with other rows or columns a window's own text, shapes and marks
+        have no place any more."""
+        stack = item.full_stack
+        windows = self._stack_displays_for_item(item.item_id)
+        change = self.script_session.axes_before.get(item.item_id)
+        if change is None and windows and stack is not None:
+            # Undo in the console puts the old image back as it was (a window
+            # shows one chunk of a 4D dataset).
+            change = image_axes_change(windows[0].stack, item.stack)
+        if change is None:
+            self._refresh_views_of_item(item)
+            return
+        old_xy, new_xy = change
+        if new_xy is None:
+            self._drawing_lost_its_place(item.item_id, None)
+            self._refresh_views_of_item(item)
+        else:
+            self._rescale_saved_geometry(
+                item.item_id,
+                old_xy,
+                new_xy,
+                {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
+            )
+            self._windows_to_new_axes(item, old_xy, new_xy)
 
     def _refresh_views_of_item(self, item: ExperimentItem) -> None:
         """A dataset changed in place: open windows show the new values."""
@@ -12636,6 +12738,8 @@ class MainWindow(
         item.chunk_index = index
         self._show_stack_in_windows(item)
         self._refresh_slice_viewers({item.item_id})
+        # Arrows on another map's window that take this one as their angles.
+        self._refresh_arrow_maps({item.item_id})
         self._sum_rules_follow_sources()
         if item.item_id == self.active_window_id:
             self._sync_processing_target()

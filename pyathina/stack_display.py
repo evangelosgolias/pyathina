@@ -45,6 +45,7 @@ from PyQt6.QtWidgets import (
 from pyathina import complex_data
 from pyathina.colormaps import twilight_shifted
 from pyathina.complex_view import ComplexKeyItem, ShowAsBox
+from pyathina.image_operations import marks_on_layers
 from pyathina.drawing import (
     PROFILE_KIND,
     coordinate_map,
@@ -1290,6 +1291,15 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         """Draw apart from the image: show ``records`` as the window's own
         drawing (a second window of the image, or one restored as such)."""
         self.own_drawing = self._without_profile_marks(records)
+        self.load_drawing()
+
+    def renumber_own_layers(self, layers: list[int]) -> None:
+        """The stack's layers changed order or number (``layers``: the old
+        number of each layer it has now): the marks of the window's own
+        drawing go with their layers, as the image's own do."""
+        if not self.own_drawing:
+            return
+        self.own_drawing = marks_on_layers(self.own_drawing, layers)
         self.load_drawing()
 
     def use_image_drawing(self) -> None:

@@ -1,0 +1,423 @@
+"""What is drawn on an image stays with its pixels, or goes, when a command
+moves them; and the other findings of the fourth hunt (21 December 2026):
+names and numbers typed into editable boxes, a composite whose map is gone,
+block angles of a map that was not turned, axes by position in scripts."""
+
+from __future__ import annotations
+
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
+
+from pyathina.models import ImageStack
+from pyathina.scripting import image_axes_change
+from tests.main_window_case import MainWindowTestCase
+
+
+def image(name: str = "img", layers: int = 1, ny: int = 40, nx: int = 60) -> ImageStack:
+    data = np.zeros((layers, ny, nx))
+    for layer in range(layers):
+        data[layer] = layer
+    data[:, 20, 10] = data[:, 20, 34] = 100.0
+    stack = ImageStack(data, name=name)
+    stack.data_array = stack.data_array.assign_coords(
+        x=("x", 100.0 + 0.5 * np.arange(nx)), y=("y", 50.0 + 0.5 * np.arange(ny))
+    )
+    return stack.with_linear_axis_ranges(axis_units={"x": "µm", "y": "µm"})
+
+
+def kinds(window) -> list[str]:
+    return sorted(str(record["kind"]) for record in window.viewer.drawing_layer.records())
+
+
+class DrawingsFollowTests(MainWindowTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.window._suppress_close_save_prompt = True
+
+    def shown(self, stack: ImageStack, second: bool = False):
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        first = self.window.stack_display_windows[item_id]
+        other = self.window.display_experiment_item(item_id) if second else None
+        self.window._set_active_window(item_id)
+        QApplication.processEvents()
+        return item_id, first, other
+
+    def draw(self, window, x: float = 117.0, y: float = 60.0) -> None:
+        layer = window.viewer.drawing_layer
+        layer.add_record({"kind": "text", "pin": "image", "points": [[x, y]], "text": "B"})
+        layer.add_record({"kind": "scalebar", "pin": "window", "points": [[0.9, 0.9]], "length": 2.0})
+
+    def console(self, line: str) -> None:
+        self.window._console_window().run_igor_command(line)
+        QApplication.processEvents()
+
+    def text_at(self, window):
+        for record in window.viewer.drawing_layer.records():
+            if record["kind"] == "text":
+                return [round(float(value), 6) for value in record["points"][0]]
+        return None
+
+    def test_setscale_in_the_console_keeps_a_mark_on_its_pixels(self) -> None:
+        # The axes went from µm to nm and the mark stayed at 105…117: inside
+        # the first pixel, reading "D = 12 nm" for 12 µm.
+        item_id, first, second = self.shown(image(), second=True)
+        for window in (first, second):
+            layer = window.viewer.drawing_layer
+            layer.add_record({"kind": "distance", "points": [[105.0, 60.0], [117.0, 60.0]], "layer": 0})
+            layer.add_record({"kind": "text", "pin": "image", "points": [[117.0, 60.0]], "text": "B"})
+        self.console('SetScale/P x 100000,500,"nm", img')
+        self.console('SetScale/P y 50000,500,"nm", img')
+        for window in (first, second):
+            layer = window.viewer.drawing_layer
+            mark = next(record for record in layer.records() if record["kind"] == "distance")
+            self.assertEqual([point[0] for point in mark["points"]], [105000.0, 117000.0])
+            self.assertEqual(layer.mark_label(mark), "D = 12000 nm")
+            self.assertEqual(self.text_at(window), [117000.0, 60000.0])
+
+    def test_undo_of_setscale_brings_the_second_windows_drawing_back(self) -> None:
+        item_id, first, second = self.shown(image(), second=True)
+        self.draw(second)
+        self.console('SetScale/P x 0,2,"", img')
+        self.assertEqual(self.text_at(second), [68.0, 60.0])  # pixel 34
+        console = self.window._console_window().console
+        console._undo(console._undo_stack.pop())
+        QApplication.processEvents()
+        self.assertEqual(self.text_at(second), [117.0, 60.0])
+
+    def test_reverse_keeps_what_is_drawn_where_it_is(self) -> None:
+        # The data turn around with their coordinates: nothing moves.
+        item_id, first, second = self.shown(image(), second=True)
+        self.draw(first)
+        self.draw(second)
+        self.console("Reverse/DIM=0 img")
+        stack = self.window.experiment.get(item_id).stack
+        self.assertEqual(float(stack.x_coords[int(np.argmax(stack.data[0, 20] > 0))]), 117.0)
+        self.assertEqual(self.text_at(first), [117.0, 60.0])
+        self.assertEqual(self.text_at(second), [117.0, 60.0])
+
+    def test_console_commands_that_move_the_pixels_drop_text_and_keep_the_bar(self) -> None:
+        for number, line in enumerate(
+            (
+                "DeletePoints/M=0 0,10, {}",
+                "InsertPoints/M=1 0,5, {}",
+                "Redimension/N=(30,20) {}",
+                "MatrixTranspose {}",
+                "ImageTransform flipRows {}",
+                "ImageTransform flipCols {}",
+            )
+        ):
+            with self.subTest(line=line):
+                name = f"img{number}"
+                item_id, first, second = self.shown(image(name), second=True)
+                self.draw(first)
+                self.draw(second)
+                self.assertEqual(kinds(first), ["scalebar", "text"])
+                before = self.window.experiment.get(item_id).stack.data.copy()
+                self.console(line.format(name))
+                after = self.window.experiment.get(item_id).stack.data
+                self.assertFalse(before.shape == after.shape and np.array_equal(before, after))
+                self.assertEqual(kinds(first), ["scalebar"])
+                self.assertEqual(kinds(second), ["scalebar"])
+
+    def test_console_arithmetic_keeps_the_drawing(self) -> None:
+        item_id, first, second = self.shown(image(), second=True)
+        self.draw(first)
+        self.draw(second)
+        for line in ("img = img*2", "img += 1", "Smooth 3, img"):
+            self.console(line)
+        self.assertEqual(self.text_at(first), [117.0, 60.0])
+        self.assertEqual(self.text_at(second), [117.0, 60.0])
+
+    def test_rotate_axes_keeps_the_drawing_it_has_no_backup_for(self) -> None:
+        item_id, first, second = self.shown(image(layers=3), second=True)
+        self.draw(first)
+        self.draw(second)
+        with patch.object(QInputDialog, "getItem", return_value=("YXZ", True)), patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
+        ), patch.object(QMessageBox, "information"), patch.object(QMessageBox, "warning"):
+            self.window.rotate_active_axes()
+        QApplication.processEvents()
+        self.assertEqual(self.window.experiment.get(item_id).stack.data.shape, (3, 60, 40))
+        self.assertEqual(kinds(first), ["scalebar", "text"])
+        self.assertEqual(kinds(second), ["scalebar", "text"])
+
+    def test_rotate_by_fovrot_drops_text_in_both_windows(self) -> None:
+        stack = image(layers=1)
+        stack.data_array.attrs["FoVRot"] = 90.0
+        item_id, first, second = self.shown(stack, second=True)
+        self.draw(first)
+        self.draw(second)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), patch.object(
+            QMessageBox, "information"
+        ), patch.object(QMessageBox, "warning"):
+            self.window.rotate_active_image_from_metadata()
+        QApplication.processEvents()
+        self.assertEqual(kinds(first), ["scalebar"])
+        self.assertEqual(kinds(second), ["scalebar"])
+
+    def test_transposing_a_square_image_drops_text(self) -> None:
+        # Its axes keep their sizes: with x and y in µm the swap read as a
+        # rescaling, and the text went to a third place.
+        item_id, first, second = self.shown(image("sq", ny=40, nx=40), second=True)
+        self.draw(first, x=115.0, y=54.0)
+        self.draw(second, x=115.0, y=54.0)
+        self.console("MatrixTranspose sq")
+        self.assertEqual(kinds(first), ["scalebar"])
+        self.assertEqual(kinds(second), ["scalebar"])
+
+    def test_undo_of_setscale_on_a_4d_dataset(self) -> None:
+        four = ImageStack(np.zeros((2, 2, 40, 60)), name="four")
+        item_id, first, second = self.shown(four, second=True)
+        self.draw(second, x=34.0, y=20.0)
+        self.console('SetScale/P x 0,2,"", four')
+        self.assertEqual(self.text_at(second), [68.0, 20.0])
+        console = self.window._console_window().console
+        console._undo(console._undo_stack.pop())
+        QApplication.processEvents()
+        self.assertEqual(self.text_at(second), [34.0, 20.0])
+
+    def test_a_second_windows_marks_go_with_their_layers(self) -> None:
+        item_id, first, second = self.shown(image(layers=4), second=True)
+        for window in (first, second):
+            window.viewer.drawing_layer.add_record(
+                {"kind": "distance", "points": [[105.0, 60.0], [117.0, 60.0]], "layer": 2}
+            )
+
+        def layers() -> list[int]:
+            return [
+                int(window.viewer.drawing_layer.records()[0]["layer"]) for window in (first, second)
+            ]
+
+        with patch.object(QInputDialog, "getText", return_value=("0-0", True)):
+            self.window.remove_active_images()
+        QApplication.processEvents()
+        self.assertEqual(layers(), [1, 1])
+        self.window.flip_active_stack()
+        QApplication.processEvents()
+        self.assertEqual(layers(), [1, 1])  # of three: the middle one stays
+        with patch.object(QInputDialog, "getText", return_value=("1-1", True)):
+            self.window._set_active_window(item_id)
+            first.set_frame(1)
+            self.window.remove_active_images()
+        QApplication.processEvents()
+        self.assertEqual([len(w.viewer.drawing_layer.records()) for w in (first, second)], [0, 0])
+
+    def test_arrows_follow_the_chunk_of_a_4d_map_of_angles(self) -> None:
+        angles = np.empty((2, 1, 12, 12))
+        angles[0], angles[1] = 30.0, 80.0
+        four = self.window.experiment.add_stack(ImageStack(angles, name="angles"))
+        four.full_stack.data_array.attrs["units"] = "deg"
+        other = self.window.experiment.add_stack(ImageStack(np.ones((1, 12, 12)), name="amp"))
+        self.window.display_experiment_item(other.item_id)
+        window = self.window.stack_display_windows[other.item_id]
+        with patch.object(self.window, "_refresh_arrow_maps") as refreshed:
+            self.window.set_item_chunk(four.item_id, 1)
+        refreshed.assert_called_once_with({four.item_id})
+        self.assertIsNotNone(window)
+
+
+class AxesChangeTests(unittest.TestCase):
+    def test_what_a_new_image_means_for_places_on_the_old_one(self) -> None:
+        before = image()
+        self.assertIsNone(image_axes_change(before, before.copy(deep=True)))
+        scaled = before.with_linear_axis_ranges(x_range=(0.0, 59.0))
+        old, new = image_axes_change(before, scaled)
+        self.assertEqual((old[0][34], new[0][34]), (117.0, 34.0))
+        # The same axis values turned around with the same data: SetScale.
+        turned_axis = ImageStack.from_xarray(
+            before.data_array.assign_coords(x=("x", before.x_coords[::-1].copy())), name="t"
+        )
+        old, new = image_axes_change(before, turned_axis)
+        self.assertEqual(float(new[0][0]), float(before.x_coords[-1]))
+        # Data and axis turned around together: Reverse, nothing moves.
+        reversed_both = ImageStack.from_xarray(
+            before.data_array.isel(x=slice(None, None, -1)).copy(deep=True), name="r"
+        )
+        self.assertIsNone(image_axes_change(before, reversed_both))
+        smaller = ImageStack(np.zeros((1, 20, 30)), name="s")
+        self.assertIsNone(image_axes_change(before, smaller)[1])
+
+
+class CompositeTests(MainWindowTestCase):
+    def test_a_composite_whose_map_is_gone_takes_its_own_layer_not_a_namesake(self) -> None:
+        window = self.window
+        window._suppress_close_save_prompt = True
+        rng = np.random.default_rng(5)
+        run1, run2 = window.experiment.create_folder("run1"), window.experiment.create_folder("run2")
+        other = np.zeros((1, 20, 30))
+        other[0, :, :15] = 1.0
+        iron = window.add_stack_to_experiment(ImageStack(rng.random((1, 20, 30)), name="Fe"), run1.folder_id)
+        cobalt = window.add_stack_to_experiment(ImageStack(rng.random((1, 20, 30)), name="Co"), run1.folder_id)
+        window.add_stack_to_experiment(ImageStack(other, name="Fe"), run2.folder_id)
+        window.show_rgb_composite([iron, cobalt])
+        composite = window.rgb_composite_window
+        composite.set_mode("rgb")
+        composite.set_levels(0, 0.0, 1.0)
+        composite.set_levels(1, 0.0, 1.0)
+        composite.refresh()
+        shown = composite.composite_rgb().copy()
+        saved = composite.save_composite()
+        window.experiment.remove(iron)
+        window._refresh_browser()
+        window.show_rgb_composite([saved.item_id])
+        QApplication.processEvents()
+        item, layer, _image = composite._channel_image(0)
+        self.assertEqual((item.item_id, layer), (saved.item_id, 0))
+        np.testing.assert_array_equal(composite.composite_rgb(), shown)
+
+    def test_a_map_of_float64_added_again_is_found_by_its_name(self) -> None:
+        # The composite keeps its maps as float32: compared as float64 no
+        # map of float64 was ever the same.
+        window = self.window
+        window._suppress_close_save_prompt = True
+        rng = np.random.default_rng(6)
+        values = rng.random((1, 20, 30))
+        iron = window.add_stack_to_experiment(ImageStack(values.copy(), name="Fe"))
+        cobalt = window.add_stack_to_experiment(ImageStack(rng.random((1, 20, 30)), name="Co"))
+        window.show_rgb_composite([iron, cobalt])
+        composite = window.rgb_composite_window
+        composite.set_mode("rgb")
+        composite.refresh()
+        saved = composite.save_composite()
+        window.experiment.remove(iron)
+        again = window.add_stack_to_experiment(ImageStack(values.copy(), name="Fe"))
+        window._refresh_browser()
+        window.show_rgb_composite([saved.item_id])
+        QApplication.processEvents()
+        self.assertEqual(composite._channel_image(0)[0].item_id, again)
+
+    def test_a_threshold_of_huge_values_raises_nothing(self) -> None:
+        from pyathina.rgb_composite import otsu_threshold
+
+        image = np.full((16, 16), 1.0e30)
+        image[:8] = np.nextafter(1.0e30, 2.0e30)
+        self.assertTrue(np.isfinite(otsu_threshold(image)))
+
+
+class ReopenTests(MainWindowTestCase):
+    def test_the_window_that_was_active_is_active_after_open(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        window = self.window
+        window._suppress_close_save_prompt = True
+        ids = [
+            window.add_stack_to_experiment(ImageStack(np.full((2, 8, 9), float(number)), name=name))
+            for number, name in enumerate("ABC")
+        ]
+        displays = [window.display_experiment_item(item_id) for item_id in ids]
+        QTest.qWait(50)
+        window._set_active_window(ids[0], displays[0])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "e.h5"
+        window.save_experiment_file(path)
+        window.open_experiment_file(path, confirm_unsaved=False)
+        QTest.qWait(100)
+        self.assertEqual(window.experiment.get(window.active_window_id).name, "A")
+        self.assertFalse(window._experiment_has_unsaved_changes())
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_wrong_values_end_in_a_line_not_a_traceback(self) -> None:
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+
+        from pyathina import batch_align, cli
+        from pyathina.experiment import Experiment
+        from pyathina.project_io import save_experiment_hdf5
+
+        with tempfile.TemporaryDirectory() as folder:
+            experiment = Experiment()
+            experiment.add_stack(ImageStack(np.ones((4, 6, 7)), name="image"))
+            path = Path(folder) / "e.h5"
+            save_experiment_hdf5(experiment, path)
+            for parameter in ("indices=[7]", "indices=2"):
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    code = cli.main(["apply", str(path), "select_layers", "image", "--param", parameter])
+                self.assertNotEqual(code, 0)
+                self.assertIn("pyathina cli: error:", said.getvalue())
+            four = Path(folder) / "four.npy"
+            np.save(four, np.ones((2, 3, 6, 7), dtype=np.float32))
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+                batch_align.main([str(four), str(Path(folder) / "out.npy")])
+            self.assertIn("4D", said.getvalue())
+
+
+class ScriptAxesTests(MainWindowTestCase):
+    def test_axes_under_other_names_keep_their_coordinates(self) -> None:
+        data = xr.DataArray(
+            np.arange(60.0).reshape(3, 4, 5),
+            dims=("energy", "row", "col"),
+            coords={
+                "energy": ("energy", [700.0, 705.0, 710.0], {"units": "eV"}),
+                "row": ("row", 0.1 * np.arange(4), {"units": "µm"}),
+                "col": ("col", 2.0 + 0.1 * np.arange(5), {"units": "µm"}),
+            },
+        )
+        item = self.window.script_session.add(data, name="named")
+        stack = item.stack
+        self.assertEqual(stack.z_coords.tolist(), [700.0, 705.0, 710.0])
+        np.testing.assert_allclose(stack.x_coords, 2.0 + 0.1 * np.arange(5))
+        np.testing.assert_allclose(stack.y_coords, 0.1 * np.arange(4))
+        self.assertEqual((stack.axis_units("z"), stack.axis_units("x")), ("eV", "µm"))
+        np.testing.assert_array_equal(stack.data, data.values)
+
+    def test_axes_with_labels_that_are_no_numbers_are_taken_by_place(self) -> None:
+        data = xr.DataArray(
+            np.arange(40.0).reshape(2, 4, 5),
+            dims=("pol", "y", "x"),
+            coords={"pol": ["cp", "cm"]},
+        )
+        item = self.window.script_session.add(data, name="pols")
+        np.testing.assert_array_equal(item.stack.data, data.values)
+
+    def test_two_changes_before_the_window_hears_of_either(self) -> None:
+        session = self.window.script_session
+        item = self.window.experiment.add_stack(image("twice"))
+        heard, session._changed = session._changed, lambda _item: None
+        try:
+            for factor in (1000.0, 2.0):
+                stack = self.window.experiment.get(item.item_id).full_stack
+                session.replace(item.item_id, stack.data_array.assign_coords(x=stack.x_coords * factor))
+        finally:
+            session._changed = heard
+        old, new = session.axes_before.pop(item.item_id)
+        self.assertEqual((float(old[0][34]), float(new[0][34])), (117.0, 234000.0))
+
+    def test_two_brackets_on_an_integer_wave_are_refused_not_lost(self) -> None:
+        from pyathina.wave_console import Wave
+
+        wave = Wave(xr.DataArray(np.ones((2, 3, 4), dtype=np.uint16), dims=("z", "y", "x")), name="w")
+        # The wave turns to floating point for the value (as Igor's are): a
+        # part cannot do that for the whole.
+        with self.assertRaisesRegex(TypeError, "one"):
+            wave[0][0][0] = 42
+        self.assertEqual(int(wave.xr.values[0, 0, 0]), 1)
+        wave[0, 0, 1] = 7.5  # all indices in one
+        self.assertEqual(float(wave.xr.values[0, 0, 1]), 7.5)
+        real = Wave(xr.DataArray(np.ones((2, 3, 4)), dims=("z", "y", "x")), name="r")
+        real[0][0][0] = 42  # shares the values: written in place
+        self.assertEqual(float(real.xr.values[0, 0, 0]), 42.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

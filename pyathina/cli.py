@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         return _run(args)
-    except (KeyError, ValueError, OSError) as error:
+    except (KeyError, ValueError, OSError, IndexError, TypeError) as error:
         # A dataset, file or parameter that is not right: said in a line, as
         # argparse says what it cannot parse, not as a Python traceback.
         message = error.args[0] if isinstance(error, KeyError) and error.args else error

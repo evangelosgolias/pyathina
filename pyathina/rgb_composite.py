@@ -206,6 +206,19 @@ def otsu_threshold(image, bins: int = 256) -> float:
     return level
 
 
+def _same_image(stack, layer: int, other, other_layer: int) -> bool:
+    """Whether layer ``layer`` of ``stack`` holds the values of layer
+    ``other_layer`` of ``other``."""
+    if not (0 <= layer < stack.n_images and 0 <= other_layer < other.n_images):
+        return False
+    # As the composite keeps its maps: in its rows and columns, as float32.
+    first = np.asarray(stack.along(other).data[layer])
+    second = np.asarray(other.data[other_layer])
+    return first.shape == second.shape and bool(
+        np.array_equal(first.astype(second.dtype), second, equal_nan=True)
+    )
+
+
 def _holds_object(mask: np.ndarray) -> bool:
     """Whether pixels of ``mask`` (an image) form an object 3 × 3 pixels
     across or more: a particle, not hot or dead pixels (spread over 2 × 2 at
@@ -234,7 +247,12 @@ def _holds_object(mask: np.ndarray) -> bool:
 
 def _otsu_split(values: np.ndarray, low: float, high: float, bins: int) -> float:
     """Otsu's level for ``values`` in a histogram from ``low`` to ``high``."""
-    counts, edges = np.histogram(values, bins=bins, range=(low, high))
+    try:
+        counts, edges = np.histogram(values, bins=bins, range=(low, high))
+    except ValueError:
+        # A range too narrow for its size (1e30 to 1e30 + a little) has no
+        # bins: there is nothing to split.
+        return 0.5 * low + 0.5 * high
     centers = 0.5 * (edges[:-1] + edges[1:])
     weights = counts.astype(np.float64)
     below = np.cumsum(weights)
@@ -1314,11 +1332,21 @@ class RGBCompositeWindow(QMainWindow):
             name = str(entry.get("name") or "")
             layer = _int_or(entry.get("layer"), 0)
             if not item_id or self._item_for(item_id) is None:
-                # Opened from a file: find the map by its name.
-                match = next(
-                    (candidate for candidate in self._candidates() if name and candidate.name == name),
-                    None,
-                )
+                # Opened from a file: find the map by its name. Another
+                # dataset can have that name (run2/Fe for the deleted
+                # run1/Fe): a composite that holds its maps takes only one
+                # with the values it was made of.
+                named = [candidate for candidate in self._candidates() if name and candidate.name == name]
+                if own_layers:
+                    named = [
+                        candidate
+                        for candidate in named
+                        if _same_image(candidate.stack, layer, stack, index)
+                    ]
+                else:
+                    path = str(entry.get("data_browser_path") or "")
+                    named.sort(key=lambda candidate: str(self._item_path(candidate)) != path)
+                match = named[0] if named else None
                 item_id = str(match.item_id) if match is not None else ""
                 if not item_id and name and own_layers:
                     # The map is gone: the composite holds it as a layer.

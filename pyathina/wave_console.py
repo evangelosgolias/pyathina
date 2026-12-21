@@ -127,6 +127,8 @@ class Wave(NDArrayOperatorsMixin):
         self._da = data_array
         self.name = str(name)
         self.item_id = item_id
+        # A part taken with w[i]: it shares the wave's values.
+        self._part = False
 
     # numpy protocol -------------------------------------------------------
     def __array__(self, dtype=None, copy=None):
@@ -222,12 +224,28 @@ class Wave(NDArrayOperatorsMixin):
     def __getitem__(self, key):
         key = _index(key)
         try:
-            return _wrap(self._da[key], self.name)
+            part = _wrap(self._da[key], self.name)
         except (IndexError, TypeError, ValueError, KeyError):
-            return _wrap(np.asarray(self._da.values[key]), self.name)
+            part = _wrap(np.asarray(self._da.values[key]), self.name)
+        if isinstance(part, Wave):
+            part._part = True
+        return part
 
     def __setitem__(self, key, value) -> None:
         value = _unwrap(value)
+        if self._part and (
+            not self._da.values.flags.writeable
+            or (
+                np.issubdtype(self._da.dtype, np.integer)
+                and np.result_type(self._da.dtype, np.asarray(value).dtype) != self._da.dtype
+            )
+        ):
+            # w[0][0][0] = 42: the part would be copied first, and the value
+            # was lost without a word.
+            raise TypeError(
+                "this part of the wave cannot be changed through two brackets; "
+                "give all indices in one: w[0, 0, 0] = value"
+            )
         if not self._da.values.flags.writeable:
             # Values read on demand from a file: copy them at the first change.
             self._da = self._da.copy(deep=True)

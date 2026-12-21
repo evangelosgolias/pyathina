@@ -5,11 +5,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from copy import deepcopy
+
 import numpy as np
 import xarray as xr
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina import complex_data
+from pyathina.experiment import keep_drawing_keys
 from pyathina.angle_histogram import _csv_destination, guess_angle_unit
 from pyathina.arrow_map import (
     BLOCK_PRESETS,
@@ -721,6 +724,13 @@ class ArrowMapMixin:
                 attrs={"units": units, "pyathina_arrow_map": record},
                 name=suffix,
             )
+            if suffix == "angle" and angle.stack.n_images == 1 and not angle.is_4d:
+                # Still angles of the same map, as after binning: with its
+                # history, arrows and a wheel on it know how the image lies
+                # (a fit whose FoVRot was left to them: they were 25° off).
+                kept = deepcopy(dict(angle.stack.data_array.attrs))
+                keep_drawing_keys(kept)
+                data.attrs = {**kept, **data.attrs}
             name = f"{angle.name}_block{blocks.block}_{suffix}"
             stack = ImageStack.from_xarray(data, name=name)
             self._record_image_operation(stack, angle, "arrow_map_blocks", **record)

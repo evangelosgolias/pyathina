@@ -991,6 +991,10 @@ def fit_xmld_map(
                 guesses.append(candidate)
 
         negligible = 1e-7 * float(np.sum(np.square(y - np.mean(y))))
+        # The solver stops at absolute numbers of about 1e-8: a dependence of
+        # 1e-9 (currents in A) stopped at once, with K2 up to 11° off.
+        unit = float(np.max(y) - np.min(y))
+        unit = unit if np.isfinite(unit) and unit > 0.0 else 1.0
 
         def better(guess, best):
             """The best fit so far, or the one from ``guess``: not when it is
@@ -998,10 +1002,16 @@ def fit_xmld_map(
             guess = np.maximum(np.minimum(guess, upper), lower)
             try:
                 fitted = least_squares(
-                    lambda coefficients: model(x, coefficients) - y,
+                    lambda coefficients: (model(x, coefficients) - y) / unit,
                     guess,
                     bounds=(lower, upper),
                     method="trf",
+                    # Coefficients of very different sizes (an offset of 1e10
+                    # beside an angle): each in its own scale.
+                    x_scale="jac",
+                    # Of the scaled residuals the gradient is 1/unit small:
+                    # it must not end the fit at its start.
+                    gtol=None,
                 )
             except (FloatingPointError, ValueError, ComplexWarning):
                 return best

@@ -1867,7 +1867,7 @@ def insert_stack_data(
         # The marks of one layer go with it; the new layers (-1) have none.
         layers = list(range(target.n_images))
         layers[insertion_index:insertion_index] = [-1] * inserted_count
-        attrs[MEASUREMENT_METADATA_KEY] = _marks_on_layers(marks, layers)
+        attrs[MEASUREMENT_METADATA_KEY] = marks_on_layers(marks, layers)
     result = xr.DataArray(
         data,
         dims=("z", "y", "x"),
@@ -2553,7 +2553,7 @@ def subset_layer_metadata(
 
     marks = attrs.get(MEASUREMENT_METADATA_KEY)
     if isinstance(marks, (list, tuple)):
-        result[MEASUREMENT_METADATA_KEY] = _marks_on_layers(marks, indices)
+        result[MEASUREMENT_METADATA_KEY] = marks_on_layers(marks, indices)
 
     if not found_layer_metadata:
         # The files they were loaded from, or "<source>[layer]".
@@ -2572,14 +2572,14 @@ def keep_every_layer_marks(attrs: dict) -> None:
         records = attrs.get(key)
         if not isinstance(records, (list, tuple)):
             continue
-        kept = _marks_on_layers(records, [])
+        kept = marks_on_layers(records, [])
         if kept:
             attrs[key] = kept
         else:
             attrs.pop(key, None)
 
 
-def _marks_on_layers(marks, indices: list[int]) -> list:
+def marks_on_layers(marks, indices: list[int]) -> list:
     """Measurement marks after the stack keeps the layers ``indices``: a
     mark on one layer goes with it (to its new place), and goes when its
     layer goes; a mark on every layer stays."""

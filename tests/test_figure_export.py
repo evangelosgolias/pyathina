@@ -423,6 +423,15 @@ class ExportGraphicsDialogTests(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         return dialog
 
+    def test_a_typed_resolution_is_the_one_exported(self) -> None:
+        # 120 was completed to "1200 dpi"; 137,5 could not be read (72 dpi).
+        dialog = self.dialog()
+        self.assertIsNone(dialog.cmb_dpi.completer())
+        dialog.cmb_dpi.setEditText("120")
+        self.assertEqual(dialog.dpi(), 120.0)
+        dialog.cmb_dpi.setEditText("137,5 dpi")
+        self.assertEqual(dialog.dpi(), 137.5)
+
     def test_defaults_a_journal_column_at_300_dpi(self) -> None:
         dialog = self.dialog()
         path, settings = dialog.export_settings()

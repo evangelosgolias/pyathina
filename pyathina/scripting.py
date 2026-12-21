@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
-from pyathina.experiment import Experiment, ExperimentItem
+from pyathina.experiment import Experiment, ExperimentItem, keep_drawing_keys
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     append_operation_name,
@@ -167,6 +167,39 @@ def _keep_calibration(item: ExperimentItem, data):
     return data
 
 
+def image_axes_change(before: ImageStack | None, after: ImageStack | None):
+    """What a new image means for things placed on the old one's pixels.
+
+    None: the pixels are where they were. ``(old, new)``, each (x values, y
+    values): the same pixels with other coordinates (SetScale), so a place
+    moves from ``old`` to ``new``. ``(old, None)``: other rows or columns, a
+    place on the old image has none on the new one.
+
+    An axis whose values are turned around with the data turned around too
+    (Reverse) keeps its places: the data went with their coordinates.
+    """
+    if before is None or after is None or before.is_empty or after.is_empty:
+        return None
+    old = tuple(np.asarray(before.data_array.coords[axis].values) for axis in ("x", "y"))
+    new = tuple(np.asarray(after.data_array.coords[axis].values) for axis in ("x", "y"))
+    if any(a.shape != b.shape for a, b in zip(old, new)):
+        return old, None
+    same = [np.array_equal(a, b, equal_nan=True) for a, b in zip(old, new)]
+    if all(same):
+        return None
+    turned = [
+        not equal and a.size > 1 and np.array_equal(a[::-1], b, equal_nan=True)
+        for equal, a, b in zip(same, old, new)
+    ]
+    if any(turned) and before.data.shape == after.data.shape:
+        if not np.array_equal(before.data, after.data, equal_nan=True):
+            # Reversed, not rescaled: on those axes nothing moves.
+            new = tuple(a if was_turned else b for was_turned, a, b in zip(turned, old, new))
+            if all(np.array_equal(a, b, equal_nan=True) for a, b in zip(old, new)):
+                return None
+    return old, new
+
+
 class PyAthinaSession:
     """Controlled scripting facade for a live or file-backed experiment.
 
@@ -192,6 +225,12 @@ class PyAthinaSession:
         self.interface = str(interface)
         self.datasets = DatasetCollection(self)
         self._changed = changed
+        # For the GUI: the x and y values an image had before replace() gave
+        # it others (what its windows hold must move with the pixels).
+        self.axes_before: dict[str, tuple] = {}  # see image_axes_change
+        # Images whose next replace() moves the pixels under the same axes
+        # (rows or columns flipped): nothing can tell from the axes.
+        self.pixels_moved: set[str] = set()
         # Set by the GUI: opens a viewer for a dataset (``Display`` command).
         self.display_requested: Callable[[ExperimentItem], None] | None = None
         # Set by the GUI: opens Edit data for a dataset (Igor's ``Edit``).
@@ -407,12 +446,50 @@ class PyAthinaSession:
                     parameters=parameters or {},
                     replaced=item,
                 )
+                self._drawing_follows(item, stack)
                 # The whole dataset, whatever its chunks: not one chunk.
                 self.experiment.update_stack(
                     item.item_id, stack, update_name=False, whole=True
                 )
         self._notify_changed(item)
         return item
+
+    def _drawing_follows(self, item: ExperimentItem, stack: ImageStack) -> None:
+        """``stack`` replaces the image of ``item``. With other x and y
+        values on the same pixels (SetScale) its drawing and marks stay on
+        their pixels, and the marks' values are worked out again; with other
+        rows or columns, text, shapes and marks have no place any more (only
+        scale bars and color wheels stay)."""
+        change = image_axes_change(item.full_stack, stack)
+        if item.item_id in self.pixels_moved and item.full_stack is not None:
+            self.pixels_moved.discard(item.item_id)
+            before = item.full_stack.data_array.coords
+            change = (tuple(np.asarray(before[axis].values) for axis in ("x", "y")), None)
+        if change is None:
+            return
+        old_xy, new_xy = change
+        if new_xy is None:
+            keep_drawing_keys(stack.data_array.attrs)
+        else:
+            # Lazily: the drawing module needs Qt, a script may not.
+            from pyathina.drawing import rescaled_drawing
+            from pyathina.measurement_marks import mark_units
+
+            moved = rescaled_drawing(
+                stack.data_array.attrs,
+                old_xy,
+                new_xy,
+                mark_units(stack.axis_units("x"), stack.axis_units("y")),
+            )
+            if moved is not None:
+                stack.data_array.attrs = moved
+        if self._changed is not None:
+            # Two changes before the window hears of either (a notebook cell):
+            # from the first one's axes to the last one's.
+            earlier = self.axes_before.get(item.item_id)
+            if earlier is not None:
+                change = (earlier[0], None if earlier[1] is None else new_xy)
+            self.axes_before[item.item_id] = change
 
     def remove(self, reference: str | ExperimentItem) -> ExperimentItem:
         """Remove a dataset from the experiment and return it."""
@@ -535,12 +612,21 @@ class PyAthinaSession:
             if set(array.dims) == set(axes):
                 array = array.transpose(*axes)
             elif tuple(array.dims) != axes:
-                array = xr.DataArray(
-                    np.asarray(array.data),
-                    dims=axes,
-                    attrs=deepcopy(dict(array.attrs)),
-                    name=array.name,
-                )
+                try:
+                    # Axes under other names (energy, y, x): taken by their
+                    # place, as the values are, with their coordinates.
+                    return ImageStack.from_xarray(
+                        array.rename(dict(zip(array.dims, axes))), name=name
+                    )
+                except (ValueError, TypeError):
+                    # A name is taken by something else, or coordinates that
+                    # are no numbers ("cp", "cm"): by place, without them.
+                    array = xr.DataArray(
+                        np.asarray(array.data),
+                        dims=axes,
+                        attrs=deepcopy(dict(array.attrs)),
+                        name=array.name,
+                    )
             return ImageStack.from_xarray(array, name=name)
         array = np.asarray(data)
         if array.ndim == 2:

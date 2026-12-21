@@ -458,6 +458,9 @@ class WaveDialogTests(MainWindowTestCase):
             compose.do_it()
         np.testing.assert_array_equal(np.asarray(self.item("x").stack.data)[0, 0], [0, 1, 2])
         np.testing.assert_array_equal(np.asarray(self.item("John's sample").stack.data)[0, 0], [1, 2, 3])
+        # A new name is not completed to a wave that starts with it (typed
+        # w1 became w10, and w10 was overwritten).
+        self.assertIsNone(compose.cmb_destination.completer())
         # Inserted from the Wave menu it stands in brackets: $"…" + 2 read
         # as a string joined to a number.
         menu = QMenu()
