@@ -499,6 +499,13 @@ def _loess_smooth(
                 fitted[index] = ys[index]
                 continue
             centered_x = xs[usable] - xs[index]
+            if np.ptp(centered_x) == 0.0:
+                # All neighbours with weight at one energy (a repeated one;
+                # a robust pass left the point itself out): no line through
+                # them, their weighted mean, as lowess does (lstsq's
+                # minimum-norm line gave mean / (1 + distance²)).
+                fitted[index] = float(np.average(ys[usable], weights=weights[usable]))
+                continue
             design = np.column_stack(
                 (np.ones(np.count_nonzero(usable)), centered_x)
             )

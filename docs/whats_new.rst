@@ -55,7 +55,10 @@ end to end. Each fix came with a test that failed before it.
   recorded the chunk shown when the result was saved, not the one analysed.
 * **Loess smoothing with a repeated energy** (a region scan's boundary, or
   two sweeps put together) replaced those points by a fit of the whole
-  spectrum: 2.17 for 1.14. They get their mean.
+  spectrum: 2.17 for 1.14. They get their mean. With robust passes, a point
+  whose weighted neighbours all lay at one repeated energy came out shrunk
+  by a factor that depended on the axis's unit (0.035 for about 1.1); it is
+  their weighted mean, as in Cleveland's lowess.
 * **Tougaard background, "Edge average"** was used at one end only: the
   scaled end met one point, so noise there changed the area twice as much.
 * **Normalise to profile and Formula (w2)** with a repeated energy divided

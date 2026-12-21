@@ -672,6 +672,31 @@ class SpectraWithRepeatedEnergiesTests(unittest.TestCase):
         np.testing.assert_allclose(smoothed[x == 50], 5.0)
         np.testing.assert_allclose(smoothed[x == 10], 1.0)
 
+    def test_loess_robust_pass_with_neighbours_at_one_energy(self) -> None:
+        # A robust pass left a point out and its neighbours with weight all
+        # lay at one (repeated) energy: lstsq's minimum-norm line gave
+        # mean / (1 + distance²), so the end of this spectrum came out 0.035
+        # on eV, 0.002 with x × 4 and 0.92 on keV. A local fit does not
+        # depend on the axis' unit: x × 4 and x / 1024 are exact in binary.
+        from pyathina.profile_operations import _loess_smooth
+
+        x = np.array([
+            1.5, 1.5, 2.0, 2.5, 3.0, 3.5, 3.5, 4.0, 5.5, 6.0, 6.5, 6.5, 7.5,
+            9.0, 9.0, 9.0, 10.5, 12.0, 12.5, 12.5, 14.5, 14.5, 17.0, 17.5, 19.0, 20.0,
+        ])
+        y = np.array([
+            1.057, 1.136, 0.727, 0.595, 0.129, -0.371, -0.302, -0.826, -0.731,
+            -0.307, 0.012, 0.144, 0.866, 0.409, 0.344, 0.394, -1.1, -0.605,
+            -0.07, -0.025, 1.053, 1.153, -0.894, -0.974, 5.31, 0.921,
+        ])
+        in_ev = _loess_smooth(x, y, span_percent=30.0, robust_iterations=2)
+        for scale in (4.0, 1.0 / 1024.0):
+            np.testing.assert_allclose(
+                _loess_smooth(x * scale, y, span_percent=30.0, robust_iterations=2),
+                in_ev, rtol=0, atol=1e-9,
+            )
+        self.assertGreater(in_ev[-1], 0.5)  # its data: 0.92, and 1.05 and 1.15 at 14.5
+
     def test_tougaard_meets_the_edge_average(self) -> None:
         # The scaled end met one point, not the mean of "Edge average".
         from pyathina.xps_background import tougaard_xps_background
