@@ -190,6 +190,53 @@ class DrawingsFollowTests(MainWindowTestCase):
         QApplication.processEvents()
         self.assertEqual(self.text_at(second), [34.0, 20.0])
 
+    def restore(self, item_id: str) -> None:
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), patch.object(
+            QMessageBox, "information"
+        ), patch.object(QMessageBox, "warning"):
+            self.window.restore_experiment_backup(item_id)
+        QApplication.processEvents()
+
+    def test_restore_from_backup_keeps_what_was_drawn_since(self) -> None:
+        # The user, 2026-12-21: "keep the drawing". The pixels are where they
+        # were at the backup, so the text is as right on the restored image.
+        item_id, first, _second = self.shown(image(layers=2))
+        before = self.window.experiment.get(item_id).stack.data.copy()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), patch.object(
+            QMessageBox, "information"
+        ), patch.object(QMessageBox, "warning"):
+            self.window.centre_active_histogram()
+        QApplication.processEvents()
+        self.assertIsNotNone(self.window.experiment.backup_for(item_id))
+        self.draw(first)
+        first.viewer.drawing_layer.add_record(
+            {"kind": "distance", "points": [[105.0, 60.0], [117.0, 60.0]], "layer": 1}
+        )
+        self.restore(item_id)
+        np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, before)
+        self.assertEqual(kinds(first), ["distance", "scalebar", "text"])
+        self.assertEqual(self.text_at(first), [117.0, 60.0])
+
+    def test_restore_after_a_turn_brings_the_backups_drawing_back(self) -> None:
+        # A square image turned by 90° has the same axes: what was drawn on
+        # the turned image has no place on the one that comes back.
+        item_id, first, _second = self.shown(image("sq", ny=40, nx=40))
+        first.viewer.drawing_layer.add_record(
+            {"kind": "text", "pin": "image", "points": [[105.0, 60.0]], "text": "old"}
+        )
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), patch.object(
+            QMessageBox, "information"
+        ), patch.object(QMessageBox, "warning"):
+            self.window._overwrite_with_rotation(item_id, 90.0, False)
+        QApplication.processEvents()
+        self.assertEqual(kinds(first), [])
+        first.viewer.drawing_layer.add_record(
+            {"kind": "text", "pin": "image", "points": [[110.0, 55.0]], "text": "new"}
+        )
+        self.restore(item_id)
+        texts = [record["text"] for record in first.viewer.drawing_layer.records()]
+        self.assertEqual(texts, ["old"])
+
     def test_a_second_windows_marks_go_with_their_layers(self) -> None:
         item_id, first, second = self.shown(image(layers=4), second=True)
         for window in (first, second):

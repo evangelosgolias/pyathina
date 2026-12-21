@@ -392,7 +392,9 @@ Processing operations
    console command that can have moved layers.
 
 ``Restore``
-   Restores the selected processed dataset from its backup.
+   Restores the selected processed dataset from its backup. What was drawn on
+   the image since the backup stays, unless the pixels moved in between (a
+   rotation, a crop, binning): then the backup's own drawing comes back.
 
 ``Average stack``
    Averages all layers into one image. Maps of angles take circular means,

@@ -35,6 +35,54 @@ DRAWING_METADATA_KEY = "pyathina_drawing"
 DRAWING_KEY_KINDS = ("scalebar", "colorwheel")
 
 
+# Operations that change values only: every pixel and layer stays where it
+# is, so what is drawn on the image is as right before as after them.
+VALUES_ONLY_OPERATIONS = frozenset({
+    "apply_image_filter", "centre_histogram", "detect_image_edges", "edit_data",
+    "energy_calibration", "fft_filtering", "normalise_by_image", "normalise_by_line",
+    "normalise_by_stack", "optical_density", "remove_background",
+    "remove_background_by_flattening", "remove_phase_ramp",
+    "robust_pca_background_extraction", "second_derivative", "threshold_image",
+})
+_OPERATIONS_KEY = "pyathina_image_operations"  # as in pyathina.image_operations
+
+
+def keep_what_is_drawn(present: ImageStack, restored: ImageStack) -> bool:
+    """Restore from backup: give ``restored`` (the backup's image) the
+    drawing and the marks ``present`` has now, when every pixel is where it
+    was at the backup: the same rows, columns, layers and x and y values, and
+    since then only operations that change values. What was drawn after the
+    backup is as right on the restored image. False (and nothing changed)
+    otherwise: the backup's own drawing is the right one."""
+    if present.data.shape != restored.data.shape:
+        return False
+    for axis in ("x", "y"):
+        if not np.array_equal(
+            present.data_array.coords[axis].values,
+            restored.data_array.coords[axis].values,
+            equal_nan=True,
+        ):
+            return False
+
+    def operations(stack: ImageStack) -> list:
+        records = stack.data_array.attrs.get(_OPERATIONS_KEY, [])
+        records = [records] if isinstance(records, dict) else records
+        return [
+            str(record.get("operation", "")) if isinstance(record, dict) else ""
+            for record in (records if isinstance(records, list) else [])
+        ]
+
+    now, then = operations(present), operations(restored)
+    if now[: len(then)] != then or not set(now[len(then) :]) <= VALUES_ONLY_OPERATIONS:
+        return False
+    for key in (DRAWING_METADATA_KEY, MEASUREMENT_METADATA_KEY):
+        if key in present.data_array.attrs:
+            restored.data_array.attrs[key] = deepcopy(present.data_array.attrs[key])
+        else:
+            restored.data_array.attrs.pop(key, None)
+    return True
+
+
 def keep_drawing_keys(attrs: dict) -> None:
     """Of the drawing in ``attrs`` keep only the scale bars and color
     wheels; text, shapes and measurement marks belong to the image they
@@ -1031,6 +1079,9 @@ class Experiment:
             {},
         )
         restored.name = source.name
+        if source.full_stack is not None:
+            # What was drawn since the backup stays when the pixels did.
+            keep_what_is_drawn(source.full_stack, restored)
         source = self.update_stack(
             source.item_id,
             restored,

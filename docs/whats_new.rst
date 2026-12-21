@@ -7,6 +7,20 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* **Restore from backup** keeps the text, shapes, scale bars and marks drawn
+  since the backup was made, when every pixel is where it was then: the same
+  size and axes, and only operations that change values in between (a
+  filter, a background, a normalisation, Centre histogram). They were thrown
+  away with the processing that was undone. After anything that moves the
+  pixels (a rotation, a crop, binning, drift correction, console commands)
+  the backup's own drawing comes back, as before.
+
 1.42.5 — 21 December 2026
 -------------------------
 
