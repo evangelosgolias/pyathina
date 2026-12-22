@@ -69,7 +69,8 @@ Everyday actions
      - ⌘D
    * - Combine images into a stack
      - **Actions > Make stack**. The layers come in the order you ⌘-clicked
-       the images; a Shift range or ⌘A gives the list's order
+       the images; a Shift range of three or more, or ⌘A, gives the list's
+       order (of two, the one clicked first stays first)
      - ⇧⌘M
    * - Combine images into a stack for a look
      - Right-click > **Make transient stack**: ``ath_tr_stack``, which goes,

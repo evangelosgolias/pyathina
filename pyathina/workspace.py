@@ -1834,7 +1834,8 @@ class WorkspaceDock(QWidget):
 
     def selected_item_ids(self) -> list[str]:
         """The selected datasets in the order they were ⌘-clicked; several
-        selected at once (a Shift range, ⌘A) in the list's order."""
+        selected at once (a Shift range of three or more, ⌘A) in the
+        list's order."""
         visible_order = self._selected_dataset_ids_in_tree_order()
         visible_set = set(visible_order)
         if visible_set == set(self._selected_dataset_order):
@@ -1854,6 +1855,11 @@ class WorkspaceDock(QWidget):
             earlier = [i for i in self._clicked_before_last if i in visible_set]
             earlier_set = set(earlier)
             order = earlier + [i for i in visible_order if i not in earlier_set]
+            last = self._item_id_clicked_last()
+            if len(order) == 2 and not earlier and last in order:
+                # Of two, the one clicked first stays first: w1 of an
+                # XMC(L)D, whose sign the list's order would turn.
+                order = [i for i in order if i != last] + [last]
         else:
             order = retained + additions
             if additions:
@@ -1865,6 +1871,13 @@ class WorkspaceDock(QWidget):
                 self._clicked_before_last = []
         self._selected_dataset_order = order
         return list(order)
+
+    def _item_id_clicked_last(self) -> str | None:
+        """The dataset row a Shift-click (or Shift with an arrow key) went to."""
+        if not QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
+            return None
+        current = self.data_tree.currentItem()
+        return next((i for i, row in self._browser_items.items() if row is current), None)
 
     def _selected_profile_item_ids(self) -> list[str]:
         if self._experiment is None:

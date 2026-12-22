@@ -1143,7 +1143,13 @@ class WorkspaceTests(MainWindowTestCase):
         for steps, right in (
             (("1", "s5"), "12345"),
             (("5", "s1"), "12345"),
-            (("2", "s1"), "12"),
+            # Of two, the one clicked first stays first: it is w1 of an
+            # XMC(L)D, whose sign the list's order would turn.
+            (("2", "s1"), "21"),
+            (("1", "s2"), "12"),
+            (("4", "up"), "43"),
+            (("5", "s1", "s4"), "54"),
+            (("2", "s5", "s1"), "21"),
             (("3", "s5", "s1"), "123"),
             (("4", "up", "up"), "234"),
             # Clicked one by one: in the order of the clicks.
