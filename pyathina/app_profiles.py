@@ -30,17 +30,28 @@ from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     area_mask,
     area_statistic,
+    geometry_in_units,
     get_analysis_metadata,
     line_profile_data_array,
     line_roi_metadata,
+    missing_place_unit,
     plane_profile_stack,
+    points_in_units,
     PROFILE_OPERATION_METADATA_KEY,
     z_profile_data_array,
 )
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.drawing import coordinate_map
 from pyathina.experiment import ExperimentItem, SAVED_XPS_PROFILE_METADATA_KEY
-from pyathina.formatting import axis_unit, plain_digits
+from pyathina.formatting import (
+    attrs_unit,
+    in_units,
+    missing_unit_text,
+    no_unit,
+    one_unit_missing,
+    plain_digits,
+    unlike_units_text,
+)
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import format_axis_value
@@ -48,6 +59,7 @@ from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
 from pyathina.processing import (
     line_slice_from_stack,
 )
+from pyathina.profile_operations import on_same_points
 from pyathina.profile_sampling import (
     sample_line_profile_from_points,
     sample_line_profile_from_surface,
@@ -962,7 +974,7 @@ class LiveProfilesMixin:
                 self.save_z_profile
             )
             self.z_profile_window.comparison_requested.connect(
-                self.update_z_profile_comparison
+                lambda: self._compare_asked(self.z_profile_window, self.update_z_profile_comparison)
             )
             self.z_profile_window.save_parameters_requested.connect(
                 self.save_z_profile_parameters
@@ -1018,7 +1030,7 @@ class LiveProfilesMixin:
                 self.save_line_profile
             )
             self.line_profile_window.comparison_requested.connect(
-                self.update_line_profile_comparison
+                lambda: self._compare_asked(self.line_profile_window, self.update_line_profile_comparison)
             )
             self.line_profile_window.save_parameters_requested.connect(
                 self.save_line_profile_parameters
@@ -1109,7 +1121,7 @@ class LiveProfilesMixin:
         )
         window.save_requested.connect(lambda w=window: self.save_xps_profile(w))
         window.comparison_requested.connect(
-            lambda w=window: self.update_xps_profile_comparison(w)
+            lambda w=window: self._compare_asked(w, partial(self.update_xps_profile_comparison, w))
         )
         window.save_parameters_requested.connect(
             lambda w=window: self.save_xps_profile_parameters(w)
@@ -1221,11 +1233,13 @@ class LiveProfilesMixin:
             if item is None or item.profile is None or item.profile.ndim != 1:
                 rejected.append(item_id)
                 continue
+            x, x_unit = self._added_curve_x(item.profile)
             window.add_dropped_profile(
                 item.item_id,
                 self._profile_part_name(item),
-                self._dropped_profile_x(window, item.profile),
+                x,
                 self._profile_values(item),
+                **x_unit,
             )
             added.append(item.name)
         if added:
@@ -1234,6 +1248,7 @@ class LiveProfilesMixin:
             self.statusBar().showMessage(
                 "Added profile line" + ("s: " if len(added) > 1 else ": ")
                 + ", ".join(added)
+                + self._unlike_curves_note(window)
             )
         if rejected:
             QMessageBox.information(
@@ -1244,21 +1259,31 @@ class LiveProfilesMixin:
             )
 
     @staticmethod
-    def _dropped_profile_x(window, profile: xr.DataArray) -> np.ndarray:
-        """A saved profile's x on ``window``'s graph. A scaled line profile
-        stays in its own units there and its axis' numbers are scaled, so
-        distances that are in the scale's unit already are divided by it."""
+    def _profile_x_unit(profile: xr.DataArray) -> str:
+        axis = profile.dims[0]
+        return attrs_unit(profile.coords[axis].attrs) if axis in profile.coords else ""
+
+    def _added_curve_x(self, profile: xr.DataArray) -> tuple[np.ndarray, dict]:
+        """A saved profile's x values and, for the graph it is added to, the
+        unit they are in and whether that is of a scale set by hand."""
         axis = profile.coords[profile.dims[0]]
-        x = np.asarray(axis.values)
-        if not isinstance(window, LineProfileWindow) or not window.is_calibrated():
-            return x
-        unit = str(axis.attrs.get("units", "") or "").strip()
-        own_unit = axis_unit(window._x_label).strip()
-        if unit == window.calibration_unit() and (
-            unit != own_unit or "calibration_scale" in axis.attrs
-        ):
-            return x / window.x_scale()
-        return x
+        return np.asarray(axis.values), {
+            "unit": self._profile_x_unit(profile),
+            "calibrated": "calibration_scale" in axis.attrs,
+        }
+
+    @staticmethod
+    def _unlike_curves_note(window) -> str:
+        """For the status bar: the curves added to a graph whose unit cannot
+        be converted into that of its axis, or is missing."""
+        note = ""
+        for entry in window._dropped_profiles:
+            units = (entry["unit"], window._shown_x_unit())
+            if entry["unlike"]:
+                note += f". {entry['name']}: {unlike_units_text(*units)}; drawn by its numbers"
+            elif entry["unit"] is not None and entry["x"] is entry["given_x"] and one_unit_missing(*units):
+                note += f". {entry['name']}: {missing_unit_text(*units)}"
+        return note
 
     def _ensure_line_slice_window(self) -> LineSliceWindow:
         if self.line_slice_window is None:
@@ -1317,6 +1342,62 @@ class LiveProfilesMixin:
         window._compared = (path, item.item_id if item is not None else "")
         return item
 
+    def _compare_asked(self, window, update) -> None:
+        window._compare_said = ""  # said again when asked again
+        update()
+
+    def _compare_says(self, window, text: str) -> None:
+        """Why Compare shows no curve, or not on the graph's axis; once, not
+        at every move of the area or line."""
+        if text and text != getattr(window, "_compare_said", ""):
+            self.notify(f"Compare: {text}.")
+        window._compare_said = text
+
+    def _no_comparison(self, window, comparison: ExperimentItem | None) -> None:
+        """No Compare curve; the box says of a path why it gives none."""
+        window.clear_comparison_profile()
+        path = window.comparison_path()
+        text = ""
+        if comparison is None and path:
+            named = self._item_for_data_browser_path(path)
+            if named is None:
+                text = f"there is no dataset {path}"
+            elif named.profile is not None:
+                text = f"{path} is a curve; drop it onto the graph instead (Compare takes an image dataset)"
+            else:
+                text = f"{path} is not an image dataset"
+        self._compare_says(window, text)
+
+    @staticmethod
+    def _place_units(window) -> dict | None:
+        """The x and y units of the image that a profile's line or area was
+        read in."""
+        geometry = (window._analysis_metadata or {}).get("geometry") or {}
+        return geometry.get("axis_units")
+
+    def _set_comparison_curve(self, window, x, unit: str, set_curve, comparison: ExperimentItem) -> None:
+        """Show Compare's curve, ``set_curve`` of its x values: in ``unit``,
+        they go where the graph's axis has them."""
+        name = comparison.name
+        own_unit = window.own_x_unit()
+        placed = in_units(x, unit, own_unit)
+        missing = one_unit_missing(unit, own_unit)
+        window._comparison_unlike = (unit, own_unit) if placed is None and not (missing or no_unit(unit)) else None
+        if placed is not None and placed is not x:
+            placed = on_same_points(placed, getattr(window, "_raw_x", window._x))
+        set_curve(x if placed is None else placed)
+        unlike = (window._profile_graph_comparison_entry() or {}).get("unlike")
+        place = missing_place_unit(self._place_units(window), comparison.stack)
+        if unlike:
+            text = f"{name}: {unlike_units_text(*unlike)}; drawn by its numbers"
+        elif place:
+            text = f"{name}: {place}"
+        elif missing and getattr(window, "_z_display_scale", None) is None:
+            text = f"{name}: {missing_unit_text(unit, own_unit)}"
+        else:
+            text = ""
+        self._compare_says(window, text)
+
     def _refresh_profile_comparisons(self, item_ids=()) -> None:
         """Compare curves of datasets that changed or were renamed
         (``item_ids``), or are gone: they kept the old values, and w1/w2 was
@@ -1354,7 +1435,7 @@ class LiveProfilesMixin:
         comparison = self._compared_item(window)
         roi = window.profile_roi()
         if comparison is None or roi is None:
-            window.clear_comparison_profile()
+            self._no_comparison(window, comparison)
             return
         geometry = window.selection_geometry()
         if not isinstance(geometry, dict):
@@ -1363,6 +1444,12 @@ class LiveProfilesMixin:
         # the panel's (its area is hidden, say).
         parameters = (window._analysis_metadata or {}).get("parameters") or {}
         mode = str(parameters.get("statistic") or "mean")
+        try:
+            geometry = geometry_in_units(geometry, self._place_units(window), comparison.stack)
+        except ValueError as exc:
+            window.clear_comparison_profile()
+            self._compare_says(window, f"no curve of {comparison.name}: {exc}")
+            return
         try:
             # The same pixels as the profile itself (analysis.area_mask: a
             # rectangle's every touched pixel, an ellipse's or polygon's
@@ -1386,10 +1473,12 @@ class LiveProfilesMixin:
             logger.exception("Could not update the Z-profile comparison")
             window.clear_comparison_profile()
             return
-        window.set_comparison_profile(
-            profile,
+        self._set_comparison_curve(
+            window,
             comparison.stack.z_coords,
-            label=f"{comparison.name} {label}",
+            attrs_unit(comparison.stack.data_array.coords["z"].attrs),
+            lambda x: window.set_comparison_profile(profile, x, label=f"{comparison.name} {label}"),
+            comparison,
         )
 
     def update_line_profile_comparison(self) -> None:
@@ -1406,7 +1495,13 @@ class LiveProfilesMixin:
         comparison = self._compared_item(window)
         line_points = window.line_points()
         if comparison is None or line_points is None:
+            self._no_comparison(window, comparison)
+            return
+        try:
+            start_xy, end_xy = points_in_units(line_points, self._place_units(window), comparison.stack)
+        except ValueError as exc:
             window.clear_comparison_profile()
+            self._compare_says(window, f"no curve of {comparison.name}: {exc}")
             return
         # The layer number of the profile itself, whichever image is in front.
         parameters = (window._analysis_metadata or {}).get("parameters") or {}
@@ -1414,7 +1509,6 @@ class LiveProfilesMixin:
             max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
         )
         try:
-            start_xy, end_xy = line_points
             sample = sample_line_profile_from_points(
                 self._values_stack(comparison),
                 frame_index,
@@ -1429,10 +1523,12 @@ class LiveProfilesMixin:
             logger.exception("Could not update the line-profile comparison")
             window.clear_comparison_profile()
             return
-        window.set_comparison_profile(
+        self._set_comparison_curve(
+            window,
             sample.distance,
-            sample.profile,
-            label=f"{comparison.name} signal",
+            comparison.stack.distance_units(start_xy, end_xy).strip(),
+            lambda x: window.set_comparison_profile(x, sample.profile, label=f"{comparison.name} signal"),
+            comparison,
         )
 
     def update_xps_profile_comparison(
@@ -1450,7 +1546,15 @@ class LiveProfilesMixin:
         scale = window.xps_scale()
         line_points = window.line_points()
         if comparison is None or line_points is None or scale is None:
+            self._no_comparison(window, comparison)
+            return
+        try:
+            start_xy, end_xy, low_ke_xy, high_ke_xy = points_in_units(
+                (*line_points, scale.low_ke_xy, scale.high_ke_xy), self._place_units(window), comparison.stack
+            )
+        except ValueError as exc:
             window.clear_comparison_profile()
+            self._compare_says(window, f"no curve of {comparison.name}: {exc}")
             return
         # The layer number of the profile itself, whichever image is in front.
         parameters = (window._analysis_metadata or {}).get("parameters") or {}
@@ -1458,14 +1562,13 @@ class LiveProfilesMixin:
             max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
         )
         try:
-            start_xy, end_xy = line_points
             sample = sample_xps_profile_from_points(
                 self._values_stack(comparison),
                 frame_index,
                 start_xy,
                 end_xy,
                 width_px=window.profile_width(),
-                scale=scale,
+                scale=replace(scale, low_ke_xy=low_ke_xy, high_ke_xy=high_ke_xy),
             )
             energy, _mode, scale = self._xps_display_axis(
                 window,
@@ -1484,6 +1587,8 @@ class LiveProfilesMixin:
             sample.profile,
             label=f"{comparison.name} signal",
         )
+        place = missing_place_unit(self._place_units(window), comparison.stack)
+        self._compare_says(window, f"{comparison.name}: {place}" if place else "")
 
     def save_z_profile_parameters(self) -> None:
         window = self.z_profile_window
@@ -1495,6 +1600,7 @@ class LiveProfilesMixin:
             # The area as drawn: a circle came back as its bounding rectangle.
             "geometry": deepcopy(window.selection_geometry())
             or {"type": "rectangle", "bounds": tuple(float(value) for value in window._roi)},
+            "axis_units": self._place_units(window),
             "statistic": str(
                 self.processing.cmb_zprofile_stat.currentData() or "mean"
             ),
@@ -1516,19 +1622,38 @@ class LiveProfilesMixin:
             display.slider.setValue(int(params["frame_index"]))
         return display
 
+    def _preset_place(self, convert, place, params: dict, display):
+        """A saved area or line (``convert``: geometry_in_units or
+        points_in_units) on the image of ``display``; None, said in the
+        status bar, where its units cannot be converted into the image's."""
+        item, _window = self._target_for_id(display.item_id)
+        try:
+            return convert(place, params.get("axis_units"), item.stack)
+        except ValueError as exc:
+            self.notify(f"Saved parameters not restored on {item.name}: {exc}.")
+            return None
+
+    def _say_restored(self, text: str, params: dict, display) -> None:
+        item, _window = self._target_for_id(display.item_id)
+        note = missing_place_unit(params.get("axis_units"), item.stack)
+        self.statusBar().showMessage(f"{text} {item.name}: {note}." if note else text)
+
     def restore_z_profile_parameters(self) -> None:
         params = self._saved_z_profile_parameters
         display = self._active_display_for_presets(params)
         if display is None:
             return
-        display.viewer.set_selection_geometry(params["geometry"])
+        geometry = self._preset_place(geometry_in_units, params["geometry"], params, display)
+        if geometry is None:
+            return
+        display.viewer.set_selection_geometry(geometry)
         index = self.processing.cmb_zprofile_stat.findData(
             params.get("statistic", "mean")
         )
         if index >= 0:
             self.processing.cmb_zprofile_stat.setCurrentIndex(index)
         self.plot_z_profile(show_errors=False)
-        self.statusBar().showMessage("Restored z-profile parameters.")
+        self._say_restored("Restored z-profile parameters.", params, display)
 
     def save_line_profile_parameters(self) -> None:
         window = self.line_profile_window
@@ -1545,6 +1670,7 @@ class LiveProfilesMixin:
                 tuple(float(value) for value in start_xy),
                 tuple(float(value) for value in end_xy),
             ),
+            "axis_units": self._place_units(window),
             "profile_width": int(window._profile_width),
             "frame_index": int(display.current_index),
         }
@@ -1555,10 +1681,13 @@ class LiveProfilesMixin:
         display = self._active_display_for_presets(params)
         if display is None:
             return
+        line_points = self._preset_place(points_in_units, params["line_points"], params, display)
+        if line_points is None:
+            return
         self.line_profile_width = int(params.get("profile_width", 1))
-        self._put_profile_line(display, params["line_points"], self.line_profile_width)
+        self._put_profile_line(display, line_points, self.line_profile_width)
         self.plot_line_profile(show_errors=False, source_display=display)
-        self.statusBar().showMessage("Restored line-profile parameters.")
+        self._say_restored("Restored line-profile parameters.", params, display)
 
     def save_xps_profile_parameters(
         self,
@@ -1582,6 +1711,7 @@ class LiveProfilesMixin:
                 tuple(float(value) for value in start_xy),
                 tuple(float(value) for value in end_xy),
             ),
+            "axis_units": self._place_units(window),
             "profile_width": int(window._profile_width),
             "frame_index": int(display.current_index),
             "settings": window.xps_settings(),
@@ -1618,7 +1748,14 @@ class LiveProfilesMixin:
         item, display = context
         if item.stack is None:
             return
-        start_xy, end_xy = params["line_points"]
+        scale = params.get("scale")
+        points = list(params["line_points"])
+        if isinstance(scale, dict):
+            points += [scale.get(key, (0.0, 0.0)) for key in ("low_ke_xy", "high_ke_xy")]
+        points = self._preset_place(points_in_units, points, params, display)
+        if points is None:
+            return
+        start_xy, end_xy = points[:2]
         display.viewer._set_line_roi_points(
             QPointF(float(start_xy[0]), float(start_xy[1])),
             QPointF(float(end_xy[0]), float(end_xy[1])),
@@ -1694,10 +1831,8 @@ class LiveProfilesMixin:
                 )
                 if index >= 0:
                     window.cmb_energy_mode.setCurrentIndex(index)
-        scale = params.get("scale")
         if isinstance(scale, dict):
-            low_ke_xy = scale.get("low_ke_xy", (0.0, 0.0))
-            high_ke_xy = scale.get("high_ke_xy", (0.0, 0.0))
+            low_ke_xy, high_ke_xy = points[2:]
             window.set_xps_scale(low_ke_xy, high_ke_xy)
             display.viewer.show_xps_scale_guides(
                 low_ke_xy,
@@ -1710,9 +1845,7 @@ class LiveProfilesMixin:
             bring_to_front=False,
             source_display=display,
         )
-        self.statusBar().showMessage(
-            "Restored XPS-profile parameters on the active dataset."
-        )
+        self._say_restored("Restored XPS-profile parameters on the active dataset.", params, display)
 
     def xps_profiles_from_saved_settings(
         self,
@@ -1784,8 +1917,13 @@ class LiveProfilesMixin:
                 f"Made {len(saved_ids)} XPS profile(s). Skipped:\n"
                 + "\n".join(skipped),
             )
+        notes = [
+            f" {item.name}: {note}."
+            for item in images
+            if (note := missing_place_unit(params.get("axis_units"), item.stack))
+        ]
         self.statusBar().showMessage(
-            f"Made {len(saved_ids)} XPS profile(s) from saved settings."
+            f"Made {len(saved_ids)} XPS profile(s) from saved settings." + "".join(notes)
         )
         return saved_ids
 
@@ -1816,9 +1954,15 @@ class LiveProfilesMixin:
         missing = [key.replace("_", " ") for key, value in values.items() if value is None]
         if missing:
             raise ValueError("no " + ", ".join(missing))
-        (start_xy, end_xy) = params["line_points"]
-        start_xy = tuple(float(value) for value in start_xy)
-        end_xy = tuple(float(value) for value in end_xy)
+        scale_points = params["scale"]
+        start_xy, end_xy, low_ke_xy, high_ke_xy = (
+            tuple(float(value) for value in point)
+            for point in points_in_units(
+                (*params["line_points"], scale_points["low_ke_xy"], scale_points["high_ke_xy"]),
+                params.get("axis_units"),
+                item.stack,
+            )
+        )
         # The image reaches half a pixel beyond its first and last pixel
         # centres, and so may a line drawn on it.
         x_low, x_high = self._pixel_edge_range(item.stack.x_coords)
@@ -1826,10 +1970,9 @@ class LiveProfilesMixin:
         for x, y in (start_xy, end_xy):
             if not (x_low <= x <= x_high and y_low <= y <= y_high):
                 raise ValueError("the saved line lies outside this image")
-        scale_points = params["scale"]
         scale = XPSScale(
-            low_ke_xy=tuple(float(value) for value in scale_points["low_ke_xy"]),
-            high_ke_xy=tuple(float(value) for value in scale_points["high_ke_xy"]),
+            low_ke_xy=low_ke_xy,
+            high_ke_xy=high_ke_xy,
             start_voltage=float(values["start_voltage"]),
             energy_per_pixel=float(values["energy_per_pixel"]),
             photon_energy=float(values["photon_energy"]),
@@ -1978,6 +2121,20 @@ class LiveProfilesMixin:
         self._refresh_profile_comparisons(item_ids)
         self._refresh_profile_overviews(item_ids)
 
+    def _follows(self, window, item: ExperimentItem) -> bool:
+        """Whether an open z or t profile is of ``item``. When its area goes
+        off the image (moved there, or by Rotate axes) it gets no values, NaN,
+        as the profile of a line there: it showed, and saved, the old curve."""
+        return (
+            window is not None
+            and self._keep_in_layout(window)
+            and self._profile_window_source_id(window) == item.item_id
+        )
+
+    def _say_area_off_image(self, window, name: str) -> None:
+        if np.isfinite(window._y).any():  # once, not at every move
+            self.statusBar().showMessage(f"The area of the {name} is off the image.")
+
     def plot_z_profile(
         self,
         *,
@@ -2015,8 +2172,12 @@ class LiveProfilesMixin:
         try:
             geometry = display.viewer.selection_geometry()
             mask = display.viewer.selection_mask()
-            if geometry is None or not np.any(mask):
+            if geometry is None or not (
+                np.any(mask) or (not show_errors and self._follows(self.z_profile_window, item))
+            ):
                 raise ValueError("The active selection contains no pixels.")
+            if not np.any(mask):
+                self._say_area_off_image(self.z_profile_window, "z-profile")
             selected = np.asarray(self._values_stack(item, display).data)[:, mask]
             mode = str(
                 self.processing.cmb_zprofile_stat.currentData() or "mean"
@@ -3610,7 +3771,8 @@ class LiveProfilesMixin:
                 )
             return
         region = self._selection_region(
-            item, display, "t profile", quiet=not show_errors
+            item, display, "t profile", quiet=not show_errors,
+            off_image=not show_errors and self._follows(self.t_profile_window, item),
         )
         if region is None:
             return
@@ -3618,9 +3780,13 @@ class LiveProfilesMixin:
         full = item.full_stack
         layer = int(display.current_index)
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
-        values = chunk_ops.t_profile(
-            full, mask, layer, statistic=mode, part=self._shown_part(item, display)
-        )
+        if np.any(mask):
+            values = chunk_ops.t_profile(
+                full, mask, layer, statistic=mode, part=self._shown_part(item, display)
+            )
+        else:
+            self._say_area_off_image(self.t_profile_window, "t profile")
+            values = np.full(full.n_chunks, np.nan)
         if mode == "mean":
             y_label, statistic, export_name = "Mean value", "mean value", "mean_value"
         else:

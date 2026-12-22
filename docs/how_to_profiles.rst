@@ -98,7 +98,9 @@ right-click **XPS profiles from saved settings**: each image gets its own
 ``<name>_xps`` profile, with its own start voltage, photon energy, energy per
 pixel and work function when its metadata has them. **Presets > Restore saved
 parameters** does the same for the active image; on the image they were saved
-from, values you had typed come back.
+from, values you had typed come back. The line is kept with the unit of its
+image: an image in nm takes a line drawn in µm at the same place, one in
+pixels is refused, and one without a unit takes the line by its numbers.
 
 Measuring distances in profile graphs
 -------------------------------------

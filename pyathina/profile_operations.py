@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina.formatting import unlike_units_text
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.info_cursor import from_view, log_axes, to_view
 from pyathina.plot_marquee import install_marquee
@@ -435,6 +436,19 @@ def aligned_profile_values(x, profile_x, profile_y) -> np.ndarray:
     source_x, inverse, counts = np.unique(profile_x[placed], return_inverse=True, return_counts=True)
     source_y = np.bincount(inverse, weights=profile_y[placed], minlength=source_x.size) / counts
     return np.interp(x, source_x, source_y, left=np.nan, right=np.nan)
+
+
+def on_same_points(x, own_x) -> np.ndarray:
+    """``x``, converted from another unit, exactly at the values of ``own_x``
+    it equals up to rounding: the last point of w2 came out 1e-16 short of
+    w1's, whose value was NaN then (aligned_profile_values)."""
+    points = np.unique(own_x[np.isfinite(own_x)])
+    if points.size < 2:
+        return x
+    after = np.clip(np.searchsorted(points, x), 1, points.size - 1)
+    low, high = points[after - 1], points[after]
+    nearest = np.where(np.abs(x - low) < np.abs(high - x), low, high)
+    return np.where(np.abs(nearest - x) <= 1e-12 * np.abs(points).max(), nearest, x)
 
 
 def _loess_smooth(
@@ -1188,8 +1202,23 @@ class ProfileOperationsBar(QWidget):
                     np.asarray(profile_x, dtype=np.float64),
                     np.asarray(profile_y, dtype=np.float64),
                 )
-                for label, profile_x, profile_y in extra_profiles
+                for label, profile_x, profile_y, *_unlike in extra_profiles
             ],
+        )
+
+    def _unlike_units(self) -> list[tuple[str, str] | None]:
+        """For w2 and on: the units of a curve that is in another quantity
+        than the graph (its own, the graph's), else None."""
+        extra_profiles = self.data_provider()[2] if self.data_provider is not None else []
+        return [entry[3] if len(entry) > 3 else None for entry in extra_profiles]
+
+    def _refuse_unlike(self, variable: str, label: str, units: tuple[str, str]) -> None:
+        QMessageBox.warning(
+            self,
+            f"Cannot use {variable}",
+            f"{label}: {unlike_units_text(*units)}. The two curves cannot be put "
+            "together point by point. Where only the unit is wrong, correct it "
+            "with Set dataset scaling in the Data Browser.",
         )
 
     def set_extra_profile_labels(self, labels: list[str]) -> None:
@@ -1244,10 +1273,17 @@ class ProfileOperationsBar(QWidget):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         aligned_profiles = {}
+        line_labels = {}
+        unlike_units = self._unlike_units()
         for index, (label, profile_x, profile_y) in enumerate(
             extra_profiles,
             start=2,
         ):
+            if unlike_units[index - 2] is not None:
+                if re.search(rf"\bw{index}\b", dialog.expression()):
+                    self._refuse_unlike(f"w{index}", label, unlike_units[index - 2])
+                    return
+                continue
             finite = np.isfinite(profile_x) & np.isfinite(profile_y)
             if np.count_nonzero(finite) < 2:
                 QMessageBox.warning(
@@ -1257,6 +1293,7 @@ class ProfileOperationsBar(QWidget):
                 )
                 return
             aligned_profiles[f"w{index}"] = aligned_profile_values(x, profile_x, profile_y)
+            line_labels[f"w{index}"] = label
         try:
             result = evaluate_profile_expression(
                 dialog.expression(),
@@ -1282,13 +1319,7 @@ class ProfileOperationsBar(QWidget):
                 "operation": "expression",
                 "expression": dialog.expression(),
                 "variables": ["w1", *aligned_profiles],
-                "line_labels": {
-                    variable: label
-                    for variable, (label, _, _) in zip(
-                        aligned_profiles,
-                        extra_profiles,
-                    )
-                },
+                "line_labels": line_labels,
             },
         )
 
@@ -1517,6 +1548,10 @@ class ProfileOperationsBar(QWidget):
                 "Drag a saved profile from the Data Browser onto the graph "
                 "first; it becomes w2.",
             )
+            return
+        units = self._unlike_units()[0]
+        if units is not None:
+            self._refuse_unlike("w2", extra_profiles[0][0], units)
             return
         self._show_formula_dialog(expression="w1 / w2", name="norm_profile")
 

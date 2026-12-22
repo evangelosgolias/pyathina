@@ -250,6 +250,7 @@ class SavedProfilesMixin:
                 )
             ),
             annotation_visible=self._profile_mark_shown(item),
+            x_unit=self._profile_x_unit(profile),
             parent=self,
         )
         display_id = self.saved_profile_registry.register(

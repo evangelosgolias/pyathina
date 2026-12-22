@@ -7,9 +7,10 @@ from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QApplication, QMenu
 
 from pyathina.figure_clipboard import make_copy_figure_button
+from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
 from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after
 from pyathina.plot_defaults import plot_defaults
-from pyathina.profile_operations import profile_curve_color
+from pyathina.profile_operations import on_same_points, profile_curve_color
 from pyathina.profile_style import (
     ProfileCurveStyle,
     ProfileStylePanel,
@@ -168,8 +169,12 @@ class ProfileGraphMixin(OwnTitle):
             _x, values = imaginary.getData()
             if values is not None:
                 columns.append((f"{labels[1]} (imaginary)", np.asarray(values) * scales[1]))
-        for name, other_x, other_y in extra:
-            columns += [(f"{name} {labels[0]}", np.asarray(other_x) * scales[0]), (str(name), np.asarray(other_y) * scales[1])]
+        for name, other_x, other_y, *unlike in extra:
+            if unlike:  # not on this graph's axis: its own numbers and unit
+                columns.append((f"{name} x ({unlike[0][0]})", np.asarray(other_x)))
+            else:
+                columns.append((f"{name} {labels[0]}", np.asarray(other_x) * scales[0]))
+            columns.append((str(name), np.asarray(other_y) * scales[1]))
         rows = ["\t".join(name.replace("\t", " ") for name, _values in columns)]
         for index in range(max((values.size for _name, values in columns), default=0)):
             rows.append(
@@ -415,11 +420,15 @@ class ProfileGraphMixin(OwnTitle):
             dtype=np.float64,
         )
         curve = getattr(self, "comparison_curve", None)
+        unlike = getattr(self, "_comparison_unlike", None)
+        if getattr(self, "_z_display_scale", None) is not None and x_values.size == self._x.size:
+            unlike = None  # layer by layer on the scale set by hand
         return {
             "name": getattr(self, "_comparison_label", "comparison dataset"),
             "x": x_values,
             "y": y_values,
             "curve": curve,
+            "unlike": unlike,
         }
 
     def _first_added_number(self) -> int:
@@ -428,20 +437,64 @@ class ProfileGraphMixin(OwnTitle):
         return 2 if self._profile_graph_comparison_entry() is None else 3
 
     def _profile_graph_operation_data(self, x_values, y_values):
+        """x and y of w1 and, for w2 and on, (name, x, y); a fourth entry,
+        the curve's unit and the graph's, where its x is in another quantity
+        than the graph's, so that the two cannot be put together."""
         extra_profiles = []
         comparison = self._profile_graph_comparison_entry()
-        if comparison is not None:
-            extra_profiles.append(
-                (comparison["name"], comparison["x"], comparison["y"])
-            )
-        extra_profiles.extend(
-            (entry["name"], entry["x"], entry["y"])
-            for entry in self._dropped_profiles
-        )
+        for entry in ([] if comparison is None else [comparison]) + self._dropped_profiles:
+            x = entry["x"]
+            if entry.get("converted"):
+                x = on_same_points(x, x_values)
+            unlike = entry.get("unlike")
+            extra_profiles.append((entry["name"], x, entry["y"], *([unlike] if unlike else [])))
         return x_values, y_values, extra_profiles
 
-    def add_dropped_profile(self, item_id: str, name: str, x, y) -> None:
-        x_values = np.asarray(x, dtype=np.float64)
+    def own_x_unit(self) -> str:
+        """The unit of the numbers of this graph's own curve."""
+        result = (getattr(self, "_analysis_metadata", None) or {}).get("result") or {}
+        for key in ("distance_axis_attrs", "z_axis_attrs", "t_axis_attrs"):
+            if key in result:
+                return attrs_unit(result[key])
+        return axis_unit(getattr(self, "_x_label", "")).strip()
+
+    def _shown_x_unit(self) -> str:
+        """The unit its x axis shows."""
+        return self.own_x_unit()
+
+    def _x_on_own_axis(self, x, unit: str, calibrated: bool):
+        """x values of another curve, in ``unit``, as this graph's own curve
+        counts them; None where that unit cannot be converted.
+        ``calibrated``: in the unit of a scale set by hand."""
+        return in_units(x, unit, self.own_x_unit())
+
+    def _place_added_curve(self, entry: dict) -> None:
+        unit, x = entry["unit"], entry["given_x"]
+        placed = x if unit is None else self._x_on_own_axis(x, unit, entry["calibrated"])
+        shown = self._shown_x_unit()
+        # Without a unit on either axis: by the numbers, in calculations too.
+        entry["unlike"] = (unit, shown) if placed is None and not (no_unit(unit) or no_unit(shown)) else None
+        entry["x"] = x if placed is None else placed
+        entry["converted"] = entry["x"] is not x and in_units(x, unit, shown) is not x
+
+    def _place_added_curves(self) -> None:
+        """This graph's own axis got another unit or scale: the added curves
+        go where it has their x values."""
+        for entry in self._dropped_profiles:
+            was = entry["x"]
+            self._place_added_curve(entry)
+            if not np.array_equal(entry["x"], was, equal_nan=True):
+                entry["curve"].setData(entry["x"], entry["y"])
+
+    def add_dropped_profile(
+        self, item_id: str, name: str, x, y, *, unit: str | None = None, calibrated: bool = False
+    ) -> None:
+        """Another curve on this graph. Its x values are in ``unit`` (None:
+        in the graph's own) and are drawn, and used in w1/w2, as the graph's
+        axis counts them."""
+        place = {"given_x": np.asarray(x, dtype=np.float64), "unit": unit, "calibrated": calibrated}
+        self._place_added_curve(place)
+        x_values = place["x"]
         y_values = np.asarray(y, dtype=np.float64)
         original_name = str(name)
         duplicate_count = sum(
@@ -468,7 +521,7 @@ class ProfileGraphMixin(OwnTitle):
                 "item_id": str(item_id),
                 "name": display_name,
                 "original_name": original_name,
-                "x": x_values,
+                **place,
                 "y": y_values,
                 "curve": curve,
                 "color": color,
@@ -483,9 +536,11 @@ class ProfileGraphMixin(OwnTitle):
         self._refresh_profile_legend()
         self._profile_graph_update_extra_labels()
 
-    def update_dropped_profile(self, item_id: str, name: str, x, y) -> None:
-        """The added curves of one dataset take its values (and name) as
-        they are now."""
+    def update_dropped_profile(
+        self, item_id: str, name: str, x, y, *, unit: str | None = None, calibrated: bool = False
+    ) -> None:
+        """The added curves of one dataset take its values, unit (and name)
+        as they are now."""
         x_values = np.asarray(x, dtype=np.float64)
         y_values = np.asarray(y, dtype=np.float64)
         for entry in self._dropped_profiles:
@@ -493,8 +548,9 @@ class ProfileGraphMixin(OwnTitle):
                 continue
             if str(entry.get("original_name", entry["name"])) != str(name):
                 entry["name"] = entry["original_name"] = str(name)
-            entry["x"], entry["y"] = x_values, y_values
-            entry["curve"].setData(x_values, y_values)
+            entry.update(given_x=x_values, y=y_values, unit=unit, calibrated=calibrated)
+            self._place_added_curve(entry)
+            entry["curve"].setData(entry["x"], y_values)
         self._refresh_profile_legend()
         self._profile_graph_update_extra_labels()
 

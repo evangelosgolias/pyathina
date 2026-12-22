@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
 from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
-from pyathina.formatting import axis_unit, compact_number
+from pyathina.formatting import axis_unit, compact_number, in_units
 from pyathina.ui_features import CompactDoubleSpinBox
 from pyathina.viewer import LinkedCrosshairLine
 from pyathina.profile_operations import (
@@ -727,6 +727,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             bottom.setScale(1.0)
         self.plot_widget.setLabel("bottom", label)
         self.plot_widget.setLabel("left", "Signal")
+        self._place_added_curves()
         self._info_cursor_traces_changed()  # it reads this axis
         self._refresh_scale_hint()
 
@@ -735,6 +736,22 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
 
     def calibration_unit(self) -> str:
         return self._calibration_unit
+
+    def _x_on_own_axis(self, x, unit: str, calibrated: bool):
+        """A scaled line profile stays in its own units here and its axis'
+        numbers are scaled, so distances that are real lengths already, as
+        the scale's are, are divided by it."""
+        own = super()._x_on_own_axis(x, unit, calibrated)
+        if not self.is_calibrated():
+            return own
+        scaled = in_units(x, unit, self.calibration_unit())
+        same_unit = in_units(1.0, self.own_x_unit(), self.calibration_unit()) == 1.0
+        if scaled is None or (not calibrated and (own is x or same_unit)):
+            return own
+        return scaled / self.x_scale()
+
+    def _shown_x_unit(self) -> str:
+        return self.calibration_unit() if self.is_calibrated() else self.own_x_unit()
 
     def _calibrate_clicked(self) -> None:
         """Calibrate from this window's cursors, or reset if it was used."""

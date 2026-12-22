@@ -13,6 +13,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.experiment import ExperimentItem
+from pyathina.formatting import in_units, no_unit, one_unit_missing
 from pyathina.models import _coord_edges, _rounded_span
 from pyathina.models import ImageStack
 
@@ -279,6 +280,51 @@ def area_mask(geometry: dict, x_coords, y_coords) -> np.ndarray:
             previous = current
         return inside
     raise ValueError(f"Not an area: {kind!r}.")
+
+
+def points_in_units(points, axis_units: dict | None, stack: ImageStack):
+    """(x, y) points of an image with ``axis_units`` at the same place on the
+    axes of ``stack``. ValueError, in words, where a unit cannot be converted.
+    By their numbers where one of the two has no unit (missing_place_unit), and
+    for ``axis_units`` None: not known (kept by an earlier version)."""
+    if axis_units is None:
+        return points
+    placed = []
+    for axis, values in zip("xy", zip(*points)):
+        unit, wanted = str(axis_units.get(axis, "") or ""), stack.axis_units(axis)
+        converted = in_units(values, unit, wanted)
+        if converted is None:
+            if not (no_unit(unit) or no_unit(wanted)):
+                raise ValueError(f"the line or area is in {unit}, this image in {wanted}")
+            converted = values
+        placed.append([float(value) for value in converted])
+    return tuple(zip(*placed))
+
+
+def missing_place_unit(axis_units: dict | None, stack: ImageStack) -> str:
+    """For the user: a line or area taken by its numbers, since it or the
+    image has no unit; else ""."""
+    for axis in "xy" if axis_units is not None else "":
+        unit, wanted = str(axis_units.get(axis, "") or ""), stack.axis_units(axis)
+        if one_unit_missing(unit, wanted):
+            return (
+                f"the line or area has no unit; taken in this image's ({wanted})" if no_unit(unit)
+                else f"the line or area is in {unit}, this image has no unit; taken by its numbers"
+            )
+    return ""
+
+
+def geometry_in_units(geometry: dict, axis_units: dict | None, stack: ImageStack) -> dict:
+    """An area of ``area_mask`` as :func:`points_in_units`."""
+    if "bounds" in geometry:
+        x, y, width, height = geometry["bounds"]
+        (x, y), (width, height) = points_in_units(((x, y), (width, height)), axis_units, stack)
+        return {**geometry, "bounds": (x, y, width, height)}
+    if "points" in geometry:
+        return {**geometry, "points": points_in_units(geometry["points"], axis_units, stack)}
+    if "point" in geometry:
+        return {**geometry, "point": points_in_units((geometry["point"],), axis_units, stack)[0]}
+    return geometry
 
 
 def analysis_metadata(

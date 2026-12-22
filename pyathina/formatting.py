@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from typing import Any
 
 import numpy as np
@@ -52,6 +53,69 @@ def parse_finite(text: str) -> float | None:
     except ValueError:
         return None
     return number if math.isfinite(number) else None
+
+
+def attrs_unit(attrs: dict) -> str:
+    """The unit of an axis from its attributes; imported data can have it in
+    the name only."""
+    return str(attrs.get("units") or "").strip() or axis_unit(attrs.get("long_name", "")).strip()
+
+
+# What the units of one quantity count, as powers of ten of its own unit
+# (m, eV, s), and other spellings of one unit; µ and Å as NFKC writes them.
+_UNITS = {
+    "pm": ("length", -12), "\u00c5": ("length", -10), "nm": ("length", -9),
+    "\u03bcm": ("length", -6), "um": ("length", -6), "mm": ("length", -3), "m": ("length", 0),
+    "meV": ("energy", -3), "mev": ("energy", -3), "eV": ("energy", 0), "ev": ("energy", 0),
+    "keV": ("energy", 3), "KeV": ("energy", 3), "kev": ("energy", 3),
+    "fs": ("time", -15), "ps": ("time", -12), "ns": ("time", -9),
+    "\u03bcs": ("time", -6), "us": ("time", -6), "ms": ("time", -3), "s": ("time", 0),
+    **dict.fromkeys(("px", "pixel", "pixels"), ("pixels", 0)),
+    **dict.fromkeys(("deg", "degree", "degrees", "°"), ("degrees", 0)),
+    **dict.fromkeys(("rad", "radian", "radians"), ("radians", 0)),
+}
+
+
+def in_units(values, unit: str, wanted: str):
+    """``values`` in ``unit`` as numbers of ``wanted``, by the exact power of
+    ten between two units of one quantity (nm and µm, meV and eV); the same
+    unit: ``values`` themselves. None where one is not to be had from the
+    other: µm and eV, px and µm, a unit and none."""
+    unit, wanted = (unicodedata.normalize("NFKC", str(text or "")).strip() for text in (unit, wanted))
+    if unit == wanted:
+        return values
+    quantity, power = _UNITS.get(unit, ("", 0))
+    other_quantity, other_power = _UNITS.get(wanted, ("", 0))
+    if not quantity or quantity != other_quantity:
+        return None
+    if power == other_power:
+        return values
+    values = np.asarray(values, dtype=np.float64)
+    # 0.001 is no exact number, 1000 is.
+    return values * 10.0 ** (power - other_power) if power > other_power else values / 10.0 ** (other_power - power)
+
+
+def no_unit(unit: str) -> bool:
+    """A blank unit, or the "index" of an axis that nobody gave one."""
+    return str(unit or "").strip().casefold() in {"", "index"}
+
+
+def one_unit_missing(unit: str, wanted: str) -> bool:
+    """One of two axes has a unit, the other none (spectra from text files
+    often have none): their numbers are taken as they are, and it is said."""
+    return no_unit(unit) != no_unit(wanted)
+
+
+def unlike_units_text(unit: str, wanted: str) -> str:
+    """Why a curve cannot be put on a graph's axis, for the user."""
+    return f"its x axis is in {unit}, the graph's in {wanted}"
+
+
+def missing_unit_text(unit: str, wanted: str) -> str:
+    """How a curve is put on a graph's axis where one of them has no unit."""
+    if no_unit(unit):
+        return f"its x axis has no unit; taken in the graph's ({wanted})"
+    return f"its x axis is in {unit}, the graph's has no unit; taken by its numbers"
 
 
 def parse_finite_range(

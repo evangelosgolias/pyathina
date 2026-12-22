@@ -43,6 +43,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         source_name: str,
         annotation_color: str = "#000000",
         annotation_visible: bool = False,
+        x_unit: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
@@ -51,6 +52,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._profile_name = str(name)
         self.profile_type = str(profile_type)  # e.g. "xps profile"
         self._x = np.asarray(x, dtype=np.float64).copy()
+        self._x_unit = str(x_unit)
         # Complex values (complex_data.CURVE_VIEWS): the window draws the
         # part chosen; tools take that part (the real part when both show).
         self._complex: np.ndarray | None = None
@@ -318,8 +320,14 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         if str(target_id) == "main":
             self._style_imaginary()
 
-    def set_profile(self, x, y, *, x_label: str | None = None) -> None:
+    def own_x_unit(self) -> str:
+        return self._x_unit
+
+    def set_profile(self, x, y, *, x_label: str | None = None, x_unit: str | None = None) -> None:
         self._x = np.asarray(x, dtype=np.float64).copy()
+        if x_unit is not None:
+            self._x_unit = str(x_unit)
+            self._place_added_curves()
         self._y = self._take_values(y)
         self.cmb_curve_view.setVisible(self._complex is not None)
         self.curve.setData(self._x, self._y)

@@ -56,6 +56,7 @@ from pyathina.app_lateral_size import LateralSizeMixin
 from pyathina.app_repeat_processing import RepeatProcessingMixin
 from pyathina.repeat_processing import history as operation_history
 from pyathina.file_formats import SPECTRUM_FILE_SUFFIXES
+from pyathina.formatting import axis_unit
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 from pyathina.region_operations import (
     format_region_statistics,
@@ -5441,12 +5442,14 @@ class MainWindow(
                     profile.coords[axis].values,
                     profile.values,
                     x_label=x_label,
+                    x_unit=self._profile_x_unit(profile),
                 )
             self._refresh_added_curves(item)
             self._refresh_data_editor(item)
             self._refresh_profile_overviews({item.item_id})
         self._refresh_browser(select_id=item.item_id)
-        self.statusBar().showMessage(f"Updated scaling for {item.name}")
+        notes = "".join(map(self._unlike_curves_note, self._graphs_with_curves_of(item.item_id)))
+        self.statusBar().showMessage(f"Updated scaling for {item.name}{notes}")
 
     def _drawing_to_new_axes(self, item_id: str, stack: ImageStack, old_xy, new_xy) -> None:
         """The x and y values of an image change from ``old_xy`` to
@@ -11411,8 +11414,15 @@ class MainWindow(
                 self.display_saved_profile(item)
             return
         x = np.asarray(profile.coords[profile.dims[0]].values, dtype=np.float64)
-        result = (get_analysis_metadata(item) or {}).get("result", {})
+        x_unit = self._profile_x_unit(profile)
+        record = get_analysis_metadata(item) or {}
+        result = record.get("result", {})
         x_label = str(result.get("x_label", self._profile_axis_label(profile)))
+        if x_unit and axis_unit(x_label).strip() not in ("", x_unit):
+            # Rescaled in the console (SetScale): its axis, and the record as
+            # after Set scaling, still named the old unit.
+            x_label = result["x_label"] = self._profile_axis_label(profile)
+            profile.attrs = {**profile.attrs, ANALYSIS_METADATA_KEY: record}
         for viewer in viewers:
             box = viewer.plot_widget.getPlotItem().getViewBox()
             (left, right), (bottom, top) = box.viewRange()
@@ -11425,7 +11435,7 @@ class MainWindow(
                 left <= float(old_x[seen].min()) and right >= float(old_x[seen].max())
                 and bottom <= float(old_y[seen].min()) and top >= float(old_y[seen].max())
             )
-            viewer.set_profile(x, profile.values, x_label=x_label)
+            viewer.set_profile(x, profile.values, x_label=x_label, x_unit=x_unit)
             viewer.set_profile_name(item.name)
             # The zoom of the user stays while it still shows points; a view
             # left to fit the data fits the new values (y stayed at -0.05 to
@@ -11450,21 +11460,35 @@ class MainWindow(
         self._refresh_added_curves(item)
         self._refresh_profile_overviews({item.item_id})
 
+    def _graphs_with_curves_of(self, item_id: str) -> list:
+        """The graphs with added curves whose own curve, or one of the added
+        ones, is of a dataset."""
+        return [
+            window
+            for window in QApplication.topLevelWidgets()
+            if getattr(window, "_dropped_profiles", None)
+            and (
+                item_id in (str(getattr(window, "item_id", "")), self._profile_window_source_id(window))
+                or any(entry["item_id"] == item_id for entry in window._dropped_profiles)
+            )
+        ]
+
     def _refresh_added_curves(self, item: ExperimentItem) -> None:
         """Curves of ``item`` added to other graphs take its values as they
         are now: w1 / w2 there divided by those of when it was added, under
         the dataset's name."""
         if item.profile is None or item.profile.ndim != 1:
             return
-        for window in QApplication.topLevelWidgets():
-            entries = getattr(window, "_dropped_profiles", None)
-            if not entries or not any(entry.get("item_id") == item.item_id for entry in entries):
+        for window in self._graphs_with_curves_of(item.item_id):
+            if not any(entry.get("item_id") == item.item_id for entry in window._dropped_profiles):
                 continue
+            x, x_unit = self._added_curve_x(item.profile)
             window.update_dropped_profile(
                 item.item_id,
                 self._profile_part_name(item),
-                self._dropped_profile_x(window, item.profile),
+                x,
                 self._profile_values(item),
+                **x_unit,
             )
             self._refresh_1d_operations_target(window)
 
@@ -13507,10 +13531,11 @@ class MainWindow(
         self.statusBar().showMessage(f"{title} of {item.name} as {saved.name}{angles}.")
 
     def _selection_region(
-        self, item: ExperimentItem, display, title: str, *, quiet: bool = False
+        self, item: ExperimentItem, display, title: str, *, quiet: bool = False, off_image: bool = False
     ):
         """(mask, geometry metadata, physical bounds) of the image window's
-        selection, or None (with a message unless ``quiet``)."""
+        selection, or None (with a message unless ``quiet``); of one without
+        pixels only where ``off_image`` allows it."""
         selection_type = display.viewer.active_selection_type()
         if selection_type not in {"point", "rectangle", "circle", "ellipse", "polygon"}:
             if not quiet:
@@ -13522,7 +13547,7 @@ class MainWindow(
             return None
         geometry = display.viewer.selection_geometry()
         mask = display.viewer.selection_mask()
-        if geometry is None or not np.any(mask):
+        if geometry is None or not (np.any(mask) or off_image):
             if not quiet:
                 QMessageBox.information(self, title, "The selection contains no pixels.")
             return None

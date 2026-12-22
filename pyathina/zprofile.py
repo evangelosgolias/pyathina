@@ -870,6 +870,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.plot_widget.setLabel("bottom", self._x_label)
         self._refresh_scale_hint()
         self.plot_widget.setLabel("left", self._y_label)
+        self._place_added_curves()
         self._z_display_scale = previous_scale
         if not same_basis and self._scale_kind is not None:
             self.reset_scale()  # of Measure

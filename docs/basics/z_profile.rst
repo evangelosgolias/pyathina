@@ -58,7 +58,11 @@ Good to know
   different features.
 * **Compare** overlays the profile of the same area in another dataset, given
   by its Data Browser path; it follows changes of that dataset. Drop saved
-  profiles from the Data Browser onto the graph to add more curves.
+  profiles from the Data Browser onto the graph to add more curves. Units of
+  one quantity (nm and µm, meV and eV) are converted, for Compare and for
+  dropped curves. A curve without a unit (from a text file, say) is taken in
+  the graph's, and the status bar says so. A curve in another quantity is
+  drawn by its numbers, and w1 / w2 with it is refused.
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
   normalize to one, maximum to one, normalise to a profile, custom formula).
 * Fitting, baselines, smoothing and normalization: **Process ▾**, or
