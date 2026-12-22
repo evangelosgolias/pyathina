@@ -584,8 +584,8 @@ class ImageWindowTests(MainWindowTestCase):
                 "ParticleAnalysisWindow": self.window.open_particle_analysis,
                 "PCABackgroundWindow": self.window.open_pca_background,
             }[opened]
-            with patch(f"pyathina.app.{opened}") as window, patch(
-                "pyathina.app.place_beside"
+            with patch(f"pyathina.app_image_tools.{opened}") as window, patch(
+                "pyathina.app_image_tools.place_beside"
             ):
                 window.return_value.is_running = False
                 command()
