@@ -394,7 +394,7 @@ class ComplexToolWindowTests(MainWindowTestCase):
         )
 
     def test_gaussian_filter_keeps_the_dataset_complex(self) -> None:
-        with patch("pyathina.app.ImageFilterDialog") as dialog_class:
+        with patch("pyathina.app_image_operations.ImageFilterDialog") as dialog_class:
             dialog = dialog_class.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.filter_method.return_value = "gaussian"
@@ -414,7 +414,7 @@ class ComplexToolWindowTests(MainWindowTestCase):
 
     def test_real_only_tools_make_a_new_dataset_of_the_part_shown(self) -> None:
         self.display.set_complex_view("phase")
-        with patch("pyathina.app.ThresholdDialog") as dialog_class:
+        with patch("pyathina.app_image_operations.ThresholdDialog") as dialog_class:
             dialog = dialog_class.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.threshold_method.return_value = "manual"
@@ -437,7 +437,7 @@ class ComplexToolWindowTests(MainWindowTestCase):
         self.assertIn(made.item_id, self.window.stack_display_windows)
 
     def test_median_filter_works_on_the_part_shown(self) -> None:
-        with patch("pyathina.app.ImageFilterDialog") as dialog_class:
+        with patch("pyathina.app_image_operations.ImageFilterDialog") as dialog_class:
             dialog = dialog_class.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.filter_method.return_value = "median"

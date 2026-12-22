@@ -18,7 +18,7 @@ from PyQt6.QtCore import QEventLoop, Qt, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QPushButton
 
-from pyathina import app as app_module
+from pyathina import app_image_operations
 from pyathina.background_run import GRACE_S, WorkProgressDialog, run_with_progress
 from pyathina.chunks import ChunkRunCancelled
 from pyathina.models import ImageStack
@@ -311,8 +311,8 @@ class ChunkRunWindowTests(MainWindowTestCase):
     def flip(self, acted: threading.Event) -> object:
         """Flip Stack on every chunk, each waiting for ``acted``; the
         warning shown."""
-        real = app_module.reverse_stack
-        with patch.object(app_module, "reverse_stack", waiting(acted, real)), \
+        real = app_image_operations.reverse_stack
+        with patch.object(app_image_operations, "reverse_stack", waiting(acted, real)), \
                 patch.object(QMessageBox, "warning") as warning:
             self.window.flip_active_stack()
         return warning
@@ -400,7 +400,7 @@ class ChunkRunWindowTests(MainWindowTestCase):
         # be lost with the stack it deletes.
         changed = self.changed()
         acted = during(lambda: self.window.experiment.update_stack(self.item_id, changed, whole=True))
-        with patch.object(app_module, "average_stack", waiting(acted, app_module.average_stack)), \
+        with patch.object(app_image_operations, "average_stack", waiting(acted, app_image_operations.average_stack)), \
                 patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
                 patch.object(QMessageBox, "warning") as warning:
             self.window.average_and_delete_active_stack()

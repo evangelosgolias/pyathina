@@ -892,7 +892,7 @@ class AppTests(MainWindowTestCase):
         np.testing.assert_allclose(data, factor * np.ones_like(signal))
         self.assertEqual((record["chunks"], record["reference"]["chunks"]), ("all", "all"))
         # By one layer of its own, each chunk takes its own layer.
-        with patch("pyathina.app.parse_reference_layers", return_value=0):
+        with patch("pyathina.app_image_operations.parse_reference_layers", return_value=0):
             data, _record = self._normalised(run, run, by_stack)
         np.testing.assert_allclose(data, signal / signal[:, :1])
         images = self._add(np.broadcast_to(factor, (3, 1, 5, 6)), "flat", chunk=1)

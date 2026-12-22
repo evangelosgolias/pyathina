@@ -584,7 +584,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertFalse(self.window.processing.btn_align.isEnabled())
 
         before_filter = interactive.result_stack().data.copy()
-        with patch("pyathina.app.ImageFilterDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.ImageFilterDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.filter_method.return_value = "gaussian"
@@ -1461,7 +1461,7 @@ class OperationsUITests(MainWindowTestCase):
         # The angle map filtered in place: its backup keeps the fit's values.
         self.window.display_experiment_item(angle_map.item_id)
         self.window._set_active_window(angle_map.item_id)
-        with patch("pyathina.app.ImageFilterDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.ImageFilterDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.filter_method.return_value = "median"
@@ -1982,7 +1982,7 @@ class OperationsUITests(MainWindowTestCase):
         item_id = self.window.add_stack_to_experiment(stack)
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
-        with patch("pyathina.app.BinningDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.BinningDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.factors.return_value = (1, 2, 2)
@@ -2005,7 +2005,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
 
-        with patch("pyathina.app.BinningDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.BinningDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.factors.return_value = (2, 3, 4)
@@ -2047,7 +2047,7 @@ class OperationsUITests(MainWindowTestCase):
         average = next(item for item in self.window.experiment.items() if item.kind == "average")
         np.testing.assert_allclose(average.stack.data, 90.0)
         self.assertIn("a map of angles: circular means over 180°", said(average))
-        with patch("pyathina.app.ImageFilterDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.ImageFilterDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.filter_method.return_value = "average"
@@ -2071,7 +2071,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
 
-        with patch("pyathina.app.ResamplingDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.ResamplingDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.target_shape.return_value = (3, 5, 7)
@@ -2112,7 +2112,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
 
-        with patch("pyathina.app.BackgroundRemovalDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.BackgroundRemovalDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.background_method.return_value = "surface"
@@ -2170,7 +2170,7 @@ class OperationsUITests(MainWindowTestCase):
         display.show_roi(True)
         display.viewer.set_roi(*roi_physical)
 
-        with patch("pyathina.app.BackgroundRemovalDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.BackgroundRemovalDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.background_method.return_value = "surface"
@@ -2211,7 +2211,7 @@ class OperationsUITests(MainWindowTestCase):
         display.set_frame(1)
         self.window._set_active_window(item_id)
 
-        with patch("pyathina.app.FlattenBackgroundDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.FlattenBackgroundDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.array_size.return_value = 3
@@ -2246,7 +2246,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
         with (
-            patch("pyathina.app.BackgroundRemovalDialog") as dialog_type,
+            patch("pyathina.app_image_operations.BackgroundRemovalDialog") as dialog_type,
             patch("PyQt6.QtWidgets.QMessageBox.information"),
         ):
             dialog = dialog_type.return_value
@@ -2359,7 +2359,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window._set_active_window(item_id)
 
         with (
-            patch("pyathina.app.BackgroundRemovalDialog") as dialog_type,
+            patch("pyathina.app_image_operations.BackgroundRemovalDialog") as dialog_type,
             patch("PyQt6.QtWidgets.QMessageBox.information"),
         ):
             dialog = dialog_type.return_value
@@ -2820,7 +2820,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
 
-        with patch("pyathina.app.ImageFilterDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.ImageFilterDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.filter_method.return_value = "gaussian"
@@ -2842,7 +2842,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual((record["operation"], record["method"], record["matrix_size"]), ("apply_image_filter", "gaussian", 3))
         self.assertNotIn("sigma", record)
 
-        with patch("pyathina.app.ThresholdDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.ThresholdDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.threshold_method.return_value = "manual"
@@ -2859,7 +2859,7 @@ class OperationsUITests(MainWindowTestCase):
         thresholded = self.window.experiment.get(item_id)
         self.assertEqual(float(np.nanmax(thresholded.stack.data)), 1.0)
 
-        with patch("pyathina.app.EdgeDetectionDialog") as dialog_type:
+        with patch("pyathina.app_image_operations.EdgeDetectionDialog") as dialog_type:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.edge_method.return_value = "sobel"
