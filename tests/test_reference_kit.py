@@ -33,7 +33,15 @@ class ReferenceKitTests(unittest.TestCase):
         # Made again from the seed: the frozen ones are what both programs read.
         made = kit.make_inputs()
         for name, array in self.inputs.items():
-            np.testing.assert_array_equal(made[name], array, err_msg=name)
+            with self.subTest(input=name):
+                if array.dtype.kind != "f":
+                    np.testing.assert_array_equal(made[name], array)
+                    continue
+                # Another processor's sin and exp may differ in the last digit.
+                room = 64 * np.finfo(array.dtype).eps
+                np.testing.assert_allclose(
+                    made[name], array, rtol=room, atol=room * np.abs(array).max()
+                )
 
     def test_every_result_is_the_frozen_one(self) -> None:
         self.assertEqual(sorted(self.athina), sorted(self.frozen))
@@ -41,9 +49,13 @@ class ReferenceKitTests(unittest.TestCase):
             with self.subTest(result=name):
                 found = np.asarray(self.athina[name])
                 self.assertEqual(found.shape, frozen.shape)
-                # Bit for bit on this machine; a little room for another
-                # numpy or BLAS (sums in another order).
-                np.testing.assert_allclose(found, frozen, rtol=1e-9, atol=1e-12, equal_nan=True)
+                # Bit for bit on the machine that froze them; a little room for
+                # another numpy or BLAS (sums in another order). The centre of
+                # the histogram is a fit that stops within about 1e-8: a change
+                # in the last digit of the pixels moves it by up to 8e-10
+                # (3.5e-10 on Windows), the same for every pixel.
+                atol = 1e-8 if name == "histogram_centre" else 1e-12
+                np.testing.assert_allclose(found, frozen, rtol=1e-9, atol=atol, equal_nan=True)
 
     def test_the_right_answers(self) -> None:
         rules = [rule for rule in self.rules if rule["against"] == "truth"]

@@ -3,6 +3,7 @@ to fail on 1.42.9 before its fix."""
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import unittest
 
@@ -30,6 +31,12 @@ def _stack(values: np.ndarray, name: str = "s") -> ImageStack:
         },
     )
     return ImageStack.from_xarray(array, name=name)
+
+
+# It writes the Igor files of a few tests; athina does not need it.
+needs_igorwriter = unittest.skipUnless(
+    importlib.util.find_spec("igorwriter"), "igorwriter is not installed"
+)
 
 
 class RobustPCABorderTests(unittest.TestCase):
@@ -497,6 +504,7 @@ class IgorFilesTests(unittest.TestCase):
         path.write_bytes(data)
         return path
 
+    @needs_igorwriter
     def test_an_image_keeps_its_data_units(self) -> None:
         # A map in degrees lost "deg" (1D waves kept it): no map of angles.
         import h5py
@@ -523,6 +531,7 @@ class IgorFilesTests(unittest.TestCase):
         [item] = load_h5xp_experiment(self.folder / "units.h5xp").items()
         self.assertEqual(item.full_stack.data_array.attrs.get("units"), "deg")
 
+    @needs_igorwriter
     def test_open_leaves_out_igors_packages_folder_as_for_h5xp(self) -> None:
         import struct
 
@@ -547,6 +556,7 @@ class IgorFilesTests(unittest.TestCase):
         self.assertEqual(sorted(item.name for item in load_pxp_experiment(path).items()), ["img", "wZLineProfileWave"])
         self.assertEqual([item.name for item in load_pxp_experiment(path, skip_packages=True).items()], ["img"])
 
+    @needs_igorwriter
     def test_scaled_layers_without_units_are_no_layer_numbers(self) -> None:
         # SetScale/P z 700,0.5,"": read with units "index", so Make stack
         # numbered the layers and the energies were gone.

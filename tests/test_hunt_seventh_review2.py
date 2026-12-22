@@ -3,6 +3,7 @@ failed on the fixes alone."""
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import struct
 import tempfile
@@ -27,6 +28,12 @@ from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
 
 install_cast_guard()  # as the app does
+
+
+# It writes the Igor files of a few tests; athina does not need it.
+needs_igorwriter = unittest.skipUnless(
+    importlib.util.find_spec("igorwriter"), "igorwriter is not installed"
+)
 
 
 class ConsoleTests(unittest.TestCase):
@@ -78,6 +85,7 @@ class AddTests(unittest.TestCase):
 
 
 class PackagesTests(unittest.TestCase):
+    @needs_igorwriter
     def test_text_waves_of_packages_are_not_counted_when_it_is_left_out(self) -> None:
         import igorwriter
 
