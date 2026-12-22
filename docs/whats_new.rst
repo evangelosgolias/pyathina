@@ -26,6 +26,8 @@ Quitting athina with ⌘Q, from the Dock or by logging out:
   open, athina went on running with that dialog alone.
 * After **Cancel**, tables of **Edit data** stay open too, also at New and
   Open.
+* athina asks before it quits while files are still being downloaded from a
+  cloud drive, as it does for other work in the background.
 
 Files that a cloud drive such as OneDrive keeps online only are downloaded in
 the background before athina reads them. Some were read too early, or not

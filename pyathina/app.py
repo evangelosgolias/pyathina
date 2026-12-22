@@ -2173,9 +2173,9 @@ class MainWindow(
             )
             event.ignore()
             return
-        # Fit maps, moment maps, a reference fit… still working: quitting
-        # dropped their results without a word.
-        running = list(self._background_calls)  # taken out when each ends
+        # Fit maps, moment maps, a reference fit, a download… still working:
+        # quitting dropped their results without a word.
+        running = [*self._background_calls, *self._downloads]  # till each ends
         if running and not self._suppress_close_save_prompt:
             answer = QMessageBox.question(
                 self,

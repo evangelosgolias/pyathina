@@ -320,13 +320,15 @@ class QuitWhileWorkRunsTests(unittest.TestCase):
 
         window = MainWindow()
         self.addCleanup(window.deleteLater)
-        window._background_calls.append(MagicMock())
-        event = QCloseEvent()
-        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as asked:
-            window.closeEvent(event)
-        asked.assert_called_once()
-        self.assertFalse(event.isAccepted())
-        window._background_calls.clear()
+        # A download from a cloud drive is background work too.
+        for work in (window._background_calls, window._downloads):
+            work.append(MagicMock())
+            event = QCloseEvent()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as asked:
+                window.closeEvent(event)
+            asked.assert_called_once()
+            self.assertFalse(event.isAccepted())
+            work.clear()
         window._suppress_close_save_prompt = True
         window.close()
 
