@@ -574,7 +574,7 @@ class ImageWindowTests(MainWindowTestCase):
         second.viewer.set_rectangle_roi(QRectF(2.0, 2.0, 3.0, 3.0))
         self.window._set_active_window(item_id, second)
 
-        with patch("pyathina.app.DatasetImageExportDialog") as dialog:
+        with patch("pyathina.app_export.DatasetImageExportDialog") as dialog:
             self.window.export_image_dialog()
         self.assertEqual(dialog.call_args.kwargs["current_index"], 2)
         self.window.open_fft_filter()

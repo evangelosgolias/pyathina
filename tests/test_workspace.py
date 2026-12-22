@@ -471,7 +471,7 @@ class WorkspaceTests(MainWindowTestCase):
                 300,
             )
             with patch(
-                "pyathina.app.DatasetImageExportDialog",
+                "pyathina.app_export.DatasetImageExportDialog",
                 return_value=image_dialog,
             ):
                 self.assertTrue(self.window.export_image_dialog())

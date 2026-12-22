@@ -338,7 +338,7 @@ class ExportImageCommandTests(MainWindowTestCase):
             dialog = MagicMock()
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.export_settings.return_value = (path, "TIFF", "image", 300)
-            with patch("pyathina.app.DatasetImageExportDialog", return_value=dialog) as made:
+            with patch("pyathina.app_export.DatasetImageExportDialog", return_value=dialog) as made:
                 self.assertTrue(self.window.export_image_dialog())
             self.assertEqual(made.call_args.kwargs["complex_part"], "imaginary part")
             np.testing.assert_array_equal(tifffile.imread(path), values[0].imag)
