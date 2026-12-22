@@ -87,6 +87,35 @@ class ProfileSamplingTests(unittest.TestCase):
                     # No step of the energies is skipped.
                     self.assertLessEqual(abs(y1 - y0) / (way.size - 1), 0.25)
 
+    def test_a_slanted_line_across_axes_of_different_units_is_measured_in_pixels(self) -> None:
+        # A band map: 0.5 deg and 0.05 eV per pixel. The slanted line spans
+        # 40 x 20 pixels, 44.72 px; hypot(20 deg, 1 eV) has no unit and
+        # changed 50x with the energy in meV. Level and upright lines keep
+        # the unit of their axis.
+        for energy_unit, factor in (("eV", 1.0), ("meV", 1000.0)):
+            y = np.linspace(-1.0, 0.0, 21) * factor
+            array = xr.DataArray(
+                np.zeros((1, 21, 41)),
+                dims=("z", "y", "x"),
+                coords={
+                    "z": [0.0],
+                    "y": ("y", y, {"units": energy_unit}),
+                    "x": ("x", np.linspace(-10.0, 10.0, 41), {"units": "deg"}),
+                },
+            )
+            stack = ImageStack.from_xarray(array, name="band")
+            with self.subTest(energy_unit=energy_unit):
+                start, end = (-10.0, y[0]), (10.0, y[-1])
+                sample = sample_line_profile_from_points(stack, 0, start, end, width_px=1)
+                np.testing.assert_allclose(sample.distance, np.linspace(0.0, np.hypot(40.0, 20.0), 46))
+                self.assertEqual(stack.distance_label(start, end), "distance (px)")
+                level = sample_line_profile_from_points(stack, 0, (-10.0, y[10]), (10.0, y[10]), width_px=1)
+                self.assertAlmostEqual(level.distance[-1], 20.0)
+                self.assertEqual(stack.distance_label((-10.0, y[10]), (10.0, y[10])), "distance (deg)")
+                upright = sample_line_profile_from_points(stack, 0, (0.0, y[0]), (0.0, y[-1]), width_px=1)
+                self.assertAlmostEqual(upright.distance[-1], 1.0 * factor)
+                self.assertEqual(stack.distance_units((0.0, y[0]), (0.0, y[-1])), energy_unit)
+
     def test_even_axes_are_sampled_evenly_in_pixels(self) -> None:
         single = np.arange(0.0, 50.0, 0.1, dtype=np.float32)  # not exact
         for y in (np.arange(5.0), 3.0 - 0.5 * np.arange(5.0), single):

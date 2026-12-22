@@ -2251,9 +2251,9 @@ class LiveProfilesMixin:
                 "source_analysis": "plane_profile",
             },
             result={
-                "x_label": item.stack.distance_label(),
+                "x_label": item.stack.distance_label(sample.start_xy, sample.end_xy),
                 "y_label": "Signal",
-                "distance_axis_attrs": self._distance_axis_attrs(item),
+                "distance_axis_attrs": self._distance_axis_attrs(item, sample.start_xy, sample.end_xy),
                 "frame_axis_attrs": dict(
                     item.stack.data_array.coords["z"].attrs
                 ),
@@ -2285,7 +2285,7 @@ class LiveProfilesMixin:
             stack_name=item.name,
             line_points=(sample.start_xy, sample.end_xy),
             profile_width=width,
-            x_label=item.stack.distance_label(),
+            x_label=item.stack.distance_label(sample.start_xy, sample.end_xy),
             source_name=display._source_name or display.usual_title,
             analysis_metadata=metadata,
         )
@@ -2399,9 +2399,9 @@ class LiveProfilesMixin:
                 **self._part_details(item, display),
             },
             result={
-                "x_label": item.stack.distance_label(),
+                "x_label": item.stack.distance_label(sample.start_xy, sample.end_xy),
                 "y_label": "Signal",
-                "distance_axis_attrs": self._distance_axis_attrs(item),
+                "distance_axis_attrs": self._distance_axis_attrs(item, sample.start_xy, sample.end_xy),
                 "frame_axis_attrs": dict(
                     item.stack.data_array.coords["z"].attrs
                 ),
@@ -2422,7 +2422,7 @@ class LiveProfilesMixin:
             stack_name=self._part_name(item, display),
             line_points=(sample.start_xy, sample.end_xy),
             profile_width=width,
-            x_label=item.stack.distance_label(),
+            x_label=item.stack.distance_label(sample.start_xy, sample.end_xy),
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
         )
@@ -2751,7 +2751,7 @@ class LiveProfilesMixin:
             )
             values = self._values_stack(item, display)
             period = sampled_angle_period(values, values.data)
-            _, slice_image = line_slice_from_stack(
+            distance_px, slice_image = line_slice_from_stack(
                 values.data,
                 start_px,
                 end_px,
@@ -2763,6 +2763,7 @@ class LiveProfilesMixin:
                 start_xy,
                 end_xy,
                 slice_image.shape[1],
+                distance_px,
             )
         except Exception as exc:
             logger.log(logging.ERROR if show_errors else logging.DEBUG, "Z-slice failed", exc_info=True)
@@ -2797,9 +2798,9 @@ class LiveProfilesMixin:
                 **self._part_details(item, display),
             },
             result={
-                "x_label": item.stack.distance_label(),
+                "x_label": item.stack.distance_label(start_xy, end_xy),
                 "y_label": item.stack.axis_label("z"),
-                "distance_axis_attrs": self._distance_axis_attrs(item),
+                "distance_axis_attrs": self._distance_axis_attrs(item, start_xy, end_xy),
                 "z_axis_attrs": dict(
                     item.stack.data_array.coords["z"].attrs
                 ),
@@ -2812,7 +2813,7 @@ class LiveProfilesMixin:
             stack_name=self._part_name(item, display),
             line_points=(start_xy, end_xy),
             profile_width=width,
-            x_label=item.stack.distance_label(),
+            x_label=item.stack.distance_label(start_xy, end_xy),
             y_label=item.stack.axis_label("z"),
             source_name=item.original_stack.name,
             analysis_metadata=metadata,

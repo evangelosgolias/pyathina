@@ -1095,15 +1095,26 @@ def frequency_axis(values, size: int) -> np.ndarray:
     return np.fft.fftshift(np.fft.fftfreq(int(size), d=signed_axis_step(values)))
 
 
+def frequency_units(values, units: str, axis: str) -> str:
+    """The unit of the frequencies of ``frequency_axis``: 1/(the axis
+    units). An axis without units is per pixel only when its step is 1;
+    a scaled one (Igor's SetScale with no unit) is per its own unit."""
+    units = str(units or "").strip()
+    if units:
+        return f"1/{units}"
+    if np.isclose(abs(signed_axis_step(values)), 1.0, rtol=1e-9, atol=0.0):
+        return "1/px"
+    return f"1/({axis} unit)"
+
+
 def _frequency_coordinate(coord: xr.DataArray, axis: str, size: int) -> xr.DataArray:
     """Spatial frequencies of an image axis, zero in the centre (as
     ``np.fft.fftshift``), in 1/(the axis units)."""
-    units = str(coord.attrs.get("units", "") or "").strip()
     return xr.DataArray(
         frequency_axis(coord.values, size),
         dims=(axis,),
         attrs={
-            "units": f"1/{units}" if units else "1/px",
+            "units": frequency_units(coord.values, coord.attrs.get("units", ""), axis),
             "long_name": f"k{axis}",
         },
     )

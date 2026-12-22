@@ -52,6 +52,10 @@ profile window starts with it on; **Preferences > Plots** can start it off
 Good to know
 ------------
 
+* The x axis is the distance along the line, in the unit of the image's x
+  and y. When they differ (a band map's deg and eV), a slanted line is
+  measured in pixels, ``distance (px)``, as in the :doc:`slice_viewer`; a
+  level or upright line in the unit of its own axis.
 * **⇧⌘C**, or **Copy values** in the graph's right-click menu, copies the
   numbers as text (tab-separated, every curve of the graph with its x), to
   paste into Igor or a spreadsheet. **Copy** and **⌘C** copy the picture.

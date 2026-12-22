@@ -601,6 +601,29 @@ class LiveProfileTests(MainWindowTestCase):
         self.assertEqual((color.red(), color.green(), color.blue()), (255, 0, 0))
         self.assertLess(color.alpha(), 255)
 
+    def test_slanted_lines_on_a_band_map_are_measured_in_pixels(self) -> None:
+        # 0.5 deg and 0.05 eV per pixel: the line spans 40 x 20 pixels.
+        stack = ImageStack(np.zeros((3, 21, 41)), name="band").with_linear_axis_ranges(
+            x_range=(-10.0, 10.0), y_range=(-1.0, 0.0), axis_units={"x": "deg", "y": "eV"}
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.viewer._set_line_roi_points(QPointF(-10.0, -1.0), QPointF(10.0, 0.0))
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        self.window.plot_line_profile()
+        self.window.plot_line_slice()
+        line_window = self.window.line_profile_window
+        plane_window = self.window.line_slice_window
+        self.assertAlmostEqual(line_window._x[-1], np.hypot(40.0, 20.0))
+        self.assertAlmostEqual(plane_window._distance[-1], np.hypot(40.0, 20.0))
+        for window in (line_window, plane_window):
+            result = window._analysis_metadata["result"]
+            self.assertEqual(result["x_label"], "distance (px)")
+            self.assertEqual(result["distance_axis_attrs"]["units"], "px")
+
     def test_moving_source_line_preserves_profiler_window_geometry(self) -> None:
         data = np.arange(3 * 12 * 14, dtype=np.float64).reshape(3, 12, 14)
         item_id = self.window.add_stack_to_experiment(
@@ -3091,6 +3114,10 @@ class LiveProfileTests(MainWindowTestCase):
         plane_item.stack.data_array.coords["x"].attrs["units"] = "µm"
         self.assertEqual(plane_item.stack.distance_label(), "distance")
         self.assertEqual(self.window._distance_axis_attrs(plane_item)["units"], "")
+        # A slanted line's length there is in pixels.
+        self.assertEqual(
+            self.window._distance_axis_attrs(plane_item, (0.0, 0.0), (1.0, 1.0))["units"], "px"
+        )
         plane_item.stack.data_array.coords["y"].attrs["units"] = "µm"
         self.assertEqual(plane_item.stack.distance_label(), "distance (µm)")
 

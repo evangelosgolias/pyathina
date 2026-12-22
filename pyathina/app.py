@@ -12113,8 +12113,8 @@ class MainWindow(
         return low - margin, high + margin
 
     @staticmethod
-    def _distance_axis_attrs(item: ExperimentItem) -> dict:
-        return {"long_name": "distance", "units": item.stack.distance_units()}
+    def _distance_axis_attrs(item: ExperimentItem, start_xy=None, end_xy=None) -> dict:
+        return {"long_name": "distance", "units": item.stack.distance_units(start_xy, end_xy)}
 
     # ------------------------------------------------ marquee / ROI menus
     def _install_region_menus(self, window, item_id: str) -> None:

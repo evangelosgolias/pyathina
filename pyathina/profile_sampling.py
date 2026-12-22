@@ -102,7 +102,7 @@ def sample_line_profile_from_points(
     end = tuple(float(value) for value in end_xy)
     start_px, end_px = stack.physical_line_to_pixel(start, end)
     period = sampled_angle_period(stack, stack.data[index])
-    _distance_px, profile = line_profile_from_image(
+    distance_px, profile = line_profile_from_image(
         stack.data[index],
         start_px,
         end_px,
@@ -111,7 +111,7 @@ def sample_line_profile_from_points(
         samples=None if even_in_pixels else stack.line_samples_px(start, end),
         period=period,
     )
-    distance = stack.line_distance_axis(start, end, profile.size)
+    distance = stack.line_distance_axis(start, end, profile.size, distance_px)
     return LineProfileSample(
         distance=np.asarray(distance, dtype=np.float64),
         profile=np.asarray(profile, dtype=np.float64),

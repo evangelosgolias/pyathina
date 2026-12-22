@@ -664,15 +664,34 @@ class ImageStack:
         unit = self.axis_units(axis)
         return f"{base} ({unit})" if unit else base
 
-    def distance_units(self) -> str:
+    def distance_units(self, start_xy=None, end_xy=None) -> str:
         """The unit of distances on the images: that of x and y, or none when
-        they differ (a plane profile's µm and eV)."""
-        x_unit = self.axis_units("x")
-        return x_unit if x_unit == self.axis_units("y") else ""
+        they differ (a plane profile's µm and eV). Along a line from
+        ``start_xy`` to ``end_xy`` on such axes: that of the axis a level or
+        upright line runs along, px for a slanted one (line_in_pixels)."""
+        x_unit, y_unit = self.axis_units("x"), self.axis_units("y")
+        if x_unit == y_unit:
+            return x_unit
+        if start_xy is None or end_xy is None:
+            return ""
+        if self.line_in_pixels(start_xy, end_xy):
+            return "px"
+        (x0, y0), (x1, y1) = start_xy, end_xy
+        if y0 == y1 and x0 != x1:
+            return x_unit
+        return y_unit if x0 == x1 and y0 != y1 else ""
 
-    def distance_label(self) -> str:
-        unit = self.distance_units()
+    def distance_label(self, start_xy=None, end_xy=None) -> str:
+        unit = self.distance_units(start_xy, end_xy)
         return f"distance ({unit})" if unit else "distance"
+
+    def line_in_pixels(self, start_xy, end_xy) -> bool:
+        """Whether the length of a line is counted in pixels: a slanted line
+        across axes of different units (a band map's deg and eV), where
+        hypot(Δdeg, ΔeV) would change with the unit of either axis. The
+        Slice viewer counts these in pixels too."""
+        (x0, y0), (x1, y1) = start_xy, end_xy
+        return self.axis_units("x") != self.axis_units("y") and x0 != x1 and y0 != y1
 
     def axis_edges(self, axis: str) -> np.ndarray:
         """Return pixel-edge coordinates inferred from coordinate centers."""
@@ -808,7 +827,16 @@ class ImageStack:
         start_xy: tuple[float, float],
         end_xy: tuple[float, float],
         n_samples: int,
+        distance_px=None,
     ) -> np.ndarray:
+        """The distances of the samples of a line from its start, in the
+        axes' units; in pixels (``distance_px``, as the sampling gave them)
+        where line_in_pixels."""
+        if self.line_in_pixels(start_xy, end_xy):
+            if distance_px is None:
+                (px0, py0), (px1, py1) = self.physical_line_to_pixel(start_xy, end_xy)
+                distance_px = np.linspace(0.0, np.hypot(px1 - px0, py1 - py0), int(n_samples))
+            return np.asarray(distance_px, dtype=np.float64)
         x0, y0 = start_xy
         x1, y1 = end_xy
         length = float(np.hypot(x1 - x0, y1 - y0))

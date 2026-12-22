@@ -68,6 +68,19 @@ class FFTFilterValueTests(unittest.TestCase):
                 self.assertLess(float(np.nanstd(filtered)), 0.5)
 
 
+    def test_frequency_labels_say_per_pixel_only_for_pixel_axes(self) -> None:
+        # x: steps of 0.2 without a unit (Igor's SetScale with ""), per x
+        # unit; y: 0, 1, 2 ... without a unit, per pixel.
+        stack = self._stack(np.arange(64.0))
+        for axis in ("x", "y"):
+            stack.data_array.coords[axis].attrs["units"] = ""
+        editor = FFTFilterWindow("source", stack)
+        self.addCleanup(editor.close)
+        self.assertEqual(editor._frequency_label("x"), "kx (1/(x unit))")
+        self.assertEqual(editor._frequency_label("y"), "ky (cycles/pixel)")
+        self.assertAlmostEqual(float(editor._frequency_x.min()), -0.5 / 0.2)
+
+
 class FFTShapeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

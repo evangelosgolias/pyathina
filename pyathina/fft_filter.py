@@ -19,7 +19,11 @@ from PyQt6.QtWidgets import (
 
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
-from pyathina.image_operations import frequency_axis, select_stack_layers
+from pyathina.image_operations import (
+    frequency_axis,
+    frequency_units,
+    select_stack_layers,
+)
 from pyathina.models import ImageStack
 from pyathina.viewer import (
     FiniteLevelsImageItem,
@@ -318,7 +322,10 @@ class FFTFilterWindow(QMainWindow):
 
     def _frequency_label(self, axis: str) -> str:
         units = self.stack.axis_units(axis).strip()
-        return f"k{axis} (1/{units})" if units else f"k{axis} (cycles/pixel)"
+        values = self.stack.x_coords if axis == "x" else self.stack.y_coords
+        if not units and frequency_units(values, "", axis) == "1/px":
+            return f"k{axis} (cycles/pixel)"
+        return f"k{axis} ({frequency_units(values, units, axis)})"
 
     def mask_effect(self) -> str:
         return str(self.cmb_effect.currentData())

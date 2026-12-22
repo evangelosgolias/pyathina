@@ -155,6 +155,28 @@ class ImageOperationTests(unittest.TestCase):
         self.assertEqual(attrs["signal_name"], "FFT magnitude")
         self.assertIn("pyathina_measurements", source.data_array.attrs)  # source unchanged
 
+    def test_fft_frequencies_of_scaled_axes_without_units_are_not_per_pixel(self):
+        # 8 cycles over 64 pixels of 0.05 (no unit, as Igor's SetScale with
+        # ""): 0.125 cycles/pixel, 2.5 per axis unit; the numbers are per
+        # axis unit, so is the label. y runs 63 ... 0: still per pixel.
+        image = np.cos(2 * np.pi * 8 * np.arange(64) / 64)[None, None, :] * np.ones((1, 64, 1))
+        source = ImageStack.from_xarray(
+            xr.DataArray(
+                image,
+                dims=("z", "y", "x"),
+                coords={
+                    "z": [0.0],
+                    "y": ("y", np.arange(63.0, -1.0, -1.0), {"units": ""}),
+                    "x": ("x", np.arange(64) * 0.05, {"units": ""}),
+                },
+            ),
+            name="img",
+        )
+        result = fft_magnitude_stack(source, source_name="img")
+        self.assertAlmostEqual(abs(result.x_coords[np.argmax(result.data[0, 32])]), 2.5)
+        self.assertEqual(result.axis_units("x"), "1/(x unit)")
+        self.assertEqual(result.axis_units("y"), "1/px")
+
     def test_resampling_uses_nonuniform_physical_coordinates(self):
         coordinates = np.array([0., 1., 10.])
         source = ImageStack.from_xarray(xr.DataArray(
