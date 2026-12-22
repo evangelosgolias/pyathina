@@ -7,6 +7,590 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* **athina's icon**, the owl with the name under it, has rounder brows and a
+  golden beak. As before, the standalone apps have it once they are downloaded
+  again: an update from inside athina leaves the app's own icon as it was.
+
+Fixed
+~~~~~
+
+A tenth search for bugs, this time from outside: experiments and settings of
+older versions, damaged and half-written files, names and numbers of other
+languages, work in the background while you go on, every command on every kind
+of data, long sessions, and numbers that can be worked out in two ways. Each
+fault was proved by running it; each fix has a test that failed before it and
+was reviewed by someone who had not written it.
+
+Numbers that came out wrong:
+
+* In an XPS profile window, **Measure > Calibrate** multiplied the energies
+  themselves: with the splitting of a doublet put right by 2 %, a line at 98
+  eV read 99.9 eV, while Save and Peak fitting kept the energies from before.
+  It now sets the energy per pixel (EPP) from the two cursors, and STV stays
+  at the middle of Low KE and High KE.
+* **Quantify** with the **Al Kα table** gave too much of gadolinium, cerium,
+  erbium and thulium when they were measured by Gd 4d (1.69 times too much),
+  Ce 4d (2.4 times), Er 4f or Tm 4f (1.8 times): the table had the sensitivity
+  factor of only one of the two lines of these levels. The missing four
+  factors are added, from Scofield's table. Yeh-Lindau was right.
+* **Quantify** counted a line twice when its fit had been saved twice (with
+  another background, say) and its Peak fitting window was closed: equal parts
+  of two elements became 67 to 33 %. It lists such a fit once, as it was saved
+  last; the lines of a survey spectrum, fitted one after the other in one
+  window, all count. It says so when one level of an element comes from
+  several fits.
+* Set scale in a z profile or t profile window moved the energies of a scan
+  with uneven steps (finer ones at the edge, say), also when OK was pressed
+  without a change: a peak at 708 eV went to 706.9 eV in the graph, in what
+  Save kept and in Peak fitting. Uneven points now keep their places, and OK
+  without a change changes nothing.
+* In a z profile with a scale of your own (Set scale), Compare paired the two
+  stacks layer by layer: the curve of a stack scanned the other way was drawn
+  mirrored, one that starts at another energy too far to the side, and w1/w2
+  divided those values (up to 8.6 where 1 was right). The compared energies
+  now move along with the graph's.
+* Compare in a line or XPS profile window took the layer of the same number:
+  of a stack scanned from 720 to 700 eV the one at 714 eV beside a line at 706
+  eV, and w1/w2 came out 4.3 where it was 1. It takes the layer of the same
+  energy now, as XMC(L)D does, and the legend names it.
+* **Normalise by line**, and **Calculate OD** with a stack as I₀, divided by a
+  reference recorded at other energies layer by layer without a word (0.78
+  where 0.90 was right, for a scan with as many points and half the step). It
+  is refused now, as an I₀ spectrum was, and a scan in the opposite direction
+  is turned round first. The manual said that Normalise by line divides image
+  lines; it divides each layer by one number.
+* **Calibrate energy…** in a z profile with a scale of its own (**Set
+  scale**), and **Every spectrum of its dataset** in Peak fitting opened from
+  one, worked the shift out on that scale and added it to the stack's own
+  energies: a line came to 708.5 eV in the stack where 710.5 was asked for,
+  and stayed at 710 on the graph. athina now says to take the scale off first
+  (**Set scale > Use source scale**), or to use **Data > Change Scaling…**.
+  The same command of a t profile whose chunks are energies added the shift to
+  the axis of the layers (times, say); it is off there now and says why.
+* **Compare** in an XPS profile drew the other image with the start voltage
+  and photon energy of the first, so that lines at the same energy did not lie
+  on each other. It now takes the ones recorded with that image; one you typed
+  in the window holds for both. On an image with pixels of another size (a
+  binned one) it also had wrong energies, and there as in a line profile it
+  averaged a wider or narrower strip of the sample.
+* XPS parameters used on an image with pixels of another size (**XPS profiles
+  from saved settings**, **Presets > Restore saved parameters** on a binned or
+  resampled copy) gave wrong energies: after Binning 2 x 2 the lines of a
+  spectrum came out half as far apart, and the strip took in twice the width,
+  in a line profile too. The energy per pixel and the width are now converted
+  to the image's own pixels, and an energy per pixel in the metadata follows
+  **Binning** and **Resampling**.
+* The XPS profile window opened with athina's own energy per pixel and work
+  function also where the image's metadata record them, so its energies
+  differed from those of XPS profiles from saved settings (0.89 instead of
+  1.60 eV between two lines). It opens with the recorded values now; one you
+  type instead stays.
+* On an axis called just "Energy (eV)" the Tougaard background of
+  **Background…** was always made for kinetic energies: for a spectrum over
+  binding energies it came from the wrong side, and the area of the line was
+  wrong. It takes the end of the curve with the higher background for the high
+  binding energies now. **Peak fitting** opens such a spectrum on binding
+  energies, as before, and says after a fit when they look like kinetic ones.
+* In **Peak fitting**, a template of your own saved from a spectrum in eV was
+  applied to one in keV (or meV) by its numbers, with lines at 708 keV; its
+  energies are now converted. A template made on a kinetic-energy axis is no
+  longer put on a binding-energy axis, nor the other way round: the window
+  says why.
+* **Calibrate > Every open fit** in Peak fitting moved spectra on a
+  kinetic-energy axis the same way as those on a binding-energy axis, and so
+  twice as far off as they were. They now move the other way (a line 0.6 eV
+  lower in binding energy is 0.6 eV higher in kinetic energy), and the status
+  bar says so.
+* **XMCD sum rules** opened on the image in front, with nothing selected, took
+  the second spectrum from the first stack of its size in the experiment: with
+  two scans in folders of their own, one of the other scan. It is looked for
+  in the same folder first. Where a list of datasets has a name twice (w1 and
+  w2 of XMC(L)D and the sum rules, I₀, RGB composite, arrow map, Quantify, the
+  Window menu and others), it shows the folder too: ``cp [scan1]``; before,
+  the two could not be told apart.
+* A **Color wheel** on a map of angles in radians (a phase extracted from
+  complex data, say) showed two flat halves instead of the image's colors. New
+  wheels are right on maps in degrees, radians and mrad; open one from before
+  with **Edit color wheel…** and press **OK** to put it right. The **Angle
+  histogram** takes the wheel's colors on such maps too.
+* Compare on a profile of complex data (ptychography) drew the magnitude of
+  the other dataset over the phase of the first, unless that dataset's own
+  window showed the phase too. It takes the same part of both now, and the
+  legend names the part.
+* Inspect XMLD fit with a turned copy of the angle map in front showed the fit
+  of another pixel than the one under cursor A (60° beside −75°), and Save
+  kept that one. The cursor goes to the fit's own angle map then.
+* **Inspect XMLD Fit** open while the fitted stack was cropped or got another
+  x or y scale showed, and saved, the fit of another pixel than the one under
+  cursor A.
+* Particle analysis with a Manual threshold left out the pixels exactly at it:
+  a mask or label image with the threshold at one of its values lost that
+  value (0 particles where there were two). They count now, as in Threshold
+  and Segment.
+* Sum chunks gave the sum of the other chunks where one of them is empty (the
+  corners a rotation leaves, say), a smaller number that looked like a value.
+  It leaves the pixel empty now; the manual lists how each average and sum
+  treats empty pixels.
+* The standard deviation of **Spacing** in the profile windows was that of a
+  whole population: too small by 29 % for two spacings and by 13 % for four.
+  It is now that of a sample, as **ROI stats** gives it, and so are those of
+  **Stats** in Interactive XMC(L)D and of the clusters in Spectral PCA. With
+  **Reciprocal** on, Spacing's average is now called the average of the
+  reciprocals, which it always was.
+* A curve on a binding-energy axis dropped onto a graph of kinetic energies,
+  or the other way round, was used in w1 / w2 by its numbers, as both are in
+  eV. The status bar now says that the two axes differ, and calculations with
+  such a curve are refused, as for curves in other units.
+* The results of **Normalise by image**, **by line** and **by stack** kept the
+  unit of the source ("A" beside a ratio). They have none now.
+* The areas in the table of **RGB composite > Overlap classes** were wrong for
+  images with an uneven axis (pixels of different widths): each class now adds
+  up the areas of its own pixels.
+* The photoionisation cross sections of V 3d and Ru 4d below 17.7 eV, Ne 2p
+  below 27.4 eV and Tl 4f between 150 and 157 eV were wrong (V 3d 233 000
+  Mbarn at 16.7 eV, where it is 4.6): the first value of these curves is wrong
+  in the published tables. They now begin at the next energy of the tables.
+* **Export CSV…** of the Arrow map has a new last column, the direction in
+  which each arrow is drawn on the image: the angle column is the map's own,
+  without **Offset** and **Anticlockwise**.
+* **Particle analysis** did not open ("Too many bins for data range") on an
+  array of islands of one size, and **Update** failed the same way: their
+  areas differ only in the last digits.
+
+Stacks, maps and commands:
+
+* Make stack forgot the unit of the values: a stack of XMLD angle maps, or of
+  other maps of angles, was averaged, binned, turned and filtered as plain
+  numbers (88° and −88°, which are 4° apart, gave 0° in place of 90°). A
+  stack, a saved plane profile and files loaded as one stack keep the unit
+  now; when the images have different ones, or XMLD angles are mixed with
+  other angles, the stack has none, and the status bar says why. Insert,
+  Append and Combine into 4D gave images of another unit that of the first
+  dataset; now the result has none, and it is said.
+* A drift correction by parts of a pixel (**Drift**, **Auto drift**, **Manual
+  drift**, **Apply saved**) interpolated the numbers of a map of angles, which
+  left a line of wrong angles along every border between −90° and 90° or −180°
+  and 180°. In a map with such borders each pixel gets its nearest pixel's
+  angle now, as with **Rotate image…**, and the status bar says so.
+* **Average Stack** and **Average and Delete Stack** of a stack with a layer
+  that has no values at all (the XMCD of two dark images, say) gave an empty
+  image, and the second deleted the stack for it. Such layers are left out now
+  and named in the status bar; when the average would have no value anywhere,
+  nothing is made or deleted.
+* **Insert before layer** and **Append to stack** left the values recorded for
+  each image (the exposure and start voltage of DAT files, the photon energy
+  an HDF5 import profile reads) as they were, so layers got those of other
+  images, and an XPS profile a wrong photon energy. Each layer has its own
+  now. Resampling along z, Rotate axes, Swap layers and chunks, Combine into
+  4D and Concatenate no longer keep such values for layers they do not belong
+  to, and Extract range, Flip and Remove take the values of HDF5 files along.
+* **Data > Concatenate…** of spectra or profiles saved in athina (Z, t and
+  line profiles, angle histograms), Redimension and Insert Points into an
+  image lost their axis: the image's rows ran 0, 1, 2… px, and the first
+  energy stood on its layer. The rows keep the energies and their unit now, as
+  those of waves made with Make do.
+* **Data > Split…** of an energy stack into its images (``SplitWave`` with
+  /SCL=1) put every image at z = 0, and **Concatenate…** of them numbered the
+  layers 0, 1, 2… Each image keeps the energy of its layer now.
+* **Rotate image…** by 90° and **Rotate (meta)** of an image of one row or one
+  column (a cut kept as an image) lost its pixels. Quarter turns keep them all
+  now; any other angle, which would leave none, is refused with a message.
+* A value typed in **Edit data**, then **Flip Stack**, then **Apply** and
+  "Overwrite" put every layer under another layer's energy. **Apply** says now
+  that the x, y or z values changed and writes nothing.
+* **Apply saved** pairs layers by their number, also when the two stacks were
+  scanned in opposite directions; the status bar says so then.
+* **Average Stack** is greyed out for a single image, where it did nothing.
+  The message of **Insert** and **Append** on 4D data names the menu that
+  extracts a chunk.
+
+Saving, opening and exporting:
+
+* When the disk failed while an experiment was being saved (a USB stick pulled
+  out, a network drive that went away, a disk that another program filled),
+  athina could end at once, and the unsaved work was lost. It now says what is
+  wrong, the file saved before stays whole, and the experiment can be saved
+  somewhere else.
+* With one experiment open on two computers (through a cloud drive or a
+  share), the one saved last replaced the other's work without a word. Save
+  now asks when another athina has saved the experiment since you opened it,
+  and suggests Save As….
+* After you renamed or moved the folder of an open experiment, Save made the
+  old folder again and put the experiment there, while the renamed folder kept
+  the version of before. athina says now that the folder is gone and asks
+  where to save.
+* Raw data could be written over in three ways: an experiment made with
+  "pyathina cli import" offered the raw file's own name in Export >
+  Image/stack; Save image in the Plane profile window replaced a raw file
+  picked in its dialog; and the tables saved as CSV (peak fits, sum rules,
+  particles and others) a spectrum loaded from a CSV file. athina refuses that
+  now, as the other exports do.
+* Saving onto a write-protected experiment (read-only, or Locked in the
+  Finder) replaced it without a word on the Mac and Linux, and on Windows
+  failed with a puzzling message and left a copy of the whole experiment
+  beside it at every try. athina now says that the file is write-protected and
+  offers Save As….
+* When one dataset of an experiment could not be read (a bad disk, a copy that
+  went wrong), the whole experiment did not open. File > Open Experiment… now
+  opens the others, as a new experiment that asks for a name when it is saved,
+  and lists what is missing. Browse, Load and Igor's .h5xp files leave out
+  only the damaged image too, and name it.
+* After a crash, athina offered an autosaved copy even when the experiment had
+  been saved since (after Later, or on another computer), without saying so:
+  recovering and saving it replaced the newer work. The question gives both
+  times now, and names the computer when the copy was made on another one.
+* When athina was stopped in the middle of saving (Force Quit, a power cut), a
+  hidden file as large as the experiment stayed beside it for good. The next
+  save of the experiment removes such files once they are a day old.
+* Export graphics said "Exported figure.pdf" for a PDF or SVG file that was
+  cut off because the disk or your quota was full, and the older figure of
+  that name was lost, in every format. The figure is now written whole, or
+  athina says why it could not be and leaves the older file as it was.
+* When File > Export > Image/stack… failed in the middle (a full disk, a
+  network drive that went away), the file exported earlier under that name was
+  lost. It stays as it was now, and no half-written file is left.
+* In Export > Image/stack and Export graphics, a name typed over the whole
+  path put the file into the folder athina was started from (the app's own
+  folder, or an error on the Mac), and later exports went there too. It goes
+  to the folder the dialog offered now; the status bar names the folder when
+  it is another.
+* Peak fitting offered its CSV file a name with a "|" in it, which Windows
+  refuses. For data from HDF5 files, which are named scan.h5:/entry/data, the
+  tables of Peak fitting, Sum rules, Particle analysis, Angle histogram and
+  Arrow map were all offered the last part of that name only. They get the
+  whole name now, in the folder of your last export, and a table that cannot
+  be written, because it is open in Excel or its folder is gone, says so
+  instead of "Unexpected error".
+* athina did not start ("Unexpected error") when the last folder of the Import
+  window could no longer be opened, a beamtime folder or a server that was out
+  of reach. In the same way Export > Image/stack, Graphics and Profile as TXT
+  opened no dialog, and Open Recent stayed empty. athina now starts elsewhere
+  and still remembers these folders; Open Recent forgets only experiments that
+  were deleted.
+* In an experiment made on Windows and opened on a Mac (or the other way
+  round), new profiles and other results recorded a source file that never
+  existed, such as "/C:\data\scan.tif". They record the file as the dataset
+  does now.
+* On Windows, "pyathina cli import" with its output sent to a file ended with
+  an error after it had saved the import, when a dataset's name held a letter
+  the computer's code page lacks (Δ, σ); "cli list" stopped at such a name.
+* On Linux, Save image in the Plane profile window wrote a PNG file without an
+  ending for a name with a dot in it (Co_778.9eV), also when TIFF or JPEG was
+  chosen.
+
+Files that are cut off, damaged or still being written:
+
+* A TIFF stack that was cut off (a copy that stopped, a full disk, a file
+  still being written) loaded as its first image alone, without a word. The
+  images that are whole load now, and the status bar says how many of them are
+  in the file; a stack made of several files refuses such a file and names it.
+* HDF5 files of a scan that was stopped, or still runs, gave zeros for every
+  image that was never recorded, and the transmission map of a ptychography
+  scan took such points for zero counts. They are left out now, and the status
+  bar says how many images are in the file. In a stack of several files with
+  numbered layers such a file is refused unless it is the last, as every image
+  after it would move up. The status bar also names the files a beamline's
+  master file needs that are not there: their images were zeros, or missing,
+  without a word.
+* An STXM energy stack (.hdr) with one image missing, as when OneDrive has not
+  brought all files yet, loaded only the images before it, without a word. All
+  that are there load now, at their own energies, and the status bar names the
+  missing one. A scan that still runs loads too while its newest image is
+  being written: that image is left out, and athina says so.
+* When one of many files could not be read (one still being written at the
+  beamline, say), Load added none of them, and the message did not say which
+  file it was. The others load now, and the status bar names the bad one and
+  why; Load as stack, Load files by name and Load ID… name it in their
+  message.
+* A text spectrum that was still being written, or cut off in copying, could
+  load with a wrong last value (0.7 for 0.786), without a word. When the last
+  line of a file has no end, the status bar says that it may be cut off.
+* Loading a SoftiMAX ptychography scan whose detector file was still being
+  written, or only partly copied, said that this file was not in the folder.
+  It says what is the matter now.
+* Igor waves (.ibw, .pxp) whose header is damaged could take gigabytes of
+  memory; they are refused at once. A packed experiment that was only partly
+  copied opened without a word about the waves that are missing.
+* The file list of the **Import** window showed the computer's top level
+  instead of a folder that had only just been made while athina was still
+  listing the one above it (at the start, or on a slow drive), and **Select
+  all** chose that.
+
+While athina works in the background:
+
+* When a drift correction or an XMLD fit ended while the experiment was being
+  saved, the corrected stack or the new maps were not in the file, but athina
+  showed no unsaved changes and closed without asking: the result was lost. It
+  now says that changes made while saving are not saved yet, and asks.
+* While a name was typed in its row of the Data Browser, the end of a drift
+  correction, a fit or a load closed the field: half the name was stored, and
+  the letters typed after it ran athina's one-key commands. A capital B
+  restored the backup of the active image, which undid the drift correction
+  that had just ended. The rows now wait until the name is typed.
+* A number typed in Quantify, in the arrow map or in the energies of a
+  reference fit just when a load, a fit or a drift correction ended was mixed
+  with the old one: 16.42 typed over a σ of 0.2216 became 0.221642, 16 over a
+  block of 4 pixels became 46. The same could happen to a slice typed in the
+  Slice viewer and to a value typed in Edit data when their dataset changed.
+  What is typed stays now.
+* Two clicks on Auto drift while athina was busy with something else could end
+  athina at once, with all unsaved work.
+* When there was no memory for the result of a drift correction of all chunks,
+  athina took it for still running: it could not be quit any more, New and
+  Open were refused and autosave stopped. The same is mended for Robust PCA
+  Background and for Save.
+* Data and maps landed in the folder that was the current one when a download
+  or a calculation in the background had ended, not in the one chosen when it
+  was started: with the folder of the next sample chosen meanwhile, the images
+  and maps of one sample were in the folder of another. An HDF5 file that
+  OneDrive or iCloud kept online only was read with the import profile active
+  after the download, so another dataset of the file could come in.
+* A box that comes up when work in the background has ended, such as the
+  question whether to apply implausible drift shifts, took the next key you
+  typed somewhere else as its answer: Return threw the drift correction away.
+  Keys do nothing in such a box until it has been on screen for a moment.
+* The window that says an update is installed, or offers one at start, took
+  the keyboard from where you were typing, and Return then pressed Restart now
+  or Update. It comes up beside your work now, and Return presses nothing in
+  it.
+* session.save() in a Jupyter notebook, while you moved a dataset into a new
+  folder, could write an experiment that athina could not open ("missing
+  parent folder"). A notebook that scaled the axes of an image twice could
+  leave what was drawn in a second window of the image at a wrong place.
+* Quitting while an update was being installed or while a cell was running in
+  the Jupyter kernel lost them without asking; it asks now, as for other work
+  in the background. New, Open and Revert ask while a cell is running: what it
+  adds from then on goes into the other experiment.
+* With the right-click menu of the Data Browser open while a load or a fit
+  ended, the entry chosen worked on the new dataset instead of the one that
+  was clicked.
+* XMLD maps that could not be saved when a fit ended (no memory) left some of
+  the maps, no message, and a task that "ran" for good; athina says so now.
+  The bar of drift correction no longer says "Aligning..." after Cancel in the
+  question about implausible shifts.
+
+Windows that did not follow their data:
+
+* An open Z-profile went on showing, and saving, the old values once a line
+  was drawn on the same image and the data were processed; a t profile, and a
+  line, plane or XPS profile after another line was begun, did the same. An
+  open profile now always follows its image, on the area or line it was
+  measured on until a new one is drawn, also after a space had hidden it or
+  one of two windows of the image was closed.
+* **Particle Analysis**, **Robust PCA Background** and **FFT Filtering** went
+  on with the old values when their image was processed while they were open,
+  and saved results of these as the image's: **Update**, **Run**, **Apply**
+  and **Save** take the values it has now. **Peak fitting**, **Baseline** and
+  **Background** keep the curve they were opened on, as a fit needs it, and
+  now say so when its dataset was changed since, also in the record of what
+  they save.
+* With "Use ROI" ticked, Drift took the whole image without a word when a line
+  had been drawn since (for a plane profile, say): it takes the rectangle off
+  the image. The ticks now go with the rectangle, and Drift and Auto drift
+  stop and say so when the box is ticked and the image shows no rectangle.
+* One spectrum dragged into or out of a folder of the Data Browser was not
+  noticed by the sets of spectra: Apply to all and Fit all went on with the
+  folder as it was before. The row of a single dataset that is moved now also
+  stands in its place at once.
+* With complex data, an open Z-profile or plane profile stayed of the part
+  shown before (the magnitude, say) when Show as was changed, beside a line
+  profile of the new one; all of them now follow at once.
+* An open t profile went on showing, and saving, the old values after all
+  chunks of its dataset but one had been removed. It closes then, and the
+  status bar says why.
+* With a line, plane or XPS profile open and its line hidden by a circle or
+  another area, a new Width was shown in the box and not used until the next
+  layer, and Reverse did nothing.
+* Show metadata went on showing the axes, operations and note of when its
+  window was opened, also when it was asked for again: the window now follows
+  the dataset. A note that is being typed in it is kept.
+* A Z or line profile measured in a second space went on belonging to the
+  space of the image before: it stood beside the wrong image there, and was
+  missing beside its own. It now moves to the space it is opened in, as every
+  window. Windows opened while Spaces shows the orphans are no longer gone
+  when the experiment is opened again.
+* A line or plane profile measured in the second window of an image came back
+  on the first one when the experiment was opened, and followed the layer
+  shown there.
+* After a saved plane profile was processed, a second mark lay on its image,
+  of its backup, and stayed there with On image off; Saved profiles listed the
+  backup too.
+* With a Z-profile open, athina asked to save the experiment after nothing but
+  a click on the image, or right after Open. Such a click also no longer takes
+  back the zoom of the Z-profile's graph.
+* The window of the Z profile was titled "Z profile (summed ROI intensity)"
+  also when it showed the mean. It says **Z profile (mean)** or **Z profile
+  (sum)** now, as the **Window** menu does, and follows a change.
+* After Drift had run with Whole pixels ticked, Allow rotation, Allow scale
+  and Allow skew could be ticked, without any effect, until another image came
+  to the front.
+* The Spaces panel went on naming a window that was closed as the top window,
+  and counting it among the orphans; a renamed one kept its old name there.
+* An experiment saved while the space of its active image was not shown came
+  back with another image active, and athina wanted to save it at once.
+
+Experiments and settings of older versions:
+
+* **Presets > Restore saved parameters** in an XPS profile window: parameters
+  that an older athina had saved on a stack whose layers have their own start
+  voltage (STV) or photon energy brought back those of the first layer, for
+  every layer, so the energies were off by the difference. The values recorded
+  for the layer shown are used again.
+* **Peak fitting**: a template of your own that an older athina had saved on a
+  spectrum over kinetic energy (an axis named ``KE``, say) set the **Axis**
+  back to Binding energy, without a word: the Shirley background came from the
+  wrong side and the areas were wrong, of a weak line beside a strong one by a
+  factor of two. The axis stays what its name says now.
+* **Apply saved** drift correction from a stack that an older athina had drift
+  corrected and then flipped (**Flip stack**) moved each layer by the shift of
+  another one; after **Remove image(s)** it was refused as having another
+  number of layers. Each layer gets its own shift now.
+* **Repeat Processing...**: a **Rotate image...** step that an older athina
+  (until 1.33) had made on an image with one axis running from high to low was
+  repeated the other way round, so the two images did not match. It is
+  repeated the way the first image was turned, and the list says so. A
+  **Rotate by FoVRot** of such an image was wrong at the time; it is not
+  repeated, and its tooltip says why.
+* **Repeat Processing...**: a **Gaussian** filter that an older athina (until
+  1.14.1) had made was repeated with another width, without a word, so an
+  image and its partner were smoothed differently. It is repeated as it was
+  made. For **Flatten background** with the Gaussian, made by athina 1.26 or
+  older, the list says that the width may differ.
+* New image windows opened with **Lock** ticked, in grey and without
+  histogram, whatever **Preferences > Display** said, when **Grab default**
+  had been used in athina 1.16.1 or older: the contrast of the first layer
+  stayed for all layers. They open as the Preferences say again.
+
+Names, numbers and units of other languages and programs:
+
+* Text files (spectra, and the references of the STXM fit) with numbers as
+  spreadsheets show them were read wrong: ``1.600`` beside ``708,0`` as 1.6,
+  Excel's ``"1,200.0"`` as two columns, and rows with ``1 600,0`` or a real
+  minus sign (as Numbers writes it in Swedish) were left out, so an edge could
+  be missing. They are read right now: ``1.600`` is 1600 where the other
+  numbers of its column say so, and the status bar says how it was read. A
+  column name with a comma in quotes no longer costs all columns their names
+  and units.
+* Reference spectra of the STXM fit and the I₀ of **Spectral PCA**: files of
+  Windows programs lost rows with ``1 600,0``, or their first row when the
+  file began with a byte order mark without column names; Excel's "Unicode
+  text" was refused.
+* Spectra on an axis named in German, Swedish or Greek (**Bindungsenergie**,
+  **Kinetisk energi**…), or **B.E.** or **K.E.**, are known as binding,
+  kinetic or photon energy, as those with English names are. **Background…**
+  had integrated a Tougaard background of such binding energies from the wrong
+  side, which changed the area of the lines.
+* Results named after phases such as α-Fe2O3 and γ-Fe2O3 lost the Greek
+  letter: the maps of the STXM reference fit, the curves of **Save fit** and
+  those of the 1D operations could not be told apart. They keep it now, as
+  letters like å and ö. The columns µ+ and µ− (or I+ and I-) of a text file
+  load as ``<file>_µ_plus`` and ``<file>_µ_minus``.
+* **Load files by name…** and **Load ID…** missed files with å, ö, é or ώ in
+  their name that had been renamed on a Mac (it stores such letters in two
+  parts): a stack could load without some of its layers. Datasets named after
+  such files were not found by the Data Browser's filter or in the console,
+  and could be there twice under what looked like one name.
+* In the console two datasets such as **XAS mu+** and **XAS mu-** had one
+  short name, ``XAS_mu``, which was always the first. The second is now
+  ``XAS_mu__2``; ``ls`` lists the short names, and they stay the same while
+  athina is open.
+* Names with ``<``, ``>`` or ``&``, such as **T<TN** or **<I> 300 K**, are
+  shown whole in the titles, legends and axes of graphs, in the panels and in
+  questions such as that of **Average and Delete Stack**. A name with ``<``
+  was cut there or left out.
+* **Copy table** of Atomic % writes numbers from 1000 on without a comma: in a
+  Swedish, German or Greek spreadsheet the area 18,519 became 18.519. Typed
+  with the thousands apart (1.234,5 or 1,234.5), a number is read right in the
+  cells of Atomic % and of **Edit data**.
+* **Custom coefficients** of the smoothing, and the angles listed for an XMLD
+  fit, take decimal commas when semicolons stand between the numbers (``0,5;
+  1; 0,5``). These had been read as five numbers.
+* The fields of **Set dataset scaling** and of the color wheel, and the slice
+  value of the Slice viewer, take a decimal comma (``0,05``), as the number
+  boxes do.
+* A unit typed on a Greek keyboard (μm) or as **um** is the same as the µm of
+  a file for **Apply View**, saved ROIs, the drift reference, linked views,
+  **Load as stack** and the lengths of lines: they had been refused, and a
+  slanted line was measured in pixels.
+* **⌘C** on a cell of **Edit data** copies its whole value (1234567.875). It
+  copied the seven digits shown (1234568), which were then stored where they
+  were pasted.
+* On Linux an experiment with a dataset from a file whose name is not UTF-8
+  (from an old disk) could not be saved at all, even after renaming the
+  dataset. It can now; the letter that cannot be read is � in the name.
+* In the console ``date()`` and ``time()`` give English names and **AM** or
+  **PM** on every computer, as Igor's own examples expect. On a German
+  computer the time had neither.
+* Names with ``&`` are whole in the menus **Curves**, **Templates** (Peak
+  fitting) and those of saved spectra and masks: **XAS&XMCD** was shown as
+  XASXMCD.
+* In the console a range with decimal commas, as in ``WaveStats/R=(0,5,2,5)``,
+  is an error. It gave the statistics of one point.
+* **Undo** in the console, of a line that changed a wave and then killed it,
+  brought the wave back changed.
+
+Keys and dialogs:
+
+* **Return** closed five dialogs as **Cancel** does, so a value typed and
+  confirmed with it did nothing: **Calibrate energy…**, **Convert Angles to
+  k…**, **Second Derivative and Curvature…**, **Fit maps…** and **Moment
+  maps…**. In **Clean Up Experiment…** it ticked all datasets again, also
+  those unticked to be kept; it presses **Proceed** now, which asks first. In
+  the search field of **Show metadata** it saved the note.
+* Letters typed over a cell of **Edit data** (``nan``), into an open list or
+  menu, or to jump to a file in the **Import** window ran the one-letter
+  commands: they averaged the image in front, or opened **Remove Background**.
+  They go where they are typed now.
+* In **HDF5 Import Profile** the **Preview** said that an axis was used when
+  its path held a map of positions or text; loaded, the axis was numbered. It
+  says so now.
+* The numbers in the table of **Particle Analysis** could be typed over,
+  without any effect on **Save map** or **Export CSV**. They are to be read
+  now; ⌘C copies a cell as before.
+
+Speed and memory:
+
+* The memory of closed images, and of an experiment closed by New or Open, is
+  given back at once. It stayed taken for many minutes of work, and for good
+  while athina was idle, so a few large stacks one after the other could fill
+  the computer.
+* After New or Open the profile windows, the console and the notebooks of the
+  experiment before stayed in memory, unseen, and so did the XPS profile
+  window of every image closed: athina grew over the day, and changing between
+  light and dark took longer and longer.
+* Every Calculate, Second Derivative, Convert Angles to k, Domain Polar Plot,
+  Combine as Complex and every dialog of the Data menu, cancelled or not, kept
+  its stacks, or the whole experiment, in memory until athina was quit, also
+  after they were removed or another experiment was opened.
+* The console's Undo kept ten copies of a wave, whatever its size, and one
+  more for every pass of a loop: a loop over a stack of 1 GB could fill the
+  computer. It keeps one per command line now, and fewer than ten lines when
+  their waves take more than a quarter of the computer's memory. The copies of
+  a dataset removed in the Data Browser go with it.
+* A loop in the console that makes many waves froze athina, as the Data
+  Browser was made anew after each one: 400 waves took 12 s, and a minute
+  beside 900 datasets. It is refreshed once now, at the end of the line.
+* Appending many profiles to a graph froze athina: 200 curves took 19 s, 400
+  two minutes, as the legend was made anew after each of them. It takes a
+  second now, and so does removing their datasets.
+* Auto drift searches for its regions in the background, with a progress
+  window and Cancel. athina stood still during it: 7 s for images of 1024 x
+  1024 pixels, 26 s for 2048 x 2048.
+* Window > Background Tasks scrolls and shows the newest task on top. After
+  some twenty tasks it was taller than the screen, and the running one below
+  its edge.
+* On a small screen, such as a laptop's at 150 %, the Data Browser opened
+  taller than the screen, with the status bar below the edge. It opens no
+  taller than there is room now.
+* A fit in **Peak fitting** with a Doniach–Šunjić line that does not suit the
+  curve could freeze the window for minutes. It takes seconds now.
+
 1.50.0 — 22 December 2026
 -------------------------
 
