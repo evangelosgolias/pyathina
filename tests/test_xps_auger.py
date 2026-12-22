@@ -76,5 +76,60 @@ class AugerScaleTests(unittest.TestCase):
                         self.assertTrue(line.note)
 
 
+class AugerReviewCorrectionsTests(unittest.TestCase):
+    def test_an_auger_line_needs_a_hole_deeper_than_its_kinetic_energy(self) -> None:
+        # LG4X's Au "NOO" line at 239 eV cannot start from 4f (84 eV): it needs
+        # a 4d hole (4d5/2 ~335 eV), so 300 eV photons do not excite it.
+        gold = auger("Au", "NOO (AES)")
+        self.assertGreater(gold.initial_binding_energy_ev, gold.kinetic_energy_ev)
+        self.assertIsNone(shown(gold, photon=300.0))
+        self.assertIsNotNone(shown(gold, photon=400.0))
+        # Ce NOO (82 eV) starts from 4d (109 eV), not 4f (0.1 eV).
+        cerium = auger("Ce", "NOO (AES)")
+        self.assertIsNone(shown(cerium, photon=100.0))
+        self.assertIsNotNone(shown(cerium, photon=120.0))
+
+    def test_every_hole_is_deeper_than_the_line(self) -> None:
+        for element in xps_element_map().values():
+            for line in element.auger_lines:
+                if line.initial_binding_energy_ev is None:
+                    continue
+                with self.subTest(line=f"{line.element} {line.transition}"):
+                    self.assertGreater(line.initial_binding_energy_ev, line.kinetic_energy_ev)
+
+    def test_nist_recommended_lines_that_were_missing(self) -> None:
+        # NIST SRD 20 recommended values (Seah 1998 for Au; Powell 2010).
+        for (symbol, transition), value in {
+            ("Au", "N67VV"): 71.23, ("Pb", "N6O45O45"): 95.8, ("Bi", "N6O45O45"): 103.6,
+        }.items():
+            with self.subTest(line=f"{symbol} {transition}"):
+                line = auger(symbol, transition)
+                self.assertAlmostEqual(line.kinetic_energy_ev, value)
+                self.assertEqual(line.source_key, "nist_srd20")
+                self.assertAlmostEqual(shown(line), AL_KA - value)
+
+    def test_argon_has_its_principal_1d_line(self) -> None:
+        # NIST: Ar implanted in Be, L3M23M23(1D) 211.0 and (3P) 212.8.
+        self.assertAlmostEqual(auger("Ar", "L3M23M23(1D)").kinetic_energy_ev, 211.0)
+        self.assertAlmostEqual(auger("Ar", "L3M23M23(3P)").kinetic_energy_ev, 212.8)
+
+    def test_lg4x_sensitivity_stays_with_its_own_line(self) -> None:
+        # LG4X lists Ag MNN at 351 eV with sensitivity 1: that is M5N45N45.
+        self.assertEqual(auger("Ag", "M5N45N45").relative_sensitivity, 1.0)
+        self.assertIsNone(auger("Ag", "M4N45N45").relative_sensitivity)
+        for symbol in ("In", "Sn", "Sb"):
+            with self.subTest(element=symbol):
+                self.assertIsNotNone(auger(symbol, "M5N45N45").relative_sensitivity)
+                self.assertIsNone(auger(symbol, "M4N45N45").relative_sensitivity)
+
+
+
+class MercuryKeepsBothLinesTests(unittest.TestCase):
+    def test_nist_m4_beside_the_stronger_m5_of_aes(self) -> None:
+        transitions = {line.transition: line.kinetic_energy_ev for line in xps_element_map()["Hg"].auger_lines}
+        self.assertAlmostEqual(transitions["M4N67N67"], 2159.8)
+        self.assertAlmostEqual(transitions["MNN (AES)"], 2078.0)
+
+
 if __name__ == "__main__":
     unittest.main()

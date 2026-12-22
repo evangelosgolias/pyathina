@@ -431,7 +431,7 @@ AUGER_XPS_LINES: Mapping[tuple[str, str], tuple[AugerLine, ...]] = {
         AugerLine("KVV", 379.2, "BN", "https://srdata.nist.gov/xps/SpectralByElm/N"),
     ),
     ("O", "KLL"): (
-        AugerLine("KL23L23", 512.0, "metal oxides (Cr2O3 512.0, Fe2O3 512.4)", "https://srdata.nist.gov/Xps/XPSSummaryPage/32603"),
+        AugerLine("KL23L23", 512.0, "transition-metal oxides (Cr2O3 512.0, Fe2O3 512.4; SiO2 506.7)", "https://srdata.nist.gov/Xps/XPSSummaryPage/32603"),
     ),
     ("F", "KLL"): (
         AugerLine("KL23L23(1D)", 655.5, "metal fluorides (CaF2 655.4, MgF2 654.4, NiF2 655.4-655.6, MnF2 655.5)", "https://srdata.nist.gov/xps/SpectralByElm/F"),
@@ -464,7 +464,8 @@ AUGER_XPS_LINES: Mapping[tuple[str, str], tuple[AugerLine, ...]] = {
         AugerLine("KL23L23(1D)", 2116.1, "S element", "https://srdata.nist.gov/xps/SpectralByElm/S"),
     ),
     ("Ar", "LMM"): (
-        AugerLine("L3M23M23", 212.8, "Ar implanted", "https://srdata.nist.gov/xps/SpectralByElm/Ar"),
+        AugerLine("L3M23M23(1D)", 211.0, "Ar implanted in Be", "https://srdata.nist.gov/xps/SpectralByElm/Ar"),
+        AugerLine("L3M23M23(3P)", 212.8, "Ar implanted in Be", "https://srdata.nist.gov/xps/SpectralByElm/Ar"),
     ),
     ("Sc", "LMM"): (
         AugerLine("L23M23M23", 337.1, "Sc metal", "https://srdata.nist.gov/XPS/Recommend"),
@@ -638,20 +639,30 @@ AUGER_XPS_LINES: Mapping[tuple[str, str], tuple[AugerLine, ...]] = {
     ("Au", "MNN"): (
         AugerLine("M5N67N67", 2015.8, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-116"),
     ),
-    ("Hg", "MNN"): (
+    ("Au", "N67VV"): (
+        AugerLine("N67VV", 71.23, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-117"),
+    ),
+    ("Hg", "M4N67N67"): (  # beside LG4X's M5 line, kept as "(AES)"
         AugerLine("M4N67N67", 2159.8, "Hg (one record)", "https://srdata.nist.gov/xps/QueryByElmType/Hg/A"),
     ),
     ("Pb", "MNN"): (
         AugerLine("M5N67N67", 2180.5, "Pb metal (one record)", "https://srdata.nist.gov/xps/QueryByElmType/Pb/A"),
     ),
+    ("Pb", "N6O45O45"): (
+        AugerLine("N6O45O45", 95.8, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-118"),
+    ),
     ("Bi", "MNN"): (
         AugerLine("M5N67N67", 2229.3, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-119"),
+    ),
+    ("Bi", "N6O45O45"): (
+        AugerLine("N6O45O45", 103.6, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-120"),
     ),
 }
 """Auger energies measured by XPS (NIST SRD 20: Powell's recommended values
 for the elements, J. Electron Spectrosc. 182, 11 (2010), Seah 1998 for Cu,
 Ag and Au, and records of compounds where the element is seen so; Thermo
-Fisher for Na), by the family of the LG4X table they replace. The LG4X
+Fisher for Na), by the family of the LG4X table they replace; a key that is no LG4X
+family (Au N67VV, Pb and Bi N6O45O45) adds its lines. The LG4X
 energies are electron-beam AES values (derivative spectra, vacuum level;
 Mroczkowski and Lichtman 1985), several eV from an XPS peak: those without
 a measured XPS value are kept, marked "(AES)"."""

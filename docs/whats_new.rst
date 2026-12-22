@@ -32,7 +32,8 @@ Fixed
   They are XPS energies of NIST (Fermi level, peak), at hν − KE; Ag, In, Sn
   and Sb have both MNN lines. Lines the photons cannot excite (Al KLL with
   Al Kα) are not shown. Lines without a measured XPS value are marked
-  "(AES)".
+  "(AES)". NIST's Au N67VV, Pb and Bi N6O45O45 lines are added; Ar has both
+  L3M23M23 lines.
   Xe 4p is also at the value of a solid (139.7 eV, was 145.5).
 
 1.42.10 — 22 December 2026

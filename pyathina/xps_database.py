@@ -150,6 +150,7 @@ def load_xps_elements() -> tuple[XPSElement, ...]:
         auger_lines: list[XPSLine] = []
         aes = entry.get("aes", {})
         core_energies = {line.transition: line.binding_energy_ev for line in core_lines}
+        lg4x_families = {str(transition) for transition in aes.get("trans", [])}
         for transition, ke, rsf in zip(
             aes.get("trans", []),
             aes.get("ke", []),
@@ -157,18 +158,13 @@ def load_xps_elements() -> tuple[XPSElement, ...]:
         ):
             measured = AUGER_XPS_LINES.get((symbol, str(transition)))
             if measured:
+                # LG4X's sensitivity belongs to the one line it lists (Ag MNN at
+                # 351 eV is M5N45N45): only the measured line nearest to it keeps it.
+                nearest = min(measured, key=lambda line: abs(line.kinetic_energy_ev - float(ke)))
                 for line in measured:
                     auger_lines.append(
-                        XPSLine(
-                            element=symbol,
-                            transition=line.transition,
-                            kind="auger",
-                            binding_energy_ev=None,
-                            kinetic_energy_ev=float(line.kinetic_energy_ev),
-                            relative_sensitivity=float(rsf),
-                            source_key=line.source_key,
-                            note=f"XPS, Fermi level: {line.state} ({line.url})",
-                            initial_binding_energy_ev=_initial_hole_energy(line.transition, core_energies),
+                        _measured_auger_line(
+                            symbol, line, float(rsf) if line is nearest else None, core_energies
                         )
                     )
                 continue
@@ -186,9 +182,16 @@ def load_xps_elements() -> tuple[XPSElement, ...]:
                         "Mroczkowski and Lichtman 1985, via LG4X): approximate, a few eV "
                         "from the XPS peak; no XPS value was found."
                     ),
-                    initial_binding_energy_ev=_initial_hole_energy(str(transition), core_energies),
+                    initial_binding_energy_ev=_initial_hole_energy(
+                        str(transition), core_energies, float(ke)
+                    ),
                 )
             )
+        # Measured lines LG4X has no family for (Au N67VV, Pb and Bi N6O45O45).
+        for (key_symbol, family), measured in AUGER_XPS_LINES.items():
+            if key_symbol == symbol and family not in lg4x_families:
+                for line in measured:
+                    auger_lines.append(_measured_auger_line(symbol, line, None, core_energies))
 
         elements.append(
             XPSElement(
@@ -419,10 +422,34 @@ _SUBSHELLS = {
 }
 
 
-def _initial_hole_energy(transition: str, core_energies: dict) -> float | None:
+def _measured_auger_line(symbol: str, line, rsf: float | None, core_energies: dict) -> XPSLine:
+    return XPSLine(
+        element=symbol,
+        transition=line.transition,
+        kind="auger",
+        binding_energy_ev=None,
+        kinetic_energy_ev=float(line.kinetic_energy_ev),
+        relative_sensitivity=rsf,
+        source_key=line.source_key,
+        note=f"XPS, Fermi level: {line.state} ({line.url})",
+        initial_binding_energy_ev=_initial_hole_energy(
+            line.transition, core_energies, float(line.kinetic_energy_ev)
+        ),
+    )
+
+
+def _initial_hole_energy(
+    transition: str, core_energies: dict, kinetic_energy_ev: float | None = None
+) -> float | None:
     """The binding energy of the core hole an Auger transition starts from
     ("L3M45M45" → 2p3/2; "M45N23V" → the lower of 3d3/2 and 3d5/2; "KLL" →
-    1s; "MNN" → the shell's lowest level), or None when the table lacks it."""
+    1s; "MNN" → the shell's lowest level), or None when the table lacks it.
+
+    An Auger electron leaves with less energy than its initial hole's binding
+    energy (both relative to the Fermi level), so only levels deeper than
+    ``kinetic_energy_ev`` can start it: LG4X's lanthanide "NOO" lines start
+    from 4d, not 4f, and its Au to Pb "NOO" lines at 239 to 249 eV need a
+    4d hole."""
     match = re.match(r"([KLMNO])(\d*)", str(transition).strip())
     if match is None:
         return None
@@ -431,4 +458,6 @@ def _initial_hole_energy(transition: str, core_energies: dict) -> float | None:
     chosen = [shell[int(d) - 1] for d in digits if 0 < int(d) <= len(shell)] if digits else list(shell)
     energies = [core_energies.get(level) for level in chosen]
     energies = [float(value) for value in energies if value is not None]
+    if kinetic_energy_ev is not None:
+        energies = [value for value in energies if value > kinetic_energy_ev]
     return min(energies) if energies else None

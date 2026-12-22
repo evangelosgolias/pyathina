@@ -189,9 +189,13 @@ above the photon energy are not shown (Al KLL with Al Kα: Al 1s is at
 The energies are NIST's recommended values for the elements (C. J. Powell,
 *J. Electron Spectrosc. Relat. Phenom.* 182, 11 (2010); M. P. Seah 1998 for
 Cu, Ag and Au), and NIST records of compounds where the element is seen so
-(O KLL 512.0 eV of metal oxides, F KLL 655.5 eV of fluorides, N KVV 379.2 eV
+(O KLL 512.0 eV of transition-metal oxides, 506.7 eV in SiO\ :sub:`2`; F KLL 655.5 eV of fluorides; N KVV 379.2 eV
 of BN); Na KLL is Thermo Fisher's 989.6 eV of sodium compounds. Ag, In, Sn
-and Sb have both M4N45N45 and M5N45N45. Auger lines move with the chemical
+and Sb have both M4N45N45 and M5N45N45, Ar both L3M23M23 (1D, 211.0 eV,
+and 3P, 212.8 eV); Au N67VV (71.23 eV), Pb and Bi N6O45O45 (95.8, 103.6 eV)
+are NIST's too. An Auger line needs a core hole deeper than its own kinetic
+energy: LG4X's "NOO" lines of the lanthanides and of Au to Pb (239 to 249
+eV) start from 4d, and are not shown below its binding energy. Auger lines move with the chemical
 state by several eV (Cu 918.7 metal, 916.6 Cu\ :sub:`2`\ O; Zn 992.4 metal,
 988.5 ZnO).
 
