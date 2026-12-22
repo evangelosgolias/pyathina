@@ -37,6 +37,26 @@ operations specifically require a rectangle. A line ROI defines line and plane
 profiles. Saved profiles retain their source and sampling geometry; use
 **Show saved profiles** to redisplay it.
 
+.. _empty-pixels:
+
+Pixels without a value
+----------------------
+
+A pixel can be without a value (``NaN``): the corners a rotation leaves empty,
+a border drift correction moved in, a division by zero. Averages and sums
+treat it in one of two ways:
+
+* **No value where one is missing**: **Average stack**, **Binning**, **Split
+  stack** and **Random sample**, **Average** in the
+  :doc:`slice viewer <basics/slice_viewer>`, and **Sum chunks** (the sum of
+  fewer chunks would look like a smaller value).
+* **The mean of the values there are**: **Average chunks**, **Normalise by
+  stack** with a range of layers, the layers on either side in an **Element
+  map**, the binning of **Fit maps** and **Moment maps**, and the pixels of an
+  area or across a line wider than one pixel, as in Z, t and line profiles and
+  ROI statistics. The sum over an area adds up the values there are, too:
+  compare sums of areas without empty pixels.
+
 History, notes, and persistence
 -------------------------------
 

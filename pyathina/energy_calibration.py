@@ -28,6 +28,7 @@ import numpy as np
 from scipy.special import erfc
 
 from pyathina import peak_fit as pf
+from pyathina.formatting import axis_unit, no_unit
 from pyathina.models import ev_in, fit_unit
 
 # Lines often used to calibrate (their energies come from the XPS table).
@@ -75,6 +76,31 @@ def ev_per_unit(label: str) -> float:
     text = str(label or "")
     unit = text[text.rfind("(") + 1 : -1].strip() if "(" in text and text.endswith(")") else ""
     return ev_in(unit) or 1.0
+
+
+def assumed_axis_kind(label: str, x, y) -> str:
+    """:func:`energy_axis_kind` of a spectrum, "binding" or "kinetic" by its
+    background where the name does not say: electrons that lost energy raise
+    it on the low side of a line in kinetic energy, the high side in binding
+    energy. "binding" where the two ends are alike, where the curve dips
+    below both, as an absorption edge in transmission does, and on an axis
+    of another quantity (a distance)."""
+    kind, unit = energy_axis_kind(label), axis_unit(label).strip()
+    if kind is not None:
+        return kind
+    if not (no_unit(unit) or unit == "V" or ev_in(unit)):
+        return "binding"
+    x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+    known = np.isfinite(x) & np.isfinite(y)
+    values = y[known][np.argsort(x[known], kind="stable")]
+    count = max(3, values.size // 20)
+    if values.size < 2 * count:
+        return "binding"
+    low, high = values[:count], values[-count:]
+    span = float(np.ptp(values))
+    noise = math.hypot(low.std(), high.std()) / math.sqrt(count)  # of the two means
+    higher = low.mean() - high.mean() > max(3.0 * noise, 0.01 * span)
+    return "kinetic" if higher and high.mean() - values.min() < 0.25 * span else "binding"
 
 
 def reference_energy(element: str, line: str) -> float | None:

@@ -21,7 +21,15 @@ from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox, QProgressDialog
 
 from pyathina.analysis import source_metadata
 from pyathina.experiment import DRAWING_METADATA_KEY, ExperimentItem
-from pyathina.image_frame import TURN_LEFT_KEY, Frame, before_turn, frame_record, image_frame_record, turn_left
+from pyathina.image_frame import (
+    TURN_LEFT_KEY,
+    Frame,
+    before_turn,
+    frame_record,
+    image_frame,
+    image_frame_record,
+    turn_left,
+)
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     XMLD_K2_QUANTITIES,
@@ -449,10 +457,19 @@ class XMLDFitMixin:
         k2_item: ExperimentItem,
     ):
         """The image window cursor A goes on: the active one when it shows
-        the fitted stack or a dataset that comes from the fit (the cursor
-        finds the pixel by its x and y), else a window of the fit's angle
-        (or phase) map, opened when none is open."""
-        fit_ids = {source.item_id, *(item.item_id for item in fit_items)}
+        the fitted stack or a dataset that comes from the fit and lies as
+        that does (the cursor finds the pixel by its x and y: on a map
+        turned since, that of another place), else a window of the fit's
+        angle (or phase) map, opened when none is open."""
+        fitted = image_frame(source.stack)
+
+        def lies_the_same_way(item: ExperimentItem) -> bool:
+            frame = image_frame(item.stack)
+            return self._is_unchanged_xmld_map(item) or (
+                frame is not None and fitted is not None and frame.agrees(fitted)
+            )
+
+        fit_ids = {source.item_id, *(item.item_id for item in fit_items if lies_the_same_way(item))}
         active = self._active_stack_display_window
         try:
             if (

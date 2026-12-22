@@ -74,15 +74,19 @@ class XPSProfilesMixin:
         )
 
     def _xps_energies_follow_layer(self, window, item: ExperimentItem, frame_index: int) -> None:
-        """STV and hv of an XPS profile become the ones recorded for the layer
-        shown, while they hold those of the layer before; a value typed
-        instead stays for every layer."""
-        for key, spin in (
-            ("start_voltage", window.spin_stv),
-            ("photon_energy", window.spin_hv),
+        """The numbers of an XPS profile's energy scale become the ones
+        recorded for the layer shown, while they hold those of the layer
+        before; a value typed instead stays for every layer."""
+        for key, spin, names in (
+            ("start_voltage", window.spin_stv, ()),
+            ("photon_energy", window.spin_hv, ()),
+            # Left at their defaults here, though a profile from saved
+            # settings took the image's: two energy axes for one image.
+            ("energy_per_pixel", window.spin_epp, ("Energy Per Pixel", "EPP", "energy_per_pixel")),
+            ("work_function", window.spin_wf, ("Work Function", "Wf", "work_function")),
         ):
-            recorded = self._xps_parameter_value_for_item(item, frame_index, {}, key, ())
-            if recorded is None:
+            recorded = self._xps_parameter_value_for_item(item, frame_index, {}, key, names)
+            if recorded is None or not spin.minimum() <= recorded <= spin.maximum():
                 continue
             # 0: nothing was put in or typed yet.
             before = window.recorded_energies.get(key, 0.0)

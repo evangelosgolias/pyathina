@@ -274,10 +274,11 @@ def analyze_particles(
     else:
         raise ValueError(f"Unsupported threshold method: {threshold_method}")
 
-    if str(polarity).casefold() == "dark":
-        mask = processed < threshold
-    else:
-        mask = processed > threshold
+    dark = str(polarity).casefold() == "dark"
+    if method == "manual":  # itself counted in, as in Threshold and Segment domains
+        mask = processed <= threshold if dark else processed >= threshold
+    else:  # these lie between grey levels, or at the one of a flat image or area
+        mask = processed < threshold if dark else processed > threshold
     mask &= finite
     if int(opening_radius) > 0:
         mask = opened(mask, int(opening_radius))
@@ -478,6 +479,9 @@ class ParticleAnalysisWindow(QMainWindow):
         ):
             self.cmb_threshold.addItem(text, value)
         self.spin_manual = ExactDoubleSpinBox(8)
+        self.spin_manual.setToolTip(
+            "Bright particles are the pixels at this value and above, dark ones those at it and below"
+        )
         self.spin_local_block = QSpinBox()
         self.spin_local_block.setRange(3, 9999)
         self.spin_local_block.setSingleStep(2)
@@ -510,6 +514,10 @@ class ParticleAnalysisWindow(QMainWindow):
         self.chk_border.setChecked(True)
         self.chk_watershed = QCheckBox("Separate touching particles")
         self.chk_watershed.setChecked(True)
+        self.chk_watershed.setToolTip(
+            "Pixels that touch at a side or a corner are one particle; ticked, it is cut "
+            "where it is narrow"
+        )
         self.spin_peak_distance = QSpinBox()
         self.spin_peak_distance.setRange(1, 10000)
         self.spin_peak_distance.setValue(5)

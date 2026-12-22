@@ -60,7 +60,7 @@ from pyathina.spectrum_sets import SetSpectrum
 from pyathina.window_placement import place_beside
 from pyathina.workers import BackgroundCall, Progress
 from pyathina.xpsprofile import XPSProfileWindow, photon_energy_from_metadata
-from pyathina.zprofile import ZProfileWindow
+from pyathina.zprofile import TProfileWindow, ZProfileWindow
 
 # The calibrations of a dataset (Calibrate in Peak fitting), oldest first.
 CALIBRATION_METADATA_KEY = "pyathina_energy_calibration"
@@ -69,6 +69,15 @@ APPLIED_TO = {
     "dataset": "every spectrum of {dataset}",
     "open_fits": "every open fit",
 }
+# Why a Z profile with a scale set by hand does not calibrate its stack: the
+# shift read there, 0.5 eV where the stack needed 2.5, was added to the
+# stack's own energies, and the profile stayed where it was.
+OWN_SCALE = (
+    "The energies shown here were set by hand in the Z profile (Set scale); "
+    "the stack has its own, and a shift read from these would be wrong for it. "
+    "Take that scale off (Set scale > Use source scale) and open this again, "
+    "or give the whole stack another scale, evenly spaced, with Data > Change Scaling…."
+)
 # The units of each kind of fit map.
 FIT_MAP_UNITS = {"area": "", "area %": "%", "position": "eV", "residual": ""}
 
@@ -445,16 +454,22 @@ class PeakFitMixin:
     def _profile_target_dataset(self, target) -> tuple[str | None, str]:
         """The dataset whose energy axis the spectrum of a profile window
         lies on (a saved profile itself, the image stack of a Z profile),
-        or None and why."""
+        or None, and why Calibrate cannot move that axis, if so."""
         if isinstance(target, SavedProfileWindow):
             return target.item_id, ""
+        if isinstance(target, TProfileWindow):
+            # Its energies are the chunks': the layers' axis was moved.
+            return None, (
+                "The energies of a t profile are those of the chunks (t): "
+                "change them with Data > Change Scaling…."
+            )
         if isinstance(target, ZProfileWindow):
             metadata = getattr(target, "_analysis_metadata", None)
             source = metadata.get("source") if isinstance(metadata, dict) else None
             item_id = source.get("item_id") if isinstance(source, dict) else None
             item = self.experiment.get(str(item_id)) if item_id else None
             if item is not None and item.is_image:
-                return item.item_id, ""
+                return item.item_id, "" if target.z_display_scale_state() is None else OWN_SCALE
             return None, "The image this Z profile comes from is no longer there."
         if isinstance(target, XPSProfileWindow):
             return None, (
@@ -468,6 +483,7 @@ class PeakFitMixin:
         at its reference energy, applied where the dialog says."""
         dataset_id = getattr(window, "dataset_id", None)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
+        note = getattr(window, "dataset_note", "")
         # The dialog's references are in eV: a keV axis is shown in eV, and
         # its shift taken back to keV (it added +707 to 0.706 keV).
         per_unit = window._ev_per_unit()
@@ -476,9 +492,8 @@ class PeakFitMixin:
             _lines_in_ev(window.line_positions(), per_unit),
             axis=window.axis_mode(),
             fermi=_fermi_in_ev(window.fermi_edge, per_unit) if window.axis_mode() != "xas" else None,
-            dataset_name=dataset.name if dataset is not None else None,
-            dataset_note=getattr(window, "dataset_note", "")
-            or "The dataset of this spectrum is no longer there.",
+            dataset_name=dataset.name if dataset is not None and not note else None,
+            dataset_note=note or "The dataset of this spectrum is no longer there.",
             parent=window,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -503,9 +518,7 @@ class PeakFitMixin:
         if apply_to == "open_fits":
             windows = [window, *others]
         elif apply_to == "dataset":
-            windows = [window] + [
-                other for other in others if getattr(other, "dataset_id", None) == dataset_id
-            ]
+            windows = [window] + [other for other in others if self._fits_on_axis(other, dataset_id)]
         else:
             windows = [window]
 
@@ -559,6 +572,12 @@ class PeakFitMixin:
         self.statusBar().showMessage(
             f"Shifted the energies of {what} by {signed(shift_ev)} eV{opposite}."
         )
+
+    @staticmethod
+    def _fits_on_axis(window: PeakFitWindow, dataset_id: str) -> bool:
+        """Whether a fit is on the energies of a dataset, and not on a scale
+        set by hand (OWN_SCALE), which does not move with them."""
+        return getattr(window, "dataset_id", None) == dataset_id and not getattr(window, "dataset_note", "")
 
     def _calibration_stepped(self, before: int, after: int) -> None:
         """Undo or Redo in the window a calibration was made from: its
@@ -735,7 +754,7 @@ class PeakFitMixin:
         profile, a saved profile) and the open fits of it."""
         dataset_id, note = self._profile_target_dataset(target)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
-        if dataset is None:
+        if dataset is None or note:
             QMessageBox.information(
                 target, "Calibrate energy",
                 note or "This spectrum has no dataset with an energy axis to move.",
@@ -752,7 +771,7 @@ class PeakFitMixin:
             )
             return
         x_label, _y_label = self._profile_target_axis_labels(target)
-        axis = guess_axis_mode(x_label)
+        axis = guess_axis_mode(x_label, x, y)
         # In eV, as the dialog's references (a keV axis took eV shifts).
         per_unit = ev_per_unit(x_label)
         x = x * per_unit
@@ -807,7 +826,7 @@ class PeakFitMixin:
         }
         self._step_calibration(number, undo=False)
         for window in self.peak_fit_windows:
-            if getattr(window, "dataset_id", None) == dataset_id:
+            if self._fits_on_axis(window, dataset_id):
                 window.shift_energies(delta)
         self._profile_calibration_steps(target).add(number)
         self.statusBar().showMessage(

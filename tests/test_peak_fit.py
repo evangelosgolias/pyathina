@@ -892,8 +892,11 @@ class PeakFitWindowTests(unittest.TestCase):
         # a line added then got −3.67 (hunt of 22 Dec).
         hv = 1486.6
         x, y, _truth = au4f()  # binding energies
-        window = PeakFitWindow(hv - x[::-1], y[::-1], source_name="Au4f", x_label="Energy (eV)")
-        self.assertEqual(window.axis_mode(), "binding")  # guessed from the name
+        kinetic = hv - x[::-1], y[::-1]
+        window = PeakFitWindow(*kinetic, source_name="Au4f", x_label="Energy (eV)")
+        self.assertEqual(window.axis_mode(), "kinetic")  # from its background
+        window = PeakFitWindow(*kinetic, source_name="Au4f", x_label="Binding energy (eV)")
+        self.assertEqual(window.axis_mode(), "binding")  # guessed from the name, a wrong one
         doublet = window.add_element_line("Au", "4f")
         single = window.add_component("gaussian")  # no partner: no ΔE to turn
         single.splitting.value = 2.0

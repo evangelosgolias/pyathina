@@ -48,10 +48,10 @@ without sample; ``I₀ from`` says where it comes from:
 ``A dataset``
    A spectrum with one value per energy (a saved 1D profile, such as the
    Z-profile of an empty area of another stack), an image of the target's
-   size, or a stack of its shape. When the spectrum and the stack both give
-   energies in one unit (meV, eV and keV are converted), they must agree: a
-   spectrum recorded the other way round is reversed, one at other energies
-   is refused. A stack recorded the other way round is reversed too.
+   size, or a stack of its shape. When the I₀ spectrum or stack and the target
+   both give energies in one unit (meV, eV and keV are converted), they must
+   agree: an I₀ recorded the other way round is reversed, one at other energies
+   is refused.
 
 **Calculate OD** saves ``<name>_od``, with the same axes, and opens it. Where
 *I* or *I₀* is not positive there is no OD (no value); the status bar says
@@ -77,7 +77,9 @@ about alike and cancels.
    window shows: browse to the edge, press Shown.
 ``Average``
    Each side averages its layer and this many layers on either side, for
-   less noise.
+   less noise. **Intensities** averages the intensities before the logarithm:
+   the map then differs from that of the OD stack by a little more than the
+   constant, where the OD changes within those layers.
 
 **Make element map** saves ``<name>_map``, one image at the on-edge energy,
 and opens it. Each target keeps its own layers in the tab.

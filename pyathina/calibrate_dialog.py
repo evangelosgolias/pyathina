@@ -402,7 +402,7 @@ class CalibrateDialog(QDialog):
             elif apply_to == "spectrum" and not self._has_dataset:
                 self.chk_keep.setChecked(False)
                 self.chk_keep.setEnabled(False)
-                self.chk_keep.setToolTip("This spectrum has no dataset to keep it in")
+                self.chk_keep.setToolTip("There is no dataset with this spectrum's energies to keep it in")
             else:
                 self.chk_keep.setChecked(self._keep_wanted)
                 self.chk_keep.setEnabled(True)

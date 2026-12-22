@@ -11,7 +11,8 @@ intensity inside the ROI, layer by layer.
    Z-profile of a rectangle on an energy stack.
 
 1. **Set scale** — calibrate the horizontal axis (start, step and end), for
-   this stack. Its name and unit stay.
+   this stack. Its name and unit stay, and unevenly spaced energies stay so:
+   step is their mean.
 2. **Measure** — two cursors for positions and differences.
 3. **Process ▾** — peak fitting (:doc:`../how_to_peak_fitting`),
    baseline, smoothing and normalization of this curve.
@@ -58,7 +59,8 @@ Good to know
 * **Align a moving stack first** (Drift panel), or the area drifts over
   different features.
 * **Compare** overlays the profile of the same area in another dataset, given
-  by its Data Browser path; it follows changes of that dataset. Drop saved
+  by its Data Browser path; it follows changes of that dataset, and a scale
+  of your own (**Set scale**) moves its energies along. Drop saved
   profiles from the Data Browser onto the graph to add more curves. Units of
   one quantity (nm and µm, meV and eV) are converted, for Compare and for
   dropped curves. A curve without a unit (from a text file, say) is taken in

@@ -464,9 +464,13 @@ Processing operations
    selected in the Data Browser for the next image.
 
 ``Normalise by line``
-   Divides each image line or compatible stack axis by a selected 1D
-   reference, which stays selected too. A curve scanned in the opposite
-   direction is turned round first, as in **Normalise by stack**.
+   Divides each layer by one number: the first layer by the first value of a
+   selected 1D reference, and so on. The reference needs as many values as
+   the stack has layers, and stays selected too. When both give energies (or
+   another z axis) in one unit (meV, eV and keV are converted), these must
+   agree: a curve scanned in the opposite direction is turned round first, one
+   at other energies is refused. A reference in another unit (a line in µm),
+   or without one, goes by number.
 
 ``Normalise by stack``
    Divides the active stack by the stack selected in the Data Browser, as a
@@ -608,7 +612,8 @@ says so.
 
 ``Average chunks`` and ``Sum chunks``
    The mean or sum of all chunks, point by point, as a new stack. The mean
-   of maps of angles is circular, as in **Binning**.
+   of maps of angles is circular, as in **Binning**. For points where a chunk
+   has no value see :ref:`empty-pixels`.
 
 ``t profile`` and ``t–z map``
    The mean (or sum) of the selected region for every chunk, on the layer
@@ -743,7 +748,10 @@ Magnetism and ferroelectric tools
    sampled indices and seed.
 
 ``Segment``
-   Segments magnetic or ferroelectric domains from a suitable map.
+   Segments magnetic or ferroelectric domains from a suitable map. **Connected
+   bright domains** numbers the patches of bright pixels: pixels that touch at
+   a side are one domain, two patches that touch only at a corner are two
+   (Particle analysis takes them as one).
 
 ``Polar plot``
    Builds a domain polar profile from angle and radius datasets.

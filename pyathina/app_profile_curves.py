@@ -32,6 +32,7 @@ from pyathina.formatting import (
     unlike_units_text,
 )
 from pyathina.lineslice import LineSliceWindow
+from pyathina.models import format_axis_value, scanned_oppositely
 from pyathina.profile_operations import on_same_points
 from pyathina.profile_sampling import (
     sample_line_profile_from_points,
@@ -295,18 +296,58 @@ class ProfileCurvesMixin:
         )
         if placed is not None and placed is not x:
             placed = on_same_points(placed, getattr(window, "_raw_x", window._x))
+        window._comparison_by_layer = missing or window._comparison_unlike is not None
         set_curve(x if placed is None else placed)
         unlike = (window._profile_graph_comparison_entry() or {}).get("unlike")
+        own_scale = getattr(window, "_z_display_scale", None) is not None
         place = missing_place_unit(self._place_units(window), comparison.stack)
         if unlike:
             text = f"{name}: {unlike_units_text(*unlike)}; drawn by its numbers"
         elif place:
             text = f"{name}: {place}"
-        elif missing and getattr(window, "_z_display_scale", None) is None:
+        elif own_scale and window._comparison_by_layer and window._comparison_x.size == window._x.size:
+            text = f"{name}: its x axis cannot be matched with this stack's; drawn layer by layer"
+        elif missing:
             text = f"{name}: {missing_unit_text(unit, own_unit)}"
         else:
             text = ""
         self._compare_says(window, text)
+
+    def _profile_window_item(self, window) -> ExperimentItem | None:
+        """The image that a profile window's curve was read from."""
+        source_id = self._profile_window_source_id(window)
+        return self.experiment.get(source_id) or self._interactive_xmcd_items.get(source_id)
+
+    def _part_shown_with(self, window):
+        """The image window whose part of complex values Compare takes too,
+        that of the profile's image: a magnitude was drawn over a phase. None,
+        the part that Compare's own dataset shows, for a real image."""
+        display = self._display_for_profile_window(window)
+        return None if self._shown_part(self._profile_window_item(window), display) is None else display
+
+    def _parameters_there(self, window, comparison: ExperimentItem) -> dict:
+        """The parameters of a line or XPS profile with the number that its
+        layer has in Compare's stack: another one where that was scanned the
+        other way, since stacks are paired by energy (ImageStack.along)."""
+        parameters = dict((window._analysis_metadata or {}).get("parameters") or {})
+        own, there = self._profile_window_item(window), comparison.stack
+        if own is not None and own.stack is not None and scanned_oppositely(
+            there.z_coords, there.axis_units("z"), own.stack.z_coords, own.stack.axis_units("z")
+        ):
+            parameters["frame_index"] = there.n_images - 1 - int(parameters.get("frame_index", 0))
+        return parameters
+
+    def _signal_label(self, window, comparison: ExperimentItem, layer: int) -> str:
+        """The legend's words for Compare's line; they name its layer where
+        that is not the number of the layer the profile was drawn on."""
+        own = ((window._analysis_metadata or {}).get("parameters") or {}).get("frame_index", 0)
+        stack = comparison.stack
+        text = f"{self._part_name(comparison, self._part_shown_with(window))} signal"
+        if stack.n_images == 1 or layer == int(own):
+            return text
+        text += f", layer {layer}"
+        unit = stack.axis_units("z")
+        return text if no_unit(unit) else f"{text} ({format_axis_value(stack.z_value(layer), unit)})"
 
     def _refresh_profile_comparisons(self, item_ids=()) -> None:
         """Compare curves of datasets that changed or were renamed
@@ -363,8 +404,9 @@ class ProfileCurvesMixin:
         try:
             # The same pixels as the profile itself (analysis.area_mask: a
             # rectangle's every touched pixel, an ellipse's or polygon's
-            # centres inside). Complex data: the part its window shows.
-            stack = self._values_stack(comparison)
+            # centres inside), and the same part of complex values.
+            display = self._part_shown_with(window)
+            stack = self._values_stack(comparison, display)
             mask = area_mask(geometry, stack.x_coords, stack.y_coords)
             if not np.any(mask):
                 window.clear_comparison_profile()
@@ -387,7 +429,9 @@ class ProfileCurvesMixin:
             window,
             comparison.stack.z_coords,
             attrs_unit(comparison.stack.data_array.coords["z"].attrs),
-            lambda x: window.set_comparison_profile(profile, x, label=f"{comparison.name} {label}"),
+            lambda x: window.set_comparison_profile(
+                profile, x, label=f"{self._part_name(comparison, display)} {label}"
+            ),
             comparison,
             str(comparison.stack.data_array.coords["z"].attrs.get("long_name", "")),
         )
@@ -416,14 +460,14 @@ class ProfileCurvesMixin:
             window.clear_comparison_profile()
             self._compare_says(window, f"no curve of {comparison.name}: {exc}")
             return
-        # The layer number of the profile itself, whichever image is in front.
-        parameters = (window._analysis_metadata or {}).get("parameters") or {}
+        # The layer of the profile itself, whichever image is in front.
+        parameters = self._parameters_there(window, comparison)
         frame_index = min(
             max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
         )
         try:
             sample = sample_line_profile_from_points(
-                self._values_stack(comparison),
+                self._values_stack(comparison, self._part_shown_with(window)),
                 frame_index,
                 start_xy,
                 end_xy,
@@ -440,7 +484,9 @@ class ProfileCurvesMixin:
             window,
             sample.distance,
             comparison.stack.distance_units(start_xy, end_xy).strip(),
-            lambda x: window.set_comparison_profile(x, sample.profile, label=f"{comparison.name} signal"),
+            lambda x: window.set_comparison_profile(
+                x, sample.profile, label=self._signal_label(window, comparison, frame_index)
+            ),
             comparison,
         )
 
@@ -471,8 +517,8 @@ class ProfileCurvesMixin:
             window.clear_comparison_profile()
             self._compare_says(window, f"no curve of {comparison.name}: {exc}")
             return
-        # The layer number of the profile itself, whichever image is in front.
-        parameters = (window._analysis_metadata or {}).get("parameters") or {}
+        # The layer of the profile itself, whichever image is in front.
+        parameters = self._parameters_there(window, comparison)
         frame_index = min(
             max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
         )
@@ -481,7 +527,7 @@ class ProfileCurvesMixin:
         )
         try:
             sample = sample_xps_profile_from_points(
-                self._values_stack(comparison),
+                self._values_stack(comparison, self._part_shown_with(window)),
                 frame_index,
                 start_xy,
                 end_xy,
@@ -510,7 +556,7 @@ class ProfileCurvesMixin:
         window.set_comparison_profile(
             energy,
             sample.profile,
-            label=f"{comparison.name} signal",
+            label=self._signal_label(window, comparison, frame_index),
         )
         place = missing_place_unit(self._place_units(window), comparison.stack)
         said = "; ".join(note for note in (place, energies) if note)

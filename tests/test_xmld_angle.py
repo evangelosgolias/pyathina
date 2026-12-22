@@ -27,6 +27,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
+from PyQt6.QtCore import QRectF
 from PyQt6.QtWidgets import QDialog, QDoubleSpinBox, QLabel, QMessageBox
 
 from pyathina import xmld
@@ -1167,6 +1168,39 @@ class XMLDMapWindowTests(_FitWindow):
             self.assertNotIn("nan", fit_window.line.text())
             fit_window.close()
             self.app.processEvents()
+
+    def test_inspect_with_a_copy_of_the_map_in_front(self) -> None:
+        # CJ12: on a copy turned since, cursor A read −75° and the fit window
+        # showed another pixel, of 60°: it is found by its x and y.
+        light = np.arange(-90.0, 91.0, 30.0)
+        rows, columns = np.mgrid[0:16, 0:24]
+        angles = np.where(columns < 12, np.where(rows < 8, 20.0, 60.0), np.where(rows < 8, -40.0, -75.0))
+        data = 10.0 + 2.0 * np.cos(2.0 * np.deg2rad(light[:, None, None] - angles))
+        for name, attrs in (("with", {"FoVRot": 25.0}), ("without", {})):
+            with self.subTest(FoVRot=name):
+                stack = ImageStack(data, name=name).with_linear_axis_ranges(z_range=(-90.0, 90.0), axis_units={"z": "deg"})
+                stack.data_array.attrs.update(attrs)
+                angle = self.fit(self.window.add_stack_to_experiment(stack))
+                self.show(angle.item_id)
+                part = self.window._partition_region(angle.item_id, QRectF(4.0, 2.0, 13.0, 11.0))
+                self.show(angle.item_id)
+                before = self.names()
+                self.window._save_rotated_copy(angle.item_id, 90.0, False)
+                [turned] = self.names() - before
+                for copy_id, shown_on in ((part.item_id, part.item_id), (self.item(turned).item_id, angle.item_id)):
+                    self.show(copy_id)
+                    with patch.object(self.window.workspace, "selected_item_ids", return_value=[copy_id]):
+                        self.window.inspect_saved_xmld_fit()
+                    [fit_window] = self.window.xmld_fit_windows
+                    self.assertEqual(fit_window.display.item_id, shown_on)
+                    cursor = fit_window.display._info_cursor
+                    for x, y in ((6.0, 4.0), (15.0, 4.0), (6.0, 11.0), (15.0, 11.0)):
+                        cursor.move_to(x, y)
+                        self.app.processEvents()
+                        fitted = np.degrees(fit_window.pixel_fit()["coefficients"]["K2"])
+                        self.assertAlmostEqual(apart(fitted, cursor.values()["value"]), 0.0, places=6)
+                    fit_window.close()
+                    self.app.processEvents()
 
     def test_save_on_a_pixel_without_values(self) -> None:
         from pyathina.browser_items import _metadata_dict

@@ -408,7 +408,8 @@ How the tools treat complex data:
 * **On the part shown:** Z-, line, plane, XPS and t profiles, ROI stats,
   the t–z map, domain segmentation, particle analysis and the angle
   histogram take what the window shows (the magnitude in the Color view);
-  their results are named after it (``obj_phase_…``). Threshold, Edge
+  their results are named after it (``obj_phase_…``). **Compare** in a
+  profile window takes the same part of the other dataset. Threshold, Edge
   detection, Flatten and Remove background, Centre histogram and the median
   and bilateral filters do too, but make a new dataset
   ``<name>_<part>_<tool>`` instead of changing the complex one.

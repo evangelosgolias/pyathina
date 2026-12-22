@@ -157,10 +157,10 @@ def _moved_regions(regions: dict, delta: float) -> dict:
     return {key: tuple(float(value) + delta for value in region) for key, region in regions.items()}
 
 
-def guess_axis_mode(x_label: str) -> str:
-    """Binding energy, kinetic energy or XAS from an axis name (binding
-    energy when it does not say)."""
-    return ec.energy_axis_kind(x_label) or "binding"
+def guess_axis_mode(x_label: str, x=(), y=()) -> str:
+    """Binding energy, kinetic energy or XAS from an axis name, or from the
+    spectrum where that does not say (binding energy without one)."""
+    return ec.assumed_axis_kind(x_label, x, y)
 
 
 def _fmt(number, digits: int = 6) -> str:
@@ -628,7 +628,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         QShortcut(QKeySequence.StandardKey.Undo, self, activated=self.undo)
         QShortcut(QKeySequence.StandardKey.Redo, self, activated=self.redo)
 
-        mode = guess_axis_mode(self._x_label)
+        mode = guess_axis_mode(self._x_label, self._x, self._y)
         self._apply_axis_mode(mode, initial=True)
         self._rebuild_cards()
         self._update_history_buttons()

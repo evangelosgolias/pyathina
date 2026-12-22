@@ -18,7 +18,9 @@ An **element map** is the jump of the OD at the element's absorption edge,
 OD(on-edge) − OD(pre-edge): the rest of the sample absorbs the two energies
 about alike, so it cancels. Each side can average a few layers around the one
 chosen. From a stack of intensities the map is −ln(I_on / I_pre): the same
-jump up to a constant, ln(I₀_on / I₀_pre), the same for every pixel.
+jump up to a constant, ln(I₀_on / I₀_pre), the same for every pixel while each
+side is one layer (the logarithm of an average is not the average of the
+logarithms).
 
 Results remember how they were made under ``STXM_METADATA_KEY``.
 """
@@ -32,7 +34,7 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
-from pyathina.models import ImageStack, unit_scale
+from pyathina.models import ImageStack, ev_in, unit_scale
 
 STXM_METADATA_KEY = "pyathina_stxm"
 OD_KIND = "optical density"
@@ -76,11 +78,12 @@ def broadcast_i0(i0, shape) -> np.ndarray:
     )
 
 
-def match_i0_spectrum(values, energies, units: str, stack: ImageStack) -> np.ndarray:
+def match_i0_spectrum(values, energies, units: str, stack: ImageStack, what: str = "I₀ spectrum") -> np.ndarray:
     """An I₀ spectrum in the order of the stack's layers. When the spectrum
     and the stack both give energies in one unit (meV, eV, keV are converted),
     they must agree (a spectrum running the other way is reversed); otherwise
-    the values are taken in order. ValueError when the energies differ."""
+    the values are taken in order. ValueError when the energies differ, which
+    calls the spectrum ``what``."""
     values = np.asarray(values, dtype=np.float64).ravel()
     z_units = str(stack.axis_units("z") or "").strip()
     units = str(units or "").strip()
@@ -99,10 +102,13 @@ def match_i0_spectrum(values, energies, units: str, stack: ImageStack) -> np.nda
         return values
     if np.allclose(energies[::-1], layers, rtol=0.0, atol=tolerance):
         return values[::-1].copy()
+    apart = int(np.argmax(np.abs(energies - layers)))
     raise ValueError(
-        f"The I₀ spectrum runs from {given[0]:.6g} to {given[-1]:.6g} "
+        f"The {what} runs from {given[0]:.6g} to {given[-1]:.6g} "
         f"{units}, the stack from {layers[0]:.6g} to {layers[-1]:.6g} "
-        f"{z_units}: use an I₀ recorded at the stack's energies."
+        f"{z_units} (layer {apart}: {given[apart]:.6g} {units} and "
+        f"{layers[apart]:.6g} {z_units}): use one recorded at the stack's "
+        f"{'values' if ev_in(z_units) is None else 'energies'}."
     )
 
 

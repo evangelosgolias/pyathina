@@ -85,6 +85,10 @@ fixed from Low KE to High KE; the sampled line can be redrawn or moved without
 changing the energy calibration. Saved XPS profile geometry can be restored on
 demand with ``All saved``.
 
+The window opens with the start voltage, energy per pixel, photon energy and
+work function that the image's metadata record, for the layer shown; a value
+you type instead stays.
+
 **Point trace** works here as in the line profile (:ref:`point-trace`):
 the mouse over the spectrum shows, as a dot on the line, where that energy
 was sampled; with ``Measure`` on, the two cursors show as red and blue dots.

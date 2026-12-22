@@ -251,7 +251,8 @@ def reduce_chunks(
     indices: Sequence[int] | None = None,
 ) -> ImageStack:
     """One 3D stack from the chunks: their ``"mean"`` or ``"sum"``,
-    point by point (NaN ignored), optionally of some chunks only. The mean
+    point by point, optionally of some chunks only. A chunk without a value
+    (NaN) at a point is left out of the mean; there is no sum there. The mean
     of maps of angles is circular (see image_operations.angle_period)."""
     _require_4d(stack)
     key = str(how).strip().casefold()
@@ -285,7 +286,8 @@ def reduce_chunks(
         elif key == "mean":
             result_values = np.where(counts > 0, accumulator / np.maximum(counts, 1), np.nan)
         else:
-            result_values = np.where(counts > 0, accumulator, np.nan)
+            # The sum of four chunks beside those of five looked like a value.
+            result_values = np.where(counts == len(chosen), accumulator, np.nan)
     dtype = np.float64 if complex_data.real_dtype(data.dtype) == np.float64 else np.float32
     if complex_data.is_complex(data):
         dtype = complex_data.complex_dtype(dtype)

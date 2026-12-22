@@ -30,6 +30,7 @@ from pyathina.profile_operations import (
     ProfileOperationsBar,
 )
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
+from pyathina.models import is_uneven
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow
 from pyathina.qt_signals import signals_blocked
@@ -46,6 +47,7 @@ class ZProfileScaleDialog(QDialog):
         step: float,
         end: float,
         calculated: str = "end",
+        uneven: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -58,6 +60,7 @@ class ZProfileScaleDialog(QDialog):
         note = QLabel(
             "Set two values; the selected third value is calculated by "
             "layer index. The source stack z-axis is unchanged."
+            + (" The points are unevenly spaced and stay so: Step is their mean." if uneven else "")
         )
         note.setWordWrap(True)
         layout.addRow(note)
@@ -217,6 +220,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._scale_annotation_items = []
         self._init_profile_graph_state()
         self._comparison_raw_x = np.array([], dtype=np.float64)
+        self._comparison_by_layer = False  # its axis cannot be matched with the stack's
         self._z_display_scale: dict | None = None
         self._z_scale_calculated = "end"
         self._current_frame_index: int | None = None
@@ -590,7 +594,28 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             return np.array([], dtype=np.float64)
         start = float(self._z_display_scale["start"])
         step = float(self._z_display_scale["step"])
+        if is_uneven(self._raw_x):
+            # Energies with finer steps at the edge keep them: counted layer
+            # by layer, a peak there moved by an eV.
+            step /= self._source_z_scale_values()["step"]
+            return start + step * (self._raw_x - self._raw_x[0])
         return start + step * np.arange(count, dtype=np.float64)
+
+    def _comparison_on_scale(self) -> np.ndarray:
+        """The compared curve's x values: on a scale set by hand, where this
+        profile's own energies went. Counted layer by layer, the curve of a
+        stack scanned the other way was mirrored; that is left for axes that
+        cannot be matched (another unit, or none), and a scan there and back."""
+        raw, x, compared = self._raw_x, self._x, self._comparison_raw_x
+        if self._z_display_scale is None:
+            return compared.copy()
+        if raw.size and raw[0] > raw[-1]:
+            raw, x = raw[::-1], x[::-1]
+        one_way = raw.size > 1 and raw[0] < raw[-1] and np.all(np.diff(raw) >= 0.0)
+        if self._comparison_by_layer or not one_way:
+            return (self._x if compared.size == self._x.size else compared).copy()
+        beyond = np.minimum(compared - raw[0], 0.0) + np.maximum(compared - raw[-1], 0.0)
+        return np.interp(compared, raw, x) + beyond * (x[-1] - x[0]) / (raw[-1] - raw[0])
 
     @staticmethod
     def _format_scale_value(value: float) -> str:
@@ -634,15 +659,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
 
     def _apply_z_display_scale(self, *, autoscale: bool = True) -> None:
         self._x = self._x_values_from_scale()
-        if (
-            self._comparison_raw_x.size
-            and self._comparison_raw_x.size == self._x.size
-        ):
-            self._comparison_x = (
-                self._x.copy()
-                if self._z_display_scale is not None
-                else self._comparison_raw_x.copy()
-            )
+        self._comparison_x = self._comparison_on_scale()
         self._refresh_curve()
         self._update_z_scale_note()
         self._update_analysis_metadata_z_scale()
@@ -687,14 +704,18 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             step=float(values["step"]),
             end=float(values["end"]),
             calculated=str(values.get("calculated", "end")),
+            uneven=is_uneven(self._raw_x),
             parent=self,
         )
+        opened = dialog.scale_values()
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         if dialog.reset_requested():
             self.clear_z_display_scale()
             return
         scale = dialog.scale_values()
+        if all(scale[name] == opened[name] for name in ("start", "step", "end")):
+            return  # OK as it opened: every point stays where it is
         self.set_z_display_scale(
             start=scale["start"],
             step=scale["step"],
@@ -1013,14 +1034,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         label: str = "Comparison",
     ) -> None:
         self._comparison_raw_x = np.asarray(x_values, dtype=np.float64)
-        if (
-            self._z_display_scale is not None
-            and self._comparison_raw_x.size
-            and self._comparison_raw_x.size == self._x.size
-        ):
-            self._comparison_x = self._x.copy()
-        else:
-            self._comparison_x = self._comparison_raw_x.copy()
+        self._comparison_x = self._comparison_on_scale()
         self._comparison_y = np.asarray(profile, dtype=np.float64)
         self._comparison_label = str(label)
         self.plot_widget.getAxis("right").setLabel(str(label))

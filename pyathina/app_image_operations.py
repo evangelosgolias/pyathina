@@ -50,7 +50,7 @@ from pyathina.image_operations import (
     rotate_image_from_metadata,
     threshold_image_stack,
 )
-from pyathina.models import ImageStack, scanned_oppositely
+from pyathina.models import ImageStack
 from pyathina.operation_dialogs import (
     BackgroundRemovalDialog,
     BinningDialog,
@@ -63,6 +63,7 @@ from pyathina.operation_dialogs import (
 from pyathina.qt_signals import signals_blocked
 from pyathina.region_operations import partition_stack, region_pixels
 from pyathina.stack_display import StackDisplayWindow
+from pyathina.stxm import match_i0_spectrum
 
 
 class ImageOperationsMixin:
@@ -801,11 +802,10 @@ class ImageOperationsMixin:
             axis = line.coords[line.dims[0]]
         else:
             raise ValueError("The selected reference has no numeric data.")
-        if axis is not None and scanned_oppositely(
-            axis.values, axis.attrs.get("units", ""), stack.z_coords, stack.axis_units("z")
-        ):
-            return values[::-1]
-        return values
+        if axis is None:
+            return values
+        # By energy, where both have one, as the I₀ of an optical density.
+        return match_i0_spectrum(values, axis.values, axis.attrs.get("units", ""), stack, "reference")
 
     def normalize_active_stack_by_line(self) -> None:
         context = self._active_context(complex_ok=True)

@@ -52,8 +52,13 @@ class STXMMixin:
                 target.stack,
             )
         elif reference.stack is not None and not reference.is_4d:
-            # Read a layer at a time, not copied.
-            values = reference.stack.along(target.stack, layers=True).data
+            # Read a layer at a time, not copied; by energy, as a spectrum (a
+            # stack at other energies was divided by layer by layer).
+            turned = reference.stack.along(target.stack)
+            order = match_i0_spectrum(
+                np.arange(turned.n_images), turned.z_coords, turned.axis_units("z"), target.stack, "I₀ stack"
+            )
+            values = turned.data if order[0] == 0 else turned.data[::-1]
         else:
             raise ValueError(f"{reference.name} cannot give I₀.")
         record = {

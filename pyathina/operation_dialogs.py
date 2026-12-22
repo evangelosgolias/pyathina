@@ -865,6 +865,10 @@ class DomainSegmentationDialog(QDialog):
         self.cmb_mode.addItem("Bright domain mask", "bright")
         self.cmb_mode.addItem("Dark domain mask", "dark")
         self.cmb_mode.addItem("Connected bright domains", "connected")
+        self.cmb_mode.setToolTip(
+            "Connected bright domains numbers the patches of bright pixels: pixels that touch "
+            "at a side are one domain, at a corner alone two (one in Particle analysis)"
+        )
         self.spin_threshold = ExactDoubleSpinBox(6)
         self.spin_threshold.setValue(0.0)
         self.spin_sigma = QDoubleSpinBox()

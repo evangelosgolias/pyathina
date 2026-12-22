@@ -76,6 +76,10 @@ Good to know
   every mark and spacing line and brings the cursors back into view.
   **Scale** and **Calibrate** set a distance scale. It stays while the line
   moves on its image; the profile of another image starts without it.
+* **Compare** overlays the same line of another dataset, on the layer of the
+  same number; of a stack scanned in the opposite direction, on the layer of
+  the same energy, as **XMC(L)D** pairs two stacks. The legend names the layer
+  where its number is another one.
 * **Marquee on the graph**: zoom and **Trace calcs**, as for the
   :doc:`z-profile <z_profile>`.
 

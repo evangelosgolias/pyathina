@@ -124,7 +124,11 @@ they stay empty where the pixels are not square (by more than 1 %).
 Available segmentation stages include global or adaptive
 thresholds, rolling-ball background correction, Gaussian smoothing,
 morphology cleanup, border exclusion, and distance-transform watershed
-separation for touching objects. For balls larger than 10 pixels the
+separation for touching objects. A **Manual** threshold counts itself in, as in
+**Threshold** and **Segment**: bright particles are the pixels at it and above,
+dark ones those at it and below. Pixels that touch at a side or at a corner
+belong to one particle, before the watershed separation cuts it where it is
+narrow. For balls larger than 10 pixels the
 rolling-ball background is computed on a shrunken image and interpolated back
 (as ImageJ's Subtract Background does), which is tens of times faster.
 

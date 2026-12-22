@@ -99,6 +99,13 @@ Background
    For XAS: steps through the pre-edge, edge and post-edge points, fixed in
    the fit (below).
 
+Shirley and Tougaard backgrounds grow toward high binding energy, which the
+**Axis** tells. When the name of the axis does not say which energies it has
+(``Energy (eV)``), this window and **Background...** take the end of the curve
+with the higher background for the high binding energies, and binding energy
+when both ends are alike. Correct that under **Axis** here, and under
+**Energy axis** there.
+
 XAS: edge steps and normalization
 ---------------------------------
 
@@ -208,6 +215,11 @@ Undo** with the window in front) takes it back, the dataset's axis and the
 note too; the other windows it moved take theirs back with their own Undo.
 **Save fit** keeps the shift with the fit (``energy_shift``).
 
+A Z profile with a scale of its own (**Set scale**) is not on the energies of
+its stack, so **Every spectrum of its dataset** is off for a fit of it. To
+move the stack, take that scale off first (**Set scale > Use source scale**)
+and open the fit again.
+
 .. _calibrate-profile:
 
 Without a fit: **Process ▾ > Calibrate energy…**
@@ -223,7 +235,8 @@ Without a fit: **Process ▾ > Calibrate energy…**
    **Edit > Undo** in that window takes it back while it is the window's
    last step (after a zoom, ⌘Z goes back through the views first). An XPS
    profile takes its energies from its energy scale: calibrate those with
-   its work function.
+   its work function. A Z profile with a scale of its own (**Set scale**)
+   says how to take it off first.
 
 .. _fit-maps:
 

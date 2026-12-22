@@ -291,6 +291,10 @@ class XPSProfileWindow(LineProfileWindow):
         self.spin_epp.setValue(DEFAULT_XPS_ENERGY_PER_PIXEL)
         self.spin_epp.setSuffix(" eV/px")
         self.spin_wf.setValue(DEFAULT_XPS_WORK_FUNCTION)
+        # Until the image records others, or one is typed.
+        self.recorded_energies.update(
+            energy_per_pixel=DEFAULT_XPS_ENERGY_PER_PIXEL, work_function=DEFAULT_XPS_WORK_FUNCTION
+        )
 
         self.cmb_energy_mode = QComboBox()
         self.cmb_energy_mode.addItem("KE", userData="KE")
