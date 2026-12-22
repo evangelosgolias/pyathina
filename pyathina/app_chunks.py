@@ -14,7 +14,7 @@ from pyathina.analysis import mask_pixel_bounds, rectangular_roi_metadata, sourc
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import ExperimentItem
 from pyathina.image_frame import image_frame_record
-from pyathina.image_operations import circular_mean_record
+from pyathina.image_operations import circular_mean_record, unlike_values
 from pyathina.operation_dialogs import CombineChunksDialog
 from pyathina.source_files import remember_raw_files
 
@@ -397,8 +397,10 @@ class ChunksMixin:
         self.display_experiment_item(saved.item_id)
         differing = result.data_array.attrs[chunk_ops.CHUNKS_METADATA_KEY][-1]["axes_from_first"]
         axes = f", with the {', '.join(differing)} values of {items[0].name}" if differing else ""
+        unlike = unlike_values([item.stack for item in items])
+        no_unit = f", without a unit: {unlike}" if unlike else ""
         self.statusBar().showMessage(
-            f"Combined {count} stacks into the 4D dataset {saved.name}{axes}."
+            f"Combined {count} stacks into the 4D dataset {saved.name}{axes}{no_unit}."
         )
 
     # -------------------------------------- All chunks, or the one shown

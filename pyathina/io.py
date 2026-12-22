@@ -1942,7 +1942,10 @@ def load_stacks_from_files(
         "y": first.data_array.coords["y"].copy(deep=True),
         "x": first.data_array.coords["x"].copy(deep=True),
     }
+    from pyathina.image_operations import shared_value_attrs  # (it loads cv2)
+
     metadata = {
+        **shared_value_attrs(stacks)[0],
         "source_format": "multi_file_stack",
         "source_files": [str(path) for path in ordered_paths],
         "source_stack_names": [stack.name for stack in stacks],

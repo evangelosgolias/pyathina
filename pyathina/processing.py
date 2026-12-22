@@ -1521,18 +1521,22 @@ def apply_warp(
     warp_matrix: np.ndarray,
     mode: str = "nearest",
     cval: float = 0.0,
+    order: int = 1,
 ) -> np.ndarray:
+    """``image`` moved by a matrix (each output pixel comes from the input at
+    matrix · position), interpolated linearly; with ``order`` 0 each pixel
+    takes the value of the nearest one."""
     image_np = np.asarray(image)
     if np.iscomplexobj(image_np):
         # The real and imaginary parts (OpenCV takes real images only).
         result = np.empty(image_np.shape, dtype=image_np.dtype)
-        result.real = apply_warp(image_np.real.copy(), warp_matrix, mode=mode, cval=cval)
-        result.imag = apply_warp(image_np.imag.copy(), warp_matrix, mode=mode, cval=0.0)
+        result.real = apply_warp(image_np.real.copy(), warp_matrix, mode=mode, cval=cval, order=order)
+        result.imag = apply_warp(image_np.imag.copy(), warp_matrix, mode=mode, cval=0.0, order=order)
         return result
     if image_np.dtype.kind in "iu" and image_np.dtype not in (np.uint8, np.int16, np.uint16):
         # OpenCV warps no other whole numbers: as float64, rounded, as
         # apply_shift does.
-        warped = apply_warp(image_np.astype(np.float64), warp_matrix, mode=mode, cval=cval)
+        warped = apply_warp(image_np.astype(np.float64), warp_matrix, mode=mode, cval=cval, order=order)
         return np.rint(warped).astype(image_np.dtype)
     if image_np.dtype.kind == "f" and not np.isfinite(image_np).all():
         # OpenCV gives NaN beside a NaN even where it counts 0 times, so a
@@ -1540,11 +1544,12 @@ def apply_warp(
         return np.asarray(resample_with_gaps(
             image_np,
             lambda values, _order, is_mask: apply_warp(
-                values, warp_matrix, mode=mode, cval=0.0 if is_mask else cval
+                values, warp_matrix, mode=mode, cval=0.0 if is_mask else cval, order=order
             ),
-            1,
+            min(int(order), 1),
         ), dtype=image_np.dtype)
     h, w = image_np.shape[:2]
+    interpolation = cv2.INTER_LINEAR if order else cv2.INTER_NEAREST
 
     border_map = {
         "nearest": cv2.BORDER_REPLICATE,
@@ -1562,7 +1567,7 @@ def apply_warp(
                 image_np,
                 matrix[:2, :],
                 (w, h),
-                flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                flags=interpolation | cv2.WARP_INVERSE_MAP,
                 borderMode=border_mode,
                 borderValue=float(cval),
             )
@@ -1571,7 +1576,7 @@ def apply_warp(
                 image_np,
                 matrix,
                 (w, h),
-                flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                flags=interpolation | cv2.WARP_INVERSE_MAP,
                 borderMode=border_mode,
                 borderValue=float(cval),
             )
@@ -1580,7 +1585,7 @@ def apply_warp(
             image_np,
             matrix,
             (w, h),
-            flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+            flags=interpolation | cv2.WARP_INVERSE_MAP,
             borderMode=border_mode,
             borderValue=float(cval),
         )
@@ -1747,6 +1752,23 @@ def whole_pixel_alignment(
         str(model) if "fallback" in str(model) else WARP_MODEL_TRANSLATION
         for model in (models or [WARP_MODEL_TRANSLATION] * len(shifts))
     ]
+
+
+def nearest_pixel_alignment(
+    stack: np.ndarray,
+    transforms,
+    *,
+    mode: str = "nearest",
+    cval: float = 0.0,
+) -> np.ndarray:
+    """``stack`` with each layer moved by its matrix, every pixel taking the
+    value of the nearest one: between the angles 179° and -179° lies 180°,
+    not the 0° that their numbers give."""
+    values = np.asarray(stack)
+    aligned = np.empty_like(values)
+    for index, matrix in enumerate(transforms):
+        aligned[index] = apply_warp(values[index], matrix, mode=mode, cval=cval, order=0)
+    return aligned
 
 
 def whole_pixel_shifts_from_transforms(transforms) -> np.ndarray:

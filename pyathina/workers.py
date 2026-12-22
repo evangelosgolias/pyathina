@@ -12,6 +12,7 @@ from pyathina.processing import (
     ROI,
     align_stack_multi_roi_translation,
     align_stack_to_reference,
+    nearest_pixel_alignment,
     whole_pixel_alignment,
 )
 from pyathina.xmld import XMLDFitCancelled, fit_xmld_map
@@ -44,12 +45,15 @@ class AlignmentWorker(QObject):
         num_workers: int = 1,
         reference_mode: str = "global_reference",
         whole_pixels: bool = False,
+        nearest_pixels: bool = False,
     ) -> None:
         super().__init__()
         self.stack = stack
         # Whole pixels: the drift is measured as usual, then each layer is
         # moved by its shift rounded to whole pixels, without interpolation.
         self.whole_pixels = bool(whole_pixels)
+        # A map of angles: moved by what was measured, without interpolation.
+        self.nearest_pixels = bool(nearest_pixels)
         self.reference_index = reference_index
         self.roi = roi
         self.rois = None if rois is None else list(rois)
@@ -111,6 +115,11 @@ class AlignmentWorker(QObject):
                         mode=self.mode,
                         cval=self.cval,
                     )
+                )
+            elif self.nearest_pixels:
+                aligned = None
+                aligned = nearest_pixel_alignment(
+                    self.stack, transforms, mode=self.mode, cval=self.cval
                 )
         except Exception as exc:
             LOGGER.exception("Drift alignment failed")

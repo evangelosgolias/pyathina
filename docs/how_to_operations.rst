@@ -49,7 +49,10 @@ Sorting
    Opens the selected image, stack, or 1D profile in a display window.
 
 ``Make stack``
-   Combines compatible selected images into a stack.
+   Combines compatible selected images into a stack. It keeps the unit of
+   their values when all of them have the same one. Unlike ones (degrees with
+   radians, the axes of an XMLD angle map with other angles) leave it without,
+   and the status bar says so.
 
 ``Combine into 4D…`` (right-click)
    Joins selected stacks of one size into a 4D dataset, one chunk each
@@ -250,7 +253,9 @@ Drift correction
    by the shifts found, interpolated (linearly for manual drift,
    **Registration** and **Feature**, as **Preferences > Interpolation** sets
    for **Correlation** and **Phase**): a half-pixel shift averages
-   neighbouring pixels, which smooths that layer's noise.
+   neighbouring pixels, which smooths that layer's noise. A map of angles
+   (units degrees or radians) takes the nearest pixel's angle instead, as in
+   **Rotate image…**: interpolated angles are wrong across the wrap.
    It applies to automatic and manual corrections and to **Apply saved**,
    which then refuses corrections that turn, scale or skew a layer;
    rotation, scale and skew are off while it is ticked. It took the place
@@ -426,7 +431,8 @@ Processing operations
 
 ``Average stack``
    Averages all layers into one image. Maps of angles take circular means,
-   as in **Binning**.
+   as in **Binning**. Layers without any value are left out, and the status
+   bar names them.
 
 ``Flip stack``
    Reverses layer order. In 4D data that of every chunk, as the chunks share
@@ -864,7 +870,8 @@ stays open.
    such as the photon energy. **Split…**: the columns of a 2D wave, the
    layers of a 3D one or the chunks of a 4D one as waves of their own,
    ``<base>0``, ``<base>1``…, optionally with fewer dimensions, in another
-   data folder, with the scaling copied (``SplitWave``).
+   data folder, with the scaling copied and each layer at its own z value
+   (``SplitWave``).
 
 **Size and type**
    **Redimension…**: add waves to the table, then change their rows,

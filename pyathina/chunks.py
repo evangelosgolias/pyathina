@@ -18,7 +18,14 @@ import xarray as xr
 
 from pyathina import complex_data
 from pyathina.formatting import same_unit
-from pyathina.image_operations import CHUNKS_METADATA_KEY, angle_period, mean_direction
+from pyathina.image_operations import (
+    CHUNKS_METADATA_KEY,
+    angle_period,
+    forget_layer_values,
+    keep_shared_layer_values,
+    mean_direction,
+    unlike_values,
+)
 from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value
 
 
@@ -128,8 +135,9 @@ def combine_stacks(
 ) -> ImageStack:
     """3D stacks of one size joined into a 4D dataset, one chunk each.
 
-    The first stack gives the z, y and x axes and the metadata; the names
-    of all sources are kept in the chunk record.
+    The first stack gives the z, y and x axes and the metadata (of its layers
+    and its values' unit only what the others have too); the names of all
+    sources are kept in the chunk record.
     """
     stacks = list(stacks)
     if len(stacks) < 2:
@@ -160,6 +168,11 @@ def combine_stacks(
         t_units=t_units,
         t_label=t_label,
     )
+    keep_shared_layer_values(
+        result.data_array.attrs, [stack.data_array.attrs for stack in stacks[1:]], first.n_images
+    )
+    if unlike_values(stacks):
+        result.data_array.attrs.pop("units", None)
     differing = [
         axis
         for axis in AXES_3D
@@ -219,11 +232,13 @@ def swap_z_and_t(stack: ImageStack) -> ImageStack:
         "y": da.coords["y"].copy(deep=True),
         "x": da.coords["x"].copy(deep=True),
     }
+    attrs = deepcopy(dict(da.attrs))
+    forget_layer_values(attrs, stack.n_images)
     data_array = xr.DataArray(
         values,
         dims=AXES_4D,
         coords=coords,
-        attrs=deepcopy(dict(da.attrs)),
+        attrs=attrs,
         name=da.name,
     )
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)

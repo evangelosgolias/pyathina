@@ -35,6 +35,7 @@ from pyathina.analysis import (
     z_profile_data_array,
 )
 from pyathina.experiment import ExperimentItem
+from pyathina.image_operations import shared_value_attrs
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import format_axis_value
@@ -1701,6 +1702,7 @@ class LiveProfilesMixin:
                 "z_axis_attrs": dict(
                     item.stack.data_array.coords["z"].attrs
                 ),
+                **({"value_attrs": unit} if (unit := shared_value_attrs([values])[0]) else {}),
             },
         )
         slice_window.set_slice(

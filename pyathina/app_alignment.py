@@ -22,6 +22,7 @@ from pyathina.experiment import (
     ExperimentItem,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
 )
+from pyathina.image_operations import is_angle_map
 from pyathina.models import ImageStack, physical_memory, scanned_oppositely
 from pyathina.preferences import Preferences
 from pyathina.processing import (
@@ -737,7 +738,7 @@ class AlignmentMixin:
             self._global_reference_visible = True
             self._sync_manual_drift_controls(item, display)
             self.statusBar().showMessage(
-                f"Drifted {scope} relative to the global reference."
+                f"Drifted {scope} relative to the global reference{self._moved_angles_note(item.stack)}."
             )
 
     def _visible_global_reference_point(
@@ -979,7 +980,15 @@ class AlignmentMixin:
             state["linear_start"] = None
             display.viewer.set_linear_reference(None)
             self._sync_manual_drift_controls(item, display)
-            self.statusBar().showMessage("Linear drift correction applied.")
+            self.statusBar().showMessage(f"Linear drift correction applied{self._moved_angles_note(item.stack)}.")
+
+    def _moved_angles_note(self, stack: ImageStack) -> str:
+        """For the message of a correction that moves a map of angles by parts
+        of a pixel: as Rotate, it takes the nearest pixel's angle, since the
+        numbers between 179° and -179° are no angles between them; else ""."""
+        if self.processing.whole_pixels_enabled() or not is_angle_map(stack):
+            return ""
+        return " (a map of angles: each pixel its nearest pixel's angle)"
 
     def _apply_manual_drift_shifts(
         self,
@@ -994,8 +1003,9 @@ class AlignmentMixin:
         assert item.stack is not None
         whole_pixels = self.processing.whole_pixels_enabled()
         # Whole pixels: the shifts are whole (_manual_shift_yx), and values
-        # are copied (order 0), never interpolated.
-        order = 0 if whole_pixels else 1
+        # are copied (order 0), never interpolated. Angles are too.
+        angles = self._moved_angles_note(item.stack)
+        order = 0 if whole_pixels or angles else 1
         if any(layer < 0 or layer >= item.stack.n_images for layer in shifts):
             raise ValueError("Manual drift layer is outside the stack.")
 
@@ -1056,6 +1066,8 @@ class AlignmentMixin:
         )
         self._replace_active_processed_stack(item, display, result)
         display.viewer.set_crosshair_position(*crosshair_target)
+        if angles:
+            self.notify(f"Drift corrected{angles}.")
         return True
 
     @staticmethod
@@ -1268,7 +1280,8 @@ class AlignmentMixin:
                 else rank
                 for index, rank in enumerate(ranks)
             ]
-        order = Preferences.load(self.settings).interpolation_order
+        angles = self._moved_angles_note(target.stack)
+        order = 0 if angles else Preferences.load(self.settings).interpolation_order
         measured_on = source.stack
 
         def corrected(stack: ImageStack) -> ImageStack:
@@ -1299,6 +1312,7 @@ class AlignmentMixin:
                     result.data[layer] = apply_warp(
                         turned.data[layer],
                         transforms[layer],
+                        order=0 if angles else 1,
                     )
             if turned is stack:
                 return result
@@ -1352,7 +1366,7 @@ class AlignmentMixin:
         )
         self.notify(
             f"Applied saved drift corrections from {source.name} "
-            f"to {'every chunk of ' if result.is_4d else ''}{target.name}."
+            f"to {'every chunk of ' if result.is_4d else ''}{target.name}{angles}."
             + (" Their z values run opposite ways: layers were paired by number." if opposite else "")
         )
 
@@ -1491,8 +1505,11 @@ class AlignmentMixin:
         allow_rotation = self.processing.chk_allow_rotation.isChecked() and not whole_pixels
         allow_scale = self.processing.chk_allow_scale.isChecked() and not whole_pixels
         allow_skew = self.processing.chk_allow_skew.isChecked() and not whole_pixels
+        angles = self._moved_angles_note(item.stack)
+        if angles:
+            self._alignment_method_note += " A map of angles: each pixel gets its nearest pixel's angle."
         interpolation_order = (
-            0 if whole_pixels
+            0 if whole_pixels or angles
             # Registrations warp, which is always linear.
             else 1 if alignment_method in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE)
             else Preferences.load(self.settings).interpolation_order
@@ -1543,6 +1560,7 @@ class AlignmentMixin:
             interpolation_order=Preferences.load(self.settings).interpolation_order,
             reference_mode=self._current_alignment_reference_mode(),
             whole_pixels=whole_pixels,
+            nearest_pixels=bool(angles),
         )
         if item.is_4d and item.all_chunks:
             current = item.current_chunk

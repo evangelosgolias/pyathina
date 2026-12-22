@@ -34,11 +34,13 @@ from pyathina.image_operations import (
     is_angle_map,
     keep_every_layer_marks,
     layer_labels,
+    layers_with_values,
     normalize_stack_by_image,
     normalize_stack_by_line,
     normalize_stack_by_stack,
     parse_reference_layers,
     period_text,
+    recorded_layer_values,
     remove_background,
     remove_background_by_flattening,
     resample_stack,
@@ -171,24 +173,31 @@ class ImageOperationsMixin:
         if answer != QMessageBox.StandardButton.Yes:
             return
         assert item.stack is not None
-        labels = layer_labels(item.stack, source_name=item.name)
+        empty = EmptyLayers()
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: average_stack(stack),
+                lambda stack: average_stack(empty.left_out(stack)),
                 all_chunks=True,
                 source_goes=True,
             )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "Average and delete stack", str(exc))
             return
+        for chunk, average in enumerate(result.data if result.is_4d else [result.data]):
+            if not np.isfinite(average).any():  # deleted, its values would be lost
+                self.notify(
+                    f"{item.name} was not averaged and not deleted: the average"
+                    f"{f' of chunk {chunk}' if result.is_4d else ''} would have no values.",
+                    6000,
+                )
+                return
         self._record_image_operation(
             result,
             item,
             "average_delete_stack",
             function_name="average_stack",
-            source_layers=list(range(item.stack.n_images)),
-            source_layer_names=labels,
+            **self._averaged_layers(item, result),
             deleted_source=True,
             deleted_backup=backup is not None,
             **circular_mean_record(item.stack),
@@ -221,7 +230,7 @@ class ImageOperationsMixin:
         self._refresh_browser(select_id=saved.item_id)
         self._mark_experiment_dirty("average_delete_stack")
         self.statusBar().showMessage(
-            f"Averaged {item.name} as {saved.name} and deleted the stack."
+            f"Averaged {item.name} as {saved.name} and deleted the stack{empty.note()}."
         )
 
     def convert_active_rgb_to_grayscale(self) -> None:
@@ -307,21 +316,24 @@ class ImageOperationsMixin:
         assert item.stack is not None
         if item.stack.n_images <= 1:
             return
-        labels = layer_labels(item.stack, source_name=item.name)
+        empty = EmptyLayers()
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: average_stack(stack),
+                lambda stack: average_stack(empty.left_out(stack)),
             )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "Average stack", str(exc))
             return
+        if not np.isfinite(result.data).any():
+            self.notify(f"{item.name} was not averaged: the average would have no values.", 6000)
+            return
+        layers = self._averaged_layers(item, result)
         self._record_image_operation(
             result,
             item,
             "average_stack",
-            source_layers=list(range(item.stack.n_images)),
-            source_layer_names=labels,
+            **layers,
             **circular_mean_record(item.stack),
         )
         saved = self._save_derived_image(
@@ -330,8 +342,19 @@ class ImageOperationsMixin:
             kind="average",
         )
         self.statusBar().showMessage(
-            f"Averaged {item.stack.n_images} layer(s) as {saved.name}{self._angles_note(item.stack)}."
+            f"Averaged {len(layers['source_layers'])} layer(s) as {saved.name}"
+            f"{self._angles_note(item.stack)}{empty.note()}."
         )
+
+    @staticmethod
+    def _averaged_layers(item: ExperimentItem, result: ImageStack) -> dict:
+        """What the record of an average says of its layers: those with a
+        value (of every chunk: all, as others can be empty in each)."""
+        layers = list(range(item.stack.n_images))
+        if not result.is_4d:
+            layers = layers_with_values(np.asarray(item.stack.data), layers)
+        labels = layer_labels(item.stack, source_name=item.name)
+        return {"source_layers": layers, "source_layer_names": [labels[layer] for layer in layers]}
 
     @staticmethod
     def _angles_note(stack: ImageStack) -> str:
@@ -414,7 +437,7 @@ class ImageOperationsMixin:
             key: item.stack.data_array.attrs[key]
             for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS)
             if key in item.stack.data_array.attrs
-        }
+        } | recorded_layer_values(item.stack.data_array.attrs, item.stack.n_images)
         try:
             # Every chunk: they share the axes.
             result = self._per_chunk(

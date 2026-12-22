@@ -57,7 +57,7 @@ def sampled_angle_period(stack: ImageStack, values: np.ndarray) -> float | None:
     """The period of the angles (``values``, an image or all of ``stack``) a
     line is sampled from, or None: they are none, or an unwrapped phase, which
     goes on beyond one turn and is interpolated as other values are."""
-    # A plane profile has no units of its own, its record says it.
+    # Plane profiles saved until 1.50 have no unit, only their record says it.
     record = (stored_analysis_metadata(stack) or {}).get("parameters") or {}
     period = record.get("angle_period") or angle_period(stack)
     if period is None:

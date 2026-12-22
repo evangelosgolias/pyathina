@@ -30,7 +30,7 @@ from pyathina.arrow_map import (
     to_degrees,
 )
 from pyathina.image_frame import image_frame, lie_alike, recorded_frame
-from pyathina.image_operations import XMLD_K2_QUANTITIES
+from pyathina.image_operations import XMLD_K2_QUANTITIES, is_xmld_k2_map
 from pyathina.models import ImageStack
 from pyathina.window_placement import place_beside
 from pyathina.xmld_angle import degrees_text, fit_record, k2_meaning, value_directions
@@ -210,10 +210,9 @@ class ArrowMapMixin:
         angle_id = self._usual_angle_map(item, [item_id for item_id, _label in angle_choices])
         angle = self.experiment.get(angle_id)
         settings = ArrowMapSettings(angle_item_id=angle_id)
-        operation = self._xmld_fit_operation(angle) if angle is not None else None
-        quantity = str(operation.get("output_quantity", "")) if isinstance(operation, dict) else ""
-        if quantity in XMLD_K2_QUANTITIES or (angle is not None and _k2_stem(angle.name) is not None):
+        if angle is not None and (is_xmld_k2_map(angle.stack) or _k2_stem(angle.name) is not None):
             settings.period = 180
+            operation = self._xmld_fit_operation(angle)
             settings.weight_item_id = self._xmld_amplitude_for(angle, operation, weight_choices)
         # About two dozen arrows across the image, on a preset block size.
         ny, nx = window.stack.shape2d

@@ -202,6 +202,10 @@ class CommandsMixin:
         )
         has_selection = lambda: self.workspace.selected_item_id() is not None
 
+        def has_active_stack() -> bool:  # as the panel's Average stack
+            context = self._active_context(show_message=False, complex_ok=True)
+            return context is not None and context[0].stack.n_images > 1
+
         def has_active_4d() -> bool:
             context = self._active_context(show_message=False, complex_ok=True)
             return context is not None and context[0].is_4d
@@ -257,7 +261,7 @@ class CommandsMixin:
                 "Average active stack",
                 self.average_active_stack,
                 "Image processing",
-                has_active,
+                has_active_stack,
                 "A",
             ),
             UserCommand(

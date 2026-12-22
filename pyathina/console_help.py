@@ -153,7 +153,8 @@ _IGOR_OPERATIONS = (
                   "(photon energy) as layers", "Concatenate/O {"),
             Entry("SplitWave", 'SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave',
                   "new waves of the columns of a 2D wave, the layers of a 3D one or the chunks "
-                  "of a 4D one (/SDIM: their dimensions); S_waveNames lists them", "SplitWave/N="),
+                  "of a 4D one (/SDIM: their dimensions); /SCL=1 copies the scaling, and an image "
+                  "gets the z value of its layer; S_waveNames lists them", "SplitWave/N="),
             Entry("Note", 'Note [/K /NOCR] wave [, "text"]', "add to the wave note (the dataset note); /K clears it; "
                   "a data folder path ending in : (root:a:, :) adds to the folder's note"),
         ),

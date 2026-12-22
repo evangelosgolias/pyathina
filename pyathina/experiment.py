@@ -901,6 +901,7 @@ class Experiment:
         stacked_images: list[str] = []
         stacked_sources: list[dict] = []
         from pyathina.image_frame import image_frame_record
+        from pyathina.image_operations import shared_value_attrs
 
         for item in selected:
             assert item.stack is not None
@@ -916,6 +917,7 @@ class Experiment:
             dims=("z", "y", "x"),
             coords=coords,
             attrs={
+                **shared_value_attrs([item.stack for item in selected])[0],
                 STACKED_IMAGES_METADATA_KEY: stacked_images,
                 STACKED_IMAGE_SOURCES_METADATA_KEY: stacked_sources,
                 "ListOfOperations": ["stack_items"],

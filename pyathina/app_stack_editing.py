@@ -24,6 +24,8 @@ from pyathina.image_operations import (
     parse_remove_selection,
     remove_stack_layers,
     select_stack_layers,
+    shared_value_attrs,
+    unlike_values,
 )
 from pyathina.models import ImageStack
 from pyathina.source_files import remember_raw_files
@@ -43,7 +45,7 @@ class StackEditingMixin:
         self._refresh_browser(select_id=stacked.item_id)
         self.statusBar().showMessage(
             f"Created {stacked.name} with "
-            f"{stacked.stack.n_images} frame(s)."
+            f"{stacked.stack.n_images} frame(s){self._no_unit_note(item_ids)}."
         )
 
     def make_transient_stack_from_selected(
@@ -62,8 +64,15 @@ class StackEditingMixin:
         self.display_experiment_item(stacked.item_id)
         self.statusBar().showMessage(
             f"Created transient {stacked.name} with "
-            f"{stacked.stack.n_images} frame(s)."
+            f"{stacked.stack.n_images} frame(s){self._no_unit_note(item_ids)}."
         )
+
+    def _no_unit_note(self, item_ids: list[str]) -> str:
+        """Why the stack made of these datasets has no unit; "" when it has
+        theirs, or when none of them has one."""
+        items = [self.experiment.get(str(item_id)) for item_id in item_ids]
+        why = shared_value_attrs([item.stack for item in items if item is not None])[1]
+        return f", without a unit: {why}" if why else ""
 
     def _make_stack_from_selected(
         self,
@@ -101,7 +110,7 @@ class StackEditingMixin:
                 self,
                 "Add images",
                 f"{target.name} is 4D data: images cannot be added to its "
-                "chunks. Extract a chunk first (Image ▸ Chunks).",
+                "chunks. Extract a chunk first (Analysis > 4D Data > Extract Chunks…).",
             )
             return
         selected = []
@@ -207,10 +216,12 @@ class StackEditingMixin:
         layers[insertion_index:insertion_index] = [-1] * (
             result.n_images - target.stack.n_images
         )
+        unlike = unlike_values([target.stack, *additions])
         self._replace_active_processed_stack(target, display, result, layers=layers)
+        no_unit = f", which has no unit now: {unlike}" if unlike else ""
         self.statusBar().showMessage(
             f"{'Appended' if append else 'Inserted'} "
-            f"{len(added_labels)} layer(s) in {target.name}."
+            f"{len(added_labels)} layer(s) in {target.name}{no_unit}."
         )
 
     def unpack_active_stack_to_sources(self) -> None:

@@ -2338,6 +2338,10 @@ def resize_like(data: xr.DataArray, values: np.ndarray) -> xr.DataArray:
     units extended or cut to the new size (an uneven axis is cut, or goes on
     with its last step)."""
     values = np.asarray(values)
+    if data.ndim == 1 and values.ndim > 1:
+        # Its points are the rows, also where its axis has another name (the
+        # "z" of a Z profile, the "distance" of a line profile).
+        data = data.reset_coords(drop=True).rename({data.dims[0]: "x"})
     if values.ndim == 1:
         dims_names = (data.dims[0],) if data.ndim == 1 else ("x",)
     elif values.ndim == 3:

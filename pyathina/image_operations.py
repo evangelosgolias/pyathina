@@ -7,7 +7,7 @@ replaces its source or becomes a new experiment item.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 import re
 from typing import Any
@@ -526,8 +526,9 @@ def rotate_axes(
     }
     attrs = deepcopy(dict(da.attrs))
     if source_for_output["z"] != "z":
-        for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS):
+        for key in LAYER_METADATA_KEYS:
             attrs.pop(key, None)
+        forget_layer_values(attrs, stack.n_images)
     if any(source != output for output, source in source_for_output.items()):
         # Drift measured along the old axes (a drift along y stayed saved
         # as dy after x and y were swapped).
@@ -588,17 +589,52 @@ def is_xmld_k2_map(stack: ImageStack) -> bool:
     """Whether a dataset is the K2 map of an XMLD fit, an angle or a phase:
     the fit's record (kept by the maps made from it) or its quantity says
     so. θ and θ + 180° are the same either way."""
-    if str(stack.data_array.name or "") in XMLD_K2_QUANTITIES:
-        return True
-    history = stack.data_array.attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+    return bool(_k2_quantity(stack))
+
+
+def _k2_quantity(stack: ImageStack) -> str:
+    """"XMLD angle" or "XMLD phase" for :func:`is_xmld_k2_map`, else ""."""
+    attrs = stack.data_array.attrs
+    history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
     if isinstance(history, dict):
         history = [history]
-    return isinstance(history, (list, tuple)) and any(
-        isinstance(entry, dict)
-        and entry.get("operation") == "xmld_map_fit"
-        and entry.get("output_quantity") in XMLD_K2_QUANTITIES
-        for entry in history
-    )
+    fitted = [
+        entry.get("output_quantity")
+        for entry in (history if isinstance(history, (list, tuple)) else ())
+        if isinstance(entry, dict) and entry.get("operation") == "xmld_map_fit"
+    ]
+    names = map(str, (stack.data_array.name, attrs.get("quantity"), *fitted))
+    return next((name for name in names if name in XMLD_K2_QUANTITIES), "")
+
+
+def shared_value_attrs(stacks: Sequence[ImageStack]) -> tuple[dict[str, str], str]:
+    """(attrs, why not): what a dataset joined from ``stacks`` says of its
+    values: their unit, and the quantity that makes the angles of XMLD fits
+    axes. Only when they share it, else the mean of some layers would be a
+    mean of degrees and radians, or of axes and directions; ``why not`` is
+    for the user, "" when none has a unit."""
+    units = [str(stack.data_array.attrs.get("units", "") or "").strip() for stack in stacks]
+    named = ", ".join(dict.fromkeys(filter(None, units)))
+    if not named:
+        return {}, ""
+    if not all(units):
+        return {}, f"only some of its images have one ({named})"
+    if not all(same_unit(unit, units[0]) for unit in units):
+        return {}, f"its images are in {named}"
+    quantities = [_k2_quantity(stack) for stack in stacks] if is_angle_map(stacks[0]) else [""]
+    if not any(quantities):
+        return {"units": units[0]}, ""
+    if not all(quantities):
+        return {}, "it mixes XMLD angles (axes) with other angles (directions)"
+    return {"units": units[0], "quantity": quantities[0]}, ""
+
+
+def unlike_values(stacks: Sequence[ImageStack]) -> str:
+    """Why a dataset joined from ``stacks`` cannot keep the unit of the first,
+    for the user: that of another is not the same. "" when it can, as when
+    others have none (their numbers are taken as they are)."""
+    named = [stack for stack in stacks if str(stack.data_array.attrs.get("units", "") or "").strip()]
+    return shared_value_attrs(named)[1] if named and named[0] is stacks[0] else ""
 
 
 def angle_period(stack: ImageStack) -> float | None:
@@ -775,6 +811,13 @@ def _rotation_grid(
     matrix, the steps of x and y, and the (rows, columns) of the result."""
     x_step = _linear_axis_step(stack.x_coords, "x")
     y_step = _linear_axis_step(stack.y_coords, "y")
+    ny, nx = stack.shape2d
+    # One row or column has no step of its own: its pixels are as high as
+    # wide (1 beside 0.05 µm left one pixel of 36 after a quarter turn).
+    if ny == 1 < nx:
+        y_step = abs(x_step)
+    elif nx == 1 < ny:
+        x_step = abs(y_step)
     x_spacing = abs(x_step)
     y_spacing = abs(y_step)
     # The sampling matrix maps output (row, column) to source positions:
@@ -790,8 +833,12 @@ def _rotation_grid(
         cosine, sine = float(np.sign(cosine)), 0.0
     elif abs(cosine) < 1e-12:
         cosine, sine = 0.0, float(np.sign(sine))
+    if cosine and sine and ny != nx and 1 in (ny, nx):
+        raise ValueError(
+            "An image of one row or one column can only be turned by 90°, 180° or 270°: "
+            "by another angle no pixel would be left."
+        )
 
-    ny, nx = stack.shape2d
     source_width = max(0, nx - 1) * x_spacing
     source_height = max(0, ny - 1) * y_spacing
     output_width = (
@@ -1957,12 +2004,15 @@ def insert_stack_data(
     da = target.data_array
     assert da is not None
     attrs = deepcopy(dict(da.attrs))
-    for key in LAYER_METADATA_KEYS:
-        attrs.pop(key, None)
-    for key in PER_LAYER_METADATA_KEYS:
+    order = list(range(target.n_images))
+    order[insertion_index:insertion_index] = range(target.n_images, expected_metadata)
+    _join_recorded_values(attrs, [target, *additions], order)
+    for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS, SAVED_DRIFT_METADATA_KEY):
         attrs.pop(key, None)
     attrs[STACKED_IMAGES_METADATA_KEY] = deepcopy(stacked_images)
     attrs[STACKED_IMAGE_SOURCES_METADATA_KEY] = deepcopy(stacked_sources)
+    if unlike_values([target, *additions]):
+        attrs.pop("units", None)
     marks = attrs.get(MEASUREMENT_METADATA_KEY)
     if isinstance(marks, (list, tuple)):
         # The marks of one layer go with it; the new layers (-1) have none.
@@ -2094,14 +2144,28 @@ class EmptyLayers:
         self._chunks_to_go -= 1
         layers = list(range(stack.n_images)) if apply_all_layers else [int(current_index)]
         data = np.asarray(stack.data)
-        empty = [layer for layer in layers if not np.isfinite(data[layer]).any()]
-        if empty:
-            info = stack.chunk_info
-            self._empty.append((None if info is None else int(info.index), empty))
+        empty = self._among(stack, layers)
         if len(empty) == len(layers) and (self._any_done or self._chunks_to_go > 0):
             return _stack_with_replaced_data(stack, np.array(data, dtype=np.float64))
         self._any_done = True
         return operation(stack, apply_all_layers=apply_all_layers, current_index=current_index, **settings)
+
+    def _among(self, stack: ImageStack, layers: list[int]) -> list[int]:
+        """Those of ``layers`` without a value, kept for the note."""
+        data = np.asarray(stack.data)
+        empty = [layer for layer in layers if not np.isfinite(data[layer]).any()]
+        if empty:
+            info = stack.chunk_info
+            self._empty.append((None if info is None else int(info.index), empty))
+        return empty
+
+    def left_out(self, stack: ImageStack) -> ImageStack:
+        """``stack`` without them, for an average: one (XMCD of two images of
+        zeros) left it no value at all. As it is when all are empty."""
+        empty = self._among(stack, list(range(stack.n_images)))
+        if 0 < len(empty) < stack.n_images:
+            return remove_stack_layers(stack, empty, source_name=stack.name)
+        return stack
 
     def note(self) -> str:
         """"; layer 2 has no values", or "" when every layer has some."""
@@ -2449,6 +2513,7 @@ def resample_stack(
     if target[0] != stack.n_images:
         for key in LAYER_METADATA_KEYS:
             attrs.pop(key, None)
+        forget_layer_values(attrs, stack.n_images)
         attrs[STACKED_DATA_METADATA_KEY] = [
             f"{source_name} resampled z[{index}]"
             for index in range(target[0])
@@ -2562,9 +2627,10 @@ def rearrange_layers(attrs: Mapping, indices: list[int] | None, *, n_images: int
     for key in LAYER_METADATA_KEYS:  # of whatever length: none fits the new layers
         result.pop(key, None)
     for key in (*PER_LAYER_METADATA_KEYS, "source_files"):
-        value = result.get(key)
-        if isinstance(value, (list, tuple, np.ndarray)) and len(value) == n_images:
+        if _one_a_layer(result.get(key), n_images):
             result.pop(key)
+    _forget_recorded_values(result, n_images)
+    result.pop(SAVED_DRIFT_METADATA_KEY, None)
     return result
 
 
@@ -2684,6 +2750,121 @@ def _saved_drift_on_layers(saved, indices: list[int], n_images: int):
     return updated
 
 
+def _recorded_values(attrs: Mapping) -> dict[tuple[str, ...], dict]:
+    """The recorded values, {"value": …, "units": …}, in a dataset's metadata
+    by their keys: those of a DAT file, and in "user_metadata" those an HDF5
+    import profile names."""
+    nested = attrs.get("user_metadata")
+    found = {(key,): entry for key, entry in attrs.items() if key != "user_metadata"}
+    if isinstance(nested, dict):
+        found.update({("user_metadata", key): entry for key, entry in nested.items()})
+    return {
+        keys: entry for keys, entry in found.items()
+        if isinstance(entry, dict) and ("value" in entry or "per_frame" in entry)
+    }
+
+
+def _one_a_layer(value: Any, n_images: int) -> bool:
+    if isinstance(value, np.ndarray):
+        return value.shape[:1] == (n_images,)
+    return isinstance(value, (list, tuple)) and len(value) == n_images
+
+
+def _layer_fields(entry: Mapping, n_images: int) -> list[str]:
+    """The fields of a recorded value that hold one for every layer: the
+    images of a DAT file have their own, and so is an array of that length
+    read (xpsprofile.metadata_number)."""
+    return [field for field in ("per_frame", "value") if _one_a_layer(entry.get(field), n_images)]
+
+
+def recorded_layer_values(attrs: Mapping, n_images: int) -> dict[str, dict]:
+    """The recorded values that have one for each of ``n_images`` layers."""
+    return {
+        keys[-1]: entry for keys, entry in _recorded_values(attrs).items() if _layer_fields(entry, n_images)
+    }
+
+
+def _group_of(attrs: dict, keys: tuple[str, ...]) -> dict:
+    return attrs if len(keys) == 1 else attrs[keys[0]]
+
+
+def _forget_recorded_values(attrs: dict, n_images: int) -> None:
+    for keys, entry in _recorded_values(attrs).items():
+        if _layer_fields(entry, n_images):
+            _group_of(attrs, keys).pop(keys[-1])
+
+
+def forget_layer_values(attrs: dict, n_images: int) -> None:
+    """Take out of ``attrs`` what is known of each of the ``n_images`` layers
+    a stack had, when its layers are others now (mixed, or along another
+    axis): recorded values, drift corrections, the metadata of files."""
+    _forget_recorded_values(attrs, n_images)
+    for key in (*PER_LAYER_METADATA_KEYS, SAVED_DRIFT_METADATA_KEY):
+        attrs.pop(key, None)
+
+
+def _same_metadata(first: Any, second: Any) -> bool:
+    if isinstance(first, np.ndarray) or isinstance(second, np.ndarray):
+        return np.array_equal(first, second)
+    try:
+        return bool(first == second)
+    except ValueError:  # arrays inside
+        return False
+
+
+def keep_shared_layer_values(attrs: dict, others: Sequence[Mapping], n_images: int) -> None:
+    """For stacks joined as chunks under the metadata of the first
+    (``attrs``): take out what it says of its layers, or of all of them, and
+    the ``others`` say otherwise of theirs. Chunks have one metadata."""
+    for keys, entry in _recorded_values(attrs).items():
+        theirs = [_recorded_values(other).get(keys) for other in others]
+        of_layers = bool(_layer_fields(entry, n_images))
+        if not all(
+            not of_layers if other is None else _same_metadata(entry.get("value"), other.get("value"))
+            for other in theirs
+        ):
+            _group_of(attrs, keys).pop(keys[-1])
+    for key in (*PER_LAYER_METADATA_KEYS, SAVED_DRIFT_METADATA_KEY):
+        if key in attrs and not all(_same_metadata(attrs[key], other.get(key)) for other in others):
+            attrs.pop(key)
+
+
+def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list[int]) -> None:
+    """Give the recorded values in ``attrs`` (a copy of the first stack's)
+    to the layers of a stack joined from ``stacks``: each layer its own, or
+    None where its stack has none. ``order``: the place of every layer among
+    those of the stacks, one after the other. One value for the whole stack
+    stays one unless an added image has another."""
+    known = [_recorded_values(stack.data_array.attrs) for stack in stacks]
+
+    def of_layers(stack: ImageStack, entry: dict | None) -> list[dict]:
+        if entry is None:
+            return [{"value": None, "units": ""}] * stack.n_images
+        fields = _layer_fields(entry, stack.n_images)
+        if "per_frame" in fields:
+            return [frame if isinstance(frame, dict) else {"value": frame} for frame in entry["per_frame"]]
+        if fields:
+            return [{"value": value, "units": entry.get("units", "")} for value in entry["value"]]
+        return [entry] * stack.n_images
+
+    for keys, entry in _recorded_values(attrs).items():
+        others = [values[keys] for values in known[1:] if keys in values]
+        if not _layer_fields(entry, stacks[0].n_images) and all(
+            _same_metadata(entry.get("value"), other.get("value")) and entry.get("units") == other.get("units")
+            for other in others
+        ):
+            continue
+        frames = [frame for stack, values in zip(stacks, known) for frame in of_layers(stack, values.get(keys))]
+        frames = [deepcopy(frames[index]) for index in order]
+        units = [str(frame.get("units", "") or "") for frame in frames]
+        named = {unit for unit, frame in zip(units, frames) if frame.get("value") is not None}
+        _group_of(attrs, keys)[keys[-1]] = {
+            **entry, "value": [frame.get("value") for frame in frames],
+            "units": named.pop() if len(named) == 1 else units,
+            **({"per_frame": frames} if "per_frame" in entry else {}),
+        }
+
+
 def subset_layer_metadata(
     attrs: dict[str, Any],
     indices: list[int],
@@ -2720,22 +2901,9 @@ def subset_layer_metadata(
         elif isinstance(value, (list, tuple)) and len(value) == n_images:
             result[key] = [deepcopy(value[index]) for index in indices]
 
-    for key, value in list(attrs.items()):
-        if not isinstance(value, dict):
-            continue
-        per_frame = value.get("per_frame")
-        values = value.get("value")
-        if not isinstance(per_frame, (list, tuple)):
-            continue
-        if len(per_frame) != n_images:
-            continue
-        updated = deepcopy(value)
-        updated["per_frame"] = [
-            deepcopy(per_frame[index]) for index in indices
-        ]
-        if isinstance(values, (list, tuple)) and len(values) == n_images:
-            updated["value"] = [deepcopy(values[index]) for index in indices]
-        result[key] = updated
+    for entry in _recorded_values(result).values():
+        for field in _layer_fields(entry, n_images):
+            entry[field] = [deepcopy(entry[field][index]) for index in indices]
 
     marks = attrs.get(MEASUREMENT_METADATA_KEY)
     if isinstance(marks, (list, tuple)):
@@ -2822,25 +2990,12 @@ def _aggregate_per_frame_metadata(
     original_size: int,
     groups: list[list[int]],
 ) -> None:
-    for key, value in list(attrs.items()):
-        if not isinstance(value, dict):
-            continue
-        updated = deepcopy(value)
-        changed = False
-        for field in ("per_frame", "value"):
-            entries = value.get(field)
-            if (
-                not isinstance(entries, (list, tuple))
-                or len(entries) != original_size
-            ):
-                continue
-            updated[field] = [
-                _aggregate_values([entries[index] for index in group])
+    for entry in _recorded_values(attrs).values():
+        for field in _layer_fields(entry, original_size):
+            entry[field] = [
+                _aggregate_values([entry[field][index] for index in group])
                 for group in groups
             ]
-            changed = True
-        if changed:
-            attrs[key] = updated
 
 
 def _aggregate_values(values: list[Any]) -> Any:

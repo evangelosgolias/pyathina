@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import re
+from copy import deepcopy
 from datetime import datetime, timezone
 
 import numpy as np
@@ -18,7 +19,7 @@ import xarray as xr
 
 from pyathina import complex_data
 from pyathina.experiment import USER_NOTE_METADATA_KEY
-from pyathina.image_operations import CHUNKS_METADATA_KEY, rearrange_layers
+from pyathina.image_operations import CHUNKS_METADATA_KEY, keep_shared_layer_values, rearrange_layers
 from pyathina.igor_runtime import (
     Assign,
     Dims,
@@ -740,6 +741,9 @@ def op_concatenate(runtime, cursor, name) -> None:
     data = _with_values(template, result)
     if dim == 2 and any(dims_of(wave).ndims == 2 for wave in waves):
         data = _own_layer_values(data, waves)
+    elif dim == 3:
+        data.attrs = deepcopy(data.attrs)
+        keep_shared_layer_values(data.attrs, [wave.xr.attrs for wave in waves[1:]], data.sizes["z"])
     runtime.create_wave(folder, dest_name, data, overwrite=True)
     if "KILL" in flags:
         for item in {item.item_id: item for item in sources}.values():  # (given twice: killed once)
@@ -896,7 +900,8 @@ def op_splitwave(runtime, cursor, name) -> None:
     chunks of a 4D one (/SDIM: the dimensions of the new waves, 1 up to one
     fewer than the wave's). They are named baseName0, baseName1… (/N) or
     from a list (/NAME); /SCL=1 copies the scaling and units of the
-    dimensions they keep. S_waveNames lists them."""
+    dimensions they keep, and gives each image the z value of its layer (a
+    chunk its t value, in its record). S_waveNames lists them."""
     flags = cursor.flags()
     item = cursor.wave()
     cursor.end()
@@ -951,6 +956,16 @@ def op_splitwave(runtime, cursor, name) -> None:
             units = str(wave.xr.attrs.get("units", "") or "")
             if units:
                 data.attrs["units"] = units
+            if keep == 2:
+                # An image has the value of its layer (its photon energy) as
+                # its own, as Save Layer gives it; Concatenate takes it back.
+                layer = wave.xr.coords["z"][[index % dims.sizes[2]]]
+                data = data.assign_coords(z=("z", np.asarray(layer.values, dtype=np.float64), dict(layer.attrs)))
+            if dims.ndims == 4 and keep > 1:
+                chunk = index // math.prod(dims.sizes[keep:3])
+                data.attrs[CHUNKS_METADATA_KEY] = [
+                    {"operation": "extract_chunks", "chunks": [chunk], "t_values": [float(dims.coords(3)[chunk])]}
+                ]
         created = runtime.create_wave(folder, wave_name, data, overwrite=True)
         if note:
             from pyathina.experiment import USER_NOTE_METADATA_KEY

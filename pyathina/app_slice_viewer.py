@@ -16,7 +16,7 @@ from pyathina.analysis import ANALYSIS_METADATA_KEY, analysis_metadata
 from pyathina.colormaps import gradient_colormap, twilight_shifted
 from pyathina.models import ImageStack
 from pyathina.slice_profiles import profile_data_array
-from pyathina.image_operations import circular_mean_record
+from pyathina.image_operations import circular_mean_record, shared_value_attrs
 from pyathina.slice_viewer import SliceViewerWindow, slice_record, slice_stack
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.window_placement import place_beside
@@ -185,7 +185,7 @@ class SliceViewerMixin:
             metadata["result"]["z_axis_attrs"] = dict(data["cut_attrs"])
         name = f"{item.name}_{data['suffix']}"
         if data["kind"] == "plane profile":
-            stack = _plane_stack(data, name, item.stack.source_path, metadata)
+            stack = _plane_stack(data, name, item.stack, metadata)
             saved = self._save_analysis_stack(stack, kind="plane profile")
         else:
             profile = profile_data_array(data["dimension"], data["positions"], data["values"], data["attrs"], metadata)
@@ -194,7 +194,7 @@ class SliceViewerMixin:
         window.readout.setText(f"Saved {saved.name}.")
 
 
-def _plane_stack(data: dict, name: str, source_path, metadata: dict) -> ImageStack:
+def _plane_stack(data: dict, name: str, source: ImageStack, metadata: dict) -> ImageStack:
     """The plane under a line: one image, the line's positions along x and
     the view's cut axis along y. Complex values stay complex."""
     plane = np.asarray(data["values"])
@@ -207,7 +207,7 @@ def _plane_stack(data: dict, name: str, source_path, metadata: dict) -> ImageSta
             "y": xr.DataArray(np.asarray(data["cut_coords"], dtype=np.float64), dims=("y",), attrs=dict(data["cut_attrs"])),
             "x": xr.DataArray(np.asarray(data["positions"], dtype=np.float64), dims=("x",), attrs=dict(data["attrs"])),
         },
-        attrs={"analysis_type": "plane_profile", ANALYSIS_METADATA_KEY: metadata},
+        attrs={**shared_value_attrs([source])[0], "analysis_type": "plane_profile", ANALYSIS_METADATA_KEY: metadata},
         name="signal",
     )
-    return ImageStack.from_xarray(data_array, name=name, source_path=source_path)
+    return ImageStack.from_xarray(data_array, name=name, source_path=source.source_path)

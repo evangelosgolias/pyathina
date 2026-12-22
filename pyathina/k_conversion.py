@@ -43,7 +43,7 @@ import xarray as xr
 from scipy import ndimage
 
 from pyathina import complex_data
-from pyathina.image_operations import LAYER_METADATA_KEYS, PER_LAYER_METADATA_KEYS, RADIAN_UNITS
+from pyathina.image_operations import LAYER_METADATA_KEYS, RADIAN_UNITS, forget_layer_values
 from pyathina.models import ImageStack
 
 # √(2 mₑ · 1 eV) / ħ in 1/Å (CODATA 2018).
@@ -266,8 +266,9 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
     if "z" in (settings.angle_axis, settings.second_axis):
         # The layers are planes of k now, each mixed from several of the
         # source's: the names and metadata of those are not theirs.
-        for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS):
+        for key in LAYER_METADATA_KEYS:
             attrs.pop(key, None)
+        forget_layer_values(attrs, stack.n_images)
     converted = xr.DataArray(result, dims=da.dims, coords=new_coords, attrs=attrs, name=da.name)
     return ImageStack.from_xarray(converted, name=stack.name, source_path=stack.source_path)
 

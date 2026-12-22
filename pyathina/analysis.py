@@ -418,7 +418,8 @@ def plane_profile_stack(
     distance_attrs: dict[str, Any],
     z_attrs: dict[str, Any],
 ) -> ImageStack:
-    """Create an image stack for a distance-by-z plane profile."""
+    """Create an image stack for a distance-by-z plane profile. Its values
+    have the unit its record says (image_operations.shared_value_attrs)."""
     image = np.asarray(plane, dtype=np.float64)
     data_array = xr.DataArray(
         image[np.newaxis, :, :],
@@ -441,6 +442,7 @@ def plane_profile_stack(
             ),
         },
         attrs={
+            **((metadata.get("result") or {}).get("value_attrs") or {}),
             "analysis_type": "plane_profile",
             ANALYSIS_METADATA_KEY: deepcopy(metadata),
         },
