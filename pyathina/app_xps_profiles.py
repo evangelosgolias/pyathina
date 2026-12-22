@@ -573,18 +573,28 @@ class XPSProfilesMixin:
         settings = params.get("settings", {})
         if isinstance(settings, dict):
 
+            saved_at = range(item.stack.n_images)
+            if "axis_units" in params:
+                saved_at = (min(int(params.get("frame_index", 0)), saved_at[-1]),)
+            # Without them saved by athina until 1.42.12, which could show the
+            # STV and hv of the first layer on every other: a value that any
+            # layer has recorded was not typed then.
+
+            def was_recorded(saved: float, key: str, names: tuple[str, ...]) -> bool:
+                for layer in saved_at:
+                    recorded = self._xps_parameter_value_for_item(item, layer, {}, key, names)
+                    if recorded is None:
+                        return False
+                    if math.isclose(saved, recorded, rel_tol=1e-9, abs_tol=1e-9):
+                        return True
+                return False
+
             def value_for(key: str, names: tuple[str, ...]) -> float | None:
                 if item.item_id == params.get("source_id") and key in settings:
                     # The image it was saved from: a value typed there, not
                     # the one its layer has recorded, comes back.
-                    saved_at = min(int(params.get("frame_index", 0)), item.stack.n_images - 1)
-                    recorded = self._xps_parameter_value_for_item(
-                        item, saved_at, {}, key, names
-                    )
                     saved = float(settings[key])
-                    if recorded is None or not math.isclose(
-                        saved, recorded, rel_tol=1e-9, abs_tol=1e-9
-                    ):
+                    if not was_recorded(saved, key, names):
                         return saved
                 return self._xps_parameter_value_for_item(
                     item, display.current_index, settings, key, names

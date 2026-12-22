@@ -1823,7 +1823,11 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         if template.edge_steps is not None:
             state.model.edge_steps = template.edge_steps
         mode = record.get("axis")
-        if mode in AXIS_MODES and mode != state.axis:
+        # Only for an axis whose name does not say its kind: athina until
+        # 1.42.12 took "KE" for binding energy, and its templates kept that.
+        # The lines stay at the template's numbers either way.
+        named = ec.energy_axis_kind(self._x_label) is not None
+        if mode in AXIS_MODES and mode != state.axis and not named:
             state.model.binding_energy = mode == "binding"
             state.axis = mode
         self._restore(state)  # normalizes as its background says

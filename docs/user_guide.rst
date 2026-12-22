@@ -185,8 +185,10 @@ them on**, with a click on each (the Data Browser's selection is ticked). Each
 gets a new dataset
 beside it, named with **New names end with** (``_proc``), with the steps made
 in order and on every chunk of 4D data; the datasets themselves do not
-change. A step made on one layer acts on the same layer number. **Cancel**
-stops after the step being made, and then no dataset is made.
+change. A step made on one layer acts on the same layer number. A Gaussian
+filter or a rotation that an older athina made otherwise than this one is
+repeated as it was made; where the history does not tell, the step says so.
+**Cancel** stops after the step being made, and then no dataset is made.
 
 .. list-table:: Choose the operation for your task
    :header-rows: 1

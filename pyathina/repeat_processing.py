@@ -33,7 +33,17 @@ import numpy as np
 
 from pyathina import complex_data
 from pyathina import image_operations as ops
-from pyathina.image_frame import LAB_FLIP, LAB_TURN, TURNED_AS_SEEN, image_frame
+from pyathina.image_frame import (
+    _after,
+    _runs_backwards,
+    _turned_the_other_way,
+    Frame,
+    Image,
+    image_frame,
+    LAB_FLIP,
+    LAB_TURN,
+    TURNED_AS_SEEN,
+)
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 
@@ -127,8 +137,7 @@ def _step_size(values) -> float:
 # --------------------------------------------------------- one per command
 # The steps whose record depends on the data return the new stack and the
 # settings their record keeps there, as the command records them; the
-# others (filters, Flatten, Threshold, Edges) return the stack and keep the
-# recorded settings.
+# others (Threshold, Edges) return the stack and keep the recorded settings.
 def _binning(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     factors = record["factors"]
     z, y, x = int(factors.get("z", 1)), int(factors["y"]), int(factors["x"])
@@ -211,6 +220,22 @@ def _rotate(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     }
 
 
+def _may_turn_round(record: dict, backwards: tuple[bool, bool]) -> bool:
+    """Whether a step may have made the x or the y axis run the other way."""
+    scaling = record.get("operation") in ("set_dataset_scaling", "console") or "interface" in record
+    return scaling and _after(Image(Frame(), 0.0), record, backwards) != Frame()
+
+
+def _as_seen(record: dict) -> dict:
+    """The step of an older athina that turned the image the other way than
+    typed (steps_of tells which), as the window showed it: that turn was
+    looked at, and is the one to make again."""
+    typed = float(record["angle_degrees_counterclockwise"])
+    if typed % 180.0 == 0.0:  # either way
+        return record
+    return dict(record, angle_degrees_counterclockwise=-typed, typed_degrees=typed, **{TURNED_AS_SEEN: True})
+
+
 def _rotate_title(record: dict) -> str:
     flips = [
         text
@@ -218,7 +243,8 @@ def _rotate_title(record: dict) -> str:
         if record.get(key)
     ]
     flip = f" after flipping {' and '.join(flips)}" if flips else ""
-    return f"Rotate {float(record['angle_degrees_counterclockwise']):g}°{flip}"
+    typed = f", as seen (typed as {record['typed_degrees']:g}° in an older athina)" if "typed_degrees" in record else ""
+    return f"Rotate {float(record['angle_degrees_counterclockwise']):g}°{flip}{typed}"
 
 
 def _rotate_by_fovrot(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
@@ -237,6 +263,13 @@ def _rotate_by_fovrot(stack: ImageStack, record: dict) -> tuple[ImageStack, dict
     }
 
 
+def _by_sigma(record: dict) -> bool:
+    """Whether a filter step is a Gaussian of athina until 1.14.1: sigma wide
+    at any matrix size, and recorded so. Its width follows from the size
+    since."""
+    return record.get("method") == "gaussian" and "sigma" in record
+
+
 def _filter(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     method = str(record["method"])
     result = ops.apply_image_filter(
@@ -245,6 +278,7 @@ def _filter(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
         size=int(record["matrix_size"]),
         passes=int(record["passes"]),
         sigma=float(record.get("sigma", 1.0)),
+        gaussian_by_sigma=_by_sigma(record),
         **_layer_settings(record),
     )
     details = {
@@ -257,26 +291,33 @@ def _filter(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
 
 def _filter_title(record: dict) -> str:
     passes = int(record["passes"])
+    sigma = f", sigma {float(record['sigma']):g} px" if _by_sigma(record) else ""
     return (
         f"{str(record['method']).capitalize()} filter, {int(record['matrix_size'])} px, "
-        f"{passes} pass{'es' if passes != 1 else ''}{_layers(record)}"
+        f"{passes} pass{'es' if passes != 1 else ''}{sigma}{_layers(record)}"
     )
 
 
-def _flatten(stack: ImageStack, record: dict) -> ImageStack:
-    return ops.remove_background_by_flattening(
+def _flatten(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
+    kind = str(record.get("kind", "additive"))
+    result = ops.remove_background_by_flattening(
         stack,
         size=int(record["array_size"]),
         passes=int(record["passes"]),
         method=str(record["method"]),
-        kind=str(record.get("kind", "additive")),
+        kind=kind,
         **_layer_settings(record),
     )
+    return result, {**settings_of(record), "kind": kind}
 
 
 def _flatten_title(record: dict) -> str:
-    divided = ", divided" if record.get("kind") == "multiplicative" else ""
-    return f"Flatten background ({record['method']}, {int(record['array_size'])} px{divided}){_layers(record)}"
+    more = ", divided" if record.get("kind") == "multiplicative" else ""
+    if record["method"] == "gaussian" and "kind" not in record:
+        # Until 1.26, without the kind. Until 1.14.1 the Gaussian was about
+        # half as wide, and nothing tells those records from the others.
+        more = "; made by an older athina, the width may differ"
+    return f"Flatten background ({record['method']}, {int(record['array_size'])} px{more}){_layers(record)}"
 
 
 def _threshold(stack: ImageStack, record: dict) -> ImageStack:
@@ -375,7 +416,7 @@ REPEATS: dict[str, _Repeat] = {
         takes="complex", leaves="complex",
     ),
     "apply_image_filter": _Repeat(_filter, _filter_title, layered=True, records=True),
-    "remove_background_by_flattening": _Repeat(_flatten, _flatten_title, layered=True),
+    "remove_background_by_flattening": _Repeat(_flatten, _flatten_title, layered=True, records=True),
     "threshold_image": _Repeat(_threshold, _threshold_title, layered=True),
     "detect_image_edges": _Repeat(
         _edges, lambda record: f"Edges ({record['method']}){_layers(record)}", layered=True
@@ -391,7 +432,9 @@ def _plain_title(record: dict) -> str:
 def steps_of(stack: ImageStack) -> list[Step]:
     """Every step of a stack's history, each with whether it is repeated."""
     steps = []
-    for index, record in enumerate(history(stack)):
+    backwards = _runs_backwards(stack.x_coords), _runs_backwards(stack.y_coords)
+    records = history(stack)
+    for index, record in enumerate(records):
         record = _with_layer(record)
         operation = str(record.get("operation", ""))
         repeat = REPEATS.get(operation)
@@ -417,7 +460,18 @@ def steps_of(stack: ImageStack) -> list[Step]:
                 "recorded by an older athina as nearest pixels, which maps of "
                 "angles got whatever method was chosen"
             )
+        elif operation == "rotate_image_from_metadata" and _turned_the_other_way(record, backwards):
+            # Made again rightly it would not match this one, and as it was
+            # made neither would show the lab.
+            reason = (
+                "an older athina turned this image the wrong way, as one of its axes "
+                "runs backwards; start again from its backup or file"
+            )
         try:
+            if operation == "rotate_image" and _turned_the_other_way(record, backwards):
+                # By the axes of now: not when they may have been others then.
+                if not any(_may_turn_round(later, backwards) for later in records[index + 1:]):
+                    record = _as_seen(record)
             title = repeat.title(record) if repeat is not None else _plain_title(record)
             if "complex_part" in record:
                 title = f"{title}, on the {_part(record['complex_part']).text()}"

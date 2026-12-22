@@ -521,6 +521,8 @@ class MainWindow(
             self.processing.spin_workers.setValue(
                 min(preferences.worker_count or available_worker_count(), self.processing.spin_workers.maximum())
             )
+            # Grab default of athina until 1.16.1 wrote over them.
+            self._store_image_display_defaults(preferences)
         self._connect_alignment_settings_persistence()
         self.processing.spin_reference.valueChanged.connect(
             self._mark_alignment_reference_user_set
@@ -740,6 +742,19 @@ class MainWindow(
         finally:
             dialog.deleteLater()
 
+    def _store_image_display_defaults(self, preferences: Preferences) -> None:
+        """What new image windows open with, as the Preferences say."""
+        defaults = self._image_display_defaults()
+        defaults.update(
+            colormap=preferences.colormap, contrast_mode=preferences.contrast_mode,
+            lock_contrast=not preferences.auto_contrast,
+            histogram_visible=preferences.histogram_visible,
+            aspect_1_to_1=preferences.aspect_locked,
+            use_aspect_default=True,
+        )
+        defaults.pop("gradient", None)
+        self.settings.setValue(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY, json.dumps(defaults))
+
     def _apply_preferences(self, preferences: Preferences) -> None:
         previous = Preferences.load(self.settings)
         preferences.save(self.settings)
@@ -758,16 +773,7 @@ class MainWindow(
             preferences.appearance,
             plots_white=preferences.plots_white,
         )
-        defaults = self._image_display_defaults()
-        defaults.update(
-            colormap=preferences.colormap, contrast_mode=preferences.contrast_mode,
-            lock_contrast=not preferences.auto_contrast,
-            histogram_visible=preferences.histogram_visible,
-            aspect_1_to_1=preferences.aspect_locked,
-            use_aspect_default=True,
-        )
-        defaults.pop("gradient", None)
-        self.settings.setValue(IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY, json.dumps(defaults))
+        self._store_image_display_defaults(preferences)
         # Current jobs retain their captured parameters.
         if not self._alignment_running:
             self.processing.spin_workers.setValue(min(

@@ -97,21 +97,29 @@ def saved_drift_in(attrs: dict, shape) -> dict | None:
     """The saved drift corrections of a stack of ``shape`` (with ``attrs``):
     those of this version, or the alignment matrices of older files."""
     saved = attrs.get(SAVED_DRIFT_CORRECTIONS_METADATA_KEY)
-    if isinstance(saved, dict):
-        return dict(saved)
     transforms = attrs.get("alignment_transforms")
     shifts = attrs.get("alignment_shifts")
     models = attrs.get("alignment_models")
     if transforms is None or shifts is None or models is None:
-        return None
-    return {
-        "version": 0,
+        return dict(saved) if isinstance(saved, dict) else None
+    of_layers = {
         "transforms": np.asarray(transforms).tolist(),
         "shifts_yx": np.asarray(shifts).tolist(),
         "models": list(models),
-        "source_shape": list(shape),
-        "method": "legacy_alignment_metadata",
     }
+    if not isinstance(saved, dict):
+        return {
+            "version": 0,
+            **of_layers,
+            "source_shape": list(shape),
+            "method": "legacy_alignment_metadata",
+        }
+    if of_layers["shifts_yx"] == saved.get("shifts_yx") or len(of_layers["shifts_yx"]) != shape[0]:
+        return dict(saved)
+    # Flip stack and Remove image(s) of athina until 1.42.9 took each layer's
+    # matrix along, but left the saved corrections in the old order.
+    image = list(saved.get("source_shape") or shape)[1:]
+    return {**saved, **of_layers, "source_shape": [int(shape[0]), *image]}
 
 
 def _correction_rank(matrix: np.ndarray) -> int:

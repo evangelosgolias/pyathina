@@ -69,7 +69,7 @@ def _operation_parameters(key: str) -> tuple[tuple[str, ...], tuple[str, ...]] |
     parameters = [
         parameter
         for name, parameter in inspect.signature(function).parameters.items()
-        if name != "stack"
+        if name not in ("stack", "gaussian_by_sigma")  # the latter for old steps only
     ]
     empty = inspect.Parameter.empty
     return (

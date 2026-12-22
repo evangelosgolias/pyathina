@@ -1549,13 +1549,15 @@ def apply_image_filter(
     sigma: float = 1.0,
     apply_all_layers: bool = True,
     current_index: int = 0,
+    gaussian_by_sigma: bool = False,
 ) -> ImageStack:
     """Apply a configured spatial filter to one or all stack layers.
 
     ``gaussian`` is Igor's ``MatrixFilter gauss`` (:func:`igor_gauss_filter`),
     as Igor athina's Filter: its width follows from ``size``. ``sigma`` is
     the width of ``bilateral`` and ``unsharp``; the other filters do not use
-    it."""
+    it. With ``gaussian_by_sigma`` the Gaussian is the one of athina until
+    1.14.1, ``sigma`` wide at any size, for Repeat Processing."""
     method_key = str(method).strip().casefold()
     kernel_size = _validated_odd_size(size, "Filter matrix size")
     pass_count = _validated_passes(passes)
@@ -1582,6 +1584,7 @@ def apply_image_filter(
                 sigma=sigma,
                 apply_all_layers=apply_all_layers,
                 current_index=current_index,
+                gaussian_by_sigma=gaussian_by_sigma,
             ),
             stack,
         )
@@ -1608,7 +1611,7 @@ def apply_image_filter(
                     (kernel_size, kernel_size),
                     borderType=cv2.BORDER_REPLICATE,
                 )
-            elif method_key == "gaussian":
+            elif method_key == "gaussian" and not gaussian_by_sigma:
                 filtered = igor_gauss_filter(filtered, kernel_size)
             elif method_key == "median":
                 filtered = median_filter(filtered, kernel_size)
@@ -1628,7 +1631,7 @@ def apply_image_filter(
                     sigmaY=sigma_value,
                     borderType=cv2.BORDER_REPLICATE,
                 )
-                filtered = filtered + (filtered - blurred)
+                filtered = blurred if method_key == "gaussian" else filtered + (filtered - blurred)
         return filtered
 
     # Of angles their unit vectors are smoothed, as Binning averages them.

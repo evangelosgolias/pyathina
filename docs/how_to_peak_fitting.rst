@@ -141,7 +141,9 @@ the XMCD sum rules (:doc:`how_to_sum_rules`).
 
 Your own templates: build a model, then **Templates > Save as template…**.
 A template keeps the components, their shapes, links and fixed values, and
-the background, so the next spectrum of the same level starts from them.
+the background, so the next spectrum of the same level starts from them. It
+sets the **Axis** only where the curve's axis name does not say which
+energies it has.
 
 Results
 -------
