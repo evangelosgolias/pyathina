@@ -30,13 +30,17 @@ from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY, ExperimentItem
 from pyathina.profile_sampling import (
     sample_xps_profile_from_points,
     sample_xps_profile_from_surface,
+    strip_sides,
+    strip_width_px,
     xps_display_axis,
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.xpsprofile import (
+    WORK_FUNCTION_METADATA_NAMES,
     XPSProfileWindow,
     XPSScale,
+    energy_per_pixel_from_metadata,
     metadata_number,
     photon_energy_from_metadata,
     start_voltage_from_metadata,
@@ -44,6 +48,7 @@ from pyathina.xpsprofile import (
 )
 
 XPS_MIN_BINDING_ENERGY_EV = -10.0
+PIXELS_NOT_KNOWN = " as saved, since the image of the saved parameters is not known"
 # The live profiles' log, not one of this file's own.
 logger = logging.getLogger("pyathina.app_profiles")
 
@@ -94,13 +99,19 @@ class XPSProfilesMixin:
         settings: dict,
         key: str,
         metadata_names: tuple[str, ...],
+        markers=None,
     ) -> float | None:
+        """``markers`` (Low KE and High KE): the energy per pixel along them."""
         attrs = dict(item.stack.data_array.attrs)
         layer = (int(frame_index), item.stack.n_images)
         if key == "start_voltage":
             value = self._default_xps_start_voltage(item, frame_index)
         elif key == "photon_energy":
             value = photon_energy_from_metadata(attrs, layer)
+        elif key == "energy_per_pixel" and markers is not None:
+            value = energy_per_pixel_from_metadata(
+                attrs, *item.stack.physical_line_to_pixel(*markers), layer
+            )
         else:
             value = metadata_number(attrs, metadata_names, layer)
         if value is not None:
@@ -109,6 +120,119 @@ class XPSProfilesMixin:
             return float(settings[key])
         except (KeyError, TypeError, ValueError):
             return None
+
+    @staticmethod
+    def _marker_distance_px(stack, low_ke_xy, high_ke_xy) -> float:
+        return math.dist(*stack.physical_line_to_pixel(low_ke_xy, high_ke_xy))
+
+    def _with_preset_pixels(self, stack, params: dict) -> dict:
+        """XPS parameters set on the image ``stack``, with what their numbers
+        in pixels are worth there: for the energy per pixel the distance of
+        Low KE and High KE, for the width the sides of the strip."""
+        scale = params.get("scale")
+        if isinstance(scale, dict):
+            markers = [scale.get(key, (0.0, 0.0)) for key in ("low_ke_xy", "high_ke_xy")]
+            scale = {**scale, "marker_distance_px": self._marker_distance_px(stack, *markers)}
+        sides = strip_sides(stack, params["line_points"], int(params.get("profile_width", 1)))
+        return {**params, "scale": scale, "strip_sides": sides}
+
+    def _saved_xps_on_pixels_of(
+        self, item: ExperimentItem, params: dict, line, markers, sides
+    ) -> tuple[dict, int, str]:
+        """The energy scale and the width of saved XPS parameters on the pixels
+        of ``item``, where their places are ``line``, ``markers`` (Low KE and
+        High KE) and ``sides``, and a word for the user. The energy between the
+        markers stays, and the strip on the sample: an image binned 2 × 2 has
+        half the pixels there, each of twice the energy."""
+        settings = dict(params.get("settings") or {})
+        width = saved_width = max(1, int(params.get("profile_width", 1)))
+        own_epp = self._xps_parameter_value_for_item(
+            item, 0, {}, "energy_per_pixel", (), markers
+        ) is not None
+        if not sides:
+            as_saved = ["energy per pixel"] * (not own_epp) + ["width"] * (width > 1)
+            return settings, width, " and ".join(as_saved) + PIXELS_NOT_KNOWN if as_saved else ""
+        notes = []
+        epp = float(settings.get("energy_per_pixel") or 0.0)
+        saved_px = float(params["scale"]["marker_distance_px"])
+        here_px = self._marker_distance_px(item.stack, *markers)
+        if min(epp, saved_px, here_px) > 0.0 and not math.isclose(saved_px, here_px, rel_tol=1e-9):
+            settings["energy_per_pixel"] = epp * saved_px / here_px
+            if not own_epp:
+                notes.append(f"{settings['energy_per_pixel']:.6g} eV/px (saved: {epp:.6g})")
+        width = strip_width_px(item.stack, line, sides)
+        if width != saved_width:
+            notes.append(f"width {width} px (saved: {saved_width})")
+        return settings, width, "for its pixel size " + ", ".join(notes) if notes else ""
+
+    def _xps_scale_there(
+        self, window: XPSProfileWindow, scale: XPSScale, there: ExperimentItem, frame_index: int, markers
+    ) -> tuple[XPSScale, str]:
+        """The energy scale for Compare's image, where Low KE and High KE are at
+        ``markers``: with the numbers recorded for its layer, but for those the
+        window does not take from its own image (typed, or calibrated), which
+        hold for both. And a word where the two differ."""
+        scale_there = replace(scale, low_ke_xy=markers[0], high_ke_xy=markers[1])
+        here = self.experiment.get(self._profile_window_source_id(window))
+        if here is None or here.stack is None:
+            return scale_there, ""
+        parameters = (window._analysis_metadata or {}).get("parameters") or {}
+        layer = min(int(parameters.get("frame_index", 0)), here.stack.n_images - 1)
+        own_markers = (scale.low_ke_xy, scale.high_ke_xy)
+        close = partial(math.isclose, rel_tol=1e-9, abs_tol=1e-9)
+        numbers = {"start_voltage": (), "energy_per_pixel": ()}
+        if scale.normalized_mode() == "BE":
+            numbers.update(photon_energy=(), work_function=WORK_FUNCTION_METADATA_NAMES)
+        own, shared = [], []
+        for key, names in numbers.items():
+            value = shown = getattr(scale, key)
+            if key == "energy_per_pixel":
+                pixels = self._marker_distance_px(here.stack, *own_markers)
+                pixels_there = self._marker_distance_px(there.stack, *markers)
+                if min(pixels, pixels_there) > 0.0 and not math.isclose(pixels, pixels_there, rel_tol=1e-9):
+                    value = shown * pixels / pixels_there
+            recorded_there = self._xps_parameter_value_for_item(there, frame_index, {}, key, names, markers)
+            if recorded_there and not close(recorded_there, value):  # 0: not recorded
+                recorded = self._xps_parameter_value_for_item(here, layer, {}, key, names, own_markers)
+                if recorded and close(recorded, shown):
+                    value = recorded_there
+                    own.append(key.replace("_", " "))
+                else:
+                    shared.append(key.replace("_", " "))
+            scale_there = replace(scale_there, **{key: value})
+        said = []
+        if own:
+            said.append(f"with its own {' and '.join(own)}")
+        if shared:
+            said.append(f"with the {' and '.join(shared)} of this window, not its own")
+        return scale_there, "drawn " + ", ".join(said) if said else ""
+
+    def _xps_scale_on_its_pixels(
+        self, window: XPSProfileWindow, item: ExperimentItem, scale: XPSScale
+    ) -> XPSScale:
+        """The energy scale of an image whose pixels were made larger or
+        smaller in place since its last profile (``Bin`` in the console, and
+        Undo): the energy between the markers stays, as with a preset. When only
+        the numbers of its axes changed (Set scaling) it keeps its size."""
+        shape, before = item.stack.shape2d, window.marked_pixels
+        markers = (scale.low_ke_xy, scale.high_ke_xy)
+        pixels = self._marker_distance_px(item.stack, *markers)
+        if (
+            before is not None
+            and before[0] != shape
+            # Else they were moved, or a new energy per pixel was put in.
+            and before[1:3] == (markers, scale.energy_per_pixel)
+            and min(before[3], pixels) > 0.0
+            and not math.isclose(before[3], pixels, rel_tol=1e-9)
+        ):
+            with signals_blocked(window.spin_epp):
+                window.spin_epp.setValue(scale.energy_per_pixel * before[3] / pixels)
+            scale = window.update_xps_scale_settings() or scale
+            self.notify(
+                f"The pixels of {item.name} have another size: its XPS profile has {window.spin_epp.text()} now."
+            )
+        window.marked_pixels = (shape, markers, scale.energy_per_pixel, pixels)
+        return scale
 
     def launch_xps_profile(self) -> None:
         context = self._active_context(complex_ok=True)
@@ -506,7 +630,7 @@ class XPSProfilesMixin:
             return
         self.xps_profile_window = window
         start_xy, end_xy = window._line_points
-        self._saved_xps_profile_parameters = {
+        self._saved_xps_profile_parameters = self._with_preset_pixels(item.stack, {
             "source_id": item.item_id,
             "line_points": (
                 tuple(float(value) for value in start_xy),
@@ -522,7 +646,7 @@ class XPSProfilesMixin:
                 "low_ke_xy": tuple(float(value) for value in scale.low_ke_xy),
                 "high_ke_xy": tuple(float(value) for value in scale.high_ke_xy),
             },
-        }
+        })
         # Kept with the experiment too, as Igor athina's defaults are, for
         # "XPS profiles from saved settings".
         self.experiment.metadata[SAVED_XPS_PROFILE_METADATA_KEY] = json.loads(
@@ -535,9 +659,18 @@ class XPSProfilesMixin:
         """The XPS-profile parameters saved in this experiment, else the
         ones saved earlier in this session."""
         saved = self.experiment.metadata.get(SAVED_XPS_PROFILE_METADATA_KEY)
-        if isinstance(saved, dict) and saved.get("line_points"):
-            return saved
-        return self._saved_xps_profile_parameters or None
+        if not (isinstance(saved, dict) and saved.get("line_points")):
+            return self._saved_xps_profile_parameters or None
+        if "strip_sides" not in saved:
+            # Of athina 1.50 or before: from the image they were saved on, if
+            # it is still there, with its axes.
+            source = self.experiment.get(str(saved.get("source_id", "")))
+            stack = source.stack if source is not None else None
+            if stack is not None and saved.get("axis_units") in (
+                None, {axis: stack.axis_units(axis) for axis in "xy"}
+            ):
+                return self._with_preset_pixels(stack, saved)
+        return saved
 
     def restore_xps_profile_parameters(self) -> None:
         params = self._saved_xps_parameters()
@@ -553,24 +686,28 @@ class XPSProfilesMixin:
         points = list(params["line_points"])
         if isinstance(scale, dict):
             points += [scale.get(key, (0.0, 0.0)) for key in ("low_ke_xy", "high_ke_xy")]
-        points = self._preset_place(points_in_units, points, params, display)
+        points = self._preset_place(
+            points_in_units, [*points, *params.get("strip_sides", ())], params, display
+        )
         if points is None:
             return
         start_xy, end_xy = points[:2]
+        markers = points[2:4] if isinstance(scale, dict) else None
         display.viewer._set_line_roi_points(
             QPointF(float(start_xy[0]), float(start_xy[1])),
             QPointF(float(end_xy[0]), float(end_xy[1])),
         )
         display.viewer.set_line_profile_defined(True)
         display.viewer.set_line_endpoint_labels_visible(False)
+        settings, width, note = params.get("settings", {}), int(params.get("profile_width", 1)), ""
+        if markers is not None:
+            settings, width, note = self._saved_xps_on_pixels_of(
+                item, params, points[:2], markers, points[4:]
+            )
         window = self._ensure_xps_profile_window(item.item_id)
-        self._set_window_profile_width(
-            window,
-            int(params.get("profile_width", 1)),
-        )
+        self._set_window_profile_width(window, width)
         display.set_line_width(self._window_profile_width(window))
         self._xps_energies_follow_layer(window, item, display.current_index)
-        settings = params.get("settings", {})
         if isinstance(settings, dict):
 
             saved_at = range(item.stack.n_images)
@@ -582,7 +719,9 @@ class XPSProfilesMixin:
 
             def was_recorded(saved: float, key: str, names: tuple[str, ...]) -> bool:
                 for layer in saved_at:
-                    recorded = self._xps_parameter_value_for_item(item, layer, {}, key, names)
+                    recorded = self._xps_parameter_value_for_item(
+                        item, layer, {}, key, names, markers
+                    )
                     if recorded is None:
                         return False
                     if math.isclose(saved, recorded, rel_tol=1e-9, abs_tol=1e-9):
@@ -597,7 +736,7 @@ class XPSProfilesMixin:
                     if not was_recorded(saved, key, names):
                         return saved
                 return self._xps_parameter_value_for_item(
-                    item, display.current_index, settings, key, names
+                    item, display.current_index, settings, key, names, markers
                 )
 
             stv = value_for("start_voltage", ())
@@ -642,8 +781,8 @@ class XPSProfilesMixin:
                 )
                 if index >= 0:
                     window.cmb_energy_mode.setCurrentIndex(index)
-        if isinstance(scale, dict):
-            low_ke_xy, high_ke_xy = points[2:]
+        if markers is not None:
+            low_ke_xy, high_ke_xy = markers
             window.set_xps_scale(low_ke_xy, high_ke_xy)
             display.viewer.show_xps_scale_guides(
                 low_ke_xy,
@@ -656,7 +795,9 @@ class XPSProfilesMixin:
             bring_to_front=False,
             source_display=display,
         )
-        self._say_restored("Restored XPS-profile parameters on the active dataset.", params, display)
+        self._say_restored(
+            "Restored XPS-profile parameters on the active dataset.", params, display, note
+        )
 
     def xps_profiles_from_saved_settings(
         self,
@@ -714,13 +855,16 @@ class XPSProfilesMixin:
             if item.item_id not in image_ids
         ]
         saved_ids: list[str] = []
+        pixel_notes: dict[str, list[str]] = {}
         for item in images:
             try:
-                saved_ids.append(
-                    self._xps_profile_from_saved_parameters(item, params)
-                )
+                saved_id, note = self._xps_profile_from_saved_parameters(item, params)
             except ValueError as exc:
                 skipped.append(f"{item.name}: {exc}")
+                continue
+            saved_ids.append(saved_id)
+            if note:
+                pixel_notes.setdefault(note, []).append(item.name)
         if skipped:
             QMessageBox.information(
                 self,
@@ -733,6 +877,7 @@ class XPSProfilesMixin:
             for item in images
             if (note := missing_place_unit(params.get("axis_units"), item.stack))
         ]
+        notes += [f" {', '.join(names)}: {note}." for note, names in pixel_notes.items()]
         self.statusBar().showMessage(
             f"Made {len(saved_ids)} XPS profile(s) from saved settings." + "".join(notes)
         )
@@ -753,12 +898,29 @@ class XPSProfilesMixin:
         self,
         item: ExperimentItem,
         params: dict,
-    ) -> str:
+    ) -> tuple[str, str]:
+        """The id of the new profile, and a word on its energy per pixel and
+        its width."""
         assert item.stack is not None
-        settings = params.get("settings") or {}
+        scale_points = params["scale"]
+        start_xy, end_xy, low_ke_xy, high_ke_xy, *sides = (
+            tuple(float(value) for value in point)
+            for point in points_in_units(
+                (
+                    *params["line_points"], scale_points["low_ke_xy"], scale_points["high_ke_xy"],
+                    *params.get("strip_sides", ()),
+                ),
+                params.get("axis_units"),
+                item.stack,
+            )
+        )
+        markers = (low_ke_xy, high_ke_xy)
+        settings, width, note = self._saved_xps_on_pixels_of(
+            item, params, (start_xy, end_xy), markers, sides
+        )
         values = {
             key: self._xps_parameter_value_for_item(
-                item, 0, settings, key, names
+                item, 0, settings, key, names, markers
             )
             for key, names in (
                 ("start_voltage", ()),
@@ -776,15 +938,6 @@ class XPSProfilesMixin:
         missing = [key.replace("_", " ") for key, value in values.items() if value is None]
         if missing:
             raise ValueError("no " + ", ".join(missing))
-        scale_points = params["scale"]
-        start_xy, end_xy, low_ke_xy, high_ke_xy = (
-            tuple(float(value) for value in point)
-            for point in points_in_units(
-                (*params["line_points"], scale_points["low_ke_xy"], scale_points["high_ke_xy"]),
-                params.get("axis_units"),
-                item.stack,
-            )
-        )
         # The image reaches half a pixel beyond its first and last pixel
         # centres, and so may a line drawn on it.
         x_low, x_high = self._pixel_edge_range(item.stack.x_coords)
@@ -806,7 +959,7 @@ class XPSProfilesMixin:
             0,
             start_xy,
             end_xy,
-            width_px=max(1, int(params.get("profile_width", 1))),
+            width_px=width,
             scale=scale,
         )
         energy, mode, rejected = xps_display_axis(
@@ -837,7 +990,7 @@ class XPSProfilesMixin:
         )
         metadata = self._annotate_saved_analysis(saved, show_on_source=False)
         self._refresh_profile_overview_for_metadata(metadata)
-        return saved.item_id
+        return saved.item_id, note
 
     def _rescale_xps_scale(self, item_id: str, old_axes, new_axes) -> None:
         """Set scaling of an image: Low KE and High KE of its XPS profile
@@ -1067,6 +1220,7 @@ class XPSProfilesMixin:
                     "the XPS profile will be plotted.",
                 )
             return
+        scale = self._xps_scale_on_its_pixels(window, item, scale)
         width = int(self._window_profile_width(window))
         display.set_line_width(width)
         display.viewer.set_line_endpoint_labels_visible(False)

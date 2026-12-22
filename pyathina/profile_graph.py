@@ -6,6 +6,7 @@ from PyQt6.QtCore import QPoint
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QApplication, QMenu
 
+from pyathina.energy_calibration import unlike_energies
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
 from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after
@@ -462,6 +463,10 @@ class ProfileGraphMixin(OwnTitle):
         """The unit its x axis shows."""
         return self.own_x_unit()
 
+    def _shown_x_label(self) -> str:
+        """What its x axis is called."""
+        return self.plot_widget.getPlotItem().getAxis("bottom").labelText
+
     def _x_on_own_axis(self, x, unit: str, calibrated: bool):
         """x values of another curve, in ``unit``, as this graph's own curve
         counts them; None where that unit cannot be converted.
@@ -474,6 +479,8 @@ class ProfileGraphMixin(OwnTitle):
         shown = self._shown_x_unit()
         # Without a unit on either axis: by the numbers, in calculations too.
         entry["unlike"] = (unit, shown) if placed is None and not (no_unit(unit) or no_unit(shown)) else None
+        if entry["unlike"] is None:
+            entry["unlike"] = unlike_energies(entry["label"], self._shown_x_label())
         entry["x"] = x if placed is None else placed
         entry["converted"] = entry["x"] is not x and in_units(x, unit, shown) is not x
 
@@ -487,12 +494,15 @@ class ProfileGraphMixin(OwnTitle):
                 entry["curve"].setData(entry["x"], entry["y"])
 
     def add_dropped_profile(
-        self, item_id: str, name: str, x, y, *, unit: str | None = None, calibrated: bool = False
+        self, item_id: str, name: str, x, y, *,
+        unit: str | None = None, calibrated: bool = False, label: str = "",
     ) -> None:
         """Another curve on this graph. Its x values are in ``unit`` (None:
         in the graph's own) and are drawn, and used in w1/w2, as the graph's
-        axis counts them."""
-        place = {"given_x": np.asarray(x, dtype=np.float64), "unit": unit, "calibrated": calibrated}
+        axis counts them. ``label``: the name of its x axis."""
+        place = {
+            "given_x": np.asarray(x, dtype=np.float64), "unit": unit, "calibrated": calibrated, "label": label,
+        }
         self._place_added_curve(place)
         x_values = place["x"]
         y_values = np.asarray(y, dtype=np.float64)
@@ -537,7 +547,8 @@ class ProfileGraphMixin(OwnTitle):
         self._profile_graph_update_extra_labels()
 
     def update_dropped_profile(
-        self, item_id: str, name: str, x, y, *, unit: str | None = None, calibrated: bool = False
+        self, item_id: str, name: str, x, y, *,
+        unit: str | None = None, calibrated: bool = False, label: str = "",
     ) -> None:
         """The added curves of one dataset take its values, unit (and name)
         as they are now."""
@@ -548,7 +559,7 @@ class ProfileGraphMixin(OwnTitle):
                 continue
             if str(entry.get("original_name", entry["name"])) != str(name):
                 entry["name"] = entry["original_name"] = str(name)
-            entry.update(given_x=x_values, y=y_values, unit=unit, calibrated=calibrated)
+            entry.update(given_x=x_values, y=y_values, unit=unit, calibrated=calibrated, label=label)
             self._place_added_curve(entry)
             entry["curve"].setData(entry["x"], y_values)
         self._refresh_profile_legend()

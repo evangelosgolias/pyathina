@@ -653,13 +653,17 @@ def drawing_records(arrows: Arrows, settings: ArrowMapSettings) -> list[dict]:
 
 def csv_text(blocks: BlockField, settings: ArrowMapSettings, *, x_units: str, y_units: str) -> str:
     """The block field as comma-separated values: one line per block, with
-    whether it gets an arrow."""
+    whether it gets an arrow and in which direction that is drawn (as the
+    angles between −P/2 and P/2): with an offset, or clockwise, that is not the
+    angle of the map."""
     shown = np.isfinite(blocks.angle) & np.isfinite(blocks.uniformity)
     if settings.hide:
         shown &= blocks.uniformity >= float(settings.threshold)
     lines = [
-        f"x ({x_units}),y ({y_units}),angle (deg),uniformity,mean weight,pixels,arrow",
+        f"x ({x_units}),y ({y_units}),angle (deg),uniformity,mean weight,pixels,arrow,direction drawn (deg)",
     ]
+    half = 0.5 * blocks.period
+    drawn = half - np.mod(half - screen_angle(blocks.angle, settings), blocks.period)
     for row in range(blocks.rows):
         for column in range(blocks.columns):
             values = (
@@ -670,7 +674,10 @@ def csv_text(blocks: BlockField, settings: ArrowMapSettings, *, x_units: str, y_
                 blocks.weight[row, column],
             )
             text = ",".join("" if not math.isfinite(float(v)) else f"{float(v):.10g}" for v in values)
-            lines.append(f"{text},{int(blocks.count[row, column])},{int(bool(shown[row, column]))}")
+            direction = f"{float(drawn[row, column]):.10g}" if shown[row, column] else ""
+            lines.append(
+                f"{text},{int(blocks.count[row, column])},{int(bool(shown[row, column]))},{direction}"
+            )
     return "\n".join(lines) + "\n"
 
 

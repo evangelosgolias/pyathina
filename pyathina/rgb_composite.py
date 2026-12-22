@@ -1132,7 +1132,9 @@ class RGBCompositeWindow(QMainWindow):
             float(x_edges[-1] - x_edges[0]), float(y_edges[-1] - y_edges[0]),
         )
 
-    def _pixel_area(self) -> tuple[float, str] | None:
+    def _pixel_areas(self) -> tuple[np.ndarray, str] | None:
+        """The area of every pixel: on an uneven axis they are of different
+        widths, and a mean one gave a class of narrow pixels too much."""
         channels = [channel for channel in self._channels() if channel is not None]
         if not channels:
             return None
@@ -1141,13 +1143,16 @@ class RGBCompositeWindow(QMainWindow):
         x, y = stack.x_coords, stack.y_coords
         if len(x) < 2 or len(y) < 2 or units_x != units_y or units_x in ("", "px"):
             return None
-        area = abs(float(np.mean(np.diff(x))) * float(np.mean(np.diff(y))))
-        return area, f"{units_x}²"
+        widths, heights = (np.abs(np.diff(stack.axis_edges(axis))) for axis in "xy")
+        return np.outer(heights, widths), f"{units_x}²"
 
     def _fill_table(self, codes, names) -> None:
         counts = class_counts(codes) if codes is not None else np.zeros(len(CLASS_COLORS), int)
         total = int(counts.sum())
-        area = self._pixel_area() if codes is not None else None
+        areas = self._pixel_areas() if codes is not None else None
+        if areas is not None:
+            shown = codes >= 0
+            sums = np.bincount(codes[shown], weights=areas[0][shown], minlength=len(CLASS_COLORS))
         for code in range(len(CLASS_COLORS)):
             swatch = QPixmap(12, 12)
             swatch.fill(QColor(CLASS_COLORS[code]))
@@ -1159,8 +1164,8 @@ class RGBCompositeWindow(QMainWindow):
             share = 100.0 * count / total if total else 0.0
             self.table.setItem(code, 1, QTableWidgetItem(f"{count} ({share:.1f} %)" if codes is not None else ""))
             area_text = ""
-            if area is not None:
-                area_text = f"{compact_number(count * area[0], 4)} {area[1]}"
+            if areas is not None:
+                area_text = f"{compact_number(float(sums[code]), 4)} {areas[1]}"
             self.table.setItem(code, 2, QTableWidgetItem(area_text))
             missing = any(
                 code & (1 << index) and not shown

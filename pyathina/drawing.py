@@ -31,8 +31,10 @@ The scale bar and the color wheel are keys to the image. A scale bar adds
 wheel ``"radius"`` (screen pixels), ``"first"`` and ``"last"`` (one turn of
 the colormap, see pyathina.color_wheel) and ``"rotation"`` (degrees,
 counter-clockwise); one of athina 1.25 to 1.33 may have the ``"frame"``
-``"camera"`` with its ``"fov_rotation"``, a mirrored wheel (wheel_turn). Both
-have one point and an
+``"camera"`` with its ``"fov_rotation"``, a mirrored wheel (wheel_turn).
+``"unit": "image"`` says that its directions have the colors of the same angles
+in the image's unit; without it (athina 1.50 and before) those of the numbers
+in degrees, whatever the image's unit. Both have one point and an
 ``"anchor"`` ([0, 0.5 or 1] for left/centre/right, then top/middle/bottom)
 saying which point of the object it is: the side nearest the edge of the
 view, so a scale bar grows away from that edge when zooming in.
@@ -377,6 +379,8 @@ def normalize_record(value) -> dict | None:
         record["frame"] = value.get("frame") if value.get("frame") in FRAMES else "image"
         if record["frame"] == "camera":
             record["fov_rotation"] = _float_in(value.get("fov_rotation"), 0.0, -360.0, 360.0)
+        if value.get("unit") == "image":
+            record["unit"] = "image"
         record["anchor"] = _anchor(value.get("anchor"), (1.0, 0.0))
     return record
 
@@ -1917,6 +1921,9 @@ class DrawingLayer(QObject):
         # The rotation a wheel needs to show the directions of the image's
         # values; None when they do not say.
         self.wheel_rotation_source: Callable[[], float | None] | None = None
+        # () -> one degree in the unit of the image's values (π/180 where
+        # they are in radians); without it they are in degrees.
+        self.wheel_degree_source: Callable[[], float] | None = None
         self._wheel_images: dict[tuple, tuple] = {}  # key: (picture, colors)
         self._wheel_colors = 0  # counts the changes of the image's colors
         self._wheel_timer = QTimer(self)
@@ -1999,7 +2006,8 @@ class DrawingLayer(QObject):
         # does not render it again at every pixel.
         radius = math.ceil(float(record["radius"]) / 8.0) * 8.0
         rotation, mirrored = wheel_turn(record)
-        key = (radius, float(record["first"]), float(record["last"]), rotation, mirrored)
+        degree = self._image_degree() if record.get("unit") == "image" else 1.0
+        key = (radius, float(record["first"]), float(record["last"]), rotation, mirrored, degree)
         image, colors = self._wheel_images.get(key, (None, None))
         if image is not None and (
             colors == self._wheel_colors
@@ -2010,7 +2018,7 @@ class DrawingLayer(QObject):
             self._wheel_images.clear()
         source = self._color_source
         image = render_wheel(
-            radius, key[1], key[2], lambda values: lut_colors(source, values), rotation, mirrored
+            radius, key[1], key[2], lambda values: lut_colors(source, values * degree), rotation, mirrored
         )
         self._wheel_images[key] = (image, self._wheel_colors)
         return image
@@ -2153,8 +2161,14 @@ class DrawingLayer(QObject):
             "first": float(first),
             "last": float(last),
             "rotation": float(rotation),
+            "unit": "image",
             "style": dict(KIND_STYLES["colorwheel"]),
         })
+
+    def _image_degree(self) -> float:
+        """One degree in the unit of the image's values."""
+        source = self.wheel_degree_source
+        return float(source()) if source is not None else 1.0
 
     def _wheel_rotation_needed(self) -> float | None:
         """The rotation at which a wheel shows the directions of the image's
@@ -2166,10 +2180,10 @@ class DrawingLayer(QObject):
         """What the color wheel dialog shows besides the numbers: the
         image's colors, whether the wheel is a mirrored one, a note on the
         image's values, and the rotation they need."""
-        source = self._color_source
+        source, degree = self._color_source, self._image_degree()
         note = self.wheel_note_source
         return {
-            "colors": lambda values: lut_colors(source, values),
+            "colors": lambda values: lut_colors(source, values * degree),
             "mirrored": mirrored,
             "note": note() if note is not None else "",
             "rotation": self._wheel_rotation_needed(),
@@ -2672,6 +2686,7 @@ class DrawingLayer(QObject):
             except (TypeError, ValueError):
                 return
             record["first"], record["last"] = first, last
+            record["unit"] = "image"  # with the colors that the dialog showed
             if mirrored:  # it stays so, with this turn
                 record["fov_rotation"], record["rotation"] = rotation, 0.0
             else:

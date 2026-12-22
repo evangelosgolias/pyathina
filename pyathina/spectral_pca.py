@@ -265,14 +265,15 @@ def cluster_pca(result: SpectralPCAResult, count: int, clusters: int, *,
         _check_cancel(cancelled)
         values = result.matrix[labels == label]
         spectra.append(values.mean(axis=0))
-        deviations.append(values.std(axis=0))
+        # Of a sample, as ROI stats.
+        deviations.append(values.std(axis=0, ddof=1) if len(values) > 1 else np.zeros(values.shape[1]))
         counts.append(len(values))
     return SpectralClusterResult(
         labels.reshape(result.source.shape2d), distances.reshape(result.source.shape2d),
         np.array(spectra), np.array(deviations), np.array(counts),
         {"components": list(range(first + 1, count + 1)), "clusters": int(clusters),
          "exclude_first": bool(exclude_first), "seed": int(seed), "n_init": 10,
-         "metric": "euclidean_unwhitened_pca_scores", "std_ddof": 0,
+         "metric": "euclidean_unwhitened_pca_scores", "std_ddof": 1,
          "label_order": "decreasing_training_population", "counts": counts},
     )
 

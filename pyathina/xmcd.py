@@ -1678,7 +1678,8 @@ class InteractiveXMCDWindow(QMainWindow):
         return {
             "count": int(finite.size),
             "mean": float(np.mean(finite)),
-            "std": float(np.std(finite)),
+            # Of a sample, as ROI stats gives it for the same pixels.
+            "std": float(np.std(finite, ddof=1)) if finite.size > 1 else 0.0,
             "rms": float(np.sqrt(np.mean(np.square(finite)))),
         }
 

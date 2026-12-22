@@ -81,6 +81,30 @@ def sampling_record(period: float | None) -> dict:
     }
 
 
+def strip_sides(stack: ImageStack, line, width_px: int):
+    """The points on both sides, at its middle, of a ``line`` that is
+    ``width_px`` pixels wide on ``stack``, for strip_width_px."""
+    start, end = np.array(stack.physical_line_to_pixel(*line), dtype=np.float64)
+    step = end - start
+    across = 0.5 * width_px * np.array((-step[1], step[0])) / max(float(np.hypot(*step)), 1e-12)
+    middle = 0.5 * (start + end)
+    return tuple(
+        tuple(stack.pixel_to_coord_float(axis, value) for axis, value in zip("xy", side))
+        for side in (middle - across, middle + across)
+    )
+
+
+def strip_width_px(stack: ImageStack, line, sides) -> int:
+    """How many pixels of ``stack`` lie across ``line`` between ``sides``, one
+    at least: the same strip of the sample is 4 px wide on an image binned
+    2 × 2 where it was 8."""
+    start, end = np.array(stack.physical_line_to_pixel(*line), dtype=np.float64)
+    first, second = np.array(stack.physical_line_to_pixel(*sides), dtype=np.float64)
+    step, across = end - start, second - first
+    width = abs(step[0] * across[1] - step[1] * across[0]) / max(float(np.hypot(*step)), 1e-12)
+    return max(1, int(width + 0.5 + 1e-9))
+
+
 def sample_line_profile_from_points(
     stack: ImageStack,
     frame_index: int,

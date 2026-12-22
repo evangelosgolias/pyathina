@@ -175,7 +175,7 @@ def direction_colors(
     radians = str(unit).casefold().startswith("rad")
     if color_source is None:
         return lut_colors(None, np.mod(directions, 360.0))
-    if wheel_range is not None and not radians:
+    if wheel_range is not None:
         first, last = (float(value) for value in wheel_range)
     else:
         low, high = (float(value) for value in color_source.getLevels())
@@ -913,6 +913,9 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             item.record
             for item in viewer.drawing_layer.items()
             if item.kind == "colorwheel"
+            # On a map in radians, one of athina 1.50 or before does not
+            # show its colors.
+            and (item.record.get("unit") == "image" or self.unit != "radians")
         ]
         wheel = (float(wheels[-1]["first"]), float(wheels[-1]["last"])) if wheels else None
         repeats = 360 // histogram.period

@@ -165,8 +165,9 @@ Profilers
    profile window, as Igor athina's "Extract XPS profile from saved
    settings". Start voltage, photon energy, energy per pixel and work
    function come from each image's metadata when it has them, from the
-   saved settings otherwise. Stacks, and images the saved line does not fit,
-   are skipped with a note.
+   saved settings otherwise; the energy per pixel and the width are converted
+   for an image with pixels of another size. Stacks, and images the saved line
+   does not fit, are skipped with a note.
 
 Profile graph windows
 ---------------------
@@ -438,7 +439,9 @@ Processing operations
    −179° average to 180°. The period is 180° for an XMLD angle map (axes:
    +89° and −89° average to 90°) and a whole turn for other angles
    (directions). A bin whose angles cancel exactly has no mean: NaN. The
-   dialog says when this applies.
+   dialog says when this applies. An energy per pixel in the metadata (``EPP``)
+   goes with the pixels, here and in **Resampling**: twice as much after 2 × 2.
+   With other factors for x than for y it becomes ``EPP x`` and ``EPP y``.
 
 ``Resampling``
    Resizes data to a requested shape using interpolation. A map of angles
@@ -462,6 +465,8 @@ Processing operations
    divide every layer by reference layer N, or ``N1-N2`` to divide by the
    average of layers N1 to N2 (layers count from 0). Pixels where the
    divisor is zero become NaN.
+   The result of all three is a ratio: it has no unit, whatever that of the
+   source.
 
    Layer by layer, two scans in opposite directions (energies from 700 to
    720 eV, and from 720 to 700 eV) are paired by energy: the second is

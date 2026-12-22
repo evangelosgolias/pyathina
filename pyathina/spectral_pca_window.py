@@ -196,7 +196,7 @@ class SpectralPCAWindow(QMainWindow):
         grid = QGridLayout()
         self.cluster_image, self.cluster_item = self._image_plot("Cluster labels; 0 = invalid")
         self.cluster_mask, self.mask_item = self._image_plot("Selected cluster")
-        self.cluster_spectrum = pg.PlotWidget(title="Cluster mean ± population standard deviation")
+        self.cluster_spectrum = pg.PlotWidget(title="Cluster mean ± standard deviation")
         add_corner_copy_button(self.cluster_spectrum)
         self.distance_image, self.distance_item = self._image_plot("Distance to assigned center")
         for widget, r, c in ((self.cluster_image, 0, 0), (self.cluster_mask, 0, 1),

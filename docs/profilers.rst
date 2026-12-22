@@ -132,10 +132,12 @@ How XPS calibration works
 XPS profiling interprets position along a detector's dispersive direction as
 energy. Set the **Low KE** and **High KE** crosshairs to define that direction.
 **STV** gives the kinetic energy at their midpoint, and **EPP** gives energy
-per pixel along it. Supply **hv** (photon energy) and **W_f** (work function)
-for binding energy, using ``BE = hv - KE - W_f``. When the layers of an image
-have their own start voltage or photon energy recorded, **STV** and **hv** follow
-the layer shown; a value you type instead stays for every layer.
+per pixel along it. With two lines a known energy apart, put the **Measure**
+cursors on them and press **Calibrate**: it sets **EPP**. Supply **hv** (photon
+energy) and **W_f** (work function) for binding energy, using
+``BE = hv - KE - W_f``. When the layers of an image have their own start voltage
+or photon energy recorded, **STV** and **hv** follow the layer shown; a value you
+type instead stays for every layer.
 
 The calibration stays anchored to those markers when you move or redraw the
 sampling line. The XPS axis retains its Low-KE to High-KE convention rather than
@@ -148,7 +150,12 @@ Measure, compare, and keep the result
 
 **Measure** enables two graph cursors: drag them to inspect coordinate and
 intensity differences. **Style** changes appearance; **Compare** overlays
-the same area or line of another dataset, given by its Data Browser path. For peak fitting (:doc:`how_to_peak_fitting`),
+the same area or line of another dataset, given by its Data Browser path. A line
+keeps its width on the sample: 8 px are 4 px on an image binned 2 × 2. An XPS
+profile takes the other image's own start voltage and, on a binding-energy axis,
+photon energy; one you typed in the window holds for both, and the status bar
+says which was taken where the two differ. For peak fitting
+(:doc:`how_to_peak_fitting`),
 baseline or background subtraction, smoothing, normalisation or energy
 calibration (:ref:`calibrate-profile`), open the curve window's
 **Process ▾** menu; it works on that window's curve.

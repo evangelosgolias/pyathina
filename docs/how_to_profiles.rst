@@ -101,6 +101,12 @@ parameters** does the same for the active image; on the image they were saved
 from, values you had typed come back. The line is kept with the unit of its
 image: an image in nm takes a line drawn in µm at the same place, one in
 pixels is refused, and one without a unit takes the line by its numbers.
+The energy per pixel and the width are kept for the size of the pixels they
+were set on: an image binned 2 × 2 gets twice the energy per pixel and half the
+width, so that the energies and the strip on the sample are the same. The
+status bar says so. (Parameters saved by athina 1.50 or before get this from
+the image they were saved on; when it is no longer in the experiment, they are
+used as they are.)
 
 Measuring distances in profile graphs
 -------------------------------------
@@ -115,14 +121,19 @@ principles:
 4. Set a scale from a distance you know. In a line profile, ``Calibrate`` asks
    for the real distance between the two cursors and ``Scale`` for the real
    length of the line drawn on the image; the x-axis then shows the calibrated
-   distance. In a z-profile, ``Scale`` asks for the known Δx and Δy between the
+   distance. In an XPS profile, ``Calibrate`` asks for the energy between the
+   two cursors, the splitting of a doublet, say, and sets ``EPP`` from it: the
+   energies change with it, ``STV`` stays at the middle of Low KE and High KE.
+   In a z-profile, ``Scale`` asks for the known Δx and Δy between the
    cursors, and the plotted axes stay as they are.
 5. Turn on ``Reciprocal`` when you need reciprocal distances.
 6. Press ``Mark Δ`` to mark the X distance on the plot. Hold Shift while
    pressing the button to mark the Y distance.
 7. Press ``Spacing`` and click consecutive features: numbered lines mark
-   them, and the report gives the average spacing and its standard
-   deviation. Press ``Spacing`` again to finish.
+   them, and the report gives the average spacing and the standard deviation
+   of the spacings (of a sample, n − 1; a single spacing has none). With
+   ``Reciprocal`` on it gives the average of the reciprocals, which is not
+   the reciprocal of the average spacing. Press ``Spacing`` again to finish.
 8. Press ``Clear`` to remove every ``Mark Δ`` mark, spacing line and scale
    label. The cursors return to the middle of the view; the scale stays set.
 

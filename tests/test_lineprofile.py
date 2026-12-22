@@ -226,7 +226,9 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertIn("n=2", result)
         self.assertIn("axis average=7", result)
         self.assertIn("scaled average=14", result)
-        self.assertIn("standard deviation=2", result)
+        # sqrt((1 + 1) / 1) of 6 and 8, twice that of 12 and 16
+        self.assertIn("axis average=7, standard deviation=1.41421", result)
+        self.assertIn("scaled average=14, standard deviation=2.82843", result)
 
     def test_spacing_reciprocal_statistics_do_not_restore_cursors(self) -> None:
         self.window.btn_measure.setChecked(True)
@@ -243,7 +245,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
             [0.25, 0.125],
         )
         self.assertIn(
-            "reciprocal average=0.1875, standard deviation=0.0625",
+            "average of the reciprocals=0.1875, standard deviation=0.0883883",
             self.window.measurement_label.text(),
         )
         self.assertNotIn("axis average", self.window.measurement_label.text())

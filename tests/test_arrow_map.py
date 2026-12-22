@@ -196,9 +196,9 @@ class ArrowTests(unittest.TestCase):
         self.assertEqual(records[0]["points"], [[-0.5, 1.5], [3.5, 1.5]])  # centred, 4 long
         self.assertTrue(records[0]["style"]["arrow_start"] and records[0]["style"]["arrow_end"])
         text = csv_text(blocks, settings, x_units="µm", y_units="µm").splitlines()
-        self.assertEqual(text[0], "x (µm),y (µm),angle (deg),uniformity,mean weight,pixels,arrow")
+        self.assertEqual(text[0], "x (µm),y (µm),angle (deg),uniformity,mean weight,pixels,arrow,direction drawn (deg)")
         self.assertEqual(len(text), 5)
-        self.assertEqual(text[1], "1.5,1.5,0,1,1,16,1")
+        self.assertEqual(text[1], "1.5,1.5,0,1,1,16,1,0")
 
     def test_enter_in_a_field_only_sets_its_value(self) -> None:
         from PyQt6.QtCore import Qt

@@ -487,6 +487,19 @@ class PeakFitMixin:
             ]
         else:
             windows = [window]
+
+        def shift_of(other: PeakFitWindow) -> float:
+            """In eV: a line that belongs 0.6 eV lower in binding energy
+            belongs 0.6 eV higher in kinetic energy. (One dataset has the
+            same energies in every window.)"""
+            if dataset_id is not None and getattr(other, "dataset_id", None) == dataset_id:
+                return shift_ev
+            both = {window.axis_mode(), other.axis_mode()}
+            return -shift_ev if both == {"binding", "kinetic"} else shift_ev
+
+        # Each in its own axis's unit: Every open fit from a keV window
+        # moved an eV one by 0.002 eV for 2 eV (and the other way 2 keV).
+        moves = [(other, shift_of(other), shift_of(other) / other._ev_per_unit()) for other in windows]
         self._calibration_count += 1
         number = self._calibration_count
         record = dict(
@@ -507,18 +520,24 @@ class PeakFitMixin:
             actions += [("note", item_id) for item_id in noted if item_id]
         self._calibrations[number] = {
             "delta": delta, "shift_ev": shift_ev, "record": record, "actions": actions, "applied": False,
+            # What each dataset's note says: how far its own spectrum moved.
+            "shifts": {
+                getattr(other, "dataset_id", None): {"shift_ev": in_ev, "shift_axis": on_axis}
+                for other, in_ev, on_axis in reversed(moves)
+            },
         }
         self._step_calibration(number, undo=False)
-        for other in windows:
-            # Each in its own axis's unit: Every open fit from a keV window
-            # moved an eV one by 0.002 eV for 2 eV (and the other way 2 keV).
-            other.shift_energies(
-                delta if other is window else shift_ev / other._ev_per_unit(),
-                calibration=number if other is window else None,
-            )
+        for other, _in_ev, on_axis in moves:
+            other.shift_energies(on_axis, calibration=number if other is window else None)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
         what = APPLIED_TO[apply_to].format(dataset=dataset.name if dataset else "")
-        self.statusBar().showMessage(f"Shifted the energies of {what} by {signed(shift_ev)} eV.")
+        opposite = ""
+        if any(in_ev != shift_ev for _other, in_ev, _on_axis in moves):
+            kind = "binding" if window.axis_mode() == "kinetic" else "kinetic"
+            opposite = f" ({kind} energies by {signed(-shift_ev)} eV)"
+        self.statusBar().showMessage(
+            f"Shifted the energies of {what} by {signed(shift_ev)} eV{opposite}."
+        )
 
     def _calibration_stepped(self, before: int, after: int) -> None:
         """Undo or Redo in the window a calibration was made from: its
@@ -568,7 +587,8 @@ class PeakFitMixin:
                     continue
                 self._shift_dataset_energies(item, delta, entry["record"], undo=undo)
             else:
-                self._note_calibration(item, entry["record"], remove=undo)
+                record = {**entry["record"], **entry.get("shifts", {}).get(item_id, {})}
+                self._note_calibration(item, record, remove=undo)
             changed = True
         entry["applied"] = not undo
         if changed:

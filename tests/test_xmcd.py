@@ -966,7 +966,7 @@ class XMCDTests(unittest.TestCase):
             self.assertEqual(full["scope"], "full image")
             self.assertIsNone(full["roi_bounds"])
             self.assertAlmostEqual(full["w1"]["mean"], np.mean(first))
-            self.assertAlmostEqual(full["w1"]["std"], np.std(first))
+            self.assertAlmostEqual(full["w1"]["std"], np.std(first, ddof=1))
             self.assertAlmostEqual(
                 full["w1"]["rms"],
                 np.sqrt(np.mean(np.square(first))),

@@ -45,6 +45,7 @@ from pyathina.profile_sampling import (
     sample_line_profile_from_surface,
     sampled_angle_period,
     sampling_record,
+    strip_width_px,
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.ui_features import defer_call
@@ -829,10 +830,10 @@ class LiveProfilesMixin:
             self.notify(f"Saved parameters not restored on {item.name}: {exc}.")
             return None
 
-    def _say_restored(self, text: str, params: dict, display) -> None:
+    def _say_restored(self, text: str, params: dict, display, *more: str) -> None:
         item, _window = self._target_for_id(display.item_id)
-        note = missing_place_unit(params.get("axis_units"), item.stack)
-        self.statusBar().showMessage(f"{text} {item.name}: {note}." if note else text)
+        notes = [note for note in (missing_place_unit(params.get("axis_units"), item.stack), *more) if note]
+        self.statusBar().showMessage(f"{text} {item.name}: {'; '.join(notes)}." if notes else text)
 
     def restore_z_profile_parameters(self) -> None:
         params = self._saved_z_profile_parameters
@@ -868,6 +869,8 @@ class LiveProfilesMixin:
             ),
             "axis_units": self._place_units(window),
             "profile_width": int(window._profile_width),
+            # Its width on an image with other pixels.
+            "strip_sides": self._strip_sides_of(window),
             "frame_index": int(display.current_index),
         }
         self.statusBar().showMessage("Saved line-profile parameters.")
@@ -877,13 +880,23 @@ class LiveProfilesMixin:
         display = self._active_display_for_presets(params)
         if display is None:
             return
-        line_points = self._preset_place(points_in_units, params["line_points"], params, display)
-        if line_points is None:
+        points = self._preset_place(
+            points_in_units, [*params["line_points"], *params["strip_sides"]], params, display
+        )
+        if points is None:
             return
-        self.line_profile_width = int(params.get("profile_width", 1))
+        line_points, sides = points[:2], points[2:]
+        width = saved_width = int(params["profile_width"])
+        if sides:
+            item, _window = self._target_for_id(display.item_id)
+            width = strip_width_px(item.stack, line_points, sides)
+        self.line_profile_width = width
         self._put_profile_line(display, line_points, self.line_profile_width)
         self.plot_line_profile(show_errors=False, source_display=display)
-        self._say_restored("Restored line-profile parameters.", params, display)
+        self._say_restored(
+            "Restored line-profile parameters.", params, display,
+            f"for its pixel size width {width} px (saved: {saved_width})" if width != saved_width else "",
+        )
 
     def _z_profile_for_window(self, item_id: str, window=None) -> None:
         """Z-profile of the selection in one image window (region menus)."""

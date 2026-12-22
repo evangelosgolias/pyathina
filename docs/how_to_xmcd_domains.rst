@@ -35,8 +35,8 @@ Arrow keys
    Control figure geometry in the same spirit as normal image display windows.
 
 ``Stats``
-   Report average, standard deviation, and RMS values for ``w1``, scaled
-   ``w2``, and the calculated XMCD image. If a rectangular ROI is active, the
+   Report average, standard deviation (of a sample, n − 1, as ``ROI stats``),
+   and RMS values for ``w1``, scaled ``w2``, and the calculated XMCD image. If a rectangular ROI is active, the
    statistics use only that ROI.
 
 ``Save XMCD``
@@ -280,7 +280,11 @@ and the experiment's layout keep them.
 
 ``Export CSV…``
    One line per block: x, y, angle (degrees), uniformity, mean weight,
-   pixels, and 1 where it has an arrow.
+   pixels, 1 where it has an arrow, and the direction drawn (degrees).
+   **angle** is the mean angle of the map, in the map's own frame;
+   **direction drawn** is that of the arrow on the image, anticlockwise from
+   the right: the angle with **Offset** added, and counted the other way where
+   **Anticlockwise** is off. Empty where there is no arrow.
 
 ``Copy to drawing layer``
    The arrows as drawing objects of the image, to move, recolour or delete

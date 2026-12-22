@@ -141,9 +141,11 @@ the XMCD sum rules (:doc:`how_to_sum_rules`).
 
 Your own templates: build a model, then **Templates > Save as template…**.
 A template keeps the components, their shapes, links and fixed values, and
-the background, so the next spectrum of the same level starts from them. It
-sets the **Axis** only where the curve's axis name does not say which
-energies it has.
+the background, so the next spectrum of the same level starts from them. Its
+energies are converted for a spectrum in another unit (keV for eV). It sets the
+**Axis** only where the curve's axis name does not say which energies it has;
+one made on a kinetic-energy axis is not applied to a spectrum in binding
+energy, nor the other way round.
 
 Results
 -------
@@ -191,8 +193,10 @@ energy:
    image stack of a Z profile, or a saved profile) moves, so every profile
    and fit made from it agrees; the open fits of that dataset move along.
    **Every open fit**: every Peak fitting window, for spectra measured with
-   one calibration. The energies of an XPS profile come from its energy
-   scale: calibrate those with its work function.
+   one calibration; a spectrum on a kinetic-energy axis moves the other way
+   than those on a binding-energy axis, since a line 0.6 eV lower in binding
+   energy is 0.6 eV higher in kinetic energy. The energies of an XPS profile
+   come from its energy scale: calibrate those with its work function.
 ``Keep the shift in the dataset's metadata``
    Notes the shift, the reference and the fitted line under
    ``pyathina_energy_calibration`` in the metadata of the datasets of the

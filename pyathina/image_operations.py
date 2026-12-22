@@ -59,6 +59,10 @@ AXIS_PERMUTATIONS = (
     "ZYX",
 )
 FOV_ROTATION_METADATA_KEYS = frozenset({"fovrot", "fovrotation"})
+# The energy per pixel of an image of the dispersive plane (XPS profiles).
+ENERGY_PER_PIXEL_METADATA_NAMES = (
+    "Energy Per Pixel", "EPP", "energy_per_pixel", "energy per pixel",
+)
 # Units that make a map's values angles. Rotating or resampling such a map
 # interpolates no values, and binning takes the circular mean: an ordinary
 # mean or interpolation mixes angles across the wrap (179° and -179°, or
@@ -225,6 +229,14 @@ def rgb_stack_to_grayscale(stack: ImageStack) -> ImageStack:
     )
 
 
+def _ratio_stack(stack: ImageStack, ratio: np.ndarray) -> ImageStack:
+    """``stack`` divided by a reference. It has no unit: it stayed "A", and a
+    map of angles divided by one was still taken for a map of angles."""
+    result = _stack_with_replaced_data(stack, ratio)
+    result.data_array.attrs.update(long_name="normalised intensity", units="")
+    return result
+
+
 def normalize_stack_by_image(
     stack: ImageStack,
     reference: ImageStack,
@@ -248,7 +260,7 @@ def normalize_stack_by_image(
         out=result,
         where=denominator[np.newaxis, :, :] != 0.0,
     )
-    return _stack_with_replaced_data(stack, result)
+    return _ratio_stack(stack, result)
 
 
 def normalize_stack_by_line(
@@ -266,7 +278,7 @@ def normalize_stack_by_line(
     result = np.full(source.shape, np.nan, dtype=dtype)
     denominator = line[:, np.newaxis, np.newaxis]
     np.divide(source, denominator, out=result, where=denominator != 0.0)
-    return _stack_with_replaced_data(stack, result)
+    return _ratio_stack(stack, result)
 
 
 def parse_reference_layers(
@@ -357,7 +369,7 @@ def normalize_stack_by_stack(
     denominator = np.broadcast_to(denominator, source.shape)
     result = np.full(source.shape, np.nan, dtype=dtype)
     np.divide(source, denominator, out=result, where=denominator != 0.0)
-    return _stack_with_replaced_data(stack, result)
+    return _ratio_stack(stack, result)
 
 
 HISTOGRAM_CENTRE_BINS = 256
@@ -521,6 +533,9 @@ def rotate_axes(
         # as dy after x and y were swapped).
         for key in ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY):
             attrs.pop(key, None)
+        attrs = energy_per_pixel_to_new_pixels(
+            attrs, axes=(source_for_output["x"], source_for_output["y"])
+        )
     result = xr.DataArray(
         data,
         dims=("z", "y", "x"),
@@ -1176,6 +1191,66 @@ def fft_magnitude_stack(stack: ImageStack, *, source_name: str) -> ImageStack:
     )
 
 
+def energy_per_pixel_to_new_pixels(
+    attrs: dict[str, Any], x: float = 1.0, y: float = 1.0, *, axes: tuple[str, str] = ("x", "y")
+) -> dict[str, Any]:
+    """The metadata ``attrs`` with the energy per pixel of pixels ``x`` times
+    as wide and ``y`` times as high, the ones along ``axes`` being the new x and
+    y. (An XPS profile of an image binned 2 × 2 had its lines half as far
+    apart.) The number says no direction: where x and y differ it is kept along
+    each, as "EPP x" and "EPP y"."""
+    factors = {"x": float(x), "y": float(y)}
+    if axes == ("x", "y") and factors == {"x": 1.0, "y": 1.0}:
+        return attrs
+    names = {name.casefold() for name in ENERGY_PER_PIXEL_METADATA_NAMES}
+
+    def scaled(value: Any, factor: float) -> Any:
+        # As it is read: a number, {"value": 0.0056, "units": …}, one for
+        # every layer, a number and its unit.
+        if factor == 1.0 or isinstance(value, bool):
+            return value
+        if isinstance(value, dict):
+            return {
+                key: scaled(entry, factor)
+                if str(key).casefold() in {"value", "data", "per_frame"} else entry
+                for key, entry in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            return [scaled(entry, factor) for entry in value]
+        if isinstance(value, np.ndarray) and value.dtype.kind in "iuf":
+            return value * factor
+        try:
+            return float(value) * factor
+        except (TypeError, ValueError):
+            return value
+
+    result: dict[str, Any] = {}
+    for key, value in attrs.items():
+        name, _space, axis = str(key).rpartition(" ")
+        if str(key).casefold() in names:
+            if x == y:
+                result[key] = scaled(value, factors["x"])
+            else:
+                for new_axis, source_axis in zip("xy", axes):
+                    result[f"{key} {new_axis}"] = scaled(value, factors[source_axis])
+        elif axis in factors and name.casefold() in names:
+            if axis in axes:
+                result[f"{name} {'xy'[axes.index(axis)]}"] = scaled(value, factors[axis])
+        elif str(key).startswith("pyathina"):
+            result[key] = value  # what athina noted of its own steps
+        elif isinstance(value, dict):
+            result[key] = energy_per_pixel_to_new_pixels(value, x, y, axes=axes)
+        elif isinstance(value, list):
+            result[key] = [
+                energy_per_pixel_to_new_pixels(entry, x, y, axes=axes)
+                if isinstance(entry, dict) else entry
+                for entry in value
+            ]
+        else:
+            result[key] = value
+    return result
+
+
 def bin_stack(
     stack: ImageStack,
     factors: tuple[int, int, int],
@@ -1249,6 +1324,7 @@ def bin_stack(
                 for start in range(0, trimmed[0], z_factor)
             ],
         )
+    attrs = energy_per_pixel_to_new_pixels(attrs, x_factor, y_factor)
 
     result = xr.DataArray(
         binned,
@@ -2377,6 +2453,12 @@ def resample_stack(
             f"{source_name} resampled z[{index}]"
             for index in range(target[0])
         ]
+    # The first and last pixel stay where they are: so many steps for so many.
+    along_y, along_x = (
+        (source_shape[index] - 1) / (target[index] - 1) if target[index] > 1 else 1.0
+        for index in (1, 2)
+    )
+    attrs = energy_per_pixel_to_new_pixels(attrs, along_x, along_y)
 
     result = xr.DataArray(
         resampled,

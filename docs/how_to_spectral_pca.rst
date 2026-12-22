@@ -80,7 +80,8 @@ thickness-reduction option. Retain at least two components to use it; this
 option does not guarantee removal of thickness effects for every dataset.
 
 Inspect the composite labels, selected cluster mask, mean spectrum with
-population-standard-deviation curves, and distance-to-center map. Large
+curves one standard deviation (of a sample, n − 1) above and below it, and
+distance-to-center map. Large
 distances indicate poor membership. Spectra and counts summarize all assigned
 pixels, including those outside a fitting ROI. Labels start at one, ordered
 by decreasing fitting population; zero denotes invalid pixels. Colors identify

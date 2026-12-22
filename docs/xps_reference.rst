@@ -70,6 +70,12 @@ The source priority is:
    attributed to
    J. J. Yeh and I. Lindau, *Atomic Data and Nuclear Data Tables* 32,
    1-155 (1985), DOI: https://doi.org/10.1016/0092-640X(85)90016-6.
+   The first value of four curves, just above the calculated threshold, cannot
+   be (V 3d 1 770 000 Mbarn at 10.2 eV, where 15 eV has 4.04; Ru 4d, Ne 2p and
+   Tl 4f likewise), in the tables themselves. These curves begin at the next
+   energy of the tables (15, 15, 21.2 and 155 eV), with the values given by
+   Elettra, https://vuo.elettra.eu/services/elements/; below it athina has no
+   cross section for them.
 
 Discrepancy policy
 ------------------
@@ -104,6 +110,13 @@ to the Fermi level.
      - ``0.7 eV``
      - ``10.7 eV``
      - ``+10.0 eV``
+
+LG4X lists one line of Ce 4d, Gd 4d, Er 4f and Tm 4f, where the X-ray Data
+Booklet has one energy for both. athina adds the other line at that energy
+(as LG4X has Pr 4d and Tb 4d), with its Al Kα sensitivity factor from the
+table LG4X's factors come from: J. H. Scofield, *J. Electron Spectrosc.
+Relat. Phenom.* 8, 129 (1976), Table 2: Ce 4d5/2 4.09, Gd 4d3/2 4.26,
+Er 4f5/2 1.69, Tm 4f5/2 2.05 (C 1s = 1).
 
 Gas elements
 ------------

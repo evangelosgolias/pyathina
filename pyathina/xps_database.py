@@ -15,7 +15,9 @@ import numpy as np
 from pyathina.xps_reference import (
     AUGER_XPS_LINES,
     CORE_LEVEL_OVERRIDES,
+    MISSING_CORE_LINES,
     REFERENCE_SOURCES,
+    YEH_LINDAU_FIRST_POINTS,
     resolve_core_level_energy,
 )
 
@@ -145,6 +147,28 @@ def load_xps_elements() -> tuple[XPSElement, ...]:
                     source_key=source_key,
                     note=note,
                 )
+            )
+
+        missing = MISSING_CORE_LINES.get(symbol)
+        if missing is not None:
+            partner = next(
+                index for index, line in enumerate(core_lines)
+                if line.transition[:2] == missing.orbital[:2]
+            )
+            if missing.orbital > core_lines[partner].transition:
+                partner += 1  # 4d5/2 after 4d3/2, as the others
+            core_lines.insert(
+                partner,
+                XPSLine(
+                    element=symbol,
+                    transition=missing.orbital,
+                    kind="core",
+                    binding_energy_ev=missing.value_ev,
+                    kinetic_energy_ev=None,
+                    relative_sensitivity=missing.relative_sensitivity,
+                    source_key=missing.source_key,
+                    note=missing.note,
+                ),
             )
 
         auger_lines: list[XPSLine] = []
@@ -359,11 +383,18 @@ def photoionization_curves() -> dict[tuple[str, str], PhotoionizationCurve]:
         valid = np.isfinite(energy) & np.isfinite(cross_section) & (energy > 0)
         if not np.any(valid):
             continue
+        energy, cross_section = energy[valid], cross_section[valid]
+        first = YEH_LINDAU_FIRST_POINTS.get((element, orbital))
+        if first is not None:  # in place of the table's first value
+            energy, cross_section = (
+                np.concatenate([column, rest[1:]])
+                for column, rest in zip(zip(*first), (energy, cross_section))
+            )
         curves[(element, orbital)] = PhotoionizationCurve(
             element=element,
             orbital=orbital,
-            photon_energy_ev=energy[valid],
-            cross_section=cross_section[valid],
+            photon_energy_ev=energy,
+            cross_section=cross_section,
         )
     return curves
 

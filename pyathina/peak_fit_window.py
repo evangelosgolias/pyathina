@@ -1812,8 +1812,27 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         record = self._saved_templates().get(name)
         if not isinstance(record, dict):
             return
+        mode = record.get("axis")
+        # (One without its unit, of athina until 1.42.12, may call a kinetic
+        # axis binding energy: it goes by its numbers, see below.)
+        if (
+            record.get("ev_per_unit")
+            and mode in AXIS_MODES
+            and (mode == "kinetic") != (self._axis_mode == "kinetic")
+            and ec.energy_axis_kind(self._x_label) is not None
+        ):
+            made_on, shown_on = (
+                AXIS_LABELS[kind].split(" (")[0].lower() for kind in (mode, self._axis_mode)
+            )
+            self.lbl_stats.setText(
+                f"The template {name} was made on a {made_on} axis, this spectrum is on a "
+                f"{shown_on} axis: its lines would be elsewhere, so it was not applied."
+            )
+            return
         self._snapshot()
         template = pf.model_from_record(record)
+        if record.get("ev_per_unit"):  # not in the oldest ones: by their numbers
+            template = ec.model_in_unit(template, self._ev_per_unit())
         state = self._state()
         state.fitted = False
         state.model.components = template.components
@@ -1822,10 +1841,9 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             setattr(state.model, key, getattr(template, key))
         if template.edge_steps is not None:
             state.model.edge_steps = template.edge_steps
-        mode = record.get("axis")
         # Only for an axis whose name does not say its kind: athina until
         # 1.42.12 took "KE" for binding energy, and its templates kept that.
-        # The lines stay at the template's numbers either way.
+        # Their lines stay at the template's numbers either way.
         named = ec.energy_axis_kind(self._x_label) is not None
         if mode in AXIS_MODES and mode != state.axis and not named:
             state.model.binding_energy = mode == "binding"

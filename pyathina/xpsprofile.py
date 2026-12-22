@@ -15,16 +15,20 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.image_operations import ENERGY_PER_PIXEL_METADATA_NAMES
 from pyathina.theme import button_style
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
-from pyathina.lineprofile import LineProfileWindow
+from pyathina.lineprofile import LineCalibrationDialog, LineProfileWindow
 from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
 from pyathina.qt_signals import signals_blocked
 
 
 DEFAULT_XPS_ENERGY_PER_PIXEL = 0.00558659
 DEFAULT_XPS_WORK_FUNCTION = 4.27
+WORK_FUNCTION_METADATA_NAMES = (
+    "Work Function", "Wf", "WF", "work_function", "work function",
+)
 XPS_TOGGLE_STYLE = button_style("toggle")
 
 
@@ -206,6 +210,29 @@ def photon_energy_from_metadata(attrs: dict[str, Any], layer: tuple[int, int] = 
     )
 
 
+def energy_per_pixel_from_metadata(
+    attrs: dict[str, Any],
+    low_ke_px: tuple[float, float],
+    high_ke_px: tuple[float, float],
+    layer: tuple[int, int] = (0, 1),
+) -> float | None:
+    """The energy per pixel from Low KE to High KE. An image binned or
+    resampled differently along x and y has one for each
+    (image_operations.energy_per_pixel_to_new_pixels)."""
+    names = ENERGY_PER_PIXEL_METADATA_NAMES
+    along_x, along_y = (tuple(f"{name} {axis}" for name in names) for axis in "xy")
+    if metadata_number(attrs, (*names, *along_x, *along_y), layer) is None:
+        return None  # as a rule; looked for once in the metadata of 500 layers
+    value = metadata_number(attrs, names, layer)
+    if value is not None:
+        return value
+    along = [metadata_number(attrs, axis_names, layer) for axis_names in (along_x, along_y)]
+    step = np.subtract(high_ke_px, low_ke_px)
+    if None in along or not np.any(step):
+        return None
+    return float(np.hypot(*(step * along)) / np.hypot(*step))
+
+
 class XPSProfileWindow(LineProfileWindow):
     scale_requested = pyqtSignal()
     energy_settings_changed = pyqtSignal()
@@ -224,9 +251,16 @@ class XPSProfileWindow(LineProfileWindow):
         self.btn_reverse_line.hide()
         # The XPS energy axis has its own scale tool.
         self.btn_scale_line.hide()
+        self.btn_set_scale.setToolTip(
+            "Set the energy per pixel (EPP) from the two cursors: enter the\n"
+            "energy between them. STV stays at the middle of Low KE and High KE."
+        )
         self._xps_scale: XPSScale | None = None
         # The start voltage and photon energy recorded for the layer shown.
         self.recorded_energies: dict[str, float] = {}
+        # Of the last profile: the image's size in pixels, Low KE and High KE,
+        # the energy per pixel and the markers' distance in pixels it is for.
+        self.marked_pixels: tuple | None = None
         self._scale_markers_visible = False
         self._syncing_layer = False
         self._trace_fraction: float | None = None
@@ -373,6 +407,57 @@ class XPSProfileWindow(LineProfileWindow):
             "work_function": float(self.spin_wf.value()),
             "mode": str(self.cmb_energy_mode.currentData() or "KE"),
         }
+
+    def _calibrate_clicked(self) -> None:
+        if self._x.size < 2:
+            self.measurement_label.setText(
+                "There is no spectrum to calibrate yet: set the XPS scale and draw a line first."
+            )
+            return
+        super()._calibrate_clicked()
+
+    def _calibration_dialog(self, raw_dx: float) -> LineCalibrationDialog:
+        dialog = LineCalibrationDialog(
+            raw_dx,
+            "eV",
+            parent=self,
+            title="Calibrate the energy per pixel",
+            explanation=(
+                "Enter the energy between the two cursors, the splitting of a "
+                "doublet, say. The energy per pixel (EPP) is set from it; STV "
+                "stays at the middle of Low KE and High KE."
+            ),
+            distance_label="Energy between cursors:",
+        )
+        dialog.edit_unit.setEnabled(False)  # the axis is in eV
+        return dialog
+
+    def _apply_distance_scale(
+        self, x_scale: float, reference: float, unit: str, *, source: str
+    ) -> None:
+        """Calibrate sets EPP. The axis itself scaled, as a line profile's,
+        multiplied the energies (a line at 98 eV read 99.9), and Save and Peak
+        fitting kept those from before."""
+        before = self._x
+        self.spin_epp.setValue(float(self.spin_epp.value()) * float(x_scale))
+        after = self._x  # sampled again with the new EPP
+        if before.size > 1 and after.size == before.size:
+            # The cursors and marks stay on their samples of the line.
+            stretch = float(after[-1] - after[0]) / float(before[-1] - before[0])
+
+            def place(x: float) -> float:
+                return float(after[0]) + (float(x) - float(before[0])) * stretch
+
+            self._measure_points_raw = [(place(x), y) for x, y in self._measure_points_raw]
+            self._marked_measurements_raw = [
+                ((place(x1), y1), (place(x2), y2), axis)
+                for (x1, y1), (x2, y2), axis in self._marked_measurements_raw
+            ]
+            self._average_positions_raw = [place(x) for x in self._average_positions_raw]
+        self._refresh_measurement_outputs()
+        self.scale_status_label.setText(
+            f"Energy per pixel set to {self.spin_epp.text()} from the two cursors."
+        )
 
     def set_xps_scale(self, low_ke_xy, high_ke_xy) -> XPSScale:
         self._xps_scale = self._make_xps_scale(low_ke_xy, high_ke_xy)
@@ -526,6 +611,7 @@ class XPSProfileWindow(LineProfileWindow):
     def clear_profile(self) -> None:
         super().clear_profile()
         self._xps_scale = None
+        self.marked_pixels = None
         self._scale_markers_visible = False
         self._trace_fraction = None
         with signals_blocked(self.btn_trace_dispersion):

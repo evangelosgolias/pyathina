@@ -325,6 +325,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
 
     def set_profile(self, x, y, *, x_label: str | None = None, x_unit: str | None = None) -> None:
         self._x = np.asarray(x, dtype=np.float64).copy()
+        if x_label is not None:
+            self.plot_widget.setLabel("bottom", str(x_label))
         if x_unit is not None:
             self._x_unit = str(x_unit)
             self._place_added_curves()
@@ -334,7 +336,6 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._draw_imaginary()
         self._profile_graph_apply_target_style("main")
         if x_label is not None:
-            self.plot_widget.setLabel("bottom", str(x_label))
             self._refresh_scale_hint()
         self.plot_widget.autoRange()
 

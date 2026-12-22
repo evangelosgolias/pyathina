@@ -105,6 +105,14 @@ def _watch_log_mode(window) -> None:
 DISTANCE_DECIMALS = 30
 
 
+def _standard_deviation(distances) -> str:
+    """Of a sample (n − 1), as ROI stats: a few spacings came out up to 29 %
+    too even. One spacing has none."""
+    if len(distances) < 2:
+        return ""
+    return f"standard deviation={np.std(distances, ddof=1):.6g}, "
+
+
 class LineCalibrationDialog(QDialog):
     """Ask for the real distance between the two measurement cursors."""
 
@@ -775,14 +783,17 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
                 "Move the two cursors apart along the profile first.",
             )
             return
-        dialog = LineCalibrationDialog(
+        dialog = self._calibration_dialog(raw_dx)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.calibrate_distance(dialog.distance(), dialog.unit())
+
+    def _calibration_dialog(self, raw_dx: float) -> LineCalibrationDialog:
+        return LineCalibrationDialog(
             raw_dx * self.x_scale(),
             self._calibration_unit,
             parent=self,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self.calibrate_distance(dialog.distance(), dialog.unit())
 
     def _natural_line_length(self) -> float:
         """Length of the image line that defines this profile (axis units)."""
@@ -1524,9 +1535,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         if self.btn_reciprocal_mode.isChecked():
             self.measurement_label.setText(
                 f"{prefix}: n={axis_distances.size} | "
-                f"reciprocal average={np.mean(reported_distances):.6g}, "
-                "standard deviation="
-                f"{np.std(reported_distances):.6g}, distances="
+                f"average of the reciprocals={np.mean(reported_distances):.6g}, "
+                f"{_standard_deviation(reported_distances)}distances="
                 + ", ".join(
                     f"{value:.6g}" for value in reported_distances
                 )
@@ -1535,14 +1545,13 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         text = (
             f"{prefix}: n={axis_distances.size} | "
             f"axis average={np.mean(axis_distances):.6g}, "
-            f"standard deviation={np.std(axis_distances):.6g}, distances="
+            f"{_standard_deviation(axis_distances)}distances="
             + ", ".join(f"{value:.6g}" for value in axis_distances)
         )
         if self._scale_kind is not None:
             text += (
                 f" | scaled average={np.mean(reported_distances):.6g}, "
-                f"standard deviation={np.std(reported_distances):.6g}, "
-                "distances="
+                f"{_standard_deviation(reported_distances)}distances="
                 + ", ".join(
                     f"{value:.6g}" for value in reported_distances
                 )

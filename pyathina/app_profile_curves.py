@@ -7,7 +7,6 @@ image; both follow their datasets. MainWindow takes these methods from
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from functools import partial
 
 import numpy as np
@@ -21,6 +20,8 @@ from pyathina.analysis import (
     missing_place_unit,
     points_in_units,
 )
+from pyathina.app_xps_profiles import XPS_MIN_BINDING_ENERGY_EV
+from pyathina.energy_calibration import unlike_energies
 from pyathina.experiment import ExperimentItem
 from pyathina.formatting import (
     attrs_unit,
@@ -35,6 +36,9 @@ from pyathina.profile_operations import on_same_points
 from pyathina.profile_sampling import (
     sample_line_profile_from_points,
     sample_xps_profile_from_points,
+    strip_sides,
+    strip_width_px,
+    xps_display_axis,
 )
 from pyathina.xpsprofile import XPSProfileWindow
 
@@ -135,11 +139,13 @@ class ProfileCurvesMixin:
 
     def _added_curve_x(self, profile: xr.DataArray) -> tuple[np.ndarray, dict]:
         """A saved profile's x values and, for the graph it is added to, the
-        unit they are in and whether that is of a scale set by hand."""
+        unit they are in, whether that is of a scale set by hand, and what
+        its axis is called."""
         axis = profile.coords[profile.dims[0]]
         return np.asarray(axis.values), {
             "unit": self._profile_x_unit(profile),
             "calibrated": "calibration_scale" in axis.attrs,
+            "label": self._profile_axis_label(profile),
         }
 
     def _graphs_with_curves_of(self, item_id: str) -> list:
@@ -182,7 +188,7 @@ class ProfileCurvesMixin:
         for entry in window._dropped_profiles:
             units = (entry["unit"], window._shown_x_unit())
             if entry["unlike"]:
-                note += f". {entry['name']}: {unlike_units_text(*units)}; drawn by its numbers"
+                note += f". {entry['name']}: {unlike_units_text(*entry['unlike'])}; drawn by its numbers"
             elif entry["unit"] is not None and entry["x"] is entry["given_x"] and one_unit_missing(*units):
                 note += f". {entry['name']}: {missing_unit_text(*units)}"
         return note
@@ -253,14 +259,33 @@ class ProfileCurvesMixin:
         geometry = (window._analysis_metadata or {}).get("geometry") or {}
         return geometry.get("axis_units")
 
-    def _set_comparison_curve(self, window, x, unit: str, set_curve, comparison: ExperimentItem) -> None:
+    def _strip_sides_of(self, window) -> tuple:
+        """The sides of the strip that a profile along a line averages (see
+        strip_sides); () where its image is not known."""
+        source_id = self._profile_window_source_id(window)
+        item = self.experiment.get(source_id) or self._interactive_xmcd_items.get(source_id)
+        if item is None or item.stack is None or window.line_points() is None:
+            return ()
+        return strip_sides(item.stack, window.line_points(), window.profile_width())
+
+    @staticmethod
+    def _width_there(window, stack, line, sides) -> int:
+        """The width of a profile's strip in pixels of Compare's image."""
+        return strip_width_px(stack, line, sides) if sides else window.profile_width()
+
+    def _set_comparison_curve(
+        self, window, x, unit: str, set_curve, comparison: ExperimentItem, label: str = ""
+    ) -> None:
         """Show Compare's curve, ``set_curve`` of its x values: in ``unit``,
-        they go where the graph's axis has them."""
+        they go where the graph's axis has them. ``label``: what they are."""
         name = comparison.name
         own_unit = window.own_x_unit()
         placed = in_units(x, unit, own_unit)
         missing = one_unit_missing(unit, own_unit)
-        window._comparison_unlike = (unit, own_unit) if placed is None and not (missing or no_unit(unit)) else None
+        window._comparison_unlike = (
+            (unit, own_unit) if placed is None and not (missing or no_unit(unit))
+            else unlike_energies(label, window._shown_x_label())
+        )
         if placed is not None and placed is not x:
             placed = on_same_points(placed, getattr(window, "_raw_x", window._x))
         set_curve(x if placed is None else placed)
@@ -357,6 +382,7 @@ class ProfileCurvesMixin:
             attrs_unit(comparison.stack.data_array.coords["z"].attrs),
             lambda x: window.set_comparison_profile(profile, x, label=f"{comparison.name} {label}"),
             comparison,
+            str(comparison.stack.data_array.coords["z"].attrs.get("long_name", "")),
         )
 
     def update_line_profile_comparison(self) -> None:
@@ -376,7 +402,9 @@ class ProfileCurvesMixin:
             self._no_comparison(window, comparison)
             return
         try:
-            start_xy, end_xy = points_in_units(line_points, self._place_units(window), comparison.stack)
+            start_xy, end_xy, *sides = points_in_units(
+                (*line_points, *self._strip_sides_of(window)), self._place_units(window), comparison.stack
+            )
         except ValueError as exc:
             window.clear_comparison_profile()
             self._compare_says(window, f"no curve of {comparison.name}: {exc}")
@@ -392,7 +420,7 @@ class ProfileCurvesMixin:
                 frame_index,
                 start_xy,
                 end_xy,
-                width_px=window.profile_width(),
+                width_px=self._width_there(window, comparison.stack, (start_xy, end_xy), sides),
             )
         except (IndexError, TypeError, ValueError):
             window.clear_comparison_profile()
@@ -427,8 +455,10 @@ class ProfileCurvesMixin:
             self._no_comparison(window, comparison)
             return
         try:
-            start_xy, end_xy, low_ke_xy, high_ke_xy = points_in_units(
-                (*line_points, scale.low_ke_xy, scale.high_ke_xy), self._place_units(window), comparison.stack
+            start_xy, end_xy, low_ke_xy, high_ke_xy, *sides = points_in_units(
+                (*line_points, scale.low_ke_xy, scale.high_ke_xy, *self._strip_sides_of(window)),
+                self._place_units(window),
+                comparison.stack,
             )
         except ValueError as exc:
             window.clear_comparison_profile()
@@ -439,19 +469,21 @@ class ProfileCurvesMixin:
         frame_index = min(
             max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
         )
+        scale, energies = self._xps_scale_there(
+            window, scale, comparison, frame_index, (low_ke_xy, high_ke_xy)
+        )
         try:
             sample = sample_xps_profile_from_points(
                 self._values_stack(comparison),
                 frame_index,
                 start_xy,
                 end_xy,
-                width_px=window.profile_width(),
-                scale=replace(scale, low_ke_xy=low_ke_xy, high_ke_xy=high_ke_xy),
+                width_px=self._width_there(window, comparison.stack, (start_xy, end_xy), sides),
+                scale=scale,
             )
-            energy, _mode, scale = self._xps_display_axis(
-                window,
-                scale,
-                sample.kinetic_energy,
+            # The graph keeps its axis: another photon energy cannot turn it to KE.
+            energy, _mode, too_low = xps_display_axis(
+                sample.kinetic_energy, scale, min_binding_energy=XPS_MIN_BINDING_ENERGY_EV
             )
         except (IndexError, TypeError, ValueError):
             window.clear_comparison_profile()
@@ -460,10 +492,19 @@ class ProfileCurvesMixin:
             logger.exception("Could not update the XPS-profile comparison")
             window.clear_comparison_profile()
             return
+        if too_low:
+            window.clear_comparison_profile()
+            self._compare_says(
+                window,
+                f"no curve of {comparison.name}: at its photon energy, {scale.photon_energy:g} eV, "
+                f"binding energies would go below {XPS_MIN_BINDING_ENERGY_EV:g} eV",
+            )
+            return
         window.set_comparison_profile(
             energy,
             sample.profile,
             label=f"{comparison.name} signal",
         )
         place = missing_place_unit(self._place_units(window), comparison.stack)
-        self._compare_says(window, f"{comparison.name}: {place}" if place else "")
+        said = "; ".join(note for note in (place, energies) if note)
+        self._compare_says(window, f"{comparison.name}: {said}" if said else "")

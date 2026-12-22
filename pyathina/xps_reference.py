@@ -88,6 +88,15 @@ REFERENCE_SOURCES: Mapping[str, ReferenceSource] = {
         url="https://xpsdatabase.com",
         note="Binding energies of implanted rare gases (Kr, Xe in graphite).",
     ),
+    "scofield_1976": ReferenceSource(
+        key="scofield_1976",
+        label="Scofield, Hartree-Slater subshell photoionization cross-sections at 1254 and 1487 eV",
+        url="https://doi.org/10.1016/0368-2048(76)80015-1",
+        note=(
+            "J. Electron Spectrosc. Relat. Phenom. 8, 129 (1976): Table 2, relative to "
+            "C 1s, holds LG4X's Al Kα sensitivity factors and the four LG4X lacks."
+        ),
+    ),
     "yeh_lindau_1985": ReferenceSource(
         key="yeh_lindau_1985",
         label="Yeh and Lindau photoionisation cross sections",
@@ -305,6 +314,52 @@ CORE_LEVEL_OVERRIDES: Mapping[tuple[str, str], CoreLevelOverride] = {
     ),
 }
 """Audited ATH core-level values that should be replaced by online values."""
+
+
+# Yeh and Lindau's first value of four levels, just above the threshold they
+# calculate, cannot be: 1.77e6 Mbarn for V 3d at 10.2 eV, 4.04 at 15 (358 000
+# for Ru 4d, 828 for Ne 2p at 20 eV, 672 for Tl 4f at 150). It is so in the
+# tables themselves; the bundled table, on steps of some 7 eV, runs from it to
+# the next energy, and V 3d had 233 000 Mbarn at 16.7 eV. These are the next
+# energies (eV) and cross sections (Mbarn) of the tables up to that step, which
+# the curves begin with instead: below them there is no value.
+YEH_LINDAU_FIRST_POINTS: Mapping[tuple[str, str], tuple[tuple[float, float], ...]] = {
+    # https://vuo.elettra.eu/services/elements/data/v3d.txt, ru4d.txt, …
+    ("V", "3d"): ((15.0, 4.043), (16.7, 4.598)),
+    ("Ru", "4d"): ((15.0, 16.83), (16.7, 19.25)),
+    ("Ne", "2p"): ((21.22, 6.514), (25.0, 8.108), (26.86, 8.544)),
+    ("Tl", "4f"): ((155.0, 0.3852),),
+}
+
+
+@dataclass(frozen=True)
+class MissingCoreLine:
+    """A core line LG4X's table leaves out."""
+
+    orbital: str
+    value_ev: float
+    relative_sensitivity: float
+    source_key: str
+    note: str
+
+
+# Where the X-ray Data Booklet has one energy for both lines of a doublet, LG4X
+# lists one line with its own sensitivity factor: Gd 4d as a whole counted with
+# 6.14 for 10.40, and gadolinium came out 1.69 times too high in Quantify. The
+# other line's factor is from the table LG4X's are from; its energy is the one
+# of the doublet, as LG4X has it for both lines of Pr 4d or Tb 4d.
+MISSING_CORE_LINES: Mapping[str, MissingCoreLine] = {
+    symbol: MissingCoreLine(
+        orbital, value_ev, factor, "scofield_1976",
+        f"Scofield 1976, Table 2 (1487 eV, C 1s = 1); the booklet's energy of {symbol} {orbital[:2]}.",
+    )
+    for symbol, orbital, value_ev, factor in (
+        ("Ce", "4d5/2", 109.0, 4.09),
+        ("Gd", "4d3/2", 142.6, 4.26),
+        ("Er", "4f5/2", 4.7, 1.69),
+        ("Tm", "4f5/2", 4.6, 2.05),
+    )
+}
 
 
 @dataclass(frozen=True)
@@ -694,6 +749,8 @@ __all__ = [
     "CORE_LEVEL_NUMERICAL_TOLERANCE_EV",
     "CORE_LEVEL_OVERRIDES",
     "CoreLevelOverride",
+    "MISSING_CORE_LINES",
+    "MissingCoreLine",
     "REFERENCE_SOURCES",
     "ReferenceSource",
     "core_level_override",
@@ -701,6 +758,7 @@ __all__ = [
     "AUGER_XPS_LINES",
     "AugerLine",
     "SPIN_ORBIT_SPLITTINGS",
+    "YEH_LINDAU_FIRST_POINTS",
     "SpinOrbitSplitting",
     "spin_orbit_splitting",
 ]

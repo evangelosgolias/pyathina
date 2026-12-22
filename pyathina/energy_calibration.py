@@ -60,6 +60,15 @@ def energy_axis_kind(label: str) -> str | None:
     return "kinetic" if _KINETIC_NAME.search(text) else None
 
 
+def unlike_energies(label: str, other: str) -> tuple[str, str] | None:
+    """The quantities of two axes when one has binding and the other kinetic
+    energies: both are in eV, but run against each other. Else None."""
+    kinds = energy_axis_kind(label), energy_axis_kind(other)
+    if set(kinds) != {"binding", "kinetic"}:
+        return None
+    return f"{kinds[0]} energy", f"{kinds[1]} energy"
+
+
 def ev_per_unit(label: str) -> float:
     """eV in one unit of an energy axis named ``label`` ("Photon energy
     (keV)"): 1000 in keV, 0.001 in meV, 1 where it names no unit of energy."""
@@ -108,6 +117,31 @@ def shift_model(model: pf.FitModel, shift: float) -> pf.FitModel:
         steps.edges = tuple(float(e) + shift for e in steps.edges)
         steps.post = float(steps.post) + shift
     return moved
+
+
+def model_in_unit(model: pf.FitModel, per_unit: float) -> pf.FitModel:
+    """A copy of ``model`` for the same energies in another unit, of
+    ``per_unit`` eV: a line at 708 eV is at 0.708 keV."""
+    factor = float(model.ev_per_unit) / float(per_unit)
+    changed = model.copy()
+    changed.ev_per_unit = float(per_unit)
+    if factor == 1.0:
+        return changed
+    for component in changed.components:
+        for parameter in (component.position, component.fwhm_g, component.fwhm_l, component.splitting):
+            parameter.value = float(parameter.value) * factor
+    for parameter in (changed.slope, changed.shirley):  # per unit of energy
+        parameter.value = float(parameter.value) / factor
+    if changed.fit_range is not None:
+        changed.fit_range = tuple(float(v) * factor for v in changed.fit_range)
+    if changed.x_reference is not None:
+        changed.x_reference = float(changed.x_reference) * factor
+    if changed.edge_steps is not None:
+        steps = changed.edge_steps
+        for name in ("pre", "post", "width", "average"):
+            setattr(steps, name, float(getattr(steps, name)) * factor)
+        steps.edges = tuple(float(e) * factor for e in steps.edges)
+    return changed
 
 
 @dataclass

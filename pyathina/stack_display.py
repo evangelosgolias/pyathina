@@ -515,6 +515,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.viewer = PEEMImageView(self.signals)
         self.viewer.drawing_layer.wheel_note_source = self._wheel_note
         self.viewer.drawing_layer.wheel_rotation_source = self._wheel_rotation
+        self.viewer.drawing_layer.wheel_degree_source = self._wheel_degree
         configure_histogram_toggle(
             self.btn_hist,
             self.viewer.hist,
@@ -835,6 +836,22 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if directions is None or not directions[0]:
             return None
         return round(directions[1], 2) + 0.0
+
+    def _wheel_degree(self) -> float:
+        """One degree in the unit of the values shown, for the color wheel:
+        on a map in radians every direction had the color of an end."""
+        from pyathina.angle_histogram import guess_angle_unit
+
+        if self.is_complex and self.complex_view == "phase":
+            unit = complex_data.phase_units(self.phase_degrees)
+        else:
+            unit = str(self.stack.data_array.attrs.get("units", "") or "").strip().casefold()
+        if unit in {"mrad", "milliradian", "milliradians"}:
+            return 1000.0 * np.pi / 180.0
+        # Without a unit from the levels: a wheel needs those of a map in
+        # degrees to span many of them.
+        radians = guess_angle_unit(self.viewer.hist.getLevels(), unit) == "radians"
+        return np.pi / 180.0 if radians else 1.0
 
     def _wheel_note(self) -> str:
         """What the color wheel's dialog says of an XMLD fit's map whose

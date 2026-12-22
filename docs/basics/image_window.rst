@@ -236,7 +236,11 @@ is closed and shown again; an XPS profile is saved with its mark hidden.
 **Color wheel.** A key for maps of angles: the colormap folded around a
 circle. It asks for the first and last value, one turn of the colormap (at
 most 360 apart). Each direction on the wheel, counted in degrees
-anticlockwise from the right, has the color of that angle in the image. For
+anticlockwise from the right, has the color of that angle in the image. The two
+values are in degrees on a map in radians or mrad too (the image's unit says
+which it is; without a unit, levels within ±2π mean radians). A wheel that
+athina 1.50 or before put on such a map had wrong colors: open it with
+**Edit color wheel…** and press **OK** to get the right ones. For
 ``-90`` to ``90`` (an axis, where θ and θ + 180° are the same) every color
 appears twice, on opposite sides; for ``0`` to ``360`` it appears once. Use
 a cyclic colormap such as ``twilight_shifted``. The wheel follows the
