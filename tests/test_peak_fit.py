@@ -813,6 +813,32 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertEqual(len(k_model.edge_steps.edges), 1)
         self.assertEqual(k_model.edge_steps.edge_set, "k")
 
+    def test_a_doublet_follows_the_axis(self) -> None:
+        # ΔE stayed +3.67 after the Axis box was corrected to Kinetic: the
+        # partner sat at a lower binding energy, where there is no line, and
+        # a line added then got −3.67 (hunt of 22 Dec).
+        hv = 1486.6
+        x, y, _truth = au4f()  # binding energies
+        window = PeakFitWindow(hv - x[::-1], y[::-1], source_name="Au4f", x_label="Energy (eV)")
+        self.assertEqual(window.axis_mode(), "binding")  # guessed from the name
+        doublet = window.add_element_line("Au", "4f")
+        single = window.add_component("gaussian")  # no partner: no ΔE to turn
+        single.splitting.value = 2.0
+        card = window.cards[doublet.uid]
+        self.assertEqual(doublet.splitting.value, 3.67)
+        for mode, expected in (("kinetic", -3.67), ("xas", 3.67), ("binding", 3.67), ("kinetic", -3.67)):
+            with self.subTest(mode=mode):
+                window.cmb_axis.setCurrentIndex(window.cmb_axis.findData(mode))
+                doublet = window.model.find(doublet.uid)
+                self.assertEqual(doublet.splitting.value, expected)
+                self.assertEqual(card.rows["splitting"].spin.value(), expected)
+                self.assertEqual(window.model.find(single.uid).splitting.value, 2.0)
+        self.assertEqual(window.add_element_line("Au", "4f").splitting.value, -3.67)  # the same now
+        window.undo()  # the line added
+        window.undo()  # the axis and its ΔE in one step
+        self.assertEqual(window.axis_mode(), "binding")
+        self.assertEqual(window.model.find(doublet.uid).splitting.value, 3.67)
+
     def test_undo_restores_the_axis_and_the_fit(self) -> None:
         x, y, _truth = au4f()
         window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")

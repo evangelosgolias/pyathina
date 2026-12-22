@@ -136,6 +136,32 @@ class QuantifyTests(unittest.TestCase):
         one = qt.populations_from_model(model_of(plain, fit_range=(700.0, 715.0)), "Fe 2p")[0]
         self.assertEqual(one.lines, ("2p3/2",))
 
+    def test_one_line_of_a_doublet_named_by_its_subshell(self) -> None:
+        # "Fe 2p" over 2p3/2 alone was divided by σ(2p) = σ(2p3/2) + σ(2p1/2):
+        # 2/3 of its amount, 1/3 over the partner alone (hunt of 22 Dec).
+        # Yeh–Lindau splits 2p 2:1, so σ(2p3/2) = 2/3 σ(2p), σ(2p1/2) = 1/3.
+        whole = photoionization_cross_section("Fe", "2p", 900.0)
+        both = qt.populations_from_model(model_of(self.fe), "Fe 2p")[0]
+        amount = both.area / whole  # the amount from both lines
+        for name, partner in (("Fe 2p", ""), ("Fe 2p3/2", "")):
+            for fit_range, lines, share, sigma in (
+                ((700.0, 715.0), ("2p3/2",), 1.0 / 1.5, 2.0 / 3.0 * whole),
+                ((713.0, 726.0), ("2p1/2",), 0.5 / 1.5, 1.0 / 3.0 * whole),
+            ):
+                with self.subTest(name=name, fit_range=fit_range):
+                    fe = component(name, 707.0, 100.0, doublet=(partner, 13.1, 0.5))
+                    one = qt.populations_from_model(model_of(fe, fit_range=fit_range), "fe")[0]
+                    self.assertEqual(one.lines, lines)
+                    self.assertAlmostEqual(one.area, share * both.area, delta=0.001 * both.area)
+                    row, = qt.atomic_percent([one], photon_energy=900.0).rows
+                    self.assertAlmostEqual(row.sigma, sigma)
+                    self.assertAlmostEqual(row.amount / amount, 1.0, places=2)
+        # A d doublet: the main line is 3d5/2, the partner 3d3/2.
+        ag = component("Ag 3d", 368.0, 100.0, doublet=("", 6.0, 2.0 / 3.0))
+        main = qt.populations_from_model(model_of(ag, fit_range=(360.0, 371.0)), "ag")[0]
+        partner = qt.populations_from_model(model_of(ag, fit_range=(371.0, 380.0)), "ag")[0]
+        self.assertEqual((main.lines, partner.lines), (("3d5/2",), ("3d3/2",)))
+
     def test_two_core_levels_of_one_element_are_pointed_out(self) -> None:
         fe3p = component("Fe 3p", 54.0, 30.0)
         model = model_of(self.fe, fe3p, fit_range=(40.0, 760.0))

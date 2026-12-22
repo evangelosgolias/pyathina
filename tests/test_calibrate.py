@@ -157,6 +157,25 @@ class DialogTests(unittest.TestCase):
         self.assertAlmostEqual(dialog.shift(), -0.3)
         self.assertTrue(dialog.btn_shift.isEnabled())
 
+    def test_a_typed_reference_starts_at_no_shift_to_all_digits(self) -> None:
+        # The box shows 0.01 eV: 1402.12346 started at a shift of −0.003 eV,
+        # with Shift enabled (hunt of 22 Dec).
+        edge = ec.FermiEdge(1482.1234, 0.002, 0.2, np.zeros(3))
+        dialog = self.dialog([("Au 4f7/2", 1402.12346, 0.0003)], axis="kinetic", fermi=lambda: edge)
+        self.assertAlmostEqual(dialog.spin_reference.value(), 1402.12)  # looks as before
+        self.assertEqual(dialog.shift(), 0.0)
+        self.assertFalse(dialog.btn_shift.isEnabled())
+        self.assertEqual(dialog.calibration().reference_energy, 1402.12346)
+        dialog.cmb_reference.setCurrentIndex(dialog.cmb_reference.findText(FERMI))
+        self.assertEqual(dialog.shift(), 0.0)  # the edge at 1482.1234
+        self.assertFalse(dialog.btn_shift.isEnabled())
+        dialog.spin_reference.setValue(1482.0)  # typed: the box's value
+        self.assertAlmostEqual(dialog.shift(), 1482.0 - 1482.1234, places=9)
+        self.assertTrue(dialog.btn_shift.isEnabled())
+        self.assertEqual(dialog.calibration().reference_energy, 1482.0)
+        dialog.cmb_reference.setCurrentIndex(dialog.cmb_reference.findText(TYPED))
+        self.assertEqual(dialog.shift(), 0.0)  # from no shift again
+
     def test_lines_found_in_a_curve(self) -> None:
         app_settings().setValue("calibrate/apply_to", "open_fits")
         x, y = au4f()

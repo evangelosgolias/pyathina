@@ -1196,6 +1196,15 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             self._show_axis_mode(mode)
             return
         self._snapshot()
+        if (mode == "kinetic") != (self._axis_mode == "kinetic"):
+            # A partner lies ΔE toward higher binding (and photon) energy,
+            # which on a kinetic axis is the other way: it was left on the
+            # wrong side of its line.
+            for component in self.model.components:
+                if component.doublet:
+                    component.splitting.value = -float(component.splitting.value)
+            for card in self.cards.values():
+                card.refresh()
         self._apply_axis_mode(mode)
         self._model_edited()
 
@@ -2077,13 +2086,17 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             return f"{value:.10g}" if exact else _fmt(value, digits)
 
         def labelled(rows: list[dict]) -> dict[str, dict]:
-            # Two lines of one name (two chemical states): "C 1s (2)".
-            seen: dict[str, int] = {}
+            # Two lines of one name (two chemical states): "C 1s (2)". The
+            # next number when that is taken: "Au 4f (2)" is also the name of
+            # a partner, whose column the second "Au 4f" took.
             named = {}
             for row in rows:
-                name = row["name"]
-                seen[name] = seen.get(name, 0) + 1
-                named[name if seen[name] == 1 else f"{name} ({seen[name]})"] = row
+                name = label = row["name"]
+                count = 1
+                while label in named:
+                    count += 1
+                    label = f"{name} ({count})"
+                named[label] = row
             return named
 
         tables: dict[str, dict[str, dict]] = {}

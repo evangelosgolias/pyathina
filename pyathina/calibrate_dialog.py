@@ -122,6 +122,10 @@ class CalibrateDialog(QDialog):
         self._fermi_source = fermi
         self._fermi: ec.FermiEdge | None = None
         self._fermi_error = ""
+        # The energy the dialog put in the box, unrounded, until it is
+        # edited: the box shows 0.01 eV, so a fitted 1402.12346 started at a
+        # shift of −0.003 eV, with Shift enabled.
+        self._set_reference: float | None = None
         self._has_dataset = dataset_name is not None
         self._no_line = str(no_line)
         self._fermi_where = str(fermi_where)
@@ -243,7 +247,7 @@ class CalibrateDialog(QDialog):
         layout.addWidget(self.buttons)
 
         self.cmb_reference.currentIndexChanged.connect(self._reference_changed)
-        self.spin_reference.valueChanged.connect(self._show_shift)
+        self.spin_reference.valueChanged.connect(self._reference_typed)
         self.cmb_line.currentIndexChanged.connect(self._line_changed)
         self.apply_group.buttonToggled.connect(self._apply_changed)
         self.chk_keep.toggled.connect(self._keep_toggled)
@@ -319,12 +323,10 @@ class CalibrateDialog(QDialog):
         else:
             hint = "Type the energy this line should have."
         self.lbl_reference_hint.setText(hint)
-        with signals_blocked(self.spin_reference):
-            if energy is not None:
-                self.spin_reference.setValue(energy)
-            else:
-                fitted = self.fitted_energy()
-                self.spin_reference.setValue(fitted if fitted is not None else 0.0)
+        if energy is None:
+            fitted = self.fitted_energy()
+            energy = fitted if fitted is not None else 0.0
+        self._put_reference(energy)
         self._show_shift()
 
     def _matching_line(self, reference: str) -> int | None:
@@ -338,8 +340,22 @@ class CalibrateDialog(QDialog):
         if self._kind() != "line" and self._references[self.cmb_reference.currentIndex()][1] is None:
             fitted = self.fitted_energy()  # typed: start from no shift
             if fitted is not None:
-                self.spin_reference.setValue(fitted)
+                self._put_reference(fitted)
         self._show_shift()
+
+    def _put_reference(self, energy: float) -> None:
+        with signals_blocked(self.spin_reference):
+            self.spin_reference.setValue(energy)
+        self._set_reference = float(energy)
+
+    def _reference_typed(self) -> None:
+        self._set_reference = None
+        self._show_shift()
+
+    def reference_energy(self) -> float:
+        if self._set_reference is not None:
+            return self._set_reference
+        return float(self.spin_reference.value())
 
     def _fermi_edge(self) -> ec.FermiEdge | None:
         if self._fermi is None and not self._fermi_error and self._fermi_source is not None:
@@ -357,7 +373,7 @@ class CalibrateDialog(QDialog):
         fitted = self.fitted_energy()
         if fitted is None:
             return None
-        return ec.calibration_shift(self.spin_reference.value(), fitted)
+        return ec.calibration_shift(self.reference_energy(), fitted)
 
     def _show_shift(self) -> None:
         shift = self.shift()
@@ -415,7 +431,7 @@ class CalibrateDialog(QDialog):
         return Calibration(
             shift=float(shift if shift is not None else 0.0),
             reference=self.reference_label(),
-            reference_energy=float(self.spin_reference.value()),
+            reference_energy=self.reference_energy(),
             line=line,
             fitted_energy=float(fitted if fitted is not None else math.nan),
             apply_to=self.apply_to(),

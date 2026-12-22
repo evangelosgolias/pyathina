@@ -379,6 +379,40 @@ class AppTests(MainWindowTestCase):
             self.fit.btn_fit_maps.click()
         self.assertEqual(seen, [(second, 2)])
 
+    def test_a_normalized_spectrum_with_a_shirley_background_is_refused(self) -> None:
+        # The pixels are fitted as measured, where a Shirley background is not
+        # the one of the normalized spectrum: areas from −4 % to −100 %, even
+        # negative (hunt of 22 Dec).
+        x = np.arange(700.0, 740.0, 0.2)
+        y = 50.0 + 2.0 * (x - 700.0) + 30.0 * (0.5 + np.arctan((x - 710.0) / 0.5) / np.pi)
+        y += pf.gaussian(x, 710.5, 60.0, 1.5)
+        fit = PeakFitWindow(x, y, source_name="xas", x_label="Photon energy (eV)")
+        self.addCleanup(dispose, fit)
+        fit._suppress_close_save_prompt = True
+        fit.set_axis_mode("xas")
+        fit.set_normalized(True)
+        component = fit.add_component("gaussian")
+        component.position.value, component.height.value, component.fwhm_g.value = 710.5, 2.0, 1.5
+        step = fit.add_component("step_arctan")
+        step.position.value, step.height.value, step.fwhm_l.value = 710.0, 1.0, 1.0
+        for background, refused in (
+            ("shirley", "Shirley"), ("shirley_data", "Shirley (data)"),
+            ("tougaard_data", "Tougaard (data)"), ("linear", None),
+        ):
+            with self.subTest(background=background):
+                fit.set_background(background)
+                fit.run_fit()
+                with patch.object(QMessageBox, "information") as said, patch.object(
+                    FitMapsDialog, "exec", return_value=QDialog.DialogCode.Rejected
+                ):
+                    self.window.open_fit_maps(fit)
+                text = said.call_args.args[2]
+                if refused:
+                    self.assertIn(f"cannot use the {refused} background", text)
+                    self.assertIn("Choose Linear", text)
+                else:  # on to the stacks: none here has these energies
+                    self.assertIn("need an image stack", text)
+
 
 class ZScaleTests(MainWindowTestCase):
     """Fit maps from a Z profile with a Z scale of its own: the maps were

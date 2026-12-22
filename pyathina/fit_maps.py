@@ -9,7 +9,8 @@ residual standard error of the fit.
 
 When neither positions nor widths are free (and a Shirley background keeps
 its k), the model is linear in what is free, so all pixels are solved at
-once by linear least squares: fast, and the same as fitting each pixel. A
+once by linear least squares: fast, and the same as fitting each pixel (a
+pixel whose heights cross the fit's bounds is solved again within them). A
 background that comes from the data (Shirley or Tougaard of the data, the
 edge steps through points) is made for each pixel from its own spectrum.
 Otherwise each pixel is fitted on its own (:func:`peak_fit.fit_model`),
@@ -292,6 +293,16 @@ def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, p
     free = matrix.shape[1]
     dof = max(xs.size - free, 1)
     pseudo = np.linalg.pinv(matrix) if free else np.zeros((0, xs.size))
+    # The bounds of the window's fit (peak_fit._bounds): a height stays on
+    # the side of 0 it starts on; the offset and slope are free.
+    lower = np.full(free, -np.inf)
+    upper = np.full(free, np.inf)
+    for row, (kind, uid) in enumerate(keys):
+        if kind == "height":
+            if float(template.find(uid).height.value) >= 0:
+                lower[row] = 0.0
+            else:
+                upper[row] = 0.0
     for start in range(0, pixels, block):
         if cancelled is not None and cancelled():
             raise InterruptedError("Fit maps cancelled.")
@@ -307,6 +318,17 @@ def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, p
                 spectra = flat[:, chosen].astype(np.float64)
                 target = target - _data_backgrounds(template, x, xs, inside, spectra)
             coefficients = pseudo @ target
+            crossed = np.flatnonzero(
+                np.any((coefficients < lower[:, None]) | (coefficients > upper[:, None]), axis=0)
+            )
+            if crossed.size:
+                # A state missing there came out negative (area % above 100)
+                # where the window's fit gives 0: solved again within the bounds.
+                from scipy.optimize import lsq_linear  # here: loading scipy is slow
+                for column in crossed:
+                    coefficients[:, column] = lsq_linear(
+                        matrix, target[:, column], bounds=(lower, upper), method="bvls"
+                    ).x
             remainder = target - matrix @ coefficients
             residual[chosen] = np.sqrt(np.sum(remainder**2, axis=0) / dof)
             for row, (kind, uid) in enumerate(keys):

@@ -880,6 +880,22 @@ class PeakFitMixin:
         if all(component.is_step for component in model.components):
             QMessageBox.information(window, title, "The model has no peak to map.")
             return
+        if window._normalization is not None and model.background in (
+            "shirley", "shirley_data", "tougaard_data"
+        ):
+            # The pixels are fitted as measured: this background, made on
+            # the measured spectrum, is not the one of the normalized
+            # spectrum, and the areas came out wrong (even negative).
+            QMessageBox.information(
+                window,
+                title,
+                f"Fit maps of a normalized spectrum cannot use the "
+                f"{pf.BACKGROUND_LABELS[model.background]} background: each pixel is "
+                "fitted as measured, where that background differs from the one of the "
+                "normalized spectrum. Choose Linear, Constant, None or Edge steps, or "
+                "untick Normalize, and run the fit again.",
+            )
+            return
         stacks = self._fit_map_stacks(window, model)
         if not stacks:
             QMessageBox.information(

@@ -664,6 +664,31 @@ class PeakFitMemberTests(unittest.TestCase):
         self.assertIn("530", window.table_rows()[1][1])
         self.assertIn("R²", window.lbl_stats.text())
 
+    def test_two_doublets_of_one_name_keep_four_columns(self) -> None:
+        # The second state's "Au 4f" became "Au 4f (2)", the name of the
+        # first state's partner, and took its column (hunt of 22 Dec).
+        x = np.arange(80.0, 95.0, 0.05)
+        lines = ((84.0, 1000.0), (87.67, 750.0), (85.0, 400.0), (88.67, 300.0))
+        y = 100.0 + sum(pf.gaussian(x, p, h, 0.8) for p, h in lines)
+        window = self.open({"A": (x, y), "B": (x, 1.1 * y)}, "Binding energy (eV)")
+        window.set_background("linear")
+        for position, height in ((84.0, 1000.0), (85.0, 400.0)):
+            component = window.add_component("gaussian")
+            component.position.value, component.height.value, component.fwhm_g.value = position, height, 0.8
+            component.name = "Au 4f"  # the partner's name left empty: "Au 4f (2)"
+            component.doublet, component.splitting.value, component.ratio.value = True, 3.67, 0.75
+        self.assertEqual(window.fit_set(), 2)
+        header, rows = window.set_results(exact=True)
+        labels = ["Au 4f", "Au 4f (2)", "Au 4f (3)", "Au 4f (2) (2)"]
+        self.assertEqual([h[: -len(" position")] for h in header if h.endswith(" position")], labels)
+        self.show(window, "A")
+        table = pf.component_table(window.result.model)
+        cells = dict(zip(header, rows[0][1]))
+        for label, row in zip(labels, table):  # as the window's table lists them
+            self.assertAlmostEqual(float(cells[f"{label} position"]), row["position"], places=6)
+            self.assertAlmostEqual(float(cells[f"{label} area"]), row["area"], places=6)
+        self.assertAlmostEqual(float(cells["Au 4f (2) position"]), 87.67, delta=0.01)
+
 
 class PeakFitSetTests(AppTestCase):
     def setUp(self) -> None:

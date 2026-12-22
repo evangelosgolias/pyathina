@@ -133,15 +133,18 @@ def populations_from_model(
             first, second = (low <= c <= high for c in pf.line_centres(model, component))
             partner = parse_line(component.partner_name())
             own_level = bool(line and partner and partner[0] == element and partner[1] != line)
-            if second and not first and own_level:  # the partner alone
-                name, lines = component.partner_name(), (partner[1],)
+            levels = (line, partner[1]) if own_level else _doublet_levels(line)
+            if second and not first and levels:  # the partner alone
+                name, lines = component.partner_name(), (levels[1],)
                 area = areas[component.uid, True]
             elif second or not first:
                 area += areas[component.uid, True]
                 if own_level:
-                    lines = (line, partner[1])  # Fe 2p3/2 and Fe 2p1/2
+                    lines = levels  # Fe 2p3/2 and Fe 2p1/2
                 elif line:
                     lines = (_subshell(line),)  # a partner without its own level
+            elif levels:  # the main line alone
+                lines = (levels[0],)
         populations.append(
             Population(
                 source=source,
@@ -158,6 +161,20 @@ def populations_from_model(
 
 def _subshell(line: str) -> str:
     return line[:2]
+
+
+def _doublet_levels(line: str) -> tuple[str, str] | None:
+    """The levels of a doublet's main line and partner when only the main
+    line's name gives one ("Fe 2p", or "Fe 2p3/2" with the partner "Fe 2p3/2
+    (2)"): the main line is the l+½ level unless its name gives its j, the
+    partner the other one. One line alone was divided by the σ of the whole
+    subshell: 2/3 or 1/3 of its amount."""
+    if len(line) < 2 or line[1] not in "pdf":
+        return None
+    l = "spdf".index(line[1])
+    upper, lower = f"{2 * l + 1}/2", f"{2 * l - 1}/2"
+    j = line[2:] or upper
+    return _subshell(line) + j, _subshell(line) + (lower if j == upper else upper)
 
 
 def atomic_percent(

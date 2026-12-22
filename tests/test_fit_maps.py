@@ -84,6 +84,25 @@ class FitMapTests(unittest.TestCase):
         np.testing.assert_allclose(share, 100.0)
         self.assertNotIn("C1 position", maps.maps)
 
+    def test_a_state_missing_in_a_pixel_has_no_negative_area(self) -> None:
+        # Solved at once without bounds, a state missing there came out
+        # negative (area % above 100); the window's fit keeps a height that
+        # starts above 0 at 0 or more (hunt of 22 Dec).
+        model = two_peaks("linear")
+        stack = stack_of(model, [{"heights": (100, 60)}, {"heights": (100, -5)}, {"heights": (40, -2)}])
+        options = fm.FitMapOptions(leave_out=0.0)
+        maps = fm.fit_maps(model, X, stack, options)
+        self.assertTrue(maps.linear)
+        np.testing.assert_array_equal(maps.maps["C2 area"][0, 1:], 0.0)
+        np.testing.assert_allclose(maps.maps["C1 area %"][0, 1:], 100.0)
+        self.assertGreater(maps.maps["C2 area"][0, 0], 0.0)
+        template = fm.pixel_template(model, options)
+        for index in range(3):
+            result = pf.fit_model(template, X, stack[:, 0, index])
+            uid = model.components[0].uid
+            self.assertAlmostEqual(maps.maps["C1 area"][0, index] / fitted_area(result, uid), 1.0, places=6)
+            self.assertAlmostEqual(maps.maps["residual"][0, index], result.rse, places=4)
+
     def test_an_active_shirley_with_its_k_kept(self) -> None:
         model = two_peaks("shirley")
         stack = stack_of(model, [{"heights": (100, 60)}, {"heights": (30, 80)}])

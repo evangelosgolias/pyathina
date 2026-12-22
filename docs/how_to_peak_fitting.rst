@@ -25,7 +25,8 @@ Work through it in this order:
    Shirley background and the tail of a metal line grow toward high binding
    energy. Kinetic energy runs the other way. **Photon energy (XAS)** adds
    edge steps and the normalization. The axis is set from the curve's axis
-   name; change it if that guessed wrong.
+   name; change it if that guessed wrong (between kinetic and binding or
+   photon energy, the ΔE of every doublet changes its sign with it).
 2. Drag the edges of the **fit range** (the dashed lines) around the
    peaks: only the points inside are fitted, and the background starts at
    its ends.
@@ -240,7 +241,9 @@ under **Free in each pixel** may change there.
    by linear least squares, in seconds. **Positions** (within ± the window
    given) and **Widths** fit each pixel on its own: slower. A background
    from the data (Shirley or Tougaard of the data, edge steps through
-   points) is made from each pixel's own spectrum.
+   points) is made from each pixel's own spectrum. The pixels are fitted
+   as measured: for a normalized XAS spectrum choose a Linear, Constant,
+   None or Edge-steps background (Shirley ones are refused there).
 ``Maps``
    The area of each line (a doublet's two lines together, over the fit
    range), its share of the area of all peaks (%), its position (with free
@@ -318,7 +321,9 @@ and the level come from the name of the component ("Fe 2p3/2", "O 1s
 
 ``Area``
    The area of the line inside the fit range (a doublet: both lines; a line
-   whose position lies outside the range is left out, here and in σ).
+   whose position lies outside the range is left out, here and in σ; of a
+   doublet named by its subshell, "Fe 2p", the line is 2p3/2 and the
+   partner 2p1/2).
 ``σ``
    The cross section, from athina's XPS table (:doc:`xps_reference`):
    **Yeh–Lindau (photon energy)**, the photoionisation cross sections at the
