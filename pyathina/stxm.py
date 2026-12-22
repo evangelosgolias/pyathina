@@ -32,7 +32,7 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, unit_scale
 
 STXM_METADATA_KEY = "pyathina_stxm"
 OD_KIND = "optical density"
@@ -78,15 +78,17 @@ def broadcast_i0(i0, shape) -> np.ndarray:
 
 def match_i0_spectrum(values, energies, units: str, stack: ImageStack) -> np.ndarray:
     """An I₀ spectrum in the order of the stack's layers. When the spectrum
-    and the stack both give energies in the same unit, they must agree (a
-    spectrum running the other way is reversed); otherwise the values are
-    taken in order. ValueError when the energies differ."""
+    and the stack both give energies in one unit (eV and keV are converted),
+    they must agree (a spectrum running the other way is reversed); otherwise
+    the values are taken in order. ValueError when the energies differ."""
     values = np.asarray(values, dtype=np.float64).ravel()
     z_units = str(stack.axis_units("z") or "").strip()
     units = str(units or "").strip()
-    if energies is None or not z_units or z_units == "index" or units != z_units:
+    scale = unit_scale(units, z_units)
+    if energies is None or not z_units or z_units == "index" or scale is None:
         return values
-    energies = np.asarray(energies, dtype=np.float64).ravel()
+    given = np.asarray(energies, dtype=np.float64).ravel()
+    energies = given * scale
     layers = np.asarray(stack.z_coords, dtype=np.float64).ravel()
     if energies.size != values.size or layers.size != values.size or layers.size < 2:
         return values
@@ -98,7 +100,7 @@ def match_i0_spectrum(values, energies, units: str, stack: ImageStack) -> np.nda
     if np.allclose(energies[::-1], layers, rtol=0.0, atol=tolerance):
         return values[::-1].copy()
     raise ValueError(
-        f"The I₀ spectrum runs from {energies[0]:.6g} to {energies[-1]:.6g} "
+        f"The I₀ spectrum runs from {given[0]:.6g} to {given[-1]:.6g} "
         f"{units}, the stack from {layers[0]:.6g} to {layers[-1]:.6g} "
         f"{z_units}: use an I₀ recorded at the stack's energies."
     )

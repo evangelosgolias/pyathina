@@ -9180,8 +9180,8 @@ class MainWindow(
                 f" {without_value[0]} pixel values where I or I₀ is not "
                 "positive have no OD."
             )
-        self.statusBar().showMessage(message)
         self.display_experiment_item(saved.item_id)
+        self.statusBar().showMessage(message)
         return saved
 
     def stxm_element_map(self) -> ExperimentItem | None:
@@ -9217,10 +9217,10 @@ class MainWindow(
         saved = self._save_derived_image(
             result, name=f"{item.name}_map", kind="element map"
         )
+        self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(
             f"Saved the element map of {item.name} as {saved.name}."
         )
-        self.display_experiment_item(saved.item_id)
         return saved
 
     def stxm_spectrum(self) -> None:
@@ -10767,6 +10767,7 @@ class MainWindow(
             )
         if item is None or window is None:
             return
+        already = self.active_window_id == item_id and self._active_stack_display_window is window
         self.active_window_id = item_id
         self._last_measurement_surface = "image"
         self._active_stack_display_window = (
@@ -10831,7 +10832,10 @@ class MainWindow(
             )
         if item.item_id not in self._interactive_xmcd_items:
             self._update_browser_active_item(item_id)
-        self.statusBar().showMessage(f"Operations target: {item.name}")
+        if not already:
+            # (A new window tells of itself again as it comes to the front:
+            # that wiped out what its tool had to say.)
+            self.statusBar().showMessage(f"Operations target: {item.name}")
 
     def _update_browser_active_item(self, item_id: str) -> None:
         """Update active styling without touching accessible selection state."""

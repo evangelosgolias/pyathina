@@ -418,6 +418,12 @@ class ComponentCard(QFrame):
         self.component.doublet = bool(checked)
         if checked and not self.component.partner:
             self.component.partner = f"{self.component.name} (2)"
+        default = 1.0 / self._window._ev_per_unit()  # 1 eV
+        if checked and abs(self.component.splitting.value) in (1.0, default):
+            # Not set yet: toward higher binding energy, as + Element… does.
+            self.component.splitting.value = (
+                -default if self._window.axis_mode() == "kinetic" else default
+            )
         self.edited.emit(self.component.uid, "structure")
 
     def _widths_changed(self) -> None:
@@ -575,6 +581,8 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         self._handles: dict[str, pg.TargetItem] = {}
         self._moving_handles = False
         self._handle_drag_saved = False
+        # A line of + Element… not at its energy: its uid, its place, and why.
+        self._placed_note: tuple[str, float, str] = ("", 0.0, "")
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(30)
@@ -711,10 +719,10 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(8)
-        source = wrap_without_widening(QLabel(self.source_name))
-        source.setToolTip(self.source_name)
-        set_label_role(source, "heading")
-        layout.addWidget(source)
+        self.lbl_source = wrap_without_widening(QLabel(self.source_name))
+        self.lbl_source.setToolTip(self.source_name)
+        set_label_role(self.lbl_source, "heading")
+        layout.addWidget(self.lbl_source)
 
         spectrum = QGroupBox("Spectrum")
         spectrum_layout = QGridLayout(spectrum)
@@ -1242,8 +1250,17 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         are in eV), else 1."""
         return 1000.0 if self.energy_unit().casefold() == "kev" else 1.0
 
-    def _initialize_background(self, model: pf.FitModel | None = None) -> None:
+    def _initialize_background(
+        self, model: pf.FitModel | None = None, *, keep_fixed: bool = False
+    ) -> None:
+        """Starting values of the background from the data; with
+        ``keep_fixed`` those the user fixed stay as they are."""
         model = self.model if model is None else model
+        fixed = {
+            name: getattr(model, name).value
+            for name in ("offset", "slope", "shirley")
+            if keep_fixed and getattr(model, name).fixed
+        }
         if self.axis_mode() == "xas":
             before = self._normalizing_points(model)
             pf.initialize_edge_background(model, self._x, self._y, ev_per_unit=self._ev_per_unit())
@@ -1252,6 +1269,8 @@ class PeakFitWindow(OwnTitle, QMainWindow):
                 self._renormalize_by_points()
         else:
             pf.initialize_background(model, self._x, self._y)
+        for name, number in fixed.items():
+            getattr(model, name).value = number
 
     @staticmethod
     def _normalizing_points(model: pf.FitModel) -> tuple | None:
@@ -1550,7 +1569,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         first = not self.model.components
         self.model.components.append(component)
         if first:
-            self._initialize_background()
+            self._initialize_background(keep_fixed=True)
             self._sync_model_widgets()
         self._rebuild_cards()
         self._model_edited()
@@ -1560,9 +1579,18 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         line = pf.element_line(symbol, orbital)
         # The table is in eV: on a keV axis the partner was 13.1 keV away.
         per_unit = self._ev_per_unit()
-        component = self._component_at(float(line["position"]) / per_unit, name=line["name"])
+        position = float(line["position"]) / per_unit
+        component = self._component_at(position, name=line["name"])
         if component is None:
             return None
+        placed = float(component.position.value)
+        if self.axis_mode() == "binding" and placed != position:
+            # It may be another element's peak: said under the graph.
+            unit = self.energy_unit()
+            self._placed_note = (component.uid, placed, (
+                f"{line['name']} is at {position:.6g} {unit} in the XPS table, outside the "
+                f"fit range: put on the tallest peak instead, at {placed:.6g} {unit}. "
+            ))
         if line["doublet"]:
             # The partner lies at a higher binding (and photon) energy, so at
             # a lower kinetic energy.
@@ -1603,7 +1631,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         first = not self.model.components
         self.model.components.append(component)
         if first:
-            self._initialize_background()
+            self._initialize_background(keep_fixed=True)
             self._sync_model_widgets()
         return component
 
@@ -1854,7 +1882,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             self.lbl_stats.setText("Add a component first.")
             return None
         try:
-            result = pf.fit_model(self.model, self._x, self._y)
+            result = pf.fit_spectrum(self.model, self._x, self._y)
         except ValueError as exc:
             self.lbl_stats.setText(str(exc))
             return None
@@ -1943,6 +1971,9 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         self._y_raw = self._y = y
         self.source_name = str(spectrum.name)
         self.setWindowTitle(f"Peak fitting — {self.source_name}")
+        self.lbl_source.setText(self.source_name)
+        self.lbl_source.setToolTip(self.source_name)
+        self._placed_note = ("", 0.0, "")  # of the spectrum left
         self._x_label = str(spectrum.x_label)
         self._y_label = str(spectrum.y_label)
         self.plot.setLabel("bottom", self._x_label)
@@ -2044,7 +2075,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
                     x, y = x[keep][order] + offset, y[keep][order]
                     if normalized:
                         y, _details = self._normalized(x, y)
-                result = pf.fit_model(start, x, y)
+                result = pf.fit_spectrum(start, x, y)
                 fitted += 1
             except ValueError as exc:
                 result, error = None, str(exc)
@@ -2382,7 +2413,13 @@ class PeakFitWindow(OwnTitle, QMainWindow):
                 text += f" Not converged: {result.message}"
             self.lbl_stats.setText(text)
         elif self.model.components:
-            self.lbl_stats.setText("Starting values. Run fit (⌘↩) fits the free parameters.")
+            uid, placed, note = self._placed_note
+            line = self.model.find(uid)
+            if line is None or line.position.value != placed:  # moved since
+                note = ""
+            self.lbl_stats.setText(
+                note + "Starting values. Run fit (⌘↩) fits the free parameters."
+            )
         else:
             self.lbl_stats.setText("")
 

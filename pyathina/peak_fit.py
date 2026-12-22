@@ -703,6 +703,53 @@ def fit_model(
     )
 
 
+def fit_spectrum(model: FitModel, x, y) -> FitResult:
+    """:func:`fit_model`, also for a model made on a spectrum of another
+    intensity (a template, the model of a set): started from heights four
+    times too low, a line went to where there is none. Where the data and
+    the model differ clearly in height, the fit is made once more from the
+    heights of the data, and kept only if it is the better one."""
+    # A line gone astray can wander for seconds: cut short, unless the fit
+    # is the one to keep.
+    first = fit_model(model, x, y, max_evaluations=400)
+    start = _at_the_height_of_the_data(model, x, y)
+    if start is not None:
+        again = fit_model(start, x, y)
+        # (A difference smaller than the noise makes is none.)
+        if 1.0 - again.r_squared < 0.999 * (1.0 - first.r_squared) - 1e-12:
+            return again
+    return first if first.success else fit_model(model, x, y)
+
+
+def _at_the_height_of_the_data(model: FitModel, x, y) -> FitModel | None:
+    """``model`` with its free heights and background fitted to the data,
+    the rest and the fixed values as they are; None when the data rise about
+    as high as the model already (within a factor of 2)."""
+    work = model.copy()
+    xs, ys = in_range(work, x, y)
+    if work.background == "edge_steps":
+        xe.update_levels(work.edge_steps, x, y)
+    evaluation = evaluate(work, xs, data_background(work, xs, ys))
+    lines, data = evaluation.total, ys
+    if work.background in DATA_BACKGROUNDS or work.background == "edge_steps":
+        # Made from the data: at their height, whatever the lines are.
+        lines, data = lines - evaluation.background, data - evaluation.background
+    height, rise = float(np.ptp(lines)), float(np.ptp(data))
+    if not (height > 0.0 and rise > 0.0) or 0.5 <= rise / height <= 2.0:
+        return None
+    held = ("position", *WIDTH_PARAMETERS, *DOUBLET_PARAMETERS)
+    for component in work.components:
+        for name in held:
+            getattr(component, name).fixed = True
+        if not component.height.fixed:
+            component.height.value *= rise / height
+    start = fit_model(work, x, y).model
+    for component, given in zip(start.components, model.components):
+        for name in held:
+            getattr(component, name).fixed = getattr(given, name).fixed
+    return start
+
+
 # --------------------------------------------------------------- results
 def fwhm_of(x, curve) -> float | None:
     """The full width at half maximum of a single line sampled on ``x``."""

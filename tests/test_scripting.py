@@ -14,6 +14,7 @@ from unittest.mock import patch
 import numpy as np
 import tifffile
 
+from pyathina import __version__
 from pyathina.cli import main as cli_main
 from pyathina.experiment import Experiment
 from pyathina.io import load_stacks_from_files
@@ -57,6 +58,7 @@ class ScriptingTests(unittest.TestCase):
         provenance = result.metadata[SCRIPT_OPERATION_METADATA_KEY]
         self.assertEqual(provenance["operation"], "bin")
         self.assertEqual(provenance["interface"], "test")
+        self.assertEqual(provenance["pyathina_version"], __version__)  # it was "0.4-dev"
         self.assertEqual(
             provenance["sources"][0]["item_id"],
             source.item_id,

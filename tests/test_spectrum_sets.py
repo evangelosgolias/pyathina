@@ -725,6 +725,8 @@ class PeakFitSetTests(AppTestCase):
         name = self.window.experiment.get(first).name
         self.assertEqual(fit.source_name, name)
         self.assertEqual(fit.windowTitle(), f"Peak fitting — {name}")
+        # The heading over the controls kept the first spectrum's name.
+        self.assertEqual((fit.lbl_source.text(), fit.lbl_source.toolTip()), (name, name))
         np.testing.assert_allclose(fit._y_raw, self.spectrum(first))
         self.assertIsNone(fit.result)  # the model shown is its start
         self.assertEqual(
@@ -769,6 +771,20 @@ class PeakFitSetTests(AppTestCase):
         # A double-click in the table shows that spectrum.
         results.table.cellDoubleClicked.emit(0, 0)
         self.assertEqual(fit.member_id, spectrum_set.members[0])
+
+    def test_fit_all_with_spectra_of_other_intensities(self) -> None:
+        # One four times brighter or more got its second line elsewhere.
+        fit = self.fit
+        spectrum_set = self.area_set(self.image_id)
+        for item_id, scale in zip(spectrum_set.members, (1.0, 10.0, 1000.0)):
+            profile = self.window.experiment.get(item_id).profile
+            profile.values = scale * np.asarray(profile.values, dtype=float)
+        fit.set_bar.choose(spectrum_set.key)
+        self.assertEqual(fit.fit_set(), 3)
+        for _item_id, cells in fit.set_results(exact=True)[1]:
+            self.assertAlmostEqual(float(cells[1]), 84.0, delta=0.05)
+            self.assertAlmostEqual(float(cells[6]), 87.7, delta=0.05)
+            self.assertEqual(cells[-1], "")
 
     def test_two_lines_of_one_name_in_the_results(self) -> None:
         fit = self.fit

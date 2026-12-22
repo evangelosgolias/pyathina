@@ -50,7 +50,7 @@ Scripting provenance
 
 Datasets created through :class:`pyathina.scripting.PyAthinaSession` additionally
 store ``pyathina_script_operation`` with timestamp, interface, operation,
-parameters, source identifiers, and the athina scripting version.
+parameters, source identifiers, and the version of athina.
 
 User-authored context
 ---------------------

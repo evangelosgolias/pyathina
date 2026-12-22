@@ -87,16 +87,32 @@ def _class_border(values: np.ndarray, start: float) -> float:
     return float(0.5 * (values[~above].max() + values[above].min()))
 
 
+_EV_PER_UNIT = {"ev": 1.0, "kev": 1000.0}
+
+
+def unit_scale(units: str, wanted: str) -> float | None:
+    """What a number in ``units`` is multiplied by to be in ``wanted``: 1 in
+    one unit, 1000 or 0.001 between keV and eV; None for other units."""
+    units, wanted = str(units or "").strip(), str(wanted or "").strip()
+    if units == wanted:
+        return 1.0
+    try:
+        return _EV_PER_UNIT[units.casefold()] / _EV_PER_UNIT[wanted.casefold()]
+    except KeyError:
+        return None
+
+
 def scanned_oppositely(values, units: str, other_values, other_units: str) -> bool:
     """Whether two z axes are one quantity scanned in opposite directions
-    (energies up, then down): one unit, ranges that overlap, as many layers,
-    and each running strictly one way. Layers that only have numbers do not
-    tell: someone who turned such a stack (Flip stack) did so to match the
-    other one."""
-    units = str(units).strip()
-    if units != str(other_units).strip() or units in ("", "index"):
+    (energies up, then down): one unit (eV and keV are converted), ranges
+    that overlap, as many layers, and each running strictly one way. Layers
+    that only have numbers do not tell: someone who turned such a stack
+    (Flip stack) did so to match the other one."""
+    scale = unit_scale(units, other_units)
+    if scale is None or str(units).strip() in ("", "index"):
         return False
     values, other_values = (np.asarray(axis, dtype=np.float64).ravel() for axis in (values, other_values))
+    values = values * scale
     if values.size != other_values.size or values.size < 2:
         return False
     if max(values.min(), other_values.min()) > min(values.max(), other_values.max()):

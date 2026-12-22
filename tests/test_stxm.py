@@ -17,6 +17,7 @@ use_isolated_settings()
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QRectF
+from PyQt6.QtWidgets import QApplication
 
 from pyathina.measurement_marks import mark_to_drawing
 from pyathina.models import ImageStack
@@ -89,11 +90,29 @@ class FunctionTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "stack's energies"):
             match_i0_spectrum(values, ENERGY + 5.0, "eV", stack)
+        # In keV: the same energies (they were not compared).
+        np.testing.assert_array_equal(match_i0_spectrum(values, ENERGY / 1000.0, "keV", stack), values)
+        np.testing.assert_array_equal(
+            match_i0_spectrum(values, ENERGY[::-1] / 1000.0, "keV", stack), values[::-1]
+        )
+        with self.assertRaisesRegex(ValueError, "from 0.705 to 0.725 keV, the stack from 700 to 720 eV"):
+            match_i0_spectrum(values, ENERGY / 1000.0 + 0.005, "keV", stack)
         # Without energies in the same unit the values go in order.
         np.testing.assert_array_equal(
             match_i0_spectrum(values, np.arange(ENERGY.size), "", stack), values
         )
         np.testing.assert_array_equal(match_i0_spectrum(values, None, "", stack), values)
+
+    def test_an_i0_stack_in_kev_follows_the_stack_energies(self) -> None:
+        stack = stxm_stack()
+        kev = stack.data_array.isel(z=slice(None, None, -1))
+        kev = kev.assign_coords(z=xr.DataArray(ENERGY[::-1] / 1000.0, dims=("z",), attrs={"units": "keV"}))
+        turned = ImageStack.from_xarray(kev, name="kev").along(stack, layers=True)
+        np.testing.assert_array_equal(turned.data, stack.data)
+        # Energies in another unit do not tell.
+        kev = kev.assign_coords(z=xr.DataArray(ENERGY[::-1], dims=("z",), attrs={"units": "nm"}))
+        same = ImageStack.from_xarray(kev, name="nm").along(stack, layers=True)
+        np.testing.assert_array_equal(same.data, stack.data[::-1])
 
     def test_optical_density(self) -> None:
         od, bad = optical_density(INTENSITY, I0)
@@ -223,6 +242,25 @@ class STXMPanelTests(MainWindowTestCase):
         self.assertAlmostEqual(float(saved.stack.data[10, 15, 25]), 0.6, places=5)
         record = saved.stack.data_array.attrs[STXM_METADATA_KEY]["i0"]
         self.assertEqual(record["name"], "I0")
+
+    def test_what_the_tools_say_stays_in_the_status_bar(self) -> None:
+        # "Operations target: …" of the new window took its place at once.
+        stack = self.window.experiment.get(self.item_id).stack
+        stack.data[3, 5, 5:9] = 0.0  # four values without an OD
+        self.panel.cmb_stxm_i0.setCurrentIndex(self.panel.cmb_stxm_i0.findData("value"))
+        self.panel.spin_stxm_i0.setValue(1000.0)
+        bar = self.window.statusBar()
+        od = self.window.stxm_optical_density()
+        QApplication.processEvents()  # the new window comes to the front
+        self.assertIn("4 pixel values", bar.currentMessage())
+        self.activate(od.item_id)
+        element = self.window.stxm_element_map()
+        QApplication.processEvents()
+        self.assertEqual(
+            bar.currentMessage(), f"Saved the element map of {od.name} as {element.name}."
+        )
+        self.activate()  # another target is told of
+        self.assertEqual(bar.currentMessage(), "Operations target: Fe_stack")
 
     def test_element_maps(self) -> None:
         # I₀ from the empty area follows the energy: the OD jump is exact.

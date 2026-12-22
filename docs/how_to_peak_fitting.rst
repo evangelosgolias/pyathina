@@ -38,8 +38,10 @@ Work through it in this order:
    13.1 eV apart, 1:2). The splitting **ΔE** is a measured one where known
    (see :doc:`xps_reference`) and fixed; for the 2p levels of Sc to Cu and
    Ce 3d, whose splitting changes with the chemical state, it starts at the
-   metal's value (Ce: the oxides') and is fitted. Check the positions against your
-   reference: chemical shifts move the lines.
+   metal's value (Ce: the oxides') and is fitted. A line whose energy lies
+   outside the fit range is put on the tallest peak; the text under the
+   graph says so. Check the positions against your reference: chemical
+   shifts move the lines.
 4. Set what is known and fix it: type a value and tick **Fix**. Typical:
    the doublet's **ΔE** and **Ratio**, or a position from a reference.
 5. Press **Run fit** (⌘↩). The free values change, each with its error

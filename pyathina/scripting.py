@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
+from pyathina import __version__
 from pyathina.experiment import BACKUP_SUFFIX, Experiment, ExperimentItem, keep_drawing_keys
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
@@ -34,7 +35,6 @@ from pyathina.source_files import is_source_file, source_data_paths
 
 
 SCRIPT_OPERATION_METADATA_KEY = "pyathina_script_operation"
-PYATHINA_SCRIPTING_VERSION = "0.4-dev"
 
 
 def _utc_now_iso() -> str:
@@ -740,7 +740,7 @@ class PyAthinaSession:
             "sources": sources,
             "created_utc": _utc_now_iso(),
             "interface": self.interface,
-            "pyathina_version": PYATHINA_SCRIPTING_VERSION,
+            "pyathina_version": __version__,
         }
         history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
         if isinstance(history, dict):

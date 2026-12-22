@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -199,6 +200,60 @@ class FitTests(unittest.TestCase):
                     other = getattr(expected.components[0], name)
                     self.assertAlmostEqual((this.value / scale - other.value) / other.error, 0.0, places=4)
                     self.assertAlmostEqual(this.error / scale / other.error, 1.0, places=4)
+
+    @staticmethod
+    def _two_states(scale: float) -> tuple[np.ndarray, np.ndarray, pf.FitModel]:
+        """Au 4f of the metal and of a second state, ``scale`` times as
+        bright as the model of it (whose line is 0.05 eV off)."""
+        x = np.linspace(80.0, 92.0, 241)
+        y = 200.0 + np.random.default_rng(1).normal(0.0, 3.0, x.size)
+        for position, height in ((84.05, 1000.0), (87.72, 750.0), (85.25, 300.0), (88.92, 225.0)):
+            y = y + pf.voigt(x, position, height, 0.6, 0.35)
+        model = pf.FitModel(background="shirley", fit_range=(80.0, 92.0))
+        model.offset.value, model.shirley.value = 200.0, 0.001
+        for name, position, height in (("Au", 84.0, 1000.0), ("ox", 85.2, 300.0)):
+            model.components.append(pf.Component(
+                name=name, position=pf.Parameter(position), height=pf.Parameter(height),
+                fwhm_g=pf.Parameter(0.6), fwhm_l=pf.Parameter(0.35), doublet=True,
+                splitting=pf.Parameter(3.67, True), ratio=pf.Parameter(0.75, True),
+            ))
+        model.components[1].widths_from = model.components[0].uid
+        return x, scale * y, model
+
+    def test_a_model_of_another_intensity(self) -> None:
+        # Four times brighter than its template, the second state was found
+        # at 77 eV, and the fit said to be converged.
+        for scale in (1e-9, 0.01, 4.0, 1e6):
+            with self.subTest(scale=scale):
+                x, y, model = self._two_states(scale)
+                before = pf.model_to_record(model)
+                result = pf.fit_spectrum(model, x, y)
+                self.assertEqual(pf.model_to_record(model), before)
+                self.assertTrue(result.success)
+                metal, oxide = result.model.components
+                self.assertAlmostEqual(metal.position.value, 84.05, delta=0.005)
+                self.assertAlmostEqual(oxide.position.value, 85.25, delta=0.01)
+                self.assertAlmostEqual(metal.height.value / scale, 1000.0, delta=15.0)
+                self.assertAlmostEqual(oxide.height.value / scale, 300.0, delta=10.0)
+                self.assertFalse(metal.position.fixed or metal.fwhm_g.fixed or oxide.height.fixed)
+                self.assertTrue(metal.splitting.fixed and metal.ratio.fixed)
+
+    def test_a_model_of_the_data_s_intensity_is_fitted_as_it_is(self) -> None:
+        for scale in (0.6, 1.0, 1.9):
+            x, y, model = self._two_states(scale)
+            with patch.object(pf, "fit_model", wraps=pf.fit_model) as fits:
+                pf.fit_spectrum(model, x, y)
+            self.assertEqual(fits.call_count, 1)
+
+    def test_fixed_values_stay_at_another_intensity(self) -> None:
+        x, y, model = self._two_states(4.0)
+        model.components[1].height = pf.Parameter(1200.0, True)
+        model.offset = pf.Parameter(799.0, True)
+        fitted = pf.fit_spectrum(model, x, y).model
+        self.assertEqual(fitted.components[1].height.value, 1200.0)
+        self.assertEqual(fitted.offset.value, 799.0)
+        self.assertAlmostEqual(fitted.components[0].position.value, 84.05, delta=0.005)
+        self.assertAlmostEqual(fitted.components[0].height.value, 4000.0, delta=60.0)
 
     @staticmethod
     def _line(position: float, height: float, *, width: float = 0.8, free: tuple[str, ...] = ()) -> pf.Component:
@@ -976,6 +1031,94 @@ class PeakFitWindowTests(unittest.TestCase):
         other.delete_template("Au 4f metal")
         self.assertNotIn("Au 4f metal", other._saved_templates())
 
+    def test_a_template_on_a_brighter_spectrum(self) -> None:
+        x, y, model = FitTests._two_states(1.0)
+        window = PeakFitWindow(x, y, source_name="a", x_label="Binding energy (eV)")
+        window.model.components = model.components
+        window.run_fit()
+        window.save_template("two states")
+        self.addCleanup(window.delete_template, "two states")
+        other = PeakFitWindow(x, 4.0 * y, source_name="b", x_label="Binding energy (eV)")
+        other.apply_template("two states")
+        self.assertIsNotNone(other.run_fit())
+        positions = [component.position.value for component in other.model.components]
+        np.testing.assert_allclose(positions, [84.05, 85.25], atol=0.01)
+
+    def test_the_first_component_keeps_the_fixed_background(self) -> None:
+        # The offset typed and fixed at 95 became the data's level at the
+        # end of the range, still ticked as fixed.
+        x, y, _truth = au4f()
+        for add in (lambda w: w.add_component(), lambda w: w.add_element_line("Au", "4f")):
+            window = PeakFitWindow(x, y, source_name="Au4f", x_label="Binding energy (eV)")
+            window.background_rows["offset"].spin.setValue(95.0)
+            window.background_rows["offset"].fix.setChecked(True)
+            add(window)
+            self.assertEqual(window.model.offset.value, 95.0)
+            self.assertTrue(window.model.offset.fixed)
+            self.assertEqual(window.background_rows["offset"].spin.value(), 95.0)
+            self.assertGreater(window.model.shirley.value, 0.0)  # free: from the data
+            window.run_fit()
+            self.assertEqual(window.model.offset.value, 95.0)
+            # A new background starts from the data, as before.
+            window.set_background("linear")
+            self.assertNotEqual(window.model.offset.value, 95.0)
+
+    def test_a_line_outside_the_fit_range_is_said_to_be(self) -> None:
+        # O 1s (531 eV) went to Fe 2p3/2 without a word.
+        x = np.linspace(700.0, 740.0, 401)
+        y = 100.0 + pf.gaussian(x, 710.8, 500.0, 2.0) + pf.gaussian(x, 723.9, 250.0, 2.0)
+        for unit, per_unit, words in (
+            ("eV", 1.0, ("O 1s is at 531 eV", "at 710.8 eV")),
+            ("keV", 1000.0, ("O 1s is at 0.531 keV", "at 0.7108 keV")),
+        ):
+            with self.subTest(unit=unit):
+                window = PeakFitWindow(
+                    x / per_unit, y, source_name="Fe", x_label=f"Binding energy ({unit})"
+                )
+                line = window.add_element_line("O", "1s")
+                self.assertAlmostEqual(line.position.value * per_unit, 710.8, places=6)
+                window.refresh()
+                text = window.lbl_stats.text()
+                for part in (*words, "outside the fit range", "Starting values"):
+                    self.assertIn(part, text)
+                window.run_fit()
+                self.assertNotIn("O 1s", window.lbl_stats.text())
+        # One inside is put on its energy, with nothing to say.
+        window = PeakFitWindow(x, y, source_name="Fe", x_label="Binding energy (eV)")
+        self.assertEqual(window.add_element_line("Fe", "2p").position.value, pf.element_line("Fe", "2p")["position"])
+        window.refresh()
+        self.assertTrue(window.lbl_stats.text().startswith("Starting values"))
+        # On the other axes the table's energy does not tell where the line is.
+        window = PeakFitWindow(x, y, source_name="Fe", x_label="Kinetic energy (eV)")
+        window.add_element_line("O", "1s")
+        window.refresh()
+        self.assertTrue(window.lbl_stats.text().startswith("Starting values"))
+
+    def test_a_doublet_ticked_by_hand_starts_1_ev_apart(self) -> None:
+        # +1 on every axis: a lower binding energy on a kinetic one, 1 keV in keV.
+        x, y, _truth = au4f()
+        for label, per_unit, expected in (
+            ("Binding energy (eV)", 1.0, 1.0),
+            ("Photon energy (eV)", 1.0, 1.0),
+            ("Kinetic energy (eV)", 1.0, -1.0),
+            ("Kinetic energy (keV)", 1000.0, -0.001),
+            ("Binding energy (keV)", 1000.0, 0.001),
+        ):
+            with self.subTest(label=label):
+                window = PeakFitWindow(x / per_unit, y, source_name="Au4f", x_label=label)
+                component = window.add_component()
+                card = window.cards[component.uid]
+                card.chk_doublet.setChecked(True)
+                self.assertEqual(component.splitting.value, expected)
+                self.assertEqual(card.rows["splitting"].spin.value(), expected)
+                self.assertTrue(component.splitting.fixed)
+                card.rows["splitting"].spin.setValue(3.67 * expected)
+                card.chk_doublet.setChecked(False)
+                card.chk_doublet.setChecked(True)  # a typed one stays
+                self.assertAlmostEqual(component.splitting.value, 3.67 * expected)
+                window.undo()
+                window.undo()
+                self.assertTrue(window.model.components[0].doublet)
 
     def test_a_template_keeps_the_edge_steps(self) -> None:
         # It kept the kind of the background only: the next spectrum got
