@@ -314,6 +314,7 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("XPS background subtraction")
         self.resize(1180, 720)
         self._x = np.asarray(x_values, dtype=np.float64).copy()

@@ -20,9 +20,10 @@ use_isolated_settings()
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QCoreApplication, QEvent, QEventLoop, QPointF, Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina import qt_gc
+from pyathina.domain_polar import DomainPolarDialog
 from pyathina.models import ImageStack
 from pyathina.ui_features import TaskCenterWindow
 from tests.main_window_case import MainWindowTestCase
@@ -172,6 +173,32 @@ class WindowsOfAClosedExperimentTests(HuntCase):
         self.assertIsNot(self.window._one_d_operations_target, xps)
         self.assertEqual(windows_there({"XPSProfileWindow"}), [])
         self.window._refresh_1d_operations_target()
+
+
+class ClosedToolWindowTests(HuntCase):
+    def test_background_and_the_polar_plot_do_not_stay(self) -> None:
+        # Hidden, with their spectrum or their two images, until athina quit.
+        kinds = {"XPSBackgroundSubtractionWindow", "DomainPolarPlotWindow"}
+        energy = np.linspace(280.0, 290.0, 101)
+        spectrum = xr.DataArray(
+            10.0 + 1000.0 * np.exp(-(((energy - 285.0) / 0.5) ** 2)),
+            dims="x", coords={"x": ("x", energy, {"long_name": "Binding energy", "units": "eV"})},
+        )
+        profile_id = self.window.experiment.add_profile(spectrum, name="C 1s", kind="spectrum").item_id
+        saved = self.window.display_experiment_item(profile_id)
+        self.window.open_xps_background_subtraction(saved, "saved")
+        images = [
+            self.window.add_stack_to_experiment(ImageStack(values.reshape(1, 20, 20), name=name))
+            for name, values in (("angles", np.linspace(-80.0, 80.0, 400)), ("radii", np.ones(400)))
+        ]
+        self.window.workspace.select_datasets(images)
+        with patch.object(DomainPolarDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            self.window.make_domain_polar_plot()
+        self.assertEqual(windows_there(kinds), sorted(kinds))
+        for window in (*self.window.xps_background_windows, *self.window.domain_polar_windows):
+            window.close()
+        self.assertEqual(windows_there(kinds), [])
+        self.assertEqual((self.window.xps_background_windows, self.window.domain_polar_windows), ([], []))
 
 
 class ManyCurvesTests(HuntCase):

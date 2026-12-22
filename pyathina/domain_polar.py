@@ -328,6 +328,7 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.profile = profile
         self.settings = dict(settings)
         self.setWindowTitle(str(settings["title"]))
