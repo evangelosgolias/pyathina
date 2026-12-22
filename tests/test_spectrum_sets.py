@@ -562,10 +562,8 @@ class PeakFitMemberTests(unittest.TestCase):
         model.offset.value, model.shirley.value = 100.0, 0.25
         y = pf.evaluate(model, x).total
         window = self.open({"A": (x, y), "B": (x, 0.8 * y), "C": (x, 0.6 * y)}, "Energy (eV)")
-        self.assertEqual(window.axis_mode(), "kinetic")  # by its background: the name says nothing
-        window.set_axis_mode("binding")
         window.add_component("gaussian")
-        window.run_fit()
+        window.run_fit()  # on binding energies, as the name of the axis says nothing
         self.show(window, "B")
         window.set_axis_mode("kinetic")
         window.run_fit()

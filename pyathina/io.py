@@ -138,8 +138,17 @@ def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
         if place not in found:
             found[place] = _h5_source_there(ds.file, folder, *place)
         if not found[place]:
-            start, end = source.vspace.get_select_bounds()
-            missing[tuple(slice(a, b + 1) for a, b in zip(start, end))[: missing.ndim]] = True
+            space = source.vspace
+            low, high = space.get_select_bounds()
+            images = [np.arange(a, b + 1) for a, b in zip(low, high)][: missing.ndim]
+            if space.get_select_type() == h5py.h5s.SEL_HYPERSLABS and space.is_regular_hyperslab():
+                # (Every 4th image, say, of a detector that writes four files.)
+                images = [
+                    index[(index - start) % stride < block]
+                    for index, start, stride, _count, block
+                    in zip(images, *space.get_regular_hyperslab())
+                ]
+            missing[np.ix_(*images)] = True
     return missing, [name for (name, _dataset), there in found.items() if not there]
 
 
@@ -960,13 +969,22 @@ def load_stack_from_h5(
             )
         ds = h5[chosen_dataset]
         count, note = _h5_images_there(ds)
+        planned = int(ds.shape[0])
         data, component = _read_h5_image_data(ds, dtype, complex_component, count)
         arr = _normalize_image_array(data)
         axis_info = _h5_axis_info(h5, chosen_dataset, arr.shape, import_profile)
         coords = _build_coords_from_axis_info(arr.shape, axis_info)
     metadata = _read_h5_metadata_template(path, chosen_dataset, arr.shape, import_profile)
+    if count < planned and arr.ndim == 3:
+        # The photon energies (say) of the images that are there: of a list
+        # for all that were planned, each layer was given the first.
+        from pyathina.image_operations import rearrange_layers  # (it loads cv2)
+
+        metadata = rearrange_layers(metadata, list(range(count)), n_images=planned)
     if note:
         metadata[IMPORT_NOTE_KEY] = f"{path.name}: {note}"
+    if count < planned:
+        metadata["hdf5_images_left_out"] = planned - count
     stack_name = f"{path.name}:{chosen_dataset}"
     if component is not None:
         metadata["complex_component"] = component
@@ -1218,6 +1236,7 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
         **color_metadata,
         **({"tiff_images_left_out": left_out} if left_out else {}),
         **({IMPORT_NOTE_KEY: cut.note} if cut is not None else {}),
+        **({"tiff_cut_off": cut.lacks} if cut is not None and cut.lacks else {}),
     }
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata)
     if own is not None:
@@ -1237,7 +1256,7 @@ def _own_export(tiff) -> dict | None:
     if isinstance(said, dict) and bool(said.get("pyathina_tiff_export")):
         if isinstance(said.get("attrs"), dict):
             # What the file it was loaded from lacked: this one is whole.
-            for key in (IMPORT_NOTE_KEY, "tiff_images_left_out"):
+            for key in (IMPORT_NOTE_KEY, "tiff_images_left_out", "tiff_cut_off"):
                 said["attrs"].pop(key, None)
         return said
     return None
@@ -1324,6 +1343,7 @@ class _CutOffTiff(NamedTuple):
     axes: str
     left_out: int  # images of another size or type
     note: str
+    lacks: str  # "images" for sure, by the "end" of its pages, or "": perhaps none
 
 
 def _cut_off_tiff(path: Path, tiff) -> _CutOffTiff | None:
@@ -1332,7 +1352,8 @@ def _cut_off_tiff(path: Path, tiff) -> _CutOffTiff | None:
     whole file. (tifffile gives the first image alone, as if it were all
     there is, or an error.)"""
     size = tiff.filehandle.size
-    count, missing = _tiff_page_chain(tiff)
+    headers, missing = _tiff_page_chain(tiff)
+    count = len(headers)
     if not count:
         raise ValueError("the file is cut off, or damaged, before its first image")
     first = tiff.pages[0]
@@ -1340,17 +1361,34 @@ def _cut_off_tiff(path: Path, tiff) -> _CutOffTiff | None:
     described = math.prod(lead)
 
     def whole(page) -> bool:
+        if not page.size and page.index:
+            return True  # a later page without an image (of notes, say)
+        if page.is_contiguous:
+            # tifffile reads what the image takes: some programs write a
+            # larger number of bytes than there are.
+            return page.dataoffsets[0] + page.nbytes <= size
+        lengths = page.databytecounts
+        if page.size and page.compression == 1 and page.planarconfig == 1 and not page.is_tiled:
+            # In strips too; some give the last one, of fewer rows, the length
+            # of the others.
+            row, rows = page.nbytes // page.imagelength, page.rowsperstrip
+            lengths = [
+                min(length, row * max(0, min(rows, page.imagelength - index * rows)))
+                for index, length in enumerate(lengths)
+            ]
         return bool(page.dataoffsets) and all(
-            offset + length <= size
-            for offset, length in zip(page.dataoffsets, page.databytecounts)
+            offset + length <= size for offset, length in zip(page.dataoffsets, lengths)
         )
 
     # Stacks as ImageJ and tifffile write them: all images in a row, and the
-    # headers of the other pages, if they have any, behind the last one.
+    # headers of the other pages, if they have any, behind the last one. (A
+    # header before that: single images, saved from a longer stack with its
+    # description. The headers were read as an image.)
     in_a_row = 0
     if described > count and first.dataoffsets and first.is_contiguous:
         start = first.dataoffsets[0]
-        if not missing or missing >= start + described * first.nbytes:
+        behind = [place for place in (*headers, missing) if place > start]
+        if not behind or min(behind) >= start + described * first.nbytes:
             in_a_row = min(described, max(0, size - start) // first.nbytes)
     if not missing and (
         in_a_row == described or in_a_row <= count and whole(tiff.pages[count - 1])
@@ -1373,10 +1411,18 @@ def _cut_off_tiff(path: Path, tiff) -> _CutOffTiff | None:
             raise ValueError("the file is cut off before the end of its first image")
         values, left_out = _tiff_page_values(path, alike), len(pages) - len(alike)
     there = len(values)
+    # Whether something is missing. The next header would stand near the end of
+    # the file, a little behind it: a place far from there is none. A program
+    # can leave such a word where a 0 belongs, in all its files.
+    lacks = ""
+    if there < described or not missing or there + left_out < count:
+        lacks = "images"
+    elif size - 4096 <= missing <= size + 2 * first.nbytes + 65536:
+        lacks = "end"
     note = (
         f"{there} of {described} images are in the file (it is cut off)"
         if there < described
-        else f"the file is cut off after {there} image(s)"
+        else f"the file {'is' if lacks else 'seems to be'} cut off after {there} image(s)"
     )
     axes = f"I{first.axes}"
     if len(lead) == 2 and there >= lead[1]:  # the whole time frames
@@ -1385,13 +1431,13 @@ def _cut_off_tiff(path: Path, tiff) -> _CutOffTiff | None:
             note += f"; the first {frames * lead[1]} are loaded"
         values = values[: frames * lead[1]].reshape(frames, lead[1], *first.shape)
         axes = f"{letters}{first.axes}"
-    return _CutOffTiff(values, axes.upper(), left_out, f"{path.name}: {note}")
+    return _CutOffTiff(values, axes.upper(), left_out, f"{path.name}: {note}", lacks)
 
 
-def _tiff_page_chain(tiff) -> tuple[int, int]:
-    """How many page headers of a TIFF file are whole, and where the last of
-    them says that the next one is: 0 at the end of a whole file, else a
-    place without a header, mostly behind the end of the file."""
+def _tiff_page_chain(tiff) -> tuple[set[int], int]:
+    """Where the page headers of a TIFF file are that are whole, and where the
+    last of them says that the next one is: 0 at the end of a whole file, else
+    a place without a header, mostly behind the end of the file."""
     form, handle = tiff.tiff, tiff.filehandle
     handle.seek(8 if form.version == 43 else 4)  # (43: BigTIFF)
     (place,) = struct.unpack(form.offsetformat, handle.read(form.offsetsize))
@@ -1403,12 +1449,12 @@ def _tiff_page_chain(tiff) -> tuple[int, int]:
         length = tags * form.tagsize
         rest = handle.read(length + form.offsetsize) if 0 < tags <= 4096 else b""
         if len(rest) < max(1, length):
-            return len(seen), place
+            return seen, place
         seen.add(place)
         if len(rest) < length + form.offsetsize:  # cut off within that word
-            return len(seen), place + form.tagnosize + length
+            return seen, place + form.tagnosize + length
         (place,) = struct.unpack(form.offsetformat, rest[length:])
-    return len(seen), 0
+    return seen, 0
 
 
 def _tiff_axes_described(tiff, first) -> tuple[tuple[int, ...], str]:
@@ -2274,11 +2320,14 @@ def load_stacks_from_files(
                 raise
             raise ValueError(reading_error(path, exc)) from exc
     if len(stacks) > 1:
-        for path, stack in zip(ordered_paths, stacks):
+        # (An odd end in every file: their program's habit. Only one that lacks
+        # images is cut off then, and it is the one to name.)
+        lacks = [stack.data_array.attrs.get("tiff_cut_off") for stack in stacks]
+        for path, stack, lacking in zip(ordered_paths, stacks, lacks):
             if stack.is_4d:
                 refuse_4d(path)
             attrs = stack.data_array.attrs
-            if attrs.get("source_format") == "tiff" and IMPORT_NOTE_KEY in attrs:
+            if lacking == "images" or lacking and not all(lacks):
                 # Every image after the missing ones would move up.
                 raise ValueError(
                     f"{attrs[IMPORT_NOTE_KEY]}. It cannot be joined with other "
@@ -2295,6 +2344,15 @@ def load_stacks_from_files(
 
     data = np.concatenate([stack.data for stack in stacks], axis=0)
     z_values, z_label, z_units = _combined_z_axis(stacks)
+    if z_units == "index":
+        # Numbered layers: as of a TIFF file, every image after the missing
+        # ones would move up. (With their energies, each keeps its own.)
+        for stack in stacks[:-1]:
+            if "hdf5_images_left_out" in stack.data_array.attrs:
+                raise ValueError(
+                    f"{stack.data_array.attrs[IMPORT_NOTE_KEY]}. It cannot be joined "
+                    "with the files after it into one stack. Open it on its own."
+                )
     first = stacks[0]
     coords = {
         "z": xr.DataArray(

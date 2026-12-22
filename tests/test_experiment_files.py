@@ -493,6 +493,12 @@ class ExperimentFileTests(MainWindowTestCase):
             self.assertEqual(len(browser.tree.experiment), 2)
             browser.close()
 
+            # Once the damaged file is deleted, its name is free.
+            path.unlink()
+            error.reset_mock()
+            self.assertTrue(self.window.save_experiment_file(path))
+            error.assert_not_called()
+
     def test_a_damaged_original_leaves_its_dataset(self) -> None:
         noise = np.random.default_rng(0).normal(size=(2, 1, 20, 30)).astype(np.float32)
         experiment = Experiment()

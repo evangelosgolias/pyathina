@@ -149,7 +149,8 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "import":
         imported = []
         for index, source in enumerate(args.files):
-            source = whole_path(source)
+            # (By the name given: a link is not named after the file it leads to,
+            # which may have no ending.)
             stack = load_stack_auto(source)
             name = args.name if args.name and len(args.files) == 1 else stack.name
             imported.append(
@@ -157,7 +158,7 @@ def _run(args: argparse.Namespace) -> int:
                     stack,
                     name=name,
                     operation="import",
-                    parameters={"source_path": str(source)},
+                    parameters={"source_path": str(whole_path(source))},
                 )
             )
         session.save()

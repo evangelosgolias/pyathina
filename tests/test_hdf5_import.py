@@ -172,6 +172,41 @@ class HDF5ImportProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "/image_1: raw_1.h5 is not there"):
                 load_stack_from_h5(folder / "links.h5", "image_1")
 
+    def test_the_missing_images_of_files_that_take_turns_are_counted(self) -> None:
+        # Four files, each of every fourth image: all between the first and
+        # the last image of the missing one were called zeros.
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            layout = h5py.VirtualLayout((12, 3, 4), "u2")
+            for number in range(4):
+                with h5py.File(folder / f"raw_{number}.h5", "w") as raw:
+                    raw["images"] = np.full((3, 3, 4), 1 + number, dtype="u2")
+                layout[number::4] = h5py.VirtualSource(f"raw_{number}.h5", "images", (3, 3, 4))
+            with h5py.File(folder / "master.h5", "w") as h5:
+                h5.create_virtual_dataset("scan", layout)
+            (folder / "raw_2.h5").unlink()
+            stack = load_stack_from_h5(folder / "master.h5")
+            self.assertEqual(stack.data[:, 0, 0].tolist(), [1, 2, 0, 4] * 3)
+            self.assertIn("3 of 12 images are zeros", import_remarks([stack]))
+
+    def test_images_after_missing_ones_do_not_move_up(self) -> None:
+        # Three scans of five images, the second stopped after three.
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / f"run_{number}.h5" for number in (1, 2, 3)]
+            for path, written in zip(paths, (5, 3, 5)):
+                with h5py.File(path, "w") as h5:
+                    images = h5.create_dataset("data", (5, 3, 4), "u2", chunks=(1, 3, 4))
+                    images[:written] = 7
+                    h5["energy"] = np.arange(700.0, 705.0)
+            numbered = {"data_path": "/data", "axes": {}}
+            with self.assertRaisesRegex(ValueError, "^run_2.h5: 3 of 5 images .* on its own"):
+                load_stacks_from_files(paths, h5_import_profile=numbered)
+            last = load_stacks_from_files(paths[:2], h5_import_profile=numbered)
+            self.assertEqual(last.data.shape, (8, 3, 4))
+            energies = {**numbered, "axes": {"z": {"path": "/energy", "units": "eV"}}}
+            joined = load_stacks_from_files(paths, h5_import_profile=energies)
+            self.assertEqual(joined.z_coords[7:9].tolist(), [702.0, 700.0])
+
     def test_files_of_one_stack_without_their_energies(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             paths = [Path(directory) / f"frame-{number}.h5" for number in (1, 2)]

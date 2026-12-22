@@ -25,7 +25,7 @@ from pyathina.app import MainWindow
 from pyathina.autosave import _machine, autosave_directory, find_recoverable
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
-from pyathina.project_io import load_experiment_hdf5
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -197,6 +197,28 @@ class AutosaveTests(MainWindowTestCase):
             when = saved.astimezone().strftime("%Y-%m-%d %H:%M")
             self.assertEqual(f"lost.h5 itself was saved after that, on {when}" in text, newer)
             self.assertEqual(default, "Later" if newer else "Recover")
+
+    def test_a_later_date_alone_does_not_make_the_experiment_newer(self) -> None:
+        # The clock of a server that is ahead, or a copy that keeps no dates:
+        # the copy with the unsaved work was called the older one.
+        original = Path(self.dir.name) / "work" / "lost.h5"
+        self.add_data("saved")
+        self.assertTrue(self.window.save_experiment_file(original))
+        seen = self.window._project_version_note()
+        note = self._leftover(str(original)).with_suffix(".json")
+        info = json.loads(note.read_text(encoding="utf-8"))
+        note.write_text(json.dumps({**info, "project_seen": seen}), encoding="utf-8")
+        later = datetime(2026, 11, 28, 11, tzinfo=timezone.utc).timestamp()
+        os.utime(original, (later, later))
+        text, default = self._question()
+        self.assertNotIn("older", text)
+        self.assertEqual(default, "Recover")
+        # Another athina did save it since.
+        save_experiment_hdf5(load_experiment_hdf5(original), original)
+        os.utime(original, (later, later))
+        text, default = self._question()
+        self.assertIn("lost.h5 itself was saved after that", text)
+        self.assertEqual(default, "Later")
 
     def test_a_copy_made_on_another_computer(self) -> None:
         # Two computers with one home folder: whether athina still runs on

@@ -2522,6 +2522,7 @@ class ProcessingPanel(QWidget):
             self.btn_rotate_image,
         ):
             widget.setEnabled(enabled)
+        self._update_registration_controls()  # Allow…: only where the method can
         self._set_measurement_controls_active(
             enabled
             and (

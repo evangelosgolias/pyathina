@@ -107,6 +107,13 @@ class ProfilesFollowTheirImageTests(MainWindowTestCase):
         np.testing.assert_allclose(t_profile._y, [222.0, 522.0])
         self._console("four = four * 2")
         np.testing.assert_allclose(t_profile._y, [444.0, 1044.0])
+        # Without chunks there is no t profile: it kept, and saved, the old one.
+        self.window._set_1d_operations_target(t_profile)
+        self._console("DeletePoints/M=3 1, 1, four")
+        self.assertFalse(self.window.experiment.get(item_id).is_4d)
+        self.assertTrue(self._wait_until(lambda: not t_profile.isVisible()))
+        self.assertIn("has no chunks any more", self.window.statusBar().currentMessage())
+        self.assertIsNot(self.window._one_d_operations_target, t_profile)
 
     def test_line_and_plane_profile_after_another_line_was_begun(self) -> None:
         """Draw ROI > Line takes the line off the image at once, whether or
@@ -173,10 +180,11 @@ class ProfilesFollowTheirImageTests(MainWindowTestCase):
         np.testing.assert_allclose(plane._slice_image[0], columns + 290.0 / 3.0)
         self.assertIn("width 3 px", line.info_label.text())
 
-        line.btn_reverse_line.click()
-        np.testing.assert_allclose(line._y, columns[::-1] + 290.0 / 3.0)
-        plane.btn_reverse_line.click()
-        np.testing.assert_allclose(plane._slice_image[2], columns[::-1] + 290.0 / 3.0)
+        # Reverse turns every profile along the line, as when it is shown.
+        for turned in (columns[::-1], columns, columns[::-1]):
+            (line if turned[0] else plane).btn_reverse_line.click()
+            np.testing.assert_allclose(line._y, turned + 290.0 / 3.0)
+            np.testing.assert_allclose(plane._slice_image[2], turned + 290.0 / 3.0)
         self.assertFalse(self.viewer.has_line_profile_roi())
         # Shown again, the image's line has the profiles' direction.
         self.viewer.show_line_profile_roi()
@@ -331,6 +339,21 @@ class UseROITests(MainWindowTestCase):
             self.assertFalse(self.window._alignment_running)
             self.assertTrue(box.isChecked())
         self.assertEqual([item.name for item in self.window.experiment.items()], ["w"])
+
+    def test_allow_rotation_stays_greyed_after_a_drift_run(self) -> None:
+        """Whole pixels: no rotation, scale or skew. The end of a run gave
+        all three back."""
+        panel = self.window.processing
+        panel.radio_registration.setChecked(True)
+        allowed = (panel.chk_allow_rotation, panel.chk_allow_scale, panel.chk_allow_skew)
+        for whole in (True, False):
+            panel.chk_whole_pixels.setChecked(whole)
+            self.assertEqual({box.isEnabled() for box in allowed}, {not whole})
+            panel.set_alignment_running(True)
+            self.assertEqual({box.isEnabled() for box in allowed}, {False})
+            self.window._sync_processing_target()  # as at the end of a run
+            panel.set_alignment_running(False)
+            self.assertEqual({box.isEnabled() for box in allowed}, {not whole})
 
 
 class DialogsAndMemoryTests(MainWindowTestCase):
@@ -531,6 +554,20 @@ class KeptProfilesTests(MainWindowTestCase):
         z_profile.resize(z_profile.width() + 40, z_profile.height())
         self.assertTrue(self.window._experiment_has_unsaved_changes())
 
+    def test_a_z_profile_says_mean_or_sum_after_open(self) -> None:
+        item_id, display = self._marquee_test_display("w")
+        display.viewer.set_rectangle_roi(QRectF(1.0, 1.0, 2.0, 2.0))
+        statistic = self.window.processing.cmb_zprofile_stat
+        statistic.setCurrentIndex(statistic.findData("sum"))
+        self.window.plot_z_profile()
+        said = self.window.z_profile_window.info_label.text()
+        self.assertIn("summed intensity", said)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sum.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+        self.assertEqual(self.window.z_profile_window.info_label.text(), said)
+
     def test_the_backup_of_a_saved_profile_has_no_mark(self) -> None:
         """Its copy lay over the mark of the profile, and stayed there when
         that was hidden."""
@@ -663,6 +700,22 @@ class SpacesTests(MainWindowTestCase):
         self.assertTrue(line.isVisible())
         np.testing.assert_allclose(line._y, 2.0 * np.arange(80.0, 90.0))
 
+    def test_a_line_moved_and_hidden_meanwhile_is_the_profiles_when_shown(self) -> None:
+        """The image is opened again in another space, its line moved there
+        and hidden by a circle; the profile is still in the first space."""
+        self.window.show_workplace_spaces()
+        display, line = self._line_profile("w")
+        self._new_space("Second")
+        display.show()
+        self.app.processEvents()
+        self.assertEqual((display.isVisible(), line.isVisible()), (True, False))
+        display.viewer._set_line_roi_points(QPointF(0.0, 5.0), QPointF(9.0, 5.0))
+        self.window.start_active_drawing("circle")
+        self.assertFalse(display.viewer.has_line_profile_roi())
+        self._click("Main")
+        self.assertTrue(line.isVisible())
+        np.testing.assert_allclose(line._y, np.arange(50.0, 60.0))
+
     def test_a_live_profile_moves_to_the_space_it_is_opened_in(self) -> None:
         """It stayed with the space of the image before: there it stood
         beside the wrong image, and here the next one was without it."""
@@ -704,6 +757,45 @@ class SpacesTests(MainWindowTestCase):
         self.app.processEvents()
         assignments = self.window._workplace_spaces_state()["assignments"]
         self.assertEqual(assignments["live_profile:line"], "Second")
+
+    def test_the_panel_knows_the_top_window_and_the_orphans_that_are_left(self) -> None:
+        """Closed or renamed, the window kept its line, and its place in the
+        count of the orphans, until something else changed."""
+        self.window.show_workplace_spaces()
+        self.window.spaces_panel.btn_orphans.click()
+        _first, _display = self._marquee_test_display("first")
+        item_id, display = self._marquee_test_display("second")
+        self.app.processEvents()
+        self.window._spaces_last_window = display
+        self.window._refresh_spaces_panel()
+        panel = self.window.spaces_panel
+        self.assertEqual(panel.lbl_window.text(), "Top window: second")
+        self.assertIn("(2)", panel.btn_orphans.text())
+        self.window.rename_experiment_item(item_id, "renamed")
+        self.assertEqual(panel.lbl_window.text(), "Top window: renamed")
+        display.close()
+        self.app.processEvents()
+        self.assertEqual(panel.lbl_window.text(), "Top window: none")
+        self.assertIn("(1)", panel.btn_orphans.text())
+
+    def test_the_active_image_stays_so_after_open_when_a_space_hides_it(self) -> None:
+        """The last window that Open had shown for a moment took its place,
+        and the experiment counted as changed."""
+        self.window.show_workplace_spaces()
+        first, display = self._marquee_test_display("first")
+        other, _other = self._marquee_test_display("other")
+        self.window._set_active_window(first, display)
+        self._new_space("Second")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "hidden.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path))
+            late = self.window.stack_display_windows[other]
+            self.assertFalse(late.isVisible())
+            QApplication.sendEvent(late, QEvent(QEvent.Type.WindowActivate))
+            self.app.processEvents()
+        self.assertEqual(self.window.active_window_id, first)
+        self.assertFalse(self.window._experiment_has_unsaved_changes())
 
     def test_windows_opened_among_the_orphans_are_there_after_open(self) -> None:
         self.window.show_workplace_spaces()

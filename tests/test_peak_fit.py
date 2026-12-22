@@ -92,6 +92,25 @@ class LineShapeTests(unittest.TestCase):
         above, below = np.interp([86.5, 83.5], x, flipped)
         self.assertGreater(below, 3 * above)
 
+    def test_doniach_sunjic_under_a_wide_gaussian(self) -> None:
+        # A fit whose line does not suit the curve strays to such widths: each
+        # try took up to 0.2 s, and the window froze for minutes.
+        x = np.linspace(0.0, 6.0, 25)
+        convolve, longest = np.convolve, []
+
+        def counted(line, kernel, mode):
+            longest.append(line.size * kernel.size)
+            return convolve(line, kernel, mode)
+
+        with patch.object(np, "convolve", counted):
+            broad = pf.doniach_sunjic(x, 2.5, 1.0, 2.0, 0.01, 0.12)
+            self.assertEqual(longest, [])
+            narrow = pf.doniach_sunjic(x, 2.5, 1.0, 0.3, 0.2, 0.12)
+            self.assertEqual(len(longest), 1)  # as it was
+        with patch.object(pf, "_convolve", lambda line, kernel: convolve(line, kernel, mode="same")):
+            np.testing.assert_allclose(broad, pf.doniach_sunjic(x, 2.5, 1.0, 2.0, 0.01, 0.12), rtol=0, atol=1e-12)
+            np.testing.assert_array_equal(narrow, pf.doniach_sunjic(x, 2.5, 1.0, 0.3, 0.2, 0.12))
+
     def test_doniach_sunjic_is_accurate_at_its_top(self) -> None:
         # Without asymmetry the line is a Lorentzian, or a Voigt with a
         # Gaussian width. Straight lines between its grid points and its
@@ -892,11 +911,8 @@ class PeakFitWindowTests(unittest.TestCase):
         # a line added then got −3.67 (hunt of 22 Dec).
         hv = 1486.6
         x, y, _truth = au4f()  # binding energies
-        kinetic = hv - x[::-1], y[::-1]
-        window = PeakFitWindow(*kinetic, source_name="Au4f", x_label="Energy (eV)")
-        self.assertEqual(window.axis_mode(), "kinetic")  # from its background
-        window = PeakFitWindow(*kinetic, source_name="Au4f", x_label="Binding energy (eV)")
-        self.assertEqual(window.axis_mode(), "binding")  # guessed from the name, a wrong one
+        window = PeakFitWindow(hv - x[::-1], y[::-1], source_name="Au4f", x_label="Energy (eV)")
+        self.assertEqual(window.axis_mode(), "binding")  # guessed from the name
         doublet = window.add_element_line("Au", "4f")
         single = window.add_component("gaussian")  # no partner: no ΔE to turn
         single.splitting.value = 2.0

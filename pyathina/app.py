@@ -317,7 +317,10 @@ class MainWindow(
         self._install_command_shortcuts()
         self._create_window_and_help_menus()
         for menu in self.menu_bar_menus():  # no mouse press in the Mac's own
-            menu.aboutToShow.connect(number_boxes.take_typed)
+            # A name typed in its row, or a cell, stays open for Edit: "Undo
+            # Typing" there is of that.
+            pressed = menu if menu is self.edit_menu else None
+            menu.aboutToShow.connect(lambda pressed=pressed: number_boxes.take_typed(pressed))
         # Windows, Linux: the menus as the user arranged them.
         self._init_menu_arrangement()
         self._rebuild_command_menus()
@@ -1303,8 +1306,11 @@ class MainWindow(
             self._mark_window_layout_dirty(watched)
         elif kind == QEvent.Type.Hide:
             self._mark_window_layout_dirty(watched)
-            if self._space_key_for_window(watched) is not None:
+            # Any window: one that closed has left the lists already.
+            if watched.isWidgetType() and watched.isWindow():
                 self._schedule_spaces_orphan_update()
+        elif kind == QEvent.Type.WindowTitleChange and watched is self._spaces_last_window:
+            self.spaces_panel.set_top_window(watched.windowTitle())
         elif kind in {
             QEvent.Type.Move,
             QEvent.Type.Resize,
@@ -2032,8 +2038,13 @@ class MainWindow(
             self._refresh_browser(select_id=held[0])
 
     def _refresh_browser(self, select_id: str | None = None) -> None:
+        naming = self.workspace.naming_a_row_of(self.experiment)
+        if naming:
+            # Its row stays the selected one: a command given next is about it,
+            # not about what a load that ended meanwhile brought.
+            select_id = None
         # Once, at the end (the last selection asked for).
-        if self._browser_hold or self.workspace.naming_a_row_of(self.experiment):
+        if self._browser_hold or naming:
             if select_id is not None or self._browser_held is None:
                 self._browser_held = [select_id]
             return

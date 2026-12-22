@@ -231,7 +231,9 @@ class OperationsWindowsMixin:
                 SavedProfileWindow,
                 SavedProfilesOverviewWindow,
             ),
-        ):
+        ) and target.isVisible():
+            # (The system activates the next window as one closes, and that is
+            # told later: New had closed it by then, and it is deleted.)
             self._set_1d_operations_target(target)
 
     def _set_1d_operations_target(self, target) -> None:

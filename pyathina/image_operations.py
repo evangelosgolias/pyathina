@@ -680,6 +680,28 @@ def _within_one_turn(stack: ImageStack, period: float) -> bool:
     return within
 
 
+def angles_wrap(stack: ImageStack) -> bool:
+    """Whether numbers interpolated between the pixels of a map of angles can
+    be wrong: two neighbours are more than half a period apart, as 179° and
+    -179° are, with 0° between them. The phase of a thin object (within
+    ±0.5 rad) has no such pixels, and an unwrapped phase no period."""
+    period = angle_period(stack)
+    if period is None:
+        return False
+    data = np.asarray(stack.data)
+    for index in np.ndindex(data.shape[:-2]):  # one layer at a time in memory
+        low = high = data[index].astype(np.float64)
+        for axis in (0, 1):  # each pixel and the next ones: squares of 2 x 2
+            if low.shape[axis] > 1:
+                low, high = np.moveaxis(low, axis, 0), np.moveaxis(high, axis, 0)
+                low, high = np.fmin(low[1:], low[:-1]), np.fmax(high[1:], high[:-1])
+                low, high = np.moveaxis(low, 0, axis), np.moveaxis(high, 0, axis)
+        with np.errstate(invalid="ignore"):  # beside inf
+            if np.nanmax(high - low, initial=0.0) > period / 2.0:
+                return True
+    return False
+
+
 def circular_mean_record(stack: ImageStack) -> dict:
     """What the record of an average of ``stack`` says when its values are
     angles: that the mean is circular, over which period."""
@@ -2750,18 +2772,33 @@ def _saved_drift_on_layers(saved, indices: list[int], n_images: int):
     return updated
 
 
+# Where the import of an HDF5 file keeps the values its import profile names:
+# twice, and the XPS profile reads whichever has one.
+_HDF5_VALUES_KEYS = ("h5_mapped_metadata", "user_metadata")
+
+
 def _recorded_values(attrs: Mapping) -> dict[tuple[str, ...], dict]:
     """The recorded values, {"value": …, "units": …}, in a dataset's metadata
-    by their keys: those of a DAT file, and in "user_metadata" those an HDF5
-    import profile names."""
-    nested = attrs.get("user_metadata")
-    found = {(key,): entry for key, entry in attrs.items() if key != "user_metadata"}
-    if isinstance(nested, dict):
-        found.update({("user_metadata", key): entry for key, entry in nested.items()})
+    by their keys: those of a DAT file, and those an HDF5 import profile
+    names (_HDF5_VALUES_KEYS). Not what athina keeps itself: the scale bar of
+    athina until 1.10 has a "value" too."""
+    found = {
+        (key,): entry for key, entry in attrs.items()
+        if key not in _HDF5_VALUES_KEYS and not str(key).startswith("pyathina")
+    }
+    for name in _HDF5_VALUES_KEYS:
+        if isinstance(attrs.get(name), dict):
+            found.update({(name, key): entry for key, entry in attrs[name].items()})
     return {
         keys: entry for keys, entry in found.items()
         if isinstance(entry, dict) and ("value" in entry or "per_frame" in entry)
     }
+
+
+def _recorded_entries(attrs: Mapping) -> list[dict]:
+    """The dictionaries of :func:`_recorded_values`, to be changed in place:
+    each once (a file just loaded has the same one under both its keys)."""
+    return list({id(entry): entry for entry in _recorded_values(attrs).values()}.values())
 
 
 def _one_a_layer(value: Any, n_images: int) -> bool:
@@ -2901,7 +2938,7 @@ def subset_layer_metadata(
         elif isinstance(value, (list, tuple)) and len(value) == n_images:
             result[key] = [deepcopy(value[index]) for index in indices]
 
-    for entry in _recorded_values(result).values():
+    for entry in _recorded_entries(result):
         for field in _layer_fields(entry, n_images):
             entry[field] = [deepcopy(entry[field][index]) for index in indices]
 
@@ -2990,7 +3027,7 @@ def _aggregate_per_frame_metadata(
     original_size: int,
     groups: list[list[int]],
 ) -> None:
-    for entry in _recorded_values(attrs).values():
+    for entry in _recorded_entries(attrs):
         for field in _layer_fields(entry, original_size):
             entry[field] = [
                 _aggregate_values([entry[field][index] for index in group])
@@ -3005,7 +3042,7 @@ def _aggregate_values(values: list[Any]) -> Any:
         for value in values
     ):
         return float(np.mean(np.asarray(values, dtype=np.float64)))
-    if values and all(value == values[0] for value in values[1:]):
+    if values and all(_same_metadata(value, values[0]) for value in values[1:]):
         return deepcopy(values[0])
     return deepcopy(values)
 

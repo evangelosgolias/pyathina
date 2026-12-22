@@ -352,6 +352,28 @@ class UndoOwnStepsTests(_ConsoleCase):
         self.run_lines("Undo")
         self.assertEqual([i.name for i in self.experiment.items() if i.name in ("a", "big")], ["a"])
 
+    def test_a_wave_changed_and_killed_in_one_line_comes_back_as_it_was(self) -> None:
+        # It came back changed, "changed since; not undone".
+        self.console.set_mode("igor")
+        self.run_lines("Make/D/N=3 a = p", "a += 1", "a *= 100; KillWaves a")
+        self.assertEqual(self.run_lines("Undo").strip(), "Undid: a")
+        np.testing.assert_array_equal(self.wave("a"), [1.0, 2.0, 3.0])
+        self.run_lines("Undo")
+        np.testing.assert_array_equal(self.wave("a"), [0.0, 1.0, 2.0])
+        # The same with its folder.
+        self.run_lines("NewDataFolder/S sub", "Make/D/N=2 b = 1", "b += 1", "b = 7; KillDataFolder :")
+        self.assertNotIn("not undone", self.run_lines("Undo"))
+        b = next(item for item in self.experiment.items() if item.name == "b")
+        np.testing.assert_array_equal(b.profile.values, [2.0, 2.0])
+        self.run_lines("SetDataFolder root:")
+        # What a menu did before the line that killed it stays.
+        self.run_lines("a += 1")
+        item = next(item for item in self.experiment.items() if item.name == "a")
+        item.profile = item.profile * 10.0
+        self.run_lines("KillWaves a", "Undo")
+        self.assertIn("a was changed since; not undone.", self.run_lines("Undo"))
+        np.testing.assert_array_equal(self.wave("a"), [10.0, 20.0, 30.0])
+
     def test_a_loop_keeps_one_copy_of_each_wave(self) -> None:
         # One per pass: a loop of 100 over a stack of 1 GB kept 100 GB.
         console = WaveConsole(self.session, mode="python")

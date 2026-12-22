@@ -254,8 +254,9 @@ Drift correction
    **Registration** and **Feature**, as **Preferences > Interpolation** sets
    for **Correlation** and **Phase**): a half-pixel shift averages
    neighbouring pixels, which smooths that layer's noise. A map of angles
-   (units degrees or radians) takes the nearest pixel's angle instead, as in
-   **Rotate image…**: interpolated angles are wrong across the wrap.
+   (units degrees or radians) with neighbouring pixels on both sides of the
+   wrap, such as 179° and −179°, takes the nearest pixel's angle instead, as
+   in **Rotate image…**: interpolated angles are wrong there.
    It applies to automatic and manual corrections and to **Apply saved**,
    which then refuses corrections that turn, scale or skew a layer;
    rotation, scale and skew are off while it is ticked. It took the place
@@ -469,11 +470,13 @@ Processing operations
 ``Normalise by line``
    Divides each layer by one number: the first layer by the first value of a
    selected 1D reference, and so on. The reference needs as many values as
-   the stack has layers, and stays selected too. When both give energies (or
-   another z axis) in one unit (meV, eV and keV are converted), these must
-   agree: a curve scanned in the opposite direction is turned round first, one
-   at other energies is refused. A reference in another unit (a line in µm),
-   or without one, goes by number.
+   the stack has layers, and stays selected too. When both give energies (meV,
+   eV and keV are converted), these must agree: a curve scanned in the opposite
+   direction is turned round first, one at other energies is refused. A
+   reference over anything else (times, a line in µm) goes by number; it is
+   turned round too where it was scanned the other way (a field, a voltage).
+   One without a unit goes by number, and so does a Z profile of the stack
+   itself, though the energies of one of the two were put right since.
 
 ``Normalise by stack``
    Divides the active stack by the stack selected in the Data Browser, as a

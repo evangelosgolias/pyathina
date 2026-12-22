@@ -290,6 +290,7 @@ class LiveProfilesMixin:
                 display.viewer.set_selection_geometry(geometry)
         if isinstance(state, dict):
             window = self._ensure_z_profile_window()
+            parameters = (state.get("analysis_metadata") or {}).get("parameters") or {}
             window.set_profile(
                 state.get("y", []),
                 state.get("raw_x", state.get("x", [])),
@@ -298,6 +299,7 @@ class LiveProfilesMixin:
                 x_label=state.get("x_label", "z"),
                 y_label=state.get("y_label", "Value"),
                 title=state.get("title", ""),
+                statistic_text=str(parameters.get("statistic_label") or "value"),
                 export_column_name=state.get(
                     "export_column_name",
                     "value",
@@ -948,12 +950,13 @@ class LiveProfilesMixin:
 
     def _profile_line(self, display, window, item, *, follows: bool):
         """The line (start, end) a profile is measured along: the one on the
-        image or, for an open profile that ``follows`` its image, the one it
-        was measured along (Draw > Circle hides the line, another one begun
-        takes it away: the profile kept the layer and the values of then).
-        None without any."""
+        image or, for an open profile that ``follows`` its image, the one that
+        Draw > Circle hid there, else the one it was measured along (another
+        line begun takes the image's away: the profile kept the layer and the
+        values of then). None without any."""
         viewer = display.viewer
-        if viewer.has_line_profile_roi():
+        hidden = follows and viewer is not display and viewer.line_profile_is_defined()
+        if viewer.has_line_profile_roi() or hidden:  # a plane profile is its own viewer
             return viewer.get_line_profile_points()
         return window._line_points if follows and self._follows(window, item) else None
 
@@ -1325,8 +1328,9 @@ class LiveProfilesMixin:
             viewer._set_line_roi_points(QPointF(*end_xy), QPointF(*start_xy))
         if shown:
             viewer.set_line_profile_defined(True)
-        else:  # not on the image now (Draw > Circle): the profile's own
+        else:  # hidden (Draw > Circle), it tells nobody; given up, it is the profile's own
             window._line_points = (end_xy, start_xy)
+            self._on_display_line_changed(display.item_id)
         if isinstance(window, XPSProfileWindow):
             self.plot_xps_profile(
                 window=window,
@@ -1947,6 +1951,11 @@ class LiveProfilesMixin:
         if display is not None:
             self.set_item_chunk(display.item_id, int(index))
 
+    def _close_t_profile_without_chunks(self, item: ExperimentItem) -> None:
+        if self._follows(self.t_profile_window, item) and not item.is_4d:
+            self.t_profile_window.close()
+            self.notify(f"Closed the t profile: {item.name} has no chunks any more.", 6000)
+
     def plot_t_profile(
         self,
         *,
@@ -1972,6 +1981,10 @@ class LiveProfilesMixin:
                 QMessageBox.information(
                     self, "t profile", f"{item.name} has no chunks: a t profile needs 4D data."
                 )
+            elif self._follows(self.t_profile_window, item):
+                # All its chunks but one were removed: it showed, and saved,
+                # the values of then. (After what the command does and says.)
+                defer_call(self.t_profile_window, lambda: self._close_t_profile_without_chunks(item), 0)
             return
         follower = self.t_profile_window
         if show_errors or not self._follows(follower, item):

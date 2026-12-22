@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 from pyathina.app_peak_fit import CALIBRATION_METADATA_KEY
 from pyathina.calibrate_dialog import CalibrateDialog, Calibration
 from pyathina.chunks import reduce_chunks
-from pyathina.energy_calibration import assumed_axis_kind
+from pyathina.energy_calibration import kinetic_by_background
 from pyathina.models import ImageStack
 from pyathina.particle_analysis import analyze_particles
 from pyathina.peak_fit import data_background
@@ -352,6 +352,33 @@ class ReferenceEnergiesTests(ProfileCase):
                 np.testing.assert_allclose(self._by_line(curve)[0], [self.PASSES])
                 np.testing.assert_allclose(self._density(stack)[0], [-np.log(self.PASSES)], rtol=1e-6)
 
+    def test_a_series_over_time_goes_by_number(self) -> None:
+        # The beam current read in a series that began later, as in athina 1.50.
+        self.item_id = self._stack(
+            (self.I0 * self.PASSES)[:, None, None] * np.ones((4, 5, 6)), "sample over time",
+            z=np.array([0.0, 60.0, 120.0, 180.0]), units={"z": "s"},
+        )
+        later = np.array([500.0, 560.0, 620.0, 680.0])
+        curve = self._curve(self.I0, later, "s")
+        stack = self._stack(self.I0[:, None, None] * np.ones((4, 5, 6)), "i0 over time", z=later, units={"z": "s"})
+        np.testing.assert_allclose(self._by_line(curve)[0], [self.PASSES])
+        np.testing.assert_allclose(self._density(stack)[0], [-np.log(self.PASSES)], rtol=1e-6)
+
+    def test_a_scan_of_a_field_the_other_way_is_turned_round(self) -> None:
+        # As in athina 1.50; by number, each layer was divided by the value at
+        # the opposite field.
+        field = np.array([-30.0, -10.0, 10.0, 30.0])
+        self.item_id = self._stack(
+            (self.I0 * self.PASSES)[:, None, None] * np.ones((4, 5, 6)), "sample over field",
+            z=field, units={"z": "mT"},
+        )
+        curve = self._curve(self.I0[::-1], field[::-1], "mT")
+        stack = self._stack(
+            self.I0[::-1, None, None] * np.ones((4, 5, 6)), "i0 over field", z=field[::-1], units={"z": "mT"}
+        )
+        np.testing.assert_allclose(self._by_line(curve)[0], [self.PASSES])
+        np.testing.assert_allclose(self._density(stack)[0], [-np.log(self.PASSES)], rtol=1e-6)
+
     def test_an_energy_measured_twice_is_paired_too(self) -> None:
         # The border of two regions; the I₀ went the other way.
         energies = np.array([700.0, 701.0, 701.0, 703.0])
@@ -553,9 +580,11 @@ class XPSScaleOfTheMetadataTests(ProfileCase):
 
 
 class EnergiesWithoutANameTests(unittest.TestCase):
-    """CJ10: on an axis called just "Energy (eV)" Background… took kinetic
-    and Peak fitting binding energies, so that one of the two integrated a
-    Tougaard background from the wrong side."""
+    """CJ10: on an axis called just "Energy (eV)" Background… always took
+    kinetic energies, and integrated the Tougaard background of a spectrum
+    over binding energies from the wrong side. Peak fitting opens on binding
+    energies, as its Axis box says, and says after a fit when they look like
+    kinetic ones."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -570,7 +599,7 @@ class EnergiesWithoutANameTests(unittest.TestCase):
         kept = np.where(loss > 0.0, 8598.0 * loss / (1643.0 + loss**2) ** 2, 0.0)
         return kept @ line * (x[1] - x[0])
 
-    def test_both_windows_integrate_from_the_same_side(self) -> None:
+    def test_background_integrates_from_the_right_side(self) -> None:
         x = np.arange(80.0, 110.0, 0.1)
         line = 1000.0 * np.exp(-4.0 * np.log(2.0) * ((x - 92.0) / 1.2) ** 2)
         area = np.sum(line) * 0.1
@@ -584,34 +613,36 @@ class EnergiesWithoutANameTests(unittest.TestCase):
                 self.assertAlmostEqual(np.sum(background._corrected) * 0.1, area, delta=0.05 * area)
                 fit = PeakFitWindow(x, y, source_name="s", x_label="Energy (eV)")
                 self.addCleanup(dispose, fit)
-                self.assertEqual(fit.axis_mode(), kind)
-                self.assertEqual(fit.cmb_axis.currentData(), kind)  # it says so
+                self.assertEqual((fit.axis_mode(), fit.cmb_axis.currentData()), ("binding", "binding"))
                 fit.set_background("tougaard_data")
+                fit.add_component("gaussian")
+                fit.run_fit()
+                self.assertEqual("choose Kinetic energy or XAS" in fit.lbl_stats.text(), kind == "kinetic")
+                fit.set_axis_mode(kind)
                 np.testing.assert_allclose(data_background(fit.model, x, y), background._background, rtol=1e-6)
+                fit.run_fit()
+                self.assertNotIn("under Axis", fit.lbl_stats.text())
 
     def test_the_end_with_the_higher_background_has_the_high_binding_energies(self) -> None:
         x = np.linspace(280.0, 290.0, 101)
         line = 100.0 * np.exp(-((x - 285.0) ** 2))
         edge = 1.0 / (1.0 + np.exp(-(x - 285.0)))
-        for what, y, kind in (
-            ("the high end", 20.0 + line + 10.0 * edge, "binding"),
-            ("the low end", 20.0 + line + 10.0 * (1.0 - edge), "kinetic"),
-            ("ends alike", 20.0 + line, "binding"),
-            ("a hundredth is no difference", 20.0 + line + 0.5 * (1.0 - edge), "binding"),
-            ("absorption: the edge is a step up", edge + 0.02 * line, "binding"),
-            ("the same in transmission: a dip", np.exp(-edge - 0.02 * line), "binding"),
-            ("nothing", np.ones(101), "binding"),
-            ("no values", np.full(101, np.nan), "binding"),
+        for what, y, kinetic in (
+            ("the high end", 20.0 + line + 10.0 * edge, False),
+            ("the low end", 20.0 + line + 10.0 * (1.0 - edge), True),
+            ("the low end, a little", 20.0 + line + 0.5 * (1.0 - edge), True),
+            ("nothing", np.ones(101), True),  # as before
+            ("no values", np.full(101, np.nan), True),
         ):
             with self.subTest(what):
-                self.assertEqual(assumed_axis_kind("Energy (eV)", x, y), kind)
-                self.assertEqual(assumed_axis_kind("Energy (eV)", x[::-1], y[::-1]), kind)
-                self.assertEqual(assumed_axis_kind("Photon energy (eV)", x, y), "xas")  # the name goes first
-                self.assertEqual(assumed_axis_kind("Binding energy (eV)", x, y), "binding")
-                self.assertEqual(assumed_axis_kind("Kinetic energy (eV)", x, y), "kinetic")
+                self.assertEqual(kinetic_by_background("Energy (eV)", x, y), kinetic)
+                self.assertEqual(kinetic_by_background("Energy (eV)", x[::-1], y[::-1]), kinetic)
                 for name in ("energy (keV)", "z (index)", "x", ""):
-                    self.assertEqual(assumed_axis_kind(name, x, y), kind)
-                self.assertEqual(assumed_axis_kind("distance (µm)", x, y), "binding")  # as before
+                    self.assertEqual(kinetic_by_background(name, x, y), kinetic)
+                # The name goes first; an axis of another quantity is as before.
+                self.assertFalse(kinetic_by_background("Binding energy (eV)", x, y))
+                for name in ("Kinetic energy (eV)", "Photon energy (eV)", "distance (µm)"):
+                    self.assertTrue(kinetic_by_background(name, x, y))
 
 
 class ParticleThresholdTests(unittest.TestCase):

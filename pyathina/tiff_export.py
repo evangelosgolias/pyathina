@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ import tifffile
 
 from pyathina import complex_data
 from pyathina.experiment import ExperimentItem
+from pyathina.file_checks import can_make
 from pyathina.project_io import _keep_permissions
 
 
@@ -50,20 +52,26 @@ def replaced_when_whole(destination: Path) -> Iterator[Path]:
     is whole. When that fails (a full disk), the export that was there stays;
     written straight over, it was lost."""
     target = Path(os.path.realpath(destination))  # of a link, the file it leads to
-    if target.exists() and not os.access(target.parent, os.W_OK):
-        yield target  # a file may be made in no other way there
-        return
+    if target.exists() and not os.access(target, os.W_OK):
+        # Putting another file in its place would pass over its protection.
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(destination))
     # With its endings: tifffile writes another kind of file for .ome.tif.
     beside = target.with_name(f".{uuid4().hex[:8]}{''.join(target.suffixes[-2:])}")
+    if target.exists() and not can_make(beside):
+        yield target
+        return
     try:
         yield beside
         _keep_permissions(target, beside)
         os.replace(beside, target)
-    except BaseException:
+    except BaseException as exc:
         try:
             beside.unlink(missing_ok=True)
         except OSError:
             pass  # its disk is gone: the error that is raised says so
+        if isinstance(exc, OSError) and exc.errno and exc.filename:
+            # Of the file the user named, not of the hidden one beside it.
+            raise OSError(exc.errno, exc.strerror, str(destination)) from exc
         raise
 
 

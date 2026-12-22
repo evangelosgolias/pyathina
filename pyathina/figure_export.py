@@ -39,7 +39,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtSvg import QSvgGenerator
 
-from pyathina.file_checks import is_there, whole_path
+from pyathina.file_checks import can_make, is_there, whole_path
 
 POINTS_PER_INCH = 72.0
 # Length units of the export size, in points.
@@ -448,15 +448,19 @@ def write_figure(
 
 def write_whole(path: str | Path, data) -> None:
     """Write ``data`` (bytes) as the file ``path``, which is whole then, or
-    raise OSError and leave what was there: written beside it first. Qt,
-    writing a PDF or SVG file itself, said nothing about a full disk."""
+    raise OSError and leave what was there: written beside it first (straight
+    over it only where no file can be made). Qt, writing a PDF or SVG file
+    itself, said nothing about a full disk."""
     path = whole_path(path)  # of a link, the file it stands for
     replaced = is_there(path)
     if replaced and not os.access(path, os.W_OK):
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
     beside = path.with_name(f".{uuid4().hex[:12]}.tmp")
+    if replaced and not can_make(beside):
+        path.write_bytes(data)
+        return
     try:
-        with open(beside, "xb") as file:
+        with open(beside, "wb") as file:
             file.write(data)
         if replaced:
             shutil.copymode(path, beside)

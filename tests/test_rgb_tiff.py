@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -162,6 +163,110 @@ class RgbTiffTests(unittest.TestCase):
             path.write_bytes(path.read_bytes()[: first.dataoffsets[0] + 5])
             with self.assertRaisesRegex(ValueError, "cut off"):
                 load_stack_from_tiff(path)
+
+    def test_whole_files_that_are_odd_are_not_cut_off(self) -> None:
+        images = np.random.default_rng(1).integers(0, 60000, (3, 8, 9), dtype=np.uint16)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "odd.tif"
+
+            def loads(expected) -> None:
+                stack = load_stack_from_tiff(path)
+                np.testing.assert_array_equal(stack.data, expected)
+                self.assertNotIn("cut off", import_remarks([stack]))
+
+            with self.subTest("some images of an ImageJ stack, with its description"):
+                # Small ones: the page headers between them were read as images.
+                pages = [Image.fromarray(image) for image in images]
+                pages[0].save(
+                    path, save_all=True, append_images=pages[1:],
+                    tiffinfo={270: "ImageJ=1.53t\nimages=40\nslices=40\n"},
+                )
+                loads(images)
+
+            tifffile.imwrite(path, images[0], metadata=None)
+            data = bytearray(path.read_bytes())
+            with tifffile.TiffFile(path) as tiff:
+                page = tiff.pages[0]
+                length, header, tags = page.tags["StripByteCounts"], page.offset, len(page.tags)
+            with self.subTest("more bytes given than there are"):
+                form = "<I" if length.dtype == 4 else "<H"
+                struct.pack_into(form, data, length.valueoffset, images[0].nbytes + 512)
+                path.write_bytes(data)
+                loads(images[:1])
+            with self.subTest("the last strip as long as the others"):
+                # Of 8 rows in strips of 3 the last one holds 2.
+                tifffile.imwrite(path, images[0], metadata=None, rowsperstrip=3)
+                strips = bytearray(path.read_bytes())
+                with tifffile.TiffFile(path) as tiff:
+                    counts = tiff.pages[0].tags["StripByteCounts"]
+                    self.assertEqual(sum(tiff.pages[0].dataoffsets[-1:]) + counts.value[-1], len(strips))
+                size = struct.calcsize("<I" if counts.dtype == 4 else "<H")
+                struct.pack_into("<I" if size == 4 else "<H", strips, counts.valueoffset + 2 * size, counts.value[0])
+                path.write_bytes(strips)
+                loads(images[:1])
+                self.assertEqual(load_stacks_from_files([path, path]).n_images, 2)
+                path.write_bytes(strips[:-1])
+                with self.assertRaisesRegex(ValueError, "cut off"):
+                    load_stack_from_tiff(path)
+            with self.subTest("a last page without an image"):
+                struct.pack_into(form, data, length.valueoffset, images[0].nbytes)
+                struct.pack_into("<I", data, header + 2 + 12 * tags, len(data))
+                note = b"a note of the program\0"
+                data += struct.pack("<HHHIII", 1, 270, 2, len(note), len(data) + 18, 0) + note
+                path.write_bytes(data)
+                loads(images[:1])
+
+    def test_an_end_that_is_marked_wrongly(self) -> None:
+        # A camera program that writes nonsense where a 0 ends the pages: its
+        # files are whole, and make a stack as in athina 1.50.
+        image = np.random.default_rng(2).integers(1, 60000, (64, 80), dtype=np.uint16)
+        with TemporaryDirectory() as directory:
+            paths = [Path(directory) / f"camera_{number}.tif" for number in (1, 2)]
+
+            def write(places) -> None:
+                for path, place in zip(paths, places):
+                    tifffile.imwrite(path, image, metadata=None)
+                    with tifffile.TiffFile(path) as tiff:
+                        end = tiff.pages[0].offset + 2 + 12 * len(tiff.pages[0].tags)
+                    data = bytearray(path.read_bytes())
+                    struct.pack_into("<I", data, end, len(data) if place is None else place)
+                    if place and place < len(data):
+                        struct.pack_into("<H", data, place, 0xFFFF)  # no number of tags
+                    path.write_bytes(data)
+
+            for places, seems in (
+                ((0x7FFFFFF0, 600), "seems to be"),  # far behind the end; in the image
+                ((None, None), "is"),  # where the next page would come: in every file
+            ):
+                write(places)
+                joined = load_stacks_from_files(paths)
+                self.assertEqual(joined.data.shape, (2, 64, 80))
+                said = import_remarks([joined])
+                for path in paths:
+                    self.assertIn(f"; {path.name}: the file {seems} cut off after 1 image(s)", said)
+            write((None, 0))  # in one of them: its pages were to go on
+            with self.assertRaisesRegex(ValueError, "^camera_1.tif: .*Open it on its own"):
+                load_stacks_from_files(paths)
+
+    def test_the_file_that_lacks_an_image_is_named(self) -> None:
+        # Of a program that ends all its files oddly: the first one was named,
+        # and without it the next, though both are whole.
+        images = np.random.default_rng(3).integers(1, 60000, (3, 32, 40), dtype=np.uint16)
+        with TemporaryDirectory() as directory:
+            paths = [Path(directory) / f"run_{number}.tif" for number in (1, 2, 3)]
+            for path in paths:
+                with tifffile.TiffWriter(path) as writer:
+                    for image in images:
+                        writer.write(image, contiguous=False, metadata=None)
+                with tifffile.TiffFile(path) as tiff:
+                    end = tiff.pages[-1].offset + 2 + 12 * len(tiff.pages[-1].tags)
+                data = bytearray(path.read_bytes())
+                struct.pack_into("<I", data, end, len(data))
+                path.write_bytes(data)
+            self.assertEqual(load_stacks_from_files(paths).n_images, 9)
+            paths[1].write_bytes(paths[1].read_bytes()[:-50])
+            with self.assertRaisesRegex(ValueError, "^run_2.tif: .*Open it on its own"):
+                load_stacks_from_files(paths)
 
     def test_the_whole_time_frames_of_a_cut_off_file(self) -> None:
         images = np.arange(3 * 4 * 20 * 30, dtype=np.float32).reshape(3, 4, 20, 30)

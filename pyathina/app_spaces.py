@@ -423,6 +423,7 @@ class SpacesMixin:
     def _update_spaces_orphan_indicator(self) -> None:
         self._spaces_orphan_update_pending = False
         self.spaces_panel.set_orphans(*self._spaces_orphan_counts())
+        self._update_top_window()
 
     def _schedule_spaces_orphan_update(self) -> None:
         if self._spaces_orphan_update_pending or not self.spaces_panel.isVisible():
@@ -460,25 +461,21 @@ class SpacesMixin:
             state["active_index"],
             mode=state["mode"],
         )
-        self.spaces_panel.set_orphans(*self._spaces_orphan_counts())
-        if self._spaces_last_window is not None:
-            try:
-                key = self._space_key_for_window(self._spaces_last_window)
-                if (
-                    key is None
-                    or key in SPACE_UTILITY_WINDOW_KEYS
-                ):
-                    self._spaces_last_window = None
-                    self.spaces_panel.set_top_window(None)
-                else:
-                    self.spaces_panel.set_top_window(
-                        self._spaces_last_window.windowTitle()
-                    )
-            except RuntimeError:
-                self._spaces_last_window = None
-                self.spaces_panel.set_top_window(None)
-        else:
-            self.spaces_panel.set_top_window(None)  # it was closed
+        self._update_spaces_orphan_indicator()
+
+    def _update_top_window(self) -> None:
+        """The panel's line for the window that was in front last: none, once
+        it is closed."""
+        window = self._spaces_last_window
+        try:
+            key = self._space_key_for_window(window)
+            if key is None or key in SPACE_UTILITY_WINDOW_KEYS:
+                window = None
+            title = None if window is None else window.windowTitle()
+        except RuntimeError:  # deleted meanwhile
+            window = title = None
+        self._spaces_last_window = window
+        self.spaces_panel.set_top_window(title)
 
     def _unique_space_name(self, proposed: str, ignore_index=None) -> bool:
         name = str(proposed).strip()

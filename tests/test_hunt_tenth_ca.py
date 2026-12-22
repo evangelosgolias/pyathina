@@ -27,6 +27,7 @@ from pyathina.app import MainWindow
 from pyathina.app_alignment import SAVED_DRIFT_CORRECTIONS_METADATA_KEY, saved_drift_in
 from pyathina.app_image_views import IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
 from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY
+from pyathina.image_frame import LAB_TURN
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import TEMPLATES_KEY, PeakFitWindow
@@ -298,6 +299,13 @@ class OldStepsRepeatedTests(unittest.TestCase):
             result, _details = run_step(self._stack(values, y=y), step.record)
             np.testing.assert_allclose(result.data[0], np.rot90(values, turns), atol=1e-9)
 
+    def test_the_turn_of_fit_xmld_map_is_no_older_step(self) -> None:
+        # Its record has no "turned_as_seen", but says what it was made for.
+        record = {**self.ROTATED, "angle_degrees_counterclockwise": 12.0, "vertical_flip": True, "made_for": LAB_TURN}
+        step, = steps_of(self._stack(np.zeros((3, 4)), y=np.array((2.0, 1.0, 0.0)), records=[record]))
+        self.assertEqual(step.title, "Rotate 12° after flipping top to bottom")
+        self.assertFalse(step.repeatable)
+
     def test_an_axis_that_may_have_turned_since(self) -> None:
         # Set dataset scaling as 1.33.0 wrote it: the ranges of all axes, and
         # nothing of an axis turned round. y may have run upward when the
@@ -348,6 +356,13 @@ class OldStepsRepeatedTests(unittest.TestCase):
         weights = np.array((side, 1.0, side)) / (1.0 + 2.0 * side)
         np.testing.assert_allclose(result.data[0, 2:5, 3:6], np.outer(weights, weights), rtol=1e-9)
         self.assertEqual(details["sigma"], 1.0)  # so that its own history repeats it so
+        repeated = {**record, **details, "repeated_from": {"dataset": "a", "step": 1}}
+        np.testing.assert_array_equal(run_step(self._stack(point), repeated)[0].data, result.data)
+        # Repeated by athina until 1.50 it had Igor's width, with the sigma
+        # still in the record: a step made since, as the next one.
+        by_1_50 = {**record, "repeated_from": {"dataset": "a", "step": 1}}
+        since, _details = run_step(self._stack(point), {key: value for key, value in record.items() if key != "sigma"})
+        np.testing.assert_array_equal(run_step(self._stack(point), by_1_50)[0].data, since.data)
         # A step made since has no sigma: exp(-1.17²) beside the middle.
         del record["sigma"]
         step, = steps_of(self._stack(point, records=[record]))

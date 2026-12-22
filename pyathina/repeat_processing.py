@@ -266,8 +266,11 @@ def _rotate_by_fovrot(stack: ImageStack, record: dict) -> tuple[ImageStack, dict
 def _by_sigma(record: dict) -> bool:
     """Whether a filter step is a Gaussian of athina until 1.14.1: sigma wide
     at any matrix size, and recorded so. Its width follows from the size
-    since."""
-    return record.get("method") == "gaussian" and "sigma" in record
+    since, also where Repeat Processing until 1.50 made such a step again
+    and kept the sigma in the record."""
+    return record.get("method") == "gaussian" and "sigma" in record and (
+        "repeated_from" not in record or bool(record.get("gaussian_by_sigma"))
+    )
 
 
 def _filter(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
@@ -286,6 +289,8 @@ def _filter(stack: ImageStack, record: dict) -> tuple[ImageStack, dict]:
     }
     if method in ops.AVERAGING_IMAGE_FILTERS:  # of a map of angles: circular means
         details.update(ops.circular_mean_record(stack))
+    if _by_sigma(record):
+        details["gaussian_by_sigma"] = True
     return result, details
 
 
@@ -468,7 +473,7 @@ def steps_of(stack: ImageStack) -> list[Step]:
                 "runs backwards; start again from its backup or file"
             )
         try:
-            if operation == "rotate_image" and _turned_the_other_way(record, backwards):
+            if not reason and operation == "rotate_image" and _turned_the_other_way(record, backwards):
                 # By the axes of now: not when they may have been others then.
                 if not any(_may_turn_round(later, backwards) for later in records[index + 1:]):
                     record = _as_seen(record)

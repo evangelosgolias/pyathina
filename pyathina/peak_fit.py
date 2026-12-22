@@ -148,6 +148,17 @@ def voigt(x, position: float, height: float, fwhm_g: float, fwhm_l: float) -> np
     return height * values / voigt_profile(0.0, sigma, gamma)
 
 
+def _convolve(line: np.ndarray, kernel: np.ndarray) -> np.ndarray:
+    """``line`` broadened by ``kernel``. Long ones by Fourier transform: a fit
+    whose line does not suit the curve can stray to widths of thousands of
+    grid points, and froze the window for minutes."""
+    if line.size * kernel.size <= 4_000_000:
+        return np.convolve(line, kernel, mode="same")
+    from scipy.signal import fftconvolve  # (it takes a while to load)
+
+    return fftconvolve(line, kernel, mode="same")
+
+
 def doniach_sunjic(
     x,
     position: float,
@@ -189,7 +200,7 @@ def doniach_sunjic(
         half = max(1, int(math.ceil(5.0 * sigma / step)))
         kernel = np.exp(-0.5 * ((step * np.arange(-half, half + 1)) / sigma) ** 2)
         if kernel.size < line.size:
-            line = np.convolve(line, kernel / kernel.sum(), mode="same")
+            line = _convolve(line, kernel / kernel.sum())
     top = int(np.argmax(line))
     peak = float(line[top])
     if not np.isfinite(peak) or peak <= 0:

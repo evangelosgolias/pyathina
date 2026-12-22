@@ -24,7 +24,7 @@ from pyathina.experiment import (
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
 )
 from pyathina.formatting import same_units
-from pyathina.image_operations import is_angle_map
+from pyathina.image_operations import angles_wrap
 from pyathina.models import ImageStack, physical_memory, scanned_oppositely
 from pyathina.preferences import Preferences
 from pyathina.processing import (
@@ -745,7 +745,7 @@ class AlignmentMixin:
             self._global_reference_visible = True
             self._sync_manual_drift_controls(item, display)
             self.statusBar().showMessage(
-                f"Drifted {scope} relative to the global reference{self._moved_angles_note(item.stack)}."
+                f"Drifted {scope} relative to the global reference{self._moved_angles_note(item.full_stack)}."
             )
 
     def _visible_global_reference_point(
@@ -987,13 +987,15 @@ class AlignmentMixin:
             state["linear_start"] = None
             display.viewer.set_linear_reference(None)
             self._sync_manual_drift_controls(item, display)
-            self.statusBar().showMessage(f"Linear drift correction applied{self._moved_angles_note(item.stack)}.")
+            self.statusBar().showMessage(f"Linear drift correction applied{self._moved_angles_note(item.full_stack)}.")
 
     def _moved_angles_note(self, stack: ImageStack) -> str:
         """For the message of a correction that moves a map of angles by parts
         of a pixel: as Rotate, it takes the nearest pixel's angle, since the
-        numbers between 179° and -179° are no angles between them; else ""."""
-        if self.processing.whole_pixels_enabled() or not is_angle_map(stack):
+        numbers between 179° and -179° are no angles between them; else "".
+        Phases that stay far from the wrap are interpolated: half a pixel is
+        much for two images to be subtracted. ``stack``: every chunk."""
+        if self.processing.whole_pixels_enabled() or not angles_wrap(stack):
             return ""
         return " (a map of angles: each pixel its nearest pixel's angle)"
 
@@ -1011,7 +1013,7 @@ class AlignmentMixin:
         whole_pixels = self.processing.whole_pixels_enabled()
         # Whole pixels: the shifts are whole (_manual_shift_yx), and values
         # are copied (order 0), never interpolated. Angles are too.
-        angles = self._moved_angles_note(item.stack)
+        angles = self._moved_angles_note(item.full_stack)
         order = 0 if whole_pixels or angles else 1
         if any(layer < 0 or layer >= item.stack.n_images for layer in shifts):
             raise ValueError("Manual drift layer is outside the stack.")
@@ -1287,7 +1289,7 @@ class AlignmentMixin:
                 else rank
                 for index, rank in enumerate(ranks)
             ]
-        angles = self._moved_angles_note(target.stack)
+        angles = self._moved_angles_note(target.full_stack)
         order = 0 if angles else Preferences.load(self.settings).interpolation_order
         measured_on = source.stack
 
@@ -1478,6 +1480,9 @@ class AlignmentMixin:
                     str(exc),
                 )
                 return False
+            if self.experiment.get(item.item_id) is None:  # a notebook removed it
+                self.statusBar().showMessage(f"{item.name} was removed: no drift correction.")
+                return False
             roi = auto_rois[0]
             physical_roi = item.stack.pixel_roi_to_physical(roi)
             display.viewer.set_roi(*physical_roi)
@@ -1537,7 +1542,7 @@ class AlignmentMixin:
         allow_rotation = self.processing.chk_allow_rotation.isChecked() and not whole_pixels
         allow_scale = self.processing.chk_allow_scale.isChecked() and not whole_pixels
         allow_skew = self.processing.chk_allow_skew.isChecked() and not whole_pixels
-        angles = self._moved_angles_note(item.stack)
+        angles = self._moved_angles_note(item.full_stack)
         if angles:
             self._alignment_method_note += " A map of angles: each pixel gets its nearest pixel's angle."
         interpolation_order = (

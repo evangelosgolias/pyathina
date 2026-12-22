@@ -143,6 +143,19 @@ class WindowsOfAClosedExperimentTests(HuntCase):
         self.window._refresh_browser()
         self.assertIsNone(self.window._one_d_operations_target)
 
+    def test_a_profile_told_late_that_it_was_activated_is_no_target(self) -> None:
+        # The system had made it the front window while the others closed: the
+        # 1D panel then worked on a deleted window, "Unexpected error".
+        self.with_profiles("A")
+        windows = [self.window.z_profile_window, self.window.line_profile_window]
+        with patch.object(self.window, "_confirm_unsaved_experiment_changes", return_value=True):
+            self.window.create_new_experiment()
+        for window in windows:
+            QCoreApplication.sendEvent(window, QEvent(QEvent.Type.WindowActivate))
+        self.assertEqual(windows_there(), [])
+        self.assertIsNone(self.window._one_d_operations_target)
+        self.window._refresh_1d_operations_target()
+
     def test_new_forgets_an_xps_profile_of_an_interactive_preview(self) -> None:
         # No image window takes it along: deleted, it must not stay listed.
         self.image("A")
@@ -279,6 +292,26 @@ class AutoDriftSearchTests(HuntCase):
         warning.assert_not_called()
         self.assertIn("cancelled", self.window.statusBar().currentMessage())
         self.assertIsNone(self.window.experiment.backup_for(item_id))
+        self.assertFalse(self.window._alignment_running)
+
+    def test_a_dataset_that_is_removed_during_the_search(self) -> None:
+        # By a notebook: the window behind the search's own takes no clicks.
+        item_id, _display = self.image("scan")
+        gone = threading.Event()
+
+        def remove() -> None:
+            self.window.script_session.remove(item_id)
+            gone.set()
+
+        def search(data, *, reference_index, roi_count, progress_callback=lambda *_: None):
+            gone.wait(5.0)
+            return [(2, 3, 8, 9)], {"method": "test"}
+
+        QTimer.singleShot(0, remove)
+        worker, warning = self.run_auto_drift(search)
+        worker.assert_not_called()
+        warning.assert_not_called()
+        self.assertIn("scan was removed", self.window.statusBar().currentMessage())
         self.assertFalse(self.window._alignment_running)
 
     def test_no_region_found_is_said_as_before(self) -> None:

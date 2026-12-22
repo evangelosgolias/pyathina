@@ -97,7 +97,13 @@ def match_i0_spectrum(values, energies, units: str, stack: ImageStack, what: str
         return values
     if not (np.all(np.isfinite(energies)) and np.all(np.isfinite(layers))):
         return values
-    tolerance = 0.5 * float(np.median(np.abs(np.diff(layers)))) or 1e-9
+    # Half a step, or what a monochromator can tell apart (0.07 eV at 700 eV):
+    # where most energies were measured twice the median step is 0, and the
+    # last digit read back kept such a pair apart.
+    tolerance = 0.5 * float(np.median(np.abs(np.diff(layers))))
+    if ev_in(z_units) is not None:
+        tolerance = max(tolerance, 1e-4 * float(np.max(np.abs(layers))))
+    tolerance = tolerance or 1e-9
     if np.allclose(energies, layers, rtol=0.0, atol=tolerance):
         return values
     if np.allclose(energies[::-1], layers, rtol=0.0, atol=tolerance):

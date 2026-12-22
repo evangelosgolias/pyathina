@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyathina.energy_calibration import assumed_axis_kind, ev_per_unit
+from pyathina.energy_calibration import ev_per_unit, kinetic_by_background
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.kept_curve import KeepsItsCurve
 from pyathina.plain_text import plain_label
@@ -556,7 +556,7 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
             return False
         if mode == "kinetic":
             return True
-        return assumed_axis_kind(self._x_label, self._x, self._y) != "binding"
+        return kinetic_by_background(self._x_label, self._x, self._y)
 
     def _bounds(self) -> tuple[float, float]:
         return tuple(sorted(float(value) for value in self.range_region.getRegion()))

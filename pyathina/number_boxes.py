@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QDoubleSpinBox,
     QLineEdit,
+    QMenuBar,
     QSpinBox,
     QWidget,
 )
@@ -52,9 +53,15 @@ def take_typed(pressed: QWidget | None = None) -> bool:
     box = QApplication.focusWidget()
     table = _typed_into(box)
     if table is not None:
-        if pressed is None or not table.isAncestorOf(pressed):  # there Qt sees to it
-            table.itemDelegate().commitData.emit(box)
-            table.itemDelegate().closeEditor.emit(box, QAbstractItemDelegate.EndEditHint.NoHint)
+        while pressed is not None:
+            # In the table Qt sees to it. The field's own menu (Paste) belongs
+            # to it as well: a window, which isAncestorOf() leaves out. A menu
+            # of the menu bar does it as it opens, but for Edit (Undo Typing).
+            if pressed is table or isinstance(pressed, QMenuBar):
+                return True
+            pressed = pressed.parentWidget()
+        table.itemDelegate().commitData.emit(box)
+        table.itemDelegate().closeEditor.emit(box, QAbstractItemDelegate.EndEditHint.NoHint)
         return True
     if not isinstance(box, QAbstractSpinBox):
         return True

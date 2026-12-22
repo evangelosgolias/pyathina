@@ -152,9 +152,10 @@ several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
   without x is left out. The numbers keep the file's order.
 * **Thousands** may be apart, as spreadsheets show them: ``1 600``,
   ``1.600,5`` or, in quotes, ``"1,600.5"``. Whether ``1.600`` is 1600 or 1.6
-  follows from the other numbers of its table: beside ``708,5`` it is 1600,
-  and the status bar says that it was read so. Where no number tells, the
-  point or the comma is the decimal sign.
+  follows from the other numbers of its column: with ``889`` or ``1.234,5``
+  in it, it is 1600. Where they do not tell, the point or the comma is the
+  decimal sign, as in ``700.100``, the text of an instrument, beside
+  ``1,95E-9``. The status bar says how such a number was read.
 * The **numbers** are the longest run of rows with the same number of
   columns; blank lines inside it are skipped. Lines above it (titles,
   comments starting with ``#``, ``%``, ``!`` or ``//``) are kept in the

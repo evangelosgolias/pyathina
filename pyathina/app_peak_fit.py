@@ -55,6 +55,7 @@ from pyathina.models import ImageStack
 from pyathina.moment_maps import bin_stack
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
 from pyathina.profileviewer import SavedProfileWindow
+from pyathina.quantify import parse_line
 from pyathina.quantify_window import FitEntry, QuantifyWindow
 from pyathina.spectrum_sets import SetSpectrum
 from pyathina.ui_features import keys_wait
@@ -132,6 +133,31 @@ def _same(first, second) -> bool:
     return json.dumps(first, sort_keys=True, default=str) == json.dumps(
         second, sort_keys=True, default=str
     )
+
+
+def _fitted_again(model: dict, later: dict) -> set[str]:
+    """The lines (their uids) of a fit that the ``later`` one, saved from the
+    same window, takes the place of (records of the two models). All, when that
+    is of the same part of the spectrum and has all of its core levels; those
+    in its range when it has some of them: the line of a survey fitted again
+    by itself, or without one that is none. The lines of a survey spectrum
+    are fitted one after the other in one window, and each of them counts."""
+    first, second = (sorted(record.get("fit_range") or (-np.inf, np.inf)) for record in (model, later))
+    if first[0] >= second[1] or second[0] >= first[1]:
+        return set()
+    lines = model.get("components", ())
+    levels = [
+        {(line[0], line[1][:2]) for part in parts if (line := parse_line(part.get("name", "")))}
+        for parts in (lines, later.get("components", ()))
+    ]
+    if levels[0] <= levels[1]:
+        return {str(part.get("uid", "")) for part in lines}
+    if not levels[0] & levels[1]:
+        return set()
+    return {
+        str(part.get("uid", "")) for part in lines
+        if second[0] <= float((part.get("position") or {}).get("value", np.nan)) <= second[1]
+    }
 
 
 def _positive(value) -> float | None:
@@ -389,7 +415,8 @@ class PeakFitMixin:
         """The fit of every open Peak fitting window that has one, then
         every fit saved in the experiment that is not one of them. A fit
         saved more than once from its window (with another background, say)
-        is the one saved last: each of them counted."""
+        is the one saved last: each of them counted. Fits of other lines, made
+        one after the other in one window, all count (_fitted_again)."""
         entries: list[FitEntry] = []
         items: list[ExperimentItem | None] = []  # the dataset of each entry
         shown: list[tuple[str, dict]] = []
@@ -408,21 +435,29 @@ class PeakFitMixin:
             )
             items.append(self.experiment.get(str(window.dataset_id or "")))
             shown.append((window.source_name, pf.model_to_record(result.model)))
-        open_ids = {entry.fit_id for entry in entries}
         saved = [
             (item, record) for item in self.experiment.items()
             if (record := saved_fit_record(item)) is not None
         ]
-        last: dict[str, tuple[str, int]] = {}  # by fit id: when it was saved last, and its place
+        # The fits of each window (none named in older records): when each was
+        # made, and its model; the one an open window shows is the newest.
+        made: dict[str, list[tuple[tuple, dict]]] = {}
         for place, (_item, record) in enumerate(saved):
-            fit_id = str(record.get("fit_id") or "")
-            saved_at = (str(record.get("created_utc") or ""), place)
-            last[fit_id] = max(last.get(fit_id, saved_at), saved_at)
+            when = (0, str(record.get("created_utc") or ""), place)
+            made.setdefault(str(record.get("fit_id") or ""), []).append((when, record["model"]))
+        for entry, (_source, model) in zip(entries, shown):
+            made.setdefault(entry.fit_id, []).append(((1,), model))
         for place, (item, record) in enumerate(saved):
-            fit_id = str(record.get("fit_id") or "")  # none in older records
-            if fit_id and last[fit_id][1] != place:
+            fit_id = str(record.get("fit_id") or "")
+            when = (0, str(record.get("created_utc") or ""), place)
+            again = [
+                _fitted_again(record["model"], model)
+                for later, model in (made[fit_id] if fit_id else ()) if later > when
+            ]
+            lines = {str(part.get("uid", "")) for part in record["model"].get("components", ())}
+            if again and lines <= set().union(*again):
                 continue
-            if fit_id in open_ids or any(
+            if any(
                 record.get("source") == source and _same(record["model"], model)
                 for source, model in shown
             ):
@@ -442,6 +477,7 @@ class PeakFitMixin:
                     model=model,
                     photon_energy=photon_energy,
                     fit_id=fit_id,
+                    fitted_again=frozenset().union(*again),
                 )
             )
             items.append(item)
@@ -772,7 +808,7 @@ class PeakFitMixin:
             )
             return
         x_label, _y_label = self._profile_target_axis_labels(target)
-        axis = guess_axis_mode(x_label, x, y)
+        axis = guess_axis_mode(x_label)
         # In eV, as the dialog's references (a keV axis took eV shifts).
         per_unit = ev_per_unit(x_label)
         x = x * per_unit

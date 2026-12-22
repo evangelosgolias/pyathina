@@ -37,6 +37,8 @@ from pyathina.profile_sampling import (
 from pyathina.qt_signals import signals_blocked
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.xpsprofile import (
+    DEFAULT_XPS_ENERGY_PER_PIXEL,
+    DEFAULT_XPS_WORK_FUNCTION,
     WORK_FUNCTION_METADATA_NAMES,
     XPSProfileWindow,
     XPSScale,
@@ -49,6 +51,10 @@ from pyathina.xpsprofile import (
 
 XPS_MIN_BINDING_ENERGY_EV = -10.0
 PIXELS_NOT_KNOWN = " as saved, since the image of the saved parameters is not known"
+# What an XPS profile window has until the image records others.
+XPS_DEFAULTS = {
+    "energy_per_pixel": DEFAULT_XPS_ENERGY_PER_PIXEL, "work_function": DEFAULT_XPS_WORK_FUNCTION,
+}
 # The live profiles' log, not one of this file's own.
 logger = logging.getLogger("pyathina.app_profiles")
 
@@ -88,6 +94,9 @@ class XPSProfilesMixin:
             ("work_function", window.spin_wf, ("Work Function", "Wf", "work_function")),
         ):
             recorded = self._xps_parameter_value_for_item(item, frame_index, {}, key, names, markers)
+            if recorded is None and key in ("start_voltage", "photon_energy") and key in window.recorded_energies:
+                # An image added without one: not that of the layer shown before.
+                recorded = 0.0
             if recorded is None or not spin.minimum() <= recorded <= spin.maximum():
                 continue
             # 0: nothing was put in or typed yet.
@@ -107,7 +116,8 @@ class XPSProfilesMixin:
         metadata_names: tuple[str, ...],
         markers=None,
     ) -> float | None:
-        """``markers`` (Low KE and High KE): the energy per pixel along them."""
+        """``markers`` (Low KE and High KE): the energy per pixel along them.
+        An energy per pixel or a work function of 0 is none: not recorded."""
         attrs = dict(item.stack.data_array.attrs)
         layer = (int(frame_index), item.stack.n_images)
         if key == "start_voltage":
@@ -120,7 +130,7 @@ class XPSProfilesMixin:
             )
         else:
             value = metadata_number(attrs, metadata_names, layer)
-        if value is not None:
+        if value is not None and (value > 0.0 or key not in XPS_DEFAULTS):
             return float(value)
         try:
             return float(settings[key])
@@ -669,7 +679,9 @@ class XPSProfilesMixin:
             return self._saved_xps_profile_parameters or None
         if "strip_sides" not in saved:
             # Of athina 1.50 or before: from the image they were saved on, if
-            # it is still there, with its axes.
+            # it is still there, with its axes. Its window showed the defaults,
+            # whatever the image records: nobody typed those.
+            saved = {**saved, "untyped": XPS_DEFAULTS}
             source = self.experiment.get(str(saved.get("source_id", "")))
             stack = source.stack if source is not None else None
             if stack is not None and saved.get("axis_units") in (
@@ -730,6 +742,8 @@ class XPSProfilesMixin:
                     )
                     if recorded is None:
                         return False
+                    if saved == params.get("untyped", {}).get(key):
+                        return True
                     if math.isclose(saved, recorded, rel_tol=1e-9, abs_tol=1e-9):
                         return True
                 return False

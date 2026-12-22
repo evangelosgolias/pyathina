@@ -2315,7 +2315,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.viewer.set_line_profile_width(width_px)
 
     def event(self, event) -> bool:
-        if event.type() == QEvent.Type.WindowActivate:
+        # One that a space has hidden since (at Open) is not come to the front.
+        if event.type() == QEvent.Type.WindowActivate and self.isVisible():
             self.activated.emit(self.item_id)
         return super().event(event)
 

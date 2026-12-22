@@ -458,9 +458,7 @@ class EnergyAxisNameTests(MainWindowTestCase):
         for name, kind in names:
             with self.subTest(name=name):
                 window._x_label = name
-                # Where the name does not say both ends of this curve are
-                # alike: binding energies, as in Peak fitting.
-                self.assertEqual(window._integrate_to_high_x(), kind not in ("binding", None))
+                self.assertEqual(window._integrate_to_high_x(), kind != "binding")
 
         class Target:
             pass

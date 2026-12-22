@@ -48,6 +48,15 @@ from pyathina.xpsprofile import XPSProfileWindow
 logger = logging.getLogger("pyathina.app_profiles")
 
 
+def _ranges_meet(first, second) -> bool:
+    """Whether the values of two axes have a range in common."""
+    first, second = (values[np.isfinite(values)] for values in (np.asarray(first), np.asarray(second)))
+    return bool(
+        first.size and second.size
+        and max(first.min(), second.min()) <= min(first.max(), second.max())
+    )
+
+
 class ProfileCurvesMixin:
     """Other curves on a profile's graph: added ones, and Compare."""
 
@@ -299,7 +308,14 @@ class ProfileCurvesMixin:
         )
         if placed is not None and placed is not x:
             placed = on_same_points(placed, getattr(window, "_raw_x", window._x))
-        window._comparison_by_layer = missing or window._comparison_unlike is not None
+        raw = getattr(window, "_raw_x", window._x)
+        window._comparison_by_layer = (
+            missing
+            or window._comparison_unlike is not None
+            # Neither has a unit, and their numbers nothing in common: layers
+            # counted from 0 and energies.
+            or no_unit(unit) and no_unit(own_unit) and not _ranges_meet(x, raw)
+        )
         set_curve(x if placed is None else placed)
         unlike = (window._profile_graph_comparison_entry() or {}).get("unlike")
         own_scale = getattr(window, "_z_display_scale", None) is not None

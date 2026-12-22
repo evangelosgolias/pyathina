@@ -72,6 +72,7 @@ from pyathina.edge_steps_editor import (
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.kept_curve import KeepsItsCurve
+from pyathina.formatting import axis_unit
 from pyathina.models import ev_in
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
@@ -159,10 +160,10 @@ def _moved_regions(regions: dict, delta: float) -> dict:
     return {key: tuple(float(value) + delta for value in region) for key, region in regions.items()}
 
 
-def guess_axis_mode(x_label: str, x=(), y=()) -> str:
-    """Binding energy, kinetic energy or XAS from an axis name, or from the
-    spectrum where that does not say (binding energy without one)."""
-    return ec.assumed_axis_kind(x_label, x, y)
+def guess_axis_mode(x_label: str) -> str:
+    """Binding energy, kinetic energy or XAS from an axis name (binding
+    energy when it does not say)."""
+    return ec.energy_axis_kind(x_label) or "binding"
 
 
 def _fmt(number, digits: int = 6) -> str:
@@ -630,7 +631,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         QShortcut(QKeySequence.StandardKey.Undo, self, activated=self.undo)
         QShortcut(QKeySequence.StandardKey.Redo, self, activated=self.redo)
 
-        mode = guess_axis_mode(self._x_label, self._x, self._y)
+        mode = guess_axis_mode(self._x_label)
         self._apply_axis_mode(mode, initial=True)
         self._rebuild_cards()
         self._update_history_buttons()
@@ -1793,6 +1794,11 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         saved = self._saved_templates()
         record = pf.model_to_record(self.model)
         record["axis"] = self.axis_mode()
+        # Whether that was known: by the axis's name, or chosen by hand.
+        record["axis_known"] = (
+            ec.energy_axis_kind(self._x_label) is not None
+            or self.axis_mode() != guess_axis_mode(self._x_label)
+        )
         for component in record["components"]:
             for key in ("position", "height", "fwhm_g", "fwhm_l", "asymmetry", "splitting", "ratio"):
                 component[key].pop("error", None)
@@ -1822,13 +1828,14 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if not isinstance(record, dict):
             return
         mode = record.get("axis")
-        # (One without its unit, of athina until 1.42.12, may call a kinetic
-        # axis binding energy: it goes by its numbers, see below.)
+        template = pf.model_from_record(record)
+        if record.get("ev_per_unit"):  # not in the oldest ones: by their numbers
+            template = ec.model_in_unit(template, self._ev_per_unit())
         if (
-            record.get("ev_per_unit")
-            and mode in AXIS_MODES
+            mode in AXIS_MODES
             and (mode == "kinetic") != (self._axis_mode == "kinetic")
             and ec.energy_axis_kind(self._x_label) is not None
+            and self._made_on_other_energies(record, template)
         ):
             made_on, shown_on = (
                 AXIS_LABELS[kind].split(" (")[0].lower() for kind in (mode, self._axis_mode)
@@ -1839,9 +1846,6 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             )
             return
         self._snapshot()
-        template = pf.model_from_record(record)
-        if record.get("ev_per_unit"):  # not in the oldest ones: by their numbers
-            template = ec.model_in_unit(template, self._ev_per_unit())
         state = self._state()
         state.fitted = False
         state.model.components = template.components
@@ -1859,6 +1863,20 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             state.axis = mode
         self._restore(state)  # normalizes as its background says
         self._model_edited()
+
+    def _made_on_other_energies(self, record: dict, template: pf.FitModel) -> bool:
+        """Whether a template of the other kind of energy axis (kinetic for
+        binding energy) is really of one. Those of athina until 1.50 do not say
+        whether that kind was known, and it took "Kinetische Energie", "K.E."
+        and "Energy" for binding energy: one with a line in this spectrum was
+        made on such a spectrum. (Until 1.42.12, without their unit, "KE" too:
+        they go by their numbers.)"""
+        if "axis_known" in record:
+            return bool(record["axis_known"])
+        if not record.get("ev_per_unit"):
+            return False
+        low, high = float(np.min(self._x)), float(np.max(self._x))
+        return not any(low <= float(part.position.value) <= high for part in template.components)
 
     def _xas_template(self, edge_set: str) -> None:
         """Edge steps through points (the edge points on the inflection
@@ -2461,7 +2479,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             )
             if not result.success:
                 text += f" Not converged: {result.message}"
-            self.lbl_stats.setText(text)
+            self.lbl_stats.setText(text + self._axis_doubt())
         elif self.model.components:
             uid, placed, note = self._placed_note
             line = self.model.find(uid)
@@ -2472,6 +2490,25 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             )
         else:
             self.lbl_stats.setText("")
+
+    def _axis_doubt(self) -> str:
+        """Said after a fit whose background grows toward high binding energy
+        when the axis's name does not say which energies it has ("Energy
+        (eV)") and the spectrum looks like one over kinetic energies."""
+        if (
+            self.axis_mode() != "binding"
+            or self.model.background not in ("shirley", "shirley_data", "tougaard_data")
+            or not ec.unnamed_energies(self._x_label)
+            or ev_in(axis_unit(self._x_label).strip()) is None
+        ):
+            return ""
+        rise, error = ec.background_rise(self._x, self._y)
+        if -rise <= max(3.0 * error, 0.01 * float(np.nanmax(self._y) - np.nanmin(self._y))):
+            return ""
+        return (
+            " The background is higher at low energies. If these are kinetic or photon "
+            "energies, choose Kinetic energy or XAS under Axis."
+        )
 
     def _components_toggled(self, on: bool) -> None:
         self.btn_components.set_state("on" if on else "plain")

@@ -65,13 +65,15 @@ class FitEntry:
     """A fit to quantify. ``key`` names it while it stays (an open window
     or a saved dataset); ``name`` is shown; ``photon_energy`` is the fit's
     own, when its spectrum's metadata has one; ``fit_id`` is the same for
-    the fit of a window and the datasets saved from it."""
+    the fit of a window and the datasets saved from it; ``fitted_again``:
+    the lines (uids) that a later fit of that window counts."""
 
     key: str
     name: str
     model: pf.FitModel
     photon_energy: float | None = None
     fit_id: str = ""
+    fitted_again: frozenset[str] = frozenset()
 
 
 def _number(value: float | None, thousands: str = ",") -> str:
@@ -292,6 +294,8 @@ class QuantifyWindow(QMainWindow):
             for population in qn.populations_from_model(
                 entry.model, entry.name, photon_energy=entry.photon_energy
             ):
+                if population.uid and population.uid in entry.fitted_again:
+                    continue
                 population.fit = entry.key
                 key = (entry.key, population.uid or population.name)
                 population.sigma = self._sigmas.get(key)

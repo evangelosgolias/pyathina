@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, ev_in
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import (
     STXM_METADATA_KEY,
@@ -44,20 +44,19 @@ class STXMMixin:
         if reference.profile is not None:
             profile = reference.profile
             axis = profile.dims[0]
-            coords = profile.coords[axis] if axis in profile.coords else None
-            values = match_i0_spectrum(
-                self._profile_values(reference),
-                None if coords is None else coords.values,
-                "" if coords is None else str(coords.attrs.get("units", "")),
-                target.stack,
-            )
+            values = self._profile_values(reference)
+            if axis in profile.coords:
+                values = self._values_by_layer(values, profile.coords[axis], reference, target, "I₀ spectrum")
         elif reference.stack is not None and not reference.is_4d:
             # Read a layer at a time, not copied; by energy, as a spectrum (a
-            # stack at other energies was divided by layer by layer).
-            turned = reference.stack.along(target.stack)
-            order = match_i0_spectrum(
-                np.arange(turned.n_images), turned.z_coords, turned.axis_units("z"), target.stack, "I₀ stack"
-            )
+            # stack at other energies was divided by layer by layer), but not
+            # by time, say, where another series can begin at another one: only
+            # turned round where it was scanned the other way (a field).
+            units = str(reference.stack.axis_units("z") or "").strip()
+            turned = reference.stack.along(target.stack, layers=not ev_in(units))
+            order = np.arange(turned.n_images)
+            if ev_in(units):
+                order = match_i0_spectrum(order, turned.z_coords, units, target.stack, "I₀ stack")
             values = turned.data if order[0] == 0 else turned.data[::-1]
         else:
             raise ValueError(f"{reference.name} cannot give I₀.")

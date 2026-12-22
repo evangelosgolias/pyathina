@@ -8,7 +8,7 @@ from pathlib import Path
 from unicodedata import normalize
 
 from pyathina.analysis import get_analysis_metadata
-from pyathina.file_checks import is_foreign, same_file, whole_path
+from pyathina.file_checks import is_foreign, is_there, same_file, whole_path
 from pyathina.file_formats import IMPORTABLE_SUFFIXES
 from pyathina.igor_io import IGOR_WAVE_METADATA_KEY, UNREAD_DATASETS_KEY
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
@@ -70,7 +70,9 @@ def source_data_paths(experiment) -> set[Path]:
                     paths.add(_resolved(entry[1]))
             paths.update(_files_of_operands(attrs.get(IMAGE_OPERATIONS_METADATA_KEY)))
     for entry in getattr(experiment, "metadata", {}).get(UNREAD_DATASETS_KEY, []):
-        if entry.get("file"):  # the damaged file this is the readable part of
+        # The damaged file this is the readable part of; once it is deleted,
+        # its name is free for this experiment.
+        if entry.get("file") and is_there(entry["file"]):
             paths.add(_resolved(entry["file"]))
     return paths
 

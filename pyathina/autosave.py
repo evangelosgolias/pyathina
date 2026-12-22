@@ -30,6 +30,7 @@ from typing import Callable
 from PyQt6.QtCore import QObject, QStandardPaths, QSysInfo, QTimer, pyqtSignal
 
 from pyathina.experiment import dataset_nbytes
+from pyathina.experiment_versions import FileVersion, is_another_version
 from pyathina.file_checks import is_folder
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.settings import SETTINGS_FILE_ENV
@@ -155,7 +156,10 @@ def find_recoverable() -> list[dict]:
         try:
             made = datetime.fromisoformat(str(info.get("saved_utc"))).timestamp()
             saved = Path(project).stat().st_mtime if project else made
-            if saved > made + 1.0:  # (the note has whole seconds)
+            seen = FileVersion.from_note(info.get("project_seen"))
+            # (The note has whole seconds. The version that session saw is not
+            # newer, whatever date the clock of a server gave it.)
+            if saved > made + 1.0 and (seen is None or is_another_version(project, seen)):
                 newer = datetime.fromtimestamp(saved)
         except (OSError, ValueError):
             pass  # no such file (now), or no date

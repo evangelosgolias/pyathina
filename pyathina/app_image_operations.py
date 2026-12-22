@@ -10,7 +10,12 @@ from __future__ import annotations
 import numpy as np
 from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
-from pyathina.analysis import line_roi_metadata, rectangular_roi_metadata, source_metadata
+from pyathina.analysis import (
+    line_roi_metadata,
+    rectangular_roi_metadata,
+    source_metadata,
+    stored_analysis_metadata,
+)
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import ExperimentItem
 from pyathina.image_frame import NEGLIGIBLE_TURN, image_frame, turn_left, turn_to_lab
@@ -50,7 +55,7 @@ from pyathina.image_operations import (
     rotate_image_from_metadata,
     threshold_image_stack,
 )
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, ev_in, scanned_oppositely
 from pyathina.operation_dialogs import (
     BackgroundRemovalDialog,
     BinningDialog,
@@ -781,12 +786,30 @@ class ImageOperationsMixin:
             f"Normalised {item.name} by {reference.name} as {saved.name}."
         )
 
+    @staticmethod
+    def _values_by_layer(values, axis, reference: ExperimentItem, item: ExperimentItem, what: str) -> np.ndarray:
+        """``values`` of a reference curve along ``axis``, one for each layer of
+        ``item``: by energy where both have one (match_i0_spectrum). A Z
+        profile of this very stack, of an area beside the sample, say, goes by
+        layer, though the energies of one of the two were put right since; not
+        when the stack was turned round."""
+        x, z = np.asarray(axis.values), item.stack.z_coords
+        record = stored_analysis_metadata(reference) or {}
+        if (
+            record.get("analysis_type") == "z_profile"
+            and (record.get("source") or {}).get("item_id") == item.item_id
+            and np.size(values) == x.size == z.size > 1
+            and (x[-1] > x[0]) == (z[-1] > z[0])
+        ):
+            return np.asarray(values, dtype=np.float64).ravel()
+        return match_i0_spectrum(values, x, str(axis.attrs.get("units", "")), item.stack, what)
+
     def _line_normalization_values(
         self,
         reference: ExperimentItem,
-        stack: ImageStack,
+        item: ExperimentItem,
     ) -> np.ndarray:
-        """The reference's values, one for each layer of ``stack``."""
+        """The reference's values, one for each layer of ``item``."""
         if reference.profile is not None:
             values = self._profile_values(reference)
             axis = reference.profile.coords.get(reference.profile.dims[0])
@@ -804,8 +827,13 @@ class ImageOperationsMixin:
             raise ValueError("The selected reference has no numeric data.")
         if axis is None:
             return values
-        # By energy, where both have one, as the I₀ of an optical density.
-        return match_i0_spectrum(values, axis.values, axis.attrs.get("units", ""), stack, "reference")
+        units, stack = str(axis.attrs.get("units", "")).strip(), item.stack
+        if not ev_in(units):
+            # By number: a series over time can begin at another one. A scan of
+            # a field or voltage the other way is turned round.
+            turned = scanned_oppositely(axis.values, units, stack.z_coords, stack.axis_units("z"))
+            return values[::-1] if turned else values
+        return self._values_by_layer(values, axis, reference, item, "reference")
 
     def normalize_active_stack_by_line(self) -> None:
         context = self._active_context(complex_ok=True)
@@ -820,7 +848,7 @@ class ImageOperationsMixin:
             return
         assert item.stack is not None
         try:
-            values = self._line_normalization_values(reference, item.stack)
+            values = self._line_normalization_values(reference, item)
             result = self._per_chunk(
                 item,
                 lambda stack: normalize_stack_by_line(stack, values),

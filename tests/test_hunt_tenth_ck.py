@@ -240,6 +240,22 @@ class RawFiles(TenthHuntCase):
         self.assertEqual(offered, ["scan_export.tiff"])
         self.assertEqual(self.raw.read_bytes(), self.contents)
 
+    @unittest.skipIf(os.name == "nt", "Windows may not allow links")
+    def test_the_command_line_imports_a_link_by_its_own_name(self) -> None:
+        # It was named after the file it leads to, and not read at all when
+        # that has no ending, as in a store of files by their checksums.
+        self.in_folder(self.folder)
+        stored = self.folder / "8c7dd922ad47"
+        self.raw.rename(stored)
+        self.raw.symlink_to(stored)
+        with patch("sys.stdout"):
+            self.assertEqual(cli.main(["new", "e.h5"]), 0)
+            self.assertEqual(cli.main(["import", "e.h5", "scan.tiff"]), 0)
+        self.assertTrue(self.window.open_experiment_file(self.folder / "e.h5", confirm_unsaved=False))
+        (item,) = self.window.experiment.items()
+        self.assertEqual(item.name, "scan.tiff")
+        self.assertIn(stored, self.window._source_data_paths())
+
     def test_scripts_note_the_whole_path_too(self) -> None:
         self.in_folder(self.folder)
         np.save("other.npy", np.zeros((1, 12, 14)))

@@ -90,10 +90,14 @@ def _is_comment(line: str) -> bool:
     return line.lstrip().startswith(_COMMENT_PREFIXES)
 
 
-# Thousands apart, as spreadsheets write numbers for people. Where the file has
-# no comma, 1.600 can only be 1.6.
+# Thousands apart, as spreadsheets write numbers for people.
 WRITTEN_OUT = re.compile(r"\d[ .,\u00a0\u2009\u202f]\d{3}(?!\d)")
-_WITHOUT_COMMAS = re.compile(r"\d[ \u00a0\u2009\u202f]\d{3}(?!\d)|\d\.\d{3}\.\d{3}")
+# What can tell something about 1.600 where the file has no comma: a whole
+# number, or one in three groups; and 1 600, which is to be put together.
+_TELLING = re.compile(r"^[+-]?\d+$|\d[ \u00a0\u2009\u202f]\d{3}(?!\d)|\d\.\d{3}\.\d{3}")
+_NUMBER_BEGINS = tuple("0123456789+-.,\"'")
+# A number that shows how its program parts the thousands: 1,009.5, 1.234.567.
+_PARTED = re.compile(r"\d([.,])\d{3}[.,]\d")
 _APOSTROPHES = re.compile(r"(?<=\d)['\u2019](?=\d{3}(?!\d))")
 # In a line with spaces or tabs between its columns: a number with no-break
 # spaces in it, and beside tabs also one with a space before 050, which is no
@@ -113,7 +117,7 @@ def _fields(line: str, separator: str | None) -> list[str]:
     if separator is None:
         if any(space in line for space in _NO_BREAK_SPACES) and re.search("[ \t]", line.strip()):
             line = _NO_BREAK_INSIDE.sub(lambda found: re.sub(r"\D", "", found[0]), line)
-        if "\t" in line and " 0" in line:
+        if "\t" in line.strip() and " 0" in line:  # (not a tab at the end of 100 050)
             line = _SPACE_INSIDE.sub(lambda found: found[0].replace(" ", ""), line)
         return line.split()
     pieces = [piece.strip() for piece in line.split(separator)]
@@ -130,40 +134,93 @@ def _fields(line: str, separator: str | None) -> list[str]:
 def _cells(lines: list[str], separator: str | None) -> tuple[list[list[str]], str]:
     """The cells of each line, with the numbers in them as ``_number`` reads
     them: 1 600 and 1.600,5 become 1600 and 1600,5. Whether 1.600 is 1.6 or
-    1600 follows from the other numbers of its table: from one that can only
-    have a decimal comma (700,5) or a decimal point (700.5). Where none tells,
-    or they contradict each other, its sign is the decimal one. Beside them,
-    what is to be said of the first number that the others decided."""
+    1600 follows from its column (_column_sign); where nothing tells, its sign
+    is the decimal one. Beside them, what is to be said of the first number
+    that others decided, or that is not as others of its table are."""
     said = ""
     rows = [_fields(plain_signs(line), separator) for line in lines]
-    commas = any("," in cell for row in rows for cell in row)
-    marks = WRITTEN_OUT if commas else _WITHOUT_COMMAS
-    if not any(marks.search(cell) for row in rows for cell in row):
+    if not any(WRITTEN_OUT.search(cell) for row in rows for cell in row):
+        return rows, said
+    # The usual file, 700.500 and 1.234 in every line, is read at once.
+    if not any(
+        "," in cell or _TELLING.search(cell)
+        for row in rows if row and row[0][:1] in _NUMBER_BEGINS for cell in row
+    ):
         return rows, said
     forms = [[number_forms(_unquoted(cell)) for cell in row] for row in rows]
     for table in _tables(lines, rows, forms):
         shown = _decimal_sign([(rows[number], forms[number]) for number in table])
-        for number in table:
-            row = rows[number]
-            for index, (cell, form) in enumerate(zip(row, forms[number])):
+        # Tabs that only end the lines part no columns.
+        parted = separator != "\t" or any(sum(map(bool, rows[number])) > 1 for number in table)
+        apart = {
+            found[1] for number in table for cell, form in zip(rows[number], forms[number])
+            if len(form) == 1 and (found := _PARTED.search(cell))
+        }
+        for index in range(len(rows[table[0]])):
+            column = [(rows[number][index], forms[number][index]) for number in table]
+            decided = _column_sign(column, shown, apart, separator)
+            for number, (cell, form) in zip(table, column):
                 if not form or not WRITTEN_OUT.search(cell):
                     continue
-                # 700 120 with no separator beside it, and 700,1 600, are columns.
-                if len(cell.split()) > 1 and not ("," in cell if separator == "," else len(row) > 1):
+                # 700 120, and 700.500,1600 or 123,456,789, with no separator beside
+                # them, and 700,1 600, are columns.
+                alone = "," not in cell if separator == "," else len(rows[number]) == 1 or not parted
+                listed = "," in cell and not _DECIMAL_COMMA.match(_unquoted(cell))
+                if alone and (listed or len(cell.split()) > 1):
                     continue
                 if len(form) == 1:
                     [sign] = form
-                else:  # a comma in a comma-separated file was in quotes: 1,600 is 1600
-                    alone = "," if "," in cell and separator != "," else "."
-                    sign = shown or alone
-                    if form[sign] != form[alone]:
-                        name = "comma" if sign == "," else "point"
-                        said = said or (
-                            f"{cell} was read as {form[sign]}, as others of its numbers "
-                            f"have a decimal {name}"
-                        )
-                row[index] = form[sign].replace(".", sign)
+                else:
+                    own = _own_sign(cell, separator)
+                    sign = decided or own
+                    if not said and form["."] != form[","] and (sign != own or shown not in ("", own)):
+                        read, other = (f"{float(form[one]):.10g}" for one in (sign, "," if sign == "." else "."))
+                        said = f"{cell} was read as {read}, not {other}"
+                        if sign == own:
+                            said += f": its column does not tell, others have a decimal {_SIGN_NAMES[shown]}"
+                rows[number][index] = form[sign].replace(".", sign)
     return rows, said
+
+
+_SIGN_NAMES = {".": "point", ",": "comma"}
+
+
+def _own_sign(cell: str, separator: str | None) -> str:
+    """The decimal sign of a number in doubt taken by itself: the one it has.
+    (A comma in a comma-separated file was in quotes: "1,600" is 1600.)"""
+    return "," if "," in cell and separator != "," else "."
+
+
+def _column_sign(column: list[tuple[str, dict]], shown: str, apart: set[str], separator: str | None) -> str:
+    """The decimal sign of the numbers in doubt of a column (1.600): that of
+    its other numbers, or, beside whole numbers below 1000 (978, 1.050), the
+    one that makes them whole too, or that of a program that parts the
+    thousands so in another column (``apart``: 5,964 beside 1,009.5). "" when
+    nothing tells: each has its own sign then, though other columns have
+    another (``shown``): the text of an instrument, 700.100, stands beside the
+    numbers of a program in the computer's language, 1,950E-09."""
+    told = [sign for _cell, form in column if len(form) == 1 for sign in form]
+    doubtful = [
+        (cell, form) for cell, form in column
+        if len(form) == 2 and WRITTEN_OUT.search(cell) and form["."] != form[","]
+    ]
+    if told:
+        return told[0] if len(set(told)) == 1 and len(told) >= len(doubtful) else ""
+    own = {_own_sign(cell, separator) for cell, _form in doubtful}
+    numbers = [_unquoted(cell) for cell, _form in column]
+    whole = [abs(int(number)) for number in numbers if re.fullmatch(r"[+-]?\d+", number)]
+    if len(own) != 1 or max(whole, default=0) >= 1000:
+        return ""
+    if apart == {"," if "," in cell else "." for cell, _form in doubtful}:
+        return "." if apart == {","} else ","
+    if not any(whole) or shown in own:
+        return ""
+    [sign] = own
+    # 978 beside 1.050, not 1 beside 1.125, nor 700 beside 700.625.
+    small = [abs(float(form[sign])) for _cell, form in doubtful]
+    if np.median([number for number in whole if number]) <= (3.0 if shown else 10.0) * np.median(small):
+        return ""
+    return "," if sign == "." else "."
 
 
 def _decimal_sign(table: list[tuple[list[str], list[dict]]]) -> str:
@@ -404,8 +461,9 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         x_is_index = False
     # Rows without an x are no points of a spectrum.
     last = next(line for line in reversed(lines) if line.strip())
+    first = _fields(plain_signs(last), separator)[0]
     last_line_open = not text.endswith(("\n", "\r")) and (
-        _number(_fields(last, separator)[0], decimal_comma) is not None
+        _number(first, decimal_comma) is not None or bool(number_forms(_unquoted(first)))
     )
     keep = np.isfinite(x)
     if not keep.all():

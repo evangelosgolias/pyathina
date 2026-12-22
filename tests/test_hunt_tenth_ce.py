@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
+import h5py
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF
@@ -23,6 +25,7 @@ from PyQt6.QtWidgets import QDialog, QMessageBox
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     angle_period,
+    angles_wrap,
     average_stack,
     bin_stack,
     resample_stack,
@@ -34,7 +37,8 @@ from pyathina.image_operations import (
 from pyathina.app_alignment import SAVED_DRIFT_CORRECTIONS_METADATA_KEY
 from pyathina.app_subject_menus import SUBJECT_MENUS, Cmd, Sub
 from pyathina.chunks import combine_stacks, swap_z_and_t
-from pyathina.io import load_stacks_from_files
+from pyathina.drawing import LEGACY_SCALE_BAR_KEY, legacy_key_records
+from pyathina.io import load_stack_from_h5, load_stacks_from_files
 from pyathina.models import ImageStack
 from pyathina.workers import AlignmentWorker
 from pyathina.xpsprofile import photon_energy_from_metadata
@@ -435,6 +439,60 @@ class DriftOfAnglesTests(CommandCase):
         )
         self.assertNotIn("angles:", self.said())
 
+    def test_phases_far_from_the_wrap_are_interpolated(self) -> None:
+        # The phase of a thin object, within ±0.4 rad: its two images drifted
+        # by half a pixel differed more after Drift with nearest pixels than
+        # before it. As the same numbers without a unit.
+        rows, columns = np.mgrid[:48, :56]
+        spots = ((14, 12, 0.4), (30, 20, -0.35), (20, 38, 0.3), (38, 42, -0.4), (9, 27, 0.25), (35, 9, 0.2))
+        images = [
+            sum(
+                height * np.exp(-((rows - dy - row) ** 2 + (columns - dx - column) ** 2) / 18.0)
+                for row, column, height in spots
+            )
+            for dy, dx in ((0.0, 0.0), (0.5, 0.4))
+        ]
+        results = {}
+        for units in ("rad", ""):
+            made = []
+            for name, action in (
+                ("saved", self.window.processing.btn_apply_saved_drift.click), ("drift", self.window.processing.btn_align.click)
+            ):
+                item_id = self.add(image(np.stack(images), f"{name}_{units}", units))
+                self.show(item_id)
+                if name == "saved":
+                    self.saved_drift([np.eye(3), by_shift(-0.5, -0.4)], "correlation")
+                action()
+                self.assertTrue(self._wait_until(lambda: not self.window._alignment_running))
+                self.assertNotIn("angle", self.said())
+                made.append(np.array(self.window.experiment.get(item_id).stack.data))
+            results[units] = made
+        for with_unit, without in zip(results["rad"], results[""]):
+            np.testing.assert_array_equal(with_unit, without)
+            inside = with_unit[:, 3:-3, 3:-3]
+            # A seventh is left of linear interpolation, all of it of nearest pixels.
+            self.assertLess(np.std(inside[1] - inside[0]), 0.3 * np.std(images[1] - images[0]))
+
+    def test_which_maps_wrap(self) -> None:
+        def wraps(first: float, second: float, units: str, **options) -> bool:
+            values = np.full((3, 6, 8), float(first))
+            values[2, :, 4:] = second
+            return angles_wrap(image(values, "map", units, **options))
+
+        self.assertTrue(wraps(179, -179, "deg"))
+        self.assertTrue(wraps(3.0, -3.0, "rad"))
+        self.assertFalse(wraps(80, -80, "deg"))  # 160° apart, through 0°
+        self.assertTrue(wraps(80, -80, "deg", xmld=True))  # axes: 20° apart, through 90°
+        self.assertFalse(wraps(40, -40, "deg", xmld=True))
+        self.assertFalse(wraps(3.0, -3.0, ""))
+        self.assertFalse(wraps(np.nan, 1.0, "rad"))
+        self.assertFalse(wraps(0.0, 20.0, "rad"))  # an unwrapped phase
+        diagonal = np.zeros((6, 8))
+        diagonal[2, 3], diagonal[3, 4] = 100.0, -100.0
+        self.assertTrue(angles_wrap(image(diagonal, "diagonal", "deg")))
+        self.assertTrue(angles_wrap(image([[179.0, -179.0]], "row", "deg")))
+        self.assertFalse(angles_wrap(image([[179.0]], "point", "deg")))
+
     def test_drift_of_the_maps_themselves(self) -> None:
         # One chunk after the other, with All chunks.
         data = np.stack([vortex(*drift) for drift in self.DRIFT])
@@ -646,6 +704,26 @@ class ValuesOfTheLayersTests(CommandCase):
             self.of_layers(bin_stack(self.a_stack(), (2, 1, 1), source_name="A")), ([105.0, 125.0], [1.5, 3.5])
         )
 
+    def test_an_xps_profile_on_a_layer_without_any(self) -> None:
+        # It showed the photon energy of whichever layer was looked at before.
+        stack = self.add_layers(self.b_stack(), ImageStack(np.zeros((1, 6, 8)), name="plain"))
+        item_id = next(item.item_id for item in self.window.experiment.items() if item.stack is stack)
+        display = self.show(item_id)
+        display.viewer._set_line_roi_points(QPointF(1.0, 3.0), QPointF(6.0, 3.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_xps_profile(source_display=display)
+        hv = self.window.xps_profile_windows[item_id].spin_hv
+
+        def follows(layer: int, energy: float) -> None:
+            display.set_frame(layer)
+            self.assertTrue(self._wait_until(lambda: abs(hv.value() - energy) < 1e-9), (layer, hv.value()))
+
+        for layer, energy in ((1, 410.0), (2, 0.0), (0, 400.0), (2, 0.0), (1, 410.0)):
+            follows(layer, energy)
+        hv.setValue(500.0)  # typed: for every layer
+        for layer in (2, 0):
+            follows(layer, 500.0)
+
     def test_single_images(self) -> None:
         first = with_values("first", [100.0], [1.0], alone=True)
         second = with_values("second", [400.0], [1.0], alone=True)
@@ -654,6 +732,33 @@ class ValuesOfTheLayersTests(CommandCase):
         self.assertEqual(self.of_layers(both), ([100.0, 400.0], 1.0))
         alone = self.add_layers(first, ImageStack(np.zeros((1, 6, 8)), name="plain"))
         self.assertEqual(self.of_layers(alone), ([100.0, 100.0], 1.0))  # as before: nothing else is known
+
+    def test_an_hdf5_scan_that_was_stopped(self) -> None:
+        # Of six images planned four are in the file; so many layers it has
+        # since it is opened in part, and each its own photon energy.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "stopped.h5"
+            with h5py.File(path, "w") as file:
+                images = file.create_dataset("entry/data", (6, 8, 10), "f4", chunks=(1, 8, 10))
+                for layer in range(4):
+                    images[layer] = 1.0 + layer
+                file["entry/hv"] = 700.0 + 10.0 * np.arange(6)
+            stack = load_stack_from_h5(path, import_profile={
+                "data_path": "/entry/data", "metadata": [{"path": "/entry/hv", "label": "Photon Energy"}]
+            })
+        self.assertEqual(stack.n_images, 4)
+        self.assertEqual(self.of_layers(stack)[0], [700.0, 710.0, 720.0, 730.0])
+        self.assertNotIn("StackedData", stack.data_array.attrs)  # no names where the file has none
+
+    def test_a_row_of_an_array_for_each_layer(self) -> None:
+        # As a script leaves it; Binning along z stopped with "The truth value
+        # of an array with more than one element is ambiguous".
+        places = np.array([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
+        stack = ImageStack(np.zeros((4, 6, 8)), name="placed")
+        stack.data_array.attrs["Position"] = {"value": places, "units": "mm"}
+        same, unlike = bin_stack(stack, (2, 1, 1), source_name="placed").data_array.attrs["Position"]["value"]
+        np.testing.assert_array_equal(same, places[0])
+        np.testing.assert_array_equal(unlike, places[2:])
 
     def test_layers_that_are_others_now_have_none(self) -> None:
         a = self.a_stack(**self.DRIFT)
@@ -671,6 +776,44 @@ class ValuesOfTheLayersTests(CommandCase):
         for stack in (resample_stack(a, (4, 12, 16), source_name="A"), rotate_axes(a, "YXZ")):
             self.assertEqual(self.of_layers(stack), ([100.0, 110.0, 120.0, 130.0], [1.0, 2.0, 3.0, 4.0]))
 
+    def test_the_second_copy_of_an_hdf5_file(self) -> None:
+        # The import keeps the values an import profile names twice: under
+        # "h5_mapped_metadata" too, where they stayed as they were, and the
+        # XPS profile took them from there when the other had none.
+        def loaded(name: str, energies) -> ImageStack:
+            path = Path(self.folder) / name
+            with h5py.File(path, "w") as file:
+                file["entry/data"] = np.zeros((len(energies), 6, 8))
+                file["entry/hv"] = np.array(energies, dtype=float)
+            profile = {"data_path": "/entry/data", "metadata": [{"path": "/entry/hv", "label": "Photon Energy"}]}
+            return load_stack_from_h5(path, import_profile=profile)
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        first, other = loaded("a.h5", [100, 110, 120, 130]), loaded("b.h5", [500, 510, 520, 530])
+        # As after Save and Open: the two copies are two dictionaries.
+        opened = ImageStack.from_xarray(first.data_array.copy(deep=True), name="opened")
+        for key in ("h5_mapped_metadata", "user_metadata"):
+            opened.data_array.attrs[key] = deepcopy(first.data_array.attrs[key])
+        for a in (first, opened):
+            four = ImageStack.from_chunks([a] * 4, name="four")  # as many chunks as layers
+            for name, stack in (
+                ("resampled", resample_stack(a, (7, 6, 8), source_name="a")), ("turned", rotate_axes(a, "XZY")),
+                ("swapped", swap_z_and_t(four).chunk(0)), ("joined", combine_stacks([a, other], name="four").chunk(1)),
+            ):
+                self.assertEqual(self.of_layers(stack)[0], [None] * stack.n_images, name)
+            flipped = reverse_stack(a, source_name="a")
+            self.assertEqual(self.of_layers(flipped)[0], [130.0, 120.0, 110.0, 100.0])
+            self.assertEqual(self.of_layers(bin_stack(a, (2, 1, 1), source_name="a"))[0], [105.0, 125.0])
+            added = self.add_layers(a, other, ImageStack(np.zeros((1, 6, 8)), name="plain"))
+            energies = [100.0, 110.0, 120.0, 130.0, 500.0, 510.0, 520.0, 530.0, None]
+            self.assertEqual(self.of_layers(added)[0], energies)
+            for stack in (flipped, added):
+                attrs = stack.data_array.attrs
+                self.assertEqual(attrs["h5_mapped_metadata"], attrs["user_metadata"])
+        self.assertEqual(self.of_layers(first)[0], [100.0, 110.0, 120.0, 130.0])
+
     def test_rotate_axes_keeps_them_in_its_record(self) -> None:
         item_id = self.add(self.a_stack())
         self.show(item_id)
@@ -680,6 +823,35 @@ class ValuesOfTheLayersTests(CommandCase):
         archived = attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]["archived_source_layer_metadata"]
         self.assertEqual(archived["Camera Exposure"]["value"], [1.0, 2.0, 3.0, 4.0])
         self.assertEqual(archived["Photon Energy"]["value"], [100.0, 110.0, 120.0, 130.0])
+        # And only there: an XPS profile finds none for the layers of now.
+        turned = self.window.experiment.get(item_id).stack
+        self.assertEqual(self.of_layers(turned), ([None] * turned.n_images, None))
+
+    def test_flipped_after_x_and_y_were_exchanged(self) -> None:
+        # The layers stay, and their values go with them; not those of the
+        # record of Rotate Axes, which keeps the order of before.
+        self.show(item_id := self.add(self.a_stack()))
+        with patch("pyathina.app_image_operations.QInputDialog.getItem", return_value=("YXZ", True)):
+            self.window.rotate_active_axes()
+        self.window.flip_active_stack()
+        flipped = self.window.experiment.get(item_id).stack
+        self.assertEqual(self.of_layers(flipped), ([130.0, 120.0, 110.0, 100.0], [4.0, 3.0, 2.0, 1.0]))
+
+    def test_the_scale_bars_of_old_experiments_stay(self) -> None:
+        # As athina until 1.10 kept them: with a "value", but none measured.
+        def with_bar(name: str, length: float) -> ImageStack:
+            stack = ImageStack(np.zeros((1, 6, 8)), name=name)
+            stack.data_array.attrs[LEGACY_SCALE_BAR_KEY] = {
+                "value": length, "units": "px", "visible": True, "position": "bottom-right"
+            }
+            return stack
+
+        for stack in (
+            self.add_layers(with_bar("a", 2.0), with_bar("b", 5.0)),
+            combine_stacks([with_bar("a", 2.0), with_bar("b", 5.0)], name="four"),
+        ):
+            [bar] = legacy_key_records(stack.data_array.attrs)
+            self.assertEqual(bar["length"], 2.0)  # the first one's, as before
 
     def test_chunks_have_only_what_all_of_them_share(self) -> None:
         a, same = self.a_stack(**self.DRIFT), self.a_stack("same", **self.DRIFT)

@@ -102,10 +102,11 @@ Background
 
 Shirley and Tougaard backgrounds grow toward high binding energy, which the
 **Axis** tells. When the name of the axis does not say which energies it has
-(``Energy (eV)``), this window and **Background...** take the end of the curve
-with the higher background for the high binding energies, and binding energy
-when both ends are alike. Correct that under **Axis** here, and under
-**Energy axis** there.
+(``Energy (eV)``), this window takes binding energies, and says after a fit
+with such a background when it is higher at the low energies, as over kinetic
+or photon energies: choose them under **Axis** then. **Background...** takes
+the end of the curve with the higher background for the high binding energies,
+unless you choose under **Energy axis** there.
 
 XAS: edge steps and normalization
 ---------------------------------
@@ -152,8 +153,8 @@ A template keeps the components, their shapes, links and fixed values, and
 the background, so the next spectrum of the same level starts from them. Its
 energies are converted for a spectrum in another unit (keV for eV). It sets the
 **Axis** only where the curve's axis name does not say which energies it has;
-one made on a kinetic-energy axis is not applied to a spectrum in binding
-energy, nor the other way round.
+one made on an axis named (or set to) kinetic energy is not applied to a
+spectrum in binding energy, nor the other way round.
 
 Results
 -------
@@ -343,8 +344,10 @@ as separate spectra, each fitted in its own window. A saved fit whose
 window is still open is listed once, as the window has it now; when that
 window is closed, what was typed for it stays with the saved fit. A fit
 saved again from the same window, with another background say, is listed as
-it was saved last. The window follows the fits as they are run, saved,
-closed or removed.
+it was saved last; the fits of other lines of a survey spectrum, made one
+after the other in one window, are all listed, and a line that was fitted there
+again counts once. The window follows the fits as they are run, saved, closed
+or removed.
 
 One row per fitted line (a doublet's two lines are one row); the element
 and the level come from the name of the component ("Fe 2p3/2", "O 1s

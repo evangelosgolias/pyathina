@@ -38,6 +38,19 @@ class TextSpectraTests(unittest.TestCase):
                     self.assertEqual(spectrum.size, points)
                     self.assertEqual(import_remarks([spectrum]), remark)
 
+    def test_a_last_line_without_an_end_in_other_languages(self) -> None:
+        for lines in (
+            ("1.100,5;1.600", "1.100,6;1.650"),
+            ("1.100,5;1.600", "1.100,6;1.650", "1.100,7"),
+            ("\u22120,1196\t1,5", "\u22120,0997\t2,5"),
+            ("1\u00a0100,5\t1\u00a0600", "1\u00a0100,6\t1\u00a0650"),
+            ('"1,100.5","1,600"', '"1,100.6","1,650"'),
+        ):
+            with self.subTest(lines):
+                whole = "\n".join(lines)
+                self.assertTrue(read_text_spectra(self.file("s.csv", whole)).last_line_open)
+                self.assertFalse(read_text_spectra(self.file("s.csv", whole + "\n")).last_line_open)
+
     def setUp(self) -> None:
         self._folder = tempfile.TemporaryDirectory()
         self.folder = Path(self._folder.name)
@@ -102,10 +115,50 @@ class TextSpectraTests(unittest.TestCase):
         self.assertEqual(self.numbers("707.5\t889", "708.0\t1,600"), [[707.5, 708.0], [889.0, 1600.0]])
         # 1.234,5 says it too, with whole energies.
         self.assertEqual(self.numbers("707;1.234,5", "708;1.600"), [[707.0, 708.0], [1234.5, 1600.0]])
+        # Beside 889 it is no 1.6, also where no number has a decimal sign.
+        self.assertEqual(self.numbers("707;889", "708;1.600"), [[707.0, 708.0], [889.0, 1600.0]])
+        self.assertEqual(self.numbers("707;889", "708;1,600"), [[707.0, 708.0], [889.0, 1600.0]])
         # Nothing says it, or both are there: the sign is the decimal one.
-        self.assertEqual(self.numbers("707;889", "708;1.600"), [[707.0, 708.0], [889.0, 1.6]])
-        self.assertEqual(self.numbers("707;889", "708;1,600"), [[707.0, 708.0], [889.0, 1.6]])
+        self.assertEqual(self.numbers("707;1", "708;1.125", "709;2"), [[707.0, 708.0, 709.0], [1.0, 1.125, 2.0]])
+        self.assertEqual(self.numbers("707;1600", "708;1.600"), [[707.0, 708.0], [1600.0, 1.6]])
+        self.assertEqual(self.numbers("707;1.600", "708;1.650"), [[707.0, 708.0], [1.6, 1.65]])
         self.assertEqual(self.numbers("707.5;0,25", "708.0;1,600"), [[707.5, 708.0], [0.25, 1.6]])
+
+    def test_the_text_of_an_instrument_beside_numbers_in_the_computers_language(self) -> None:
+        # A monochromator answers 700.100; the program writes its own numbers
+        # as a German or Swedish computer has them.
+        for text in ("700.100\t1,950E-09\n700.200\t1,144E-09\n", "700.100;300,85\n700.200;300,59\n"):
+            with self.subTest(text):
+                (spectrum,) = load_text_spectra(self.file("log.txt", text))
+                self.assertEqual(spectrum.x.values.tolist(), [700.1, 700.2])
+                self.assertEqual(
+                    import_remarks([spectrum]), "; log.txt: 700.100 was read as 700.1, not 700100: "
+                    "its column does not tell, others have a decimal comma",
+                )
+
+    def test_a_number_with_both_signs_tells_for_the_other_columns(self) -> None:
+        # 1,009.5 shows how the program writes thousands: 5,964 is no 5.964.
+        for lines, last in (
+            (("1,009.5\t5,964", "1,010\t4,776"), [5964.0, 4776.0]),
+            (("0,5;1.725,927;2.930", "0,6;1.033,166;5.083"), [2930.0, 5083.0]),
+            (("7,5;1.234.567;1.600", "8,5;2.234.567;1.650"), [1600.0, 1650.0]),
+            (("0.5;1,009.5;1.125", "0.6;1,010.5;1.250"), [1.125, 1.25]),  # its decimal sign
+            (("0.5;1,009.5;1600", "0.6;1,010.5;1,650"), [1600.0, 1.65]),  # not parted here
+        ):
+            with self.subTest(lines):
+                self.assertEqual(self.numbers(*lines)[-1], last)
+
+    def test_an_instrument_that_leaves_out_zeros_at_the_end(self) -> None:
+        # 700 beside 700.625 is no 700625, whatever sign the other columns have.
+        for lines, x in (
+            (("700\t1,950E-09", "700.625\t1,144E-09"), [700.0, 700.625]),
+            (("100;0,25", "133.333;0,5", "166.667;0,75", "200;1,25"), [100.0, 133.333, 166.667, 200.0]),
+            (("1\t700.5", "1,001\t700.6", "1,002\t700.7"), [1.0, 1.001, 1.002]),
+        ):
+            with self.subTest(lines):
+                self.assertEqual(self.numbers(*lines)[0], x)
+        # Beside another sign 978 still tells that 1.050 is 1050.
+        self.assertEqual(self.numbers("0,5;978", "1,5;1.050"), [[0.5, 1.5], [978.0, 1050.0]])
 
     def test_a_number_in_doubt_is_decided_by_its_own_table(self) -> None:
         # Beamline programs write a dwell time as the computer's language has
@@ -128,11 +181,10 @@ class TextSpectraTests(unittest.TestCase):
 
     def test_a_number_that_others_decided_is_said(self) -> None:
         for text, value, said in (
-            ("708,0;1.600\n708,5;950\n", 1600.0,
-             "; s.txt: 1.600 was read as 1600, as others of its numbers have a decimal comma"),
-            ("708.0\t1,600\n708.5\t950\n", 1600.0,
-             "; s.txt: 1,600 was read as 1600, as others of its numbers have a decimal point"),
-            ("708;1.600\n709;950\n", 1.6, ""),  # nothing in the file says 1600
+            ("708,0;1.600\n708,5;950\n", 1600.0, "; s.txt: 1.600 was read as 1600, not 1.6"),
+            ("708.0\t1,600\n708.5\t950\n", 1600.0, "; s.txt: 1,600 was read as 1600, not 1.6"),
+            ("708;1.600\n709;950\n", 1600.0, "; s.txt: 1.600 was read as 1600, not 1.6"),
+            ("708;1.600\n709;1.650\n", 1.6, ""),
             ("708,0;1.600,5\n708,5;950\n", 1600.5, ""),  # no doubt
             ("708,0;1 600\n708,5;950\n", 1600.0, ""),
         ):
@@ -165,6 +217,8 @@ class TextSpectraTests(unittest.TestCase):
                                      f"708,5{separator}12{space}345{space}678,5"),
                         [[707.5, 708.0, 708.5], [950.5, -1600.25, 12345678.5]],
                     )
+        # An empty cell behind the tab.
+        self.assertEqual(self.numbers("999,5\t5", "1 000,5\t", "1 001,5\t6")[0], [999.5, 1000.5, 1001.5])
         # No row below 1000: beside a tab, 050 is no number of its own.
         self.assertEqual(self.numbers("707,5\t1 050,5", "708,0\t1 060,5"), [[707.5, 708.0], [1050.5, 1060.5]])
         self.assertEqual(self.numbers("707,5\t1\u00a0650,5", "708,0\t1\u00a0660,5"), [[707.5, 708.0], [1650.5, 1660.5]])
@@ -174,6 +228,10 @@ class TextSpectraTests(unittest.TestCase):
         self.assertEqual(self.numbers("700 120 130", "701 140 150"), [[700.0, 701.0], [120.0, 140.0], [130.0, 150.0]])
         self.assertEqual(self.numbers("1 700.5\t0.1", "2 701.0\t0.2"), [[1.0, 2.0], [700.5, 701.0], [0.1, 0.2]])
         self.assertEqual(self.numbers("1.5\u00a0600", "2.5\u00a0700"), [[1.5, 2.5], [600.0, 700.0]])
+        self.assertEqual(self.numbers("100 050 7.5\t", "101 060 8.5\t"), [[100.0, 101.0], [50.0, 60.0], [7.5, 8.5]])
+        self.assertEqual(self.numbers("100 500.3\t", "101 612.5\t"), [[100.0, 101.0], [500.3, 612.5]])
+        self.assertEqual(self.numbers("E\tI\t", "100 500.3\t", "101 612.5\t"), [[100.0, 101.0], [500.3, 612.5]])
+        self.assertEqual(self.numbers("700.500,160\t", "701.000,165\t"), [[700.5, 701.0], [160.0, 165.0]])
         # Two regions of one file, with other numbers of columns.
         self.assertEqual(self.numbers("700 120", "701 130", "700 120 300", "701 130 310", "702 140 320")[0],
                          [700.0, 701.0, 702.0])
@@ -231,6 +289,17 @@ class TextSpectraTests(unittest.TestCase):
         self.assertEqual(Path(record["file"]).name, "xas.csv")
         single = load_text_spectra(self.file("only.txt", "1 2\n3 4\n"))
         self.assertEqual([array.name for array in single], ["only"])
+
+    def test_a_lone_number_above_or_below_a_comma_file(self) -> None:
+        # The number of points on top: 700.500,1600 was one number, 700500.16,
+        # and the whole lines had a row more than the two columns.
+        rows = ("700.500,1600", "701.000,1650", "701.500,950")
+        for lines in (("3", *rows), (*rows, "0"), ("Fe L", "3", *rows)):
+            with self.subTest(lines):
+                self.assertEqual(self.numbers(*lines), [[700.5, 701.0, 701.5], [1600.0, 1650.0, 950.0]])
+        self.assertEqual(self.numbers("2", "700,500.5", "701,612.25"), [[700.0, 701.0], [500.5, 612.25]])
+        self.assertEqual(self.numbers("2", "123,456,789", "124,457,790"), [[123.0, 124.0], [456.0, 457.0], [789.0, 790.0]])
+        self.assertEqual(self.numbers('"1.234,5"', '"950,0"'), [[0.0, 1.0], [1234.5, 950.0]])
 
     def names(self, *columns: str) -> list[str]:
         cells = "\t".join("1" for _column in columns)

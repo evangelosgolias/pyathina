@@ -36,6 +36,7 @@ from pyathina import (
     app_loading,
     diagnostics,
     moment_maps,
+    number_boxes,
     project_io,
     stxm_fit,
     sum_rules,
@@ -302,7 +303,19 @@ class NameTypedInItsRowTests(BackgroundCase):
         QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Escape)
         self.assertTrue(self._wait_until(lambda: self.row(second) is not None))
         self.assertEqual(self.window.experiment.get(first).name, "first")
-        self.assertEqual(self.window.workspace.selected_item_ids(), [second])
+        self.assertEqual(self.window.workspace.selected_item_ids(), [first])
+
+    def test_a_command_is_about_the_row_that_was_open(self) -> None:
+        # Nothing typed in it yet, and a load had ended meanwhile: ⌘D copied,
+        # and Remove asked about, what was loaded, not the row shown selected.
+        first = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 5)), name="first"))
+        self.start_typing(first)
+        self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 5)), name="loaded"))
+        self.assertEqual(self.window.workspace.selected_item_ids(), [first])
+        self.window.run_menu_command("browser_duplicate")
+        self.assertEqual(
+            [item.name for item in self.window.experiment.items()], ["first", "loaded", "first_0"]
+        )
 
     def test_the_dataset_is_gone_when_its_name_is_typed(self) -> None:
         first = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 5)), name="first"))
@@ -343,6 +356,39 @@ class NameTypedInItsRowTests(BackgroundCase):
             self.window.rename_experiment_item(first, "first")
         self.assertEqual(self.commands, ["browser_duplicate"])
         self.assertEqual(self.tree.topLevelItem(0).childCount(), 2)
+
+    def test_the_menu_of_the_field_belongs_to_it(self) -> None:
+        # Right click > Paste, in the row and in a cell of Edit data: the
+        # press on the menu closed the field, and nothing was pasted.
+        first = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 5)), name="first"))
+        self.start_typing(first)
+        field = QApplication.focusWidget()
+        # (As a press on them is told: shown offscreen, a menu takes the focus.)
+        for pressed in (field.createStandardContextMenu(), self.window.menuBar()):
+            self.assertTrue(number_boxes.take_typed(pressed))
+            self.assertIs(self.tree.row_being_named(), self.row(first))
+        field.insert("pasted")
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.assertTrue(self._wait_until(lambda: self.window.experiment.get(first).name == "pasted"))
+
+    def test_undo_in_the_edit_menu_is_of_the_name(self) -> None:
+        # The name was stored as the menu opened, and "Undo Typing" moved a
+        # dataset back into the folder it had come from.
+        experiment = self.window.experiment
+        folder = experiment.create_folder("F").folder_id
+        first, moved = (
+            self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 5)), name=name))
+            for name in ("first", "moved")
+        )
+        self.tree.dataset_dropped.emit([moved], folder)
+        self.start_typing(first)
+        self.type("wrong")
+        self.window.edit_menu.aboutToShow.emit()
+        self.assertEqual(self.window.action_undo.text(), "Undo Typing")
+        self.window.action_undo.trigger()
+        self.assertEqual(QApplication.focusWidget().text(), "first")
+        self.assertEqual(experiment.get(first).name, "first")
+        self.assertEqual(experiment.get(moved).parent_id, folder)
 
     def test_another_active_image_does_not_touch_the_name(self) -> None:
         first = self.window.add_stack_to_experiment(ImageStack(np.ones((1, 4, 5)), name="first"))
@@ -1238,6 +1284,12 @@ class KernelBusyTests(unittest.TestCase):
                 client.wait_for_ready(timeout=20)
                 self.assertTrue(until(lambda: not controller.busy))
                 controller._kernel.shell.user_ns["gate"] = gate
+                # With "await": athina asked about it for ever after its end.
+                client.execute("import asyncio\nwhile not gate.is_set():\n    await asyncio.sleep(0.001)")
+                self.assertTrue(until(lambda: controller.busy))
+                gate.set()
+                self.assertTrue(until(lambda: not controller.busy))
+                gate.clear()
                 client.execute("gate.wait(20); 1/0")
                 self.assertTrue(until(lambda: controller.busy))
                 # A cell that hangs does not hold up a quit for long.

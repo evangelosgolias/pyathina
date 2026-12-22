@@ -431,6 +431,7 @@ class JupyterKernelController:
         self._kernel = None
         self._problem: BaseException | None = None
         self._in_cell = False  # set in the kernel's thread
+        self._cell_task = None
 
     @property
     def busy(self) -> bool:
@@ -438,10 +439,21 @@ class JupyterKernelController:
         return self._in_cell and self._thread is not None and self._thread.is_alive()
 
     def _cell_begins(self) -> None:
-        self._in_cell = True
+        import asyncio
 
-    def _cell_ended(self) -> None:
+        self._in_cell = True
+        # A cell with "await" runs as a task of its own, and ipykernel, not
+        # in the main thread here, never says that it has ended.
+        with suppress(RuntimeError):  # no event loop
+            self._cell_task = asyncio.current_task()
+        if self._cell_task is not None:
+            self._cell_task.add_done_callback(self._cell_ended)
+
+    def _cell_ended(self, *_task) -> None:
         self._in_cell = False
+        if self._cell_task is not None:  # (the kernel's own task goes on)
+            self._cell_task.remove_done_callback(self._cell_ended)
+            self._cell_task = None
 
     @staticmethod
     def available() -> bool:

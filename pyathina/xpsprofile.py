@@ -171,6 +171,8 @@ def metadata_number(
         if not isinstance(current, dict):
             continue
         for key, value in current.items():
+            if key == "archived_source_layer_metadata":
+                continue  # in the record of Rotate Axes: of the layers before it
             if str(key).casefold() in wanted:
                 number = _numeric_metadata_value(value, layer)
                 if number is not None:

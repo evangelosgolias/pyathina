@@ -90,29 +90,36 @@ def ev_per_unit(label: str) -> float:
     return ev_in(unit) or 1.0
 
 
-def assumed_axis_kind(label: str, x, y) -> str:
-    """:func:`energy_axis_kind` of a spectrum, "binding" or "kinetic" by its
-    background where the name does not say: electrons that lost energy raise
-    it on the low side of a line in kinetic energy, the high side in binding
-    energy. "binding" where the two ends are alike, where the curve dips
-    below both, as an absorption edge in transmission does, and on an axis
-    of another quantity (a distance)."""
-    kind, unit = energy_axis_kind(label), axis_unit(label).strip()
-    if kind is not None:
-        return kind
-    if not (no_unit(unit) or unit == "V" or ev_in(unit)):
-        return "binding"
+def unnamed_energies(label: str) -> bool:
+    """Whether an axis can have energies, and its name does not say which:
+    "Energy (eV)", or "x"."""
+    unit = axis_unit(label).strip()
+    return energy_axis_kind(label) is None and bool(no_unit(unit) or unit == "V" or ev_in(unit))
+
+
+def background_rise(x, y) -> tuple[float, float]:
+    """How much higher a curve is at its high end than at its low end (of
+    each, a twentieth of its points), and the standard error of that."""
     x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
     known = np.isfinite(x) & np.isfinite(y)
     values = y[known][np.argsort(x[known], kind="stable")]
     count = max(3, values.size // 20)
     if values.size < 2 * count:
-        return "binding"
+        return 0.0, 0.0
     low, high = values[:count], values[-count:]
-    span = float(np.ptp(values))
-    noise = math.hypot(low.std(), high.std()) / math.sqrt(count)  # of the two means
-    higher = low.mean() - high.mean() > max(3.0 * noise, 0.01 * span)
-    return "kinetic" if higher and high.mean() - values.min() < 0.25 * span else "binding"
+    return float(high.mean() - low.mean()), math.hypot(low.std(), high.std()) / math.sqrt(count)
+
+
+def kinetic_by_background(label: str, x, y) -> bool:
+    """Whether Background… takes an axis for kinetic energies where its
+    **Energy axis** is Automatic: by the name (every axis but one of binding
+    energies), or, where that does not say, by the spectrum: electrons that
+    lost energy raise the background on the low side of a line in kinetic
+    energy, and on the high side in binding energy. (Not for Peak fitting,
+    which has XAS too: the yield of a thin film falls with the photon energy.)"""
+    if unnamed_energies(label):
+        return background_rise(x, y)[0] <= 0.0
+    return energy_axis_kind(label) != "binding"
 
 
 def reference_energy(element: str, line: str) -> float | None:

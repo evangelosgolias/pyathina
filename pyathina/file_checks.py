@@ -37,6 +37,17 @@ def write_protected(path: str | Path) -> bool:
     return bool(locked) or not info.st_mode & stat.S_IWUSR
 
 
+def can_make(path: str | Path) -> bool:
+    """Whether a file can be made at ``path``, where none is; an empty one is
+    left there. Not in a folder where files may be changed but none made: tried,
+    since os.access says yes to every folder on Windows."""
+    try:
+        with open(path, "xb"):
+            return True
+    except PermissionError:
+        return False
+
+
 def whole_path(path: str | Path) -> Path:
     """The path from the root, its links followed where they can be."""
     path = Path(os.path.expanduser(path))

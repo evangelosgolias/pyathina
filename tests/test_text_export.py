@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import json
 import re
 import tempfile
@@ -14,6 +15,7 @@ import xarray as xr
 from PIL import Image
 
 from pyathina.experiment import Experiment
+from pyathina.figure_export import write_whole
 from pyathina.image_export import export_image_item
 from pyathina.io import load_stack_auto, load_stack_from_tiff
 from pyathina.models import ImageStack
@@ -23,6 +25,51 @@ from pyathina.tiff_export import export_image_item_tiff
 
 
 class TextExportTests(unittest.TestCase):
+    def test_a_write_protected_export_is_not_replaced(self) -> None:
+        # Written beside it and put in its place, a new picture passed over
+        # the protection; and an error named the hidden file beside it.
+        item = Experiment().add_stack(ImageStack(np.ones((2, 20, 30), np.float32), name="a"))
+        with tempfile.TemporaryDirectory() as directory:
+            for name, format_name in (("export.tif", "TIFF"), ("export.png", "PNG")):
+                path = Path(directory) / name
+                path.write_bytes(b"the final figure")
+                path.chmod(0o444)
+                try:
+                    if os.access(path, os.W_OK):
+                        self.skipTest("this user may write every file")
+                    with self.subTest(name), self.assertRaises(PermissionError) as raised:
+                        export_image_item(item, path, format_name=format_name, scope="image")
+                    self.assertEqual(Path(raised.exception.filename), path)
+                    self.assertEqual(path.read_bytes(), b"the final figure")
+                finally:
+                    path.chmod(0o644)  # (Windows deletes no read-only file)
+            missing = Path(directory) / "no folder" / "a.tif"
+            with self.assertRaises(FileNotFoundError) as raised:
+                export_image_item_tiff(item, missing)
+            self.assertEqual(Path(raised.exception.filename), missing)
+
+    def test_an_export_in_a_folder_that_takes_no_new_file(self) -> None:
+        # A share where files may be changed but none made: 1.50 wrote over
+        # its own export there.
+        item = Experiment().add_stack(ImageStack(np.ones((2, 20, 30), np.float32), name="a"))
+        allowed = os.access
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            earlier = [folder / name for name in ("export.tif", "figure.png")]
+            for path in earlier:
+                path.write_bytes(b"earlier")
+            folder.chmod(0o555)  # (Windows, and root, make files there all the same)
+            try:
+                # Windows says yes for every folder.
+                with patch("os.access", lambda path, mode: os.path.isdir(path) or allowed(path, mode)):
+                    export_image_item_tiff(item, earlier[0])
+                    write_whole(earlier[1], b"a new figure")
+            finally:
+                folder.chmod(0o755)
+            np.testing.assert_array_equal(tifffile.imread(earlier[0]), item.stack.data)
+            self.assertEqual(earlier[1].read_bytes(), b"a new figure")
+            self.assertEqual(sorted(folder.iterdir()), earlier)
+
     def test_a_disk_that_fills_up_leaves_the_earlier_export(self) -> None:
         # The file was written straight over the earlier one, which was gone.
         item = Experiment().add_stack(ImageStack(np.ones((2, 20, 30), np.float32), name="a"))

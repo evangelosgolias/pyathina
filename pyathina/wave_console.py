@@ -1188,6 +1188,14 @@ class WaveConsole(code.InteractiveConsole):
     def _undo(self, transaction: list[tuple]) -> None:
         session = self.session
         kept: list[str] = []  # changed by a menu or window since: left alone
+        changed = {entry[1] for entry in transaction if entry[0] == "replace"}
+
+        def back(item: ExperimentItem) -> None:
+            """Killed by the line that changed it before: it is as the
+            console left it, and that change is taken back next."""
+            if item.item_id in changed:
+                self._known[item.item_id] = item.change_signature()
+
         for entry in reversed(transaction):
             kind = entry[0]
             if kind in ("replace", "add"):
@@ -1235,7 +1243,7 @@ class WaveConsole(code.InteractiveConsole):
                 if self.experiment.get(entry[1]) is not None:
                     session.remove(entry[1])
             elif kind == "remove":
-                session.restore(entry[1])
+                back(session.restore(entry[1]))
             elif kind == "rename":
                 _, item_id, old = entry
                 if self.experiment.get(item_id) is not None:
@@ -1265,6 +1273,7 @@ class WaveConsole(code.InteractiveConsole):
                 for removed in reversed(items):
                     if self.experiment.get(removed.item_id) is None:
                         self.experiment.insert_item(removed)
+                        back(removed)
                 if self.experiment.get_folder(current) is not None:
                     self.experiment.set_current_folder(current)
                 session._notify_changed(None)
