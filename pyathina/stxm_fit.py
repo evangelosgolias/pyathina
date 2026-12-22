@@ -41,9 +41,10 @@ from typing import Callable
 import numpy as np
 import xarray as xr
 
-from pyathina.formatting import plain_digits
+from pyathina.formatting import name_part
 from pyathina.models import ImageStack
 from pyathina.stxm import STXM_METADATA_KEY
+from pyathina.text_spectra import WRITTEN_OUT, find_columns, plain_signs, read_lines
 
 REFERENCE_FIT_KIND = "reference fit"
 REFERENCE_KINDS = {
@@ -160,13 +161,15 @@ def _clean_spectrum(energies, values) -> tuple[np.ndarray, np.ndarray]:
     return unique, y
 
 
-def _two_numbers(line: str) -> tuple[float, float] | None:
-    """The first two numbers of a line, or None. Between them spaces, tabs,
-    commas or semicolons; with spaces, tabs or semicolons the numbers may
-    have a decimal comma (``700,5;0,12``, as spreadsheets in many
+def _two_numbers(line: str, cells: list[str]) -> tuple[float, float] | None:
+    """The first two numbers of a line, or None: of its ``cells``, where the
+    columns of the file are known, or else by itself. Between them spaces,
+    tabs, commas or semicolons; with spaces, tabs or semicolons the numbers
+    may have a decimal comma (``700,5;0,12``, as spreadsheets in many
     countries save them)."""
-    line = line.strip()
+    line = plain_signs(line).strip()
     for parts in (
+        [cell.strip("\"'").replace(",", ".") for cell in cells if cell],
         [part.replace(",", ".") for part in re.split(r"[\s;]+", line) if part],
         [part for part in re.split(r"[\s,;]+", line) if part],
     ):
@@ -179,15 +182,19 @@ def read_reference_file(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     """The energies and values of a reference spectrum in a text file: the
     first two numbers of each line (``_two_numbers``); lines that do not
     start with two numbers (titles, column names, comments) are left out.
-    ValueError when there are not two such lines."""
+    Whether 1.600 is 1.6 or 1600 is for the whole file to say
+    (text_spectra.find_columns). ValueError when there are not two such
+    lines."""
     path = Path(path)
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        raise ValueError(f"{path.name}: {exc.strerror or exc}") from exc
+    lines = read_lines(path)
+    found = find_columns(lines)
     energies, values = [], []
-    for line in text.splitlines():
-        numbers = _two_numbers(line)
+    for index, line in enumerate(lines):
+        cells = []
+        # (Not by commas without quotes: here they can be decimal commas.)
+        if found and ('"' in line or (found.separator != "," and WRITTEN_OUT.search(line))):
+            cells = found.cells[index]
+        numbers = _two_numbers(line, cells)
         if numbers is not None:
             energies.append(numbers[0])
             values.append(numbers[1])
@@ -393,7 +400,7 @@ def _map_names(fit: ReferenceFit) -> list[str]:
 
 
 def _map_name(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(name)).strip("_") or "reference"
+    return name_part(name) or "reference"
 
 
 def reference_fit_stacks(

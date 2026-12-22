@@ -48,7 +48,9 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.experiment import ExperimentItem
+from pyathina.formatting import composed
 from pyathina.igor_runtime import SYMBOLS, _quote_name
+from pyathina.plain_text import html_text, plain_label
 from pyathina.theme import set_button_role, set_label_role
 
 # Igor's number types, as the dialogs offer them: (text, flags).
@@ -191,7 +193,7 @@ class WaveList(QWidget):
     def refresh(self, *_args) -> None:
         chosen = {item.item_id for item in self.items()}
         folder = self.cmb_folder.currentData()
-        text = self.edit_filter.text().strip().casefold()
+        text = composed(self.edit_filter.text()).strip().casefold()
         self.list.blockSignals(True)
         self.list.clear()
         for item in self.context.experiment.items(folder):
@@ -254,7 +256,7 @@ class WaveCommandDialog(QDialog):
         self.preview.setFixedHeight(64)
         self.preview.setAccessibleName("Command")
         layout.addWidget(self.preview)
-        self.lbl_error = QLabel()
+        self.lbl_error = plain_label()
         self.lbl_error.setWordWrap(True)
         set_label_role(self.lbl_error, "warning")
         self.lbl_error.hide()
@@ -370,7 +372,7 @@ class MakeWavesDialog(WaveCommandDialog):
     def build(self, form: QWidget) -> None:
         layout = QVBoxLayout(form)
         folder = self.context.runtime.folder_text(self.context.runtime.current_folder())
-        heading = QLabel(f"<b>Names</b> · in {folder} (the current data folder)")
+        heading = QLabel(f"<b>Names</b> · in {html_text(folder)} (the current data folder)")
         layout.addWidget(heading)
         grid = QGridLayout()
         self.names = []
@@ -1004,7 +1006,7 @@ class ComposeExpressionDialog(WaveCommandDialog):
         self.btn_test.setToolTip("Calculate the result without storing it")
         row.addWidget(self.btn_test)
         layout.addLayout(row)
-        self.lbl_test = QLabel()
+        self.lbl_test = plain_label()
         self.lbl_test.setWordWrap(True)
         set_label_role(self.lbl_test, "hint")
         layout.addWidget(self.lbl_test)

@@ -33,6 +33,7 @@ from pyathina.drawing import (
     normalize_style,
 )
 from pyathina.icons import set_icon
+from pyathina.plain_text import plain_label
 from pyathina.theme import set_button_role, set_label_role, set_themed_style, tokens
 
 TOOL_BUTTONS = (
@@ -126,7 +127,7 @@ class DrawingPalette(QWidget):
         return button
 
     def _build_controls(self) -> None:
-        self.lbl_target = QLabel()
+        self.lbl_target = plain_label()
         set_label_role(self.lbl_target, "hint")
         # Its style is set again when the appearance changes: the dash
         # pictures, drawn in the text color, follow then.

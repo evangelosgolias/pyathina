@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 from pyathina.image_operations import ANGLE_UNITS
 from pyathina.k_conversion import ENERGY_KINDS, KSettings, k_extent
 from pyathina.models import ImageStack
+from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
 from pyathina.theme import tokens
 
@@ -107,14 +108,14 @@ class KConversionDialog(QDialog):
         self.lbl_second_axis = QLabel("Its axis")
         form.addRow(self.lbl_second_axis, self.second_row)
         form.addRow("Points along k", row(self.spin_points))
-        self.lbl_result = QLabel("")
+        self.lbl_result = plain_label("")
         form.addRow("Result", self.lbl_result)
         # What the conversion reads and gives: a wrong axis or unit shows here.
-        self.lbl_reads = QLabel("")
+        self.lbl_reads = plain_label("")
         self.lbl_reads.setWordWrap(True)
         self.lbl_reads.setMinimumHeight(self.lbl_reads.fontMetrics().lineSpacing() * 3 + 4)
         form.addRow("It reads", self.lbl_reads)
-        self.note = QLabel("")
+        self.note = plain_label("")
         self.note.setWordWrap(True)
         self.note.setMinimumHeight(self.note.fontMetrics().lineSpacing() * 4 + 4)
         self.note.setStyleSheet(f"color: {tokens().muted};")

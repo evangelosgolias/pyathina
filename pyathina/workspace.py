@@ -71,6 +71,7 @@ from pyathina.experiment import (
     data_nbytes,
 )
 from pyathina.analysis import get_analysis_metadata
+from pyathina.formatting import composed
 from pyathina.data_browser_menu import (
     show_shortcut_hint,
     DataBrowserMenuAction,
@@ -168,6 +169,7 @@ from pyathina.panel_windows import (  # noqa: F401 (re-exported)
     OneDOperationsWindow,
     ProcessingWindow,
 )
+from pyathina.plain_text import plain_label
 from pyathina.stack_display import (  # noqa: F401 (re-exported)
     CLOSE_AND_REMOVE_SHORTCUT,
     LAUNCH_MAX_ELONGATION,
@@ -619,7 +621,7 @@ class WorkspaceDock(QWidget):
         status_row = QHBoxLayout()
         self.current_folder_dot = QLabel()
         self.current_folder_dot.setFixedWidth(18)
-        self.current_folder_status = QLabel("Current data folder: root")
+        self.current_folder_status = plain_label("Current data folder: root")
         self.current_folder_status.setWordWrap(True)
         set_label_role(self.current_folder_status, "heading")
         status_row.addWidget(self.current_folder_dot)
@@ -661,7 +663,7 @@ class WorkspaceDock(QWidget):
         self.thumbnail = ThumbnailLabel()
         self.thumbnail.clear_preview("Select a dataset for a preview")
         set_themed_style(self.thumbnail, "thumbnail")
-        self.preview_details = QLabel("")
+        self.preview_details = plain_label("")
         self.preview_details.setWordWrap(True)
         preview_tab = QWidget()
         preview_layout = QVBoxLayout(preview_tab)
@@ -1380,7 +1382,7 @@ class WorkspaceDock(QWidget):
         self.data_tree.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _apply_tree_filter(self, *_args) -> None:
-        text = self.edit_tree_filter.text().strip().casefold()
+        text = composed(self.edit_tree_filter.text()).strip().casefold()
 
         def visit(tree_item: QTreeWidgetItem) -> bool:
             node_type = tree_item.data(0, Qt.ItemDataRole.UserRole + 1)

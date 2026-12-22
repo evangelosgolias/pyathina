@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.plain_text import plain_label
 from pyathina.theme import ROLE_PROPERTY, set_button_role, set_label_role
 from pyathina.qt_signals import signals_blocked
 from pyathina.ui_features import wrap_without_widening
@@ -79,7 +80,7 @@ class SpacesPanel(QMainWindow):
         self.list_spaces.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
-        self.lbl_window = wrap_without_widening(QLabel("Top window: none"))
+        self.lbl_window = wrap_without_widening(plain_label("Top window: none"))
         help_text = QLabel(
             "Click: select space\n"
             "Shift+click: move top window to space\n"

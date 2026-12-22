@@ -5,7 +5,6 @@ the curve. MainWindow takes these methods from :class:`ProfileResultsMixin`.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from copy import deepcopy
 from functools import partial
@@ -23,7 +22,7 @@ from pyathina.analysis import (
 )
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.experiment import ExperimentItem
-from pyathina.formatting import plain_digits
+from pyathina.formatting import name_part
 from pyathina.kept_curve import ValuesThen
 from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
 from pyathina.profileoverview import SavedProfilesOverviewWindow
@@ -73,7 +72,7 @@ class ProfileResultsMixin:
         result_metadata["operation_source"] = "live_profile_window"
         metadata["result"] = result_metadata
 
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(result_name)).strip("_")
+        safe_name = name_part(result_name)
         safe_name = safe_name or "operation"
         if profile_type == "line":
             profile = line_profile_data_array(
@@ -313,7 +312,7 @@ class ProfileResultsMixin:
 
         axis_name = item.profile.dims[0]
         axis_attrs = dict(item.profile.coords[axis_name].attrs)
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(result_name)).strip("_")
+        safe_name = name_part(result_name)
         safe_name = safe_name or "operation"
         analysis_type = str(metadata.get("analysis_type", item.kind))
         if analysis_type in {"z_profile", "t_profile"} or item.kind.casefold().startswith("z"):
@@ -404,7 +403,7 @@ class ProfileResultsMixin:
             attrs=attrs,
             name=source.name,
         )
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(result_name)).strip("_")
+        safe_name = name_part(result_name)
         return self._save_line_analysis(
             profile,
             name=f"{item.name}_{safe_name or 'operation'}",

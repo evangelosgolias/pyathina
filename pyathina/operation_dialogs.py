@@ -32,8 +32,9 @@ from PyQt6.QtWidgets import (
 
 from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import angle_period, is_angle_map, is_xmld_k2_map, period_text
-from pyathina.formatting import compact_number
+from pyathina.formatting import compact_number, plain_number
 from pyathina.models import ImageStack
+from pyathina.plain_text import plain_label
 from pyathina.preferences import Preferences
 from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
@@ -221,9 +222,9 @@ class DatasetScalingDialog(QDialog):
         return max(0, int(self._rows[axis]["size"]) - 1)
 
     def _axis_numeric_value(self, axis: str, key: str) -> float:
-        text = self._line_edit(self._rows[axis], key).text().strip()
+        text = self._line_edit(self._rows[axis], key).text()
         try:
-            value = float(text)
+            value = float(plain_number(text))
         except ValueError as exc:
             raise ValueError(
                 f"{axis.upper()} axis {key} must be numeric."
@@ -939,7 +940,7 @@ class CombineChunksDialog(QDialog):
         self.setWindowTitle("Combine into 4D")
         layout = QVBoxLayout(self)
         shown = ", ".join((shown or names)[:6]) + ("…" if len(names) > 6 else "")
-        intro = QLabel(
+        intro = plain_label(
             f"{len(names)} stacks become the chunks of one 4D dataset, in "
             f"this order: {shown}."
         )
@@ -1097,7 +1098,7 @@ class XMLDFitDialog(QDialog):
         self.edit_angle_list.setCursorPosition(0)  # shows the first angles
         self.edit_angle_list.setToolTip(
             f"One angle per layer ({self._layer_count}), in degrees, separated "
-            "by commas"
+            "by commas, or by semicolons when they have decimal commas"
         )
         # Wraps only in a narrow dialog (a plain wrapped label was cut off
         # at the top and bottom on the Mac).

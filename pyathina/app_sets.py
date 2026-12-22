@@ -8,14 +8,13 @@ these methods from :class:`SetsMixin`; the bar is :mod:`pyathina.set_bar`."""
 
 from __future__ import annotations
 
-import re
 from types import SimpleNamespace
 
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.experiment import ExperimentItem
-from pyathina.formatting import plain_digits
+from pyathina.formatting import name_part
 from pyathina.profile_operations import operation_label, repeat_operation
 from pyathina.spectrum_sets import SpectrumSet, find_sets
 
@@ -101,7 +100,7 @@ class SetsMixin:
         saved = []
         if made:
             result_name = made[0][3]
-            safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", plain_digits(result_name)).strip("_") or "operation"
+            safe = name_part(result_name) or "operation"
             folder = self._new_folder(f"{self._set_label(spectrum_set)} {safe}")
             with self.one_browser_refresh():  # one refresh, not one per spectrum
                 for item, x, values, name, details in made:

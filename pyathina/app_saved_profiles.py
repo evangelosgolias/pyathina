@@ -9,7 +9,6 @@ takes these methods from :class:`SavedProfilesMixin`.
 
 from __future__ import annotations
 
-import re
 from copy import deepcopy
 
 import numpy as np
@@ -27,7 +26,7 @@ from pyathina.analysis import (
     z_profile_data_array,
 )
 from pyathina.experiment import ExperimentItem
-from pyathina.formatting import plain_digits
+from pyathina.formatting import name_part
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.qt_signals import signals_blocked
@@ -174,11 +173,7 @@ class SavedProfilesMixin:
         result_metadata["operation_source"] = "saved_profiles_overview"
         derived_metadata["result"] = result_metadata
 
-        safe_name = re.sub(
-            r"[^A-Za-z0-9_.-]+",
-            "_",
-            plain_digits(result_name),
-        ).strip("_") or "operation"
+        safe_name = name_part(result_name) or "operation"
         source_axis = source_profile.profile.dims[0]
         axis_attrs = dict(source_profile.profile.coords[source_axis].attrs)
         if str(analysis_type) in {"line_profile", "xps_profile"}:

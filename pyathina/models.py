@@ -21,6 +21,8 @@ from typing import Tuple
 import numpy as np
 import xarray as xr
 
+from pyathina.formatting import no_unit, same_unit
+
 
 # A position that came from the screen, or from a start plus a width, is off
 # by rounding (some 1e-13 pixels). Less than this, in pixels, is no difference.
@@ -707,8 +709,8 @@ class ImageStack:
         ``start_xy`` to ``end_xy`` on such axes: that of the axis a level or
         upright line runs along, px for a slanted one (line_in_pixels)."""
         x_unit, y_unit = self.axis_units("x"), self.axis_units("y")
-        if x_unit == y_unit:
-            return x_unit
+        if same_unit(x_unit, y_unit):
+            return y_unit if no_unit(x_unit) else x_unit
         if start_xy is None or end_xy is None:
             return ""
         if self.line_in_pixels(start_xy, end_xy):
@@ -728,7 +730,7 @@ class ImageStack:
         hypot(Δdeg, ΔeV) would change with the unit of either axis. The
         Slice viewer counts these in pixels too."""
         (x0, y0), (x1, y1) = start_xy, end_xy
-        return self.axis_units("x") != self.axis_units("y") and x0 != x1 and y0 != y1
+        return not same_unit(self.axis_units("x"), self.axis_units("y")) and x0 != x1 and y0 != y1
 
     def axis_edges(self, axis: str) -> np.ndarray:
         """Return pixel-edge coordinates inferred from coordinate centers."""

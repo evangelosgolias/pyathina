@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.complex_data import ComplexWarning
 from pyathina.figure_clipboard import make_copy_figure_button
+from pyathina.formatting import typed_list
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
@@ -452,16 +453,11 @@ def parse_initial_guesses(text: str) -> tuple[float, ...]:
 
 
 def parse_angle_list(text: str, count: int) -> np.ndarray:
-    """The angles (degrees) of a typed list, one per layer, separated by
-    commas, semicolons or spaces; ValueError unless there are ``count``
-    numbers."""
-    tokens = [
-        token
-        for token in re.split(r"[,;\s]+", str(text).replace("\u2212", "-").strip())
-        if token
-    ]
+    """The angles (degrees) of a typed list, one per layer
+    (:func:`~pyathina.formatting.typed_list`); ValueError unless there are
+    ``count`` numbers."""
     values = []
-    for token in tokens:
+    for token in typed_list(text):
         try:
             values.append(float(token))
         except ValueError:

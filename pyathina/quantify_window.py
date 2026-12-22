@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor
+from PyQt6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
 from pyathina import peak_fit as pf
 from pyathina import quantify as qn
 from pyathina.export_dialogs import save_csv
+from pyathina.formatting import parse_finite
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role, tokens
 from pyathina.ui_features import ElidedLabel, show_tick_boxes, wrap_without_widening
@@ -81,14 +82,9 @@ def _number(value: float | None, thousands: str = ",") -> str:
 
 
 def _parse(text: str) -> float | None:
-    """A typed number; a comma is a decimal point when there is no point."""
-    text = text.strip().replace(" ", "")
-    text = text.replace(",", ".") if "." not in text else text.replace(",", "")
-    try:
-        value = float(text)
-    except ValueError:
-        return None
-    return value if math.isfinite(value) and value > 0 else None
+    """A typed number above 0, else None."""
+    value = parse_finite(text)
+    return value if value is not None and value > 0 else None
 
 
 class QuantifyWindow(QMainWindow):
@@ -163,6 +159,9 @@ class QuantifyWindow(QMainWindow):
             QTableWidget.EditTrigger.DoubleClicked
             | QTableWidget.EditTrigger.EditKeyPressed
         )
+        copy = QShortcut(QKeySequence(QKeySequence.StandardKey.Copy), self.table)
+        copy.setContext(Qt.ShortcutContext.WidgetShortcut)
+        copy.activated.connect(self._copy_cell)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(LINE, QHeaderView.ResizeMode.Stretch)
@@ -411,7 +410,8 @@ class QuantifyWindow(QMainWindow):
         def number(value):
             if value is None or not math.isfinite(value):
                 return ""
-            return repr(float(value)) if exact else _number(value)
+            # A comma would be the decimal sign where the text is pasted.
+            return repr(float(value)) if exact else _number(value, "")
 
         for row in quantification.rows:
             population = row.population
@@ -431,6 +431,12 @@ class QuantifyWindow(QMainWindow):
             for element, percent in sorted(quantification.elements.items(), key=lambda pair: -pair[1]):
                 rows.append([element, repr(percent) if exact else f"{percent:.1f}"])
         return rows
+
+    def _copy_cell(self) -> None:
+        """⌘C on a cell: its text as Copy writes it."""
+        cell, rows = self.table.currentIndex(), self.table_rows()
+        if cell.isValid() and cell.row() + 1 < len(rows):
+            QApplication.clipboard().setText(rows[cell.row() + 1][cell.column()])
 
     def copy_table(self) -> None:
         QApplication.clipboard().setText(

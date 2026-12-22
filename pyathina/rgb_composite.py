@@ -59,12 +59,14 @@ from PyQt6.QtWidgets import (
 
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.figure_clipboard import add_corner_copy_button
-from pyathina.formatting import compact_number
+from pyathina.formatting import compact_number, same_unit
 from pyathina.models import ImageStack, is_flat
+from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.ui_features import (
     CompactDoubleSpinBox,
+    menu_text,
     RefreshingComboBox,
     wrap_without_widening,
 )
@@ -715,11 +717,11 @@ class RGBCompositeWindow(QMainWindow):
         body.addLayout(side)
         layout.addLayout(body, stretch=1)
 
-        self.lbl_status = QLabel()
+        self.lbl_status = plain_label()
         self.lbl_status.setWordWrap(True)
         set_label_role(self.lbl_status, "hint")
         layout.addWidget(self.lbl_status)
-        self.lbl_error = QLabel()
+        self.lbl_error = plain_label()
         self.lbl_error.setWordWrap(True)
         set_label_role(self.lbl_error, "warning")
         self.lbl_error.hide()
@@ -1144,7 +1146,7 @@ class RGBCompositeWindow(QMainWindow):
         stack = channels[0][0].stack
         units_x, units_y = stack.axis_units("x"), stack.axis_units("y")
         x, y = stack.x_coords, stack.y_coords
-        if len(x) < 2 or len(y) < 2 or units_x != units_y or units_x in ("", "px"):
+        if len(x) < 2 or len(y) < 2 or not same_unit(units_x, units_y) or same_unit(units_x, "px"):
             return None
         widths, heights = (np.abs(np.diff(stack.axis_edges(axis))) for axis in "xy")
         return np.outer(heights, widths), f"{units_x}²"
@@ -1345,7 +1347,7 @@ class RGBCompositeWindow(QMainWindow):
                 continue
             swatch = QPixmap(12, 12)
             swatch.fill(QColor(CLASS_COLORS[code]))
-            action = self._mask_menu.addAction(name)
+            action = self._mask_menu.addAction(menu_text(name))
             action.setIcon(QIcon(swatch))
             action.triggered.connect(lambda _checked=False, c=code: self.save_class_mask(c))
 

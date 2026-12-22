@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.export_dialogs import save_csv
+from pyathina.plain_text import plain_label
 from pyathina.spectrum_sets import SET_HINT, SpectrumSet
 from pyathina.theme import set_button_role, set_label_role, set_themed_style, tabular_digits
 from pyathina.ui_features import ElidedLabel, wrap_without_widening
@@ -330,7 +331,7 @@ class SetResultsWindow(QMainWindow):
         self._file_name = file_name
         self.current: str | None = None  # the spectrum the tool shows
 
-        self.lbl_heading = wrap_without_widening(QLabel(title))
+        self.lbl_heading = wrap_without_widening(plain_label(title))
         set_label_role(self.lbl_heading, "heading")
         self.table = QTableWidget(0, 0)
         self.table.verticalHeader().setVisible(False)
@@ -339,7 +340,7 @@ class SetResultsWindow(QMainWindow):
         self.table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
-        self.lbl_note = wrap_without_widening(QLabel(note))
+        self.lbl_note = wrap_without_widening(plain_label(note))
         set_label_role(self.lbl_note, "hint")
         self.btn_copy = QPushButton("Copy table")
         self.btn_copy.setToolTip("The table, tab separated")

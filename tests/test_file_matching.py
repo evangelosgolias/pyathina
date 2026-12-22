@@ -3,11 +3,13 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unicodedata import normalize
 
 from pyathina.io import (
     filename_pattern_regex,
     find_files_matching,
     stack_name_from_pattern,
+    with_files_read_along,
 )
 
 
@@ -90,6 +92,26 @@ class FilenamePatternTests(unittest.TestCase):
             ["shot-0050-001.png", "shot-0050-002.JPG"],
         )
 
+    def test_accents_stored_as_a_letter_and_an_accent(self) -> None:
+        # So the Mac's own programs store ö: files renamed there were left
+        # out of the stack, and would have come before the others.
+        for number in range(6):
+            name = f"prov_ö_{number}.dat"
+            (self.root / (normalize("NFD", name) if number > 2 else name)).write_bytes(b"x")
+        for pattern in ("prov_ö_*", normalize("NFD", "prov_ö_*"), "PROV_Ö"):
+            with self.subTest(pattern=ascii(pattern)):
+                found = find_files_matching(self.root, pattern)
+                self.assertEqual(
+                    [normalize("NFC", path.name) for path in found],
+                    [f"prov_ö_{number}.dat" for number in range(6)],
+                )
+                self.assertTrue(all(path.is_file() for path in found))  # names as stored
+        header, image = self.root / "å.hdr", self.root / normalize("NFD", "å_a000.xim")
+        for path in (header, image):
+            path.write_bytes(b"x")
+        along = with_files_read_along([header])
+        self.assertEqual([normalize("NFC", path.name) for path in along], ["å.hdr", "å_a000.xim"])
+
     def test_errors(self) -> None:
         with self.assertRaisesRegex(ValueError, "Enter a filename pattern"):
             filename_pattern_regex("  ")
@@ -102,6 +124,9 @@ class FilenamePatternTests(unittest.TestCase):
             ("*-0042-*.dat", "w0042"),
             ("Ni_L3_*", "Ni_L3"),
             ("scan_??.tif", "scan"),
+            ("prov_ö_*", "prov_ö"),  # as "prov_å_*", it was "prov"
+            (normalize("NFD", "prov_ö_*"), "prov_ö"),
+            ("*-Fe₂O₃-*", "Fe2O3"),
             ("*.dat", "Beamtime_2026"),
             ("[ab]*", "Beamtime_2026"),
         ):

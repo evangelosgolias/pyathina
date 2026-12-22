@@ -19,6 +19,7 @@ from PyQt6.QtGui import QFont, QFontDatabase, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemDelegate,
     QAbstractItemView,
+    QApplication,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -31,6 +32,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.formatting import plain_number
 from pyathina.icons import set_icon
 from pyathina.theme import set_button_role, set_label_role
 from pyathina.toolbar import ToolButton
@@ -67,14 +69,12 @@ def _exact_text(value) -> str:
 
 
 def _parse_number(text) -> int | float:
-    """A typed number: integers stay exact, "NaN" or an empty cell is NaN,
-    and a decimal comma is accepted."""
-    text = str(text).strip()
+    """A typed number (plain_number): integers stay exact, "NaN" or an empty
+    cell is NaN."""
+    text = plain_number(text)
     if text.casefold() in {"nan", ""}:
         return float("nan")
-    if _INTEGER_TEXT.fullmatch(text):
-        return int(text)
-    return float(text.replace(",", "."))
+    return int(text) if _INTEGER_TEXT.fullmatch(text) else float(text)
 
 
 def _fits(dtype: np.dtype, number) -> bool:
@@ -261,6 +261,9 @@ class DataEditorWindow(QMainWindow):
         self._delegate = _CellDelegate(self.table)
         self.table.setItemDelegate(self._delegate)
         self.table.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        copy = QShortcut(QKeySequence(QKeySequence.StandardKey.Copy), self.table)
+        copy.setContext(Qt.ShortcutContext.WidgetShortcut)
+        copy.activated.connect(self._copy_cell)
         self.table.horizontalHeader().setDefaultSectionSize(84)
         self.table.verticalHeader().setDefaultSectionSize(22)
 
@@ -441,6 +444,12 @@ class DataEditorWindow(QMainWindow):
         title = f"Edit data – {self.name}"
         self.setWindowTitle(f"{title} *" if count else title)
         self._update_info()
+
+    def _copy_cell(self) -> None:
+        """⌘C: the cell's whole value (Qt copied the 7 digits shown)."""
+        text = self.table.currentIndex().data(Qt.ItemDataRole.EditRole)
+        if text is not None:
+            QApplication.clipboard().setText(text)
 
     def revert(self) -> None:
         self.commit_pending_edit()

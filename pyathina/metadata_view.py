@@ -23,6 +23,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.formatting import composed
+
 _RAW_ROLE = Qt.ItemDataRole.UserRole
 _SEARCH_ROLE = Qt.ItemDataRole.UserRole + 1
 # Lists and dicts up to this many entries open by themselves.
@@ -135,7 +137,7 @@ class MetadataView(QWidget):
         item.setData(
             0,
             _SEARCH_ROLE,
-            f"{key}\n{label}\n{item.text(1)}\n{stored if _scalar(value) else ''}".casefold(),
+            composed(f"{key}\n{label}\n{item.text(1)}\n{stored if _scalar(value) else ''}").casefold(),
         )
         tooltip = stored if len(stored) <= 2000 else stored[:2000] + "…"
         if key != label:
@@ -145,7 +147,7 @@ class MetadataView(QWidget):
 
     # ------------------------------------------------------------- search
     def _apply_filter(self, *_args) -> None:
-        text = self.search.text().strip().casefold()
+        text = composed(self.search.text()).strip().casefold()
 
         def visit(item: QTreeWidgetItem, parent_matched: bool) -> bool:
             matched = not text or text in str(item.data(0, _SEARCH_ROLE) or "")

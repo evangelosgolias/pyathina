@@ -28,7 +28,7 @@ import functools
 import keyword
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from copy import deepcopy
 from typing import Any
@@ -38,6 +38,7 @@ import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
 from pyathina.experiment import USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem
+from pyathina.formatting import composed
 from pyathina.image_operations import (
     apply_image_filter,
     average_stack,
@@ -467,6 +468,8 @@ class WaveConsole(code.InteractiveConsole):
         self._known: dict[str, object] = {}
         self._generation: dict[str, int] = {}
         self._command_text = ""
+        # By folder, dataset (item id) and name: what else it is called here.
+        self._short_names: dict[tuple[str, str, str], str] = {}
         self._helpers: dict[str, Callable] = {}
         # The commands' own spellings (Smooth, W, cd): only these are not
         # stored as waves when assigned to.
@@ -582,15 +585,53 @@ class WaveConsole(code.InteractiveConsole):
 
     def _find_wave(self, name: str, folder_id: str | None = None) -> ExperimentItem | None:
         folder = folder_id or self._current_folder_id()
-        key = str(name).casefold()
+        key = composed(name).casefold()
         items = self.experiment.items(folder)
         for item in items:
             if item.name.casefold() == key:
                 return item
+        short_names = self.short_names(folder)
         for item in items:
-            if wave_alias(item.name).casefold() == key:
+            if short_names[item.name.casefold()].casefold() == key:
                 return item
         return None
+
+    def short_names(self, folder_id: str, unstored: Iterable[ExperimentItem] = ()) -> dict[str, str]:
+        """By name (any case), the alias of each wave of a folder, and of
+        ``unstored`` ones that will be in it. Of two that would have the same
+        one the first in the list has it, the others get a number behind it
+        ("XAS mu+" and "XAS mu-": XAS_mu and XAS_mu__2), never the name of
+        another wave. As long as a wave exists its alias means no other.
+        (Two underscores: XAS_mu_2 = … is to make a new wave.)"""
+        items = {item.name.casefold(): item for item in self.experiment.items(folder_id)}
+        for item in unstored:
+            items.setdefault(item.name.casefold(), item)
+        ids = {item.item_id for item in items.values()}
+        given = self._short_names
+        for key in list(given):
+            folder, item_id, name = key
+            gone = item_id not in ids and self.experiment.get(item_id) is None
+            # Or another wave is called so by now.
+            if gone or (folder == folder_id and given[key] != name and given[key].casefold() in items):
+                del given[key]
+        keys = {lowered: (folder_id, item.item_id, item.name) for lowered, item in items.items()}
+        taken = {*items, *(short.casefold() for key, short in given.items() if key[0] == folder_id)}
+        repeated = []
+        for key in keys.values():
+            if key not in given:
+                short = wave_alias(key[2])
+                if short not in ("", key[2]) and short.casefold() in taken:
+                    repeated.append(key)
+                else:
+                    given[key] = short
+                    taken.add(short.casefold())
+        for key in repeated:
+            first, number = wave_alias(key[2]), 2
+            while f"{first}__{number}".casefold() in taken:
+                number += 1
+            given[key] = f"{first}__{number}"
+            taken.add(given[key].casefold())
+        return {lowered: given[key] for lowered, key in keys.items()}
 
     def _wave_for(self, item: ExperimentItem) -> Wave:
         cached = self._cache.get(item.item_id)
@@ -791,7 +832,7 @@ class WaveConsole(code.InteractiveConsole):
                 (
                     candidate
                     for candidate in experiment.folders(folder.folder_id)
-                    if candidate.name.casefold() == part.casefold()
+                    if candidate.name.casefold() == composed(part).casefold()
                 ),
                 None,
             )
@@ -954,13 +995,14 @@ class WaveConsole(code.InteractiveConsole):
         def WaveList():
             """WaveList() / ls: waves and folders in the current data folder."""
             folder_id = console._current_folder_id()
+            short_names = console.short_names(folder_id)
             print(console.experiment.folder_path(folder_id) + ":")
             for folder in console.experiment.folders(folder_id):
                 print(f"  {folder.name}/")
             for item in console.experiment.items(folder_id):
                 data = item.full_stack.data_array if item.full_stack is not None else item.profile
-                alias = wave_alias(item.name)
-                shown = item.name if alias == item.name else f"{item.name}  (as {alias})"
+                alias = short_names[item.name.casefold()]
+                shown = item.name if alias in ("", item.name) else f"{item.name}  (as {alias})"
                 print(f"  {shown:40s} {'×'.join(str(n) for n in data.shape)}")
 
         def SetDataFolder(path):

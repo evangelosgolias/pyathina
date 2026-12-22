@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import (
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
 from pyathina.icons import set_icon
+from pyathina.plain_text import plain_label
 from pyathina.profile_operations import (
     operation_label,
     ProfileOperationsBar,
@@ -443,7 +444,7 @@ class ProcessingPanel(QWidget):
     def _build_profilers_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.lbl_profile_target = QLabel("Target: no active image window")
+        self.lbl_profile_target = plain_label("Target: no active image window")
         self.lbl_profile_target.setWordWrap(True)
         set_label_role(self.lbl_profile_target, "heading")
 
@@ -560,7 +561,7 @@ class ProcessingPanel(QWidget):
     def _build_drift_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.lbl_drift_target = QLabel("Target: no active image window")
+        self.lbl_drift_target = plain_label("Target: no active image window")
         self.lbl_drift_target.setWordWrap(True)
         set_label_role(self.lbl_drift_target, "heading")
 
@@ -899,7 +900,7 @@ class ProcessingPanel(QWidget):
     def _build_image_operations_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.lbl_operations_target = QLabel(
+        self.lbl_operations_target = plain_label(
             "Target: no active image window"
         )
         self.lbl_operations_target.setWordWrap(True)
@@ -1190,7 +1191,7 @@ class ProcessingPanel(QWidget):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setSpacing(6)
-        self.lbl_waves_target = QLabel("Data folder: root:")
+        self.lbl_waves_target = plain_label("Data folder: root:")
         self.lbl_waves_target.setWordWrap(True)
         set_label_role(self.lbl_waves_target, "heading")
         layout.addWidget(self.lbl_waves_target)
@@ -1243,7 +1244,7 @@ class ProcessingPanel(QWidget):
         layout = QVBoxLayout(tab)
         title = QLabel("4D data processing")
         set_label_role(title, "title")
-        self.lbl_four_d_target = QLabel("Target: no active image window")
+        self.lbl_four_d_target = plain_label("Target: no active image window")
         self.lbl_four_d_target.setWordWrap(True)
         set_label_role(self.lbl_four_d_target, "heading")
         self.btn_extract_chunks = QPushButton("Extract chunk")
@@ -1371,7 +1372,7 @@ class ProcessingPanel(QWidget):
     def _build_explore_images_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.lbl_explore_target = QLabel("Target: no active image window")
+        self.lbl_explore_target = plain_label("Target: no active image window")
         self.lbl_explore_target.setWordWrap(True)
         set_label_role(self.lbl_explore_target, "heading")
         self.btn_save_roi_view = QPushButton("Save view")
@@ -1854,7 +1855,7 @@ class ProcessingPanel(QWidget):
         self._stxm_layers: dict[str, tuple[int, int, int]] = {}
         # () -> [(name, item_id)]: the datasets that can give I₀.
         self.stxm_dataset_provider: Callable[[], list] | None = None
-        self.lbl_stxm_target = QLabel("Target: no active image window")
+        self.lbl_stxm_target = plain_label("Target: no active image window")
         self.lbl_stxm_target.setWordWrap(True)
         set_label_role(self.lbl_stxm_target, "heading")
 
@@ -2754,7 +2755,7 @@ class OneDOperationsPanel(QWidget):
 
         title = QLabel("1D data processing")
         set_label_role(title, "title")
-        self.lbl_target = QLabel(self._target_label_text)
+        self.lbl_target = plain_label(self._target_label_text)
         self.lbl_target.setWordWrap(True)
         set_label_role(self.lbl_target, "heading")
         layout.addWidget(title)

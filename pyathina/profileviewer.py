@@ -16,6 +16,7 @@ from pyathina import complex_data
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.lineprofile import LineProfileWindow
+from pyathina.plain_text import html_text, plain_label
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profile_operations import ProfileDropPlotWidget
 from pyathina.profile_style import apply_profile_curve_style
@@ -88,7 +89,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(8, 8, 8, 8)
 
-        self.info_label = QLabel(
+        self.info_label = plain_label(
             f"Saved {profile_type} | Source: {source_name} | "
             f"Points: {self._y.size}"
             + (" | complex" if self._complex is not None else "")
@@ -184,7 +185,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.setLabel("bottom", str(x_label))
         self._refresh_scale_hint()
         self.plot_widget.setLabel("left", str(y_label))
-        self.plot_widget.setTitle(self._profile_name)
+        self.plot_widget.setTitle(html_text(self._profile_name))
         show_grid(self.plot_widget)
         self.plot_widget.setMenuEnabled(True)
         self.legend = self.plot_widget.addLegend(offset=(10, 10))
@@ -236,7 +237,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     def set_profile_name(self, name: str) -> None:
         self._profile_name = str(name)
         self._update_window_title()
-        self.plot_widget.setTitle(self._profile_name)
+        self.plot_widget.setTitle(html_text(self._profile_name))
         self._draw_imaginary()
         self._refresh_profile_legend()
 

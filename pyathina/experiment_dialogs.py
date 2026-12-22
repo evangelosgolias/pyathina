@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyathina.plain_text import plain_label
 from pyathina.theme import set_button_role, set_label_role
 from pyathina.ui_features import show_tick_boxes
 
@@ -31,7 +32,7 @@ class SaveProgressDialog(QDialog):
         self.setMinimumWidth(340)
         self._finished = False
         layout = QVBoxLayout(self)
-        self.label = QLabel(f"Saving {name}…")
+        self.label = plain_label(f"Saving {name}…")
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         layout.addWidget(self.label)

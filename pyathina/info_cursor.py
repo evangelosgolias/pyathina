@@ -50,6 +50,7 @@ from PyQt6.QtWidgets import (
 from pyathina.drawing import above_drawing
 from pyathina.formatting import compact_number
 from pyathina.models import is_uneven
+from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 
 CURSOR_COLOR = "#00a651"
@@ -294,7 +295,7 @@ class InfoBar(QFrame):
         )
         self.cmb_trace.setMinimumContentsLength(TRACE_NAME_CHARACTERS)
         self.cmb_trace.hide()
-        self.lbl_values = QLabel()
+        self.lbl_values = plain_label()
         self.lbl_values.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )

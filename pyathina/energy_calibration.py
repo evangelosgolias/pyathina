@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 
 import numpy as np
@@ -38,24 +39,35 @@ _FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
 SEARCH_EV = 3.0
 # The name of the strongest peak of a curve among its lines.
 STRONGEST = "Strongest peak"
-# Short names of an energy axis: whole words with these capitals, so that
-# "Be 1s", "beam" and "make" are none.
-_BINDING_NAME = re.compile(r"\b(?:BE|E_?[Bb]|E_?[Bb]ind?)\b")
-_KINETIC_NAME = re.compile(r"\b(?:KE|E_?[Kk]|E_?[Kk]in)\b")
+# Words in the name of an energy axis, in English, German, Swedish and Greek
+# (without_accents). PEEM spectra over the start voltage (STV) are on a kinetic
+# scale.
+_BINDING_WORDS = ("binding", "bindungsenerg", "bindningsenerg", "συνδεσησ", "δεσμευσησ")
+_KINETIC_WORDS = (
+    "kinetic", "kinetisch", "kinetisk", "rorelseenerg", "κινητικ", "start voltage", "stv", "start energy",
+)
+_PHOTON_WORDS = ("photon", "foton", "φωτονι", "hv", "hν")
+# Short names: whole words with these capitals, so that "Be 1s", "beam" and
+# "make" are none.
+_BINDING_NAME = re.compile(r"\b(?:BE|(?<!\.)B\. ?E|E_?[Bb]|E_?[Bb]ind?)\b")
+_KINETIC_NAME = re.compile(r"\b(?:KE|(?<!\.)K\. ?E|E_?[Kk]|E_?[Kk]in)\b")
+
+
+def without_accents(label: str) -> str:
+    """The name of an axis to look for words in: small letters, without
+    accents (Ενέργεια Σύνδεσης also comes as ΕΝΕΡΓΕΙΑ ΣΥΝΔΕΣΗΣ)."""
+    letters = unicodedata.normalize("NFD", str(label or "").casefold())
+    return "".join(letter for letter in letters if not unicodedata.combining(letter))
 
 
 def energy_axis_kind(label: str) -> str | None:
     """The energies of an axis by its name: "binding", "kinetic", "xas"
     (photon energy), or None when the name does not say."""
     text = str(label or "")
-    folded = text.casefold()
-    if "binding" in folded:
-        return "binding"
-    # PEEM spectra over the start voltage (STV) are on a kinetic scale.
-    if any(word in folded for word in ("kinetic", "start voltage", "stv", "start energy")):
-        return "kinetic"
-    if "photon" in folded or "hv" in folded or "hν" in folded:
-        return "xas"
+    folded = without_accents(text)
+    for kind, words in (("binding", _BINDING_WORDS), ("kinetic", _KINETIC_WORDS), ("xas", _PHOTON_WORDS)):
+        if any(word in folded for word in words):
+            return kind
     if _BINDING_NAME.search(text):
         return "binding"
     return "kinetic" if _KINETIC_NAME.search(text) else None

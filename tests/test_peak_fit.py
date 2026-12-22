@@ -1051,6 +1051,12 @@ class PeakFitWindowTests(unittest.TestCase):
         self.assertTrue(other.model.components[0].doublet)
         other.delete_template("Au 4f metal")
         self.assertNotIn("Au 4f metal", other._saved_templates())
+        window.save_template("Au&Ag")
+        self.addCleanup(window.delete_template, "Au&Ag")
+        window._fill_templates_menu()
+        entries = window.templates_menu.actions()
+        texts = [action.text() for action in entries + entries[-1].menu().actions()]
+        self.assertEqual(texts.count("Au&&Ag"), 2)  # shown as Au&Ag, not AuAg
 
     def test_a_template_on_a_brighter_spectrum(self) -> None:
         x, y, model = FitTests._two_states(1.0)

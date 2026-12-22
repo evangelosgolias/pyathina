@@ -113,6 +113,7 @@ from pyathina.color_wheel import (
     value_directions,
     wheel_turn,
 )
+from pyathina.formatting import plain_number
 from pyathina.measurement_marks import (
     MARK_COLORS,
     MARK_KINDS,
@@ -1826,7 +1827,8 @@ def ask_wheel_range(
     outer.addWidget(buttons)
 
     def chosen() -> tuple[float, float, float]:
-        return float(edit_first.text()), float(edit_last.text()), float(spin_rotation.value())
+        first, last = (float(plain_number(edit.text())) for edit in (edit_first, edit_last))
+        return first, last, float(spin_rotation.value())
 
     def refresh(*_args) -> None:
         if needed is not None and labels and not mirrored:

@@ -11,7 +11,6 @@ from PyQt6.QtCore import QEvent, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QComboBox,
-    QLabel,
     QMainWindow,
     QSpinBox,
     QVBoxLayout,
@@ -26,6 +25,7 @@ from pyathina.image_operations import (
     select_stack_layers,
 )
 from pyathina.models import ImageStack
+from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.viewer import (
     FiniteLevelsImageItem,
@@ -199,7 +199,7 @@ class FFTFilterWindow(QMainWindow):
         self.drawing_curve.setZValue(20)
         self.fft_plot.addItem(self.drawing_curve)
         self.drawing_curve.hide()
-        self.status = QLabel(SHAPE_HINTS["navigate"])
+        self.status = plain_label(SHAPE_HINTS["navigate"])
         self.status.setWordWrap(True)
         set_label_role(self.status, "hint")
         layout.addWidget(self.toolbar)

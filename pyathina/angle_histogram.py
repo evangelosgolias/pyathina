@@ -56,6 +56,7 @@ from pyathina.image_operations import DEGREE_UNITS, RADIAN_UNITS
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
+from pyathina.plain_text import html_text, plain_label
 from pyathina.ui_features import RefreshingComboBox, wrap_without_widening
 from pyathina.window_titles import OwnTitle
 from pyathina.qt_signals import signals_blocked
@@ -423,7 +424,7 @@ class RoseCanvas:
             )
         if caption:
             self._text(
-                f'<span style="color:{foreground}">{caption}</span>',
+                f'<span style="color:{foreground}">{html_text(caption)}</span>',
                 -_LIMIT + 0.04,
                 -_LIMIT + 0.04,
                 (0.0, 1.0),
@@ -529,7 +530,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
-        self.lbl_target = QLabel()
+        self.lbl_target = plain_label()
         self.lbl_target.setWordWrap(True)
         layout.addWidget(self.lbl_target)
 
@@ -632,7 +633,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self.lbl_count = QLabel()
         self.lbl_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.lbl_count)
-        self.lbl_error = QLabel()
+        self.lbl_error = plain_label()
         self.lbl_error.setWordWrap(True)
         set_label_role(self.lbl_error, "warning")
         self.lbl_error.hide()

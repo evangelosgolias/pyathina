@@ -13,7 +13,7 @@ from uuid import uuid4
 import numpy as np
 import xarray as xr
 
-from pyathina.formatting import same_unit
+from pyathina.formatting import composed, same_unit, storable
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 
@@ -195,6 +195,9 @@ class ExperimentFolder:
     # The user's folder note (plain text; "" = none).
     note: str = ""
 
+    def __post_init__(self) -> None:
+        self.name = composed(storable(self.name))  # of an older experiment
+
 
 @dataclass
 class ExperimentItem:
@@ -223,6 +226,9 @@ class ExperimentItem:
     # processing applies to every chunk instead.
     chunk_index: int = 0
     all_chunks: bool = False
+
+    def __post_init__(self) -> None:
+        self.name = composed(storable(self.name))  # of an older experiment
 
     @property
     def last_modified_utc(self) -> str:
@@ -348,6 +354,9 @@ class ExperimentNotebook:
     text: str = ""
     created_utc: str = field(default_factory=_utc_now_iso)
     modified_utc: str = field(default_factory=_utc_now_iso)
+
+    def __post_init__(self) -> None:
+        self.title = composed(self.title)  # of an older experiment
 
 
 def arrays_in_memory(item: ExperimentItem) -> dict[int, int]:
@@ -674,9 +683,7 @@ class Experiment:
     ) -> ExperimentFolder:
         """Create a uniquely named folder below a parent folder."""
         parent = self._folder_or_current(parent_id)
-        folder_name = str(name).strip()
-        if not folder_name:
-            raise ValueError("Folder name cannot be empty.")
+        folder_name = self._required_name(name, "Folder")
         if any(
             folder.parent_id == parent.folder_id
             and folder.name.casefold() == folder_name.casefold()
@@ -1361,7 +1368,7 @@ class Experiment:
         *,
         exclude_id: str | None = None,
     ) -> str:
-        base = str(proposed).strip() or "Untitled Notebook"
+        base = composed(proposed).strip() or "Untitled Notebook"
         used = {
             notebook.title.casefold()
             for notebook in list(self._notebooks.values())
@@ -1398,7 +1405,7 @@ class Experiment:
 
     @staticmethod
     def _required_name(name: str, kind: str) -> str:
-        value = str(name).strip()
+        value = composed(storable(name)).strip()
         if not value:
             raise ValueError(f"{kind} name cannot be empty.")
         return value
@@ -1410,7 +1417,7 @@ class Experiment:
         parent_id: str,
         exclude_id: str | None = None,
     ) -> str:
-        base = str(proposed).strip() or "Untitled"
+        base = composed(storable(proposed)).strip() or "Untitled"
         used = {
             item.name.casefold()
             for item in list(self._items.values())

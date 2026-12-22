@@ -297,6 +297,14 @@ class TextExportTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(imag.values, [2.0, -4.0, 5.0])
 
+    def test_a_source_file_whose_name_is_no_utf8(self) -> None:
+        curve = xr.DataArray(np.arange(3.0), dims=("x",), attrs={"file": "/data/prov_\udce5.txt"})
+        item = Experiment().add_profile(curve, name="prov_\udce5", kind="Text spectrum")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "p.txt"
+            export_profile_item_txt(item, path)
+            self.assertIn("/data/prov_\ufffd.txt", path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

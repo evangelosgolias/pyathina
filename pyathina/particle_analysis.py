@@ -34,10 +34,12 @@ from PyQt6.QtWidgets import (
 
 from pyathina.cursors import wait_cursor
 from pyathina.export_dialogs import save_csv
+from pyathina.formatting import same_unit
+from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
+from pyathina.plain_text import plain_label
+from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
-from pyathina.qt_signals import signals_blocked
 from pyathina.ui_features import ExactDoubleSpinBox
 from pyathina.viewer import (
     FiniteLevelsImageItem,
@@ -587,7 +589,7 @@ class ParticleAnalysisWindow(QMainWindow):
         put_x_axis_on_top(self.image_plot)
         # Square pixels, so particles keep their shape. Axes in different
         # units cannot be compared: such images fill the plot.
-        if stack.axis_units("x").strip() == stack.axis_units("y").strip():
+        if same_unit(stack.axis_units("x"), stack.axis_units("y")):
             self.image_plot.setAspectLocked(True, ratio=1.0)
         self.image_item = FiniteLevelsImageItem(axisOrder="row-major")
         self.overlay_item = FiniteLevelsImageItem(axisOrder="row-major")
@@ -615,7 +617,7 @@ class ParticleAnalysisWindow(QMainWindow):
         splitter.addWidget(self.graphics)
         splitter.addWidget(self.table)
         splitter.setSizes([900, 500])
-        self.status = QLabel()
+        self.status = plain_label()
         self.status.setWordWrap(True)
         set_label_role(self.status, "hint")
         outer.addWidget(self.toolbar)

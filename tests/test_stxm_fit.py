@@ -198,6 +198,36 @@ class FileTests(unittest.TestCase):
         np.testing.assert_allclose(energies, [700.5, 701.0, 701.5, 702.0, 703.0])
         np.testing.assert_allclose(values, [0.12, 0.25, 0.15, 3.0, 4.0])
 
+    def test_thousands_apart(self) -> None:
+        # 1.600 was 1.6 and 1 600,0 was 1; −0,5 was left out, and so was
+        # every row of a CSV with its numbers in quotes.
+        for text in (
+            "707,5;950\n708,0;1.600\n708,5;-0,5\n",
+            "707,5\t950,0\n708,0\t1\u00a0600,0\n708,5\t\u22120,5\n",
+            '707.5,950\n708.0,"1,600"\n708.5,\u22120.5\n',
+            "707.5,950\n708.0,1'600\n708.5,-0.5\n",
+            '"707,5";"950,0"\n"708,0";"1.600,0"\n"708,5";"-0,5"\n',
+        ):
+            with self.subTest(text=text):
+                energies, values = sf.read_reference_file(self.write(text))
+                np.testing.assert_array_equal(energies, [707.5, 708.0, 708.5])
+                np.testing.assert_array_equal(values, [950.0, 1600.0, -0.5])
+        # A decimal comma beside a space, in a file that reads as comma-separated.
+        energies, values = sf.read_reference_file(self.write("3,142e+00  ,460\n7,331e+00  ,214\n"))
+        np.testing.assert_array_equal(energies, [3.142, 7.331])
+        np.testing.assert_array_equal(values, [0.46, 0.214])
+
+    def test_files_of_windows_programs(self) -> None:
+        # A mark at the start of the file hid its first row, a Windows-1252
+        # no-break space (1 600,0) its row; UTF-16 was refused.
+        for encoding in ("utf-8-sig", "cp1252", "utf-16"):
+            path = self.write("")
+            path.write_bytes("707,5;950,5\n708,0;1\u00a0600,0\n".encode(encoding))
+            with self.subTest(encoding=encoding):
+                energies, values = sf.read_reference_file(path)
+                np.testing.assert_array_equal(energies, [707.5, 708.0])
+                np.testing.assert_array_equal(values, [950.5, 1600.0])
+
     def test_no_spectrum(self) -> None:
         with self.assertRaisesRegex(ValueError, "holds no spectrum"):
             sf.read_reference_file(self.write("energy value\n700 1\n"))
@@ -246,6 +276,11 @@ class StackTests(unittest.TestCase):
         self.assertEqual(
             [m.name for m in sf.reference_fit_stacks(stack, fit)], ["offset_2", "offset", "residual"]
         )
+        # α and γ were left out: -Fe2O3 and -Fe2O3_2.
+        phases = [sf.Reference(name, E, r.values) for name, r in (("α-Fe2O3", R1), ("γ-Fe2O3", R2))]
+        fit = sf.fit_references(stack.data, E, phases)
+        names = [m.name for m in sf.reference_fit_stacks(stack, fit)]
+        self.assertEqual(names, ["α-Fe2O3", "γ-Fe2O3", "residual"])
 
 
 if __name__ == "__main__":

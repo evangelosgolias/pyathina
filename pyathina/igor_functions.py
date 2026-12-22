@@ -1042,24 +1042,26 @@ def _numberbykey(call, key, text, key_sep=":", list_sep=";", match_case=0):
     return _str2num(call, value) if value is not None else math.nan
 
 
-@igor("date", "", returns="s")
-def _date(call):
-    """date(): today's date as text (Mon, Mar 15, 1993)"""
-    now = datetime.now()
-    return f"{now:%a, %b} {now.day}, {now.year}"
-
-
-@igor("time", "", returns="s")
-def _time_fn(call):
-    """time(): the time as text"""
-    return datetime.now().strftime("%I:%M:%S %p").lstrip("0")
-
-
 _MONTH_NAMES = (
     "January", "February", "March", "April", "May", "June", "July",
     "August", "September", "October", "November", "December",
 )
 _DAY_NAMES = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+
+
+# In English on every computer (strftime writes the names of its language).
+@igor("date", "", returns="s")
+def _date(call):
+    """date(): today's date as text (Mon, Mar 15, 1993)"""
+    now = datetime.now()
+    return f"{_DAY_NAMES[now.isoweekday() % 7][:3]}, {_MONTH_NAMES[now.month - 1][:3]} {now.day}, {now.year}"
+
+
+@igor("time", "", returns="s")
+def _time_fn(call):
+    """time(): the time as text"""
+    now = datetime.now()
+    return f"{now.hour % 12 or 12}:{now:%M:%S} {'AM' if now.hour < 12 else 'PM'}"
 
 
 @igor("Secs2Date", "n,n,s?", returns="s")

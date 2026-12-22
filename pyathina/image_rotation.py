@@ -18,7 +18,6 @@ from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
-    QLabel,
     QMainWindow,
     QSlider,
     QSpinBox,
@@ -28,6 +27,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.image_operations import rotate_stack, rotated_shape, select_stack_layers
 from pyathina.models import ImageStack
+from pyathina.plain_text import plain_label
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.viewer import (
@@ -159,7 +159,7 @@ class ImageRotationWindow(QMainWindow):
         self.plot.addItem(self.image_item)
         self.plot.setLabel("top", stack.axis_label("x"))
         self.plot.setLabel("left", stack.axis_label("y"))
-        self.status = QLabel("")
+        self.status = plain_label("")
         set_label_role(self.status, "hint")
         self.status.setWordWrap(True)
 

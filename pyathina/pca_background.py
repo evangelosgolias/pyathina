@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack
+from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.resampling import nearest_fill
 from pyathina.viewer import (
@@ -628,7 +629,7 @@ class PCABackgroundWindow(QMainWindow):
         self.background_plot.setYLink(self.source_plot)
         self.corrected_plot.setXLink(self.source_plot)
         self.corrected_plot.setYLink(self.source_plot)
-        self.status = QLabel()
+        self.status = plain_label()
         self.status.setWordWrap(True)
         set_label_role(self.status, "hint")
         explanation = QLabel(

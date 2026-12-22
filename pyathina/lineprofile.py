@@ -40,6 +40,7 @@ from pyathina.profile_measurement import (
     measurement_readout_html,
 )
 from pyathina.info_cursor import LogModeWatcher, from_view, label_parts, log_axes, to_view
+from pyathina.plain_text import plain_label
 from pyathina.point_trace import PointTrace, point_trace_button
 from pyathina.qt_signals import signals_blocked
 
@@ -428,7 +429,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.scale_status_label.setWordWrap(True)
         self._update_scale_status()
 
-        self.info_label = QLabel("No line profile yet: draw a line on an image window and press L.")
+        self.info_label = plain_label("No line profile yet: draw a line on an image window and press L.")
         self.info_label.setWordWrap(True)
 
         self.plot_widget = ProfileDropPlotWidget()

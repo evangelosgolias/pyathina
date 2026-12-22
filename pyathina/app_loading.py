@@ -36,6 +36,7 @@ from pyathina.cursors import wait_cursor
 from pyathina.experiment import format_size
 from pyathina.file_checks import is_file, is_folder, whole_path
 from pyathina.file_formats import SPECTRUM_FILE_SUFFIXES
+from pyathina.formatting import composed
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.igor_io import ibw_is_profile, load_ibw
 from pyathina.io import (
@@ -56,6 +57,7 @@ from pyathina.io import (
 )
 from pyathina.models import ImageStack
 from pyathina.project_io import is_experiment_file
+from pyathina.source_files import is_source_file
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 from pyathina.ui_features import defer_call
 from pyathina.workers import BackgroundCall
@@ -352,11 +354,16 @@ class LoadingMixin:
     @staticmethod
     def _none_twice(files: list[Path]) -> list[Path]:
         """``files`` without those that are one file, as a file chosen along
-        with its folder is."""
-        once: dict[str, Path] = {}
+        with its folder is (a Mac's folder stores å as an a and a ring)."""
+        kept: list[Path] = []
+        known: dict[str, list[Path]] = {}
         for path in files:
-            once.setdefault(str(whole_path(path)), path)
-        return list(once.values())
+            whole = whole_path(path)
+            same = known.setdefault(composed(whole), [])
+            if not is_source_file(path, same):
+                same.append(whole)
+                kept.append(path)
+        return kept
 
     @staticmethod
     def _files_of(path: Path, unread) -> list[Path]:
@@ -679,7 +686,7 @@ class LoadingMixin:
                 "The current loader root directory is not available.",
             )
             return
-        marker = f"-{identifier}-"
+        marker = composed(f"-{identifier}-")
 
         def matching(unread) -> list[Path]:
             return prefer_data_files(
@@ -688,7 +695,7 @@ class LoadingMixin:
                 if (
                     is_file(path)
                     and not path.name.startswith(".")  # a Mac's "._" files
-                    and marker in path.name
+                    and marker in composed(path.name)
                     and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
                     # Not read while online only (it would download now).
                     and (unread(path) or not self._is_text_spectrum_path(path))
@@ -946,7 +953,7 @@ class LoadingMixin:
             and not child.name.startswith(".")
             and child.suffix.lower() in HDF5_FILE_EXTENSIONS
         ]
-        files.sort(key=lambda item: item.name.casefold())
+        files.sort(key=lambda item: composed(item.name).casefold())
         if not files:
             raise ValueError(f"No HDF5 files were found in folder: {path}")
         return files

@@ -8,6 +8,7 @@ from typing import Any, TextIO
 import numpy as np
 
 from pyathina.experiment import ExperimentItem
+from pyathina.formatting import storable
 
 
 TEXT_EXPORT_VERSION = 1
@@ -44,7 +45,7 @@ def _write_header(handle: TextIO, key: str, value: Any) -> None:
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    handle.write(f"# {key}: {encoded}\n")
+    handle.write(f"# {key}: {storable(encoded)}\n")
 
 
 def _coordinate_label(name: str, attrs: dict[str, Any]) -> str:

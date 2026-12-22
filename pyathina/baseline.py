@@ -29,6 +29,7 @@ from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
 from pyathina.kept_curve import KeepsItsCurve
 from pyathina.models import fit_unit
+from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, set_label_role
@@ -835,7 +836,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         title = QLabel("Baseline Controls")
         set_label_role(title, "title")
         layout.addWidget(title)
-        source = QLabel(self._source_name)
+        source = plain_label(self._source_name)
         source.setWordWrap(True)
         set_label_role(source, "hint")
         layout.addWidget(source)
@@ -1049,7 +1050,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         output_layout.addWidget(output_toolbar)
         layout.addWidget(output_group)
 
-        self.status_label = QLabel()
+        self.status_label = plain_label()
         self.status_label.setWordWrap(True)
         set_label_role(self.status_label, "hint")
         layout.addWidget(self.status_label)

@@ -21,6 +21,7 @@ from pyathina.stxm_fit import read_reference_file
 from pyathina.preferences import Preferences
 from pyathina.viewer import FiniteLevelsImageItem, image_axis_items, put_x_axis_on_top
 from pyathina.icons import set_icon
+from pyathina.plain_text import plain_label
 from pyathina.toolbar import ToolButton
 
 
@@ -122,7 +123,7 @@ class SpectralPCAWindow(QMainWindow):
         row.addWidget(QLabel("through"))
         row.addWidget(self.last_layer)
         right.addRow("Layer indices (inclusive)", row)
-        self.i0_label = QLabel("I₀ can come from the captured ROI or a two-column coordinate/intensity text file.")
+        self.i0_label = plain_label("I₀ can come from the captured ROI or a two-column coordinate/intensity text file.")
         self.i0_label.setWordWrap(True)
         right.addRow(self.i0_label)
         layout.addWidget(self.settings_widget)
@@ -214,7 +215,7 @@ class SpectralPCAWindow(QMainWindow):
         row.addWidget(self.save_clusters)
         cluster_layout.addLayout(row)
         self.tabs.addTab(cluster_tab, "Cluster analysis")
-        self.status = QLabel("Ready. PCA uses the supplied signal without mean subtraction by default.")
+        self.status = plain_label("Ready. PCA uses the supplied signal without mean subtraction by default.")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.memory_note = QLabel()

@@ -34,6 +34,7 @@ from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.image_frame import image_frame
 from pyathina.image_operations import layers_with_values
 from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
+from pyathina.plain_text import html_text
 from pyathina.processing import apply_shift
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
@@ -1471,8 +1472,8 @@ class InteractiveXMCDWindow(QMainWindow):
             reset_view=reset_levels or self.sum_viewer.current_image is None,
             **axes,
         )
-        self.viewer.plot.setTitle(f"w1 · {self._w1_name}")
-        self.sum_viewer.plot.setTitle(f"w2 · {self._w2_name}")
+        self.viewer.plot.setTitle(html_text(f"w1 · {self._w1_name}"))
+        self.sum_viewer.plot.setTitle(html_text(f"w2 · {self._w2_name}"))
 
     def _align_clicked(self, viewer, x: float, y: float) -> None:
         """A click on a feature puts that pane's crosshair on it."""

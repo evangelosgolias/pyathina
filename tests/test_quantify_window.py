@@ -20,6 +20,7 @@ use_isolated_settings()
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from pyathina import peak_fit as pf
@@ -28,6 +29,7 @@ from pyathina.app_peak_fit import saved_fit_record
 from pyathina.models import ImageStack
 from pyathina.quantify_window import (
     AMOUNT,
+    AREA,
     FACTOR,
     FIT,
     LINE,
@@ -251,6 +253,29 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.cell(4, AMOUNT), "—")
         self.assertFalse(self.window.lbl_warnings.isHidden())
         self.assertIn("satellite", self.window.lbl_warnings.text())
+
+    def test_numbers_from_1000_on(self) -> None:
+        # Copied as 18,519, an area was 18.519 in a Swedish spreadsheet, and
+        # ÷ I₀ typed as 1.234,5 was 1.2345.
+        self.fits = [FitEntry("fe", "Fe 2p", model_of(component("Fe 2p3/2", 707.0, 14500.0)), 900.0)]
+        self.window.refresh_fits()
+        area = self.window.quantification.rows[0].population.area
+        self.assertEqual(self.cell(0, AREA), f"{area:,.0f}")
+        self.window.copy_table()
+        self.assertEqual(QApplication.clipboard().text().splitlines()[1].split("\t")[2], f"{area:.0f}")
+        table = self.window.table
+        self.window.show()
+        self.window.activateWindow()
+        table.setFocus()
+        self.app.processEvents()
+        table.setCurrentCell(0, AREA)
+        QApplication.clipboard().clear()
+        QTest.keyClick(table, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(QApplication.clipboard().text(), f"{area:.0f}")
+        for text, factor in (("1.234,5", 1234.5), ("1,234.5", 1234.5), ("1,5", 1.5), ("1.234.567", 1.0)):
+            table.item(0, FACTOR).setText(text)
+            self.app.processEvents()
+            self.assertEqual(self.window.quantification.rows[0].population.factor, factor, text)
 
     def test_copy_and_export(self) -> None:
         self.window.copy_table()

@@ -32,6 +32,7 @@ from pyathina.info_cursor import (
     insert_bar_after,
     label_parts,
 )
+from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
@@ -191,7 +192,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             high=(self.lbl_hist_high, self.edit_hist_high),
         )
 
-        self.info_label = QLabel("No z-slice computed")
+        self.info_label = plain_label("No z-slice computed")
         self.info_label.setWordWrap(True)
 
         self.graphics = pg.GraphicsLayoutWidget()

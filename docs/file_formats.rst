@@ -133,15 +133,20 @@ Spectra in text files
 ``UKSOFT2001``; anything else is read as text). **Load** and drag and drop
 make a 1D dataset of each spectrum, as an Igor wave's (kind **Text
 spectrum**), named after the file, or ``<file>_<column>`` when it holds
-several. They are columns of numbers:
+several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
+``<file>_µ_minus``). They are columns of numbers:
 
 * The **first column is x** (an energy, say); every other column is a
   spectrum over it. A file of one column is a spectrum over its point
   numbers (0, 1, 2…).
 * The **separator** is a tab, a semicolon, a comma or spaces: the one that
-  reads the most rows. A **decimal comma** (``1,5``) is read too, except in
-  comma-separated files. An empty cell is NaN; a row without x is left
-  out. The numbers keep the file's order.
+  reads the most rows. A **decimal comma** (``1,5``) is read too, in a
+  comma-separated file when it is in quotes. An empty cell is NaN; a row
+  without x is left out. The numbers keep the file's order.
+* **Thousands** may be apart, as spreadsheets show them: ``1 600``,
+  ``1.600,5`` or, in quotes, ``"1,600.5"``. Whether ``1.600`` is 1600 or 1.6
+  follows from the other numbers of the file: beside ``708,5`` it is 1600.
+  Where no number tells, the point or the comma is the decimal sign.
 * The **numbers** are the longest run of rows with the same number of
   columns; blank lines inside it are skipped. Lines above it (titles,
   comments starting with ``#``, ``%``, ``!`` or ``//``) are kept in the

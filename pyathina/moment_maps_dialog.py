@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.moment_maps import DEFAULT_MAPS
+from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
 
@@ -63,7 +64,7 @@ class MomentMapsDialog(QDialog):
         self.setWindowTitle("Moment maps")
         self.setMinimumWidth(420)
         rows, columns = (int(value) for value in shape)
-        heading = QLabel(f"Moment maps: {names[0]} / {names[1]}")
+        heading = plain_label(f"Moment maps: {names[0]} / {names[1]}")
         set_label_role(heading, "heading")
         about = QLabel(
             "Every pixel gets the sum rules of this window: the same four "

@@ -296,6 +296,9 @@ class ReferenceFitWindowTests(MainWindowTestCase):
             [action.text() for action in menu.actions()],
             [self.window.experiment.item_path(saved.item_id), self.window.experiment.item_path(wrong.item_id)],
         )
+        with patch.object(window, "_spectra", return_value=[("root/XAS&XMCD", saved.item_id)]):
+            [action] = window.dataset_menu().actions()
+        self.assertEqual(action.text(), "root/XAS&&XMCD")  # shown with one &
         rows = window.add_datasets([saved.item_id, wrong.item_id])
         self.assertEqual([r.name for r in rows], ["FeO saved"])
         self.assertEqual(rows[0].kind, "od1")

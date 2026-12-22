@@ -16,6 +16,7 @@ import xarray as xr
 from pyathina import __version__
 from pyathina.experiment import BACKUP_SUFFIX, Experiment, ExperimentItem, keep_drawing_keys
 from pyathina.file_checks import whole_path
+from pyathina.formatting import composed
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     append_operation_name,
@@ -276,7 +277,7 @@ class PyAthinaSession:
             if current is None:
                 raise KeyError("The dataset is not part of this experiment.")
             return current
-        key = str(reference)
+        key = composed(reference)
         by_id = self.experiment.get(key)
         if by_id is not None:
             return by_id

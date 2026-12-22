@@ -8,8 +8,10 @@ spectrum over its point numbers.
 What is read:
 
 * the separator: tab, semicolon, comma or spaces, whichever reads the most
-  rows (then the most columns); a decimal comma (``1,5``) is read too,
-  except in comma-separated files;
+  rows (then the most columns); a decimal comma (``1,5``) is read too, in a
+  comma-separated file where it is in quotes;
+* thousands apart, as spreadsheets write them (``1 600``, ``1.600,5`` and
+  ``"1,600.5"``); the file's other numbers say what ``1.600`` is;
 * the numbers: the longest run of rows with the same number of columns
   (blank lines inside it are skipped). Lines above it (titles, comments
   starting with ``#``, ``%``, ``!`` or ``//``) are kept as the file's
@@ -26,12 +28,16 @@ values are as written, in the file's order.
 
 from __future__ import annotations
 
+import csv
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import xarray as xr
+
+from pyathina.formatting import MINUS_SIGNS, PLUS_SIGNS, number_forms, plain_digits
 
 # The dataset's record of where it came from (as igor_io's "source_format").
 SOURCE_FORMAT_KEY = "source_format"
@@ -40,12 +46,6 @@ SOURCE_FORMAT = "text_spectrum"
 
 _COMMENT_PREFIXES = ("#", "%", "!", "//")
 # Separators, most specific first; None: runs of spaces or tabs.
-_CANDIDATES: tuple[tuple[str | None, bool], ...] = (
-    ("\t", False), ("\t", True),
-    (";", False), (";", True),
-    (",", False),
-    (None, False), (None, True),
-)
 _SEPARATOR_NAMES = {"\t": "tab", ";": "semicolon", ",": "comma", None: "spaces"}
 # Units after a slash, only these: "I/I0" is a ratio, not I in units of I0.
 _SLASH_UNITS = {
@@ -54,6 +54,8 @@ _SLASH_UNITS = {
 }
 # A number with a decimal comma: digits, a comma, digits (1,5 or ,5).
 _DECIMAL_COMMA = re.compile(r"^[+-]?\d*,\d+(?:[eEdD][+-]?\d+)?$")
+# The sign that tells two columns apart (µ+ and µ−, I (+) and I (-)), in words.
+_SIGNS = {**dict.fromkeys(PLUS_SIGNS, "plus"), **dict.fromkeys(MINUS_SIGNS, "minus")}
 _BRACKET_UNITS = re.compile(r"^(?P<name>.*?)\s*[\(\[](?P<units>[^\)\]]*)[\)\]]\s*$")
 _SLASH = re.compile(r"^(?P<name>.*?)\s*/\s*(?P<units>[^/\s]+)\s*$")
 
@@ -80,14 +82,83 @@ def _is_comment(line: str) -> bool:
     return line.lstrip().startswith(_COMMENT_PREFIXES)
 
 
+# Thousands apart, as spreadsheets write numbers for people. Where the file has
+# no comma, 1.600 can only be 1.6.
+WRITTEN_OUT = re.compile(r"\d[ .,\u00a0\u2009\u202f]\d{3}(?!\d)")
+_WITHOUT_COMMAS = re.compile(r"\d[ \u00a0\u2009\u202f]\d{3}(?!\d)|\d\.\d{3}\.\d{3}")
+_APOSTROPHES = re.compile(r"(?<=\d)['\u2019](?=\d{3}(?!\d))")
+# In a line with spaces or tabs between its columns: a number with no-break
+# spaces in it, and beside tabs also one with a space before 050, which is no
+# number of its own.
+_NO_BREAK_SPACES = "\u00a0\u2009\u202f"
+_NO_BREAK_INSIDE = re.compile(rf"(?<![\d.,])[1-9]\d{{0,2}}(?:[{_NO_BREAK_SPACES}]\d{{3}})+(?!\d)")
+_SPACE_INSIDE = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?: \d{3})* 0\d\d(?: \d{3})*(?!\d)")
+
+
+def plain_signs(line: str) -> str:
+    """A line without what parts no columns in any file: a real minus becomes
+    "-", and 1'600 is 1600."""
+    return _APOSTROPHES.sub("", line.replace("\u2212", "-"))
+
+
 def _fields(line: str, separator: str | None) -> list[str]:
     if separator is None:
+        if any(space in line for space in _NO_BREAK_SPACES) and re.search("[ \t]", line.strip()):
+            line = _NO_BREAK_INSIDE.sub(lambda found: re.sub(r"\D", "", found[0]), line)
+        if "\t" in line and " 0" in line:
+            line = _SPACE_INSIDE.sub(lambda found: found[0].replace(" ", ""), line)
         return line.split()
-    return [piece.strip() for piece in line.split(separator)]
+    pieces = [piece.strip() for piece in line.split(separator)]
+    if '"' in line and any(piece.count('"') % 2 for piece in pieces):
+        # In quotes it parts no columns: "1,600.5" or "TEY, normalised".
+        try:
+            [pieces] = csv.reader([line], delimiter=separator, skipinitialspace=True)
+        except (csv.Error, ValueError):  # quotes, but not as in a CSV file
+            return pieces
+        pieces = [piece.strip() for piece in pieces]
+    return pieces
+
+
+def _cells(lines: list[str], separator: str | None) -> list[list[str]]:
+    """The cells of each line, with the numbers in them as ``_number`` reads
+    them: 1 600 and 1.600,5 become 1600 and 1600,5. Whether 1.600 is 1.6 or
+    1600 follows from the file's other numbers: from one that can only have a
+    decimal comma (700,5) or a decimal point (700.5). Where none tells, or
+    they contradict each other, its sign is the decimal one."""
+    rows = [_fields(plain_signs(line), separator) for line in lines]
+    commas = any("," in cell for row in rows for cell in row)
+    marks = WRITTEN_OUT if commas else _WITHOUT_COMMAS
+    if not any(marks.search(cell) for row in rows for cell in row):
+        return rows
+    forms = [[number_forms(_unquoted(cell)) for cell in row] for row in rows]
+    signs: set[str] = set()
+    for line, row, read in zip(lines, rows, forms):
+        if _is_comment(line):
+            continue
+        if all(form or _number(cell, False) is not None for cell, form in zip(row, read)):
+            signs.update(sign for form in read if len(form) == 1 for sign in form)
+    shown = signs.pop() if len(signs) == 1 else ""
+    for row, read in zip(rows, forms):
+        for index, (cell, form) in enumerate(zip(row, read)):
+            if not form or not WRITTEN_OUT.search(cell):
+                continue
+            # 700 120 with no separator beside it, and 700,1 600, are columns.
+            if len(cell.split()) > 1 and not ("," in cell if separator == "," else len(row) > 1):
+                continue
+            if len(form) == 1:
+                [sign] = form
+            else:  # a comma in a comma-separated file was in quotes: 1,600 is 1600
+                sign = shown or ("," if "," in cell and separator != "," else ".")
+            row[index] = form[sign].replace(".", sign)
+    return rows
+
+
+def _unquoted(cell: str) -> str:
+    return cell.strip().strip('"').strip("'")
 
 
 def _number(text: str, decimal_comma: bool) -> float | None:
-    text = text.strip().strip('"').strip("'")
+    text = _unquoted(text)
     if decimal_comma and "," in text:
         # Only a comma between digits: "2," is no number here.
         if not _DECIMAL_COMMA.match(text):
@@ -101,12 +172,11 @@ def _number(text: str, decimal_comma: bool) -> float | None:
         return None
 
 
-def _row(line: str, separator: str | None, decimal_comma: bool) -> list[float] | None:
+def _row(cells: list[str], decimal_comma: bool) -> list[float] | None:
     """The numbers of a line, or None when it is not a line of numbers."""
     # An empty last cell stays a cell (NaN): a separator at the end of every
     # line makes a last column of NaN, which read_text_spectra drops.
-    pieces = _fields(line, separator)
-    values = [_number(piece, decimal_comma) for piece in pieces]
+    values = [_number(cell, decimal_comma) for cell in cells]
     if not values or any(value is None for value in values):
         return None
     if all(np.isnan(value) for value in values):
@@ -124,17 +194,17 @@ class _Block:
         return len(self.rows[0]) if self.rows else 0
 
 
-def _blocks(lines: list[str], separator: str | None, decimal_comma: bool) -> list[_Block]:
+def _blocks(lines: list[str], rows: list[list[str]], decimal_comma: bool) -> list[_Block]:
     blocks: list[_Block] = []
     current: _Block | None = None
-    for number, line in enumerate(lines):
+    for number, (line, cells) in enumerate(zip(lines, rows)):
         if not line.strip():
             continue  # blank lines do not end a run
-        if separator is not None and not any(piece.strip() for piece in _fields(line, separator)):
+        if not any(cells):
             # An empty row of a spreadsheet (";;" or ",,") is a blank line
             # too: it cut the spectrum in two, and the shorter part was lost.
             continue
-        row = None if _is_comment(line) else _row(line, separator, decimal_comma)
+        row = None if _is_comment(line) else _row(cells, decimal_comma)
         if row is None:
             current = None
             continue
@@ -150,7 +220,7 @@ def _split_name(text: str) -> tuple[str, str]:
     """``Energy (eV)`` → (Energy, eV); ``BE/eV`` → (BE, eV)."""
     text = text.strip().strip('"').strip("'").strip()
     match = _BRACKET_UNITS.match(text)
-    if match and match.group("name").strip():
+    if match and match.group("name").strip() and match.group("units").strip() not in _SIGNS:  # TEY (+)
         return match.group("name").strip(), match.group("units").strip()
     match = _SLASH.match(text)
     if match and match.group("name").strip() and match.group("units").casefold() in _SLASH_UNITS:
@@ -169,9 +239,10 @@ def _column_names(line: str, separator: str | None, count: int) -> list[str] | N
         return None
     tries = []
     if separator is not None:
-        tries.append([piece.strip() for piece in text.split(separator)])
-    tries.append(re.split(r"\t|\s{2,}", text))  # names with spaces in them
-    tries.append(text.split())
+        tries.append(_fields(text, separator))
+    if not tries or len(tries[0]) == len(text.split(separator)):  # none in quotes
+        tries.append(re.split(r"\t|\s{2,}", text))  # names with spaces in them
+        tries.append(text.split())
     for names in tries:
         names = [name for name in names if name != ""]
         if len(names) == count and all(_number(name, False) is None for name in names):
@@ -179,10 +250,39 @@ def _column_names(line: str, separator: str | None, count: int) -> list[str] | N
     return None
 
 
-def read_text_spectra(path: str | Path) -> TextSpectra:
-    """The spectra of a text file (see the module). ValueError when it holds
-    no two rows of numbers."""
-    path = Path(path)
+class Columns(NamedTuple):
+    """How the columns of a file are read, and the numbers in them."""
+
+    separator: str | None
+    decimal_comma: bool
+    cells: list[list[str]]  # of each line
+    blocks: list[_Block]
+
+
+def find_columns(lines: list[str]) -> Columns | None:
+    """The separator, and with it a decimal comma or not, that reads the most
+    rows of numbers, then the most columns; the first of equals. None: no two
+    rows of numbers."""
+    best = (0, 0)
+    chosen: Columns | None = None
+    for separator in _SEPARATOR_NAMES:
+        cells = _cells(lines, separator)
+        commas = any("," in cell for row in cells for cell in row)
+        for decimal_comma in (False, True) if commas else (False,):
+            blocks = _blocks(lines, cells, decimal_comma)
+            if not blocks:
+                continue
+            longest = max(blocks, key=lambda block: len(block.rows))
+            score = (len(longest.rows), longest.columns)
+            if score > best:
+                best = score
+                chosen = Columns(separator, decimal_comma, cells, blocks)
+    return chosen
+
+
+def read_lines(path: Path) -> list[str]:
+    """The lines of a text file. ValueError when it cannot be read or is no
+    text."""
     try:
         raw = path.read_bytes()
     except OSError as exc:
@@ -200,23 +300,20 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
             text = raw.decode("cp1252", errors="replace")
     if "\x00" in text[:4096]:
         raise ValueError(f"{path.name} is not a text file.")
-    lines = text.splitlines()
-    best: tuple[int, int, int] | None = None
-    chosen: tuple[str | None, bool, list[_Block]] | None = None
-    for order, (separator, decimal_comma) in enumerate(_CANDIDATES):
-        blocks = _blocks(lines, separator, decimal_comma)
-        if not blocks:
-            continue
-        longest = max(blocks, key=lambda block: len(block.rows))
-        score = (len(longest.rows), longest.columns, -order)
-        if best is None or score > best:
-            best = score
-            chosen = (separator, decimal_comma, blocks)
-    if chosen is None:
+    return text.splitlines()
+
+
+def read_text_spectra(path: str | Path) -> TextSpectra:
+    """The spectra of a text file (see the module). ValueError when it holds
+    no two rows of numbers."""
+    path = Path(path)
+    lines = read_lines(path)
+    found = find_columns(lines)
+    if found is None:
         raise ValueError(
             f"{path.name} holds no spectrum: no two lines of numbers in columns."
         )
-    separator, decimal_comma, blocks = chosen
+    separator, decimal_comma, _cells_read, blocks = found
     block = max(blocks, key=lambda candidate: len(candidate.rows))
     table = np.asarray(block.rows, dtype=np.float64)
     # A separator at the end of every line: a last column with no values.
@@ -268,11 +365,21 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
     )
 
 
-def _dataset_name(stem: str, column: str, several: bool) -> str:
-    if not several:
-        return stem
-    tail = re.sub(r"[^0-9A-Za-z_]+", "_", column).strip("_") or "y"
-    return f"{stem}_{tail}"
+def _dataset_names(stem: str, columns: list[str]) -> list[str]:
+    """What the datasets of a file's columns are called: ``<file>_<column>``,
+    the column's name in letters, digits and "_". Where two would be the same,
+    with the sign at its end (µ+ and µ−), or else as the file has it (C-O and
+    C=O)."""
+    if len(columns) == 1:
+        return [stem]
+    plain = [re.sub(r"\W+", "_", plain_digits(column)).strip("_") for column in columns]
+    names = []
+    for column, name in zip(columns, plain):
+        if plain.count(name) > 1:
+            sign = _SIGNS.get(column.rstrip(" )]")[-1:])
+            name = f"{name}_{sign}".strip("_") if sign else column
+        names.append(f"{stem}_{name or 'y'}")
+    return names
 
 
 def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
@@ -281,10 +388,9 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
     each keeps where it came from (``text_spectrum`` in its attributes)."""
     path = Path(path)
     spectra = read_text_spectra(path)
-    several = len(spectra.columns) > 1
     names = [name for name, _units, _values in spectra.columns]
     arrays = []
-    for name, units, values in spectra.columns:
+    for (name, units, values), dataset_name in zip(spectra.columns, _dataset_names(path.stem, names)):
         record = {
             "file": str(path.resolve()),
             "column": name,
@@ -313,7 +419,7 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
                     )
                 },
                 attrs=attrs,
-                name=_dataset_name(path.stem, name, several),
+                name=dataset_name,
             )
         )
     return arrays

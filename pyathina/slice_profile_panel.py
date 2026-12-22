@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.icons import icon
 from pyathina.models import _coord_edges
+from pyathina.plain_text import html_text
 from pyathina.theme import apply_plot_theme, tokens
 from pyathina.viewer import VisibleHistogramImageItem
 
@@ -49,7 +50,7 @@ def _graph() -> pg.PlotWidget:
 
 
 def _title(text: str) -> str:
-    return f"<span style='font-size:9pt; color:{tokens().muted}'>{text}</span>"
+    return f"<span style='font-size:9pt; color:{tokens().muted}'>{html_text(text)}</span>"
 
 
 class _Curve:

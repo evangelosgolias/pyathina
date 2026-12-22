@@ -36,6 +36,8 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from pyathina.formatting import no_unit, same_unit
+
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 MARK_KINDS = ("distance", "angle")
 MARK_COLORS = {"distance": "#00838f", "angle": "#d81b60"}
@@ -75,7 +77,9 @@ def format_number(value) -> str:
 def mark_units(x_units: str, y_units: str) -> str:
     """The units of distances on the image: the axes' when both agree."""
     x_units, y_units = str(x_units or "").strip(), str(y_units or "").strip()
-    return x_units if x_units == y_units else ""
+    if not same_unit(x_units, y_units):
+        return ""
+    return y_units if no_unit(x_units) else x_units
 
 
 def scaled_units(units: str, scale_factor: float) -> str:

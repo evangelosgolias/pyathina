@@ -740,9 +740,9 @@ class PeakFitMixin:
         plot_widget = getattr(target, "plot_widget", None)
         if plot_widget is not None:  # the axis name the graph shows
             labels.append(plot_widget.getPlotItem().getAxis("bottom").labelText)
-        text = " ".join(str(label or "") for label in labels).casefold()
+        text = " ".join(ec.without_accents(label) for label in labels)
         return bool(
-            re.search(r"energy|photon|\bev\b|\bstv\b|start voltage|hν|\bhv\b", text)
+            re.search(r"energ|ενεργ|photon|\bev\b|\bstv\b|start voltage|hν|\bhv\b", text)
         )
 
     def open_profile_calibration(self, target) -> None:

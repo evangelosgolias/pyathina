@@ -499,6 +499,15 @@ class ScalingTests(unittest.TestCase):
                         dialog.scaling()[0]["x"], (float(start), float(end)), atol=1e-9 * 50
                     )
 
+    def test_a_decimal_comma(self) -> None:
+        dialog = self.dialog(11)
+        row = dialog._rows["x"]
+        row["calculated"].setCurrentIndex(1)  # the end, from the step
+        row["step"].setText("0,05")
+        row["step"].editingFinished.emit()
+        self.assertEqual(row["end"].text(), "0.5")
+        self.assertEqual(dialog.scaling()[0]["x"], (0.0, 0.5))
+
     def test_values_that_do_not_fit_together_are_refused(self) -> None:
         for start, step, end in (("-50", "0.05", "0"), ("-50", "0.0488758554", "0.001"), ("0", "1", "1022")):
             with self.subTest(start=start, step=step, end=end):

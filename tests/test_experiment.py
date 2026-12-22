@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unicodedata import normalize
 
 import numpy as np
 import xarray as xr
@@ -11,6 +12,8 @@ from pyathina.experiment import (
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     STACKED_IMAGES_METADATA_KEY,
     Experiment,
+    ExperimentFolder,
+    ExperimentItem,
 )
 from pyathina.models import ImageStack
 
@@ -78,6 +81,27 @@ class ExperimentTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "already exists"):
             experiment.create_folder("analysis")
+
+    def test_names_with_accents_stored_apart(self) -> None:
+        # å as an a and a ring, from a file's name on a Mac: "prov_å" could
+        # be there twice, and none who typed the name found it.
+        apart = normalize("NFD", "prov_å")
+        experiment = Experiment()
+        first = experiment.add_stack(self._stack(apart))
+        second = experiment.add_stack(self._stack("prov_å"))
+        self.assertEqual((first.name, second.name), ("prov_å", "prov_å_0"))
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            experiment.rename_item(second.item_id, apart)
+        experiment.create_folder(apart)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            experiment.create_folder("prov_å")
+        titles = [experiment.add_notebook(title).title for title in (apart, "prov_å")]
+        self.assertEqual(titles, ["prov_å", "prov_å_1"])
+        # As an experiment of an earlier athina holds them.
+        item = ExperimentItem("1", apart, self._stack(apart), self._stack(apart))
+        opened = Experiment.from_records([ExperimentFolder("2", apart)], [item])
+        self.assertEqual(opened.get("1").name, "prov_å")
+        self.assertEqual(opened.get_folder("2").name, "prov_å")
 
     def test_renames_folder_and_dataset_with_unique_names(self) -> None:
         experiment = Experiment()

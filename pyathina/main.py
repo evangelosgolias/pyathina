@@ -16,7 +16,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.app import MainWindow
-from pyathina import app_icon, complex_data, number_boxes, ondemand, qt_gc, updates
+from pyathina import app_icon, complex_data, number_boxes, ondemand, plain_text, qt_gc, updates
 from pyathina.diagnostics import configure_logging, install_exception_hooks
 from pyathina.preferences import Preferences
 from pyathina.settings import app_settings, migrate_legacy_names
@@ -105,6 +105,7 @@ def main() -> None:
     qt_gc.install()  # garbage collection in the GUI thread only
     complex_data.install_cast_guard()  # no imaginary part dropped quietly
     number_boxes.install(app)  # a comma is the decimal point, buttons see what is typed
+    plain_text.install(app)  # questions and tooltips show names as they are
     preferences = Preferences.load()
     apply_appearance(
         preferences.appearance,

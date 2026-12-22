@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
+from pyathina.formatting import same_unit, same_units
 from pyathina.ui_features import defer_call
 
 
@@ -68,7 +69,7 @@ class LinkedViewsMixin:
                 "x": item.stack.axis_units("x"),
                 "y": item.stack.axis_units("y"),
             }
-            if units == source_units:
+            if same_units(units, source_units):
                 candidates.append(
                     (
                         f"{window.own_title or item.name}  "
@@ -186,7 +187,7 @@ class LinkedViewsMixin:
                 return
             pair.append(item)
         first, second = pair
-        if all(first.stack.axis_units(axis) == second.stack.axis_units(axis) for axis in ("x", "y")):
+        if all(same_unit(first.stack.axis_units(axis), second.stack.axis_units(axis)) for axis in ("x", "y")):
             return
         self._unlink_view(key)
         message = f"Unlinked the views of {first.name} and {second.name}: their axes are in different units now."

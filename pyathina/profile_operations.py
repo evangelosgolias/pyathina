@@ -29,9 +29,10 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyathina.formatting import unlike_units_text
+from pyathina.formatting import typed_list, unlike_units_text
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.info_cursor import from_view, log_axes, to_view
+from pyathina.plain_text import html_text
 from pyathina.plot_marquee import install_marquee
 from pyathina.theme import button_style, set_button_role, set_label_role, style_menu_button
 
@@ -402,11 +403,7 @@ def _binomial_kernel(passes: int) -> np.ndarray:
 
 
 def _parse_coefficients(text: str) -> np.ndarray:
-    cleaned = str(text).replace(",", " ").replace(";", " ")
-    values = np.asarray(
-        [float(value) for value in cleaned.split()],
-        dtype=np.float64,
-    )
+    values = np.asarray([float(value) for value in typed_list(text)], dtype=np.float64)
     if values.size == 0:
         raise ValueError("Enter at least one coefficient.")
     if values.size % 2 == 0:
@@ -809,7 +806,7 @@ class FormulaDialog(QDialog):
         layout.addRow(hint)
         variables = QLabel(
             "<br>".join(
-                f"<b>{variable}</b> — {label}"
+                f"<b>{variable}</b> — {html_text(label)}"
                 for variable, label in profile_labels
             )
         )

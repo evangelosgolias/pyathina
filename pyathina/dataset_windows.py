@@ -28,6 +28,7 @@ from pyathina.experiment import (
     USER_NOTE_METADATA_KEY,
 )
 from pyathina.metadata_view import MetadataView
+from pyathina.plain_text import plain_label
 from pyathina.theme import set_label_role
 
 
@@ -149,7 +150,7 @@ class FolderNoteDialog(_AsksBeforeLosingTheNote, QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(520, 380)
         layout = QVBoxLayout(self)
-        self.path_label = QLabel()
+        self.path_label = plain_label()
         set_label_role(self.path_label, "hint")
         self.path_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse

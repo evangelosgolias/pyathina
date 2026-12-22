@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.experiment import ExperimentItem
 from pyathina.export_dialogs import save_csv
+from pyathina.plain_text import html_text, plain_label
 from pyathina.theme import apply_plot_theme
 from pyathina.window_titles import OwnTitle
 
@@ -333,7 +334,7 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
         self.resize(850, 820)
         central = QWidget(self)
         layout = QVBoxLayout(central)
-        self.info_label = QLabel(
+        self.info_label = plain_label(
             f"Angle: {angle_name} | Radius: {radius_name} | "
             f"Periodicity: {settings['periodicity']}° | "
             f"Angle units: {settings.get('angle_unit', 'degrees')} | "
@@ -430,7 +431,7 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
             symbolBrush=pg.mkBrush(color),
             connect="finite",
         )
-        self.plot_widget.setTitle(str(self.settings["title"]))
+        self.plot_widget.setTitle(html_text(self.settings["title"]))
         limit = 1.2 * radial_max
         self.plot_widget.setXRange(-limit, limit, padding=0)
         self.plot_widget.setYRange(-limit, limit, padding=0)

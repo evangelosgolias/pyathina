@@ -221,6 +221,14 @@ class ProfileOperationTests(unittest.TestCase):
         self.assertEqual(details["algorithm"], "box")
         self.assertEqual(details["window"], 3)
 
+    def test_custom_coefficients_with_decimal_commas(self) -> None:
+        # 0,5; 1; 0,5 were five numbers: 0, 5, 1, 0 and 5.
+        point = np.zeros(11)
+        point[5] = 1.0
+        for text in ("0,5; 1; 0,5", "0.5, 1, 0.5"):
+            result, _details = smooth_profile(np.arange(11.0), point, algorithm="custom", coefficients=text)
+            np.testing.assert_allclose(result[3:8], [0.0, 0.25, 0.5, 0.25, 0.0], atol=1e-15)
+
     def test_hampel_takes_a_spike_off_a_constant_background(self) -> None:
         # The median deviation is 0 there, and the point was left out: a
         # spike in counts of 0 stayed (2026-12-13).

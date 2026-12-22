@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import QMessageBox
 from pyathina.analysis import mask_pixel_bounds, rectangular_roi_metadata
 from pyathina.data_browser_menu import show_shortcut_hint
 from pyathina.experiment import SAVED_RECT_ROI_METADATA_KEY, ExperimentItem
+from pyathina.formatting import same_units
 from pyathina.qt_signals import signals_blocked
 from pyathina.region_operations import (
     format_region_statistics,
@@ -315,7 +316,7 @@ class RegionsMixin:
         item, display = target
         units = {"x": item.stack.axis_units("x"), "y": item.stack.axis_units("y")}
         expected = dict(saved.get("axis_units", {}))
-        if expected and units != expected:
+        if expected and not same_units(units, expected):
             QMessageBox.warning(
                 self,
                 "Incompatible ROI units",

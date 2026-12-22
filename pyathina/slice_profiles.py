@@ -26,6 +26,7 @@ import xarray as xr
 
 from pyathina import complex_data
 from pyathina.analysis import ANALYSIS_METADATA_KEY, area_mask, area_statistic
+from pyathina.formatting import same_unit
 from pyathina.image_operations import angle_period, circular_block_mean, mean_direction
 from pyathina.models import ImageStack
 from pyathina.processing import line_profile_from_image, line_slice_from_stack
@@ -131,7 +132,7 @@ def line_plane(
         return across, np.linspace(h0, h1, count), plane, _axis_attrs(stack, across)
     if h0 == h1 and u0 != u1:
         return up, np.linspace(u0, u1, count), plane, _axis_attrs(stack, up)
-    if stack.axis_units(across) == stack.axis_units(up):
+    if same_unit(stack.axis_units(across), stack.axis_units(up)):
         length = float(np.hypot(h1 - h0, u1 - u0))
         attrs = {"long_name": "distance", "units": stack.axis_units(across)}
         return "distance", np.linspace(0.0, length, count), plane, attrs
@@ -171,13 +172,13 @@ def path_plane(
     if len(points) == 2:
         dimension, positions, plane, attrs = line_plane(stack, axis, across, up, points[0], points[1], width)
         return dimension, positions, plane, attrs, [float(positions[0]), float(positions[-1])]
-    same_unit = stack.axis_units(across) == stack.axis_units(up)
+    one_unit = same_unit(stack.axis_units(across), stack.axis_units(up))
     geometry = view_geometry(stack, across, up)
     planes, positions, marks, travelled = [], [], [0.0], 0.0
     for start, end in zip(points[:-1], points[1:]):
         dimension, own, plane, _attrs = line_plane(stack, axis, across, up, start, end, width)
         count = plane.shape[1]
-        if same_unit:
+        if one_unit:
             distance = np.linspace(0.0, float(np.hypot(end[0] - start[0], end[1] - start[1])), count)
         elif dimension == "distance":
             distance = np.asarray(own, dtype=np.float64)  # pixels already
@@ -191,7 +192,7 @@ def path_plane(
         positions.append(travelled + distance[first:])
         travelled += float(distance[-1])
         marks.append(travelled)
-    attrs = {"long_name": "distance", "units": stack.axis_units(across) if same_unit else "px"}
+    attrs = {"long_name": "distance", "units": stack.axis_units(across) if one_unit else "px"}
     return "distance", np.concatenate(positions), np.hstack(planes), attrs, marks
 
 

@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 from pyathina.energy_calibration import assumed_axis_kind, ev_per_unit
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.kept_curve import KeepsItsCurve
+from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
@@ -398,7 +399,7 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
         title = QLabel("XPS Background")
         set_label_role(title, "title")
         layout.addWidget(title)
-        source = QLabel(self._source_name)
+        source = plain_label(self._source_name)
         source.setWordWrap(True)
         set_label_role(source, "hint")
         layout.addWidget(source)
@@ -483,7 +484,7 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
         output_layout.addWidget(output_toolbar)
         layout.addWidget(output_group)
 
-        self.status_label = QLabel()
+        self.status_label = plain_label()
         self.status_label.setWordWrap(True)
         set_label_role(self.status_label, "hint")
         layout.addWidget(self.status_label)

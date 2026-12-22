@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.band_sharpen import METHODS, PAIRS, largest_squared_slope, preview_plane, sharpen_array
 from pyathina.models import ImageStack
+from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, tokens
 from pyathina.viewer import VisibleHistogramImageItem, contrast_levels
@@ -94,7 +95,7 @@ class SharpenDialog(QDialog):
         form.addRow("Curvature factor", self.spin_factor)
         form.addRow("", self.chk_bright)
         form.addRow("Result", self.cmb_result)
-        self.note = QLabel("")
+        self.note = plain_label("")
         self.note.setWordWrap(True)
         self.note.setMinimumHeight(self.note.fontMetrics().lineSpacing() * 3 + 4)  # room kept: rows above stay
         self.note.setStyleSheet(f"color: {tokens().muted};")
@@ -112,7 +113,7 @@ class SharpenDialog(QDialog):
         self.plot.addItem(self.image)
         self.chk_preview = QCheckBox("Preview")
         self.chk_preview.setChecked(True)
-        self.lbl_preview = QLabel("")
+        self.lbl_preview = plain_label("")
         self.lbl_preview.setStyleSheet(f"color: {tokens().muted};")
 
         left = QVBoxLayout()

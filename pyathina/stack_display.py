@@ -62,7 +62,7 @@ from pyathina.export_dialogs import (
     file_name,
     in_folder,
 )
-from pyathina.formatting import compact_number
+from pyathina.formatting import compact_number, same_unit
 from pyathina.icons import set_icon
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import (
@@ -74,6 +74,7 @@ from pyathina.measurement_marks import (
     scaled_units,
 )
 from pyathina.models import ImageStack
+from pyathina.plain_text import html_text, plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.rgb_composite import apply_class_colors
 from pyathina.settings import app_settings
@@ -588,7 +589,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             "Displayed layer (0-based) / number of layers"
         )
         set_spin_box_width(self.spin_layer, 96)
-        self.lbl_layer_info = QLabel()
+        self.lbl_layer_info = plain_label()
         self.lbl_layer_info.setToolTip("Layer axis value")
         set_label_role(self.lbl_layer_info, "hint")
         tabular_digits(self.lbl_layer_info)
@@ -620,7 +621,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             "Displayed chunk (0-based) / number of chunks (↑/↓)"
         )
         set_spin_box_width(self.spin_chunk, 96)
-        self.lbl_chunk_info = QLabel()
+        self.lbl_chunk_info = plain_label()
         self.lbl_chunk_info.setToolTip("Chunk axis value")
         set_label_role(self.lbl_chunk_info, "hint")
         tabular_digits(self.lbl_chunk_info)
@@ -644,7 +645,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         chunk_row.addWidget(self.lbl_chunk_info)
         chunk_row.addWidget(self.btn_all_chunks)
         self.chunk_controls.hide()
-        self.lbl_combination_pair = QLabel()
+        self.lbl_combination_pair = plain_label()
         set_label_role(self.lbl_combination_pair, "heading")
         self.lbl_combination_pair.hide()
         self._combination_metadata_visible = False
@@ -1100,8 +1101,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         both axes in the same units and not extremely elongated."""
         if self.viewer.current_image is None:
             return None
-        units = [self.stack.axis_units(axis).strip() for axis in ("x", "y")]
-        if units[0] != units[1]:
+        if not same_unit(self.stack.axis_units("x"), self.stack.axis_units("y")):
             return None  # e.g. energy against momentum: fill the window
         rect = self.viewer._image_rect()
         width, height = abs(float(rect.width())), abs(float(rect.height()))
@@ -1499,19 +1499,20 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         scaled_unit = scaled_units(unit, self._measurement_scale)
         scaled_suffix = f" {scaled_unit}" if scaled_unit else ""
         first, second, corner = values["points"]
+        html_suffix = html_text(suffix)
         positions = [
             '<span style="color:#d32f2f"><b>Cursor 1</b>: '
-            f"x={self._measurement_number(first[0])}{suffix}, "
-            f"y={self._measurement_number(first[1])}{suffix}</span>",
+            f"x={self._measurement_number(first[0])}{html_suffix}, "
+            f"y={self._measurement_number(first[1])}{html_suffix}</span>",
             '<span style="color:#1976d2"><b>Cursor 2</b>: '
-            f"x={self._measurement_number(second[0])}{suffix}, "
-            f"y={self._measurement_number(second[1])}{suffix}</span>",
+            f"x={self._measurement_number(second[0])}{html_suffix}, "
+            f"y={self._measurement_number(second[1])}{html_suffix}</span>",
         ]
         if self._measurement_mode == "angle":
             positions.append(
                 '<span style="color:#d81b60"><b>Angle corner</b>: '
-                f"x={self._measurement_number(corner[0])}{suffix}, "
-                f"y={self._measurement_number(corner[1])}{suffix}</span>"
+                f"x={self._measurement_number(corner[0])}{html_suffix}, "
+                f"y={self._measurement_number(corner[1])}{html_suffix}</span>"
             )
         lines = [
             "Original axes:",
@@ -1792,8 +1793,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
     def _square_figure(self) -> bool:
         """Whether an exported figure should keep the pixels square: the
         x and y axes in the same units, or 1:1 on."""
-        units = [self.stack.axis_units(axis).strip() for axis in ("x", "y")]
-        return units[0] == units[1] or self.chk_lock_aspect.isChecked()
+        one_unit = same_unit(self.stack.axis_units("x"), self.stack.axis_units("y"))
+        return one_unit or self.chk_lock_aspect.isChecked()
 
     def _axis_font_pt(self) -> float:
         font = self.viewer.plot.getAxis("left").style["tickFont"] or self.font()

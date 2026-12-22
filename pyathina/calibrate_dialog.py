@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import energy_calibration as ec
+from pyathina.plain_text import plain_label
 from pyathina.quantify import parse_line
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
@@ -132,7 +133,7 @@ class CalibrateDialog(QDialog):
         self._apply_choices = tuple(apply_choices) if apply_choices is not None else None
         settings = app_settings()
 
-        heading = wrap_without_widening(QLabel(f"Calibrate the energy: {source_name}"))
+        heading = wrap_without_widening(plain_label(f"Calibrate the energy: {source_name}"))
         heading.setToolTip(source_name)
         set_label_role(heading, "heading")
 

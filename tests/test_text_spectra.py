@@ -69,6 +69,60 @@ class TextSpectraTests(unittest.TestCase):
         self.assertEqual((tabs.separator, tabs.x_name, tabs.x_units), ("tab", "BE", "eV"))
         np.testing.assert_array_equal(tabs.x, [285.0, 284.5])  # the file's order is kept
 
+    def numbers(self, *lines: str) -> list[list[float]]:
+        """The columns read from ``lines``, x first."""
+        spectra = read_text_spectra(self.file("s.txt", "\n".join(lines) + "\n"))
+        return [spectra.x.tolist(), *(values.tolist() for _name, _units, values in spectra.columns)]
+
+    def test_the_files_other_numbers_say_what_1_600_is(self) -> None:
+        # German: 1.600 was 1.6 beside 889, without a word.
+        self.assertEqual(self.numbers("E;I", "707,5;889", "708,0;1.600", "708,5;1.234.567"),
+                         [[707.5, 708.0, 708.5], [889.0, 1600.0, 1234567.0]])
+        # English, tab separated.
+        self.assertEqual(self.numbers("707.5\t889", "708.0\t1,600"), [[707.5, 708.0], [889.0, 1600.0]])
+        # 1.234,5 says it too, with whole energies.
+        self.assertEqual(self.numbers("707;1.234,5", "708;1.600"), [[707.0, 708.0], [1234.5, 1600.0]])
+        # Nothing says it, or both are there: the sign is the decimal one.
+        self.assertEqual(self.numbers("707;889", "708;1.600"), [[707.0, 708.0], [889.0, 1.6]])
+        self.assertEqual(self.numbers("707;889", "708;1,600"), [[707.0, 708.0], [889.0, 1.6]])
+        self.assertEqual(self.numbers("707.5;0,25", "708.0;1,600"), [[707.5, 708.0], [0.25, 1.6]])
+
+    def test_numbers_in_quotes(self) -> None:
+        # Excel's CSV: cut inside its quotes, TEY became two spectra, 1 and 200.
+        path = self.file("e.csv", 'Energy (eV),"TEY, normalised"\n700.0,"1,200.5"\n700.5,980.0\n701.0,"1,600.0"\n')
+        spectra = read_text_spectra(path)
+        self.assertEqual((spectra.x_name, spectra.x_units, spectra.separator), ("Energy", "eV", "comma"))
+        self.assertEqual([name for name, _, _ in spectra.columns], ["TEY, normalised"])
+        np.testing.assert_array_equal(spectra.columns[0][2], [1200.5, 980.0, 1600.0])
+        self.assertEqual(self.numbers('700,"1,200"', '701,"1,600"'), [[700.0, 701.0], [1200.0, 1600.0]])
+        # A German Google table: commas between the cells, and in the numbers.
+        self.assertEqual(self.numbers('"700,5","1,200"', '"701,0","0,5"'), [[700.5, 701.0], [1.2, 0.5]])
+        # One title in quotes names no two columns.
+        self.assertEqual(read_text_spectra(self.file("t.csv", '"Fe, 300 K"\n1,2\n3,4\n')).x_name, "x")
+
+    def test_thousands_apart_by_spaces_and_a_real_minus(self) -> None:
+        # Rows with 1 600,0 or −0,12 were left out: the edge was missing.
+        for space in (" ", "\u00a0", "\u202f", "'", "\u2019"):
+            for separator in ("\t", ";"):
+                with self.subTest(space=space, separator=separator):
+                    self.assertEqual(
+                        self.numbers(f"707,5{separator}950,5", f"708,0{separator}\u22121{space}600,25",
+                                     f"708,5{separator}12{space}345{space}678,5"),
+                        [[707.5, 708.0, 708.5], [950.5, -1600.25, 12345678.5]],
+                    )
+        # No row below 1000: beside a tab, 050 is no number of its own.
+        self.assertEqual(self.numbers("707,5\t1 050,5", "708,0\t1 060,5"), [[707.5, 708.0], [1050.5, 1060.5]])
+        self.assertEqual(self.numbers("707,5\t1\u00a0650,5", "708,0\t1\u00a0660,5"), [[707.5, 708.0], [1650.5, 1660.5]])
+
+    def test_spaces_and_commas_that_part_columns(self) -> None:
+        self.assertEqual(self.numbers("700,1 600", "700,2 612"), [[700.1, 700.2], [600.0, 612.0]])
+        self.assertEqual(self.numbers("700 120 130", "701 140 150"), [[700.0, 701.0], [120.0, 140.0], [130.0, 150.0]])
+        self.assertEqual(self.numbers("1 700.5\t0.1", "2 701.0\t0.2"), [[1.0, 2.0], [700.5, 701.0], [0.1, 0.2]])
+        self.assertEqual(self.numbers("1.5\u00a0600", "2.5\u00a0700"), [[1.5, 2.5], [600.0, 700.0]])
+        # Two regions of one file, with other numbers of columns.
+        self.assertEqual(self.numbers("700 120", "701 130", "700 120 300", "701 130 310", "702 140 320")[0],
+                         [700.0, 701.0, 702.0])
+
     def test_one_column_is_over_its_point_numbers(self) -> None:
         spectra = read_text_spectra(self.file("i0.txt", "1.0\n2.0\n4.0\n"))
         self.assertTrue(spectra.x_is_index)
@@ -122,6 +176,28 @@ class TextSpectraTests(unittest.TestCase):
         self.assertEqual(Path(record["file"]).name, "xas.csv")
         single = load_text_spectra(self.file("only.txt", "1 2\n3 4\n"))
         self.assertEqual([array.name for array in single], ["only"])
+
+    def names(self, *columns: str) -> list[str]:
+        cells = "\t".join("1" for _column in columns)
+        header = "\t".join(("Energy (eV)", *columns))
+        path = self.file("Fe.txt", f"{header}\n700\t{cells}\n701\t{cells}\n")
+        return [array.name for array in load_text_spectra(path)]
+
+    def test_datasets_told_apart_by_the_columns_names(self) -> None:
+        # µ+ and µ− were Fe_y and Fe_y_0, I+ and I- Fe_I and Fe_I_0.
+        for plus, minus, name in (
+            ("µ+", "µ-", "µ"), ("σ+", "σ\u2212", "σ"), ("I+", "I-", "I"), ("TEY (+)", "TEY (-)", "TEY"),
+            ("I\u207a", "I\u207b", "I"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.names(plus, minus), [f"Fe_{name}_plus", f"Fe_{name}_minus"])
+        self.assertEqual(self.names("α-Fe2O3", "γ-Fe₂O₃"), ["Fe_α_Fe2O3", "Fe_γ_Fe2O3"])
+        self.assertEqual(self.names("Ένταση", "Intensität"), ["Fe_Ένταση", "Fe_Intensität"])
+        self.assertEqual(self.names("C-O", "C=O"), ["Fe_C-O", "Fe_C=O"])
+        # As before where the names differ.
+        self.assertEqual(self.names("I+", "norm", "I/I0"), ["Fe_I", "Fe_norm", "Fe_I_I0"])
+        self.assertEqual(self.names("Fe2+", "Fe3+", "C-C"), ["Fe_Fe2", "Fe_Fe3", "Fe_C_C"])
+        self.assertEqual(self.names("TEY", "TEY"), ["Fe_TEY", "Fe_TEY"])  # the Data Browser numbers them
 
     def test_elmitec_images_are_told_from_text(self) -> None:
         self.assertTrue(is_elmitec_dat(self.file("image.dat", b"UKSOFT2001" + b"\x00" * 200)))

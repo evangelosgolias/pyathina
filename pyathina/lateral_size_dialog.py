@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.lateral_size import BOTH, END, START, WHERE, LateralCrop, lateral_crops
+from pyathina.plain_text import plain_label
 from pyathina.theme import set_label_role
 
 TITLE = "Set Equal Lateral Dimensions"
@@ -119,7 +120,7 @@ class LateralSizeDialog(QDialog):
         self.chk_backup.setChecked(bool(keep_backup))
         layout.addWidget(self.chk_backup)
 
-        self.lbl_left_out = QLabel()
+        self.lbl_left_out = plain_label()
         self.lbl_left_out.setWordWrap(True)
         set_label_role(self.lbl_left_out, "hint")
         if left_out:

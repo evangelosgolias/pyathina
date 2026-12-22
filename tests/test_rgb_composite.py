@@ -561,6 +561,9 @@ class CompositeWindowTests(MainWindowTestCase):
             [action.text() for action in composite._mask_menu.actions()],
             ["none", "Fe", "Co", "Fe + Co"],
         )
+        with mock.patch.object(composite, "channel_names", return_value=["Fe&Ni", "Co", ""]):
+            composite._fill_mask_menu()
+        self.assertEqual(composite._mask_menu.actions()[1].text(), "Fe&&Ni")  # shown as Fe&Ni
 
     def test_long_names_never_resize_the_window(self) -> None:
         long = "a_rather_long_dataset_name_from_the_beamline_scan_0042_" * 3

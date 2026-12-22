@@ -47,6 +47,7 @@ from pyathina.browser_items import (
 )
 from pyathina.dataset_drops import DATASET_MIME_TYPE, decode_dataset_ids
 from pyathina.experiment import Experiment, ExperimentFolder, ROOT_FOLDER_ID, data_nbytes
+from pyathina.formatting import composed
 from pyathina.icons import icon
 from pyathina.theme import (
     drop_target_style,
@@ -220,15 +221,15 @@ class ExperimentSourceTree(QTreeWidget):
     def set_filter(self, text: str) -> int:
         """Show the datasets whose name holds ``text`` (case left aside)
         and the folders above them; how many datasets show."""
-        wanted = str(text).casefold().strip()
+        wanted = composed(text).casefold().strip()
 
         def visit(item: QTreeWidgetItem) -> int:
             if not getattr(item, "folder", False):
-                shown = wanted in item.text(0).casefold()
+                shown = wanted in composed(item.text(0)).casefold()
                 item.setHidden(not shown)
                 return int(shown)
             count = sum(visit(item.child(index)) for index in range(item.childCount()))
-            own = bool(wanted) and wanted in item.text(0).casefold()
+            own = bool(wanted) and wanted in composed(item.text(0)).casefold()
             if own and not count:  # a folder of that name: all of it
                 count = sum(show_all(item.child(index)) for index in range(item.childCount()))
             item.setHidden(bool(wanted) and not count and item.parent() is not None)

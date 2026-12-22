@@ -10,6 +10,7 @@ from pyathina.energy_calibration import unlike_energies
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
 from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after
+from pyathina.plain_text import html_text
 from pyathina.plot_defaults import plot_defaults
 from pyathina.profile_operations import on_same_points, profile_curve_color
 from pyathina.profile_style import (
@@ -19,6 +20,7 @@ from pyathina.profile_style import (
     load_profile_curve_style,
 )
 from pyathina.toolbar import ToolButton
+from pyathina.ui_features import menu_text
 from pyathina.window_titles import OwnTitle
 
 # The Process ▾ menu of the profile windows: (key, text); "-" is a line.
@@ -592,21 +594,21 @@ class ProfileGraphMixin(OwnTitle):
             return
         self.legend.addItem(
             self.curve,
-            f"w1 · {self._profile_graph_main_legend_label()}",
+            html_text(f"w1 · {self._profile_graph_main_legend_label()}"),
         )
         next_index = 2
         comparison = self._profile_graph_comparison_entry()
         if comparison is not None and comparison.get("curve") is not None:
             self.legend.addItem(
                 comparison["curve"],
-                f"w{next_index} · {comparison['name']}",
+                html_text(f"w{next_index} · {comparison['name']}"),
             )
             next_index += 1
         for entry in self._dropped_profiles:
             if entry.get("visible", True):
                 self.legend.addItem(
                     entry["curve"],
-                    f"w{next_index} · {entry['name']}",
+                    html_text(f"w{next_index} · {entry['name']}"),
                 )
             next_index += 1
         self._update_legend_controls(True)
@@ -668,7 +670,7 @@ class ProfileGraphMixin(OwnTitle):
             return
         first = self._first_added_number()
         for index, entry in enumerate(self._dropped_profiles):
-            submenu = self.curve_menu.addMenu(f"w{index + first} · {entry['name']}")
+            submenu = self.curve_menu.addMenu(menu_text(f"w{index + first} · {entry['name']}"))
             visible_action = QAction("Visible", submenu)
             visible_action.setCheckable(True)
             visible_action.setChecked(bool(entry.get("visible", True)))

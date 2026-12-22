@@ -47,6 +47,7 @@ from pyathina.edge_steps_editor import ROWS, EdgeStepsEditor, label_options, poi
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.models import ev_in
+from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
 from pyathina.settings import app_settings
@@ -296,7 +297,7 @@ class SumRulesWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(8)
-        self.lbl_heading = wrap_without_widening(QLabel("No spectra"))
+        self.lbl_heading = wrap_without_widening(plain_label("No spectra"))
         set_label_role(self.lbl_heading, "heading")
         layout.addWidget(self.lbl_heading)
 
@@ -327,6 +328,7 @@ class SumRulesWindow(QMainWindow):
         grid.addWidget(QLabel("Region"), 2, 1)
         grid.addWidget(self.cmb_region, 2, 2)
         self.lbl_region = _hint()
+        self.lbl_region.setTextFormat(Qt.TextFormat.PlainText)  # a dataset's name
         grid.addWidget(self.lbl_region, 3, 1, 1, 2)
         self.chk_match = QCheckBox("Match w2 to w1 at the pre- and post-edge points")
         self.chk_match.setToolTip(
@@ -1704,7 +1706,11 @@ class SumRulesWindow(QMainWindow):
         self.save_requested.emit(payload)
 
     def show_formulas(self) -> None:
-        QMessageBox.information(self, "XMCD sum rules", FORMULAS_HTML)
+        box = QMessageBox(
+            QMessageBox.Icon.Information, "XMCD sum rules", FORMULAS_HTML, QMessageBox.StandardButton.Ok, self
+        )
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.exec()
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self.closed.emit(self)

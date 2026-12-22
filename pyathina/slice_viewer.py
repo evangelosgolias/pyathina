@@ -47,7 +47,7 @@ from pyathina.colormaps import gradient_colormap
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.export_dialogs import export_folder, file_name, may_export_to
 from pyathina.figure_export import picture_file, write_whole
-from pyathina.formatting import compact_number
+from pyathina.formatting import compact_number, parse_finite
 from pyathina.icons import icon
 from pyathina.image_operations import (
     angle_period,
@@ -224,13 +224,12 @@ def coordinate_text(coords: np.ndarray, index: int, unit: str = "") -> str:
 
 def number_in(text: str) -> float | None:
     """The number a value box holds, with or without a unit behind it."""
-    words = str(text).replace("−", "-").strip().split()
-    for count in (1, 0):
-        try:
-            value = float(words[0] if count else str(text))
-        except (IndexError, ValueError):
-            continue
-        return value if math.isfinite(value) else None
+    words = str(text).split()
+    for count in range(len(words), 0, -1):  # 1 234,5 eV
+        value = parse_finite(" ".join(words[:count]))
+        if value is not None:
+            # Behind it a unit, not another number (1 23).
+            return value if count == len(words) or parse_finite(words[count]) is None else None
     return None
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import fnmatch
-import os
 from pathlib import Path
 import re
 import struct
@@ -17,6 +16,7 @@ import xarray as xr
 
 from pyathina import file_formats
 from pyathina.file_checks import is_file, is_folder, whole_path
+from pyathina.formatting import composed, plain_digits, same_unit
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
 from pyathina.elmitec import (
@@ -1441,7 +1441,7 @@ def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
 
 
 def _natural_path_key(path: Path) -> tuple[Any, ...]:
-    parts = re.split(r"(\d+)", path.name.casefold())
+    parts = re.split(r"(\d+)", composed(path.name).casefold())
     # isdecimal, as \d: "²" is a digit too, but no number for int().
     return tuple(int(part) if part.isdecimal() else part for part in parts)
 
@@ -1455,7 +1455,7 @@ def filename_pattern_regex(pattern: str) -> re.Pattern[str]:
     """Case-insensitive regex for a filename pattern (Igor's ``ListMatch``):
     ``*`` is any text, ``?`` one character, ``[abc]`` one of those. A
     pattern without wildcards matches names that contain it."""
-    text = str(pattern).strip()
+    text = composed(pattern).strip()
     if not text:
         raise ValueError("Enter a filename pattern, such as *-0042-*.")
     if not _WILDCARD_CHARACTERS.intersection(text):
@@ -1483,7 +1483,7 @@ def find_files_matching(
         if is_file(path)
         and not _hidden(path)
         and path.suffix.casefold() in suffixes
-        and regex.fullmatch(path.name.casefold())
+        and regex.fullmatch(composed(path.name).casefold())
         and not _text_dat(path)
     ]
 
@@ -1518,9 +1518,9 @@ def stack_name_from_pattern(pattern: str, fallback: str) -> str:
     pieces = [piece for piece in pieces if piece and not piece.startswith(".")]
     core = max(pieces, key=len, default="")
     core = Path(core).stem if Path(core).suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES else core
-    core = re.sub(r"[^0-9A-Za-z_]+", "_", core).strip("_")
+    core = re.sub(r"\W+", "_", plain_digits(core)).strip("_")
     if not core:
-        core = re.sub(r"[^0-9A-Za-z_]+", "_", str(fallback)).strip("_") or "matched"
+        core = re.sub(r"\W+", "_", plain_digits(fallback)).strip("_") or "matched"
     if core[0].isdigit():
         core = f"w{core}"
     return core
@@ -1646,7 +1646,14 @@ def with_files_read_along(paths) -> list[Path]:
         else:
             continue
         try:
-            companions = sorted(path.parent.glob(pattern), key=_natural_path_key)
+            if pattern.isascii():
+                companions = path.parent.glob(pattern)
+            else:  # å may be stored as an a and a ring
+                companions = (
+                    child for child in path.parent.iterdir()
+                    if fnmatch.fnmatch(composed(child.name), composed(pattern))
+                )
+            companions = sorted(companions, key=_natural_path_key)
         except OSError:
             continue
         for companion in companions:
@@ -1796,7 +1803,7 @@ def _validate_stack_axes(stacks: list[ImageStack]) -> None:
             if (
                 first_values.shape != values.shape
                 or not np.allclose(first_values, values, rtol=1e-9, atol=1e-12)
-                or first.axis_units(axis) != stack.axis_units(axis)
+                or not same_unit(first.axis_units(axis), stack.axis_units(axis))
             ):
                 raise ValueError(
                     f"Selected files have incompatible {axis}-axis calibration: "

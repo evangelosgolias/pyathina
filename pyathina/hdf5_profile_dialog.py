@@ -37,6 +37,7 @@ from pyathina import file_formats
 from pyathina.hdf5_profile_guess import guess_import_profile
 from pyathina.io import _h5_axis_info_from_import_profile
 from pyathina.models import AXES_4D
+from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
 from pyathina.theme import set_button_role
 from pyathina.qt_signals import signals_blocked
@@ -85,7 +86,7 @@ class HDF5ImportProfileDialog(QDialog):
             if name:
                 self.profile_combo.addItem(name, profile)
         self.profile_combo.currentIndexChanged.connect(self._apply_selected_profile)
-        self.active_label = QLabel()
+        self.active_label = plain_label()
         self._update_active_label()
 
         self.profile_name = QLineEdit()

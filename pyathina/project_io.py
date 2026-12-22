@@ -28,6 +28,7 @@ from pyathina.experiment import (
 )
 from pyathina import ondemand
 from pyathina.file_checks import write_protected
+from pyathina.formatting import storable
 from pyathina.hdf5_parallel import compressed_nbytes, read_array, write_compressed
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
 
@@ -170,8 +171,9 @@ def _read_json(group: h5py.Group, name: str) -> Any:
 
 def _plain_text(text: Any) -> str:
     """Text as HDF5 stores it: a NUL character in it (pasted into a note,
-    say) would stop the whole file from being written."""
-    return str(text).replace("\0", "")
+    say), or a file's name that is no UTF-8, would stop the whole file from
+    being written."""
+    return storable(text).replace("\0", "")
 
 
 def _attr_text(value: Any) -> str:
@@ -195,6 +197,9 @@ def _write_stack(
     assert data_array is not None
     group.attrs["stack_name"] = _plain_text(stack.name)
     group.attrs["source_path"] = _plain_text(stack.source_path or "")
+    if stack.source_path and storable(stack.source_path) != str(stack.source_path):
+        # Escaped, for the file to be found again.
+        group.attrs["source_path_json"] = json.dumps(str(stack.source_path))
     _write_json(group, "data_array_name", data_array.name)
     _write_json(group, "attrs", dict(data_array.attrs))
     if shared_data is None:
@@ -249,6 +254,8 @@ def _read_stack(group: h5py.Group, values: np.ndarray | None = None) -> ImageSta
         name=_read_json(group, "data_array_name"),
     )
     source_path = _attr_text(group.attrs.get("source_path", "")) or None
+    if "source_path_json" in group.attrs:
+        source_path = json.loads(_attr_text(group.attrs["source_path_json"]))
     return ImageStack.from_xarray(
         data_array,
         name=_attr_text(group.attrs.get("stack_name", "Untitled")),

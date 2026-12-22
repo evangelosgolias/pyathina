@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.formatting import compact_number
+from pyathina.plain_text import plain_label
 from pyathina.theme import set_label_role
 
 
@@ -375,6 +376,7 @@ class FormNoteLabel(QLabel):
 
     def __init__(self, text: str = "", parent=None) -> None:
         super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
 
     def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
@@ -402,6 +404,7 @@ class ElidedLabel(QLabel):
 
     def __init__(self, text: str = "", parent=None) -> None:
         super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self._full = ""
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(40)
@@ -846,7 +849,7 @@ class TaskCenterWindow(QMainWindow):
     ) -> None:
         if task_id not in self._rows:
             self.empty_label.hide()
-            title = QLabel()
+            title = plain_label()
             progress = QProgressBar()
             progress.setRange(0, 100)
             insert_at = max(0, self.layout.count() - 1)
@@ -869,6 +872,7 @@ class TaskCenterWindow(QMainWindow):
 class ToastLabel(QLabel):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setStyleSheet(
             "QLabel { background: #263238; color: white; padding: 5px 10px; "
             "border-radius: 4px; }"

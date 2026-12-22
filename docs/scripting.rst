@@ -34,7 +34,10 @@ Both modes
 
 * **Names.** Waves are looked up in the current folder, ignoring case.
   Names that are not valid Python get an alias (``source [bin]`` becomes
-  ``source_bin``; ``ls`` shows the aliases).
+  ``source_bin``; ``ls`` shows the aliases). Of two that would get the same
+  one, the second has a number behind it, after two underscores (``XAS mu+``
+  is ``XAS_mu``, ``XAS mu-`` is ``XAS_mu__2``). While athina is open an alias
+  stays with its wave.
 * **Storing.** Assigning array data to a new name stores it as a wave in the
   current folder; assigning to an existing wave changes it (images stay
   images, profiles stay profiles). Names starting with ``_`` stay plain

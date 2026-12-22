@@ -73,6 +73,7 @@ from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.kept_curve import KeepsItsCurve
 from pyathina.models import ev_in
+from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
 from pyathina.settings import app_settings
@@ -83,6 +84,7 @@ from pyathina.ui_features import (
     CompactDoubleSpinBox,
     ElidedLabel,
     FlowLayout,
+    menu_text,
     wrap_without_widening,
 )
 from pyathina.qt_signals import signals_blocked
@@ -726,7 +728,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(8)
-        self.lbl_source = wrap_without_widening(QLabel(self.source_name))
+        self.lbl_source = wrap_without_widening(plain_label(self.source_name))
         self.lbl_source.setToolTip(self.source_name)
         set_label_role(self.lbl_source, "heading")
         layout.addWidget(self.lbl_source)
@@ -750,7 +752,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             "and divide by the edge step at E0, from a line through the "
             "post-edge region (green); drag the regions on the graph."
         )
-        self.lbl_norm = QLabel()
+        self.lbl_norm = plain_label()
         set_label_role(self.lbl_norm, "hint")
         self.lbl_norm.setWordWrap(True)
         spectrum_layout.addWidget(QLabel("Axis"), 0, 0)
@@ -939,7 +941,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         table_layout = QVBoxLayout(table_box)
         table_layout.setContentsMargins(0, 0, 0, 0)
         table_layout.setSpacing(3)
-        self.lbl_stats = QLabel()
+        self.lbl_stats = plain_label()
         self.lbl_stats.setWordWrap(True)
         set_label_role(self.lbl_stats, "hint")
         self.table = QTableWidget(0, 6)
@@ -1765,7 +1767,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if saved:
             menu.addSeparator()
             for name in sorted(saved):
-                menu.addAction(name, lambda checked=False, n=name: self.apply_template(n))
+                menu.addAction(menu_text(name), lambda checked=False, n=name: self.apply_template(n))
         menu.addSeparator()
         save = menu.addAction("Save as template…", self._save_template_clicked)
         save.setEnabled(bool(self.model.components))
@@ -1773,7 +1775,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             delete_menu = menu.addMenu("Delete template")
             for name in sorted(saved):
                 delete_menu.addAction(
-                    name, lambda checked=False, n=name: self.delete_template(n)
+                    menu_text(name), lambda checked=False, n=name: self.delete_template(n)
                 )
 
     @staticmethod

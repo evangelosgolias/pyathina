@@ -45,12 +45,13 @@ from pyathina import file_formats
 from pyathina import stxm_fit as sf
 from pyathina.dataset_drops import accept_dataset_drops_on
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.plain_text import html_text, plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
 from pyathina.stxm import is_optical_density
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
-from pyathina.ui_features import CompactDoubleSpinBox, show_tick_boxes, wrap_without_widening
+from pyathina.ui_features import CompactDoubleSpinBox, menu_text, show_tick_boxes, wrap_without_widening
 
 KIND_LABELS = {"od1": "OD of 1 nm", "mass": "μ/ρ (cm²/g)", "od": "OD spectrum"}
 KIND_TIPS = {
@@ -188,7 +189,7 @@ class ReferenceFitWindow(QMainWindow):
         heading = QLabel("Fit every pixel with known spectra")
         set_label_role(heading, "heading")
         outer.addWidget(heading)
-        self.lbl_target = QLabel()
+        self.lbl_target = plain_label()
         set_label_role(self.lbl_target, "hint")
         wrap_without_widening(self.lbl_target)
         outer.addWidget(self.lbl_target)
@@ -301,18 +302,18 @@ class ReferenceFitWindow(QMainWindow):
         plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.legend = plot.addLegend(offset=(-6, 6), labelTextSize="9pt")
         plot_layout.addWidget(self.plot_widget, stretch=1)
-        self.lbl_try = QLabel()
+        self.lbl_try = plain_label()
         set_label_role(self.lbl_try, "hint")
         wrap_without_widening(self.lbl_try)
         plot_layout.addWidget(self.lbl_try)
         middle.addWidget(self.plot_box, stretch=2)
         outer.addLayout(middle, stretch=1)
 
-        self.lbl_maps = QLabel()
+        self.lbl_maps = plain_label()
         set_label_role(self.lbl_maps, "hint")
         wrap_without_widening(self.lbl_maps)
         outer.addWidget(self.lbl_maps)
-        self.lbl_status = QLabel()
+        self.lbl_status = plain_label()
         set_label_role(self.lbl_status, "warning")
         wrap_without_widening(self.lbl_status)
         self.lbl_status.hide()
@@ -794,7 +795,7 @@ class ReferenceFitWindow(QMainWindow):
             action = menu.addAction("No saved spectra: save an OD spectrum or a Z-profile first")
             action.setEnabled(False)
         for label, item_id in choices:
-            menu.addAction(str(label), lambda i=str(item_id): self.add_datasets([i]))
+            menu.addAction(menu_text(str(label)), lambda i=str(item_id): self.add_datasets([i]))
         return menu
 
     def _show_dataset_menu(self) -> None:
@@ -902,7 +903,7 @@ class ReferenceFitWindow(QMainWindow):
                 if peak > 0:
                     plot.plot(
                         energies, values / peak, pen=pg.mkPen(row.color, width=2),
-                        name=f"{row.name} (scaled)", connect="finite",
+                        name=html_text(f"{row.name} (scaled)"), connect="finite",
                     )
             self.lbl_try.setText(
                 f"Draw an ROI on {item.name} (Try ROI) to see its fit here. "
@@ -943,7 +944,7 @@ class ReferenceFitWindow(QMainWindow):
             total += np.nan_to_num(part)
             label = _amount_text(reference, float(amount), scale)
             parts.append(label)
-            plot.plot(energies, part, pen=pg.mkPen(row.color, width=2), name=label, connect="finite")
+            plot.plot(energies, part, pen=pg.mkPen(row.color, width=2), name=html_text(label), connect="finite")
         if fit.offset is not None:
             offset = float(fit.offset[0, 0])
             total += offset

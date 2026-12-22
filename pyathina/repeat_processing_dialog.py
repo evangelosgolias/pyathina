@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyathina.plain_text import plain_label
 from pyathina.repeat_processing import Step, fitting, misfit, start_values
 from pyathina.theme import set_label_role
 from pyathina.ui_features import show_tick_boxes, tick_by_row
@@ -89,7 +90,7 @@ class RepeatProcessingDialog(QDialog):
         # A long step is shortened, with its whole text in its tooltip.
         self.list_steps.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.list_steps)
-        self.lbl_skipped = QLabel()
+        self.lbl_skipped = plain_label()
         self.lbl_skipped.setWordWrap(True)
         layout.addWidget(self.lbl_skipped)
 

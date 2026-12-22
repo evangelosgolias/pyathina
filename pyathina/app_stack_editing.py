@@ -14,6 +14,7 @@ from pyathina.experiment import (
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     ExperimentItem,
 )
+from pyathina.formatting import composed
 from pyathina.image_frame import common_frame, frame_record, image_frame_record, settled_frame
 from pyathina.image_operations import (
     insert_stack_data,
@@ -429,7 +430,7 @@ class StackEditingMixin:
                 for item in self.experiment.items()
                 if item.item_id != stack_item.item_id
                 and item.is_image
-                and item.name == str(label)
+                and item.name == composed(label)
                 and item.stack.n_images == 1
             ]
             if len(matches) != 1:

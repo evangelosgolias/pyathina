@@ -22,6 +22,7 @@ from pyathina.experiment import (
     ExperimentItem,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
 )
+from pyathina.formatting import same_units
 from pyathina.image_operations import is_angle_map
 from pyathina.models import ImageStack, physical_memory, scanned_oppositely
 from pyathina.preferences import Preferences
@@ -764,7 +765,7 @@ class AlignmentMixin:
             "x": item.stack.axis_units("x"),
             "y": item.stack.axis_units("y"),
         }
-        if actual_units != expected_units:
+        if not same_units(actual_units, expected_units):
             return (
                 "The target axes use different units from the saved "
                 f"reference ({actual_units!r} instead of "

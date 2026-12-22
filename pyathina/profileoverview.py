@@ -26,6 +26,7 @@ from pyathina.analysis import (
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack
+from pyathina.plain_text import html_text
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
 from pyathina.signals import PEEMSignals
@@ -332,7 +333,9 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             self._ordered_operation_items(graph),
             start=1,
         ):
-            legend.addItem(curves[item.item_id], f"w{index} · {self._names[item.item_id]}")
+            legend.addItem(
+                curves[item.item_id], html_text(f"w{index} · {self._names[item.item_id]}")
+            )
 
     def operation_result_payload(
         self,
@@ -508,7 +511,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         self.plane_image.set_axes(item.stack.x_coords, item.stack.y_coords)
         color = str(annotation.get("color", "#000000"))
         self.plane_plot.setTitle(
-            f"<span style='color:{color}'>{item.name}</span>"
+            f"<span style='color:{color}'>{html_text(item.name)}</span>"
         )
         self.plane_plot.setLabel("bottom", item.stack.axis_label("x"))
         self.plane_plot.setLabel("left", item.stack.axis_label("y"))

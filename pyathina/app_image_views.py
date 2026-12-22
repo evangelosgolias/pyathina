@@ -11,6 +11,7 @@ import json
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.experiment import SAVED_ROI_VIEW_METADATA_KEY
+from pyathina.formatting import same_units
 from pyathina.stack_display import StackDisplayWindow
 
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
@@ -222,7 +223,7 @@ class ImageViewsMixin:
             "x": item.stack.axis_units("x"),
             "y": item.stack.axis_units("y"),
         }
-        if actual_units != expected_units:
+        if not same_units(actual_units, expected_units):
             QMessageBox.warning(
                 self,
                 "Incompatible view units",
@@ -256,7 +257,7 @@ class ImageViewsMixin:
                 "x": item.stack.axis_units("x"),
                 "y": item.stack.axis_units("y"),
             }
-            if actual_units != expected_units:
+            if not same_units(actual_units, expected_units):
                 skipped += 1
                 continue
             display.apply_roi_view(x_range, y_range)

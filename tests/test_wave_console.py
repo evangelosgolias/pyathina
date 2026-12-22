@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import locale
 import math
 import os
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 from io import StringIO
 from unittest import mock
 
@@ -119,6 +121,54 @@ class PythonConsoleTests(_ConsoleCase):
         sub = next(folder for folder in self.experiment.folders() if folder.name == "sub")
         self.assertEqual([item.name for item in self.experiment.items(sub.folder_id)], ["copy"])
         self.assertEqual(self.console.locals["GetDataFolder"](), "root")
+
+    def test_two_names_with_one_alias(self) -> None:
+        # Both were XAS_mu, and XAS_mu /= 2 halved the first.
+        for name, value in (("XAS mu+", 1.0), ("XAS mu-", 2.0)):
+            self.experiment.add_stack(ImageStack(np.full((2, 2, 2), value), name=name))
+        listed = self.run_lines("ls()")
+        self.assertIn("XAS mu+  (as XAS_mu) ", listed)
+        self.assertIn("XAS mu-  (as XAS_mu__2) ", listed)
+        self.assertIn("source [bin]  (as source_bin) ", listed)
+        self.run_lines("XAS_mu__2 /= 4", "total = XAS_mu + xas_MU__2")
+        np.testing.assert_array_equal(self.wave("XAS mu-"), np.full((2, 2, 2), 0.5))
+        np.testing.assert_array_equal(self.wave("XAS mu+"), np.full((2, 2, 2), 1.0))
+        np.testing.assert_array_equal(self.wave("total"), np.full((2, 2, 2), 1.5))
+        # A new name is a new wave, whatever has an alias.
+        self.run_lines("XAS_mu_2 = XAS_mu * 8")
+        np.testing.assert_array_equal(self.wave("XAS_mu_2"), np.full((2, 2, 2), 8.0))
+        np.testing.assert_array_equal(self.wave("XAS mu-"), np.full((2, 2, 2), 0.5))
+
+    def test_an_alias_means_no_other_wave_later(self) -> None:
+        first, second = (
+            self.experiment.add_stack(ImageStack(np.full((1, 2, 2), value), name=name))
+            for name, value in (("I+", 1.0), ("I-", 2.0))
+        )
+        self.run_lines("ls()")
+        # Without the first one the second keeps its alias.
+        self.run_lines("KillWaves(I)")
+        self.assertIn("NameError", self.run_lines("I"))
+        self.assertIn("I-  (as I__2) ", self.run_lines("ls()"))
+        self.run_lines("Undo()")
+        self.assertEqual(self.console._find_wave("I").item_id, first.item_id)
+        # A renamed one leaves its alias to nobody.
+        self.experiment.rename_item(first.item_id, "sum")
+        self.experiment.add_stack(ImageStack(np.zeros((1, 2, 2)), name="I*"))
+        self.assertIn("NameError", self.run_lines("I"))
+        listed = self.run_lines("ls()")
+        self.assertIn("I-  (as I__2) ", listed)
+        self.assertIn("I*  (as I__3) ", listed)
+        # Another wave called as the alias is that name's; also in ls.
+        self.experiment.rename_item(first.item_id, "I__2")
+        self.assertEqual(self.console._find_wave("I__2").item_id, first.item_id)
+        self.assertIn("I-  (as I__4) ", self.run_lines("ls()"))
+        self.assertEqual(self.console._find_wave("I__4").item_id, second.item_id)
+        # A name of its own comes before a number: "I  _5" keeps I__5.
+        self.experiment.add_stack(ImageStack(np.zeros((1, 2, 2)), name="I/"))
+        self.experiment.add_stack(ImageStack(np.zeros((1, 2, 2)), name="I  _5"))
+        listed = self.run_lines("ls()")
+        self.assertIn("I  _5  (as I__5) ", listed)
+        self.assertIn("I/  (as I__6) ", listed)
 
     def test_duplicate_rename_kill_and_undo(self) -> None:
         self.run_lines("Duplicate(w1, 'w1_copy')", "Rename(w1_copy, 'renamed')")
@@ -641,6 +691,18 @@ class IgorEmulationTests(_ConsoleCase):
             return values[0].T
         return values.transpose(2, 1, 0)
 
+    def test_two_names_with_one_alias(self) -> None:
+        for name, value in (("I+", 1.0), ("I-", 2.0)):
+            self.experiment.add_stack(ImageStack(np.full((2, 2, 2), value), name=name))
+        self.run_lines("I__2 = I__2 * 10")
+        np.testing.assert_array_equal(self.wave("I+"), np.full((2, 2, 2), 1.0))
+        np.testing.assert_array_equal(self.wave("I-"), np.full((2, 2, 2), 20.0))
+        # A wave made in the same line has its alias at once; one that a
+        # line makes again keeps it.
+        self.run_lines("Make/O/N=3 'I/' = 7, b = I__3[p]", "Make/O/N=3 'I-' = 5, c = I__2[p]")
+        np.testing.assert_array_equal(self.wave("b"), np.full(3, 7.0))
+        np.testing.assert_array_equal(self.wave("c"), np.full(3, 5.0))
+
     def test_note_on_a_data_folder_path_sets_the_folder_note(self) -> None:
         folder = self.experiment.create_folder("Sample A")
         self.run_lines(
@@ -1149,6 +1211,34 @@ class IgorEmulationTests(_ConsoleCase):
                 "w9;w10;w10²;",
             ],
         )
+
+    def test_a_range_of_four_numbers_is_refused(self) -> None:
+        # Decimal commas: the statistics of one point came back.
+        self.run_lines("Make/O/N=10 line1 = p")
+        self.assertIn("WaveStats: /R needs two numbers", self.run_lines("WaveStats/R=(0,5,2,5) line1"))
+        self.assertIn("error: ", self.run_lines("WaveStats/R=[0,5,2,5] line1"))
+        self.assertEqual(
+            self.printed(*(f"WaveStats/Q/R={r} line1; Print V_npnts, V_avg" for r in ("(0.6,2.6)", "[1,3]", "[1,*]"))),
+            ["3  2", "3  2", "9  5"],
+        )
+
+    def test_date_and_time_in_english_on_every_computer(self) -> None:
+        # A quarter to four was "3:45:12 " in German, "3:45:12 em" in Swedish.
+        before = locale.setlocale(locale.LC_TIME)
+        self.addCleanup(locale.setlocale, locale.LC_TIME, before)
+        for name in ("de_DE.UTF-8", "sv_SE.UTF-8", "German_Germany.1252", before):
+            try:
+                locale.setlocale(locale.LC_TIME, name)
+            except locale.Error:  # not on this computer
+                continue
+            for moment, shown in (
+                (datetime(2026, 12, 22, 15, 45, 12), ["Tue, Dec 22, 2026", "3:45:12 PM"]),
+                (datetime(1993, 3, 14, 0, 5, 9), ["Sun, Mar 14, 1993", "12:05:09 AM"]),
+                (datetime(2027, 5, 1, 12, 0, 0), ["Sat, May 1, 2027", "12:00:00 PM"]),
+            ):
+                with self.subTest(language=name, moment=moment), mock.patch("pyathina.igor_functions.datetime") as clock:
+                    clock.now.return_value = moment
+                    self.assertEqual(self.printed("Print date()", "Print time()"), shown)
 
     def test_regular_expressions_as_in_igor(self) -> None:
         # Igor's regular expressions are PCRE's: POSIX classes such as

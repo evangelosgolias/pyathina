@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyathina.plain_text import plain_label
 from pyathina.theme import set_label_role
 
 SAVED_GRAPHS_METADATA_KEY = "pyathina_saved_graphs"
@@ -189,7 +190,7 @@ class SaveGraphDialog(QDialog):
         self.edit_name.setMinimumWidth(220)
         row.addWidget(self.edit_name, stretch=1)
         layout.addLayout(row)
-        self.lbl_what = QLabel(
+        self.lbl_what = plain_label(
             "Keeps the colors, zoom and pan, display range, layer, drawing "
             f"and window size of “{dataset_name}”."
         )
@@ -197,7 +198,7 @@ class SaveGraphDialog(QDialog):
         set_label_role(self.lbl_what, "hint")
         layout.addWidget(self.lbl_what)
         # Room for the message from the start: the dialog keeps its size.
-        self.lbl_problem = QLabel(" ")
+        self.lbl_problem = plain_label(" ")
         self.lbl_problem.setWordWrap(True)
         self.lbl_problem.setMinimumHeight(2 * self.lbl_problem.fontMetrics().lineSpacing())
         set_label_role(self.lbl_problem, "warning")

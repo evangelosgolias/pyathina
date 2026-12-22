@@ -25,6 +25,7 @@ from pyathina.energy_calibration import unlike_energies
 from pyathina.experiment import ExperimentItem
 from pyathina.formatting import (
     attrs_unit,
+    composed,
     in_units,
     missing_unit_text,
     no_unit,
@@ -216,7 +217,7 @@ class ProfileCurvesMixin:
         return item
 
     def _item_for_data_browser_path(self, path: str) -> ExperimentItem | None:
-        target = str(path).strip().strip("/")
+        target = composed(path).strip().strip("/")
         if not target:
             return None
         for item in self.experiment.items():

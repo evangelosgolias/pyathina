@@ -126,6 +126,28 @@ class ProjectIOTests(unittest.TestCase):
         [notebook] = restored.notebooks()
         self.assertEqual((notebook.title, notebook.text), ("Log", "T = 300 K B = 0.1 T"))
 
+    def test_a_file_name_that_is_no_utf8_does_not_stop_saving(self) -> None:
+        # Linux: prov_å_1.dat of an old disk; nothing could be saved any more.
+        name = "prov_\udce5_1"  # as Python reads the byte E5
+        experiment = Experiment()
+        folder = experiment.create_folder(name)
+        experiment.set_folder_note(folder.folder_id, f"from {name}")
+        stack = ImageStack(np.ones((1, 2, 2)), name=name, source_path=f"/data/{name}.dat")
+        item = experiment.add_stack(stack, parent_id=folder.folder_id)
+        item.metadata["file"] = f"/data/{name}.dat"
+        self.assertEqual(experiment.item_path(item.item_id), "root/prov_\ufffd_1/prov_\ufffd_1")
+        with tempfile.TemporaryDirectory() as directory:
+            path = save_experiment_hdf5(experiment, Path(directory) / "old_disk.h5")
+            restored = load_experiment_hdf5(path)
+            save_experiment_hdf5(restored, path)  # and again
+            restored = load_experiment_hdf5(path)
+        [restored_item] = restored.items()
+        self.assertEqual(restored.item_path(item.item_id), "root/prov_\ufffd_1/prov_\ufffd_1")
+        self.assertEqual(restored.get_folder(folder.folder_id).note, "from prov_\ufffd_1")
+        # The file is found again by its own name.
+        self.assertEqual(restored_item.stack.source_path, f"/data/{name}.dat")
+        self.assertEqual(restored_item.metadata["file"], f"/data/{name}.dat")
+
     def test_processing_experiment_copy_does_not_modify_source_file(self) -> None:
         original = np.arange(2 * 3 * 4, dtype=np.float32).reshape(2, 3, 4)
         with tempfile.TemporaryDirectory() as directory:

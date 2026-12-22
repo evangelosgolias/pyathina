@@ -105,7 +105,8 @@ class SliceNumbersTests(unittest.TestCase):
         self.assertEqual(coordinate_text(KY, 4, "1/Å"), "0.1 1/Å")
         self.assertEqual(coordinate_text(np.arange(5.0), 3), "3")
         self.assertEqual(coordinate_text(np.array([0.0, 1.5e-9]), 1, "m"), "1.5e-9 m")
-        for text, value in (("44.2 eV", 44.2), ("−0.4 1/Å", -0.4), ("1e3", 1000.0), ("eV", None), ("", None), ("nan", None)):
+        for text, value in (("44.2 eV", 44.2), ("−0.4 1/Å", -0.4), ("1e3", 1000.0), ("eV", None), ("", None), ("nan", None),
+                            ("700,5 eV", 700.5), ("1 234", 1234.0), ("1 234,5 1/Å", 1234.5), ("1 23", None)):
             self.assertEqual(number_in(text), value)
 
 

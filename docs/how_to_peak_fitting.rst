@@ -25,9 +25,10 @@ Work through it in this order:
    Shirley background and the tail of a metal line grow toward high binding
    energy. Kinetic energy runs the other way. **Photon energy (XAS)** adds
    edge steps and the normalization. The axis is set from the curve's axis
-   name (also ``BE``, ``E_B``, ``KE`` or ``Ekin``); change it if that
-   guessed wrong (between kinetic and binding or photon energy, the ΔE of
-   every doublet changes its sign with it).
+   name (also in German, Swedish or Greek, and ``BE``, ``B.E.``, ``E_B``,
+   ``KE`` or ``Ekin``); change it if that guessed wrong (between kinetic and
+   binding or photon energy, the ΔE of every doublet changes its sign with
+   it).
 2. Drag the edges of the **fit range** (the dashed lines) around the
    peaks: only the points inside are fitted, and the background starts at
    its ends.

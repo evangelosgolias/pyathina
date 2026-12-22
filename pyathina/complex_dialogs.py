@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import complex_data
+from pyathina.plain_text import plain_label
 
 
 class ExtractComplexDialog(QDialog):
@@ -37,7 +38,7 @@ class ExtractComplexDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Extract to dataset - {name}")
         layout = QVBoxLayout(self)
-        intro = QLabel(
+        intro = plain_label(
             f"Make real datasets of {name}: one for each part ticked, with "
             "the same axes. The complex dataset stays as it is."
         )
@@ -222,7 +223,7 @@ class PhaseRampDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Remove phase ramp - {name}")
         layout = QVBoxLayout(self)
-        intro = QLabel(
+        intro = plain_label(
             f"Multiply {name} by e^(−iφ), φ the phase ramp a·x + b·y + c "
             "fitted to each layer, so that its phase is flat around 0. The "
             "magnitudes stay as they are."

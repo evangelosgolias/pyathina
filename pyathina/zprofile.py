@@ -33,6 +33,7 @@ from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.models import is_uneven
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow
+from pyathina.plain_text import html_text, plain_label
 from pyathina.qt_signals import signals_blocked
 
 
@@ -322,7 +323,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         )
         self.measurement_toolbar.hide()
 
-        self.info_label = QLabel("No z profile yet: draw a region on an image stack and plot its z-profile.")
+        self.info_label = plain_label("No z profile yet: draw a region on an image stack and plot its z-profile.")
         self.info_label.setWordWrap(True)
         self.z_scale_note = QLabel()
         self.z_scale_note.setWordWrap(True)
@@ -912,7 +913,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             f"w={compact_number(rw)}, h={compact_number(rh)}\n"
             f"Statistic: {statistic_text}\nPoints: {self._y.size}"
         )
-        self.plot_widget.setTitle(self._title)
+        self.plot_widget.setTitle(html_text(self._title))
         self.autoscale()
 
     def set_current_value(self, value: float) -> None:

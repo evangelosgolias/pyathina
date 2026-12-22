@@ -14,7 +14,7 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QDialog, QMenu, QMessageBox
+from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox
 
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
@@ -66,6 +66,39 @@ class DataEditorTests(MainWindowTestCase):
         actions["Edit data..."].trigger()
         self.assertIn(self.item_id, self.window._data_editors)
         self.window._data_editors[self.item_id].close()
+
+    def test_numbers_with_their_thousands_apart(self) -> None:
+        editor = self.open_editor()
+        index = editor.model.index(1, 2)
+        for text, value in (("1.234,5", 1234.5), ("1,234.5", 1234.5), ("9 007 199 254 740 991", 9007199254740991), ("-1,5", -1.5)):
+            self.assertTrue(editor.model.setData(index, text), text)
+            self.assertEqual(editor.value_at((0, 1, 2)), value)
+        self.assertFalse(editor.model.setData(index, "1.234.567"))
+        self.assertEqual(editor.value_at((0, 1, 2)), -1.5)
+
+    def test_copy_takes_the_whole_value(self) -> None:
+        # Qt copied the seven digits shown: 1234567.875 was 1234568.
+        values = np.array([[1234567.875, 700.123456789, 1 / 3], [np.nan, -2e-30, 5.0]])
+        for dtype, count in ((np.float64, 6), (np.float32, 6), (np.int32, 1)):
+            data = np.nan_to_num(values).astype(dtype) if dtype is np.int32 else values.astype(dtype)
+            item_id = self.window.add_stack_to_experiment(ImageStack(data[None], name=np.dtype(dtype).name))
+            editor = self.open_editor(item_id)
+            for _attempt in range(200):  # the Operations Panel comes to the front as well
+                editor.activateWindow()
+                editor.table.setFocus()
+                self.app.processEvents()
+                if editor.isActiveWindow() and editor.table.hasFocus():
+                    break
+                QTest.qWait(5)
+            for row, column in list(np.ndindex(2, 3))[:count]:
+                QApplication.clipboard().clear()
+                editor.table.setCurrentIndex(editor.model.index(row, column))
+                QTest.keyClick(editor.table, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+                copied = QApplication.clipboard().text()
+                with self.subTest(dtype=dtype, row=row, column=column, copied=copied):
+                    np.testing.assert_array_equal(np.array(float(copied)).astype(dtype), data[row, column])
+                    if (dtype, row, column) == (np.float32, 0, 2):
+                        self.assertEqual(copied, "0.33333334")  # no longer than it needs to be
 
     def test_table_layers_and_headers(self) -> None:
         editor = self.open_editor()

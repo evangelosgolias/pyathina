@@ -26,13 +26,39 @@ def compact_number(value: float, significant_digits: int = 10) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+def composed(text: str) -> str:
+    """``text`` with å as one character, as it is typed: programs on the Mac
+    write the names of files with an a and a ring."""
+    return unicodedata.normalize("NFC", str(text))
+
+
+def storable(text: str) -> str:
+    """``text`` as a file can hold it: a byte of a file's name that is no
+    UTF-8 (old disks on Linux; Python has half a character for it) as �."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", str(text))
+
+
 _DIGITS = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹", "01234567890123456789")
 
 
 def plain_digits(text: str) -> str:
     """``text`` with its subscript and superscript digits as plain ones: L₃
     and L₂ were both "L" in the names of datasets, which keep no others."""
-    return str(text).translate(_DIGITS)
+    return composed(text).translate(_DIGITS)
+
+
+# Signs that end the names of two of a kind: µ⁺ and µ−.
+PLUS_SIGNS, MINUS_SIGNS = "+\u207a\u208a", "-\u2212\u207b\u208b"
+
+
+def name_part(text: str) -> str:
+    """``text`` as a part of a dataset's name ("" when nothing is left):
+    letters of any alphabet, digits, ".", "-" and "_". α-Fe2O3 and γ-Fe2O3
+    were both "-Fe2O3"."""
+    text = plain_digits(text).strip()
+    if text.endswith(tuple(MINUS_SIGNS)):
+        text = text[:-1] + "-"
+    return re.sub(r"[^\w.-]+", "_", text).strip("_")
 
 
 def axis_unit(label: str) -> str:
@@ -42,14 +68,55 @@ def axis_unit(label: str) -> str:
     return f" {match.group(1)}" if match else ""
 
 
+# A number without its thousands apart: 1600, 1,5, .5, 2,5e-3 (or D, Fortran's).
+_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*|,\d+)?|[.,]\d+)(?:[eEdD][+-]?\d+)?")
+# One in groups of three digits with the same sign between them, and perhaps a
+# fraction after another sign: 1 600, 1.234.567 and 1.234,5.
+_GROUPED_NUMBER = re.compile(
+    r"([+-]?)([1-9]\d{0,2}([ \u00a0\u2009\u202f'\u2019.,])\d{3}(?:\3\d{3})*)(?:(?!\3)([.,])(\d+))?"
+)
+
+
+def number_forms(text: str) -> dict[str, str]:
+    """The number ``text`` holds, as Python writes it, by the decimal sign it
+    can have: 1,5 and 1.234,5 only a comma, 1.600 a point (1.6) or a comma
+    (1600). A number without a sign is the same with both; {}: no number."""
+    text = str(text).strip().replace("\u2212", "-")
+    forms = {}
+    if _NUMBER.fullmatch(text):
+        plain = re.sub("[dD]", "e", text).replace(",", ".")
+        forms = {sign: plain for sign, other in ((".", ","), (",", ".")) if other not in text}
+    if found := _GROUPED_NUMBER.fullmatch(text):
+        minus, whole, apart, decimal, fraction = found.groups()
+        plain = minus + re.sub(r"\D", "", whole) + (f".{fraction}" if fraction else "")
+        forms.update({sign: plain for sign in ".," if sign != apart and decimal in (None, sign)})
+    return forms
+
+
+def plain_number(text: str) -> str:
+    """A typed number as Python writes it, read as the number boxes read it:
+    a comma is the decimal point, and with the thousands apart (1.234,5,
+    1,234.5, 1 234) the last sign is. What is no number stays as it is."""
+    text = str(text).strip().replace("\u2212", "-")
+    # Not 1.600 and 1,600 (1.6), nor 1.234.567: only one sign of the two.
+    if _GROUPED_NUMBER.fullmatch(text) and set(re.sub(r"[\d+-]", "", text)) not in ({"."}, {","}):
+        return number_forms(text).popitem()[1]
+    return text.replace(",", ".") if text.count(",") == 1 and "." not in text else text
+
+
+def typed_list(text: str) -> list[str]:
+    """The numbers of a typed list as Python writes them (plain_number),
+    between commas, blanks or semicolons. With a semicolon only those part
+    them, and a comma is the decimal point: 0,5; 1; 0,5."""
+    text = str(text)
+    parts = text.split(";") if ";" in text else re.split(r"[,\s]+", text)
+    return [plain_number(part) for part in parts if part.strip()]
+
+
 def parse_finite(text: str) -> float | None:
-    """A typed finite number, else None. A comma is the decimal point, as in
-    the number boxes."""
-    text = str(text).strip()
-    if text.count(",") == 1 and "." not in text:
-        text = text.replace(",", ".")
+    """A typed finite number (:func:`plain_number`), else None."""
     try:
-        number = float(text)
+        number = float(plain_number(text))
     except ValueError:
         return None
     return number if math.isfinite(number) else None
@@ -109,6 +176,11 @@ def same_unit(unit: str, other: str) -> bool:
     unit, other = ("px" if no_unit(text) else text for text in (unit, other))
     factor = in_units(1.0, unit, other)
     return factor is not None and float(factor) == 1.0
+
+
+def same_units(units: dict, others: dict) -> bool:
+    """:func:`same_unit` for the x and the y axis of an image."""
+    return all(same_unit(units.get(axis, ""), others.get(axis, "")) for axis in "xy")
 
 
 def one_unit_missing(unit: str, wanted: str) -> bool:

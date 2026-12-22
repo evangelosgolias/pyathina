@@ -51,7 +51,13 @@ from pyathina.image_operations import (
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import XMLDFitDialog
 from pyathina.repeat_processing import check_target, steps_of
-from pyathina.xmld import DEFAULT_XMLD_CONSTRAINTS, compile_fit_function, fit_xmld_map, parse_constraints
+from pyathina.xmld import (
+    DEFAULT_XMLD_CONSTRAINTS,
+    compile_fit_function,
+    fit_xmld_map,
+    parse_angle_list,
+    parse_constraints,
+)
 from pyathina.xmld_angle import (
     LabTurn,
     empty_corners,
@@ -278,6 +284,13 @@ class TypedTextTests(unittest.TestCase):
         data = 1.0 + 0.1 * np.cos(2.0 * light)[:, None, None] + 0.02 * rng.standard_normal((light.size, 2, 2))
         result = fit_xmld_map(data, light, fit_function="K0 + K1*cos(2*(x - K2)) + K3*ln(x + K4)", constraints="K1 >= 0")
         self.assertEqual(result.coefficients.shape, (5, 2, 2))
+
+    def test_angles_with_decimal_commas(self) -> None:
+        # For four layers this was taken as 0, 22, 5 and 45.
+        np.testing.assert_array_equal(parse_angle_list("0; 22,5; 45", 3), [0.0, 22.5, 45.0])
+        with self.assertRaisesRegex(ValueError, "4 needed, 3 given"):
+            parse_angle_list("0; 22,5; 45", 4)
+        np.testing.assert_array_equal(parse_angle_list("0, 22.5, \u221245", 3), [0.0, 22.5, -45.0])
 
     def test_unfinished_constraints_are_no_errors(self) -> None:
         from pyathina.complex_data import ComplexWarning

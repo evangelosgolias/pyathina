@@ -33,6 +33,7 @@ import xarray as xr
 
 from pyathina.complex_data import ComplexWarning
 from pyathina.experiment import ExperimentItem
+from pyathina.formatting import composed
 from pyathina.image_operations import rearrange_layers
 from pyathina.igor_syntax import (
     STAR,
@@ -577,7 +578,7 @@ class IgorRuntime:
                 (
                     candidate.folder_id
                     for candidate in experiment.folders(folder)
-                    if candidate.name.casefold() == name.casefold()
+                    if candidate.name.casefold() == composed(name).casefold()
                 ),
                 None,
             )
@@ -596,16 +597,16 @@ class IgorRuntime:
         return ":".join(quoted) + ":"
 
     def find_wave(self, name: str, folder_id: str, *, alias: bool = True) -> ExperimentItem | None:
-        key = str(name).casefold()
-        items = [item for item in self._pending if item.parent_id == folder_id] + self.experiment.items(folder_id)
+        key = composed(name).casefold()
+        pending = [item for item in self._pending if item.parent_id == folder_id]
+        items = pending + self.experiment.items(folder_id)
         for item in items:
             if item.name.casefold() == key:
                 return item
         if alias:
-            from pyathina.wave_console import wave_alias
-
+            short_names = self.console.short_names(folder_id, pending)
             for item in items:
-                if wave_alias(item.name).casefold() == key:
+                if short_names[item.name.casefold()].casefold() == key:
                     return item
         return None
 
@@ -614,7 +615,7 @@ class IgorRuntime:
         (any case)."""
         if self.find_wave(name, folder_id, alias=False) is not None:
             return True
-        key = str(name).casefold()
+        key = composed(name).casefold()
         return any(folder.name.casefold() == key for folder in self.experiment.folders(folder_id))
 
     def ref_location(self, node: "Ref", folder_id: str) -> tuple[str, str]:
@@ -2631,5 +2632,7 @@ class Flags:
                 spans = [Span(start=spans[0].start, end=spans[1].start, is_range=True)]
             if len(spans) == 1 and not spans[0].is_range and not spans[0].empty:
                 spans = [Span(start=spans[0].start, end=None, is_range=True)]
+            if len(spans) > 1:  # (0,5,2,5)
+                raise IgorError(f"{self.cursor.name}: /{name} needs two numbers, such as /{name}=(0.5,2.5)")
             specs.append((bracket, spans[0]))
         return specs

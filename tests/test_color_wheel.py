@@ -470,6 +470,13 @@ class ColorWheelWindowTests(MainWindowTestCase):
         )
         self.assertTrue(image.contains(rect.adjusted(1, 1, -1, -1)))
 
+    def test_values_with_a_decimal_comma(self) -> None:
+        with patch.object(QMessageBox, "warning") as warning:
+            self._add("-1,5", "1,5")
+        warning.assert_not_called()
+        [wheel] = self.wheels()
+        self.assertEqual((wheel["first"], wheel["last"]), (-1.5, 1.5))
+
     def test_bad_values_keep_the_dialog_open(self) -> None:
         with patch.object(QMessageBox, "warning") as warning:
             self._add("90", "-90")
