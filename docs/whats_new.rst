@@ -10,6 +10,14 @@ opens this page. Every change is listed in the `history of the repository
 Next release
 ------------
 
+Changed
+~~~~~~~
+
+* **athina's icon** has the name under the owl. The windows, the Dock and the
+  taskbar show it when athina is started with ``pyathina``. The standalone
+  apps have it once they are downloaded again: an update from inside athina
+  leaves the app's own icon as it was.
+
 Fixed
 ~~~~~
 

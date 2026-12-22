@@ -61,8 +61,15 @@ class AppIconTests(unittest.TestCase):
                     (standalone / f"athina-{size}.png").read_bytes(),
                     app_icon.icon_path(size).read_bytes(),
                 )
-        for name in ("athina.icns", "athina.ico", "athina.svg"):
-            self.assertTrue((standalone / name).is_file(), name)
+        self.assertTrue((standalone / "athina.svg").is_file())
+        # The Mac's and Windows' icon files hold these very pictures.
+        ico, icns = (
+            (standalone / name).read_bytes() for name in ("athina.ico", "athina.icns")
+        )
+        for size in app_icon.SIZES:
+            with self.subTest(size=size):
+                picture = app_icon.icon_path(size).read_bytes()
+                self.assertTrue(picture in (icns if size == 512 else ico))
 
 
 if __name__ == "__main__":
