@@ -477,11 +477,70 @@ class SavedProfilesMixin:
     def show_analysis_geometry(self, item_id: str) -> None:
         self.set_analysis_geometry_visible(item_id, True)
 
+    def set_analysis_geometry_visible(
+        self,
+        item_id: str,
+        visible: bool,
+    ) -> None:
+        """Show a saved profile's mark on its image (opening the image) or
+        hide it; the saved profile keeps which."""
+        analysis_item = self.experiment.get(str(item_id))
+        if analysis_item is None:
+            return
+        resolved = self._analysis_annotation(analysis_item)
+        if resolved is None:
+            return
+        metadata, annotation = resolved
+        source = metadata.get("source", {})
+        source_id = (
+            str(source.get("item_id", ""))
+            if isinstance(source, dict)
+            else ""
+        )
+        source_item = self.experiment.get(source_id)
+        if source_item is None or source_item.stack is None:
+            if visible:
+                QMessageBox.information(
+                    self,
+                    "Source image unavailable",
+                    "The source dataset for this profile is no longer "
+                    "present in the experiment.",
+                )
+            self._sync_source_buttons(analysis_item.item_id, False)
+            return
+        if bool(annotation.get("shown", False)) != bool(visible):
+            annotation["shown"] = bool(visible)
+            self._store_analysis_metadata(analysis_item, metadata)
+            self._mark_experiment_dirty("profile_marks")
+        if visible and source_id not in self.stack_display_windows:
+            self.display_experiment_item(source_id)
+        self._refresh_source_annotations(source_id)
+        self._sync_source_buttons(analysis_item.item_id, visible)
+        if visible:
+            display = self.stack_display_windows.get(source_id)
+            if display is not None:
+                display.raise_()
+            self.statusBar().showMessage(
+                f"Showing acquisition geometry for {analysis_item.name}."
+            )
+
     def _on_saved_profile_instance_closed(
         self,
         window: SavedProfileWindow,
     ) -> None:
         self.saved_profile_registry.unregister(window)
+
+    def _next_analysis_color_index(self) -> int:
+        return sum(
+            1
+            for item in self.experiment.items()
+            if isinstance(
+                (get_analysis_metadata(item) or {}).get(
+                    ANALYSIS_ANNOTATION_KEY
+                ),
+                dict,
+            )
+        )
 
     def _annotate_saved_analysis(
         self,
