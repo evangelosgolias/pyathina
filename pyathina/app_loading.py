@@ -63,6 +63,7 @@ logger = logging.getLogger("pyathina.app")
 class LoadingMixin:
     """Files into the experiment: dialogs, patterns, drag and drop, downloads."""
 
+    # -------------------------------------------------- the load dialogs
     def load_stack_files_dialog(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
@@ -228,6 +229,7 @@ class LoadingMixin:
             return False
         return True
 
+    # ------------------------------------ loading each file, or a folder
     def load_workspace_paths(
         self, paths: list[str], *, folder_id: str | None = None
     ) -> None:
@@ -377,7 +379,7 @@ class LoadingMixin:
         self.statusBar().showMessage(message)
         return added
 
-    # ---------------------------------------------- drag and drop import
+    # --------------------------------- files dropped on the Data Browser
     def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._accept_file_drag(event)
 
@@ -475,6 +477,7 @@ class LoadingMixin:
         menu.deleteLater()
         return actions.get(chosen)
 
+    # ------------------------------ one stack; run IDs and name patterns
     def load_workspace_stack_paths(
         self, paths: list[str], *, folder_id: str | None = None
     ) -> None:
@@ -775,6 +778,7 @@ class LoadingMixin:
             return True
         return suffix == ".dat" and not is_elmitec_dat(path)
 
+    # ------------------------------------------------- reading the files
     @staticmethod
     def _list_hdf5_files_in_folder(folder: str | Path) -> list[Path]:
         path = Path(folder)

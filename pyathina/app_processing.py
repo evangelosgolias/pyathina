@@ -32,7 +32,7 @@ from pyathina.stack_display import StackDisplayWindow
 class ProcessingMixin:
     """How an operation runs on a dataset, and how its result is kept and recorded."""
 
-    # ------------------------------------------------------------ 4D chunks
+    # ------------------------------ running an operation, chunk by chunk
     def _per_chunk(
         self,
         item: ExperimentItem,
@@ -151,6 +151,7 @@ class ProcessingMixin:
             QApplication.restoreOverrideCursor()
             dialog.finish()
 
+    # -------------------------------- the result: shown, recorded, saved
     def _replace_active_processed_stack(
         self,
         item: ExperimentItem,

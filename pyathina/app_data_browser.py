@@ -435,6 +435,7 @@ class DataBrowserMixin:
             message = message[:-1] + f"; {len(refused)} left out: {refused[0]}"
         self.statusBar().showMessage(message)
 
+    # ------------------------------------------------- removing datasets
     def remove_experiment_item(self, item_id: str) -> None:
         self.remove_experiment_items([item_id])
 
@@ -584,7 +585,7 @@ class DataBrowserMixin:
             if indices:
                 self._refresh_1d_operations_target(window)
 
-    # ---------------------------------------------------- cleanup experiment
+    # ---------------------------------------- File > Clean Up Experiment
     def _dataset_displayed(self, item_id: str) -> bool:
         """In a window, or its backup is, which is deleted with it."""
         backup = self.experiment.backup_for(item_id)
@@ -711,6 +712,7 @@ class DataBrowserMixin:
             message += f" Kept {names(kept_busy)}: drift correction is using it."
         self.notify(message, 8000)
 
+    # ------------------------------------------------- removing a folder
     def remove_experiment_folder(self, folder_id: str) -> None:
         folder = self.experiment.get_folder(folder_id)
         if folder is None or folder.folder_id == self.experiment.root_folder_id:
@@ -770,6 +772,7 @@ class DataBrowserMixin:
             f"Removed {len(removed_folders)} folder(s) and {len(removed_items)} dataset(s)."
         )
 
+    # -------------------------------------------------- Show source data
     def show_source_data(self, item_id: str) -> None:
         """Igor's Show source data: the Data Browser comes to the front
         (shown again if minimized) with the image's dataset selected, the
@@ -792,6 +795,7 @@ class DataBrowserMixin:
             "Data Browser."
         )
 
+    # -------------------------------- Close and remove, and asking first
     def _confirm_removal(self, title: str, text: str, details: str) -> bool:
         box = QMessageBox(QMessageBox.Icon.Warning, title, text, parent=self)
         box.setInformativeText(details)

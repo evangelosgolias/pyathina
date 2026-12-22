@@ -22,6 +22,7 @@ from pyathina.source_files import remember_raw_files
 class ChunksMixin:
     """4D datasets: the chunk shown and the 4D data processing."""
 
+    # --------------------------------------------------- the chunk shown
     def set_item_chunk(self, item_id: str, index: int) -> None:
         """Show chunk ``index`` of a 4D dataset in all its windows.
 
@@ -60,7 +61,7 @@ class ChunksMixin:
         self._refresh_profile_comparisons({item.item_id})
         self._refresh_profile_overviews({item.item_id})
 
-    # ------------------------------- 4D: the 4D data processing panel
+    # -------------------------------------- the 4D data processing panel
     def _active_4d_context(self, title: str):
         """The active 4D dataset and its window, or None (with a message)."""
         context = self._active_context(complex_ok=True)
@@ -398,6 +399,7 @@ class ChunksMixin:
             f"Combined {count} stacks into the 4D dataset {saved.name}{axes}."
         )
 
+    # -------------------------------------- All chunks, or the one shown
     def set_item_all_chunks(self, item_id: str, enabled: bool) -> None:
         """Switch whether processing of a 4D dataset applies to every chunk."""
         item = self.experiment.get(str(item_id))

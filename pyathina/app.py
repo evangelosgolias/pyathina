@@ -421,7 +421,7 @@ class MainWindow(
         self._combination_metadata_visible = False
         self._move_undo: dict | None = None
         # By backup id: what Restore from backup gives back that the backup's
-        # data do not hold (see _create_backup).
+        # data do not hold (see app_backups.py).
         self._backup_window_state: dict[str, dict] = {}
 
     def _init_tasks(self) -> None:
@@ -2046,7 +2046,7 @@ class MainWindow(
         source_display_id: str | None = None,
     ) -> None:
         if self._windows_get_new_stack:
-            return  # sent again when all have it: _show_stack_in_windows
+            return  # sent again when all have it (app_processing.py)
         self._sync_linked_frame(source_display_id or item_id, index)
         self._live_profiles_follow_layer(str(item_id))
         if item_id != self.active_window_id:

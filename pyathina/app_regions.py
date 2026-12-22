@@ -30,6 +30,7 @@ from pyathina.stack_display import (
 class RegionsMixin:
     """Areas and lines drawn on images, and the marquee's menu."""
 
+    # -------------------------------- the ROI, the line and drawing them
     def show_active_roi(self, visible: bool) -> None:
         context = self._active_context(show_message=visible, complex_ok=True)
         if context is None:
@@ -145,7 +146,7 @@ class RegionsMixin:
             self.stack_display_windows.get(item_id)
         )
 
-    # ------------------------------------------------ marquee / ROI menus
+    # ------------------------------- the menu of the marquee and the ROI
     def _install_region_menus(self, window, item_id: str) -> None:
         """Igor athina marquee items for one image window.
 
@@ -436,6 +437,7 @@ class RegionsMixin:
             operation="save_current_view",
         )
 
+    # -------------------------------- the area in the record of a result
     @staticmethod
     def _selection_metadata(
         item: ExperimentItem,
@@ -473,6 +475,7 @@ class RegionsMixin:
         }
         return metadata, roi_phys
 
+    # --------------------------------------- an area or line has changed
     def _on_display_roi_changed(self, item_id: str) -> None:
         item_key = str(item_id)
         self._schedule_sum_rules_update(item_key)

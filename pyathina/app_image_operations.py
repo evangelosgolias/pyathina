@@ -526,7 +526,7 @@ class ImageOperationsMixin:
         )
         if not self._ensure_processing_backup(item, display):
             return
-        # Drawn on the image as it lay (see _overwrite_with_rotation).
+        # Drawn on the image as it lay (as in app_image_tools.py, Rotate image).
         self._drawing_lost_its_place(item.item_id, result.data_array.attrs)
         self._replace_active_processed_stack(item, display, result)
         angles = " (a map of angles: each pixel its nearest pixel's angle)" if is_angle_map(item.stack) else ""

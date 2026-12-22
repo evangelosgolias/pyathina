@@ -26,6 +26,7 @@ from pyathina.stack_display import StackDisplayWindow
 class ComplexDataMixin:
     """Complex datasets: the part shown, and the tools made for them."""
 
+    # ----------------------------------- complex data in the other tools
     def _refuse_complex(
         self,
         items,
@@ -233,7 +234,7 @@ class ComplexDataMixin:
             return None
         return item
 
-    # ----------------------------------------------------------- complex data
+    # ---------------------------------------- the tools for complex data
     def _complex_target(self, window=None):
         """The complex dataset to extract from and its image window: the
         window given, else the active one."""

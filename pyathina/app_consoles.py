@@ -100,7 +100,7 @@ class ConsolesMixin:
             return
         self.show_python_console()
 
-    # ------------------------------------------------- Waves (Data menu)
+    # ---------------------------- the Make/Edit data dialogs (Data menu)
     def _console_window(self) -> PythonConsoleWindow:
         """The console window, made (not shown) when needed: the Waves
         dialogs run their commands in its Igor console."""
@@ -187,6 +187,7 @@ class ConsolesMixin:
             text += f"  ·  selected: {shown}"
         processing.set_waves_target(text)
 
+    # ------------------------------------ the console window and Jupyter
     def show_python_console(self) -> None:
         if self.python_console_window is None:
             self.python_console_window = PythonConsoleWindow(

@@ -78,7 +78,6 @@ class DataEditorMixin:
         except RuntimeError:  # closed meanwhile
             self._data_editors.pop(item.item_id, None)
 
-    # -------------------------------------------------------------- edit data
     @staticmethod
     def _data_editor_axes(item: ExperimentItem, stack: ImageStack | None) -> dict[str, np.ndarray]:
         """The axis values in Edit data's headers: of ``stack`` (one chunk of

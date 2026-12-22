@@ -160,6 +160,7 @@ class ExperimentFilesMixin:
         )
         return True
 
+    # ----------------------------------------- New, Open and Open Recent
     def create_new_experiment(self) -> None:
         if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
@@ -397,6 +398,7 @@ class ExperimentFilesMixin:
         )
         return True
 
+    # ------------------------------------------------- Browse Experiment
     def browse_experiment_dialog(self) -> None:
         initial = str(
             self.settings.value(
@@ -699,6 +701,7 @@ class ExperimentFilesMixin:
             number += 1
         return f"{base}_{number}"
 
+    # --------------------------------------------- Open, Revert and Save
     def open_experiment_file(
         self,
         path: str | Path,
@@ -962,6 +965,7 @@ class ExperimentFilesMixin:
             raise result["error"]
         return result["path"]
 
+    # ------------------------------- the title; closing what is replaced
     def _update_project_title(self) -> None:
         title = "athina Data Browser"
         if self.project_path is not None:

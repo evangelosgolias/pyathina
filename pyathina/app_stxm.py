@@ -25,7 +25,6 @@ from pyathina.stxm import (
 class STXMMixin:
     """The STXM tab: optical density, element map and spectrum."""
 
-    # ------------------------------------------------------------ STXM
     def _stxm_dataset_choices(self) -> list[tuple[str, str]]:
         """Datasets that can give I₀: images, stacks and saved spectra."""
         return [
