@@ -11,6 +11,7 @@ import logging.handlers
 import os
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 
 LOG_FILE_NAME = "pyathina.log"
@@ -90,16 +91,21 @@ def _show_error_dialog(exc_type, exc_value) -> None:
         from PyQt6.QtWidgets import QApplication, QMessageBox
     except ImportError:
         return
+    try:
+        from pyathina.ui_features import keys_wait
+    except Exception:  # what failed may be athina's own modules
+        keys_wait = nullcontext
     app = QApplication.instance()
     if app is None or threading.current_thread() is not threading.main_thread():
         return
     path = log_file_path()
     details = f"\n\nThe full traceback was written to:\n{path}" if path else ""
-    QMessageBox.critical(
-        None,
-        "Unexpected error",
-        f"{exc_type.__name__}: {exc_value}{details}",
-    )
+    with keys_wait():  # it comes at any moment, also at the end of background work
+        QMessageBox.critical(
+            None,
+            "Unexpected error",
+            f"{exc_type.__name__}: {exc_value}{details}",
+        )
 
 
 def install_exception_hooks(*, show_dialog: bool = True) -> None:

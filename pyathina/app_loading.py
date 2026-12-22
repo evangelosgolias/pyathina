@@ -7,6 +7,7 @@ only. MainWindow takes these methods from :class:`LoadingMixin`.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -60,7 +61,7 @@ from pyathina.models import ImageStack
 from pyathina.project_io import is_experiment_file
 from pyathina.source_files import is_source_file
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
-from pyathina.ui_features import defer_call
+from pyathina.ui_features import defer_call, keys_wait
 from pyathina.workers import BackgroundCall
 
 # The main window's log, not one of this file's own.
@@ -119,6 +120,25 @@ class _FilesToLoad:
 
 class LoadingMixin:
     """Files into the experiment: dialogs, patterns, drag and drop, downloads."""
+
+    # While a load goes on after its download or search: the current folder
+    # and the HDF5 import profile of when it was started. The user may have
+    # chosen others since, for the next one.
+    _load_started_with: tuple[str, dict[str, object] | None] | None = None
+
+    def _load_settings(self) -> tuple[str, dict[str, object] | None]:
+        return self._load_started_with or (
+            self.experiment.current_folder_id,
+            HDF5ImportProfileDialog.active_profile(self.settings),
+        )
+
+    @contextmanager
+    def _load_goes_on(self, started_with):
+        before, self._load_started_with = self._load_started_with, started_with
+        try:
+            yield
+        finally:
+            self._load_started_with = before
 
     # -------------------------------------------------- the load dialogs
     def load_stack_files_dialog(self) -> None:
@@ -196,7 +216,7 @@ class LoadingMixin:
     ) -> None:
         """Download online-only files in the background, then run ``action``
         (see :meth:`_when_local`)."""
-        experiment = self.experiment
+        experiment, started_with = self.experiment, self._load_settings()
         label, size = self._download_text(pending)
         self._download_count += 1
         task_id = f"download_{self._download_count}"
@@ -208,6 +228,7 @@ class LoadingMixin:
         def progress(done: int, count: int, _name: str) -> None:
             self.task_center.update_task(task_id, label, done, count)
 
+        @keys_wait()
         def finished(error: str) -> None:
             if self._saving:
                 # Change nothing while the experiment is being written.
@@ -249,7 +270,8 @@ class LoadingMixin:
             self.task_center.update_task(
                 task_id, label, total, total, state="finished"
             )
-            action()
+            with self._load_goes_on(started_with):
+                action()
 
         job = BackgroundDownload(
             pending, on_progress=progress, on_done=finished, parent=self
@@ -395,10 +417,10 @@ class LoadingMixin:
             for path in chosen
         ])
 
-    def _drop_folder(self, folder_id: str | None) -> str | None:
-        """The folder files were dropped on; None, for the current one, when
-        it was removed while they were downloaded."""
-        return folder_id if self.experiment.get_folder(str(folder_id)) else None
+    def _drop_folder(self, folder_id: str | None) -> str:
+        """The folder a load goes to: the one the files were dropped on, else
+        the current one of when the load was started."""
+        return self._folder_of_start(folder_id or self._load_settings()[0])
 
     def _load_files_separately(
         self, files: list[Path], folder_id: str | None = None
@@ -481,6 +503,7 @@ class LoadingMixin:
             return []
 
         added: list[str] = []
+        parent_id = self._drop_folder(folder_id)
         last_item_id = None
         stack_count = 0
         profile_count = 0
@@ -488,16 +511,14 @@ class LoadingMixin:
         left_out: dict[str, int] = {}
         for kind, data in loaded_items:
             if isinstance(data, ImageStack):
-                item = self.experiment.add_stack(
-                    data, parent_id=self._drop_folder(folder_id)
-                )
+                item = self.experiment.add_stack(data, parent_id=parent_id)
                 stack_count += 1
             else:
                 item = self.experiment.add_profile(
                     data,
                     name=str(data.name or "profile"),
                     kind="Text spectrum" if kind == "text" else "Igor wave",
-                    parent_id=self._drop_folder(folder_id),
+                    parent_id=parent_id,
                 )
                 profile_count += 1
                 record = data.attrs.get(TEXT_SPECTRUM_KEY)
@@ -733,7 +754,7 @@ class LoadingMixin:
             stack.data_array.attrs["load_id_pattern"] = f"*-{identifier}-*"
             stack.data_array.attrs["load_id_search_root"] = str(whole_path(root))
             stack.data_array.attrs["load_id_search_scope"] = "root_only"
-            self.add_stack_to_experiment(stack)
+            self.add_stack_to_experiment(stack, self._drop_folder(None))
             self.statusBar().showMessage(
                 f"Added {stack.name} from {len(matches)} matching file(s)"
                 + import_remarks([stack])
@@ -807,13 +828,14 @@ class LoadingMixin:
         so the search runs on a thread, with athina usable; then the files
         load (:meth:`_load_matching_files`)."""
         title = "Load files matching a pattern"
-        experiment = self.experiment
+        experiment, started_with = self.experiment, self._load_settings()
         self._download_count += 1
         task_id = f"search_{self._download_count}"
         label = f"Searching for {pattern} in and below {root.name or root}"
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
 
+        @keys_wait()
         def found(matches, error) -> None:
             if self._saving:
                 # Change nothing while the experiment is being written.
@@ -845,9 +867,10 @@ class LoadingMixin:
                 )
                 return
             self.task_center.update_task(task_id, label, 1, 1, state="finished")
-            self._load_matching_files(
-                pattern, root, matches, include_subfolders=True, again=again
-            )
+            with self._load_goes_on(started_with):
+                self._load_matching_files(
+                    pattern, root, matches, include_subfolders=True, again=again
+                )
 
         job = BackgroundCall(
             lambda: find_files_matching(root, pattern, include_subfolders=True),
@@ -911,7 +934,7 @@ class LoadingMixin:
             stack.data_array.attrs["load_pattern_search_scope"] = (
                 "subfolders" if include_subfolders else "root_only"
             )
-            item_id = self.add_stack_to_experiment(stack)
+            item_id = self.add_stack_to_experiment(stack, self._drop_folder(None))
             item = self.experiment.get(item_id)
             name = item.name if item is not None else stack.name
             self.statusBar().showMessage(
@@ -968,7 +991,7 @@ class LoadingMixin:
         return files
 
     def _active_hdf5_import_profile(self) -> dict[str, object] | None:
-        return HDF5ImportProfileDialog.active_profile(self.settings)
+        return self._load_settings()[1]
 
     def _load_files(self, paths, folder_id: str | None = None) -> None:
         """Load files as one stack once they are local (online-only ones
@@ -1070,8 +1093,9 @@ class LoadingMixin:
             QMessageBox.critical(self, "Full HDF5 import", str(exc))
             return
         last_item_id = None
+        parent_id = self._drop_folder(None)
         for stack in imported:
-            item = self.experiment.add_stack(stack)
+            item = self.experiment.add_stack(stack, parent_id=parent_id)
             last_item_id = item.item_id
         self._mark_experiment_dirty("full_hdf5_import")
         self._refresh_browser(select_id=last_item_id)

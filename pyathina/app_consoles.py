@@ -39,6 +39,9 @@ class ConsolesMixin:
     ) -> None:
         self._mark_experiment_dirty("script_dataset_changed")
         removed = item is not None and self.experiment.get(item.item_id) is None
+        # Taken first: a notebook, on its own thread, may change the axes
+        # again while the windows follow this change.
+        change = self.script_session.axes_before.pop(item.item_id, None) if item is not None else None
         if removed:
             # Killed from the console: close its windows.
             for window in self._stack_displays_for_item(item.item_id):
@@ -51,9 +54,7 @@ class ConsolesMixin:
             if metadata is not None:  # a saved profile: its image forgets it
                 self._refresh_profile_overview_for_metadata(metadata)
         elif item is not None:
-            self._script_image_to_new_axes(item)
-        if item is not None:
-            self.script_session.axes_before.pop(item.item_id, None)
+            self._script_image_to_new_axes(item, change)
         self._refresh_browser(
             select_id=item.item_id if item is not None and not removed else None
         )
@@ -62,16 +63,16 @@ class ConsolesMixin:
                 f"Console {'removed' if removed else 'updated'} {item.name}"
             )
 
-    def _script_image_to_new_axes(self, item: ExperimentItem) -> None:
+    def _script_image_to_new_axes(self, item: ExperimentItem, change: tuple | None) -> None:
         """The console or a script changed ``item``: its windows show it.
-        When its x and y values changed on the same pixels (SetScale; the
+        When its x and y values changed on the same pixels (``change``, as
+        the session recorded it; SetScale; the
         session moved the image's own drawing), what the windows hold and
         its saved profiles' geometry move too, as after Data > Set scaling;
         with other rows or columns a window's own text, shapes and marks
         have no place any more."""
         stack = item.full_stack
         windows = self._stack_displays_for_item(item.item_id)
-        change = self.script_session.axes_before.get(item.item_id)
         if change is None and windows and stack is not None:
             # Undo in the console puts the old image back as it was (a window
             # shows one chunk of a 4D dataset).

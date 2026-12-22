@@ -204,6 +204,31 @@ class BoxTests(_Case):
             QTest.mouseClick(self.button, LEFT)
             self.assertEqual(pressed, [True], text)
 
+    def test_what_fills_a_box_waits_until_the_typing_has_ended(self) -> None:
+        filled = []
+
+        def fill() -> None:
+            if not number_boxes.after_typing(self.plain, fill):
+                filled.append(self.plain.value())
+
+        fill()
+        self.assertEqual(filled, [0.0])  # nobody types: at once
+        ends = {
+            "Return": lambda: QTest.keyClick(self.plain, Qt.Key.Key_Return),
+            "another box": lambda: self.whole.setFocus(),
+            "a button that takes no focus": lambda: QTest.mousePress(self.button, LEFT),
+        }
+        for number, (how, end) in enumerate(ends.items(), start=2):
+            with self.subTest(how):
+                filled.clear()
+                self.type_into(self.plain, f"{number}.")
+                fill()
+                fill()  # twice meanwhile, once at the end
+                QTest.keyClicks(self.plain, "5")
+                self.assertEqual((filled, self.plain.text()), ([], f"{number}.5"))
+                end()
+                self.assertEqual(filled, [number + 0.5])
+
     def test_a_step_does_not_go_on_from_half_a_number(self) -> None:
         # Up, an arrow or the wheel made 3.5 a 3, and 2e12 a 20.
         for box, text, values in (

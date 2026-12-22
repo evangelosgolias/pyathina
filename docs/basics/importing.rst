@@ -112,8 +112,9 @@ your computer, its contents are not, and the first read downloads it.
   reading any file.
 * **Loading downloads first, in the background.** The status bar says
   **Downloading … from OneDrive** and **Background tasks** follows it;
-  athina stays usable, and the data appear when the download is done. This
-  covers double-click, **Load**, **Load as stack**, **Load ID…**,
+  athina stays usable, and the data appear when the download is done, in the
+  folder they were loaded for: the one they were dropped on, or the one that
+  was the current folder then. This covers double-click, **Load**, **Load as stack**, **Load ID…**,
   **Load files by name**, **Browse…**, drag and drop, and the **File**
   menu's loaders.
 * **Opening an experiment** that is online only shows a progress window

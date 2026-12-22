@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import sys
+from time import monotonic
 from typing import Callable
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QLocale, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
@@ -34,6 +36,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressBar,
+    QProgressDialog,
     QProxyStyle,
     QPushButton,
     QSizePolicy,
@@ -49,6 +52,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.formatting import compact_number
 from pyathina.plain_text import plain_label
+from pyathina.qt_exit import install_application_event_filter
 from pyathina.theme import set_label_role
 
 
@@ -312,6 +316,62 @@ def defer_call(parent, callback, milliseconds: int = 0):
             callback()
 
     QTimer.singleShot(milliseconds, run)
+
+
+class _KeysWait(QObject):
+    """The event filter of :func:`keys_wait`: it looks after the first box."""
+
+    def __init__(self, seconds: float, release: Callable[[], object]) -> None:
+        super().__init__()
+        self._seconds = seconds
+        self._release = release  # the system's own dialogs again
+        self._seen = False
+        self._box: QDialog | None = None  # from its Show to its Hide: Qt deletes it then
+        self._quiet_since: float | None = None  # None: keys count
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.Show:
+            if (
+                not self._seen and isinstance(watched, QDialog) and watched.isModal()
+                and not isinstance(watched, QProgressDialog)
+            ):
+                self._seen, self._box, self._quiet_since = True, watched, monotonic()
+                if not isinstance(watched, QMessageBox):
+                    self._release()  # it may open a file dialog
+        elif kind == QEvent.Type.Hide:
+            if watched is self._box:
+                self._box = self._quiet_since = None
+                self._release()
+        elif self._quiet_since is not None and kind in (QEvent.Type.KeyPress, QEvent.Type.Shortcut):
+            now = monotonic()
+            if now - self._quiet_since < self._seconds:
+                self._quiet_since = now
+                return True
+            self._quiet_since = None
+        return False
+
+
+@contextmanager
+def keys_wait(seconds: float = 0.7):
+    """For what ends work in the background (also as its decorator): a box it
+    opens comes by itself, while the user types somewhere else, and the next
+    Return was an answer nobody gave. Keys do nothing in it until it has been
+    on screen for ``seconds`` with none pressed. (Only in the first one: who
+    has answered it is there.)"""
+    app = QApplication.instance()
+    # Keys in the Mac's own alerts do not come by here: the box is Qt's. What
+    # follows it, a file dialog say, is the system's.
+    own = Qt.ApplicationAttribute.AA_DontUseNativeDialogs
+    before = app.testAttribute(own)
+    app.setAttribute(own, True)
+    waiting = _KeysWait(seconds, lambda: app.setAttribute(own, before))
+    install_application_event_filter(waiting, app)
+    try:
+        yield
+    finally:
+        app.removeEventFilter(waiting)
+        app.setAttribute(own, before)
 
 
 def menu_text(name: str) -> str:

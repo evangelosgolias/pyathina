@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import html
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PyQt6.QtCore import (
@@ -300,6 +301,7 @@ class WorkspaceDock(QWidget):
     make_transient_stack_requested = pyqtSignal(list)
     xps_from_saved_settings_requested = pyqtSignal(list)
     append_profiles_to_graph_requested = pyqtSignal(list, object)
+    message_requested = pyqtSignal(str)  # for the status bar
     root_changed = pyqtSignal(str)
     selection_changed = pyqtSignal(list)
 
@@ -1411,6 +1413,12 @@ class WorkspaceDock(QWidget):
         for index in range(self.data_tree.topLevelItemCount()):
             visit(self.data_tree.topLevelItem(index))
 
+    def naming_a_row_of(self, experiment: Experiment) -> bool:
+        """Whether the user is typing a name in a row of ``experiment``: the
+        rows must stay until that has ended. Built again under it, they took
+        half the name, and the keys that followed ran commands."""
+        return self._experiment is experiment and self.data_tree.row_being_named() is not None
+
     def set_active_item(self, active_item_id: str | None) -> None:
         """Update active-row styling without resetting the tree model."""
         previous_id = self._active_item_id
@@ -1616,7 +1624,7 @@ class WorkspaceDock(QWidget):
         """Show a folder's changed note without rebuilding the tree, so the
         selection stays where it is."""
         tree_item = self._browser_nodes.get(("folder", folder.folder_id))
-        if tree_item is not None:
+        if tree_item is not None and tree_item is not self.data_tree.row_being_named():
             tree_item.setToolTip(
                 0,
                 _folder_tooltip(
@@ -2252,6 +2260,45 @@ class WorkspaceDock(QWidget):
         elif node_type == "folder":
             self.remove_folder_requested.emit(node_id)
 
+    def _on_rows_selected_now(self) -> Callable[[Callable[[], None]], Callable[[], None]]:
+        """For a menu opened now: its entries act on the rows selected now.
+        Work in the background that ends while it is open selects its own
+        result, and "Remove from experiment" was about that one."""
+        node, item_ids = self.selected_node(), self.selected_item_ids()
+
+        def on_these_rows(act: Callable[[], None]) -> Callable[[], None]:
+            def run() -> None:
+                now = self.selected_node(), self.selected_item_ids()
+                if now == (node, item_ids) or self._select_again(node, item_ids):
+                    act()
+
+            return run
+
+        return on_these_rows
+
+    def _select_again(self, node: tuple[str, str] | None, item_ids: list[str]) -> bool:
+        """Put back a selection as it was: these datasets, in the order they
+        were clicked, with ``node`` the current row. False, and a word on it,
+        when any of them is gone."""
+        if node is None:
+            return True
+        row = self._browser_nodes.get(node)
+        if node[0] == "folder":
+            item_ids = []
+        if row is None or any(item_id not in self._browser_items for item_id in item_ids):
+            self.message_requested.emit(
+                "Nothing done: what the menu was opened for is no longer in the experiment."
+            )
+            return False
+        if item_ids:
+            self.select_datasets(item_ids)
+            self.data_tree.selectionModel().setCurrentIndex(
+                self.data_tree.indexFromItem(row), QItemSelectionModel.SelectionFlag.NoUpdate
+            )
+        else:
+            self.data_tree.setCurrentItem(row)
+        return True
+
     def _show_data_context_menu(self, position) -> None:
         item = self.data_tree.itemAt(position)
         menu = QMenu(self)
@@ -2265,6 +2312,7 @@ class WorkspaceDock(QWidget):
                     ),
                 ],
                 self._menu_shortcut_hints(),
+                self._on_rows_selected_now(),
             )
             menu.exec(self.data_tree.viewport().mapToGlobal(position))
             menu.deleteLater()
@@ -2281,6 +2329,7 @@ class WorkspaceDock(QWidget):
         if selected is None:
             return
         node_type, node_id = selected
+        on_these_rows = self._on_rows_selected_now()
         if node_type == "folder":
             if (
                 self._experiment is None
@@ -2324,7 +2373,7 @@ class WorkspaceDock(QWidget):
                         self._emit_folder_note_selected,
                     ),
                 ]
-            populate_menu(menu, folder_entries, self._menu_shortcut_hints())
+            populate_menu(menu, folder_entries, self._menu_shortcut_hints(), on_these_rows)
         else:
             selected_item = (
                 self._experiment.get(node_id)
@@ -2338,11 +2387,12 @@ class WorkspaceDock(QWidget):
                 for label, target in graph_targets:
                     append_action = QAction(menu_text(str(label)), append_menu)
                     append_action.triggered.connect(
-                        lambda _checked=False,
-                        ids=list(profile_ids),
-                        graph=target: self.append_profiles_to_graph_requested.emit(
-                            ids,
-                            graph,
+                        on_these_rows(
+                            lambda ids=list(profile_ids),
+                            graph=target: self.append_profiles_to_graph_requested.emit(
+                                ids,
+                                graph,
+                            )
                         )
                     )
                     append_menu.addAction(append_action)
@@ -2559,6 +2609,7 @@ class WorkspaceDock(QWidget):
                     ),
                 ],
                 self._menu_shortcut_hints(),
+                on_these_rows,
             )
         menu.exec(self.data_tree.viewport().mapToGlobal(position))
         menu.deleteLater()  # a new menu is built each time

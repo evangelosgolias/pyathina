@@ -199,12 +199,17 @@ class UnsavedChangesMixin:
         """Return a layout/metadata digest that skips bulk array payloads."""
         return self._experiment_fingerprint(include_arrays=False)
 
+    def _data_fingerprint(self) -> str:
+        """As the light one, without the windows: of the datasets, their
+        metadata, folders, notes and notebooks."""
+        return self._digest_experiment(include_arrays=False, pool=None, layout=False)
+
     def _empty_experiment_fingerprint(self) -> str | None:
         """What a new experiment without datasets holds besides its windows
         (folders, notes, notebooks, spaces, settings); None for another."""
         if self.project_path is not None or self.experiment.items():
             return None
-        return self._digest_experiment(include_arrays=False, pool=None, layout=False)
+        return self._data_fingerprint()
 
     def _nothing_to_save(self) -> bool:
         """A new experiment nothing was done in: athina's panels opened (the
@@ -295,6 +300,8 @@ class UnsavedChangesMixin:
         action: str,
     ) -> bool:
         """Return whether the current experiment can be replaced."""
+        if not self._confirm_leaving_a_cell(action):
+            return False
         # Unapplied Edit data changes first: applying them changes the
         # experiment that the next prompt offers to save.
         if not self._settle_data_editors():
@@ -302,6 +309,22 @@ class UnsavedChangesMixin:
         if not self._experiment_has_unsaved_changes():
             return True
         return self._confirm_unsaved_experiment_changes(action)
+
+    def _confirm_leaving_a_cell(self, action: str) -> bool:
+        """Whether to replace the experiment although a notebook cell works
+        on it: the session goes to the next one, and so does the rest."""
+        if not self.jupyter_kernel.busy:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Notebook cell still running",
+            "A cell is still running in the Jupyter kernel. What it adds or "
+            "changes from now on goes into the experiment that is open then, "
+            f"not into this one. Go on with {action}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def _confirm_unsaved_experiment_changes(self, action: str) -> bool:
         """Prompt to save dirty experiment state before a destructive action."""

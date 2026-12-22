@@ -70,6 +70,10 @@ class DataBrowserMixin:
     ) -> None:
         item = self.experiment.get(item_id)
         if item is None:
+            if requested_name is not None:  # typed in its row meanwhile
+                self.statusBar().showMessage(
+                    "Not renamed: the dataset is no longer in the experiment."
+                )
             return
         previous_name = item.name
         if requested_name is None:
@@ -166,6 +170,10 @@ class DataBrowserMixin:
         requested_name: str | None = None,
     ) -> None:
         folder = self.experiment.get_folder(folder_id)
+        if folder is None and requested_name is not None:  # typed in its row
+            self.statusBar().showMessage(
+                "Not renamed: the folder is no longer in the experiment."
+            )
         if (
             folder is None
             or folder.folder_id == self.experiment.root_folder_id

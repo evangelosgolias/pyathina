@@ -57,6 +57,7 @@ from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.quantify_window import FitEntry, QuantifyWindow
 from pyathina.spectrum_sets import SetSpectrum
+from pyathina.ui_features import keys_wait
 from pyathina.window_placement import place_beside
 from pyathina.workers import BackgroundCall, Progress
 from pyathina.xpsprofile import XPSProfileWindow, photon_energy_from_metadata
@@ -1050,6 +1051,7 @@ class PeakFitMixin:
         # the chunk shown at the end).
         stack_then = item.stack
         chunks_then = [int(item.current_chunk)] if item.is_4d else None
+        folder_then = self.experiment.current_folder_id
         source = window.source_name
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
@@ -1066,6 +1068,7 @@ class PeakFitMixin:
                 cancelled=lambda: self.experiment is not experiment,
             )
 
+        @keys_wait()
         def done(maps, error) -> None:
             if self._saving:  # change nothing while the experiment is written
                 QTimer.singleShot(250, lambda: done(maps, error))
@@ -1091,7 +1094,8 @@ class PeakFitMixin:
                 return
             try:
                 folder = self._save_fit_maps(
-                    maps, item, model, choice, offset, source, stack=stack_then, chunks=chunks_then
+                    maps, item, model, choice, offset, source, stack=stack_then, chunks=chunks_then,
+                    parent_id=self._folder_of_start(folder_then),
                 )
             except Exception as exc:  # the task must not stay "running"
                 logging.getLogger(__name__).exception("Saving fit maps failed")
@@ -1112,10 +1116,10 @@ class PeakFitMixin:
         self._background_calls.append(job)
         job.start()
 
-    def _new_folder(self, name: str):
-        """A new folder in the current one (a number added when the name
-        is taken)."""
-        parent_id = self.experiment.current_folder_id
+    def _new_folder(self, name: str, parent_id: str | None = None):
+        """A new folder in the current one, or in ``parent_id`` (a number
+        added when the name is taken)."""
+        parent_id = parent_id or self.experiment.current_folder_id
         taken = {folder.name.casefold() for folder in self.experiment.folders(parent_id)}
         chosen, number = name, 2
         while chosen.casefold() in taken:
@@ -1134,6 +1138,7 @@ class PeakFitMixin:
         *,
         stack: ImageStack | None = None,
         chunks: list[int] | None = None,
+        parent_id: str | None = None,
     ):
         """The chosen maps as images in a new folder, on the x and y of
         ``stack`` (the one the maps were made of; the item's by default;
@@ -1150,7 +1155,7 @@ class PeakFitMixin:
         rows, columns = maps.kept.shape
         binning = maps.binning
         coords = stack.data_array.coords
-        folder = self._new_folder(choice.folder)
+        folder = self._new_folder(choice.folder, parent_id)
 
         def binned(axis: str, count: int) -> xr.DataArray:
             values = np.asarray(coords[axis].values, dtype=np.float64)

@@ -21,12 +21,14 @@ def populate_menu(
     menu: QMenu,
     entries: Sequence[DataBrowserMenuAction],
     shortcut_hints: Mapping[str, str] | None = None,
+    around: Callable[[Callable[[], None]], Callable[[], None]] | None = None,
 ) -> list[QAction]:
     """Create a QMenu from declarative action entries.
 
     ``shortcut_hints`` maps an entry label to a key sequence shown at the right
     of the menu item. It is display-only (limited to the menu itself); the
-    shortcut is handled by athina's command system.
+    shortcut is handled by athina's command system. ``around`` makes of each
+    entry's callback the one to call.
     """
     hints = dict(shortcut_hints or {})
     actions: list[QAction] = []
@@ -41,7 +43,7 @@ def populate_menu(
             action = QAction(label, menu)
             show_shortcut_hint(action, hints.get(label, ""))
             if entry.callback is not None:
-                action.triggered.connect(entry.callback)
+                action.triggered.connect(around(entry.callback) if around else entry.callback)
             action.setEnabled(bool(entry.enabled))
             menu.addAction(action)
         actions.append(action)

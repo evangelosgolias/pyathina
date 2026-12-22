@@ -375,6 +375,7 @@ class MainWindow(
             changed=self._script_change_bridge.changed.emit,
             interface="live-python",
         )
+        self.script_session.between_actions = self._script_change_bridge.in_gui_thread
         self._script_change_bridge.display.connect(
             lambda item: self.display_experiment_item(item.item_id)
         )
@@ -801,6 +802,7 @@ class MainWindow(
         metadata, notes and data editing, new stacks, and the graphs that
         profiles can be added to."""
         self.workspace.datasets_changed.connect(self._on_datasets_changed)
+        self.workspace.data_tree.typing_ended.connect(self._refresh_held_browser)
         self.workspace.load_paths_requested.connect(self.load_workspace_paths)
         self.workspace.files_dropped.connect(self.import_dropped_files)
         # The empty Data Browser's buttons.
@@ -913,6 +915,7 @@ class MainWindow(
         self.workspace.append_profiles_to_graph_requested.connect(
             self.append_profiles_to_graph
         )
+        self.workspace.message_requested.connect(self.notify)
         self.workspace.root_changed.connect(
             lambda path: self.settings.setValue("loader/root_path", path)
         )
@@ -1913,7 +1916,10 @@ class MainWindow(
 
     def _update_browser_active_item(self, item_id: str) -> None:
         """Update active styling without touching accessible selection state."""
-        self.workspace.set_active_item(item_id)
+        if self.workspace.naming_a_row_of(self.experiment):
+            self._refresh_browser()  # waits, and marks the row then
+        else:
+            self.workspace.set_active_item(item_id)
 
     def _target_for_id(
         self,
@@ -1984,13 +1990,19 @@ class MainWindow(
             yield
         finally:
             self._browser_hold -= 1
-            held = self._browser_held
-            if not self._browser_hold and held is not None:
-                self._browser_held = None
-                self._refresh_browser(select_id=held[0])
+            self._refresh_held_browser()
+
+    def _refresh_held_browser(self) -> None:
+        """The refresh that waited for the end of :meth:`one_browser_refresh`,
+        or of a name typed in its row."""
+        held = self._browser_held
+        if not self._browser_hold and held is not None:
+            self._browser_held = None
+            self._refresh_browser(select_id=held[0])
 
     def _refresh_browser(self, select_id: str | None = None) -> None:
-        if self._browser_hold:  # once, at the end (the last selection asked for)
+        # Once, at the end (the last selection asked for).
+        if self._browser_hold or self.workspace.naming_a_row_of(self.experiment):
             if select_id is not None or self._browser_held is None:
                 self._browser_held = [select_id]
             return
@@ -2199,12 +2211,22 @@ class MainWindow(
             job for job in self._downloads
             if job.experiment is None or job.experiment is self.experiment
         ]
-        if running and not self._suppress_close_save_prompt:
+        if self._update_install is not None and not self._update_install.stopped:
+            running.append(self._update_install)
+        lost = []
+        if running:
+            lost.append(
+                f"{len(running)} task(s) still running in the background (see "
+                "Window > Background Tasks)"
+            )
+        if self.jupyter_kernel.busy:
+            lost.append("a cell still running in the Jupyter kernel")
+        if lost and not self._suppress_close_save_prompt:
+            text = " and ".join(lost)
             answer = QMessageBox.question(
                 self,
                 "Work still running",
-                f"{len(running)} task(s) still running in the background (see "
-                "Window > Background Tasks) will be lost. Quit anyway?",
+                f"{text[0].upper()}{text[1:]} will be lost. Quit anyway?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )

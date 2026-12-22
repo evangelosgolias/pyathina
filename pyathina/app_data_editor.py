@@ -15,6 +15,7 @@ from pyathina.data_editor import DataEditorWindow
 from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import append_operation_name
 from pyathina.models import ImageStack
+from pyathina.number_boxes import after_typing
 from pyathina.window_placement import place_beside
 
 
@@ -71,7 +72,9 @@ class DataEditorMixin:
                 return
             axes = self._data_editor_axes(item, stack)
             editor.show_axes(axes)
-            if editor._edits:
+            if editor._edits or after_typing(
+                editor.table, lambda: self._refresh_data_editor(item)
+            ):
                 return
             editor.show_values(values)
             editor.signature_box[:] = [

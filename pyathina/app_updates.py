@@ -8,12 +8,12 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 
-from PyQt6.QtCore import QProcess, QTimer
+from PyQt6.QtCore import QProcess, Qt, QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina import updates
 from pyathina.preferences import Preferences
-from pyathina.ui_features import UserCommand
+from pyathina.ui_features import UserCommand, keys_wait
 from pyathina.update_window import UpdateWindow
 
 TASK_ID = "athina_update"
@@ -52,8 +52,14 @@ class UpdatesMixin:
             self.update_window = window
         return self.update_window
 
-    def _show_update_window(self) -> UpdateWindow:
+    def _show_update_window(self, *, asked: bool = False) -> UpdateWindow:
+        """Show it; to the keyboard only when the user asked for it just now
+        (``asked``). Else it comes by itself, at start or when an install has
+        ended, while the user types somewhere: the rest of the words went to
+        it, and Return was Restart now."""
         window = self._ensure_update_window()
+        by_itself = not asked and not window.isActiveWindow()
+        window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, by_itself)
         if not window.isVisible():
             window.adjustSize()
             frame = self.frameGeometry()
@@ -62,20 +68,25 @@ class UpdatesMixin:
                 frame.top() + max(40, (frame.height() - window.height()) // 3),
             )
         window.show()
-        window.raise_()
-        window.activateWindow()
+        if by_itself:
+            window.no_default_button()  # after show(), where Qt makes one
+        if not by_itself or QApplication.activeWindow() is not None:
+            window.raise_()  # on the Mac this fetches athina from behind other programs
+        if asked:
+            window.activateWindow()
         return window
 
     # ------------------------------------------------------------ check
     def check_for_updates(self) -> None:
         """Help > Check for Updates…: ask PyPI now and say what it answers."""
         if self._update_install is not None:  # installing: show how far
-            self._show_update_window()
+            self._show_update_window(asked=True)
             return
         self._ensure_update_window().show_checking()
-        self._show_update_window()
+        self._show_update_window(asked=True)
         self._start_update_check(manual=True)
 
+    @keys_wait()
     def check_for_updates_at_start(self) -> None:
         """At start (unless turned off): offer a newer release, if any."""
         failure = updates.update_failure()
@@ -157,7 +168,7 @@ class UpdatesMixin:
         self._update_install = install
         window = self._ensure_update_window()
         window.show_installing(version)
-        self._show_update_window()
+        self._show_update_window(asked=True)
         self.task_center.update_task(TASK_ID, label, 0, 100)
         install.start()
 

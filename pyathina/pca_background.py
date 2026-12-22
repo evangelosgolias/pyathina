@@ -442,8 +442,8 @@ class RobustPCAWorker(QObject):
 
     def run(self) -> None:
         """Perform the decomposition and emit its results."""
-        model = RobustPCABackgroundModel(self.stack)
         try:
+            model = RobustPCABackgroundModel(self.stack)
             background, corrected = model.reconstruct(
                 **self.parameters,
                 progress_callback=self.progress.emit,

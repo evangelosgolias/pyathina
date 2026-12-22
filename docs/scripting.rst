@@ -466,7 +466,8 @@ Jupyter kernel
    installed (``pip install "pyathina[jupyter]"``): **Utilities > Scripting >
    Start Jupyter kernel** copies the command that connects to it. **Stop
    Jupyter kernel** ends it, after the command it is running, if any; it can be
-   started again.
+   started again. athina asks before quitting while a cell is running, and
+   before another experiment opens: the cell goes on with that one.
 
 Command-line interface
    Creates, imports, lists, inspects, and processes file-backed experiments

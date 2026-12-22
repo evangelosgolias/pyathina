@@ -60,6 +60,7 @@ from pyathina.image_operations import (
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
+from pyathina.number_boxes import being_typed
 from pyathina.settings import app_settings
 from pyathina.slice_profile_panel import LINE_COLOUR, SliceProfilesPanel
 from pyathina.slice_profiles import (
@@ -1038,11 +1039,13 @@ class SliceViewerWindow(QMainWindow):
             index = self.indices[axis]
             view._syncing = True
             try:
-                view.spin.setValue(index)
+                if not being_typed(view.spin):
+                    view.spin.setValue(index)
                 coords = getattr(self.stack, f"{axis}_coords")
-                view.edit.setText(coordinate_text(coords, index, self.stack.axis_units(axis)))
-                view.edit.setModified(False)
-                view.edit.setCursorPosition(0)
+                if not being_typed(view.edit):
+                    view.edit.setText(coordinate_text(coords, index, self.stack.axis_units(axis)))
+                    view.edit.setModified(False)
+                    view.edit.setCursorPosition(0)
                 for other, line in view.lines.items():
                     line.setValue(float(getattr(self.stack, f"{other}_coords")[self.indices[other]]))
             finally:

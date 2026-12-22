@@ -13,7 +13,7 @@ import logging
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QEventLoop, QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina import ondemand
@@ -46,6 +46,7 @@ from pyathina.processing import (
     whole_pixel_shifts_from_transforms,
 )
 from pyathina.qt_signals import signals_blocked
+from pyathina.ui_features import keys_wait
 from pyathina.workers import AlignmentWorker, create_alignment_thread
 from pyathina.workspace import StackDisplayWindow
 
@@ -1383,20 +1384,36 @@ class AlignmentMixin:
                 "An alignment job is already running.",
             )
             return
-        item, display = context
+        # From here on: events are handled while it starts, and a second
+        # click on Auto drift started another run inside the first.
+        self._alignment_running = True
+        started, bar = False, self.processing.progress_align
+        value, text = bar.value(), bar.format()
+        try:
+            started = self._start_alignment(*context, auto_roi=auto_roi)
+        finally:
+            if not started and self._alignment_running:
+                self._cleanup_alignment_thread()
+                self._end_alignment()
+                bar.setValue(value)  # it said "Aligning..." with the flag
+                bar.setFormat(text)
+
+    def _start_alignment(self, item, display, *, auto_roi: bool) -> bool:
+        """Start drift correction of ``item``, shown in ``display``; False
+        when it does not start (a message said why)."""
         if not auto_roi and self.processing.chk_alignment_roi.isChecked() and display.viewer.has_roi():
             _x, _y, width, height = item.stack.physical_roi_to_pixel(display.viewer.get_roi_bounds())
             if width == 0 or height == 0:
                 # The whole image was used instead, without saying so.
                 QMessageBox.warning(self, "Drift correction", "The ROI does not overlap the image.")
-                return
+                return False
             if width == 1 or height == 1:  # as in normalize_alignment_roi
                 QMessageBox.warning(
                     self, "Drift correction",
                     f"The ROI covers only one {'column' if width == 1 else 'row'} of pixels of the image: "
                     "draw a larger one.",
                 )
-                return
+                return False
         manual_state = self._manual_drift_state(item.item_id)
         if manual_state["enabled"]:
             self.set_manual_drift_enabled(False)
@@ -1412,7 +1429,7 @@ class AlignmentMixin:
                 "Not enough memory for drift correction",
                 str(exc),
             )
-            return
+            return False
         reference_index = max(
             0,
             min(
@@ -1430,7 +1447,7 @@ class AlignmentMixin:
             self.statusBar().showMessage(
                 f"Searching automatic drift ROIs for {item.name}..."
             )
-            QApplication.processEvents()
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
             try:
                 auto_rois, auto_roi_details = suggest_alignment_rois(
                     # Complex data: their magnitude, as the drift itself.
@@ -1446,7 +1463,7 @@ class AlignmentMixin:
                     "Automatic drift ROIs not found",
                     str(exc),
                 )
-                return
+                return False
             roi = auto_rois[0]
             physical_roi = item.stack.pixel_roi_to_physical(roi)
             display.viewer.set_roi(*physical_roi)
@@ -1473,7 +1490,7 @@ class AlignmentMixin:
                     "Cannot create drift backup",
                     str(exc),
                 )
-                return
+                return False
             self._refresh_browser(select_id=item.item_id)
         self.processing.set_active_target(
             item,
@@ -1515,8 +1532,8 @@ class AlignmentMixin:
             else 1 if alignment_method in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE)
             else Preferences.load(self.settings).interpolation_order
         )
-        self._alignment_running = True
         self._alignment_target_id = item.item_id
+        self._alignment_folder_id = self.experiment.current_folder_id
         self._alignment_operation_details = {
             "method": alignment_method,
             "reference_mode": self._current_alignment_reference_mode(),
@@ -1595,6 +1612,7 @@ class AlignmentMixin:
             f"Drift correction started for {item.name}{worker_note}."
             f"{self._alignment_method_note}"
         )
+        return True
 
     def _start_alignment_worker(self, data, options: dict) -> None:
         self._alignment_worker = AlignmentWorker(stack=data, **options)
@@ -1627,9 +1645,13 @@ class AlignmentMixin:
             return
         index = run["order"][len(run["results"])]
         self._alignment_target_id = item.item_id
-        self._start_alignment_worker(
-            source_full.chunk(index).data, run["options"]
-        )
+        try:
+            self._start_alignment_worker(
+                source_full.chunk(index).data, run["options"]
+            )
+        except Exception as exc:  # no memory, a file read on demand gone
+            logger.exception("Drift correction of the next chunk did not start")
+            self._on_alignment_failed(str(exc) or type(exc).__name__)
 
     def _bounded_alignment_workers(
         self,
@@ -1729,6 +1751,7 @@ class AlignmentMixin:
         )
         self.statusBar().showMessage(f"Drift correction{chunk_text}: {done}/{total}")
 
+    @keys_wait()
     def _on_alignment_finished(
         self,
         aligned_data,
@@ -1738,20 +1761,13 @@ class AlignmentMixin:
     ) -> None:
         run = getattr(self, "_alignment_chunk_run", None)
         if run is not None:
-            index = run["order"][len(run["results"])]
-            values = np.asarray(aligned_data)
-            if "aligned" not in run:
-                # One 4D result, filled chunk by chunk (no second copy).
-                run["aligned"] = np.empty(
-                    (len(run["order"]), *values.shape), dtype=values.dtype
-                )
-            run["aligned"][index] = values
-            del values, aligned_data
-            run["results"][index] = (
-                np.asarray(shifts),
-                np.asarray(transforms),
-                list(transform_models),
-            )
+            try:
+                self._keep_aligned_chunk(run, aligned_data, shifts, transforms, transform_models)
+            except Exception as exc:  # no memory for the result of all chunks
+                logger.exception("Keeping a drift-corrected chunk failed")
+                self._on_alignment_failed(str(exc) or type(exc).__name__)
+                return
+            del aligned_data
             if len(run["results"]) < len(run["order"]):
                 # After this worker's thread is cleaned up.
                 self._alignment_chunk_item_id = self._alignment_target_id
@@ -1786,6 +1802,8 @@ class AlignmentMixin:
             )
         except Exception:
             logger.exception("Applying the drift correction result failed")
+            self.processing.progress_align.setFormat("Failed")
+            self.task_center.update_task("alignment", "Drift correction", 0, 1, state="failed")
             QMessageBox.critical(
                 self,
                 "Drift correction",
@@ -1797,15 +1815,33 @@ class AlignmentMixin:
                 # The clean-up ran meanwhile (in the question's event loop):
                 # the dataset was held only for this result.
                 self._alignment_target_id = None
-            self._alignment_source_stack = None
-            self._alignment_source_full = None
-            self._alignment_running = False
-            self._sync_processing_target()
-            self.processing.set_alignment_running(False)
+            self._end_alignment()
 
-    def _decline_alignment_result(self, target_id: str | None) -> None:
-        """Cancel in the question: the dataset as it was, without the backup
-        this run made, and the task marked as cancelled."""
+    @staticmethod
+    def _keep_aligned_chunk(run: dict, aligned_data, shifts, transforms, models) -> None:
+        """The chunk just corrected, for the result of all chunks."""
+        index = run["order"][len(run["results"])]
+        values = np.asarray(aligned_data)
+        if "aligned" not in run:
+            # One 4D result, filled chunk by chunk (no second copy).
+            run["aligned"] = np.empty(
+                (len(run["order"]), *values.shape), dtype=values.dtype
+            )
+        run["aligned"][index] = values
+        run["results"][index] = (np.asarray(shifts), np.asarray(transforms), list(models))
+
+    def _end_alignment(self) -> None:
+        """No drift correction runs any more, however it ended: left on,
+        athina could not be quit."""
+        self._alignment_chunk_run = None
+        self._alignment_source_stack = None
+        self._alignment_source_full = None
+        self._alignment_running = False
+        self._sync_processing_target()
+        self.processing.set_alignment_running(False)
+
+    def _drop_alignment_backup(self, target_id: str | None) -> None:
+        """No result: the dataset as it was, without the backup this run made."""
         made = getattr(self, "_alignment_made_backup", None)
         self._alignment_made_backup = None
         backup = self.experiment.backup_for(target_id) if target_id else None
@@ -1820,7 +1856,14 @@ class AlignmentMixin:
         )
         if made is not None and unchanged and backup is not None and backup.item_id == made:
             self.experiment.remove(made)
+            self._mark_experiment_dirty("drift_correction")
             self._refresh_browser(select_id=target_id)
+
+    def _decline_alignment_result(self, target_id: str | None) -> None:
+        """Cancel in the question: the dataset as it was, and the task marked
+        as cancelled."""
+        self._drop_alignment_backup(target_id)
+        item = self.experiment.get(target_id or "")
         self.task_center.update_task(
             "alignment",
             f"Drift correction: {item.name}" if item is not None else "Drift correction",
@@ -1830,6 +1873,7 @@ class AlignmentMixin:
         )
         self.statusBar().showMessage("Drift correction not applied: the dataset is as it was.")
         self.processing.progress_align.setValue(0)
+        self.processing.progress_align.setFormat("Cancelled")
 
     def _accept_alignment_shifts(self, shifts, image_shape) -> bool:
         """Whether to apply a drift correction: yes, unless some layer would
@@ -1977,7 +2021,9 @@ class AlignmentMixin:
                     aligned_stack,
                     name=f"{item.name}_drift",
                     kind="processed",
+                    parent_id=self._folder_of_start(self._alignment_folder_id),
                 )
+                self._mark_experiment_dirty("drift_correction")
                 QMessageBox.information(
                     self,
                     "Drift correction",
@@ -2005,6 +2051,7 @@ class AlignmentMixin:
                     whole=aligned_stack.is_4d,
                 )
             item.kind = "processed"
+            self._mark_experiment_dirty("drift_correction")
             self._show_stack_in_windows(item)
             _item, display = self._target_for_id(item.item_id)
             self._refresh_browser(select_id=item.item_id)
@@ -2060,12 +2107,10 @@ class AlignmentMixin:
             return
         self.notify(f"Drift correction finished.{method_note}")
 
+    @keys_wait()
     def _on_alignment_failed(self, message: str) -> None:
-        self._alignment_chunk_run = None
-        self._alignment_source_full = None
-        self._alignment_running = False
-        self._sync_processing_target()
-        self.processing.set_alignment_running(False)
+        self._drop_alignment_backup(self._alignment_target_id)
+        self._end_alignment()
         self.processing.progress_align.setValue(0)
         self.processing.progress_align.setFormat("Failed")
         self.task_center.update_task(
@@ -2095,6 +2140,7 @@ class AlignmentMixin:
         self._alignment_thread = None
         self._alignment_worker = None
         self._alignment_target_id: str | None = None
+        self._alignment_folder_id: str | None = None
         self._alignment_running = False
         # 4D drift correction: the source data and chunk, and the queue of
         # chunks when every chunk is corrected.

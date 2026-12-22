@@ -157,6 +157,12 @@ class UpdateWindow(QDialog):
             ("Try again", QDialogButtonBox.ButtonRole.AcceptRole, self.retry_requested.emit, True),
         )
 
+    def no_default_button(self) -> None:
+        """Return presses none of the buttons (in the state shown now)."""
+        for button in self.buttons.buttons():
+            button.setAutoDefault(False)
+            button.setDefault(False)
+
     def button(self, text: str) -> QPushButton | None:
         for button in self.buttons.buttons():
             if button.text() == text:

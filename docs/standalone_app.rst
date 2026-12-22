@@ -91,7 +91,8 @@ Updates
 * **Update**: the window and **Window > Background Tasks** show how far it
   is. athina can be used meanwhile, and **Stop** leaves everything as it
   was. Only the new athina, and whichever of its requirements it needs
-  newer, are downloaded.
+  newer, are downloaded. When it is done the window says so, without taking
+  the keyboard from where you type.
 * **Restart now** closes athina, asking to save the open experiment first,
   and once it has quit starts the new release. **Later** keeps the running
   one until athina starts again.

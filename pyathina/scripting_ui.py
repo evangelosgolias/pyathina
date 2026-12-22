@@ -9,7 +9,7 @@ from threading import Event, Thread
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QEvent, QObject, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, Qt, QThread, QUrl, pyqtSignal
 from PyQt6.QtGui import QFontDatabase, QFontMetrics, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QButtonGroup,
@@ -72,6 +72,33 @@ class SessionChangeBridge(QObject):
     changed = pyqtSignal(object)
     display = pyqtSignal(object)
     edit = pyqtSignal(object)
+    _asked = pyqtSignal(object)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._asked.connect(
+            lambda function: function(), Qt.ConnectionType.BlockingQueuedConnection
+        )
+
+    def in_gui_thread(self, function):
+        """``function()``, called in the GUI thread; its result."""
+        if QThread.currentThread() is self.thread():
+            return function()
+        answer: list[tuple] = []
+
+        def call() -> None:
+            try:
+                answer.append((function(), None))
+            except Exception as exc:  # raised again where it was asked
+                answer.append((None, exc))
+
+        self._asked.emit(call)  # waits for it
+        if not answer:
+            raise RuntimeError("The athina window is closed.")
+        result, error = answer[0]
+        if error is not None:
+            raise error
+        return result
 
 
 class ConsoleGuide(QWidget):
@@ -400,6 +427,18 @@ class JupyterKernelController:
         self._thread: Thread | None = None
         self._kernel = None
         self._problem: BaseException | None = None
+        self._in_cell = False  # set in the kernel's thread
+
+    @property
+    def busy(self) -> bool:
+        """Whether a cell is running, also one that goes on after stop()."""
+        return self._in_cell and self._thread is not None and self._thread.is_alive()
+
+    def _cell_begins(self) -> None:
+        self._in_cell = True
+
+    def _cell_ended(self) -> None:
+        self._in_cell = False
 
     @staticmethod
     def available() -> bool:
@@ -450,6 +489,8 @@ class JupyterKernelController:
             kernel.initialize([])
             atexit.unregister(kernel.close)  # a kernel busy at the end would hold athina open
             sys.excepthook = own[3]
+            kernel.shell.events.register("pre_execute", self._cell_begins)
+            kernel.shell.events.register("post_execute", self._cell_ended)
             kernel.shell.user_ns.update(
                 {
                     "session": self.session,
@@ -466,6 +507,7 @@ class JupyterKernelController:
             self._problem = exc
         finally:
             self._kernel = self.connection_file = None
+            self._in_cell = False
             with suppress(Exception):
                 self._close(kernel)
             sys.stdout, sys.stderr, sys.displayhook, sys.excepthook = own

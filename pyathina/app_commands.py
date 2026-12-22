@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
+from pyathina import number_boxes
 from pyathina.shortcut_cheatsheet import (
     command_entries,
     general_entries,
@@ -956,6 +957,9 @@ class CommandsMixin:
         refreshed. So where its command does not apply, another one of the
         same key may: ⌘I is Info Cursor in the View menu, and Show metadata
         in the Data Browser."""
+        # (The Mac's menu bar is no menu that opens, for a key.)
+        if not number_boxes.take_typed():
+            return
         command = self._commands.get(command_id)
         if command is not None and not command.is_enabled():
             key = self._effective_command_shortcuts().get(command_id, "")

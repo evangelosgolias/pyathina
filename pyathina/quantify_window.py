@@ -40,6 +40,7 @@ from pyathina import peak_fit as pf
 from pyathina import quantify as qn
 from pyathina.export_dialogs import save_csv
 from pyathina.formatting import parse_finite
+from pyathina.number_boxes import after_typing
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role, tokens
 from pyathina.ui_features import ElidedLabel, show_tick_boxes, wrap_without_widening
@@ -258,6 +259,8 @@ class QuantifyWindow(QMainWindow):
         """Ask for the fits again; typed values of fits that are gone go,
         to the same fit under another key if there is one: the dataset
         saved from a window that was closed or shows another spectrum."""
+        if after_typing(self.table, self.refresh_fits):
+            return
         try:
             fits = list(self._fits_source())
         except RuntimeError:  # a window that was just closed

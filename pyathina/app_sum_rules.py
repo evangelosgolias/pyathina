@@ -38,6 +38,7 @@ from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
 from pyathina.spectrum_sets import SpectrumSet, area_geometry, find_sets
 from pyathina.sum_rules_window import SumRulesWindow
+from pyathina.ui_features import keys_wait
 from pyathina.window_placement import place_beside
 from pyathina.workers import BackgroundCall, Progress
 
@@ -494,6 +495,7 @@ class SumRulesMixin:
         data1, data2 = first.stack.data, second.stack.along(first.stack).data
         # The stack the maps are made of: cropped meanwhile, the save failed.
         first_then, chunks_then = first.stack, ([int(first.current_chunk)] if first.is_4d else None)
+        folder_then = self.experiment.current_folder_id
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
         progress = Progress(
@@ -513,6 +515,7 @@ class SumRulesMixin:
                 cancelled=lambda: self.experiment is not experiment,
             )
 
+        @keys_wait()
         def done(maps, error) -> None:
             if self._saving:  # change nothing while the experiment is written
                 QTimer.singleShot(250, lambda: done(maps, error))
@@ -538,7 +541,8 @@ class SumRulesMixin:
                 return
             try:
                 folder = self._save_moment_maps(
-                    maps, first, second, settings, options, stack=first_then, chunks=chunks_then
+                    maps, first, second, settings, options, stack=first_then, chunks=chunks_then,
+                    parent_id=self._folder_of_start(folder_then),
                 )
             except Exception as exc:  # the task must not stay "running"
                 logging.getLogger(__name__).exception("Saving moment maps failed")
@@ -567,12 +571,14 @@ class SumRulesMixin:
         *,
         stack: ImageStack | None = None,
         chunks: list[int] | None = None,
+        parent_id: str | None = None,
     ):
-        """The maps as images in a new folder (in the current one), on the x
+        """The maps as images in a new folder (in the current one, or in
+        ``parent_id``), on the x
         and y of ``stack`` (the one of w1 they were made of; w1's by
         default), each with how it was made."""
         stack = first.stack if stack is None else stack
-        parent_id = self.experiment.current_folder_id
+        parent_id = parent_id or self.experiment.current_folder_id
         taken = {
             folder.name.casefold() for folder in self.experiment.folders(parent_id)
         }

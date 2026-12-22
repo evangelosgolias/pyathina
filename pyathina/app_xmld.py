@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
 from copy import deepcopy
 from dataclasses import replace
@@ -38,6 +39,7 @@ from pyathina.image_operations import (
 )
 from pyathina.info_cursor import info_cursor_for
 from pyathina.models import ImageStack
+from pyathina.ui_features import keys_wait
 from pyathina.window_placement import place_beside
 from pyathina.workers import XMLDFitWorker, create_xmld_fit_thread
 from pyathina.workspace import XMLDFitDialog
@@ -49,6 +51,9 @@ from pyathina.xmld import (
     parse_constraints,
 )
 from pyathina.xmld_angle import is_wave, signal_at_k2
+
+# The main window's log, not one of this file's own.
+logger = logging.getLogger("pyathina.app")
 
 
 class XMLDFitMixin:
@@ -143,6 +148,7 @@ class XMLDFitMixin:
             **settings,
             "angles_degrees": angles_degrees.tolist(),
             "fit_id": str(uuid.uuid4()),
+            "folder_id": self.experiment.current_folder_id,
         }
         # Turned to the lab, or flipped, first: in the background too.
         turn = turn if turn is not None and turn.needed else None
@@ -731,7 +737,19 @@ class XMLDFitMixin:
         self._xmld_fit_source_record.update(frame_record(frame))
         self._xmld_fit_source_record["snapshot_fingerprint"] = self._xmld_source_fingerprint(self._xmld_fit_source_snapshot.stack)
 
+    @keys_wait()
     def _on_xmld_fit_finished(self, result) -> None:
+        try:
+            self._save_xmld_fit(result)
+        except Exception as exc:  # no memory for a map; the task stayed "running"
+            logger.exception("Saving the maps of an XMLD fit failed")
+            self._mark_experiment_dirty("xmld_map_fit")  # some of them may be there
+            self._refresh_browser()
+            self._on_xmld_fit_failed(
+                f"Not all maps of the fit could be saved:\n{str(exc) or type(exc).__name__}"
+            )
+
+    def _save_xmld_fit(self, result) -> None:
         source = self._xmld_fit_source_snapshot
         if (self.experiment is not self._xmld_fit_experiment
                 or self.experiment.get(self._xmld_fit_source_id or "") is None
@@ -741,9 +759,10 @@ class XMLDFitMixin:
             )
             return
         settings = dict(self._xmld_fit_settings)
+        settings["folder_id"] = self._folder_of_start(settings.get("folder_id"))
         turned = getattr(self._xmld_fit_worker, "turned_stack", None)
         if turned is not None:
-            source = self._save_lab_stack(source, turned, settings["lab_turn"])
+            source = self._save_lab_stack(source, turned, settings["lab_turn"], settings["folder_id"])
         # K2 is the light's angle with the largest or the smallest signal
         # when the formula says so; else it is a phase, and named so.
         signal = signal_at_k2(settings["fit_function"], settings["constraints"])
@@ -806,6 +825,7 @@ class XMLDFitMixin:
                 signal=signal,
             )
         )
+        self._mark_experiment_dirty("xmld_map_fit")
         self._refresh_browser(select_id=output_items[0].item_id)
         self.task_center.update_task(
             "xmld_fit",
@@ -825,7 +845,9 @@ class XMLDFitMixin:
             + ". Use Inspect XMLD fit to explore it."
         )
 
-    def _save_lab_stack(self, source: ExperimentItem, turned: ImageStack, turn) -> ExperimentItem:
+    def _save_lab_stack(
+        self, source: ExperimentItem, turned: ImageStack, turn, folder_id: str | None = None
+    ) -> ExperimentItem:
         """Save the stack turned to the lab for the fit as
         ``<stack>_lab``, or only flipped as ``<stack>_flipped``, which the
         fit's maps then come from: they share its pixels, so Inspect XMLD fit
@@ -859,7 +881,8 @@ class XMLDFitMixin:
             result_shape=list(turned.data.shape),
         )
         saved = self._save_derived_image(
-            turned, name=f"{source.name}{turn.suffix}", kind="flipped image" if turn.left else "rotated image"
+            turned, name=f"{source.name}{turn.suffix}", kind="flipped image" if turn.left else "rotated image",
+            parent_id=folder_id,
         )
         self._capture_xmld_fit_source(saved, turn, copy=False)
         return self._xmld_fit_source_snapshot
@@ -956,8 +979,11 @@ class XMLDFitMixin:
             ),
             source_record=self._xmld_fit_source_record,
         )
-        return self._save_derived_image(stack, name=name, kind=kind)
+        return self._save_derived_image(
+            stack, name=name, kind=kind, parent_id=settings.get("folder_id")
+        )
 
+    @keys_wait()
     def _on_xmld_fit_failed(self, message: str) -> None:
         self.task_center.update_task(
             "xmld_fit",
@@ -995,6 +1021,11 @@ class XMLDFitMixin:
         )
 
     def _cleanup_xmld_fit(self, *_args) -> None:
+        # First: a fit that counts as running keeps athina from being quit.
+        if self._xmld_fit_thread is not None:
+            self._xmld_fit_thread.quit()
+            self._xmld_fit_thread.wait()
+            self._xmld_fit_thread = None
         if self._xmld_fit_progress is not None:
             # Closing a QProgressDialog emits canceled(); that must not be
             # mistaken for the user pressing Abort.
@@ -1002,10 +1033,6 @@ class XMLDFitMixin:
             self._xmld_fit_progress.close()
             self._xmld_fit_progress = None
         self.processing.btn_fit_xmld.setEnabled(True)
-        if self._xmld_fit_thread is not None:
-            self._xmld_fit_thread.quit()
-            self._xmld_fit_thread.wait()
-            self._xmld_fit_thread = None
         self._xmld_fit_worker = None
         self._xmld_fit_source_id = None
         self._xmld_fit_source_snapshot = None

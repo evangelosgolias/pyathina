@@ -4,7 +4,8 @@ take what is typed:
 * The mouse pressed outside a box, a menu opened or a command given by its
   keys (⌘↩) ends the typing first, as losing the focus does. A toolbar button
   does not take the focus, and on the Mac no button does: Run fit, Save and
-  Subtract went on with the number from before the typing.
+  Subtract went on with the number from before the typing. The same for a
+  name typed in its row, and a number in the cell of a table.
 * A comma is the decimal point: while typing, and one alone in pasted text.
   The boxes all use the point, whatever the computer's own number format: the
   comma of the thousands made 3,67 into 367, and on a Swedish or German
@@ -14,17 +15,24 @@ take what is typed:
   refused as a whole, not key by key (35, 20): the number from before comes
   back. The button pressed with it, Return or a step (the arrows, the wheel)
   then does nothing: it must be pressed again, with the number the box shows.
+* A box, field or cell being typed in is not filled again when the data
+  change behind it (:func:`being_typed`, :func:`after_typing`): the old number
+  came back in the middle of the new one, 16 over 4 became 46.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from weakref import WeakKeyDictionary
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QLocale, QObject, Qt
 from PyQt6.QtGui import QValidator
 from PyQt6.QtWidgets import (
     QAbstractButton,
+    QAbstractItemDelegate,
+    QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
     QDoubleSpinBox,
@@ -42,13 +50,76 @@ def take_typed(pressed: QWidget | None = None) -> bool:
     ``pressed`` on the box itself or on its menu. False: it was a number the
     box cannot take."""
     box = QApplication.focusWidget()
+    table = _typed_into(box)
+    if table is not None:
+        if pressed is None or not table.isAncestorOf(pressed):  # there Qt sees to it
+            table.itemDelegate().commitData.emit(box)
+            table.itemDelegate().closeEditor.emit(box, QAbstractItemDelegate.EndEditHint.NoHint)
+        return True
     if not isinstance(box, QAbstractSpinBox):
         return True
     while pressed is not None:
         if pressed is box:
             return True
         pressed = pressed.parentWidget()
-    return _take(box)
+    taken = _take(box)
+    _refill(box)
+    return taken
+
+
+def being_typed(widget: QWidget) -> bool:
+    """Whether the user is typing into ``widget`` just now: a number box or a
+    field with something typed that was not taken yet, or a table with a cell
+    open."""
+    if isinstance(widget, QAbstractItemView):
+        return widget.state() == QAbstractItemView.State.EditingState
+    if not widget.hasFocus():
+        return False
+    edit = widget if isinstance(widget, QLineEdit) else widget.findChild(QLineEdit)
+    typed = edit.validator()
+    return not typed.untouched() if isinstance(typed, _TypedNumber) else edit.isModified()
+
+
+def after_typing(widget: QWidget, refill: Callable[[], object]) -> bool:
+    """For what athina puts into ``widget`` by itself, when the data changed:
+    False when nobody is typing there. Else it must stay as it is now, and
+    ``refill()`` is called when the typing has ended, what was typed taken."""
+    if not being_typed(widget):
+        return False
+    if widget not in _refills:
+        ended = (
+            widget.itemDelegate().closeEditor
+            if isinstance(widget, QAbstractItemView)
+            else widget.editingFinished
+        )
+        ended.connect(lambda *_args: _refill(widget), Qt.ConnectionType.SingleShotConnection)
+    _refills[widget] = refill  # once, for all that changed meanwhile
+    return True
+
+
+_refills: WeakKeyDictionary[QWidget, Callable[[], object]] = WeakKeyDictionary()
+
+
+def _refill(widget: QWidget) -> None:
+    refill = _refills.pop(widget, None)
+    if refill is not None:
+        refill()
+
+
+def _typed_into(editor: QWidget | None) -> QAbstractItemView | None:
+    """The table or tree that ``editor``, open on one of its cells, belongs to."""
+    viewport = editor.parentWidget() if editor is not None else None
+    table = viewport.parentWidget() if viewport is not None else None
+    try:
+        if (
+            isinstance(table, QAbstractItemView)
+            and table.viewport() is viewport
+            and table.state() == QAbstractItemView.State.EditingState
+        ):
+            return table
+    except RuntimeError:  # a table that Qt made itself
+        pass
+    return None
 
 
 def _take(box: QAbstractSpinBox, *, qt_follows: bool = False) -> bool:

@@ -461,6 +461,8 @@ class DataBrowserTree(QTreeWidget):
     experiment_nodes_dropped = pyqtSignal(object, str)
     # Files dragged from the file manager: paths, folder id, screen position.
     files_dropped = pyqtSignal(list, str, QPoint)
+    # A name typed in its row was taken, or given up.
+    typing_ended = pyqtSignal()
     DATASET_MIME_TYPE = DATASET_MIME_TYPE
     FOLDER_MIME_TYPE = "application/x-pyathina-folder-id"
     EXPERIMENT_MIME_TYPE = ExperimentSourceTree.MIME_TYPE
@@ -728,6 +730,16 @@ class DataBrowserTree(QTreeWidget):
             self.state() == QAbstractItemView.State.DragSelectingState
             or bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
         )
+
+    def row_being_named(self) -> QTreeWidgetItem | None:
+        """The row whose name is being typed in it, or None."""
+        if self.state() != QAbstractItemView.State.EditingState:
+            return None
+        return self.currentItem()
+
+    def closeEditor(self, editor, hint) -> None:  # noqa: N802 (Qt API)
+        super().closeEditor(editor, hint)
+        self.typing_ended.emit()
 
     def selectAll(self) -> None:  # noqa: N802 (Qt API)
         # From nothing, so that ⌘A takes the list's order whatever was

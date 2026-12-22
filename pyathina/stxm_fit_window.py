@@ -45,6 +45,7 @@ from pyathina import file_formats
 from pyathina import stxm_fit as sf
 from pyathina.dataset_drops import accept_dataset_drops_on
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.number_boxes import after_typing
 from pyathina.plain_text import html_text, plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
@@ -432,6 +433,8 @@ class ReferenceFitWindow(QMainWindow):
             and chosen[1] >= self.spin_low.maximum()
         )
         for spin, end in ((self.spin_low, low), (self.spin_high, high)):
+            if after_typing(spin, self.refresh_target):
+                continue
             with signals_blocked(spin):
                 value = spin.value()
                 spin.setDecimals(energy_decimals(units))

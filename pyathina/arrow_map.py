@@ -51,6 +51,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.number_boxes import being_typed
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import set_label_role
 
@@ -1027,6 +1028,8 @@ class ArrowMapDialog(QDialog):
                 (self.spin_width, settings.line_width),
                 (self.spin_offset, settings.offset),
             ):
+                if being_typed(spin):
+                    continue  # the number typed there counts, when it is taken
                 with signals_blocked(spin):
                     spin.setValue(value)
             with signals_blocked(self.chk_hide, self.chk_anticlockwise, self.chk_show_grid):

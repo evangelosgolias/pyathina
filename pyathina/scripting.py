@@ -252,6 +252,9 @@ class PyAthinaSession:
         # Set by the GUI: why a dataset cannot be removed now (its drift
         # correction is running), or None. The menus refuse that already.
         self.removal_refused: Callable[[ExperimentItem], str | None] | None = None
+        # Set by the GUI: calls a function in its thread, between two of the
+        # user's actions, and gives its result (a notebook runs in another).
+        self.between_actions: Callable[[Callable[[], Any]], Any] = lambda function: function()
 
     def list(self) -> list[dict[str, Any]]:
         """Return compact descriptions of all datasets."""
@@ -608,7 +611,11 @@ class PyAthinaSession:
                 "The experiment cannot be saved over an imported source "
                 "data file."
             )
-        saved = save_experiment_hdf5(self.experiment, destination)
+        # As File > Save writes it, as it is now: a dataset moved into a new
+        # folder meanwhile was written without its folder, and the file could
+        # not be opened.
+        snapshot = self.between_actions(lambda: self.experiment.snapshot(copy_arrays=False))
+        saved = save_experiment_hdf5(snapshot, destination)
         self.project_path = whole_path(saved)
         if self.file_saved is not None:
             self.file_saved(saved)

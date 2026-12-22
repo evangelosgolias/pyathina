@@ -18,6 +18,7 @@ from pyathina.angle_histogram import area_selection
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import STXM_METADATA_KEY, stxm_record
 from pyathina.stxm_fit_window import ReferenceFitWindow
+from pyathina.ui_features import keys_wait
 from pyathina.window_placement import place_beside
 from pyathina.workers import BackgroundCall, Progress
 
@@ -197,7 +198,7 @@ class STXMFitMixin:
         data = stack.data
         # The chunk fitted: the one shown when the maps are saved was recorded.
         chunks_then = [int(item.current_chunk)] if item.is_4d else None
-        folder_name = window.folder_name()
+        folder_name, folder_then = window.folder_name(), self.experiment.current_folder_id
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
         progress = Progress(
@@ -217,6 +218,7 @@ class STXMFitMixin:
                 cancelled=lambda: self.experiment is not experiment,
             )
 
+        @keys_wait()
         def done(fit, error) -> None:
             if self._saving:  # change nothing while the experiment is written
                 QTimer.singleShot(250, lambda: done(fit, error))
@@ -243,7 +245,10 @@ class STXMFitMixin:
                 QMessageBox.warning(self, "Reference fit", f"No maps were made:\n{error}")
                 return
             try:
-                folder = self._save_reference_fit(fit, item, stack, folder_name, chunks=chunks_then)
+                folder = self._save_reference_fit(
+                    fit, item, stack, folder_name, chunks=chunks_then,
+                    parent_id=self._folder_of_start(folder_then),
+                )
             except Exception as exc:  # noqa: BLE001 (said, not left running)
                 self.task_center.update_task(task_id, label, 0, 1, state="failed")
                 self.statusBar().showMessage(f"{label}: the maps were not saved.")
@@ -266,10 +271,11 @@ class STXMFitMixin:
         job.start()
 
     def _save_reference_fit(
-        self, fit: sf.ReferenceFit, item, stack, folder_name: str, *, chunks: list[int] | None = None
+        self, fit: sf.ReferenceFit, item, stack, folder_name: str, *,
+        chunks: list[int] | None = None, parent_id: str | None = None,
     ):
         """The maps as images in a new folder, each with how it was made."""
-        folder = self._new_folder(folder_name)
+        folder = self._new_folder(folder_name, parent_id)
         source = {
             "item_id": item.item_id,
             "name": item.name,

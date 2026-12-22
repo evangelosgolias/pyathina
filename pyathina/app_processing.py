@@ -27,6 +27,7 @@ from pyathina.image_frame import image_frame_record
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, append_operation_name
 from pyathina.models import ImageStack
 from pyathina.stack_display import StackDisplayWindow
+from pyathina.ui_features import defer_call
 
 
 class ProcessingMixin:
@@ -266,9 +267,11 @@ class ProcessingMixin:
         kind: str,
         select_id: str | None = None,
         drawn_on: ExperimentItem | None = None,
+        parent_id: str | None = None,
     ) -> ExperimentItem:
         """A new dataset of a result, selected in the Data Browser (or the
-        dataset ``select_id`` instead). ``drawn_on``: the source of a result
+        dataset ``select_id`` instead), in the current folder (or
+        ``parent_id``). ``drawn_on``: the source of a result
         that has none of its metadata (w1 of XMC(L)D); its scale bars and
         color wheels come along when the rows and columns are the same."""
         if drawn_on is not None and drawn_on.stack is not None:
@@ -286,11 +289,27 @@ class ProcessingMixin:
             name=name,
             kind=kind,
             derived=True,
-            parent_id=self.experiment.current_folder_id,
+            parent_id=parent_id or self.experiment.current_folder_id,
         )
         self._refresh_browser(select_id=select_id or item.item_id)
         return item
 
+    def _folder_of_start(self, folder_id: str | None) -> str:
+        """Where what was made in the background goes: the folder that was
+        the current one when the work was started (``folder_id``), whichever
+        is current now. The present one, and a word on it, when that folder
+        is gone."""
+        if folder_id is not None and self.experiment.get_folder(folder_id) is not None:
+            return folder_id
+        now = self.experiment.current_folder_id
+        if folder_id is not None:
+            text = (
+                "The folder chosen when this was started is gone: the result is in "
+                f"{self.experiment.folder_path(now)}."
+            )
+            # After what the result itself has to say.
+            defer_call(self, lambda: self.notify(text, 8000), 0)
+        return now
 
     def _save_analysis_stack(
         self,

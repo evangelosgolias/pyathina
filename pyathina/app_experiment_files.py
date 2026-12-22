@@ -897,6 +897,8 @@ class ExperimentFilesMixin:
         )
         if answer != QMessageBox.StandardButton.Ok:
             return False
+        if not self._confirm_leaving_a_cell("reloading this experiment"):
+            return False
         # Not in part: what is open holds more than a damaged file.
         return self.open_experiment_file(
             self.project_path,
@@ -994,7 +996,7 @@ class ExperimentFilesMixin:
                 return self.save_experiment_as_dialog()
             if answer != "Replace":
                 return False
-        generation = self._data_generation
+        generation, written = self._data_generation, self._data_fingerprint()
         try:
             destination = self._write_experiment_with_progress(destination_path)
         except Exception as exc:
@@ -1013,7 +1015,9 @@ class ExperimentFilesMixin:
             f"Saved experiment to {self.project_path.name}"
         )
         self._remember_recent_experiment(self.project_path)
-        if self._data_generation == generation:
+        # (Not every change is marked: a drift correction that ended meanwhile
+        # was taken as saved, and lost.)
+        if self._data_generation == generation and self._data_fingerprint() == written:
             self._mark_experiment_clean()
             # Saved for real: the recovery copy is no longer needed.
             self.autosave.discard()
@@ -1092,7 +1096,8 @@ class ExperimentFilesMixin:
                     dialog.set_progress(*progress)
                 QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         finally:
-            thread.join()
+            if thread.is_alive():  # (not when it could not be started)
+                thread.join()
             self._saving = False
             QApplication.restoreOverrideCursor()
             if dialog is not None:
