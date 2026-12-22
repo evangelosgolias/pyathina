@@ -148,6 +148,17 @@ class ArrowMapMixin:
     def _arrow_map_dialog_for(self, window) -> ArrowMapDialog | None:
         return self._arrow_map_dialogs.get(self._display_key_for_window(window))
 
+    def _arrow_map_window_of(self, dialog):
+        """The image window whose arrow map ``dialog`` sets."""
+        return next(
+            (
+                self._stack_display_for_key(key)
+                for key, known in self._arrow_map_dialogs.items()
+                if known is dialog
+            ),
+            None,
+        )
+
     def _arrow_map_choices(self, window) -> tuple[list, list]:
         """(item id, label) of the real images with the window's pixels:
         the angle maps first (by units or name), then the others. A label
@@ -803,8 +814,9 @@ class ArrowMapMixin:
                 f"{MAX_DRAWING_ARROWS}): take larger blocks.",
             )
             return
-        layer = window.viewer.drawing_layer
-        layer.replace_records(layer.records() + drawing_records(arrows, settings))
+        window.viewer.replace_drawing(
+            window.viewer.drawing_layer.records() + drawing_records(arrows, settings)
+        )
         window.clear_arrow_map()
         dialog = self._arrow_map_dialog_for(window)
         if dialog is not None:

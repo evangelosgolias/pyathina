@@ -9,6 +9,10 @@ class ParseFiniteRangeTests(unittest.TestCase):
     def test_accepts_finite_increasing_values(self) -> None:
         self.assertEqual(parse_finite_range(" -1.5 ", "2"), (-1.5, 2.0))
 
+    def test_a_comma_is_the_decimal_point(self) -> None:
+        self.assertEqual(parse_finite_range("-1,5", "20,5"), (-1.5, 20.5))
+        self.assertIsNone(parse_finite_range("0", "1,234.5"))  # not a guess
+
     def test_rejects_invalid_or_non_increasing_values(self) -> None:
         for low, high in (
             ("invalid", "2"),

@@ -13,9 +13,16 @@ take what is typed:
 
 from __future__ import annotations
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QLocale, QObject
 from PyQt6.QtGui import QValidator
-from PyQt6.QtWidgets import QAbstractSpinBox, QApplication, QDoubleSpinBox, QWidget
+from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QDoubleSpinBox,
+    QLineEdit,
+    QWidget,
+)
 
 from pyathina.qt_exit import install_application_event_filter
 
@@ -37,9 +44,9 @@ def take_typed(pressed: QWidget | None = None) -> None:
 class _CommaValidator(QValidator):
     """A box's own validator, given a point for a comma."""
 
-    def __init__(self, box: QDoubleSpinBox) -> None:
+    def __init__(self, box: QDoubleSpinBox, edit: QLineEdit) -> None:
         super().__init__(box)
-        self._own = box.lineEdit().validator()
+        self._own = edit.validator()
 
     def validate(self, text: str, position: int):
         box = self.parent()
@@ -61,12 +68,19 @@ class _NumberBoxFilter(QObject):
         elif kind == QEvent.Type.Shortcut:
             take_typed()
         elif kind == QEvent.Type.FocusIn and isinstance(watched, QDoubleSpinBox):
-            edit = watched.lineEdit()
+            # Not lineEdit(): PyQt refuses it for a box Qt made itself
+            # (QInputDialog's, as in Set scale…).
+            edit = watched.findChild(QLineEdit)
             if not isinstance(edit.validator(), _CommaValidator):
-                edit.setValidator(_CommaValidator(watched))
+                # Kept here: nothing else keeps the Python side of a box Qt
+                # made, and without it the validator refuses every text.
+                _validators[:] = [kept for kept in _validators if not sip.isdeleted(kept)]
+                _validators.append(_CommaValidator(watched, edit))
+                edit.setValidator(_validators[-1])
         return False
 
 
+_validators: list[_CommaValidator] = []
 _filter: _NumberBoxFilter | None = None
 
 

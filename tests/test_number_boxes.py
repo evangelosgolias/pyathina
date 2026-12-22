@@ -5,7 +5,9 @@ focus, so Run fit, Save and Subtract went on with the number from before, and
 
 from __future__ import annotations
 
+import gc
 import os
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -16,11 +18,18 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QLocale, Qt
+from PyQt6.QtCore import QLocale, Qt, QTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDoubleSpinBox, QSpinBox, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDoubleSpinBox,
+    QInputDialog,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
 
-from pyathina import number_boxes
+from pyathina import drawing, number_boxes
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
 from pyathina.peak_fit_window import PeakFitWindow
@@ -124,6 +133,46 @@ class BoxTests(_Case):
         # comma, 3.67 became 367.
         self.assertEqual(QLocale().decimalPoint(), ".")
         self.assertEqual(QLocale(), QLocale.c())
+
+
+class QtMadeBoxTests(_Case):
+    """The box of Set scale…, Scale bar… and Clean Up Experiment… is made by
+    Qt: PyQt refused its line edit in an "Unexpected error" box, and 3,67
+    was 367."""
+
+    def typed(self, ask, text: str):
+        """What ``ask`` gives when ``text`` is typed into its dialog."""
+
+        def answer() -> None:
+            dialog = QApplication.activeModalWidget()
+            if dialog is None or not isinstance(QApplication.focusWidget(), QDoubleSpinBox | QSpinBox):
+                QTimer.singleShot(1, answer)
+                return
+            try:
+                box = QApplication.focusWidget()
+                box.selectAll()
+                del box
+                gc.collect()  # nothing in Python keeps the box or its parts
+                QTest.keyClicks(QApplication.focusWidget(), text)
+                QTest.keyClick(dialog, Qt.Key.Key_Return)
+            finally:
+                dialog.close()
+
+        QTimer.singleShot(0, answer)
+        return ask()
+
+    def test_a_comma_and_no_error(self) -> None:
+        errors = []
+        with patch.object(sys, "excepthook", lambda *error: errors.append(error[1])):
+            for text, value in (("3,67", 3.67), ("3.67", 3.67), ("0,5", 0.5), ("1,234,5", 1.2345), ("12", 12.0)):
+                with self.subTest(text=text):
+                    self.assertEqual(
+                        self.typed(lambda: drawing.ask_scale_bar_length(None, 1.0, "µm"), text), value
+                    )
+            self.assertEqual(
+                self.typed(lambda: QInputDialog.getInt(None, "N", "N:", 7, 1, 99), "12"), (12, True)
+            )
+        self.assertEqual(errors, [])
 
 
 class ToolTests(_Case):

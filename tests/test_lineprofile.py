@@ -112,6 +112,24 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.assertNotIn("Scaled Δx", self.window.measurement_label.text())
         self.assertEqual(widget_role(self.window.btn_set_scale), "tool")
 
+    def test_only_a_scaled_y_is_called_scaled(self) -> None:
+        # Calibrate sets the distance along x alone; Δy = 30 of the signal
+        # was called "Scaled Δy = 30".
+        self.window.btn_measure.setChecked(True)
+        self.window._measure_points_raw = [(1.0, 400.0), (1.5, 430.0)]
+        self.window.calibrate_distance(2.0, "nm")
+        text = self.window.measurement_label.text()
+        self.assertIn("Scaled Δx = 2", text)
+        self.assertIn("| Δy = 30", text)
+        for axis in ("x", "y"):
+            self.window.mark_distance(axis=axis)
+        self.assertEqual(
+            [item.toPlainText() for item in self.window._marked_measurement_items if hasattr(item, "toPlainText")],
+            ["Scaled Δx = 2", "Δy = 30"],
+        )
+        self.window.calibrate_current_measurement(2.0, 3.0)  # as a z-profile's Scale
+        self.assertIn("Scaled Δy = 3", self.window.measurement_label.text())
+
     def test_marked_distance_uses_four_significant_digits(self) -> None:
         self.window.btn_measure.setChecked(True)
         self.window._measure_points_raw = [(0.0, 0.0), (1.234567, 0.0)]

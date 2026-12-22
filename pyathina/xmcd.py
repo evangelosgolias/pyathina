@@ -991,8 +991,9 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         self.chk_show_sum = ToolButton("Show sum", "sum", checkable=True)
         self.chk_show_sum.setToolTip(
-            "Show or hide the live w1+w2 image. The sum updates after "
-            "translations, warping, and other interactive changes."
+            "Show or hide the live w1 + f·w2 image, what the XMCD divides by. "
+            "The sum updates after a change of the factor, translations and "
+            "warping."
         )
         self.btn_warp_image = ToolButton("Warp", "warp", checkable=True)
         self.btn_warp_image.setToolTip(
@@ -1378,7 +1379,8 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def warp_state(self) -> dict:
         return {
-            "enabled": bool(self.btn_warp_image.isChecked()),
+            # Whether w2 is warped: it stays so when the warp window is closed.
+            "enabled": not np.array_equal(self._warp_matrix, np.eye(2, 3)),
             "reference_points": (
                 None
                 if self._warp_reference_points is None
@@ -1537,7 +1539,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self._sum_image = np.asarray(
             self._w1.data,
             dtype=np.float64,
-        ) + np.asarray(self._w2_shifted, dtype=np.float64)
+        ) + self.factor * np.asarray(self._w2_shifted, dtype=np.float64)
         self._result = calculate_xmcd_stack(
             self._w1,
             shifted,

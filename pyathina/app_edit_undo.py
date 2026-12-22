@@ -6,6 +6,8 @@ step as the window's own ⌘Z and ⇧⌘Z:
 * a text field with the keyboard focus: the typing;
 * the drawing tools of an image (their panel, or the image while they are
   open): the drawing;
+* an image or its Arrow map dialog after Copy to drawing layer: the copy,
+  while it is the image's last step (then the views again);
 * Peak fitting and XMCD sum rules: their own steps;
 * a profile window after Process ▾ > Calibrate energy…: the calibration,
   while it is the window's last step (then the views again);
@@ -37,6 +39,7 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
+from pyathina.arrow_map import ArrowMapDialog
 from pyathina.drawing_palette import DrawingPalette
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.plot_marquee import controller_for_window
@@ -138,11 +141,18 @@ class EditUndoMixin:
         front = self._front_window()
         if front is None or sip.isdeleted(front):
             return None
+        # The Arrow map dialog's image takes back the copied arrows.
+        window = self._arrow_map_window_of(front) if isinstance(front, ArrowMapDialog) else None
+        copied = self._outside_drawing_target(window.viewer) if window is not None else None
         focus = self._focused_widget()
         if focus is not None and not sip.isdeleted(focus) and focus.window() is front:
             typing = text_target(focus)
-            if typing is not None:
+            if typing is not None and (
+                copied is None or typing.can_undo() or typing.can_redo()
+            ):
                 return typing
+        if copied is not None:
+            return copied
         if front is self:
             return UndoTarget(
                 "Move", lambda: self._move_undo is not None, self.undo_last_move
@@ -156,6 +166,12 @@ class EditUndoMixin:
             layer = front.viewer.drawing_layer
             if layer.is_active():
                 return self._drawing_undo_target(layer)
+            marquee = front.viewer.marquee
+            copied = self._outside_drawing_target(
+                front.viewer, marquee.has_history, marquee.previous_view
+            )
+            if copied is not None:
+                return copied
         steps = getattr(front, "calibration_steps", None)
         controller = controller_for_window(front)
         if steps is not None and steps.can_undo():
@@ -175,6 +191,25 @@ class EditUndoMixin:
             )
         if controller is not None:
             return UndoTarget("View Change", controller.has_history, controller.previous_view)
+        return None
+
+    @staticmethod
+    def _outside_drawing_target(viewer, *views) -> UndoTarget | None:
+        """A change of an image's drawing made without the drawing tools,
+        while it is the image's last step. Taken back, Undo goes on through
+        the ``views`` (as ⌘Z does) and Redo makes it again."""
+        if viewer.can_step_drawing("undo"):
+            return UndoTarget(
+                "Drawing", lambda: viewer.can_step_drawing("undo"),
+                lambda: viewer.step_drawing("undo"),
+            )
+        if viewer.can_step_drawing("redo"):
+            return UndoTarget(
+                "View Change", *(views or (_never, _nothing)),
+                lambda: viewer.can_step_drawing("redo"),
+                lambda: viewer.step_drawing("redo"),
+                redo_name="Drawing",
+            )
         return None
 
     def _drawing_undo_target(self, layer) -> UndoTarget | None:

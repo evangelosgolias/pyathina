@@ -22,6 +22,8 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6 import sip
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.arrow_map import (
@@ -723,6 +725,85 @@ class ArrowMapWindowTests(MainWindowTestCase):
         dialog.btn_remove.click()
         self.assertEqual(self.display.arrow_count, 0)
         self.assertIsNone(self.display.arrow_map_settings)
+
+    def test_undo_takes_the_copied_arrows_back(self) -> None:
+        # Edit > Undo and ⌘Z did it only with the drawing tools open: they
+        # did nothing, or took back a zoom made before.
+        def entries(front, focus=None):
+            with patch.multiple(
+                self.window, _front_window=lambda: front, _focused_widget=lambda: focus
+            ):
+                self.window.edit_menu.aboutToShow.emit()
+                shown = tuple(
+                    action.text() if action.isEnabled() else "-"
+                    for action in (self.window.action_undo, self.window.action_redo)
+                )
+                self.window.edit_menu.aboutToHide.emit()
+            return shown
+
+        def edit(entry, front, focus=None):
+            with patch.multiple(
+                self.window, _front_window=lambda: front, _focused_widget=lambda: focus
+            ):
+                entry.trigger()
+
+        def key(modifiers=Qt.KeyboardModifier.ControlModifier):
+            with (
+                patch.object(QApplication, "activeWindow", return_value=self.display),
+                patch.object(QApplication, "focusWidget", return_value=self.display),
+            ):
+                QTest.keyClick(self.display, Qt.Key.Key_Z, modifiers)
+
+        shift = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        layer, marquee = self.display.viewer.drawing_layer, self.display.viewer.marquee
+
+        def zoom():
+            marquee.push_history()
+            marquee.view_box.setRange(xRange=(0.1, 0.2), yRange=(0.1, 0.2), padding=0)
+
+        layer.add_record({"kind": "rectangle", "pin": "window", "points": [[0.4, 0.4], [0.6, 0.6]]})
+        dialog = self.open()
+        dialog.spin_block.setValue(8)
+        zoom()
+        dialog.btn_copy.click()
+        self.assertEqual(len(layer.records()), 17)
+        # The dialog in front, its number box with the keyboard or not.
+        self.assertEqual(entries(dialog), ("Undo Drawing", "-"))
+        self.assertEqual(entries(dialog, dialog.spin_block), ("Undo Drawing", "-"))
+        edit(self.window.action_undo, dialog)
+        self.assertEqual(len(layer.records()), 1)  # the rectangle stays
+        self.assertEqual(entries(dialog), ("-", "Redo Drawing"))
+        edit(self.window.action_redo, dialog)
+        self.assertEqual(len(layer.records()), 17)
+        # The image in front: the copy, then the zoom before it; what was
+        # drawn before is the drawing tools' to undo.
+        self.assertEqual(entries(self.display), ("Undo Drawing", "-"))
+        key()
+        self.assertEqual(len(layer.records()), 1)
+        self.assertEqual(entries(self.display), ("Undo View Change", "Redo Drawing"))
+        key(shift)
+        self.assertEqual(len(layer.records()), 17)
+        zoom()  # to another view: this is the last step now
+        self.assertEqual(entries(self.display), ("Undo View Change", "-"))
+        key()
+        self.assertEqual(len(layer.records()), 17)
+        key()
+        self.assertEqual(len(layer.records()), 1)
+        self.assertTrue(marquee.has_history())
+        key()
+        self.assertFalse(marquee.has_history())
+        key()
+        self.assertEqual(len(layer.records()), 1)
+        self.assertFalse(layer.is_active())  # no tools opened
+        # Something drawn since: ⌘Z does not reach it, nor the copy under it.
+        dialog.spin_block.setValue(16)
+        dialog.btn_copy.click()
+        copied = len(layer.records())
+        self.assertGreater(copied, 1)
+        layer.add_record({"kind": "rectangle", "pin": "window", "points": [[0.1, 0.1], [0.2, 0.2]]})
+        self.assertEqual(entries(self.display), ("-", "-"))
+        key()
+        self.assertEqual(len(layer.records()), copied + 1)
 
     def test_saved_graphs_keep_it_and_changed_data_redraw(self) -> None:
         dialog = self.open()

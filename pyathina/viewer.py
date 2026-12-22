@@ -33,7 +33,7 @@ from pyathina.models import _rounded_span, even_grid, is_uneven
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
 from pyathina.toolbar import ToolButton
 from pyathina.ui_features import FlowLayout
-from pyathina.formatting import compact_number
+from pyathina.formatting import compact_number, parse_finite, parse_finite_range
 
 HISTOGRAM_LEVEL_DIGITS = 6
 HISTOGRAM_LEVEL_FIELD_WIDTH = 90  # room for e.g. -0.0279693
@@ -145,6 +145,24 @@ def build_histogram_row(
 
 ANGLE_CURSOR_COLOR = "#ffab00"
 
+
+def typed_levels(edit_low, edit_high, shown) -> tuple[float, float] | None:
+    """The levels typed into the two fields, None while they make no range:
+    a low level above the present high one stays in its field until the high
+    one is typed too. What is no number gives way to the level ``shown``."""
+    edits = (edit_low, edit_high)
+    unreadable = [edit for edit in edits if parse_finite(edit.text()) is None]
+    if unreadable and shown is not None:
+        texts = [compact_number(float(level), HISTOGRAM_LEVEL_DIGITS) for level in shown]
+        for edit, text in zip(edits, texts):
+            if edit in unreadable:
+                edit.setText(text)
+                edit.setCursorPosition(0)
+        if [edit.text() for edit in edits] == texts:
+            return None  # nothing typed is left
+    return parse_finite_range(edit_low.text(), edit_high.text())
+
+
 class HistogramLevelControls(QObject):
     """Linked low/high text fields for one or more HistogramLUTItems: of
     several, for the first one, and for all while ``together()`` is true."""
@@ -252,15 +270,13 @@ class HistogramLevelControls(QObject):
     def apply_fields(self) -> None:
         if self._syncing:
             return
-        try:
-            low = float(self.edit_low.text().strip())
-            high = float(self.edit_high.text().strip())
-        except ValueError:
-            self.update_fields()
+        source = self._source_histogram()
+        levels = typed_levels(
+            self.edit_low, self.edit_high, source.getLevels() if source is not None else None
+        )
+        if levels is None:
             return
-        if not (np.isfinite(low) and np.isfinite(high)) or high <= low:
-            self.update_fields()
-            return
+        low, high = levels
         self._syncing = True
         try:
             for histogram in self._addressed():
@@ -987,6 +1003,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             above_drawing(self.plot.vb, item)
         self._place_rois()
         self.marquee.shortcut_handler = self._drawing_shortcut
+        # A change of the drawing made without its tools (replace_drawing):
+        # (undo or redo, its step, where the view history stood).
+        self._outside_step: tuple[str, list, object] | None = None
         # Region operations: in the marquee menu they first turn the marquee
         # into the rectangle ROI; clicking inside the ROI (or another drawn
         # area) shows them too, with Remove ROI.
@@ -1050,11 +1069,50 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         if layer is not None:
             layer.set_active(False)
 
+    def replace_drawing(self, records) -> None:
+        """Change the drawing without its tools (Arrow map > Copy to drawing
+        layer): while this is the image's last step, ⌘Z takes it back
+        without them too."""
+        layer = self.drawing_layer
+        before = layer.next_step("undo")
+        layer.replace_records(records)
+        if layer.next_step("undo") is not before:
+            self._note_outside_step("undo")
+
+    def _note_outside_step(self, command: str) -> None:
+        self._outside_step = (
+            command, self.drawing_layer.next_step(command), self.marquee.history_mark()
+        )
+
+    def can_step_drawing(self, command: str) -> bool:
+        """Whether "undo" or "redo" acts on such a change: nothing was drawn
+        and the view did not change since (or went back again)."""
+        if self._outside_step is None:
+            return False
+        kind, step, view = self._outside_step
+        return (
+            kind == command
+            and step is not None
+            and self.drawing_layer.next_step(command) is step
+            and view == self.marquee.history_mark()
+        )
+
+    def step_drawing(self, command: str) -> None:
+        if self.can_step_drawing(command):
+            getattr(self.drawing_layer, command)()
+            self._note_outside_step("redo" if command == "undo" else "undo")
+
     def _drawing_shortcut(self, command: str, run: bool) -> bool:
-        """⌘A, ⌘Z and ⇧⌘Z while the drawing tools are open here."""
+        """⌘A, ⌘Z and ⇧⌘Z while the drawing tools are open here; ⌘Z and
+        ⇧⌘Z also for a change made without them."""
         layer = self.drawing_layer
         if not layer.is_active():
-            return False
+            step = {"back": "undo", "redo": "redo"}.get(command, "")
+            if not self.can_step_drawing(step):
+                return False
+            if run:
+                self.step_drawing(step)
+            return True
         if run:
             if command == "autoscale":
                 layer.select_all()

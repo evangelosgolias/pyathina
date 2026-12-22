@@ -47,17 +47,21 @@ be shown again on the source image.
 If no line is already present, pressing ``Plot line profile`` selects line
 drawing and waits for you to draw it.
 
-Multiple saved line profiles can be shown together in the ``Show all line
-profiles`` panel. The operations there include:
+Saved line profiles can be shown together in one graph: select them in the
+Data Browser, right-click and choose **Append to graph**. To compare line
+shapes, **Analysis > Spectra** (and the 1D data processing panel) has, among
+others:
 
-``Normalise average to one``
-   Divide a selected curve by the average value in the selected range.
+``Mean = 1``
+   Divide a curve by its average value.
 
-``Pull average to zero``
-   Subtract the average value in the selected range.
+``Mean = 0``
+   Subtract the curve's average value.
 
-These operations are intended for comparing line shapes without changing the
-original saved profile records.
+``Region Mean`` and ``Region Max``
+   Divide a curve by the mean or the maximum in a range you set on the graph.
+
+Each result is a new saved profile; the original stays as it is.
 
 Plane profiles
 --------------
@@ -105,9 +109,12 @@ principles:
 1. Press ``Measure``. The button turns green and the measurement controls
    appear.
 2. Drag the red cursor 1 and blue cursor 2 to the desired positions.
-3. Read cursor positions first, followed by Δx, Δy, and total distance.
-4. Press ``Scale...`` to enter X and Y scale values. Scaling is used internally
-   for measurements and does not change the plotted axes.
+3. Read the cursor positions first, followed by Δx and Δy.
+4. Set a scale from a distance you know. In a line profile, ``Calibrate`` asks
+   for the real distance between the two cursors and ``Scale`` for the real
+   length of the line drawn on the image; the x-axis then shows the calibrated
+   distance. In a z-profile, ``Scale`` asks for the known Δx and Δy between the
+   cursors, and the plotted axes stay as they are.
 5. Turn on ``Reciprocal`` when you need reciprocal distances.
 6. Press ``Mark Δ`` to mark the X distance on the plot. Hold Shift while
    pressing the button to mark the Y distance.
@@ -121,9 +128,10 @@ Marks, spacing lines and cursors never stretch the graph's autoscale: a new
 profile always fits its own data.
 
 When no scale has been set, the UI reports axis-referenced measurements and
-does not label them as scaled. When a scale is set, both original-axis and
-scaled distances are reported. The scale indicator is shown discreetly on the
-graph.
+does not label them as scaled. When a scale is set, the cursors' Δx reads the
+scaled distance, and so does Δy when it was scaled too; ``Spacing`` reports the
+original-axis and the scaled distances. The line under the readout says which
+scale is set.
 
 Measurement markings
 --------------------

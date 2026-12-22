@@ -1055,7 +1055,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         delta = f"Δ{axis}"
         if self.btn_reciprocal_mode.isChecked():
             return f"Reciprocal {delta}"
-        if self._scale_kind is not None:
+        # Calibrate and Scale of a line profile leave y as it is.
+        if self._scale_kind is not None and (axis == "x" or self.y_scale() != 1.0):
             return f"Scaled {delta}"
         return delta
 

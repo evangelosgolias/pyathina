@@ -2341,6 +2341,12 @@ class DrawingLayer(QObject):
     def can_undo(self) -> bool:
         return bool(self._undo)
 
+    def next_step(self, command: str) -> list[dict] | None:
+        """The step "undo" or "redo" would take: another one once the
+        drawing changed."""
+        steps = self._undo if command == "undo" else self._redo
+        return steps[-1] if steps else None
+
     def forget_undo(self) -> None:
         """The image's pixels or layers moved: an undo step would bring an
         object back where its feature no longer is."""

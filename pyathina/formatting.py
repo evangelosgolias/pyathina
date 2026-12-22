@@ -41,17 +41,26 @@ def axis_unit(label: str) -> str:
     return f" {match.group(1)}" if match else ""
 
 
+def parse_finite(text: str) -> float | None:
+    """A typed finite number, else None. A comma is the decimal point, as in
+    the number boxes."""
+    text = str(text).strip()
+    if text.count(",") == 1 and "." not in text:
+        text = text.replace(",", ".")
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def parse_finite_range(
     low_text: str,
     high_text: str,
 ) -> tuple[float, float] | None:
     """Parse a finite, increasing numeric range from display fields."""
-    try:
-        low = float(str(low_text).strip())
-        high = float(str(high_text).strip())
-    except ValueError:
-        return None
-    if not (math.isfinite(low) and math.isfinite(high)) or high <= low:
+    low, high = parse_finite(low_text), parse_finite(high_text)
+    if low is None or high is None or high <= low:
         return None
     return low, high
 

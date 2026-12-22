@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pyathina.formatting import axis_unit, compact_number, parse_finite_range
+from pyathina.formatting import axis_unit, compact_number
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.info_cursor import (
     ImageReadout,
@@ -42,6 +42,7 @@ from pyathina.viewer import (
     image_axis_items,
     style_line_roi_endpoint_handles,
     style_histogram_gradient_ticks,
+    typed_levels,
 )
 from pyathina.profile_measurement import (
     TwoTargetDistanceMeasurement,
@@ -1000,12 +1001,10 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     def _apply_histogram_level_fields(self) -> None:
         if self._syncing_histogram_fields:
             return
-        levels = parse_finite_range(
-            self.edit_hist_low.text(),
-            self.edit_hist_high.text(),
+        levels = typed_levels(
+            self.edit_hist_low, self.edit_hist_high, self.hist.getLevels()
         )
         if levels is None:
-            self._update_histogram_level_fields()
             return
         low, high = levels
         self._syncing_histogram_fields = True

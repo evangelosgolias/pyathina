@@ -108,8 +108,9 @@ What the dialog asks
 
 The turned stack is saved as ``<stack>_lab``, and its maps beside it. Your
 stack stays as it is. Fitting it again with the same turn uses the same
-``<stack>_lab``. A stack that is only flipped is saved as
-``<stack>_flipped``.
+``<stack>_lab``. A stack that is only flipped, its turn by FoVRot left to the
+color wheel and the arrows, is saved as ``<stack>_flipped``; with FoVRot 0 a
+flipped stack is in the lab, and is saved as ``<stack>_lab``.
 
 **A stack turned before is not turned again.** A dataset's history holds every
 flip and turn athina made of its images, also before you stacked them. If they

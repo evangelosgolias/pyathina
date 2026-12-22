@@ -46,9 +46,10 @@ Arrow keys
 Showing the sum image
 ---------------------
 
-Press ``Show sum`` to open an auxiliary image for ``w1 + w2``. It updates
-interactively when the factor, drift, or warp state changes. Press the button
-again to close the sum image.
+Press ``Show sum`` to open an auxiliary image for ``w1 + f*w2``, with ``f``
+the factor: what the XMCD divides by. It updates interactively when the
+factor, drift, or warp state changes. Press the button again to close the sum
+image.
 
 Experimental affine warping
 ---------------------------

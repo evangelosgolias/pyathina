@@ -766,6 +766,38 @@ class XMCDTests(unittest.TestCase):
         finally:
             window.close()
 
+    def test_the_record_says_whether_w2_is_warped(self) -> None:
+        # It said whether the warp window was open: a result saved after
+        # that was closed said "not enabled" beside the matrix it used.
+        window = self._interactive(np.full((9, 9), 5.0), np.eye(9))
+        self.assertIs(window.warp_state()["enabled"], False)
+        window.btn_warp_image.click()
+        window.btn_set_warp_reference.click()
+        self.assertIs(window.warp_state()["enabled"], False)  # w2 as it is
+        window._set_target_positions(window._target_positions() + [1.0, 0.0])
+        window._warp_target_moved(0)
+        self.assertIs(window.warp_state()["enabled"], True)
+        window.btn_warp_image.click()  # closes the warp window
+        self.assertIsNone(window._warp_window)
+        state = window.warp_state()
+        self.assertIs(state["enabled"], True)
+        np.testing.assert_allclose(state["affine_matrix_xy"], [[1, 0, -1], [0, 1, 0]], atol=1e-10)
+        window.restore()
+        self.assertIs(window.warp_state()["enabled"], False)
+
+    def test_the_sum_follows_the_factor(self) -> None:
+        # It stayed w1 + w2 while the XMCD beside it divided by w1 + f·w2.
+        window = self._interactive(np.full((6, 8), 5.0), np.full((6, 8), 0.7))
+        window.chk_show_sum.click()
+        np.testing.assert_array_equal(window.sum_viewer.current_image, 5.0 + 0.7)
+        window.spin_factor.setValue(4.0)
+        np.testing.assert_allclose(window.sum_viewer.current_image, 7.8, rtol=1e-12)
+        np.testing.assert_allclose(window.viewer.current_image, (5.0 - 2.8) / 7.8, rtol=1e-12)
+        window.chk_show_sum.click()
+        window.spin_factor.setValue(2.0)
+        window.chk_show_sum.click()
+        np.testing.assert_allclose(window.sum_viewer.current_image, 6.4, rtol=1e-12)
+
     def test_warp_cursors_are_on_w1_s_axes_when_w2_has_others(self) -> None:
         """w1 in µm, w2 (w1 moved by 3 rows and -2 columns) in pixels: the
         warp window shows w2 on w1's axes, as the reference cursors were

@@ -217,13 +217,13 @@ luma weights so color channels become a false-scale grayscale intensity image.
 Scalar three-layer TIFF stacks are still treated as stacks, not RGB, when the
 file layout is not a color image.
 
-The Image Processing panel also contains explicit conversions:
+**Image > Color** has explicit conversions:
 
-``RGB → Grayscale``
+``RGB → Gray``
    Convert a legacy three-layer RGB or four-layer RGBA stack into one
    luminance image.
 
-``Grayscale → RGB (false color)``
+``Gray → RGB``
    Render a scalar image through a false-color map for visual export or
    communication. This is a display/format conversion rather than a new
    physical signal.

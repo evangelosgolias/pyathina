@@ -59,7 +59,7 @@ from pyathina.export_dialogs import (
     GRAPHICS_EXPORT_SETTINGS_KEY,
     ExportGraphicsDialog,
 )
-from pyathina.formatting import compact_number, parse_finite_range
+from pyathina.formatting import compact_number
 from pyathina.icons import set_icon
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import (
@@ -86,6 +86,7 @@ from pyathina.viewer import (
     HISTOGRAM_LEVEL_FIELD_WIDTH,
     HISTOGRAM_TOGGLE_METRICS,
     PEEMImageView,
+    typed_levels,
 )
 from pyathina.window_titles import OwnTitle
 from pyathina.xmcd import XMCD_COMBINATION_PAIRS_METADATA_KEY
@@ -2396,12 +2397,10 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
     def _apply_histogram_level_fields(self) -> None:
         if self._syncing_histogram_fields:
             return
-        levels = parse_finite_range(
-            self.edit_hist_low.text(),
-            self.edit_hist_high.text(),
+        levels = typed_levels(
+            self.edit_hist_low, self.edit_hist_high, self.viewer.hist.getLevels()
         )
         if levels is None:
-            self._update_histogram_level_fields()
             return
         low, high = levels
         self._syncing_histogram_fields = True

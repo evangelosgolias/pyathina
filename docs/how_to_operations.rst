@@ -84,12 +84,12 @@ Image display windows
 ``Hist`` is on.
 
 ``Auto``
-   Recalculates contrast from the visible image area, or from the rectangular
-   ROI when one is visible.
+   Recalculates contrast from the visible image area, or from a marquee drawn
+   while ``Hist`` is on. An ROI is not used for contrast.
 
 ``µ±3σ``
-   Sets contrast to mean plus or minus three standard deviations, using the
-   same visible area or ROI rule as ``Auto``.
+   Sets contrast to mean plus or minus three standard deviations of the same
+   area as ``Auto``.
 
 ``Hist``
    Shows or hides the histogram panel and precise ``H_low``/``H_high`` fields.
@@ -101,7 +101,9 @@ Image display windows
 ``H_low`` and ``H_high``
    Edit the histogram low and high display levels numerically. Moving the
    histogram handles updates these fields, and editing the fields moves the
-   handles.
+   handles. Type them in either order: a low level above the present high one
+   (100 of 100 to 200 on an image shown from 0 to 50) stays in its field and
+   counts once the high level is typed.
 
 ``Copy``
    Copies the rendered display, including axes and visible annotations, to the

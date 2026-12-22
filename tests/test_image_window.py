@@ -35,9 +35,11 @@ from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.theme import widget_role
 from pyathina.ui_features import FlowLayout
+from pyathina.viewer import HistogramLevelControls
 from pyathina.workspace import RegionStatisticsDialog
 from pyathina.xmcd import InteractiveXMCDWindow
 from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
 
 
 def _pixel_aspect(display) -> float:
@@ -1453,6 +1455,48 @@ class ImageWindowTests(MainWindowTestCase):
             "Auto contrast",
             [a.text() for a in display.viewer.build_roi_menu().actions()],
         )
+
+    def test_levels_typed_one_after_the_other(self) -> None:
+        # 100 to 200 on an image shown from 0 to 50: 100 alone makes no range
+        # and vanished from its field; then 200 gave 0 to 200.
+        item_id = self.window.add_stack_to_experiment(
+            ImageStack(np.linspace(0.0, 50.0, 30).reshape(1, 5, 6), name="s")
+        )
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        plane = LineSliceWindow()
+        self.addCleanup(dispose, plane)
+        hist = pg.HistogramLUTItem()
+        controls = HistogramLevelControls(hist)
+        for name, levels, low, high in (
+            ("image", display.viewer.hist, display.edit_hist_low, display.edit_hist_high),
+            ("plane profile", plane.hist, plane.edit_hist_low, plane.edit_hist_high),
+            ("XMCD and slices", hist, controls.edit_low, controls.edit_high),
+        ):
+            def enter(edit, text):
+                edit.setText(text)
+                edit.setModified(True)  # as typed
+                QTest.keyClick(edit, Qt.Key.Key_Return)
+                return tuple(levels.getLevels()), low.text(), high.text()
+
+            with self.subTest(window=name):
+                levels.setLevels(0.0, 50.0)
+                self.assertEqual(enter(low, "100"), ((0.0, 50.0), "100", "50"))
+                self.assertEqual(enter(high, "200"), ((100.0, 200.0), "100", "200"))
+                self.assertEqual(enter(high, "20,5"), ((100.0, 200.0), "100", "20,5"))
+                self.assertEqual(enter(low, "-1,5"), ((-1.5, 20.5), "-1.5", "20.5"))
+                # No number: the level again, and a level typed before stays.
+                self.assertEqual(enter(high, "abc"), ((-1.5, 20.5), "-1.5", "20.5"))
+                self.assertEqual(enter(low, "60"), ((-1.5, 20.5), "60", "20.5"))
+                self.assertEqual(enter(high, ""), ((-1.5, 20.5), "60", "20.5"))
+                # New levels by any other way show in both fields.
+                levels.setLevels(1.0, 9.0)
+                self.assertEqual((low.text(), high.text()), ("1", "9"))
+        display.edit_hist_low.setText("100")
+        display.edit_hist_low.setModified(True)
+        QTest.keyClick(display.edit_hist_low, Qt.Key.Key_Return)
+        display.auto_contrast()
+        self.assertEqual(display.edit_hist_low.text(), "0")
 
     def test_aspect_toggle_keeps_typed_levels_when_the_view_shows_the_same_pixels(
         self,

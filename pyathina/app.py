@@ -279,7 +279,14 @@ from pyathina.cloud_files import (
     online_only_files,
     total_size,
 )
-from pyathina.drawing import length_decimals, rescaled_drawing, rescaled_geometry
+from pyathina.drawing import (
+    DRAWING_METADATA_KEY,
+    LEGACY_COLOR_WHEEL_KEY,
+    LEGACY_SCALE_BAR_KEY,
+    length_decimals,
+    rescaled_drawing,
+    rescaled_geometry,
+)
 from pyathina.export_dialogs import ask_replace_file, beside_sources, may_export_to
 from pyathina.info_cursor import info_cursor_for
 from pyathina.source_files import is_source_file, source_data_paths
@@ -8789,6 +8796,7 @@ class MainWindow(
             result,
             name=result_name,
             kind="xmcd",
+            drawn_on=w1_item,
         )
         self.statusBar().showMessage(
             f"Calculated XMCD as {saved.name}."
@@ -8839,6 +8847,7 @@ class MainWindow(
             result,
             name=result_name,
             kind="xmcd",
+            drawn_on=source,
         )
         images = "" if result.is_4d else f": w1 = {w1['images'][0]}, w2 = {w2['images'][0]}"
         self.statusBar().showMessage(f"Calculated XMCD of {source.name} as {saved.name}{images}.")
@@ -8902,6 +8911,7 @@ class MainWindow(
             result,
             name=f"{source_name}_domains",
             kind="domain segmentation",
+            drawn_on=item,
         )
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(
@@ -9399,6 +9409,7 @@ class MainWindow(
             result,
             name=f"{source.name}_split_xmcd",
             kind="split stack xmcd",
+            drawn_on=source,
         )
         self.statusBar().showMessage(
             f"Calculated split-stack XMCD as {saved.name}."
@@ -9467,6 +9478,7 @@ class MainWindow(
             result,
             name=f"{source.name}_random_xmcd",
             kind="random sample xmcd",
+            drawn_on=source,
         )
         self.statusBar().showMessage(
             f"Calculated random-sample XMCD as {saved.name}."
@@ -9541,6 +9553,7 @@ class MainWindow(
             result,
             name="xmcdcomb3d",
             kind="xmcd combinations",
+            drawn_on=source,
         )
         self.statusBar().showMessage(
             f"Calculated {pair_count} XMC(L)D combinations as {saved.name}."
@@ -9681,6 +9694,7 @@ class MainWindow(
             result,
             name="calculateW",
             kind="image calculation",
+            drawn_on=w1_item,
         )
         self.statusBar().showMessage(
             f"Calculated expression as {saved.name}."
@@ -9795,6 +9809,7 @@ class MainWindow(
             result,
             name="iXMCD",
             kind="interactive xmcd",
+            drawn_on=self.experiment.get(str(w1_source.get("item_id", ""))),
         )
         self.statusBar().showMessage(
             f"Saved interactive XMCD as {saved.name}."
@@ -9827,6 +9842,7 @@ class MainWindow(
             result,
             name="iCalc",
             kind="interactive image calculation",
+            drawn_on=self.experiment.get(str(w1_source.get("item_id", ""))),
         )
         self.statusBar().showMessage(
             f"Saved interactive image calculation as {saved.name}."
@@ -10012,9 +10028,21 @@ class MainWindow(
         name: str,
         kind: str,
         select_id: str | None = None,
+        drawn_on: ExperimentItem | None = None,
     ) -> ExperimentItem:
         """A new dataset of a result, selected in the Data Browser (or the
-        dataset ``select_id`` instead)."""
+        dataset ``select_id`` instead). ``drawn_on``: the source of a result
+        that has none of its metadata (w1 of XMC(L)D); its scale bars and
+        color wheels come along when the rows and columns are the same."""
+        if drawn_on is not None and drawn_on.stack is not None:
+            source = drawn_on.stack.data_array
+            if all(
+                np.array_equal(stack.data_array.coords[axis].values, source.coords[axis].values)
+                for axis in ("y", "x")
+            ):
+                for key in (DRAWING_METADATA_KEY, LEGACY_SCALE_BAR_KEY, LEGACY_COLOR_WHEEL_KEY):
+                    if key in source.attrs:
+                        stack.data_array.attrs[key] = deepcopy(source.attrs[key])
         stack.name = name
         item = self.experiment.add_stack(
             stack,
