@@ -475,24 +475,31 @@ class DataEditorWindow(QMainWindow):
         self._update_state()
         return True
 
-    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+    def settle_changes(self) -> bool:
+        """Apply the unapplied changes or drop them, as the user says; False
+        when neither happened (Cancel, or they could not be applied)."""
         self.commit_pending_edit()
-        if self.has_changes():
-            answer = QMessageBox.question(
-                self,
-                "Edit data",
-                f"Apply the changes to {self.name} before closing?",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Save,
-            )
-            if answer == QMessageBox.StandardButton.Cancel:
-                event.ignore()
-                return
-            if answer == QMessageBox.StandardButton.Save and not self.apply():
-                event.ignore()
-                return
-            self._edits.clear()
+        if not self.has_changes():
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Edit data",
+            f"Apply the changes to {self.name} before closing?",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if answer == QMessageBox.StandardButton.Save:
+            return self.apply()
+        if answer != QMessageBox.StandardButton.Discard:
+            return False
+        self.revert()
+        return True
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if not self.settle_changes():
+            event.ignore()
+            return
         self.closed.emit(self)
         super().closeEvent(event)

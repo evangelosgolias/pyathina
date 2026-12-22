@@ -2190,7 +2190,7 @@ class MainWindow(
                 return
         # Unapplied Edit data changes first (they would be lost silently:
         # the editors are destroyed with this window).
-        if not self._close_data_editors(ask=not self._suppress_close_save_prompt):
+        if not self._suppress_close_save_prompt and not self._settle_data_editors():
             event.ignore()
             return
         if (

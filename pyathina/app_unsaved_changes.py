@@ -297,7 +297,7 @@ class UnsavedChangesMixin:
         """Return whether the current experiment can be replaced."""
         # Unapplied Edit data changes first: applying them changes the
         # experiment that the next prompt offers to save.
-        if not self._close_data_editors(ask=True):
+        if not self._settle_data_editors():
             return False
         if not self._experiment_has_unsaved_changes():
             return True

@@ -978,27 +978,29 @@ class ExperimentFilesMixin:
                 self.project_path is not None
             )
 
-    def _close_data_editors(self, *, ask: bool = True) -> bool:
-        """Close every Edit data window.
+    def _settle_data_editors(self) -> bool:
+        """Ask each Edit data window with unapplied changes to apply or drop
+        them; False when the user wants neither. The windows stay open: the
+        question whether to save comes next, and can be cancelled."""
+        return all(
+            editor.settle_changes()
+            for editor in list(self._data_editors.values())
+            if not sip.isdeleted(editor)
+        )
 
-        With ``ask``, a window with unapplied changes asks to apply them
-        (Save / Discard / Cancel); returns False when one stays open.
-        Without, unapplied changes are dropped (the experiment is being
-        replaced or its datasets removed)."""
+    def _close_data_editors(self) -> None:
+        """Close every Edit data window; unapplied changes are dropped (the
+        experiment is being replaced, or athina quits)."""
         for editor in list(self._data_editors.values()):
-            if sip.isdeleted(editor):
-                continue
-            if not ask:
+            if not sip.isdeleted(editor):
                 editor.discard_changes()
-            if not editor.close():
-                return False
-        return True
+                editor.close()
 
     def _close_data_windows(self) -> None:
         """Close the windows that show this experiment's data, before
         another experiment replaces it or athina quits: the kinds that
         TOOL_WINDOWS marks, in its order, and forget them."""
-        self._close_data_editors(ask=False)
+        self._close_data_editors()
         # The color dialog of a histogram's handle stands alone (pyqtgraph):
         # athina went on running with nothing else.
         for dialog in QApplication.topLevelWidgets():

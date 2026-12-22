@@ -260,16 +260,31 @@ class DataEditorTests(MainWindowTestCase):
         editor = self.open_editor()
         editor.model.setData(editor.model.index(0, 0), "5")
         order = []
+        go_ahead = False
         with patch("pyathina.data_editor.QMessageBox.question",
                    side_effect=lambda *a, **k: order.append("editor")
                    or QMessageBox.StandardButton.Save), \
                 patch.object(self.window, "_confirm_unsaved_experiment_changes",
-                             side_effect=lambda *a: order.append("experiment") or False):
+                             side_effect=lambda *a: order.append("experiment") or go_ahead):
             self.window.create_new_experiment()
-        self.assertEqual(order, ["editor", "experiment"])
-        self.assertEqual(self.item().stack.data[0, 0, 0], 5)  # applied first
+            self.assertEqual(order, ["editor", "experiment"])
+            self.assertEqual(self.item().stack.data[0, 0, 0], 5)  # applied first
+            # Cancelled at the second question: the table stays open.
+            QTest.qWait(20)
+            self.assertIs(self.window._data_editors[self.item_id], editor)
+            self.assertTrue(editor.isVisible())
+            go_ahead = True
+            self.window.create_new_experiment()
         QTest.qWait(20)
-        self.assertNotIn(self.item_id, self.window._data_editors)
+        self.assertEqual(self.window._data_editors, {})
+
+    def test_replacing_the_experiment_does_not_ask_again(self) -> None:
+        editor = self.open_editor()
+        editor.model.setData(editor.model.index(0, 0), "5")
+        with patch("pyathina.data_editor.QMessageBox.question") as question:
+            self.window._close_data_windows()
+        question.assert_not_called()
+        self.assertEqual(self.window._data_editors, {})
 
     def test_removing_the_dataset_closes_its_editor_without_asking(self) -> None:
         editor = self.open_editor()

@@ -319,6 +319,47 @@ class QuitTests(MainWindowTestCase):
         cancelled.assert_not_called()
         self.assertEqual(self.visible(), before | {pca})
 
+    def test_edit_data_stays_open_when_the_question_is_cancelled(self) -> None:
+        window = self.window
+        item = window.experiment.items()[0]
+        window.show_data_editor(item.item_id)
+        editor = window._data_editors[item.item_id]
+        value = float(item.stack.data[0, 0, 0])
+        for act in (self.quit, lambda: window.create_new_experiment()):
+            for answer, expected in (
+                (QMessageBox.StandardButton.Discard, value),
+                (QMessageBox.StandardButton.Save, 7.0),
+            ):
+                with self.subTest(act=act, answer=answer), patch(
+                    "PyQt6.QtWidgets.QMessageBox.question", return_value=answer
+                ) as question:
+                    self.questions.clear()
+                    self.change()
+                    index = editor.model.index(0, 0)
+                    self.assertTrue(editor.model.setData(index, "7"))
+                    self.assertFalse(act())
+                    question.assert_called_once()
+                    self.assertEqual(len(self.questions), 1)
+                    self.assertTrue(editor.isVisible())
+                    self.assertFalse(editor.has_changes())
+                    self.assertAlmostEqual(float(index.data()), expected, places=5)
+                    item.stack.data[0, 0, 0] = value
+                    window._refresh_data_editor(item)
+        # Neither applied nor dropped (Cancel; a drift correction of the
+        # dataset refuses Apply): athina does not go on asking.
+        editor.model.setData(editor.model.index(0, 0), "7")
+        self.questions.clear()
+        for answer in (
+            QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Save,
+        ):
+            with self.subTest(answer), patch(
+                "PyQt6.QtWidgets.QMessageBox.question", return_value=answer
+            ), patch.object(editor, "_apply_callback", return_value=False) as applied:
+                self.assertFalse(self.quit())
+                self.assertEqual(applied.called, answer == QMessageBox.StandardButton.Save)
+                self.assertEqual(self.questions, [])
+                self.assertTrue(editor.has_changes())
+
     def test_a_panel_still_only_hides_when_it_is_closed(self) -> None:
         window = self.window
         for panel in (

@@ -24,6 +24,8 @@ Quitting athina with ⌘Q, from the Dock or by logging out:
   open.
 * When the main window was closed while the color dialog of a histogram was
   open, athina went on running with that dialog alone.
+* After **Cancel**, tables of **Edit data** stay open too, also at New and
+  Open.
 
 Files that a cloud drive such as OneDrive keeps online only are downloaded in
 the background before athina reads them. Some were read too early, or not
