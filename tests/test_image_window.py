@@ -534,7 +534,7 @@ class ImageWindowTests(MainWindowTestCase):
         marquee = second.viewer.marquee
 
         marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
-        with patch("pyathina.app.RegionStatisticsDialog") as dialog:
+        with patch("pyathina.app_regions.RegionStatisticsDialog") as dialog:
             self._trigger(marquee.build_menu(), "ROI stats")
         text, parent = dialog.call_args[0]
         self.assertIn("layer = 2", text)
@@ -1673,7 +1673,7 @@ class ImageWindowTests(MainWindowTestCase):
         self.assertEqual(square.stack.data.shape[1], square.stack.data.shape[2])
 
         marquee.set_marquee(QRectF(1.0, 1.0, 5.0, 4.0))
-        with patch("pyathina.app.RegionStatisticsDialog") as dialog:
+        with patch("pyathina.app_regions.RegionStatisticsDialog") as dialog:
             self._trigger(marquee.build_menu(), "ROI stats")
         text = dialog.call_args[0][0]
         self.assertIn("Statistics of igor-marquee", text)

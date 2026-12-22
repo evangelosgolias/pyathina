@@ -243,7 +243,7 @@ class ComplexWindowTests(MainWindowTestCase):
 
         self.display.set_complex_view("phase")
         rect = QRectF(0.0, 0.0, 0.5, 0.5)
-        with patch("pyathina.app.RegionStatisticsDialog") as dialog:
+        with patch("pyathina.app_regions.RegionStatisticsDialog") as dialog:
             self.window._show_region_statistics(self.item_id, rect)
         text = dialog.call_args[0][0]
         self.assertIn("obj_phase", text)
