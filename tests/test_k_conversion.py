@@ -198,6 +198,17 @@ class TwoAxesTests(unittest.TestCase):
         small = k_extent(stack_of(values, x=theta_x / 10.0, y=theta_y, z=energy), settings)
         self.assertLess(small["k"][1], 0.14)
 
+    def test_what_the_dialog_reads_is_the_range_of_the_result(self) -> None:
+        # Angles 20° to 50°, one side of normal emission, 60 to 100 eV: the
+        # smallest k is at the lowest energy, K √60 sin 20° (it said the
+        # one at 100 eV, K √100 sin 20°), the largest K √100 sin 50°.
+        stack = stack_of(np.ones((1, 41, 61)), x=np.linspace(20.0, 50.0, 61), y=np.linspace(60.0, 100.0, 41), z=[0.0],
+                         units=("deg", "eV", ""))
+        settings = KSettings("y", "x")
+        expected = (K_PER_ROOT_EV * np.sqrt(60.0) * np.sin(np.radians(20.0)), K_PER_ROOT_EV * 10.0 * np.sin(np.radians(50.0)))
+        np.testing.assert_allclose(k_extent(stack, settings)["k"], expected)
+        np.testing.assert_allclose(convert(stack, settings).x_coords[[0, -1]], expected)
+
     def test_kz_from_a_photon_energy_scan(self) -> None:
         photon = np.linspace(60.0, 120.0, 31)  # y
         binding = np.linspace(0.0, 1.5, 4)  # layers

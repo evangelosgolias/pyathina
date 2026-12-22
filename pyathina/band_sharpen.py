@@ -118,16 +118,30 @@ def sharpen_array(
     times: int = 1,
     factor: float = 0.05,
     negate: bool = True,
+    c0: float | None = None,
 ) -> np.ndarray:
     """``method`` of ``values`` along ``axes`` (one axis, or two for the 2D
     methods; ``coords`` are those axes' coordinates for the one-axis
-    methods). ``negate`` gives −result: bands bright."""
+    methods). ``negate`` gives −result: bands bright. ``c0``, if given, is
+    the curvature's C₀ instead of the one of ``values`` (a preview of one
+    plane takes that of its dataset)."""
     if method not in METHODS:
         raise ValueError(f"Unknown method {method!r}.")
     if len(axes) != METHODS[method][1]:
         raise ValueError(f"{METHODS[method][0]} takes {METHODS[method][1]} axis or axes.")
     if np.iscomplexobj(values):
         raise ValueError("Complex data: choose a part to show first (Show as).")
+    if len(axes) == 1 and coords and coords[0] is not None:
+        # A derivative over a step of zero does not exist: those slices
+        # came out as Inf and NaN, without a word.
+        along = np.asarray(coords[0], dtype=np.float64)
+        repeated = np.flatnonzero(np.diff(along) == 0.0)
+        if repeated.size:
+            at = int(repeated[0])
+            raise ValueError(
+                f"The axis has {along[at]:g} twice (points {at} and {at + 1}): a derivative needs a step "
+                "between them. Remove one of the two first."
+            )
     smooth = box_smooth(values, axes, width, times)
     # C₀ of each layer, when the method works within the layers (a stack of
     # band maps): over the whole stack a dim layer was scaled by the bright
@@ -146,8 +160,8 @@ def sharpen_array(
             result = second
         else:
             first = first_derivative(smooth, axis, along)
-            c0 = float(factor) * largest_of(first**2)
-            c0 = _flat_layers_kept(c0)
+            if c0 is None:
+                c0 = _flat_layers_kept(float(factor) * largest_of(first**2))
             if not np.all(c0 > 0.0):
                 raise ValueError("The data do not change along this axis: there is no curvature to scale.")
             result = second / (c0 + first**2) ** 1.5
@@ -159,8 +173,8 @@ def sharpen_array(
             result = faa + fbb
         else:
             fab = first_derivative(fa, b)
-            c0 = float(factor) * largest_of(fa**2 + fb**2)
-            c0 = _flat_layers_kept(c0)
+            if c0 is None:
+                c0 = _flat_layers_kept(float(factor) * largest_of(fa**2 + fb**2))
             if not np.all(c0 > 0.0):
                 raise ValueError("The data do not change over these axes: there is no curvature to scale.")
             c = 1.0 / c0
@@ -201,6 +215,26 @@ def sharpen_stack(
         data, dims=da.dims, coords={axis: da.coords[axis].copy(deep=True) for axis in da.dims}, attrs=attrs, name=da.name
     )
     return ImageStack.from_xarray(result, name=stack.name, source_path=stack.source_path)
+
+
+def largest_squared_slope(
+    stack: ImageStack, axes: tuple[str, ...], *, width: int = 1, times: int = 1
+) -> float:
+    """The largest f′² (one axis, in its units) or fx² + fy² (two, per
+    pixel) of the whole of ``stack`` after the smoothing: C₀ / factor of a
+    curvature through the layers, as :func:`sharpen_array` takes it. A
+    preview of one plane needs it to show the lines the result has."""
+    dimensions = tuple(_DIMENSION[axis] for axis in axes)
+    values = np.asarray(stack.data)
+    smooth = box_smooth(np.abs(values) if np.iscomplexobj(values) else values, dimensions, width, times)
+    if len(axes) == 1:
+        # An axis with a value twice gives Inf here, quietly: sharpen_array
+        # then refuses it in words.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            squares = first_derivative(smooth, dimensions[0], getattr(stack, f"{axes[0]}_coords")) ** 2
+    else:
+        squares = first_derivative(smooth, dimensions[0]) ** 2 + first_derivative(smooth, dimensions[1]) ** 2
+    return float(np.nanmax(squares, initial=0.0))
 
 
 def preview_plane(stack: ImageStack, axes: tuple[str, ...], layer: int) -> tuple[np.ndarray, str, str, dict]:

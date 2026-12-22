@@ -125,6 +125,18 @@ class MethodTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sharpen_array(values * 1j, "second", (0,))
 
+    def test_an_axis_with_a_value_twice_is_refused_in_words(self) -> None:
+        # Two scans at 11.5 eV: the step between them is zero, and those two
+        # layers came out as Inf and NaN.
+        energy = np.array([10.0, 10.5, 11.0, 11.5, 11.5, 12.0, 12.5, 13.0])
+        values = np.random.default_rng(5).normal(size=(8, 3, 4))
+        for method in ("second", "curvature"):
+            with self.assertRaisesRegex(ValueError, r"11\.5 twice \(points 3 and 4\)"):
+                sharpen_array(values, method, (0,), coords=(energy,))
+        # Along another axis, or per pixel over two, the energies do not count.
+        self.assertTrue(np.all(np.isfinite(sharpen_array(values, "second", (2,), coords=(np.arange(4.0),)))))
+        self.assertTrue(np.all(np.isfinite(sharpen_array(values, "laplacian", (0, 2)))))
+
     def test_the_preview_plane(self) -> None:
         data = np.arange(4 * 5 * 6, dtype=float).reshape(4, 5, 6)
         stack = ImageStack(data, name="s")

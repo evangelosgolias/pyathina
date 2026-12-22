@@ -22,11 +22,11 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from pyathina.band_sharpen import METHODS, PAIRS, preview_plane, sharpen_array
+from pyathina.band_sharpen import METHODS, PAIRS, largest_squared_slope, preview_plane, sharpen_array
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, tokens
-from pyathina.viewer import contrast_levels
+from pyathina.viewer import VisibleHistogramImageItem, contrast_levels
 
 SETTINGS_KEY = "band_sharpen/last"
 SUFFIX = {"second": "d2", "curvature": "curv", "curvature2d": "curv2d", "laplacian": "lap"}
@@ -106,8 +106,9 @@ class SharpenDialog(QDialog):
         self.plot.hideButtons()
         self.plot.setMenuEnabled(False)
         # Rows are the vertical axis: pyqtgraph's own order drew the plane
-        # with its axes exchanged.
-        self.image = pg.ImageItem(axisOrder="row-major")
+        # with its axes exchanged. Pixels at their coordinates (set_axes): an
+        # energy in finer steps near E_F drew its bands at other energies.
+        self.image = VisibleHistogramImageItem(axisOrder="row-major")
         self.plot.addItem(self.image)
         self.chk_preview = QCheckBox("Preview")
         self.chk_preview.setChecked(True)
@@ -141,6 +142,7 @@ class SharpenDialog(QDialog):
         self._timer.setSingleShot(True)
         self._timer.setInterval(120)
         self._timer.timeout.connect(self.update_preview)
+        self._slopes: dict[tuple, float] = {}  # largest_squared_slope, per axes and smoothing
         self._restore()
         self._fill_axes()
         self.cmb_method.currentIndexChanged.connect(lambda _index: (self._fill_axes(), self._changed()))
@@ -233,12 +235,23 @@ class SharpenDialog(QDialog):
         try:
             values = np.abs(plane) if np.iscomplexobj(plane) else plane
             settings = self.settings()
+            c0 = None
+            if "z" in axes and settings["method"].startswith("curvature"):
+                # The result takes C₀ over the whole dataset here: with the
+                # plane's own the preview's lines could have another width.
+                key = (axes, settings["width"], settings["times"])
+                if key not in self._slopes:
+                    self._slopes[key] = largest_squared_slope(
+                        self.stack, axes, width=settings["width"], times=settings["times"]
+                    )
+                c0 = float(settings["factor"]) * self._slopes[key]
             result = sharpen_array(
                 values,
                 settings["method"],
                 tuple(place[axis] for axis in axes),
                 coords=tuple(getattr(self.stack, f"{axis}_coords") for axis in axes) if len(axes) == 1 else (),
                 width=settings["width"], times=settings["times"], factor=settings["factor"], negate=settings["negate"],
+                c0=c0,
             )
         except ValueError as exc:
             self.image.clear()
@@ -253,6 +266,7 @@ class SharpenDialog(QDialog):
         self.image.setRect(
             QRectF(float(horizontal[0]), float(vertical[0]), float(horizontal[-1] - horizontal[0]), float(vertical[-1] - vertical[0]))
         )
+        self.image.set_axes(getattr(self.stack, f"{across}_coords"), getattr(self.stack, f"{up}_coords"))
         self.plot.setLabel("bottom", _axis_label(self.stack, across))
         self.plot.setLabel("left", _axis_label(self.stack, up))
         # Layers as the image window has them, an energy upwards.

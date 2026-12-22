@@ -82,6 +82,68 @@ class BandToolsTests(MainWindowTestCase):
         self.assertFalse(single.btn_apply.isEnabled())
         self.assertIn("no curvature", single.lbl_preview.text())
 
+    def test_the_preview_draws_uneven_energies_at_their_places(self) -> None:
+        # 0.1 eV steps far below E_F, 0.01 eV near it; a flat band at −1.2 eV
+        # (layer 8). Drawn evenly, it stood near −1.78 eV on the preview's axis.
+        energies = np.r_[np.arange(-2.0, -0.4, 0.1), np.arange(-0.4, 0.1001, 0.01)]
+        data = np.exp(-((energies - energies[8]) ** 2) / (2 * 0.08**2))[:, None, None] * np.ones((1, 5, 9))
+        da = xr.DataArray(data, dims=("z", "y", "x"), coords={"z": energies, "y": np.arange(5.0), "x": np.arange(9.0)})
+        da.coords["z"].attrs.update(long_name="Energy", units="eV")
+        dialog = SharpenDialog(ImageStack.from_xarray(da, name="fine"), 0)
+        self.addCleanup(dialog.deleteLater)
+        dialog.cmb_method.setCurrentIndex(dialog.cmb_method.findData("second"))
+        dialog.cmb_along.setCurrentIndex(dialog._index_of(("z",)))
+        dialog.update_preview()
+        image = dialog.image
+        self.assertEqual(int(np.argmax(image.image[:, 4])), 8)  # the band's own row
+        painted = image._grid  # the rows painted, evenly, for the uneven energies
+        self.assertIsNotNone(painted)
+        rect = image.mapRectToParent(image.boundingRect())
+        for index in (8, 20, 40):  # each energy lies in the rows of its own layer
+            fraction = (energies[index] - rect.top()) / rect.height()
+            row = int(fraction * painted[0].shape[0])
+            self.assertEqual(int(np.ravel(painted[0])[row]), index)
+
+    def test_the_preview_through_the_layers_has_the_dataset_s_c0(self) -> None:
+        # f = a E², the middle ky (row 3, the preview's cut) ten times dimmer.
+        # The result takes C₀ = 0.05 × the largest f′² of the whole dataset:
+        # at a = 1 the last, one-sided step, (46 + 45.5)². The preview took
+        # the dim plane's own, a hundred times smaller: other line widths.
+        dim = np.array([1.0, 1.0, 1.0, 0.1, 1.0, 1.0])
+        values = dim[None, :, None] * (ENERGY**2)[:, None, None] * np.ones((9, 6, 8))
+        da = xr.DataArray(values, dims=("z", "y", "x"), coords={"z": ENERGY, "y": np.arange(6.0), "x": np.arange(8.0)})
+        stack = ImageStack.from_xarray(da, name="dim")
+        dialog = SharpenDialog(stack, 2)
+        self.addCleanup(dialog.deleteLater)
+        dialog.cmb_method.setCurrentIndex(dialog.cmb_method.findData("curvature"))
+        dialog.cmb_along.setCurrentIndex(dialog._index_of(("z",)))
+        dialog.update_preview()
+        self.assertEqual(dialog.lbl_preview.text(), "y 3")
+        c0 = 0.05 * (46.0 + 45.5) ** 2
+        inner = ENERGY[1:-1, None]  # f′ = 0.2 E, f″ = 0.2 there; bands bright: −C
+        expected = -0.2 / (c0 + (0.2 * inner) ** 2) ** 1.5 * np.ones((1, 8))
+        np.testing.assert_allclose(dialog.image.image[1:-1], expected, rtol=1e-12)
+        # And so the preview is the result's plane, also of the 2D curvature.
+        from pyathina.band_sharpen import sharpen_stack
+
+        np.testing.assert_allclose(dialog.image.image, sharpen_stack(stack, "curvature", ("z",)).data[:, 3], rtol=1e-12)
+        dialog.cmb_method.setCurrentIndex(dialog.cmb_method.findData("curvature2d"))
+        dialog.cmb_along.setCurrentIndex(dialog._index_of(("x", "z")))
+        dialog.update_preview()
+        np.testing.assert_allclose(dialog.image.image, sharpen_stack(stack, "curvature2d", ("x", "z")).data[:, 3], rtol=1e-12)
+
+    def test_the_preview_says_why_an_axis_cannot_be_taken(self) -> None:
+        energy = ENERGY.copy()
+        energy[4] = energy[3]  # one energy twice
+        da = parabola_map().data_array.assign_coords(z=energy)
+        dialog = SharpenDialog(ImageStack.from_xarray(da, name="twice"), 2)
+        self.addCleanup(dialog.deleteLater)
+        dialog.cmb_method.setCurrentIndex(dialog.cmb_method.findData("curvature"))
+        dialog.cmb_along.setCurrentIndex(dialog._index_of(("z",)))
+        dialog.update_preview()
+        self.assertIn("43.5 twice (points 3 and 4)", dialog.lbl_preview.text())
+        self.assertFalse(dialog.btn_apply.isEnabled())
+
     def run_sharpen(self, **choices) -> None:
         def answer(dialog) -> QDialog.DialogCode:
             dialog.cmb_method.setCurrentIndex(dialog.cmb_method.findData(choices.get("method", "second")))

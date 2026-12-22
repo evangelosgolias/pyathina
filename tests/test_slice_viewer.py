@@ -817,9 +817,13 @@ class SliceViewerTests(MainWindowTestCase):
         self.window._replace_active_processed_stack(item, display, smaller)
         self.assertEqual(viewer.indices["x"], 5)
         np.testing.assert_array_equal(viewer.views["x"].values, smaller.data[:, :, 5])
+        # A new name keeps the zoom: it showed every axis whole again.
+        zoom = sorted(float(value) for value in smaller.x_coords[[1, 3]])
+        viewer.views["z"].box.setXRange(*zoom, padding=0)
         self.window.experiment.rename_item(self.item_id, "renamed")
         self.window._refresh_browser()
         self.assertEqual(viewer.windowTitle(), "Slice viewer — renamed")
+        np.testing.assert_allclose(viewer.views["z"].box.viewRange()[0], zoom)
         self.assertIn(viewer, self.window._tool_windows_for_item(self.item_id))
         self.window._close_tool_windows_for_item(self.item_id)
         self.assertEqual(self.window.slice_viewer_windows, {})
@@ -847,6 +851,13 @@ class SliceViewerTests(MainWindowTestCase):
         viewer = self.view(stack)
         np.testing.assert_allclose(viewer.views["y"].values, np.abs(stack.data[:, 4]))
         self.assertIn("|value|", viewer.readout.text())
+        # Averaged: under the mouse the picture's |mean|, not one voxel's
+        # magnitude. Phases turn by 90° a layer: |(−i + 1 + i) / 3| = 1/3.
+        turning = np.exp(0.5j * np.pi * (np.arange(7.0) - 3.0))[:, None, None] * np.ones((7, 6, 8))
+        viewer = self.view(ImageStack(turning, name="turning"), layer=3)
+        viewer.spin_average.setValue(3)
+        viewer._view_hovered(viewer.views["z"], QPointF(4.0, 2.0))
+        self.assertTrue(viewer.readout.text().endswith("|value| 0.333333"), viewer.readout.text())
 
     def test_the_menu_entry(self) -> None:
         def entry():

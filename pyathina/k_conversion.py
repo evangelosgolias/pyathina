@@ -285,8 +285,8 @@ def _bilinear(plane: np.ndarray, rows: np.ndarray, columns: np.ndarray) -> np.nd
 
 def k_extent(stack: ImageStack, settings: KSettings) -> dict:
     """What a conversion would read and give, without converting: the
-    angles of the first axis in degrees, the largest kinetic energy, and the
-    k range of the first axis at that energy. For the dialog, so that a
+    angles of the first axis in degrees, the kinetic energies, and the k
+    range of the first axis over them. For the dialog, so that a
     wrong axis or unit shows before the conversion. ValueError as
     :func:`convert`."""
     alpha = _radians(stack, settings.angle_axis, settings.angle_zero)
@@ -303,10 +303,12 @@ def k_extent(stack: ImageStack, settings: KSettings) -> dict:
             "The kinetic energy is not positive everywhere: check the photon energy, "
             "the work function and the kind of the energy axis."
         )
-    top = float(np.max(e_kin))
-    reach = K_PER_ROOT_EV * np.sqrt(top) * np.sin(alpha)
+    lowest, top = float(np.min(e_kin)), float(np.max(e_kin))
+    # Over both ends, as convert makes its axis: with the angles on one side
+    # of normal emission the smallest k is at the lowest energy.
+    reach = K_PER_ROOT_EV * np.sqrt([lowest, top])[:, None] * np.sin(alpha)[None, :]
     return {
         "angles_deg": (float(np.degrees(alpha.min())), float(np.degrees(alpha.max()))),
-        "kinetic_eV": (float(np.min(e_kin)), top),
+        "kinetic_eV": (lowest, top),
         "k": (float(reach.min()), float(reach.max())),
     }

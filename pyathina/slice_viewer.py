@@ -981,7 +981,12 @@ class SliceViewerWindow(QMainWindow):
         if current is None:
             return
         name, stack = current
-        if stack is self.stack and name == self.name:
+        if stack is self.stack:
+            # Renamed only: the data, their axes and the zoom stay (taking
+            # the stack again showed every axis whole).
+            if name != self.name:
+                self.name = str(name)
+                self.setWindowTitle(f"Slice viewer — {self.name}")
             return
         if stack is None or stack.is_empty:
             self.close()
@@ -1057,13 +1062,14 @@ class SliceViewerWindow(QMainWindow):
             for axis in "xyz"
         ]
         value = np.asarray(self.stack.data)[at["z"], at["y"], at["x"]]
-        if view is not None and point is not None and not np.iscomplexobj(value):
+        magnitude = np.iscomplexobj(value)
+        if view is not None and point is not None:
             # Under the mouse: what the picture shows there (the mean of the
-            # slices it averages).
+            # slices it averages; of complex data, its magnitude).
             row, column = at[view.cut.up], at[view.cut.across]
             if row < view.values.shape[0] and column < view.values.shape[1]:
                 value = view.values[row, column]
-        if np.iscomplexobj(value):
+        if magnitude:
             text = f"|value| {compact_number(abs(value), 6)}"
         else:
             text = f"value {compact_number(float(value), 6)}"

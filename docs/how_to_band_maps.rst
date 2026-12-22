@@ -41,13 +41,13 @@ Good to know
 * **Bands bright** multiplies the result by −1: a peak has a negative second
   derivative.
 * The one-axis methods use the axis' own units, also on an uneven axis: the
-  second derivative along an energy in eV is per eV². The two-axis methods take
+  second derivative along an energy in eV is per eV². An axis that holds one
+  value twice has no step there and is refused. The two-axis methods take
   derivatives per pixel, so that an energy and a momentum weigh alike.
 * The curvature is that of P. Zhang et al., *Rev. Sci. Instrum.* **82**, 043712
   (2011); the 2D form here gives both axes the same weight. ``C₀`` is taken
-  over each layer, as in the preview; for a method along the layers it is
-  taken over the whole dataset, and the preview's contrast can differ a little
-  from the result's.
+  over each layer; for a method along the layers it is taken over the whole
+  dataset. The preview takes the same ``C₀`` as the result.
 * The preview shows the layer in the window, or, for a method along the
   layers, the cut through the middle of the other axis.
 * A pixel without a value leaves its neighbourhood (the box and one pixel)
