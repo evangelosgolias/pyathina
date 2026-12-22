@@ -24,7 +24,8 @@ from pyathina.chunks import ChunkRunCancelled
 from pyathina.models import ImageStack
 from tests.main_window_case import MainWindowTestCase
 
-APP = Path(__file__).resolve().parent.parent / "pyathina" / "app.py"
+# The main window: app.py and the parts it takes its methods from.
+WINDOW_PARTS = sorted((Path(__file__).resolve().parent.parent / "pyathina").glob("app*.py"))
 
 # One chunk of a slow run; four of them outlast GRACE_S, so the dialog shows.
 STEP_S = 0.15
@@ -419,16 +420,25 @@ class ChunkRunWindowTests(MainWindowTestCase):
 
 
 class ChunkOperationSourceTests(unittest.TestCase):
-    """What runs on every chunk runs in a worker thread: the operations
-    app.py hands to _per_chunk (and _run_on_shown_part) must not read
+    """What runs on every chunk runs in a worker thread: the operations the
+    main window hands to _per_chunk (and _run_on_shown_part) must not read
     windows, dialogs or datasets that can change while they run."""
 
     FORBIDDEN = {"self", "display", "dialog", "window", "viewer", "panel", "QApplication", "QMessageBox"}
     LIVE = {"stack", "full_stack", "current_chunk", "current_index"}  # of a dataset or window
+    # The tools that run on one layer of every chunk: filters, background
+    # removal, Flatten, Threshold, Edges, Remove phase ramp.
+    ONE_LAYER = {
+        "_apply_background_removal", "detect_active_edges", "filter_active_image",
+        "flatten_active_background", "remove_phase_ramp", "threshold_active_image",
+    }
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.tree = ast.parse(APP.read_text(encoding="utf-8"))
+        cls.tree = ast.Module(
+            body=[node for path in WINDOW_PARTS for node in ast.parse(path.read_text(encoding="utf-8")).body],
+            type_ignores=[],
+        )
         cls.parents = {child: node for node in ast.walk(cls.tree) for child in ast.iter_child_nodes(node)}
         cls.functions = [node for node in ast.walk(cls.tree) if isinstance(node, ast.FunctionDef)]
 
@@ -487,7 +497,7 @@ class ChunkOperationSourceTests(unittest.TestCase):
                     and isinstance(node.value, ast.Name) and node.value.id not in own
                 ):
                     problems.append(f"line {node.lineno} in {function.name}: reads {ast.unparse(node)}")
-        self.assertGreater(checked, 30)
+        self.assertGreater(checked, 40)
         self.assertEqual(problems, [])
 
     def test_the_layer_is_read_once_before_the_run(self) -> None:
@@ -506,9 +516,7 @@ class ChunkOperationSourceTests(unittest.TestCase):
                 if isinstance(node, ast.Attribute) and ast.unparse(node) == "display.current_index"
                 and node.lineno > reads[0].lineno
             ]
-        # The tools that run on one layer of every chunk: filters, background
-        # removal, Flatten, Threshold, Edges, Remove phase ramp.
-        self.assertGreaterEqual(len(found), 6, found)
+        self.assertLessEqual(self.ONE_LAYER, set(found))
         self.assertEqual(problems, [])
 
     def test_a_cancelled_run_is_always_caught(self) -> None:
