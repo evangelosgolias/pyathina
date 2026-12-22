@@ -1,11 +1,13 @@
 """The live profile windows of the image windows: line, plane (line slice),
-Z and T profiles, and XPS profiles (a line profile on an energy scale).
-They are opened and kept current from the image they were made from (its
-line, area or frame), compared with other profiles, saved as datasets (with
-the operation that made them), their settings saved and restored, and their
-line or area cleared from the image when they close. Profiles saved before
-are shown by :mod:`pyathina.app_saved_profiles`. MainWindow takes these
-methods from :class:`LiveProfilesMixin`.
+Z and T profiles. They are opened and kept current from the image they were
+made from (its line, area or frame), saved as datasets, their settings saved
+and restored, and their line or area cleared from the image when they close.
+XPS profiles (a line profile on an energy scale):
+:mod:`pyathina.app_xps_profiles`; other curves on a graph and Compare:
+:mod:`pyathina.app_profile_curves`; what the 1D operations make of a profile:
+:mod:`pyathina.app_profile_results`. Profiles saved before are shown by
+:mod:`pyathina.app_saved_profiles`. MainWindow takes these methods from
+:class:`LiveProfilesMixin`.
 """
 
 from __future__ import annotations
@@ -49,9 +51,7 @@ from pyathina.ui_features import defer_call
 from pyathina.window_titles import restore_title, title_state
 from pyathina.workspace import StackDisplayWindow
 from pyathina.xmcd import InteractiveXMCDWindow
-from pyathina.xpsprofile import (
-    XPSProfileWindow,
-)
+from pyathina.xpsprofile import XPSProfileWindow
 from pyathina.zprofile import TProfileWindow, ZProfileWindow
 from pyathina.plot_defaults import plot_defaults
 logger = logging.getLogger(__name__)

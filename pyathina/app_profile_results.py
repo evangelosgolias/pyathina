@@ -124,8 +124,8 @@ class ProfileResultsMixin:
         display: bool = True,
         show_on_source: bool = True,
     ) -> ExperimentItem | None:
-        """Save the result of a 1D operation next to its profile; returns
-        the saved item (None when nothing was saved)."""
+        """Save the result of a 1D operation in the current data folder;
+        returns the saved item (None when nothing was saved)."""
         if isinstance(target, SavedProfileWindow):
             return self._save_saved_profile_operation(
                 target,

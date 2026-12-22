@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import unittest
 from pathlib import Path
 
@@ -84,6 +85,19 @@ class SourceChecks(unittest.TestCase):
                 else:
                     seen[name] = cls.__name__
         self.assertEqual(found, [], "\n".join(found))
+
+    def test_app_lists_every_part_of_the_main_window(self) -> None:
+        """app.py begins with a list of the parts and what each is about:
+        every file of a part is in it, and nothing else."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from pyathina import app
+
+        parts = {
+            cls.__module__.removeprefix("pyathina.") for cls in app.MainWindow.__mro__
+            if cls.__module__.startswith("pyathina.app_")
+        }
+        self.assertEqual(set(re.findall(r"\bapp_\w+", app.__doc__)), parts)
+        self.assertEqual({path.stem for path in PACKAGE.glob("app_*.py")}, parts)
 
     def test_the_check_finds_a_second_method(self) -> None:
         source = (

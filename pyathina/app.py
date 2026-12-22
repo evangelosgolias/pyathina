@@ -1,7 +1,84 @@
+"""The main window of athina, the Data Browser: it holds the experiment and
+opens every other window.
+
+This file builds the window (its state, panels and menus, what each button of
+the panels starts, the Preferences), keeps track of the image windows (which
+one is active, opening and closing them) and shows everywhere that a dataset
+changed. What most menus and buttons start is in the parts below: MainWindow
+takes their methods, so ``self`` is the main window in all of them. No name may
+stand in two parts (tests/test_source_checks.py).
+
+Experiments and files:
+
+- app_experiment_files: New, Open, Browse, Revert, Save, autosave
+- app_unsaved_changes: whether anything is unsaved, and asking before it is lost
+- app_layout: the windows an experiment is saved with
+- app_loading: loading data files, files dropped, downloads from a cloud drive
+- app_export: File > Export
+- app_updates: new versions of athina
+
+Datasets and folders:
+
+- app_data_browser: making, renaming, moving, duplicating and removing them
+- app_notes: metadata, notes and notebooks
+- app_data_editor: Edit data
+- app_scaling: Set Dataset Scaling, and what follows an image to new axes
+- app_lateral_size: Set Equal Lateral Dimensions
+- app_backups: the backup before processing, and Restore from backup
+- app_consoles: the Python and Igor consoles, Make/Edit data, Jupyter
+
+Images and stacks:
+
+- app_processing: how every operation runs, and how its result is kept
+- app_image_operations: average, rotate, bin, normalise, filter…
+- app_repeat_processing: the steps of one dataset repeated on others
+- app_stack_editing: making stacks, inserting, extracting, removing layers
+- app_chunks: 4D data
+- app_complex_data: complex data
+- app_alignment: drift correction
+- app_image_tools: PCA, particles, FFT filter, Rotate, angle histogram, RGB
+- app_band_tools: second derivative and curvature, angles to k
+- app_slice_viewer: the Slice Viewer
+
+Image windows:
+
+- app_image_views: Save and Apply view, Grab default and Apply settings
+- app_linked_views: two windows with one zoom and one cursor
+- app_regions: areas and lines on images, and the marquee's menu
+- app_measurement: Measure, and cursor A
+- app_drawing: the drawing tools
+- app_saved_graphs: Save Graph and Saved Graphs
+
+Profiles and spectra:
+
+- app_profiles: the live line, plane, Z and T profiles
+- app_xps_profiles: XPS profiles and their energy scale
+- app_profile_curves: other curves on a profile's graph, and Compare
+- app_profile_results: what the 1D operations make of a profile
+- app_saved_profiles: saved profiles, and their marks on the image
+- app_peak_fit: Peak fitting, Quantify, Calibrate, Fit maps
+- app_sets: sets of spectra
+
+Magnetism and STXM:
+
+- app_xmcd: XMC(L)D, calculations with two images, domains
+- app_xmld: XMLD fitting
+- app_arrow_map: the arrow map
+- app_sum_rules: the XMCD sum rules
+- app_stxm, app_stxm_fit: optical density, element map, reference fit
+
+Windows, menus and commands:
+
+- app_subject_menus, app_window_menus, app_menu_arrangement: the menus
+- app_commands: the Command Palette and the keyboard shortcuts
+- app_operations_windows: the windows of the operation panels
+- app_spaces: Spaces
+- app_edit_undo: Edit > Undo and Redo
+"""
+
 from __future__ import annotations
 
 import json
-import logging
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -10,17 +87,10 @@ import uuid
 import weakref
 
 import numpy as np
-from PyQt6.QtCore import (
-    QEvent,
-    QTimer,
-)
+from PyQt6.QtCore import QEvent, QTimer
 from PyQt6 import sip
 from PyQt6.QtGui import QAction, QKeySequence
-from PyQt6.QtWidgets import (
-    QApplication,
-    QMainWindow,
-    QMessageBox,
-)
+from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox
 
 from pyathina.app_subject_menus import SubjectMenusMixin
 from pyathina.app_menu_arrangement import MenuArrangementMixin
@@ -32,17 +102,10 @@ from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     get_analysis_metadata,
 )
-from pyathina.experiment import (
-    Experiment,
-    ExperimentItem,
-)
+from pyathina.experiment import Experiment, ExperimentItem
 from pyathina.angle_histogram import AngleHistogramWindow
-from pyathina.rgb_composite import (
-    RGBCompositeWindow,
-)
-from pyathina.domain_polar import (
-    DomainPolarPlotWindow,
-)
+from pyathina.rgb_composite import RGBCompositeWindow
+from pyathina.domain_polar import DomainPolarPlotWindow
 from pyathina.fft_filter import FFTFilterWindow
 from pyathina.image_rotation import ImageRotationWindow
 from pyathina.pca_background import PCABackgroundWindow
@@ -75,12 +138,7 @@ from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.window_titles import OwnTitle
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
-from pyathina.particle_analysis import (
-    ParticleAnalysisWindow,
-)
-from pyathina.igor_io import (
-    IGOR_WAVE_METADATA_KEY,
-)
+from pyathina.particle_analysis import ParticleAnalysisWindow
 from pyathina.app_band_tools import BandToolsMixin
 from pyathina.processing import available_worker_count
 from pyathina.profileviewer import SavedProfileWindow
@@ -94,9 +152,7 @@ from pyathina.scripting_ui import (
 )
 from pyathina.theme import configure_plot_theme
 from pyathina.ui_features import TaskCenterWindow, ToastLabel
-from pyathina.cloud_files import (
-    BackgroundDownload,
-)
+from pyathina.cloud_files import BackgroundDownload
 from pyathina.workers import BackgroundCall
 from pyathina.workspace import (
     ExperimentBrowserWindow,
@@ -112,28 +168,15 @@ from pyathina.workspace import (
     StackDisplayWindow,
     WorkspaceDock,
 )
-from pyathina.xmcd import (
-    InteractiveXMCDWindow,
-)
+from pyathina.xmcd import InteractiveXMCDWindow
 from pyathina.xps_periodic_table import XPSPeriodicTableWindow
 from pyathina.qt_signals import signals_blocked
-from pyathina.app_spaces import (  # noqa: F401 (the two keys: re-exported)
-    SpacesMixin,
-    SPACE_UTILITY_WINDOW_KEYS,
-    PINNED_SPACE_TAG,
-)
-from pyathina.app_alignment import (  # noqa: F401 (the two keys: re-exported)
-    AlignmentMixin,
-    SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
-    ALIGNMENT_SETTINGS_KEY,
-)
+from pyathina.app_spaces import SPACE_UTILITY_WINDOW_KEYS, SpacesMixin
+from pyathina.app_alignment import AlignmentMixin
 from pyathina.app_profiles import LiveProfilesMixin
 from pyathina.app_saved_graphs import SavedGraphsMixin
 from pyathina.app_saved_profiles import SavedProfilesMixin
-from pyathina.app_commands import (  # noqa: F401 (the key: re-exported)
-    CommandsMixin,
-    COMMAND_SHORTCUTS_SETTINGS_KEY,
-)
+from pyathina.app_commands import CommandsMixin
 from pyathina.app_layout import WindowLayoutMixin
 from pyathina.app_operations_windows import OperationsWindowsMixin
 from pyathina.app_unsaved_changes import UnsavedChangesMixin
@@ -161,7 +204,6 @@ from pyathina.app_consoles import ConsolesMixin
 from pyathina.app_xps_profiles import XPSProfilesMixin
 from pyathina.app_profile_curves import ProfileCurvesMixin
 from pyathina.app_profile_results import ProfileResultsMixin
-logger = logging.getLogger(__name__)
 
 
 # File > Import > Import Window… (⇧⌘I): the File menu's New, Open, Save and

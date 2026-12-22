@@ -16,8 +16,8 @@ from pyathina.settings import app_settings, use_isolated_settings
 use_isolated_settings()
 
 from pyathina.app import MainWindow
-from pyathina.app_image_views import IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
 from pyathina.app_alignment import ALIGNMENT_SETTINGS_KEY
+from pyathina.app_image_views import IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
 from pyathina.models import ImageStack
 from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyathina.spectral_pca_window import SpectralPCAWindow

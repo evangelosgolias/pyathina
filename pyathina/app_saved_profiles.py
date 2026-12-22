@@ -3,8 +3,8 @@ windows of saved profiles (one per dataset, more on request), the overview
 of all profiles of an image, the marks (line, area) and tags of saved
 analyses on their source image, their On image buttons and colors, and the
 windows' layout kept with the experiment. The live profile windows are in
-:mod:`pyathina.app_profiles`. MainWindow takes these methods from
-:class:`SavedProfilesMixin`.
+:mod:`pyathina.app_profiles` and :mod:`pyathina.app_xps_profiles`. MainWindow
+takes these methods from :class:`SavedProfilesMixin`.
 """
 
 from __future__ import annotations

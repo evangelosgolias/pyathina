@@ -21,11 +21,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from pyathina import peak_fit as pf
-from pyathina.analysis import (  # noqa: F401 (area_mask: used with the sets)
-    PROFILE_OPERATION_METADATA_KEY,
-    area_mask,
-    stored_analysis_metadata,
-)
+from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, stored_analysis_metadata
 from pyathina.experiment import ROOT_FOLDER_ID, Experiment, ExperimentItem
 
 # The geometry types of an area (a Z profile's region; not a line).
