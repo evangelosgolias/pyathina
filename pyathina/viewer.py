@@ -288,6 +288,11 @@ class HistogramLevelControls(QObject):
         self.update_fields()
 
 
+# The edges of the pixels along an axis, one more than there are centres
+# (``values``): halfway between them, and as far beyond the first and the last.
+# The image windows and most tool windows draw their images with it, and
+# Particle analysis measures areas with it. pyathina.models has the same
+# formula, which also checks what it is given.
 def _coord_edges(values: np.ndarray) -> np.ndarray:
     vals = np.asarray(values, dtype=np.float64)
     if vals.size == 1:

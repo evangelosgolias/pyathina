@@ -31,6 +31,7 @@ from pyathina.models import ImageStack
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.viewer import (
+    _coord_edges,
     image_axis_items,
     install_layer_wheel_control,
     put_x_axis_on_top,
@@ -49,16 +50,6 @@ def _preview_values(values) -> np.ndarray:
     """What the preview draws: the values, or the magnitude of complex ones."""
     values = np.asarray(values)
     return np.abs(values) if np.iscomplexobj(values) else values
-
-
-def _coordinate_edges(values: np.ndarray) -> np.ndarray:
-    values = np.asarray(values, dtype=np.float64)
-    if values.size == 1:
-        return np.array([values[0] - 0.5, values[0] + 0.5])
-    middle = 0.5 * (values[:-1] + values[1:])
-    first = values[0] - (middle[0] - values[0])
-    last = values[-1] + (values[-1] - middle[-1])
-    return np.concatenate([[first], middle, [last]])
 
 
 class ImageRotationWindow(QMainWindow):
@@ -341,8 +332,8 @@ class ImageRotationWindow(QMainWindow):
             else:
                 self._levels = (0.0, 1.0)
         self.image_item.setImage(image, autoLevels=False, levels=self._levels)
-        x_edges = _coordinate_edges(rotated.x_coords)
-        y_edges = _coordinate_edges(rotated.y_coords)
+        x_edges = _coord_edges(rotated.x_coords)
+        y_edges = _coord_edges(rotated.y_coords)
         self.image_item.setRect(
             QRectF(
                 float(x_edges[0]),

@@ -39,6 +39,7 @@ from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
 from pyathina.ui_features import ExactDoubleSpinBox
 from pyathina.viewer import (
     FiniteLevelsImageItem,
+    _coord_edges,
     image_axis_items,
     install_layer_wheel_control,
     put_x_axis_on_top,
@@ -59,20 +60,6 @@ PARTICLE_COLUMNS = (
     "solidity",
     "mean_intensity",
 )
-
-
-def _coordinate_edges(values: np.ndarray) -> np.ndarray:
-    values = np.asarray(values, dtype=np.float64)
-    if values.size == 1:
-        return np.array([values[0] - 0.5, values[0] + 0.5])
-    middle = 0.5 * (values[:-1] + values[1:])
-    return np.concatenate(
-        (
-            [values[0] - (middle[0] - values[0])],
-            middle,
-            [values[-1] + (values[-1] - middle[-1])],
-        )
-    )
 
 
 def _axis_step(values: np.ndarray) -> float:
@@ -347,7 +334,7 @@ def analyze_particles(
     # Each pixel's own area, from its edges: on an uneven axis every
     # particle had the mean pixel's (both of 6 × 6 px: 10.1 for 1.8 and 18).
     pixel_areas = np.outer(
-        np.abs(np.diff(_coordinate_edges(y_coords))), np.abs(np.diff(_coordinate_edges(x_coords)))
+        np.abs(np.diff(_coord_edges(y_coords))), np.abs(np.diff(_coord_edges(x_coords)))
     )
     length_scale = float(np.sqrt(pixel_area))
     # A perimeter is counted along the pixels' sides and diagonals: a length
@@ -728,8 +715,8 @@ class ParticleAnalysisWindow(QMainWindow):
         )
 
     def _update_images(self) -> None:
-        x_edges = _coordinate_edges(self.stack.x_coords)
-        y_edges = _coordinate_edges(self.stack.y_coords)
+        x_edges = _coord_edges(self.stack.x_coords)
+        y_edges = _coord_edges(self.stack.y_coords)
         self._image_rect = QRectF(
             float(x_edges[0]),
             float(y_edges[0]),

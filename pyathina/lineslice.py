@@ -36,12 +36,13 @@ from pyathina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
     VisibleHistogramImageItem,
+    _coord_edges,
     build_histogram_row,
     configure_histogram_toggle,
     contrast_levels,
     image_axis_items,
-    style_line_roi_endpoint_handles,
     style_histogram_gradient_ticks,
+    style_line_roi_endpoint_handles,
     typed_levels,
 )
 from pyathina.profile_measurement import (
@@ -58,16 +59,6 @@ from pyathina.qt_signals import signals_blocked
 
 
 LOGGER = logging.getLogger(__name__)
-
-
-def _coord_edges(values: np.ndarray) -> np.ndarray:
-    vals = np.asarray(values, dtype=np.float64)
-    if vals.size == 1:
-        return np.array([vals[0] - 0.5, vals[0] + 0.5], dtype=np.float64)
-    mids = 0.5 * (vals[:-1] + vals[1:])
-    first = vals[0] - (mids[0] - vals[0])
-    last = vals[-1] + (vals[-1] - mids[-1])
-    return np.concatenate([[first], mids, [last]]).astype(np.float64)
 
 
 class LineSliceWindow(LiveProfileHideMixin, QMainWindow):

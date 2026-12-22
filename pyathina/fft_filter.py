@@ -27,6 +27,7 @@ from pyathina.image_operations import (
 from pyathina.models import ImageStack
 from pyathina.viewer import (
     FiniteLevelsImageItem,
+    _coord_edges,
     image_axis_items,
     install_layer_wheel_control,
     put_x_axis_on_top,
@@ -63,20 +64,6 @@ def _shape_bounds(shape: dict) -> tuple[float, float, float, float]:
     """Return (x0, y0, x1, y1) of an ellipse or rectangle shape."""
     x0, y0, x1, y1 = (float(value) for value in shape["bounds"])
     return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
-
-
-def _coordinate_edges(values: np.ndarray) -> np.ndarray:
-    values = np.asarray(values, dtype=np.float64)
-    if values.size == 1:
-        return np.array([values[0] - 0.5, values[0] + 0.5])
-    middle = 0.5 * (values[:-1] + values[1:])
-    return np.concatenate(
-        (
-            [values[0] - (middle[0] - values[0])],
-            middle,
-            [values[-1] + (values[-1] - middle[-1])],
-        )
-    )
 
 
 def _conjugate_symmetric_mask(mask: np.ndarray) -> np.ndarray:
@@ -265,8 +252,8 @@ class FFTFilterWindow(QMainWindow):
         # downward too, so the transform is shown as the image is.
         self._frequency_x = frequency_axis(self.stack.x_coords, sanitized.shape[1])
         self._frequency_y = frequency_axis(self.stack.y_coords, sanitized.shape[0])
-        x_edges = _coordinate_edges(self.stack.x_coords)
-        y_edges = _coordinate_edges(self.stack.y_coords)
+        x_edges = _coord_edges(self.stack.x_coords)
+        y_edges = _coord_edges(self.stack.y_coords)
         self.image_item.setImage(sanitized, autoLevels=True)
         self.image_item.setRect(
             QRectF(
@@ -289,8 +276,8 @@ class FFTFilterWindow(QMainWindow):
     def _update_frequency_display(self) -> None:
         self.image_item.setImage(self._source_image, autoLevels=True)
         magnitude = np.log1p(np.abs(self._spectrum))
-        fx_edges = _coordinate_edges(self._frequency_x)
-        fy_edges = _coordinate_edges(self._frequency_y)
+        fx_edges = _coord_edges(self._frequency_x)
+        fy_edges = _coord_edges(self._frequency_y)
         rect = QRectF(
             float(fx_edges[0]),
             float(fy_edges[0]),

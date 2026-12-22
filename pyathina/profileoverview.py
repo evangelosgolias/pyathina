@@ -31,6 +31,7 @@ from pyathina.viewer import (
     HistogramLevelControls,
     PEEMImageView,
     VisibleHistogramImageItem,
+    _coord_edges,
     configure_histogram_toggle,
     image_axis_items,
     style_histogram_gradient_ticks,
@@ -38,20 +39,6 @@ from pyathina.viewer import (
 from pyathina.theme import apply_plot_theme
 from pyathina.toolbar import ToolButton
 from pyathina.window_titles import OwnTitle
-
-
-def _coord_edges(values: np.ndarray) -> np.ndarray:
-    values = np.asarray(values, dtype=np.float64)
-    if values.size == 1:
-        return np.array([values[0] - 0.5, values[0] + 0.5])
-    mids = 0.5 * (values[:-1] + values[1:])
-    return np.concatenate(
-        (
-            [values[0] - (mids[0] - values[0])],
-            mids,
-            [values[-1] + (values[-1] - mids[-1])],
-        )
-    )
 
 
 class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):

@@ -31,6 +31,7 @@ from pyathina.models import ImageStack
 from pyathina.resampling import nearest_fill
 from pyathina.viewer import (
     FiniteLevelsImageItem,
+    _coord_edges,
     image_axis_items,
     install_layer_wheel_control,
     put_x_axis_on_top,
@@ -47,20 +48,6 @@ def randomized_svd(matrix, **kwargs):
     from sklearn.utils.extmath import randomized_svd as sklearn_randomized_svd
 
     return sklearn_randomized_svd(matrix, **kwargs)
-
-
-def _coordinate_edges(values: np.ndarray) -> np.ndarray:
-    values = np.asarray(values, dtype=np.float64)
-    if values.size == 1:
-        return np.array([values[0] - 0.5, values[0] + 0.5])
-    middle = 0.5 * (values[:-1] + values[1:])
-    return np.concatenate(
-        (
-            [values[0] - (middle[0] - values[0])],
-            middle,
-            [values[-1] + (values[-1] - middle[-1])],
-        )
-    )
 
 
 # A matrix this elongated (e.g. 40 layers x 1M pixels) is thresholded through
@@ -841,8 +828,8 @@ class PCABackgroundWindow(QMainWindow):
         self._show_layer()
 
     def _show_layer(self) -> None:
-        x_edges = _coordinate_edges(self.stack.x_coords)
-        y_edges = _coordinate_edges(self.stack.y_coords)
+        x_edges = _coord_edges(self.stack.x_coords)
+        y_edges = _coord_edges(self.stack.y_coords)
         rect = QRectF(
             float(x_edges[0]),
             float(y_edges[0]),
