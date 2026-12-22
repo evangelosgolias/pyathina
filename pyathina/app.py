@@ -525,6 +525,7 @@ class MainWindow(
         self._suppress_close_save_prompt = False
         self._saved_experiment_fingerprint = ""
         self._saved_experiment_light_fingerprint = ""
+        self._new_experiment_fingerprint: str | None = None
         self._experiment_dirty = False
         self._experiment_data_dirty = False
         self._experiment_layout_dirty = False
@@ -1092,11 +1093,8 @@ class MainWindow(
             self._apply_operations_window_panels(preferences.operations_window_panels)
         if preferences.zprofile_statistic != previous.zprofile_statistic:
             self._set_zprofile_statistic(preferences.zprofile_statistic)
-        if (
-            preferences.line_profile_width != previous.line_profile_width
-            and self.line_profile_window is None
-        ):
-            self._pending_line_profile_width = preferences.line_profile_width
+        if preferences.line_profile_width != previous.line_profile_width:
+            self._set_new_profile_width(preferences.line_profile_width)
         self.autosave.configure(
             preferences.autosave_enabled, preferences.autosave_minutes
         )
@@ -2727,16 +2725,25 @@ class MainWindow(
         ):
             return False
         source_path = Path(path).expanduser().resolve()
+        # As open_experiment_file: an online-only file downloads first.
+        if not self._download_with_dialog([source_path], "Open experiment"):
+            return False
         is_pxp = source_path.suffix.casefold() == ".pxp"
+        self.statusBar().showMessage(f"Opening {source_path.name}…")
+        QApplication.setOverrideCursor(wait_cursor())
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         try:
             experiment = (
                 load_pxp_experiment(source_path, skip_packages=True) if is_pxp
                 else load_h5xp_packed_data_experiment(source_path)
             )
         except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            self.statusBar().clearMessage()
             logger.exception("Open Igor Pro experiment failed")
             QMessageBox.critical(self, "Open Igor Pro experiment", str(exc))
             return False
+        QApplication.restoreOverrideCursor()
         self._close_data_windows()
         self.experiment = experiment
         self._move_undo = None  # a move of the experiment before
@@ -4689,6 +4696,7 @@ class MainWindow(
             self.active_window_id,
         ):
             self._refresh_browser(select_id=item.item_id)
+        self._schedule_modified_marker()
         rename_text = (
             f" and renamed it to {item.name}"
             if item.name != previous_name
@@ -4895,6 +4903,7 @@ class MainWindow(
         if dialog is not None:
             dialog.update_item(item)
         self._refresh_browser_preview()
+        self._schedule_modified_marker()
         self.statusBar().showMessage(f"Saved note for {item.name}")
 
     def show_folder_note(self, folder_id: str) -> None:
@@ -4980,6 +4989,8 @@ class MainWindow(
         if window is None:
             window = NotebookWindow(notebook, self)
             window.save_requested.connect(self.save_notebook)
+            window.title_edit.textChanged.connect(self._window_view_changed)
+            window.text_edit.textChanged.connect(self._window_view_changed)
             self.notebook_windows[notebook.notebook_id] = window
         place_beside(window, self)
         window.show()
@@ -5068,6 +5079,7 @@ class MainWindow(
         *,
         include_arrays: bool,
         pool: ThreadPoolExecutor | None,
+        layout: bool = True,
     ) -> str:
         # Bytes, or futures of array block digests, in a fixed order.
         parts: list = []
@@ -5082,9 +5094,15 @@ class MainWindow(
             )
 
         metadata = dict(self.experiment.metadata)
-        metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = (
-            self._current_workspace_layout_state()
-        )
+        if layout:
+            metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = (
+                self._current_workspace_layout_state()
+            )
+        else:
+            metadata.pop(CURRENT_WORKSPACE_LAYOUT_METADATA_KEY, None)
+            # Of the spaces only their names: not which window is in which.
+            spaces = metadata.pop(WORKPLACE_SPACES_METADATA_KEY, None) or {}
+            add_json(spaces.get("spaces") or [{"name": "Main"}])
         add_json(metadata)
         add_json(self.experiment.current_folder_id)
         for folder in self.experiment.folders():
@@ -5174,8 +5192,26 @@ class MainWindow(
         """Return a layout/metadata digest that skips bulk array payloads."""
         return self._experiment_fingerprint(include_arrays=False)
 
+    def _empty_experiment_fingerprint(self) -> str | None:
+        """What a new experiment without datasets holds besides its windows
+        (folders, notes, notebooks, spaces, settings); None for another."""
+        if self.project_path is not None or self.experiment.items():
+            return None
+        return self._digest_experiment(include_arrays=False, pool=None, layout=False)
+
+    def _nothing_to_save(self) -> bool:
+        """A new experiment nothing was done in: athina's panels opened (the
+        Operations Panel does at the start) or moved are no reason to ask."""
+        return (
+            not self._experiment_data_dirty
+            and self._new_experiment_fingerprint is not None
+            and self._empty_experiment_fingerprint() == self._new_experiment_fingerprint
+        )
+
     def _experiment_has_unsaved_changes(self) -> bool:
         """Return whether current persistable state differs from last save."""
+        if self._nothing_to_save():
+            return False
         if (
             self._experiment_dirty
             or self._experiment_data_dirty
@@ -5214,11 +5250,18 @@ class MainWindow(
         if not self._modified_timer.isActive():
             self._modified_timer.start()
 
+    def _window_view_changed(self, *_args) -> None:
+        """A layer, zoom, levels or colors of an image window, or the text
+        of a notebook: once the title bar shows a change, the steps of a
+        slider that follow cost nothing."""
+        if not self.isWindowModified():
+            self._schedule_modified_marker()
+
     def _update_modified_marker(self) -> None:
         """Show whether the experiment has unsaved changes (cheap: flags,
         else a comparison without the data values)."""
         saved = getattr(self, "_saved_experiment_light_fingerprint", None)
-        modified = bool(
+        modified = not self._nothing_to_save() and bool(
             self._experiment_dirty
             or self._experiment_data_dirty
             or self._experiment_layout_dirty
@@ -5232,6 +5275,7 @@ class MainWindow(
         self._saved_experiment_light_fingerprint = (
             self._experiment_light_fingerprint()
         )
+        self._new_experiment_fingerprint = self._empty_experiment_fingerprint()
         self._experiment_dirty = False
         self._experiment_data_dirty = False
         self._experiment_layout_dirty = False
@@ -5773,14 +5817,28 @@ class MainWindow(
                 "with at least two layers.",
             )
             return
+        if self._alignment_running and item.item_id == self._alignment_target_id:
+            QMessageBox.information(
+                self,
+                "Alignment running",
+                "Wait for drift correction to finish before averaging and "
+                "deleting this stack.",
+            )
+            return
         backup = self.experiment.backup_for(item.item_id)
+        edits = (
+            f"\n\nEdit data holds changes to '{item.name}' that are not applied: "
+            "the average is made without them, and they are dropped."
+            if self._has_unapplied_edits(item)
+            else ""
+        )
         answer = QMessageBox.question(
             self,
             "Average and delete stack",
             (
                 f"Average '{item.name}', save the result in the same folder, "
                 "then delete the stack"
-                f"{' and its backup' if backup is not None else ''}?"
+                f"{' and its backup' if backup is not None else ''}?{edits}"
             ),
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.Cancel,
@@ -6198,63 +6256,78 @@ class MainWindow(
             return None
         return display
 
-    def start_active_measurement(self, mode: str) -> None:
-        if (
-            str(mode).casefold() == "distance"
-            and self._last_measurement_surface == "plane"
+    def _measure_on_plane(self) -> bool:
+        """Whether the Measure controls are the plane profile's (it was used
+        after the images), not the front image window's."""
+        return (
+            self._last_measurement_surface == "plane"
             and self.line_slice_window is not None
             and self.line_slice_window.isVisible()
-        ):
-            display = self._active_measurement_window()
-            if display is None:
+        )
+
+    def _sync_measurement_panel(self) -> None:
+        """Each window keeps its Measure cursors and settings; the panel
+        shows those of the one in front."""
+        mode = None
+        if self._measure_on_plane():
+            window = self.line_slice_window
+            if window.distance_measurement_active():
+                mode = "distance"
+        else:
+            _item, window = self._target_for_id(self.active_window_id)
+            if not isinstance(window, StackDisplayWindow):
+                self.processing.show_measurement_state(None, False, False)
                 return
-            for _item_id, other_display in self._all_stack_display_entries():
-                if other_display is not display:
-                    other_display.measurement_report.close()
+            if window.viewer.measurement_targets[0].isVisible():
+                mode = window._measurement_mode
+        self.processing.show_measurement_state(
+            mode, window._measurement_reciprocal, window._measurement_two_pi
+        )
+
+    def start_active_measurement(self, mode: str) -> None:
+        display = self._active_measurement_window()
+        if display is None:
+            self._sync_measurement_panel()  # the button is not on after all
+            return
+        report = display.measurement_report
+        if str(mode).casefold() == "distance" and self._measure_on_plane():
+            # The plane profile's values are shown in the image's report.
+            if self._plane_measurement_report is not report:
+                self._stop_plane_measurement()
             display.stop_measurement()
-            report = display.measurement_report
-            if not getattr(report, "_plane_stop_connected", False):
-                report.closed.connect(
-                    self.line_slice_window.stop_distance_measurement
-                )
-                report._plane_stop_connected = True
+            self._plane_measurement_report = report
             self.line_slice_window.start_distance_measurement()
             if not report.isVisible():
                 report.show()
                 report.raise_()
-            self.processing.set_measurement_mode_active("distance")
-            return
-        display = self._active_measurement_window()
-        if display is not None:
-            if self.line_slice_window is not None:
-                self.line_slice_window.stop_distance_measurement()
-            for _item_id, other_display in self._all_stack_display_entries():
-                if other_display is not display:
-                    other_display.measurement_report.close()
-            display.set_measurement_reciprocal(
-                self.processing.chk_reciprocal_measurement.isChecked(),
-                two_pi=self.processing.chk_inverse_two_pi.isChecked(),
-            )
+        else:
+            if self._plane_measurement_report is report:
+                self._stop_plane_measurement(hide_report=False)
             display.start_measurement(mode)
-            self.processing.set_measurement_mode_active(
-                "angle" if str(mode).casefold() == "angle" else "distance"
-            )
+            self._last_measurement_surface = "image"
+        self._sync_measurement_panel()
+
+    def _stop_plane_measurement(self, *, hide_report: bool = True) -> None:
+        report, self._plane_measurement_report = self._plane_measurement_report, None
+        if self.line_slice_window is not None:
+            self.line_slice_window.stop_distance_measurement()
+        if report is not None and hide_report:
+            report.hide()
 
     def stop_active_measurement(self) -> None:
-        if self.line_slice_window is not None:
-            self.line_slice_window.stop_distance_measurement()
         display = self._active_stack_display_window
-        if display is not None:
+        if self._measure_on_plane():
+            self._stop_plane_measurement()
+        elif display is not None:
             display.stop_measurement()
-            display.measurement_report.hide()
-        self.processing.stop_measurement_mode()
+            if display.measurement_report is not self._plane_measurement_report:
+                display.measurement_report.hide()
+        self._sync_measurement_panel()
 
-    def _measurement_report_closed(self, item_id: str) -> None:
-        if str(item_id) != str(self.active_window_id):
-            return
-        self.processing.stop_measurement_mode()
-        if self.line_slice_window is not None:
-            self.line_slice_window.stop_distance_measurement()
+    def _measurement_report_closed(self, window: StackDisplayWindow) -> None:
+        if window.measurement_report is self._plane_measurement_report:
+            self._stop_plane_measurement(hide_report=False)
+        self._sync_measurement_panel()
 
     def _ask_measurement_distance(self, between: str, current: float) -> float | None:
         """Set scale…: the distance between two cursors (None: cancelled),
@@ -6272,11 +6345,7 @@ class MainWindow(
         return float(value) if accepted else None
 
     def set_active_measurement_scale(self) -> None:
-        if (
-            self._last_measurement_surface == "plane"
-            and self.line_slice_window is not None
-            and self.line_slice_window.isVisible()
-        ):
+        if self._measure_on_plane():
             window, between = self.line_slice_window, "cursors"
             current = window.distance_measurement_values()["raw_distance"]
         else:
@@ -6294,38 +6363,35 @@ class MainWindow(
             QMessageBox.warning(self, "Cannot set scale", str(exc))
 
     def set_active_measurement_reciprocal(self, enabled: bool) -> None:
-        if (
-            self._last_measurement_surface == "plane"
-            and self.line_slice_window is not None
-            and self.line_slice_window.isVisible()
-        ):
-            self.line_slice_window.refresh_distance_measurement()
-            return
-        display = self._active_measurement_window()
-        if display is not None:
-            display.set_measurement_reciprocal(
-                enabled,
-                two_pi=self.processing.chk_inverse_two_pi.isChecked(),
-            )
+        self._set_active_measurement_space(enabled, self.processing.chk_inverse_two_pi.isChecked())
 
     def set_active_measurement_two_pi(self, enabled: bool) -> None:
-        if (
-            self._last_measurement_surface == "plane"
-            and self.line_slice_window is not None
-            and self.line_slice_window.isVisible()
-        ):
-            self.line_slice_window.refresh_distance_measurement()
-            return
-        display = self._active_measurement_window()
-        if display is not None:
-            display.set_measurement_reciprocal(
-                self.processing.chk_reciprocal_measurement.isChecked(),
-                two_pi=enabled,
-            )
+        self._set_active_measurement_space(
+            self.processing.chk_reciprocal_measurement.isChecked(), enabled
+        )
+
+    def _set_active_measurement_space(self, reciprocal: bool, two_pi: bool) -> None:
+        window = (
+            self.line_slice_window
+            if self._measure_on_plane()
+            else self._active_measurement_window()
+        )
+        if window is not None:
+            window.set_measurement_reciprocal(reciprocal, two_pi=two_pi)
 
     def mark_active_measurement(self, mode: str) -> None:
+        if self._measure_on_plane():
+            self.notify("Marks are kept on images, not on a plane profile.")
+            return
         display = self._active_measurement_window()
         if display is None:
+            return
+        # Only what its cursors show: hidden ones stand anywhere.
+        first, _second, corner = display.viewer.measurement_targets
+        angle = str(mode).casefold() == "angle"
+        if not first.isVisible() or (angle and not corner.isVisible()):
+            what, button = ("angle", "Angle") if angle else ("distance", "Distance")
+            self.notify(f"No {what} is measured on this image: press {button} first.")
             return
         display.save_measurement_mark(mode)
 
@@ -10047,6 +10113,13 @@ class MainWindow(
                 )
             )
         )
+        for changed in (
+            window.frame_changed,
+            window.viewer.plot.vb.sigRangeChanged,
+            window.viewer.hist.sigLevelsChanged,
+            window.viewer.hist.gradient.sigGradientChanged,
+        ):
+            changed.connect(self._window_view_changed)
         window.roi_changed.connect(self._on_display_roi_changed)
         window.line_roi_changed.connect(self._on_display_line_changed)
         window.line_roi_finished.connect(
@@ -10081,12 +10154,10 @@ class MainWindow(
             self._manual_drift_states.get(item_id, {}).get("click_mode")
         )
         window.measurement_mode_changed.connect(
-            lambda _item_id, mode: self.processing.set_measurement_mode_active(mode)
+            lambda _item_id, _mode: self._sync_measurement_panel()
         )
         window.measurement_report.closed.connect(
-            lambda item_id=item.item_id: self._measurement_report_closed(
-                item_id
-            )
+            lambda target=window: self._measurement_report_closed(target)
         )
         window.drawing_changed.connect(
             lambda changed_item_id, records, target=window: (
@@ -10675,15 +10746,20 @@ class MainWindow(
             self.processing.set_active_target(None, None)
             self._refresh_browser()
 
+    def _has_unapplied_edits(self, item: ExperimentItem) -> bool:
+        """Whether Edit data holds values for it that are not applied, one
+        still being typed among them."""
+        editor = self._data_editors.get(item.item_id)
+        if editor is None or sip.isdeleted(editor):
+            return False
+        editor.commit_pending_edit()
+        return editor.has_changes()
+
     def _drop_transient_edits(self, item: ExperimentItem) -> bool:
         """Before a transient stack goes with its last window: True when
         Edit data holds no unapplied values for it, or the user lets them
         go; False keeps the stack."""
-        editor = self._data_editors.get(item.item_id)
-        if editor is None or sip.isdeleted(editor):
-            return True
-        editor.commit_pending_edit()
-        if not editor.has_changes():
+        if not self._has_unapplied_edits(item):
             return True
         answer = QMessageBox.question(
             self,
@@ -10712,6 +10788,7 @@ class MainWindow(
             self.processing.set_active_target(None, None)
             self.processing.set_metadata_rotation_applied(False)
             self._sync_manual_drift_controls(None, None)
+            self._sync_measurement_panel()
             return
         metadata_rotation_applied = self._metadata_rotation_can_undo(item)
         self.processing.set_active_target(
@@ -10728,6 +10805,7 @@ class MainWindow(
             ),
             roi_available=window.viewer.has_roi(),
         )
+        self._sync_measurement_panel()
         self.processing.set_metadata_rotation_applied(
             metadata_rotation_applied
         )
@@ -10737,6 +10815,8 @@ class MainWindow(
             self._sync_manual_drift_controls(None, None)
         else:
             self._sync_manual_drift_controls(item, window)
+        if self._alignment_running:
+            self.processing.set_alignment_running(True)
 
     def _metadata_rotation_can_undo(self, item: ExperimentItem) -> bool:
         """Whether restoring the backup undoes Rotate by FoVRot and nothing
@@ -10787,6 +10867,7 @@ class MainWindow(
             self.processing.set_active_target(None, None)
             self.processing.set_metadata_rotation_applied(False)
             self._sync_manual_drift_controls(None, None)
+            self._sync_measurement_panel()
             self._update_browser_active_item(item_id)
             self.statusBar().showMessage(
                 f"Viewing protected backup: {item.name}"
@@ -10806,6 +10887,7 @@ class MainWindow(
             ),
             roi_available=window.viewer.has_roi(),
         )
+        self._sync_measurement_panel()
         self.processing.set_metadata_rotation_applied(
             self._metadata_rotation_can_undo(item)
         )
@@ -11716,6 +11798,7 @@ class MainWindow(
         self.experiment.metadata[
             SAVED_ROI_VIEW_METADATA_KEY
         ] = dict(self._saved_roi_view)
+        self._schedule_modified_marker()
         self.processing.set_roi_view_saved(True)
         self.statusBar().showMessage(
             f"Saved view from {item.name}: "

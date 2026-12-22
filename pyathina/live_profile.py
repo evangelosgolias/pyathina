@@ -11,6 +11,7 @@ so its line or area stays. Spaces hides a window without the signal: it sets
 from __future__ import annotations
 
 from pyathina.formatting import axis_unit
+from pyathina.qt_signals import signals_blocked
 from pyathina.window_titles import OwnTitle
 
 
@@ -31,6 +32,10 @@ class LiveProfileHideMixin(OwnTitle):
     ``hidden = pyqtSignal()`` (PyQt registers signals only on QObject
     classes) and lists this mixin before its Qt base class."""
 
+    # The Width the next profile shown here starts with, when the
+    # preferences changed it while this one was open.
+    width_when_closed: int | None = None
+
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().hideEvent(event)
         if event.spontaneous():
@@ -42,4 +47,8 @@ class LiveProfileHideMixin(OwnTitle):
             return
         # Closed: the next profile shown here is another one.
         self.set_own_title("")
+        if self.width_when_closed is not None:
+            with signals_blocked(self.spin_profile_width):
+                self.spin_profile_width.setValue(self.width_when_closed)
+            self.width_when_closed = None
         self.hidden.emit()

@@ -652,14 +652,17 @@ Explore
    what they were.
 
 ``Distance``
-   Toggles two image-measurement cursors and reports distance.
+   Toggles two image-measurement cursors and reports distance. Each image
+   window keeps its cursors, report and settings when another one comes to
+   the front; the controls here show and change those of the front window.
 
 ``Angle``
    Toggles angle measurement.
 
 ``Mark dist.`` and ``Mark angle``
    Keep the current distance or angle on the image as a mark, on the layer
-   shown. A mark is a drawing object whose value follows its points.
+   shown. A mark is a drawing object whose value follows its points. The
+   cursors it takes must be on in the front window.
 
 ``Edit``
    Opens the drawing tools on the image, where marks move, take your own

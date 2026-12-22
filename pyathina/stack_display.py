@@ -980,7 +980,10 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
 
         self._tight_resize_timer.stop()
         self.resize(width, height)
-        self._contrast_mode = contrast_mode
+        if contrast_mode != self._contrast_mode:
+            # The image is drawn already, with the levels of the other range.
+            self._contrast_mode = contrast_mode
+            self._update_visible_contrast(force=True)
         colormap = defaults.get("colormap")
         if colormap:
             if colormap == "twilight_shifted":

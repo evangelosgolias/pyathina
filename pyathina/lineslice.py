@@ -99,6 +99,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self._source_name = ""
         self._analysis_metadata = None
         self._measurement_scale = 1.0
+        self._measurement_reciprocal = False
+        self._measurement_two_pi = False
         self._line_draw_mode = False
         self._line_drag_active = False
         self._line_profile_defined = False
@@ -743,9 +745,17 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self._distance_measurement.set_enabled(False)
         self.point_trace.update()
 
+    def distance_measurement_active(self) -> bool:
+        return self._distance_measurement.targets[0].isVisible()
+
+    def set_measurement_reciprocal(self, reciprocal: bool, *, two_pi: bool) -> None:
+        self._measurement_reciprocal = bool(reciprocal)
+        self._measurement_two_pi = bool(two_pi)
+        self.refresh_distance_measurement()
+
     def _point_trace_cursors(self) -> list[float]:
         """The distances of the Measure cursors shown (Point trace)."""
-        if not self._distance_measurement.targets[0].isVisible():
+        if not self.distance_measurement_active():
             return []
         return [x for x, _y in self._distance_measurement.points()]
 

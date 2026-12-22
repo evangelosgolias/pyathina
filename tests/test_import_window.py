@@ -19,10 +19,10 @@ use_isolated_settings()
 import h5py
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QItemSelectionModel, QMimeData, QPointF, Qt
+from PyQt6.QtCore import QItemSelectionModel, QMimeData, QPointF, Qt, QTimer
 from PyQt6.QtGui import QDropEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QDialog, QMessageBox, QPushButton
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QProgressDialog, QPushButton
 
 from pyathina.experiment import (
     COPY_METADATA_KEY,
@@ -668,6 +668,48 @@ class ImportWindowTests(MainWindowTestCase):
                 str(path.resolve()),
                 [str(Path(p).resolve()) for p in self.window._recent_experiment_paths],
             )
+
+    def test_an_igor_experiment_downloads_before_it_is_read(self) -> None:
+        release = self._simulate_online_only("cloud.pxp")
+        opened = Experiment()
+        opened.add_stack(ImageStack(np.ones((1, 3, 4)), name="wave"))
+
+        def read(_path, **_options):
+            self.assertTrue(release.is_set())  # local by now
+            self.assertIn("Opening cloud.pxp", self.window.statusBar().currentMessage())
+            return opened
+
+        def meanwhile() -> None:
+            """While it downloads: athina's own window with Cancel is up."""
+            [dialog] = [
+                box
+                for box in self.window.findChildren(QProgressDialog)
+                if box.windowTitle() == "Open experiment"
+            ]
+            load.assert_not_called()
+            if cancel:
+                dialog.canceled.emit()  # its Cancel button
+            else:
+                release.set()
+
+        before = self.window.experiment
+        with (
+            patch("pyathina.app.load_pxp_experiment", side_effect=read) as load,
+            patch("pyathina.app.QMessageBox.critical") as critical,
+        ):
+            for cancel in (True, False):
+                QTimer.singleShot(0, meanwhile)
+                self.assertIs(
+                    self.window.open_igor_experiment_file("/nowhere/cloud.pxp"), not cancel
+                )
+                self.assertIs(self.window.experiment, before if cancel else opened)
+            load.side_effect = ValueError("broken")
+            self.window._mark_experiment_clean()
+            critical.assert_not_called()
+            self.assertFalse(self.window.open_igor_experiment_file("/nowhere/cloud.pxp"))
+            critical.assert_called_once()
+        self.assertIsNone(QApplication.overrideCursor())
+        self.assertEqual(self.window.statusBar().currentMessage(), "")
 
     def test_download_for_a_replaced_experiment_is_not_loaded(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

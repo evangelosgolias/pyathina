@@ -1637,7 +1637,21 @@ class ProcessingPanel(QWidget):
         ):
             with signals_blocked(button):
                 button.setChecked(checked)
-        self._set_measurement_controls_active(distance or angle)
+        self._set_measurement_controls_active(
+            (distance or angle) and self.btn_measure_distance.isEnabled()
+        )
+
+    def show_measurement_state(
+        self, mode: str | None, reciprocal: bool, two_pi: bool
+    ) -> None:
+        """What the window in front measures (None: nothing), and how."""
+        for box, checked in (
+            (self.chk_reciprocal_measurement, reciprocal),
+            (self.chk_inverse_two_pi, two_pi),
+        ):
+            with signals_blocked(box):
+                box.setChecked(bool(checked))
+        self.set_measurement_mode_active(mode)
 
     def _measure_distance_toggled(self, enabled: bool) -> None:
         if enabled and self.btn_measure_angle.isChecked():
@@ -1656,9 +1670,6 @@ class ProcessingPanel(QWidget):
             self.measure_angle_requested.emit()
         elif not self.btn_measure_distance.isChecked():
             self.measurement_stopped_requested.emit()
-
-    def stop_measurement_mode(self) -> None:
-        self.set_measurement_mode_active(None)
 
     def _build_xmcd_tab(self) -> QWidget:
         tab = QWidget()

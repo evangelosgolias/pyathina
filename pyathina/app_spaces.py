@@ -447,6 +447,7 @@ class SpacesMixin:
             self._apply_workplace_space_visibility()
 
     def _refresh_spaces_panel(self) -> None:
+        self._schedule_modified_marker()  # the spaces are saved too
         state = self._workplace_spaces_state()
         self.spaces_panel.set_spaces(
             state["spaces"],
@@ -616,6 +617,7 @@ class SpacesMixin:
                 if assignment == PINNED_SPACE_TAG
                 else f"Moved {window.windowTitle()} to {assignment}."
             )
+        self._schedule_modified_marker()
         if len(linked_keys) > 1:
             message += f" Also moved {len(linked_keys) - 1} linked window(s)."
         self.notify(message)

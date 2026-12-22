@@ -498,10 +498,8 @@ class LiveProfilesMixin:
             self._link_graph_window(self.line_profile_window, plane)
 
     def _update_plane_measurement_report(self, first, second) -> None:
-        display = self._active_stack_display_window
-        if display is None:
-            return
-        if self.line_slice_window is None:
+        report = self._plane_measurement_report
+        if report is None or self.line_slice_window is None:
             return
         values = self.line_slice_window.distance_measurement_values()
         x1, y1 = values["first"]
@@ -521,10 +519,10 @@ class LiveProfilesMixin:
             f"  Δx = {dx:.7g}",
             f"  Δy = {dy:.7g}",
         ]
-        if self.processing.chk_reciprocal_measurement.isChecked():
+        if self.line_slice_window._measurement_reciprocal:
             factor = (
                 2.0 * np.pi
-                if self.processing.chk_inverse_two_pi.isChecked()
+                if self.line_slice_window._measurement_two_pi
                 else 1.0
             )
 
@@ -549,10 +547,17 @@ class LiveProfilesMixin:
                     f"  D vertical = {values['scaled_dy']:.7g}",
                 ]
             )
-        display.measurement_report.set_report(
-            "distance", "\n".join(lines), positions
-        )
-        display.measurement_report.set_markings_available(False)
+        report.set_report("distance", "\n".join(lines), positions)
+        report.set_markings_available(False)
+
+    def _plane_profile_used(self) -> None:
+        self._last_measurement_surface = "plane"
+        self._sync_measurement_panel()
+
+    def _plane_profile_hidden(self) -> None:
+        if self._plane_measurement_report is not None:
+            self._stop_plane_measurement()
+        self._sync_measurement_panel()
 
     def _display_for_profile_window(
         self,
@@ -1271,9 +1276,7 @@ class LiveProfilesMixin:
             self.line_slice_window.save_requested.connect(
                 self.save_plane_profile
             )
-            self.line_slice_window.activated.connect(
-                lambda: setattr(self, "_last_measurement_surface", "plane")
-            )
+            self.line_slice_window.activated.connect(self._plane_profile_used)
             self.line_slice_window.distance_measurement_changed.connect(
                 self._update_plane_measurement_report
             )
@@ -1293,6 +1296,7 @@ class LiveProfilesMixin:
                     self.line_slice_window
                 )
             )
+            self.line_slice_window.hidden.connect(self._plane_profile_hidden)
             self._place_window_on_available_screen(
                 self.line_slice_window,
                 force=True,
@@ -2086,8 +2090,11 @@ class LiveProfilesMixin:
 
     @staticmethod
     def _window_profile_width(window) -> int:
-        """The profile width set in one profile window (1 px if none)."""
-        spin = getattr(window, "spin_profile_width", None) if window else None
+        """The profile width set in one profile window (no window yet: the
+        one a new window starts with)."""
+        if window is None:
+            return plot_defaults().line_profile_width
+        spin = getattr(window, "spin_profile_width", None)
         try:
             return max(1, int(spin.value())) if spin is not None else 1
         except RuntimeError:  # window already deleted
@@ -2100,6 +2107,23 @@ class LiveProfilesMixin:
             return
         with signals_blocked(spin):
             spin.setValue(max(1, int(width)))
+
+    def _set_new_profile_width(self, width: int) -> None:
+        """Preferences > Plots > Line profile width, for the next line, plane
+        and XPS profiles. A closed window is kept and shows the next one; an
+        open one keeps its width until it is closed."""
+        self._pending_line_profile_width = width
+        for window in (
+            self.line_profile_window,
+            self.line_slice_window,
+            *self._iter_xps_profile_windows(),
+        ):
+            if window is None:
+                continue
+            if window.isVisible() or getattr(window, "_hidden_by_spaces_view", False):
+                window.width_when_closed = width
+            else:
+                self._set_window_profile_width(window, width)
 
     @property
     def line_profile_width(self) -> int:
@@ -2939,7 +2963,7 @@ class LiveProfilesMixin:
                     w.setGeometry(g) if w.isVisible() else None
                 ), 0)
         if bring_to_front:  # redrawn, it leaves Measure and L on the image
-            self._last_measurement_surface = "plane"
+            self._plane_profile_used()
         self._clear_profile_draw_selection_if_idle(display)
         self._on_plane_profile_line_changed(slice_window.item_id)
 
@@ -3711,6 +3735,8 @@ class LiveProfilesMixin:
         self.xps_profile_windows: dict[str, XPSProfileWindow] = {}
         self.line_slice_window: LineSliceWindow | None = None
         self._last_measurement_surface = "image"
+        # The image's report window the plane profile's Measure is shown in.
+        self._plane_measurement_report = None
         self._pending_line_profile_width = plot_defaults().line_profile_width
         self._saved_z_profile_parameters: dict | None = None
         self._saved_line_profile_parameters: dict | None = None

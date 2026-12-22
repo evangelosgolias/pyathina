@@ -115,7 +115,7 @@ Plot defaults
    as in the **Profilers** panel; an open z-profile changes with it. **Mean
    value by default.**
 7. **Line profile width** — the width new line, XPS and plane profiles sample
-   across their line. **1 px by default.**
+   across their line; an open one keeps its own. **1 px by default.**
 8. **Restore plot defaults** — this tab back to athina's defaults
    (**Restore Defaults** resets every tab); **OK** or **Apply** keeps it.
 
