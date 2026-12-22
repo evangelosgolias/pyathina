@@ -71,8 +71,6 @@ from pyathina.experiment import (
     Experiment,
     ExperimentItem,
     format_size,
-    DRAWING_KEY_KINDS,
-    keep_drawing_keys,
     operation_names,
     VALUES_ONLY_OPERATIONS,
 )
@@ -148,7 +146,6 @@ from pyathina.image_frame import (
     frame_record,
     image_frame,
     image_frame_record,
-    reversed_axes,
     settled_frame,
     turn_left,
     turn_to_lab,
@@ -220,12 +217,9 @@ from pyathina.drawing import (
     LEGACY_COLOR_WHEEL_KEY,
     LEGACY_SCALE_BAR_KEY,
     length_decimals,
-    rescaled_drawing,
-    rescaled_geometry,
 )
 from pyathina.info_cursor import info_cursor_for
 from pyathina.source_files import remember_raw_files
-from pyathina.measurement_marks import mark_units
 from pyathina.workers import BackgroundCall
 from pyathina.workspace import (
     CLOSE_AND_REMOVE_SHORTCUT,
@@ -233,7 +227,6 @@ from pyathina.workspace import (
     BackgroundRemovalDialog,
     BinningDialog,
     CombineChunksDialog,
-    DatasetScalingDialog,
     DomainSegmentationDialog,
     EdgeDetectionDialog,
     ExperimentBrowserWindow,
@@ -293,6 +286,7 @@ from pyathina.app_loading import LoadingMixin
 from pyathina.app_export import ExportMixin
 from pyathina.app_data_browser import DataBrowserMixin
 from pyathina.app_notes import NotesMixin
+from pyathina.app_scaling import ScalingMixin
 
 
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
@@ -390,6 +384,7 @@ class MainWindow(
     ExportMixin,
     DataBrowserMixin,
     NotesMixin,
+    ScalingMixin,
     QMainWindow,
 ):
     """Compact experiment controller for independent image windows."""
@@ -1555,189 +1550,6 @@ class MainWindow(
             in self._linked_views
         )
 
-    def set_item_scaling(self, item_id: str) -> None:
-        item = self.experiment.get(item_id)
-        if item is None or item.kind == "backup":
-            return
-        # 4D data: all four axes (the chunk axis t too).
-        dataset = item.full_stack if item.full_stack is not None else item.profile
-        if dataset is None:
-            return
-        dialog = DatasetScalingDialog(dataset, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        ranges, labels, units = dialog.scaling()
-        if item.full_stack is not None:
-            scaled_stack = item.full_stack.with_linear_axis_ranges(
-                x_range=ranges["x"],
-                y_range=ranges["y"],
-                z_range=ranges["z"],
-                axis_labels=labels,
-                axis_units=units,
-                t_range=ranges.get("t"),
-            )
-            self._record_image_operation(
-                scaled_stack,
-                item,
-                "set_dataset_scaling",
-                function_name="with_linear_axis_ranges",
-                axis_ranges={axis: values for axis, values in ranges.items() if values is not None},
-                axis_labels=labels,
-                axis_units=units,
-                # Shown mirrored along these since.
-                reversed_axes=reversed_axes(item.full_stack, scaled_stack),
-            )
-            # The drawing and the marks stay on their pixels.
-            old_xy = self._stack_xy_values(item.full_stack)
-            new_xy = self._stack_xy_values(scaled_stack)
-            self._drawing_to_new_axes(item.item_id, scaled_stack, old_xy, new_xy)
-            item = self.experiment.update_stack(
-                item.item_id,
-                scaled_stack,
-                update_name=False,
-                whole=True,
-            )
-            self._windows_to_new_axes(item, old_xy, new_xy)
-            self._forget_drawing_undo(item.item_id)
-            # The open profiles follow when the Data Browser is refreshed.
-        else:
-            assert item.profile is not None
-            profile = item.profile.copy(deep=True)
-            axis = profile.dims[0]
-            size = int(profile.sizes[axis])
-            if ranges[axis] is None:  # not edited: its points stay
-                values = np.asarray(profile[axis].values)
-            else:
-                # One point: its start.
-                values = np.linspace(*ranges[axis], size, dtype=np.float64)
-            coord_attrs = (
-                dict(profile.coords[axis].attrs)
-                if axis in profile.coords
-                else {}
-            )
-            label = labels[axis].strip()
-            if label:
-                coord_attrs["long_name"] = label
-            else:
-                coord_attrs.pop("long_name", None)
-            coord_attrs["units"] = units[axis].strip()
-            profile = profile.assign_coords(
-                {
-                    axis: xr.DataArray(
-                        values,
-                        dims=(axis,),
-                        attrs=coord_attrs,
-                    )
-                }
-            )
-            attrs = append_operation_name(
-                dict(profile.attrs),
-                "set_dataset_scaling",
-            )
-            metadata = get_analysis_metadata(profile)
-            x_label = self._profile_axis_label(profile)
-            if metadata is not None:
-                metadata.setdefault("result", {})["x_label"] = x_label
-                attrs[ANALYSIS_METADATA_KEY] = metadata
-            profile.attrs = attrs
-            item.profile = profile
-            for viewer in self._saved_profile_viewers_for_item(item.item_id):
-                viewer.set_profile(
-                    profile.coords[axis].values,
-                    profile.values,
-                    x_label=x_label,
-                    x_unit=self._profile_x_unit(profile),
-                )
-            self._refresh_added_curves(item)
-            self._refresh_data_editor(item)
-            self._refresh_profile_overviews({item.item_id})
-        self._refresh_browser(select_id=item.item_id)
-        notes = "".join(map(self._unlike_curves_note, self._graphs_with_curves_of(item.item_id)))
-        self.statusBar().showMessage(f"Updated scaling for {item.name}{notes}")
-
-    def _drawing_to_new_axes(self, item_id: str, stack: ImageStack, old_xy, new_xy) -> None:
-        """The x and y values of an image change from ``old_xy`` to
-        ``new_xy`` (same pixels): the drawing and the marks in ``stack``'s
-        metadata, and its saved profiles' geometry, stay on their pixels."""
-        moved = rescaled_drawing(
-            stack.data_array.attrs,
-            old_xy,
-            new_xy,
-            mark_units(stack.axis_units("x"), stack.axis_units("y")),
-        )
-        if moved is not None:
-            stack.data_array.attrs = moved
-        self._rescale_saved_geometry(
-            item_id,
-            old_xy,
-            new_xy,
-            {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-        )
-
-    def _windows_to_new_axes(self, item: ExperimentItem, old_xy, new_xy) -> None:
-        """After _drawing_to_new_axes, with the new stack stored: every
-        window of the image shows it, with what it holds on the same pixels."""
-        windows = self._stack_displays_for_item(item.item_id)
-        zoomed = [window.viewer.zoomed_area() for window in windows]
-        self._refresh_views_of_item(item)  # every window of the image
-        for window, area in zip(windows, zoomed):
-            window.rescale_measurement(old_xy, new_xy)  # Measure too
-            window.rescale_own_drawing(old_xy, new_xy)  # a second window's
-            window.rescale_selections(old_xy, new_xy, area)
-        self._rescale_xps_scale(item.item_id, old_xy, new_xy)
-
-    def _forget_drawing_undo(self, item_id: str) -> None:
-        """The pixels or layers of an image moved: no drawing undo step of
-        its windows crosses that (it would bring an object back at the old
-        place), as when the drawing shown changes."""
-        for window in self._stack_displays_for_item(item_id):
-            window.viewer.drawing_layer.forget_undo()
-
-    def _drawing_lost_its_place(self, item_id: str, attrs: dict | None) -> None:
-        """The pixels of an image move (turned, axes swapped, rows taken
-        out): text, shapes and marks would stay at their old places while
-        their features move. Of the drawing in ``attrs`` (the new image's)
-        and of the windows that draw apart, only the scale bars and color
-        wheels stay; a backup keeps the rest."""
-        if attrs is not None:
-            keep_drawing_keys(attrs)
-        self._forget_drawing_undo(item_id)
-        for window in self._stack_displays_for_item(item_id):
-            if window.own_drawing is not None:
-                window.use_own_drawing(
-                    [
-                        record
-                        for record in window.own_drawing
-                        if record.get("kind") in DRAWING_KEY_KINDS
-                    ]
-                )
-
-    def _rescale_saved_geometry(self, source_id: str, old_axes, new_axes, axis_units) -> None:
-        """Set scaling of an image: its saved profiles keep where they were
-        measured on its pixels (their marks stay with the image)."""
-        for other in self.experiment.items():
-            metadata = self._stored_analysis_metadata(other)
-            source = metadata.get("source") if metadata is not None else None
-            if not (
-                isinstance(source, dict)
-                and str(source.get("item_id", "")) == str(source_id)
-            ):
-                continue
-            geometry = rescaled_geometry(
-                metadata.get("geometry"), old_axes, new_axes, axis_units
-            )
-            if geometry is not None:
-                self._store_analysis_metadata(other, {**metadata, "geometry": geometry})
-
-    @staticmethod
-    def _profile_axis_label(profile: xr.DataArray) -> str:
-        """A profile's x label: the axis' name with its units (once)."""
-        axis = profile.dims[0]
-        attrs = profile.coords[axis].attrs if axis in profile.coords else {}
-        name = str(attrs.get("long_name") or attrs.get("standard_name") or axis)
-        units = str(attrs.get("units") or "").strip()
-        return f"{name} ({units})" if units and f"({units})" not in name else name
-
     def _create_backup(self, item_id: str) -> ExperimentItem:
         """The ``_undo`` backup of a dataset, with the drawing of each of its
         windows that draws apart (by display id): the backup's data keep
@@ -2667,11 +2479,6 @@ class MainWindow(
             )
             return
         cursor.toggle()
-
-    @staticmethod
-    def _stack_xy_values(stack: ImageStack) -> tuple[np.ndarray, np.ndarray]:
-        coords = stack.data_array.coords
-        return np.asarray(coords["x"].values), np.asarray(coords["y"].values)
 
     def bin_active_image(self) -> None:
         context = self._active_context(complex_ok=True)

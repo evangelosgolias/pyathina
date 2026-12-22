@@ -871,7 +871,7 @@ class LiveProfileTests(MainWindowTestCase):
             dict.fromkeys("xyz", ""),
             {"x": "µm", "y": "µm", "z": ""},
         )
-        with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
             self.window.set_item_scaling(item_id)
         np.testing.assert_array_equal(viewer.selection_mask(), mask)
         np.testing.assert_allclose(viewer.get_roi_bounds(), (1.3, 2.3, 1.4, 1.4))
@@ -891,7 +891,7 @@ class LiveProfileTests(MainWindowTestCase):
                 {"x": (0.0, 14.0), "y": (0.0, 9.0), "z": None},
                 dict.fromkeys("xyz", ""), dict.fromkeys("xyz", ""),
             )
-            with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
                 self.window.set_item_scaling(item_id)
 
         viewer.clear_line_profile_roi()

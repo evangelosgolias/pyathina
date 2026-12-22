@@ -2215,7 +2215,7 @@ class ImageWindowTests(MainWindowTestCase):
                 {"x": "x", "y": "y", "z": "layer"},
                 {"x": units, "y": units, "z": ""},
             )
-            with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
                 self.window.set_item_scaling(item_id)
 
         def view(display) -> list[float]:

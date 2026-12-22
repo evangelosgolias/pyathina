@@ -560,7 +560,7 @@ class SavedGraphWindowTests(MainWindowTestCase):
                 {"x": "x", "y": "y", "z": "layer"},
                 {"x": units, "y": units, "z": ""},
             )
-            with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
                 self.window.set_item_scaling(item_id)
 
         # 0.1 µm per pixel, y counted from below: y = 4 - 0.1 row.

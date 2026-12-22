@@ -171,7 +171,7 @@ class DroppedCurveTests(OtherUnitsCase):
                 exec=lambda: QDialog.DialogCode.Accepted,
                 scaling=lambda: ({"distance": None}, {"distance": "distance"}, {"distance": unit}),
             )
-            with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+            with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
                 self.window.set_item_scaling(um.item_id)
 
         set_unit("eV")

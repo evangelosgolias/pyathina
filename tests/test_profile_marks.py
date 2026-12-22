@@ -308,7 +308,7 @@ class ProfileMarkTests(MainWindowTestCase):
             {"x": "", "y": "", "z": ""},
             {"x": "um", "y": "um", "z": ""},
         )
-        with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
             self.window.set_item_scaling(self.source_id)
         geometry = get_analysis_metadata(self.window.experiment.get(box.item_id))["geometry"]
         np.testing.assert_allclose(geometry["physical"], [0.2, 0.3, 0.5, 0.4])

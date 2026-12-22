@@ -3599,7 +3599,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.workspace._update_preview()
         self.assertTrue(self.window.workspace.btn_scaling.isEnabled())
 
-        with patch("pyathina.app.DatasetScalingDialog") as dialog_class:
+        with patch("pyathina.app_scaling.DatasetScalingDialog") as dialog_class:
             dialog = dialog_class.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.scaling.return_value = (
@@ -3653,7 +3653,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.workspace._update_preview()
         self.assertTrue(self.window.workspace.btn_scaling.isEnabled())
 
-        with patch("pyathina.app.DatasetScalingDialog") as dialog_class:
+        with patch("pyathina.app_scaling.DatasetScalingDialog") as dialog_class:
             dialog = dialog_class.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.scaling.return_value = (

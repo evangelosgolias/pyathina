@@ -531,7 +531,7 @@ class FrameWindowTests(MainWindowTestCase):
             ({"x": (7.0, 0.0), "y": (5.0, 0.0)}, ["x", "y"], Frame(turn=180.0)),
         ):
             item = self.add(TAKEN, "scaled", FoVRot=0.0)
-            with patch("pyathina.app.DatasetScalingDialog") as dialog:
+            with patch("pyathina.app_scaling.DatasetScalingDialog") as dialog:
                 dialog.return_value.exec.return_value = 1
                 names = ("x", "y", "z")
                 dialog.return_value.scaling.return_value = (

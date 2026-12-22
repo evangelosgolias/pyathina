@@ -430,7 +430,7 @@ class MarkWindowTests(MainWindowTestCase):
             {"x": "", "y": "", "z": ""},
             {"x": "nm", "y": "nm", "z": ""},
         )
-        with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
             self.window.set_item_scaling(self.item_id)
         mark, kept = self.attrs()[MEASUREMENT_METADATA_KEY]
         self.assertEqual(mark["points"], [[2.0, 4.0], [8.0, 12.0]])

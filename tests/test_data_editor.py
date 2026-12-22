@@ -314,7 +314,7 @@ class DataEditorTests(MainWindowTestCase):
         self.assertEqual(self.headers(editor), ["0 (100)", "1 (102)", "2 (104)"])
         # Data > Set scaling, and the energy calibration.
         ranges = {"energy": (10.0, 12.0)}
-        with patch("pyathina.app.DatasetScalingDialog") as dialog:
+        with patch("pyathina.app_scaling.DatasetScalingDialog") as dialog:
             dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
             dialog.return_value.scaling.return_value = (ranges, {"energy": "E"}, {"energy": "eV"})
             self.window.set_item_scaling(spectrum.item_id)
