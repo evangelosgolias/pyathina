@@ -194,11 +194,14 @@ class SavedGraphsMixin:
         if not records:
             add_menu_entry(menu, "None").setEnabled(False)
             return
-        for record in records:
+        items = [self.experiment.get(str(record["item_id"])) for record in records]
+        items = [item if item is not None and item.stack is not None else None for item in items]
+        datasets = self.experiment.list_names(
+            items, [item.name if item is not None else "dataset removed" for item in items]
+        )
+        for record, item, dataset in zip(records, items, datasets):
             name = graphs.clean_name(record["name"])
-            item = self.experiment.get(str(record["item_id"]))
-            available = item is not None and item.stack is not None
-            dataset = item.name if available else "dataset removed"
+            available = item is not None
             action = add_menu_entry(menu, f"{name}  ({dataset})")
             action.setEnabled(available)
             action.triggered.connect(

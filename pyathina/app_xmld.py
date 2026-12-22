@@ -296,14 +296,14 @@ class XMLDFitMixin:
             )
             labels = []
             label_to_fit_id = {}
-            for candidate_id in candidate_ids:
+            sources = [fits[candidate_id]["operation"].get("source") for candidate_id in candidate_ids]
+            sources = [source if isinstance(source, dict) else {} for source in sources]
+            source_names = self.experiment.list_names(
+                (self.experiment.get(str(source.get("item_id", ""))) for source in sources),
+                [source.get("name", "XMLD dataset") for source in sources],
+            )
+            for candidate_id, source_name in zip(candidate_ids, source_names):
                 operation = fits[candidate_id]["operation"]
-                source = operation.get("source", {})
-                source_name = (
-                    str(source.get("name", "XMLD dataset"))
-                    if isinstance(source, dict)
-                    else "XMLD dataset"
-                )
                 label = (
                     f"{source_name} | fit {candidate_id[:8]} | "
                     f"{operation.get('fit_function', '')}"
@@ -510,9 +510,11 @@ class XMLDFitMixin:
             values = cursor.values()
             if "x" not in values:
                 return
+            # In the stack as it was fitted: cropped or rescaled since, it
+            # has other pixels there.
             window.show_pixel(
-                source.stack.coord_to_nearest_index("y", values["y"]),
-                source.stack.coord_to_nearest_index("x", values["x"]),
+                window.source.coord_to_nearest_index("y", values["y"]),
+                window.source.coord_to_nearest_index("x", values["x"]),
             )
 
         window.connections = [

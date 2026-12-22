@@ -1251,6 +1251,34 @@ class DriftCorrectionTests(MainWindowTestCase):
             0.2 * np.abs(other[2] - other[0])[inner[1:]].mean(),
         )
 
+    def test_saved_drift_says_that_layers_are_paired_by_number(self) -> None:
+        # A partner scanned from high to low energy: layer 0 takes the
+        # correction of layer 0 as before, and the status bar says so.
+        data, _moved = self._drifting_stack()
+        energies = 700.0 + np.arange(len(data))
+
+        def scan(name: str, values) -> str:
+            array = ImageStack(data, name=name).data_array.assign_coords(
+                z=("z", values, {"long_name": "Photon energy", "units": "eV"})
+            )
+            return self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name=name))
+
+        source_id = scan("cp", energies)
+        self._correct_drift(source_id)
+        results = []
+        for name, values, said in (("up", energies, False), ("down", energies[::-1], True)):
+            target_id = scan(name, values)
+            self.window.display_experiment_item(target_id)
+            self.window._set_active_window(target_id)
+            self.window.workspace.reveal_node("dataset", source_id)
+            self.app.processEvents()
+            self.window.processing.btn_apply_saved_drift.click()
+            message = self.window.statusBar().currentMessage()
+            self.assertIn("Applied saved drift corrections", message)
+            self.assertEqual("layers were paired by number" in message, said, message)
+            results.append(self.window.experiment.get(target_id).stack.data)
+        np.testing.assert_array_equal(*results)
+
     def _finish_alignment(self, item_id: str, result) -> None:
         """A drift correction of the dataset ending with ``result``."""
         self.window._alignment_target_id = item_id

@@ -27,9 +27,10 @@ Work through it in this order:
    of w1, the active one), or over the whole image; drag or redraw the
    area, or change w1 or w2, and the results follow. Select the two
    datasets in the Data Browser before opening the window to start with
-   them. **Match w2 to w1** scales and shifts w2 so its levels at the pre-
-   and post-edge points are those of w1: it removes a different I₀ or gain
-   of the two helicities.
+   them; else w1 is the image in front and w2 another stack of its size,
+   one of the same folder first. **Match w2 to w1** scales and shifts w2
+   so its levels at the pre- and post-edge points are those of w1: it
+   removes a different I₀ or gain of the two helicities.
 2. **Edge.** The edge and the element are guessed from the energy range
    (again when spectra of another range come in),
    and n\ :sub:`h` from the element: ▾ lists the metal (Fe 3.39, Co 2.49

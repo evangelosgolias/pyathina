@@ -57,6 +57,7 @@ class StackChoice:
     item_id: str
     name: str
     shape: tuple[int, int, int]
+    label: str = ""  # what the list shows, the name else
 
 
 @dataclass
@@ -132,7 +133,7 @@ class FitMapsDialog(QDialog):
         for stack in self._stacks:
             layers, rows, columns = stack.shape
             self.cmb_stack.addItem(
-                f"{stack.name} ({layers} energies × {columns} × {rows})", stack.item_id
+                f"{stack.label or stack.name} ({layers} energies × {columns} × {rows})", stack.item_id
             )
         index = self.cmb_stack.findData(current) if current is not None else -1
         self.cmb_stack.setCurrentIndex(max(index, 0))
@@ -214,7 +215,6 @@ class FitMapsDialog(QDialog):
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.btn_fit = self.buttons.addButton("Fit all", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.btn_fit.setDefault(True)
         self.btn_try = self.buttons.addButton(
             f"Try {TRIAL_PIXELS} pixels", QDialogButtonBox.ButtonRole.ActionRole
         )
@@ -232,6 +232,9 @@ class FitMapsDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(self.lbl_estimate)
         layout.addWidget(self.buttons)
+        # In the dialog now: set before, Qt made Cancel the default, and
+        # Return closed the dialog with nothing done.
+        self.btn_fit.setDefault(True)
 
         self.cmb_stack.currentIndexChanged.connect(self._stack_changed)
         self.cmb_binning.currentIndexChanged.connect(self._changed)

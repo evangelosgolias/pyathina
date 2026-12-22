@@ -2,7 +2,8 @@ Hotkeys and shortcuts
 =====================
 
 Most commands have a single-key shortcut. They act on the front image window
-or the Data Browser selection, and never while you type in a field.
+or the Data Browser selection, and never while you type in a field, a table
+or a list (other than the Data Browser's), or have a menu open.
 
 .. figure:: ../_static/manual/shortcuts.png
    :alt: The keyboard shortcut list.

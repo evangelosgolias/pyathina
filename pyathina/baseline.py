@@ -27,6 +27,7 @@ from scipy.special import wofz
 from pyathina.energy_calibration import ev_per_unit
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
+from pyathina.kept_curve import KeepsItsCurve
 from pyathina.models import fit_unit
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
@@ -711,7 +712,7 @@ def automatic_fit_baseline(
     return baseline, fit_details
 
 
-class BaselineSubtractionWindow(QMainWindow):
+class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
     """Interactive one-dimensional baseline subtraction tool."""
 
     result_ready = pyqtSignal(object, object, str, object)
@@ -838,6 +839,7 @@ class BaselineSubtractionWindow(QMainWindow):
         source.setWordWrap(True)
         set_label_role(source, "hint")
         layout.addWidget(source)
+        layout.addWidget(self._build_changed_note())
 
         self.mode_tabs = QTabWidget()
         self.mode_tabs.setDocumentMode(True)
@@ -2004,6 +2006,9 @@ class BaselineSubtractionWindow(QMainWindow):
         self._place_region(self.subrange_region, self._initial_region())
         self._fit_context_changed()
 
+    def _for_the_new_values(self) -> str:
+        return "For its new values, open Baseline on it again."
+
     def _baseline_details(self, output: str) -> dict:
         mask_regions = [
             list(self._region_values(region))
@@ -2015,6 +2020,7 @@ class BaselineSubtractionWindow(QMainWindow):
             subrange = list(self._region_values(self.subrange_region))
         return {
             "operation": "baseline_subtraction",
+            **self._values_record(),
             "mode": self._current_mode(),
             "method": self._selected_method_name(),
             "polynomial_degree": int(self.spin_degree.value()),

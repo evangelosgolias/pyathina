@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 
 import numpy as np
@@ -25,6 +26,7 @@ from pyathina.image_operations import (
     select_stack_layers,
 )
 from pyathina.models import ImageStack
+from pyathina.qt_signals import signals_blocked
 from pyathina.viewer import (
     FiniteLevelsImageItem,
     _coord_edges,
@@ -108,12 +110,15 @@ class FFTFilterWindow(QMainWindow):
         stack: ImageStack,
         *,
         initial_layer: int = 0,
+        stack_provider: Callable[[], ImageStack | None] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.item_id = str(item_id)
         self.stack = stack
+        # The dataset's values as they are now: Apply and Save take them.
+        self._stack_provider = stack_provider
         self.current_layer = max(
             0,
             min(int(initial_layer), stack.n_images - 1),
@@ -152,13 +157,13 @@ class FFTFilterWindow(QMainWindow):
             tooltip="Save the filtered image to the Data Browser",
         )
         self.btn_save.setEnabled(False)
-        layer_field = captioned(self.spin_layer, "Layer")
-        layer_field.setVisible(stack.n_images > 1)
+        self.layer_field = captioned(self.spin_layer, "Layer")
+        self.layer_field.setVisible(stack.n_images > 1)
         self.toolbar = Toolbar()
         self.toolbar.add_group(
             captioned(self.cmb_effect, "Mask"),
             captioned(self.cmb_tool, "Shape"),
-            layer_field,
+            self.layer_field,
         )
         self.toolbar.add_group(self.btn_undo, self.btn_clear)
         self.toolbar.add_end(self.btn_apply, self.btn_save)
@@ -343,6 +348,29 @@ class FFTFilterWindow(QMainWindow):
         self.btn_save.setEnabled(False)
         self._update_frequency_display()
 
+
+    def _show_stack(self, stack: ImageStack) -> bool:
+        """Go on with the dataset's values as they are now. The mask stays
+        with its frequencies; False when these changed: it is to be drawn
+        again."""
+        shapes = list(self._shapes)
+        frequencies = self._frequency_x, self._frequency_y
+        self.stack = stack
+        self.current_layer = min(self.current_layer, stack.n_images - 1)
+        with signals_blocked(self.spin_layer):
+            self.spin_layer.setRange(0, max(0, stack.n_images - 1))
+            self.spin_layer.setValue(self.current_layer)
+        self.layer_field.setVisible(stack.n_images > 1)
+        self._load_layer()
+        if not (
+            np.array_equal(frequencies[0], self._frequency_x)
+            and np.array_equal(frequencies[1], self._frequency_y)
+        ):
+            return not shapes
+        for shape in shapes:
+            self._add_shape(shape)
+        self._update_frequency_display()
+        return True
 
     def set_layer(self, layer: int) -> None:
         self.current_layer = int(layer)
@@ -562,7 +590,22 @@ class FFTFilterWindow(QMainWindow):
             x0, y0 = x1, y1
         return inside
 
-    def apply_filtering(self) -> np.ndarray:
+    def apply_filtering(self) -> np.ndarray | None:
+        """Filter the layer, with the dataset's values as they are now
+        (processed since the window opened, it was filtered as it had been);
+        None, and why in the status line, when that cannot be done."""
+        try:
+            present = self._stack_provider() if self._stack_provider is not None else None
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return None
+        changed = present is not None and present is not self.stack  # None: no longer there
+        if changed and not self._show_stack(present):
+            self.status.setText(
+                "The dataset changed, its size or axes too: its current data are shown. "
+                "Draw the mask again."
+            )
+            return None
         self._rebuild_mask()
         filtered_spectrum = self._spectrum * self._allowed_mask
         reconstructed = np.fft.ifft2(
@@ -574,14 +617,15 @@ class FFTFilterWindow(QMainWindow):
         self.btn_save.setEnabled(True)
         retained = 100.0 * float(np.mean(self._allowed_mask))
         self.status.setText(
-            f"Filtering preview applied. {retained:.2f}% of Fourier "
+            ("The dataset changed: its current data are filtered. " if changed else "")
+            + f"Filtering preview applied. {retained:.2f}% of Fourier "
             "components are retained."
         )
         return self._filtered_image
 
     def save_image(self) -> None:
-        if self._filtered_image is None:
-            self.apply_filtering()
+        if self.apply_filtering() is None:  # again: the dataset may have changed since
+            return
         result = filtered_image_stack(
             self.stack,
             self.current_layer,

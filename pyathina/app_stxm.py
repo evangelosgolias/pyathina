@@ -27,12 +27,13 @@ class STXMMixin:
 
     def _stxm_dataset_choices(self) -> list[tuple[str, str]]:
         """Datasets that can give I₀: images, stacks and saved spectra."""
-        return [
-            (item.name, item.item_id)
+        items = [
+            item
             for item in self.experiment.items()
             if (item.is_image and item.stack is not None and not item.is_4d)
             or item.profile is not None
         ]
+        return list(zip(self.experiment.list_names(items), (item.item_id for item in items)))
 
     def _stxm_i0_from_dataset(self, target: ExperimentItem) -> tuple[np.ndarray, dict]:
         reference = self.experiment.get(self.processing.stxm_i0_dataset_id())

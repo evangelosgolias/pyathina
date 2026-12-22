@@ -234,6 +234,8 @@ class DataBrowserMixin:
             self.active_window_id,
         ):
             self._refresh_browser(select_id=item.item_id)
+        else:
+            self._refresh_dataset_lists()
         self._schedule_modified_marker()
         rename_text = (
             f" and renamed it to {item.name}"
@@ -702,7 +704,7 @@ class DataBrowserMixin:
             self._remove_items_now(to_delete + backups)
 
         def names(kept: list) -> str:
-            return ", ".join(item.name for item in kept[:5]) + ("…" if len(kept) > 5 else "")
+            return ", ".join(self.experiment.list_names(kept)[:5]) + ("…" if len(kept) > 5 else "")
 
         with_backups = f" with {len(backups)} backup(s)" if backups else ""
         message = f"Cleanup: deleted {len(to_delete)} dataset(s){with_backups}, {freed_mb:.1f} MB."

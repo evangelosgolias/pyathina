@@ -429,6 +429,38 @@ class DialogTests(unittest.TestCase):
             self.assertEqual(z_units.text(), "")
             self.assertEqual([entry["path"] for entry in dialog.profile()["metadata"]], ["/current"])
 
+    def test_the_preview_says_which_axes_load_numbers(self) -> None:
+        # Positions for every pixel, or written as text, counted as enough
+        # values in the preview; Load numbered the axis (2026-12-22).
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        x = 5.0 + 0.5 * np.arange(6)
+        axes = {
+            "list": (x, True), "column": (x[:, None], True), "longer": (np.append(x, 9.0), True),
+            "short": (x[:4], False), "map": (np.broadcast_to(x, (4, 6)), False),
+            "text": (np.array([f"{value} um" for value in x], dtype="S8"), False),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scan.h5"
+            with h5py.File(path, "w") as h5:
+                h5["images"] = np.zeros((3, 4, 6))
+                for name, (values, _used) in axes.items():
+                    h5[name] = values
+            dialog = HDF5ImportProfileDialog(path)
+            self.addCleanup(dispose, dialog)
+            dialog.profile_name.setText("scan")
+            dialog.data_path.setText("/images")
+            for name, (_values, used) in axes.items():
+                with self.subTest(name):
+                    dialog.axis_fields["x"][0].setText(f"/{name}")
+                    dialog._update_preview()
+                    line, = (
+                        line for line in dialog.preview.toPlainText().splitlines() if line.startswith("x axis")
+                    )
+                    self.assertEqual("numbered instead" not in line, used, line)
+                    loaded = load_stack_from_h5(path, import_profile=dialog.profile())
+                    np.testing.assert_allclose(loaded.x_coords, x if used else np.arange(6.0))
+
     def test_clear_active_resets_preset_and_preview_follows_edits(self) -> None:
         from PyQt6.QtTest import QTest
 

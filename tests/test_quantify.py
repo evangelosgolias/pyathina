@@ -175,6 +175,30 @@ class QuantifyTests(unittest.TestCase):
         populations[0].sigma = 1.0
         self.assertAlmostEqual(qt.atomic_percent(populations).elements["satellite"], 100.0)
 
+    def test_one_level_in_several_fits_is_pointed_out(self) -> None:
+        # Iron counted from two fits of Fe 2p was twice what it is, without a
+        # word (2026-12-22). Two chemical states in one fit are no such case.
+        def fit(key: str, name: str, *components) -> list[qt.Population]:
+            populations = qt.populations_from_model(model_of(*components), name, photon_energy=900.0)
+            for population in populations:
+                population.fit = key
+            return populations
+
+        oxygen = fit("o", "O1s", self.lattice, self.hydroxide)
+        self.assertEqual(qt.atomic_percent(oxygen + fit("a", "Fe2p", self.fe)).warnings, [])
+        iron = fit("a", "Fe2p", self.fe) + fit("b", "Fe2p", self.fe)  # two folders, one name
+        self.assertEqual(
+            qt.atomic_percent(oxygen + iron).warnings,
+            ["Fe 2p is counted from 2 fits (Fe2p, Fe2p): leave all but one out."],
+        )
+        iron[1].include = False
+        self.assertEqual(qt.atomic_percent(oxygen + iron).warnings, [])
+        many = [population for n in range(5) for population in fit(str(n), f"S{n}", self.fe)]
+        self.assertEqual(
+            qt.atomic_percent(many).warnings,
+            ["Fe 2p is counted from 5 fits (S0, S1, S2 and 2 more): leave all but one out."],
+        )
+
     def test_an_element_alone_is_exactly_100_percent(self) -> None:
         # 100 · a / a is 99.99999999999999 for some amounts, such as 762.282
         # (GitLab's x86-64 runners fitted one for Au 4f): the fraction first.

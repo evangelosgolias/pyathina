@@ -111,6 +111,9 @@ class CleanupExperimentDialog(QDialog):
         self.btn_untick_all = QPushButton("Untick all")
         for button in (self.btn_tick_all, self.btn_untick_all):
             set_button_role(button, "neutral", padding="3px 12px")
+            # Return pressed the first of them: it ticked again what was
+            # unticked to be kept.
+            button.setAutoDefault(False)
             tick_row.addWidget(button)
         tick_row.addStretch(1)
         self.chk_force = QCheckBox("Force delete displayed datasets")
@@ -138,6 +141,7 @@ class CleanupExperimentDialog(QDialog):
         layout.addWidget(self.chk_force)
         layout.addWidget(hint)
         layout.addLayout(buttons)
+        self.btn_proceed.setDefault(True)  # it asks before it deletes
         self.btn_tick_all.clicked.connect(lambda: self._set_all(Qt.CheckState.Checked))
         self.btn_untick_all.clicked.connect(lambda: self._set_all(Qt.CheckState.Unchecked))
         self.btn_proceed.clicked.connect(self.accept)

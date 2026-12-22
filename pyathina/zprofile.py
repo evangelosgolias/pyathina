@@ -177,9 +177,12 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     operation_result_requested = pyqtSignal(object, object, str, object)
     profiles_dropped = pyqtSignal(object)
 
+    # The title says what the curve is of the area; None: not known.
+    _TITLES = {None: "Z profile", "mean": "Z profile (mean)", "sum": "Z profile (sum)"}
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Z profile (summed ROI intensity)")
+        self.setWindowTitle(self._TITLES[None])
         self.resize(900, 560)
 
         self._raw_x = np.array([], dtype=np.float64)
@@ -866,6 +869,8 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._export_column_name = str(export_column_name)
         self._source_name = str(source_name or stack_name)
         self._analysis_metadata = analysis_metadata
+        statistic = ((analysis_metadata or {}).get("parameters") or {}).get("statistic")
+        self.setWindowTitle(self._TITLES.get(statistic, self._TITLES[None]))
         self.btn_save_profile.setEnabled(self._y.size > 0)
         self.plot_widget.setLabel("bottom", self._x_label)
         self._refresh_scale_hint()
@@ -1046,9 +1051,10 @@ class TProfileWindow(ZProfileWindow):
     profile was dropped on the graph.
     """
 
+    _TITLES = {None: "t profile"}
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("t profile")
         for widget in (
             self.btn_parameter_menu,
             self.chk_compare_profile,

@@ -143,7 +143,6 @@ class MomentMapsDialog(QDialog):
         self.btn_make = self.buttons.addButton(
             "Make maps", QDialogButtonBox.ButtonRole.AcceptRole
         )
-        self.btn_make.setDefault(True)
         self.buttons.accepted.connect(self._accept)
         self.buttons.rejected.connect(self.reject)
 
@@ -153,6 +152,9 @@ class MomentMapsDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(where)
         layout.addWidget(self.buttons)
+        # In the dialog now: set before, Qt made Cancel the default, and
+        # Return closed the dialog with nothing done.
+        self.btn_make.setDefault(True)
         self._update_ok()
 
     def _update_ok(self) -> None:

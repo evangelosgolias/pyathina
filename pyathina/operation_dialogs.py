@@ -929,11 +929,12 @@ class DomainSegmentationDialog(QDialog):
 class CombineChunksDialog(QDialog):
     """Name and chunk axis of 3D stacks combined into a 4D dataset."""
 
-    def __init__(self, names: list[str], parent=None) -> None:
+    def __init__(self, names: list[str], parent=None, *, shown: list[str] | None = None) -> None:
+        """``shown``: what the dialog calls the stacks, their ``names`` else."""
         super().__init__(parent)
         self.setWindowTitle("Combine into 4D")
         layout = QVBoxLayout(self)
-        shown = ", ".join(names[:6]) + ("…" if len(names) > 6 else "")
+        shown = ", ".join((shown or names)[:6]) + ("…" if len(names) > 6 else "")
         intro = QLabel(
             f"{len(names)} stacks become the chunks of one 4D dataset, in "
             f"this order: {shown}."
@@ -987,7 +988,9 @@ class XMCDSourceDialog(QDialog):
         *,
         title: str,
         parent=None,
+        names: list[str] | None = None,
     ) -> None:
+        """``names``: what the lists show for ``items``, their own names else."""
         super().__init__(parent)
         if len(items) != 2:
             raise ValueError("Exactly two datasets are required.")
@@ -996,9 +999,9 @@ class XMCDSourceDialog(QDialog):
         form = QFormLayout()
         self.cmb_w1 = QComboBox()
         self.cmb_w2 = QComboBox()
-        for item in items:
-            self.cmb_w1.addItem(item.name, userData=item.item_id)
-            self.cmb_w2.addItem(item.name, userData=item.item_id)
+        for item, name in zip(items, names or [item.name for item in items]):
+            self.cmb_w1.addItem(name, userData=item.item_id)
+            self.cmb_w2.addItem(name, userData=item.item_id)
         self.cmb_w1.setCurrentIndex(0)
         self.cmb_w2.setCurrentIndex(1)
         form.addRow("w1", self.cmb_w1)

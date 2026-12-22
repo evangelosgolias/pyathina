@@ -437,7 +437,7 @@ class ComplexDataMixin:
                     self, title, f"{item.name} already holds complex values."
                 )
                 return None
-        dialog = CombineComplexDialog(items, self)
+        dialog = CombineComplexDialog(items, self, names=self.experiment.list_names(items))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
         first_id, second_id = dialog.item_ids()

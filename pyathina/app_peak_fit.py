@@ -219,6 +219,9 @@ class PeakFitMixin:
             (window.dataset_id, x.copy()) if isinstance(target, ZProfileWindow) else None
         )
         window.follow_dataset_axis(self._dataset_axis_shift)
+        window.watch_dataset(
+            self._change_watch(self._curve_dataset_id(target), calibrated_along=True)
+        )
         window.spectrum_source = self._set_spectrum
         window.set_sets(self._spectrum_sets())
         window.closed.connect(self._remove_peak_fit_window)
@@ -311,6 +314,7 @@ class PeakFitMixin:
             x_label=str(result.get("x_label") or self._profile_axis_label(profile)),
             y_label=str(result.get("y_label") or "Signal"),
             photon_energy=self._photon_energy_in(metadata, profile.attrs),
+            changed=self._change_watch(item.item_id, calibrated_along=True),
         )
 
     # -------------------------------------------------------- photon energy
@@ -373,8 +377,11 @@ class PeakFitMixin:
 
     def _quantify_fits(self) -> list[FitEntry]:
         """The fit of every open Peak fitting window that has one, then
-        every fit saved in the experiment that is not one of them."""
+        every fit saved in the experiment that is not one of them. A fit
+        saved more than once from its window (with another background, say)
+        is the one saved last: each of them counted."""
         entries: list[FitEntry] = []
+        items: list[ExperimentItem | None] = []  # the dataset of each entry
         shown: list[tuple[str, dict]] = []
         for window in list(self.peak_fit_windows):
             result = window.result
@@ -389,13 +396,22 @@ class PeakFitMixin:
                     fit_id=window.fit_key(),
                 )
             )
+            items.append(self.experiment.get(str(window.dataset_id or "")))
             shown.append((window.source_name, pf.model_to_record(result.model)))
         open_ids = {entry.fit_id for entry in entries}
-        for item in self.experiment.items():
-            record = saved_fit_record(item)
-            if record is None:
-                continue
+        saved = [
+            (item, record) for item in self.experiment.items()
+            if (record := saved_fit_record(item)) is not None
+        ]
+        last: dict[str, tuple[str, int]] = {}  # by fit id: when it was saved last, and its place
+        for place, (_item, record) in enumerate(saved):
+            fit_id = str(record.get("fit_id") or "")
+            saved_at = (str(record.get("created_utc") or ""), place)
+            last[fit_id] = max(last.get(fit_id, saved_at), saved_at)
+        for place, (item, record) in enumerate(saved):
             fit_id = str(record.get("fit_id") or "")  # none in older records
+            if fit_id and last[fit_id][1] != place:
+                continue
             if fit_id in open_ids or any(
                 record.get("source") == source and _same(record["model"], model)
                 for source, model in shown
@@ -418,6 +434,11 @@ class PeakFitMixin:
                     fit_id=fit_id,
                 )
             )
+            items.append(item)
+        for entry, name in zip(
+            entries, self.experiment.list_names(items, [entry.name for entry in entries])
+        ):
+            entry.name = name
         return entries
 
     # ------------------------------------------------------------ calibrate
@@ -877,7 +898,7 @@ class PeakFitMixin:
     def _fit_map_stacks(self, window: PeakFitWindow, model: pf.FitModel) -> list[StackChoice]:
         """The image stacks with at least three energies in the fit range."""
         low, high = sorted(float(v) for v in model.fit_range)
-        stacks = []
+        stacks: list[tuple[ExperimentItem, tuple[int, ...]]] = []
         for item in self.experiment.items():
             if not item.is_image or item.kind == "backup":
                 continue
@@ -887,8 +908,12 @@ class PeakFitMixin:
             x = self._fit_map_energies(window, item)
             if np.count_nonzero((x >= low) & (x <= high)) < 3:
                 continue
-            stacks.append(StackChoice(item.item_id, item.name, shape))
-        return stacks
+            stacks.append((item, shape))
+        labels = self.experiment.list_names(item for item, _shape in stacks)
+        return [
+            StackChoice(item.item_id, item.name, shape, label)
+            for (item, shape), label in zip(stacks, labels)
+        ]
 
     def open_fit_maps(self, window: PeakFitWindow) -> None:
         """Fit maps: the window's model in every pixel of an energy stack;

@@ -379,6 +379,35 @@ class AppTests(MainWindowTestCase):
         quantify.refresh_fits()
         self.assertEqual(len(quantify.fits), 2)
 
+    def test_a_fit_saved_twice_counts_once_when_its_window_is_closed(self) -> None:
+        # Fitted again with another background and saved again, gold counted
+        # twice as soon as the fit's window was closed (2026-12-22).
+        item = self.au4f_profile()
+        self.window.display_experiment_item(item.item_id)
+        self.app.processEvents()
+        self.window.open_peak_fit(self.window.saved_profile_windows[item.item_id], "saved")
+        fit_window = self.window.peak_fit_windows[0]
+        fit_window.add_element_line("Au", "4f").splitting.value = 3.67
+        fit_window.run_fit()
+        fit_window.save_fit()
+        fit_window.model.background = "linear"
+        fit_window.run_fit()
+        fit_window.save_fit()
+        self.window.open_quantify()
+        quantify = self.window.quantify_window
+        amount = quantify.quantification.rows[0].amount
+        fit_window.close()
+        self.app.processEvents()
+        # The one saved last, as the window had it.
+        self.assertEqual([entry.name for entry in quantify.fits], ["Au4f_fit_0"])
+        self.assertAlmostEqual(quantify.quantification.rows[0].amount, amount)
+        self.assertEqual(quantify.quantification.warnings, [])
+        # That one removed: the fit saved before it.
+        last = next(i for i in self.window.experiment.items() if i.name == "Au4f_fit_0")
+        self.window._remove_items_now([last])
+        self.window._refresh_browser()
+        self.assertEqual([entry.name for entry in quantify.fits], ["Au4f_fit"])
+
     def test_typed_values_stay_when_the_window_of_a_fit_is_closed(self) -> None:
         item = self.au4f_profile()
         self.window.display_experiment_item(item.item_id)

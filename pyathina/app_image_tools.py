@@ -7,11 +7,13 @@ methods from :class:`ImageToolsMixin`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from copy import deepcopy
 
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina import complex_data
 from pyathina.analysis import source_metadata
 from pyathina.angle_histogram import AngleHistogramWindow
 from pyathina.colormaps import gradient_colormap
@@ -52,6 +54,41 @@ class ImageToolsMixin:
             if item is not None and item.is_image and item.kind != "backup":
                 return item
         return None
+
+    def _present_values(self, item: ExperimentItem, display=None) -> Callable[[], ImageStack | None]:
+        """For a tool window that stays open: what it works on (the chunk,
+        and of complex data the part, that it is opened on) with the values
+        the dataset has when it asks: the same stack until they are others.
+        None once the dataset is gone; ValueError when it no longer holds
+        anything of the kind."""
+        item_id = item.item_id
+        chunk = item.current_chunk if item.is_4d else None
+        part = self._shown_part(item, display)
+        made_of, values = item.full_stack, self._values_stack(item, display)
+
+        def present() -> ImageStack | None:
+            nonlocal made_of, values
+            source = self.experiment.get(item_id)
+            stack = source.full_stack if source is not None else None
+            if stack is None:
+                return None
+            if stack is not made_of:
+                if (
+                    stack.is_empty
+                    or stack.is_4d != (chunk is not None)
+                    or (stack.is_4d and chunk >= stack.n_chunks)
+                    or complex_data.is_complex(stack.data) != (part is not None)
+                ):
+                    raise ValueError(
+                        f"{source.name} is no longer the kind of data this window was opened on "
+                        "(pixels, chunks, complex values): open it on the dataset again."
+                    )
+                made_of = stack
+                stack = stack if chunk is None else stack.chunk(chunk)
+                values = stack if part is None else part.stack(stack)
+            return values
+
+        return present
 
     def open_spectral_pca(self) -> None:
         """Open spectral analysis on a snapshot of the target stack."""
@@ -131,11 +168,13 @@ class ImageToolsMixin:
             return
         _item, display = self._target_for_id(item.item_id)
         initial_layer = display.current_index if display is not None else 0
+        present = self._present_values(item, display)
         try:
             window = PCABackgroundWindow(
                 item.item_id,
-                item.stack,
+                present(),
                 initial_layer=initial_layer,
+                stack_provider=present,
                 parent=self,
             )
         except (ValueError, np.linalg.LinAlgError) as exc:
@@ -237,23 +276,26 @@ class ImageToolsMixin:
         _item, display = self._target_for_id(item.item_id)
         initial_layer = display.current_index if display is not None else 0
         # Complex data: the part its window shows.
+        present = self._present_values(item, display)
         window = ParticleAnalysisWindow(
             item.item_id,
-            self._values_stack(item, display),
+            present(),
             initial_layer=initial_layer,
+            stack_provider=present,
             parent=self,
         )
         # The part of complex data analysed, for the result's name.
-        source_name = self._part_name(item, display)
+        part = self._shown_part(item, display)
         part_details = self._part_details(item, display)
         if item.is_4d:
             # The chunk analysed (the window keeps it): the one shown at
             # Save was recorded.
             part_details = {**(part_details or {}), "chunks": [int(item.current_chunk)]}
         window.save_requested.connect(
-            lambda source_id, result, metadata, name=source_name, details=part_details: (
+            lambda source_id, result, metadata, part=part, details=part_details: (
                 self._save_particle_analysis(
-                    source_id, result, metadata, source_name=name, details=details
+                    source_id, result, metadata,
+                    part_suffix="" if part is None else f"_{part.suffix()}", details=details,
                 )
             )
         )
@@ -274,12 +316,12 @@ class ImageToolsMixin:
         result,
         metadata,
         *,
-        source_name: str | None = None,
+        part_suffix: str = "",
         details: dict | None = None,
     ) -> None:
         """Save a particle label map and calibrated table with provenance
-        (``source_name``: the source's name, with the part of complex data
-        analysed)."""
+        (``part_suffix``: the part of complex data analysed, for the
+        result's name)."""
         source = self.experiment.get(str(source_id))
         if source is None:
             self._say_dataset_gone("Particle analysis")
@@ -307,7 +349,7 @@ class ImageToolsMixin:
         )
         saved = self.experiment.add_stack(
             result,
-            name=f"{source_name or source.name}_particles",
+            name=f"{source.name}{part_suffix}_particles",
             kind="particle label map",
             derived=True,
             parent_id=source.parent_id,
@@ -334,10 +376,12 @@ class ImageToolsMixin:
             return
         _item, display = self._target_for_id(item.item_id)
         initial_layer = display.current_index if display is not None else 0
+        present = self._present_values(item, display)
         window = FFTFilterWindow(
             item.item_id,
-            item.stack,
+            present(),
             initial_layer=initial_layer,
+            stack_provider=present,
             parent=self,
         )
         if item.is_4d:
@@ -593,6 +637,7 @@ class ImageToolsMixin:
                     profile, name=name, kind="angle histogram"
                 ),
                 item_path=lambda item: self.experiment.item_path(item.item_id),
+                list_names=lambda items: self.experiment.list_names(items),
             )
             self.angle_histogram_window = window
         target = self._angle_histogram_target()
@@ -643,6 +688,7 @@ class ImageToolsMixin:
                     stack, kind=kind
                 ),
                 item_path=lambda item: self.experiment.item_path(item.item_id),
+                list_names=lambda items: self.experiment.list_names(items),
             )
             self.rgb_composite_window = window
         if len(items) == 1:

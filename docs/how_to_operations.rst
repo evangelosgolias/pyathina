@@ -222,6 +222,8 @@ rest.
 
 ``Baseline...`` and ``Background...``
    Baseline controls, and linear, Shirley or Tougaard background subtraction.
+   They keep the curve they were opened on; a line under its name says when
+   the dataset was changed since.
 
 ``Peak fitting...``
    Fits the curve with peaks, doublets, edge steps and a background
@@ -333,6 +335,9 @@ Drift correction
 
 ``Apply saved``
    Applies drift corrections already stored in the selected dataset metadata.
+   Layers are paired by their number (layer 0 takes the correction of layer
+   0), not by their energy; the status bar says so when the two stacks were
+   scanned in opposite directions.
    Layers that they only move are moved by their shift, interpolated as
    **Preferences > Interpolation** sets (as **Correlation** and **Phase**
    moved them); layers that they turn, scale or skew, linearly.

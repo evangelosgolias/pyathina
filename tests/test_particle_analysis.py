@@ -15,8 +15,11 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+import pyqtgraph as pg
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt6.QtGui import QKeySequence
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QAbstractItemView, QApplication, QFileDialog, QMessageBox
 from skimage import morphology, restoration
 
 from pyathina.models import ImageStack
@@ -254,6 +257,42 @@ class ParticleAnalysisWindowTests(unittest.TestCase):
             rows = list(csv.DictReader(path.read_text(encoding="utf-8").splitlines()))
         self.assertEqual([row["perimeter"] for row in rows], [""] * 4)
         self.assertEqual(sorted(float(row["area_px"]) for row in rows), areas)
+
+    def test_the_table_is_read_and_copied_not_typed_over(self) -> None:
+        window = ParticleAnalysisWindow("read", ImageStack(_disks(size=128, count=3)[np.newaxis], name="read"))
+        self.addCleanup(window.close)
+        window.show()
+        item = window.table.item(1, PARTICLE_COLUMNS.index("area_px"))
+        shown = item.text()
+        window.table.setCurrentItem(item)
+        window.table.setFocus()
+        QTest.keyClicks(window.table.viewport(), "7")
+        QTest.mouseDClick(
+            window.table.viewport(), Qt.MouseButton.LeftButton, pos=window.table.visualItemRect(item).center()
+        )
+        self.assertEqual(window.table.state(), QAbstractItemView.State.NoState)  # no cell open
+        self.assertEqual(item.text(), shown)
+        QApplication.clipboard().setText("")
+        QTest.keySequence(window.table, QKeySequence(QKeySequence.StandardKey.Copy))
+        self.assertEqual(QApplication.clipboard().text(), shown)
+
+    def test_particles_of_one_size_have_a_histogram(self) -> None:
+        # An array of equal islands: their areas (0.36, 0.3600000000000001)
+        # differ in the last digits, NumPy made no histogram of them, and the
+        # window did not open (2026-12-22).
+        image = np.zeros((60, 60))
+        for row in (8, 24, 40):
+            for column in (8, 24, 40):
+                image[row : row + 10, column : column + 10] = 100.0
+        window = ParticleAnalysisWindow("islands", ImageStack(image[np.newaxis], name="islands"))
+        self.addCleanup(window.close)
+        self.assertEqual([row["area_px"] for row in window.result.measurements], [100] * 9)
+        for spread in (0, 1, 3):  # last digits
+            for index, row in enumerate(window.result.measurements):
+                row["equivalent_diameter"] = 0.7 + (index % (spread + 1)) * np.spacing(0.7)
+            window._update_histogram()
+            bars, = (item for item in window.hist_plot.items if isinstance(item, pg.BarGraphItem))
+            self.assertEqual(sorted(bars.opts["height"]), [0, 0, 0, 0, 9])
 
     def test_a_typed_threshold_stays_on_every_layer(self) -> None:
         image = _disks(size=128, count=5)

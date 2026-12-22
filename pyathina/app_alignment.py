@@ -22,7 +22,7 @@ from pyathina.experiment import (
     ExperimentItem,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
 )
-from pyathina.models import ImageStack, physical_memory
+from pyathina.models import ImageStack, physical_memory, scanned_oppositely
 from pyathina.preferences import Preferences
 from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
@@ -1347,9 +1347,13 @@ class AlignmentMixin:
             whole_pixels=whole_pixels,
         )
         self._replace_active_processed_stack(target, display, result)
+        opposite = measured_on is not None and scanned_oppositely(
+            measured_on.z_coords, measured_on.axis_units("z"), result.z_coords, result.axis_units("z")
+        )
         self.notify(
             f"Applied saved drift corrections from {source.name} "
             f"to {'every chunk of ' if result.is_4d else ''}{target.name}."
+            + (" Their z values run opposite ways: layers were paired by number." if opposite else "")
         )
 
     def run_alignment(self, auto_roi: bool = False) -> None:

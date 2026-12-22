@@ -355,6 +355,7 @@ class SavedProfilesMixin:
             analyses,
             parent=self,
             source_stack=self._values_stack(source_item),
+            list_names=lambda items: self.experiment.list_names(items),
         )
         window.closed.connect(
             lambda closed_id: self.saved_profile_overview_windows.pop(

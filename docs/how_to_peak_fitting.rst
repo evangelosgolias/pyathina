@@ -293,6 +293,12 @@ the axis and the normalization of the one before, made again on its data,
 and keeps its own from then on. Undo belongs to the spectrum shown: it
 starts afresh on the next.
 
+A spectrum changed in the Data Browser while it is fitted (a point edited, a
+new scale) does not change in the window: a line under its name says so, and
+so does the record of what is saved (``source_values``). To fit the new
+values, open Peak fitting on it again, or show another spectrum of the set
+and this one again: its last fit is the start then.
+
 ``Fit all with this model``
    Fits every spectrum of the set from the model shown: its values, what is
    fixed, the fit range and the normalization. The spectrum shown gets its
@@ -321,8 +327,10 @@ fits of every open Peak fitting window and every fit saved in the Data
 Browser with **Save fit**: the core levels of a sample are usually measured
 as separate spectra, each fitted in its own window. A saved fit whose
 window is still open is listed once, as the window has it now; when that
-window is closed, what was typed for it stays with the saved fit. The window
-follows the fits as they are run, saved, closed or removed.
+window is closed, what was typed for it stays with the saved fit. A fit
+saved again from the same window, with another background say, is listed as
+it was saved last. The window follows the fits as they are run, saved,
+closed or removed.
 
 One row per fitted line (a doublet's two lines are one row); the element
 and the level come from the name of the component ("Fe 2p3/2", "O 1s
@@ -351,7 +359,9 @@ The line under the table adds up the lines of each element (its chemical
 states, a doublet's two lines). Double-click **σ** or **÷ I₀** to type your
 own (it shows in bold; clear it to go back to the table's), and untick a
 line to leave it out, for instance when an element was measured at two
-core levels. A line without σ (a satellite, a component named "Peak 1") is
+core levels, or when one level is in several fits (two samples, or a
+spectrum fitted in a second window): a line under the table points out
+both. A line without σ (a satellite, a component named "Peak 1") is
 not counted until you type one. **Copy table** and **Export…** give the
 table and the totals. The transmission of the analyser and the mean free
 path of the electrons are not included: type a σ that includes them when

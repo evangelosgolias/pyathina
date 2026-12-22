@@ -101,7 +101,8 @@ class CombineComplexDialog(QDialog):
     """Two real datasets as one complex dataset: which is which, and how
     they are read."""
 
-    def __init__(self, items, parent=None) -> None:
+    def __init__(self, items, parent=None, *, names: list[str] | None = None) -> None:
+        """``names``: what the lists show for ``items``, their own names else."""
         super().__init__(parent)
         self.setWindowTitle("Combine as complex")
         self._items = list(items)
@@ -130,8 +131,8 @@ class CombineComplexDialog(QDialog):
         self.cmb_first = QComboBox()
         self.cmb_second = QComboBox()
         for combo in (self.cmb_first, self.cmb_second):
-            for item in self._items:
-                combo.addItem(item.name, item.item_id)
+            for item, name in zip(self._items, names or [item.name for item in self._items]):
+                combo.addItem(name, item.item_id)
             combo.setSizeAdjustPolicy(
                 QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
             )
@@ -192,7 +193,10 @@ class CombineComplexDialog(QDialog):
         self.lbl_phase_units.setEnabled(polar)
 
     def _update_name(self, *_args) -> None:
-        first, second = self.cmb_first.currentText(), self.cmb_second.currentText()
+        # By index: the lists can show a folder after the name.
+        first, second = (
+            str(self._items[combo.currentIndex()].name) for combo in (self.cmb_first, self.cmb_second)
+        )
         self.edit_name.setText(complex_data.combined_name(first, second))
 
     def mode(self) -> str:

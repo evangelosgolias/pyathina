@@ -1319,6 +1319,25 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(len(self.window.xmld_fit_windows), 1)
         self.assertIn("K2 = ", self.window.xmld_fit_windows[0].line.text())
 
+    def test_cursor_a_finds_the_pixel_of_the_fit_after_a_crop(self) -> None:
+        # The place was looked up in the stack as it is now: cropped with the
+        # fit open, it gave the fit of another pixel (2026-12-22).
+        source_id, data, _angles = self._saved_xmld_fit()
+        angle_map = self._xmld_output("angular-series_xmld_angle")
+        self.window.workspace.select_datasets([angle_map.item_id])
+        self.window.inspect_saved_xmld_fit()
+        [fit_window] = self.window.xmld_fit_windows
+        source = self.window.experiment.get(source_id)
+        cropped = ImageStack.from_xarray(
+            source.stack.data_array.isel(x=slice(1, None)), name=source.name
+        )
+        self.window.experiment.update_stack(source_id, cropped, update_name=False)
+        cursor = fit_window.display._info_cursor
+        cursor.column, cursor.row = 2, 1
+        cursor.refresh()
+        self.assertEqual((fit_window.row, fit_window.column), (1, 2))
+        np.testing.assert_array_equal(fit_window.data_curve.yData, data[:, 1, 2])
+
     def test_inspect_xmld_fit_follows_cursor_a_and_saves_the_pixel(self) -> None:
         source_id, data, angles = self._saved_xmld_fit()
         experiment = self.window.experiment

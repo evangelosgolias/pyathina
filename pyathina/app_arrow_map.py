@@ -167,17 +167,21 @@ class ArrowMapMixin:
         values were read."""
         shape = tuple(window.stack.shape2d)
         angle_like, others, weights = [], [], []
-        for candidate in self.experiment.items():
-            stack = candidate.stack
-            if stack is None or tuple(stack.shape2d) != shape or complex_data.is_complex(stack.data):
-                continue
+        candidates = [
+            candidate
+            for candidate in self.experiment.items()
+            if candidate.stack is not None
+            and tuple(candidate.stack.shape2d) == shape
+            and not complex_data.is_complex(candidate.stack.data)
+        ]
+        for candidate, name in zip(candidates, self.experiment.list_names(candidates)):
             unit = _units_of(candidate)
-            label = f"{candidate.name} ({unit})" if unit else candidate.name
+            label = f"{name} ({unit})" if unit else name
             if unit or self._angle_evidence(candidate):
                 angle_like.append((candidate.item_id, label))
             else:
                 others.append((candidate.item_id, label))
-            weights.append((candidate.item_id, candidate.name))
+            weights.append((candidate.item_id, name))
         return angle_like + others, weights
 
     @staticmethod

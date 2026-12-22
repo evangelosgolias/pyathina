@@ -30,18 +30,17 @@ class LateralSizeMixin:
         with why it is left out."""
         if not isinstance(item_ids, (list, tuple)):
             item_ids = self.workspace.selected_item_ids()
+        items = [self.experiment.get(str(item_id)) for item_id in item_ids]
+        items = [item for item in items if item is not None]
         datasets: list[ExperimentItem] = []
         left_out: list[str] = []
-        for item_id in item_ids:
-            item = self.experiment.get(str(item_id))
-            if item is None:
-                continue
+        for item, name in zip(items, self.experiment.list_names(items)):
             if not item.is_image or item.full_stack is None:
-                left_out.append(f"{item.name} (not an image)")
+                left_out.append(f"{name} (not an image)")
             elif item.kind == "backup":
-                left_out.append(f"{item.name} (a backup)")
+                left_out.append(f"{name} (a backup)")
             elif self._alignment_running and item.item_id == self._alignment_target_id:
-                left_out.append(f"{item.name} (in a drift correction)")
+                left_out.append(f"{name} (in a drift correction)")
             else:
                 datasets.append(item)
         return datasets, left_out
@@ -71,7 +70,7 @@ class LateralSizeMixin:
             return
         where = str(self.settings.value(SETTINGS_WHERE, BOTH))
         dialog = LateralSizeDialog(
-            [(item.name, size) for item, size in zip(datasets, sizes)],
+            list(zip(self.experiment.list_names(datasets), sizes)),
             where=where if where in WHERE else BOTH,
             keep_backup=self.settings.value(SETTINGS_BACKUP, False, type=bool),
             left_out=left_out,
@@ -97,7 +96,7 @@ class LateralSizeMixin:
         cropped: list[str] = []
         failed: list[str] = []
         with self.one_browser_refresh():
-            for item, crop in zip(datasets, crops):
+            for item, crop, name in zip(datasets, crops, self.experiment.list_names(datasets)):
                 if crop.removed == (0, 0):
                     continue
                 try:
@@ -105,7 +104,7 @@ class LateralSizeMixin:
                     if keep_backup and self.experiment.backup_for(item.item_id) is None:
                         self._create_backup(item.item_id)
                 except ValueError as exc:
-                    failed.append(f"{item.name}: {exc}")
+                    failed.append(f"{name}: {exc}")
                     continue
                 self._record_image_operation(
                     result,

@@ -57,6 +57,7 @@ class Population:
     sigma: float | None = None
     include: bool = True
     uid: str = ""  # the component's: names can repeat (two chemical states)
+    fit: str = ""  # its fit's key: two fits can have one name
 
 
 @dataclass
@@ -219,6 +220,22 @@ def atomic_percent(
         if element and len(levels) > 1:
             warnings.append(
                 f"{element} is counted from {len(levels)} core levels ({', '.join(sorted(levels))}): "
+                "leave all but one out."
+            )
+    # One level in several fits (two samples, a spectrum fitted anew) counts as
+    # often: its element came out twice as large as it is.
+    fits_seen: dict[tuple[str, str], dict[str, str]] = {}  # (element, level) → fit → its name
+    for row in counted:
+        population = row.population
+        if population.element and population.lines:
+            level = (population.element, _subshell(population.lines[0]))
+            fits_seen.setdefault(level, {})[population.fit or population.source] = population.source
+    for (element, level), fits in fits_seen.items():
+        if len(fits) > 1:
+            names = list(fits.values())
+            more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+            warnings.append(
+                f"{element} {level} is counted from {len(names)} fits ({', '.join(names[:3])}{more}): "
                 "leave all but one out."
             )
     return Quantification(rows, elements, warnings)

@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 from pyathina.energy_calibration import energy_axis_kind, ev_per_unit
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.kept_curve import KeepsItsCurve
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
@@ -297,7 +298,7 @@ def xps_background(
     raise ValueError(f"Unsupported XPS background method: {method}")
 
 
-class XPSBackgroundSubtractionWindow(QMainWindow):
+class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
     result_ready = pyqtSignal(object, object, str, object)
     closed = pyqtSignal(object)
 
@@ -401,6 +402,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
         source.setWordWrap(True)
         set_label_role(source, "hint")
         layout.addWidget(source)
+        layout.addWidget(self._build_changed_note())
 
         method_group = QGroupBox("Method")
         method_layout = QFormLayout(method_group)
@@ -604,9 +606,13 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
             return f"{method}: B={details.get('scale'):.6g}, integrating to {direction}."
         return f"{method}: straight line through selected edge intensities."
 
+    def _for_the_new_values(self) -> str:
+        return "For its new values, open Background on it again."
+
     def _operation_details(self, *, output: str) -> dict:
         return {
             "operation": "xps_background_subtraction",
+            **self._values_record(),
             "output": output,
             "background": dict(self._details),
             "source": "interactive_xps_background",

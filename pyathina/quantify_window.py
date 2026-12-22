@@ -290,6 +290,7 @@ class QuantifyWindow(QMainWindow):
             for population in qn.populations_from_model(
                 entry.model, entry.name, photon_energy=entry.photon_energy
             ):
+                population.fit = entry.key
                 key = (entry.key, population.uid or population.name)
                 population.sigma = self._sigmas.get(key)
                 population.factor = self._factors.get(entry.key, 1.0)

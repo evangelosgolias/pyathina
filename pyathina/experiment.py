@@ -646,6 +646,26 @@ class Experiment:
             return item.name
         return f"{folder_path}/{item.name}"
 
+    def list_names(self, items, names=None) -> list[str]:
+        """What a list of datasets shows for each of ``items``: its name (or
+        that of ``names``, where the list says more), with the folder where
+        two datasets have one name: "cp [scan1]". Scans kept in a folder each
+        often hold stacks of the same names, and such a list could not tell
+        them apart. An item may be None (no dataset)."""
+        items = list(items)
+        names = [str(item.name) for item in items] if names is None else [str(name) for name in names]
+        holders: dict[str, set[str]] = {}
+        for item, name in zip(items, names):
+            if item is not None:
+                holders.setdefault(name, set()).add(item.item_id)
+        root = f"{self.root_folder().name}/"
+        return [
+            f"{name} [{self.folder_path(item.parent_id).removeprefix(root)}]"
+            if item is not None and len(holders[name]) > 1
+            else name
+            for item, name in zip(items, names)
+        ]
+
     def create_folder(
         self,
         name: str,

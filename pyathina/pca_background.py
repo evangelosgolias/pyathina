@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack
+from pyathina.qt_signals import signals_blocked
 from pyathina.resampling import nearest_fill
 from pyathina.viewer import (
     FiniteLevelsImageItem,
@@ -481,12 +482,16 @@ class PCABackgroundWindow(QMainWindow):
         stack: ImageStack,
         *,
         initial_layer: int = 0,
+        stack_provider: Callable[[], ImageStack | None] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.item_id = str(item_id)
         self.stack = stack
+        # The dataset's values as they are now: Run takes them, and Save
+        # stores nothing made of others.
+        self._stack_provider = stack_provider
         self.model = RobustPCABackgroundModel(stack)
         self.current_layer = max(
             0,
@@ -619,8 +624,6 @@ class PCABackgroundWindow(QMainWindow):
             plot.invertY(True)
             put_x_axis_on_top(plot)
             plot.setAspectLocked(False)
-            plot.setLabel("top", stack.axis_label("x"))
-            plot.setLabel("left", stack.axis_label("y"))
         self.background_plot.setXLink(self.source_plot)
         self.background_plot.setYLink(self.source_plot)
         self.corrected_plot.setXLink(self.source_plot)
@@ -658,10 +661,8 @@ class PCABackgroundWindow(QMainWindow):
         self.btn_save_background.clicked.connect(
             lambda: self.save_result("background")
         )
-        patch_controls_enabled = stack.n_images == 1
-        self.spin_patch_size.setEnabled(patch_controls_enabled)
-        self.spin_patch_stride.setEnabled(patch_controls_enabled)
-        if patch_controls_enabled:
+        self._controls_for_stack()
+        if stack.n_images == 1:
             preferred_solver = (
                 "randomized" if SKLEARN_AVAILABLE else "truncated"
             )
@@ -673,6 +674,40 @@ class PCABackgroundWindow(QMainWindow):
         self.status.setText(
             "Ready. Press Run decomposition to calculate the background."
         )
+
+    def _controls_for_stack(self) -> None:
+        single = self.stack.n_images == 1  # in patches
+        self.spin_patch_size.setEnabled(single)
+        self.spin_patch_stride.setEnabled(single)
+        for plot in (self.source_plot, self.background_plot, self.corrected_plot):
+            plot.setLabel("top", self.stack.axis_label("x"))
+            plot.setLabel("left", self.stack.axis_label("y"))
+
+    def _take_present_values(self) -> bool:
+        """Go on with the dataset's values as they are now: processed since
+        the window opened, it was decomposed as it had been, and saved so.
+        True when they are others: shown, without the result of the old."""
+        present = self._stack_provider() if self._stack_provider is not None else None
+        if present is None or present is self.stack:  # None: no longer there
+            return False
+        self.stack = present
+        self.model = RobustPCABackgroundModel(present)
+        self._background = self._corrected = None
+        self.background_item.clear()
+        self.corrected_item.clear()
+        ny, nx = present.shape2d
+        self.current_layer = min(self.current_layer, present.n_images - 1)
+        with signals_blocked(self.spin_layer):
+            self.spin_layer.setRange(0, present.n_images - 1)
+            self.spin_layer.setValue(self.current_layer)
+        self.spin_layer.setVisible(present.n_images > 1)
+        self.spin_rank_cap.setMaximum(max(present.n_images, min(ny, nx)))
+        self.spin_patch_size.setMaximum(max(ny, nx))
+        self.spin_patch_stride.setMaximum(max(ny, nx))
+        self._controls_for_stack()
+        self._show_layer()
+        self._set_running(False)
+        return True
 
     def parameters(self) -> dict:
         """Return serializable robust matrix decomposition parameters."""
@@ -698,6 +733,11 @@ class PCABackgroundWindow(QMainWindow):
     def update_preview(self) -> None:
         """Start robust PCA without blocking the GUI event loop."""
         if self._thread is not None:
+            return
+        try:
+            self._take_present_values()
+        except ValueError as exc:
+            self.status.setText(str(exc))
             return
         self._run_parameters = self.parameters()
         self._requested_stride = int(self.spin_patch_stride.value())
@@ -738,6 +778,7 @@ class PCABackgroundWindow(QMainWindow):
 
     def update_preview_synchronously(self) -> None:
         """Run the calculation directly for scripts and deterministic tests."""
+        self._take_present_values()
         parameters = self.parameters()
         self._requested_stride = int(self.spin_patch_stride.value())
         self._background, self._corrected = self.model.reconstruct(
@@ -856,6 +897,18 @@ class PCABackgroundWindow(QMainWindow):
         if self._background is None or self._corrected is None:
             self.status.setText(
                 "Run the decomposition before saving a result."
+            )
+            return
+        try:
+            changed = self._take_present_values()
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        if changed:
+            # Not run from here: it can take minutes.
+            self.status.setText(
+                "Nothing saved: the dataset changed after the decomposition. Its current "
+                "data are shown: Run again, then save."
             )
             return
         data = (

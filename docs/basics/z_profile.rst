@@ -50,7 +50,8 @@ Good to know
   ``zprof_0``, … **On image** in its window hides or shows the mark; the
   drawing tools (⌘T) restyle it or give it another tag (:ref:`drawing`).
 * **Mean value** or **Summed ROI intensity**: choose above **Plot z-profile**;
-  the open curve and its Compare change at once.
+  the open curve and its Compare change at once, and the window's title says
+  which it is: ``Z profile (mean)`` or ``Z profile (sum)``.
   Sums grow with the area, so keep it fixed when comparing.
 * The horizontal axis uses the stack's Z coordinates (energy, time, angle or
   layer index).

@@ -155,7 +155,9 @@ overwriting.
 Of 4D data the table holds the chunk shown, named in its title. **Edit
 data...** on another chunk opens that one, and asks first about values typed
 and not applied. After chunks were removed, or swapped with the layers,
-**Apply** refuses values typed before: they may belong to another chunk.
+**Apply** refuses values typed before: they may belong to another chunk. So
+it does when the x, y or z values changed since (the stack was flipped, or
+given another scale): they may belong to another place.
 
 .. _cleanup-experiment:
 
@@ -210,6 +212,10 @@ Good to know
   including acquisition time, frame count and insertion order (no column of
   their own): the current order is ticked with ▲/▼, choosing it again flips
   it, and **Descending** sets the direction.
+* **One name in two folders:** scans kept in a folder each can hold
+  datasets of the same names. Where a list to choose from has a name twice
+  (w1 and w2 of XMC(L)D and the sum rules, I₀, the RGB composite, the
+  **Window** menu…), it shows the folder too: ``cp [scan1]``, ``cp [scan2]``.
 * **Save** often: **File > Save Experiment** keeps datasets, profiles,
   metadata, notes, Spaces and window layout in one ``.h5`` file. Autosave
   can keep a recovery copy: :doc:`saving`.

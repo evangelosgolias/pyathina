@@ -795,6 +795,38 @@ class AppTests(MainWindowTestCase):
             },
         )
 
+    def test_the_partner_is_of_the_same_folder(self) -> None:
+        # The first stack of the experiment with the same size was taken: a
+        # scan's cm came out with another scan's cp, and the lists said cp
+        # and cm for both scans (2026-12-22).
+        ids = {}
+        for scan in ("scan1", "scan2"):
+            folder = self.window.experiment.create_folder(scan)
+            for name, sign in (("cp", 1.0), ("cm", -1.0)):
+                ids[scan, name] = self.window.experiment.add_stack(
+                    stack(sign, name), name=name, parent_id=folder.folder_id
+                ).item_id
+        self.window._refresh_browser()
+        entries = self.window._sum_rule_sources()
+        self.assertEqual(
+            [label for _id, label in entries],
+            ["Fe_plus  (161 energies)", "Fe_minus  (161 energies)",
+             "cp [scan1]  (161 energies)", "cm [scan1]  (161 energies)",
+             "cp [scan2]  (161 energies)", "cm [scan2]  (161 energies)"],
+        )
+        self.window.workspace.data_tree.clearSelection()
+        for (scan, name), item_id in ids.items():
+            self.window.active_window_id = item_id
+            other = "cm" if name == "cp" else "cp"
+            self.assertEqual(self.window._sum_rule_pair(entries), (item_id, ids[scan, other]))
+        # Alone in its folder: any other stack of its size, as before.
+        lone = self.window.experiment.create_folder("scan3")
+        item = self.window.experiment.add_stack(stack(1.0, "cp"), name="cp", parent_id=lone.folder_id)
+        self.window.active_window_id = item.item_id
+        self.assertEqual(
+            self.window._sum_rule_pair(self.window._sum_rule_sources()), (item.item_id, self.plus)
+        )
+
     def test_the_area_or_the_whole_image_of_two_stacks(self) -> None:
         names = [label for _id, label in self.window._sum_rule_sources()]
         self.assertEqual(names, ["Fe_plus  (161 energies)", "Fe_minus  (161 energies)"])

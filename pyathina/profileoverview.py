@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QRectF, Qt, pyqtSignal
@@ -52,15 +54,19 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         parent=None,
         *,
         source_stack: ImageStack | None = None,
+        list_names: Callable[[list], list[str]] | None = None,
     ) -> None:
         """``source_stack`` is what to show of a complex source (the part its
-        window shows); without it the source's own values."""
+        window shows); without it the source's own values. ``list_names``
+        names datasets in a list, their own names else."""
         super().__init__(parent, Qt.WindowType.Window)
         if source.stack is None:
             raise ValueError("Saved profile overview requires an image source.")
         self.source_item_id = source.item_id
         self.source_stack = source.stack if source_stack is None else source_stack
         self.analyses = list(analyses)
+        self._list_names = list_names or (lambda items: [item.name for item in items])
+        self._names: dict[str, str] = {}  # what the lists show, by dataset id
         self.setWindowTitle(f"Saved profiles - {source.name}")
         self.resize(1450, 780)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -125,8 +131,18 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         self.curve_legends: dict[str, pg.LegendItem] = {}
         self.curve_pages: dict[str, QWidget] = {}
         self.plane_items: list[ExperimentItem] = []
+        self._names = self._listed_names()
         self._build_curve_tabs()
         self._build_plane_tab()
+
+    def _listed_names(self) -> dict[str, str]:
+        names = self._list_names(self.analyses)
+        return dict(zip((item.item_id for item in self.analyses), names))
+
+    def refresh_names(self) -> None:
+        """A saved profile was renamed or moved to another folder, maybe."""
+        if self._listed_names() != self._names:
+            self.show_analyses(self.analyses)
 
     def show_source(self, source: ExperimentItem, source_stack: ImageStack) -> None:
         """The source image as it is now (see ``source_stack`` above), on the
@@ -200,7 +216,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             source_row.addWidget(QLabel("Operation source (w1)"))
             selector = QComboBox()
             for item in items:
-                selector.addItem(item.name, item.item_id)
+                selector.addItem(self._names[item.item_id], item.item_id)
             accept_dataset_drops(selector)
             source_row.addWidget(selector)
             source_row.addStretch()
@@ -295,7 +311,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             item_axis = item.profile.dims[0]
             extra_profiles.append(
                 (
-                    item.name,
+                    self._names[item.item_id],
                     item.profile.coords[item_axis].values,
                     complex_data.curve_values(item.profile.values),
                 )
@@ -316,7 +332,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             self._ordered_operation_items(graph),
             start=1,
         ):
-            legend.addItem(curves[item.item_id], f"w{index} · {item.name}")
+            legend.addItem(curves[item.item_id], f"w{index} · {self._names[item.item_id]}")
 
     def operation_result_payload(
         self,
@@ -365,7 +381,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         selector_row.addWidget(QLabel("Plane profile"))
         self.cmb_plane = QComboBox()
         for item in self.plane_items:
-            self.cmb_plane.addItem(item.name, item.item_id)
+            self.cmb_plane.addItem(self._names[item.item_id], item.item_id)
         accept_dataset_drops(self.cmb_plane)
         selector_row.addWidget(self.cmb_plane)
         self.btn_plane_hist = ToolButton("Hist", "histogram", checkable=True)

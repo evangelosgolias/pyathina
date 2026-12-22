@@ -35,16 +35,16 @@ class RepeatProcessingMixin:
     def _repeat_targets(self) -> list[tuple[str, str, bool]]:
         """Datasets steps can be repeated on (id, name, holds complex
         values); the dialog shows those the chosen steps can start from."""
+        images = self._repeat_images()
         return [
-            (item.item_id, self._repeat_label(item), complex_data.is_complex(item.full_stack.data))
-            for item in self._repeat_images()
+            (item.item_id, name, complex_data.is_complex(item.full_stack.data))
+            for item, name in zip(images, self.experiment.list_names(images))
         ]
 
-    def _repeat_label(self, item: ExperimentItem) -> str:
-        """A dataset's name in the dialog, with its folder when another
-        image dataset has the same name."""
-        same = sum(other.name == item.name for other in self._repeat_images())
-        return self.experiment.item_path(item.item_id) if same > 1 else item.name
+    def _repeat_labels(self) -> dict[str, str]:
+        """The datasets' names in the dialog, by their ids."""
+        images = self._repeat_images()
+        return dict(zip((item.item_id for item in images), self.experiment.list_names(images)))
 
     def _repeat_sources(self) -> list[ExperimentItem]:
         return [item for item in self._repeat_images() if any(
@@ -75,8 +75,9 @@ class RepeatProcessingMixin:
         source_id = next(
             (item_id for item_id in [front, *selected] if item_id in source_ids), source_ids[0]
         )
+        labels = self._repeat_labels()
         dialog = RepeatProcessingDialog(
-            [(item.item_id, self._repeat_label(item), steps_of(item.full_stack)) for item in sources],
+            [(item.item_id, labels[item.item_id], steps_of(item.full_stack)) for item in sources],
             self._repeat_targets(),
             source_id=source_id,
             selected_ids=[item_id for item_id in selected if item_id != source_id],
@@ -108,6 +109,7 @@ class RepeatProcessingMixin:
         ]
         made: list[str] = []
         failed: list[str] = []
+        labels = self._repeat_labels()
         if not chosen or not targets:
             return made
         total = len(chosen) * len(targets)
@@ -138,10 +140,10 @@ class RepeatProcessingMixin:
                 except ChunkRunCancelled:
                     raise
                 except ValueError as exc:
-                    failed.append(f"{self._repeat_label(target)}: {exc}")
+                    failed.append(f"{labels.get(target.item_id, target.name)}: {exc}")
                     continue
                 except Exception as exc:  # noqa: BLE001 (memory, …): the others go on
-                    failed.append(f"{self._repeat_label(target)}: {type(exc).__name__}: {exc}")
+                    failed.append(f"{labels.get(target.item_id, target.name)}: {type(exc).__name__}: {exc}")
                     continue
                 results.append((target, stack))
             return results

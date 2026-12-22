@@ -1261,6 +1261,7 @@ class MainWindow(
                     watched_window = None
                 if (
                     watched_window is line_slice
+                    and not self._key_is_typed(event)
                     and line_slice._handle_histogram_shortcut_event(event)
                 ):
                     return True
@@ -1303,10 +1304,7 @@ class MainWindow(
             return False
 
     def _handle_histogram_shortcut_for_window(self, watched, event) -> bool:
-        if event.isAutoRepeat():
-            return False
-        focus = QApplication.focusWidget()
-        if self._shortcut_focus_is_editing(focus):
+        if event.isAutoRepeat() or self._key_is_typed(event):
             return False
         sequence = self._shortcut_text_from_event(event)
         if self._shortcut_to_command.get(sequence) != "range_panel":
@@ -2006,6 +2004,11 @@ class MainWindow(
         self._sync_folder_note_windows()
         self._schedule_modified_marker()
         self._update_saved_drift_selection()
+        self._refresh_dataset_lists()
+
+    def _refresh_dataset_lists(self) -> None:
+        """The open windows that list datasets: which there are now, their
+        names, and the folders of those with one name."""
         self._refresh_sum_rule_sources()
         self._refresh_spectrum_sets()
         self._refresh_quantify()
@@ -2016,6 +2019,9 @@ class MainWindow(
         composite = self.rgb_composite_window
         if composite is not None and composite.isVisible():
             composite.experiment_changed()
+        for overview in list(self.saved_profile_overview_windows.values()):
+            overview.refresh_names()
+        self._check_kept_curves()
 
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()

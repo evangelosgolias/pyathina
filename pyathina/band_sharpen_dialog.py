@@ -130,12 +130,14 @@ class SharpenDialog(QDialog):
         top.addLayout(right)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.btn_apply = self.buttons.addButton("Apply", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.btn_apply.setDefault(True)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         outer = QVBoxLayout(self)
         outer.addLayout(top)
         outer.addWidget(self.buttons)
+        # In the dialog now: set before, Qt made Cancel the default, and
+        # Return closed the dialog with nothing done.
+        self.btn_apply.setDefault(True)
         self.setMinimumWidth(800)  # the result's name shows whole
 
         self._timer = QTimer(self)

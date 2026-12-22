@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from scipy import ndimage as ndi
 from skimage import feature, filters, measure, restoration, segmentation
 from PyQt6.QtCore import QRectF, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -35,6 +37,7 @@ from pyathina.export_dialogs import save_csv
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
+from pyathina.qt_signals import signals_blocked
 from pyathina.ui_features import ExactDoubleSpinBox
 from pyathina.viewer import (
     FiniteLevelsImageItem,
@@ -437,12 +440,15 @@ class ParticleAnalysisWindow(QMainWindow):
         stack: ImageStack,
         *,
         initial_layer: int = 0,
+        stack_provider: Callable[[], ImageStack | None] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.item_id = str(item_id)
         self.stack = stack
+        # The dataset's values as they are now: Update and Save take them.
+        self._stack_provider = stack_provider
         self.current_layer = max(
             0,
             min(int(initial_layer), stack.n_images - 1),
@@ -594,6 +600,9 @@ class ParticleAnalysisWindow(QMainWindow):
         self.table = QTableWidget()
         self.table.setColumnCount(len(PARTICLE_COLUMNS))
         self.table.setHorizontalHeaderLabels(PARTICLE_COLUMNS)
+        # Measured numbers (⌘C copies a cell): typed over, the table showed
+        # what neither Save map nor Export CSV had.
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSortingEnabled(True)
         splitter.addWidget(self.graphics)
         splitter.addWidget(self.table)
@@ -671,12 +680,30 @@ class ParticleAnalysisWindow(QMainWindow):
             ),
         }
 
+    def _take_present_values(self) -> bool:
+        """Go on with the dataset's values as they are now: processed since
+        the window opened, it was measured as it had been. True when they
+        are others."""
+        present = self._stack_provider() if self._stack_provider is not None else None
+        if present is None or present is self.stack:  # None: no longer there
+            return False
+        self.stack = present
+        self.current_layer = min(self.current_layer, present.n_images - 1)
+        with signals_blocked(self.spin_layer):
+            self.spin_layer.setRange(0, present.n_images - 1)
+            self.spin_layer.setValue(self.current_layer)
+        if self.cmb_threshold.currentData() != "manual":  # one typed stays
+            self._initialize_manual_threshold()
+        return True
+
     def update_analysis(self) -> None:
         """Run segmentation, refresh overlays, diagnostics, and measurements."""
         error = None
+        changed = False
         QApplication.setOverrideCursor(wait_cursor())
         try:
             try:
+                changed = self._take_present_values()
                 self.result = analyze_particles(
                     self.stack.data[self.current_layer],
                     x_coords=self.stack.x_coords,
@@ -709,7 +736,8 @@ class ParticleAnalysisWindow(QMainWindow):
             else ""
         )
         self.status.setText(
-            f"Detected {len(areas)} particle(s){area_text}. Click a particle "
+            ("The dataset changed: its current data are used. " if changed else "")
+            + f"Detected {len(areas)} particle(s){area_text}. Click a particle "
             "or table row to highlight it."
         )
 
@@ -766,6 +794,10 @@ class ParticleAnalysisWindow(QMainWindow):
             dtype=np.float64,
         )
         if diameters.size:
+            if is_flat(float(diameters.min()), float(diameters.max())):
+                # Of one size but for their last digits: numpy makes no bins
+                # of such a range, and the window did not open.
+                diameters = np.full(diameters.size, diameters.mean())
             counts, edges = np.histogram(
                 diameters,
                 bins=min(30, max(5, int(np.sqrt(diameters.size)))),

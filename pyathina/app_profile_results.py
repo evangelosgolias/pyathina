@@ -6,6 +6,7 @@ the curve. MainWindow takes these methods from :class:`ProfileResultsMixin`.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from copy import deepcopy
 from functools import partial
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from pyathina.analysis import (
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.experiment import ExperimentItem
 from pyathina.formatting import plain_digits
+from pyathina.kept_curve import ValuesThen
 from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
@@ -183,6 +185,70 @@ class ProfileResultsMixin:
             _source_name=target._source_name,
         )
         return partial(self._save_profile_operation, curve, profile_type)
+
+    def _curve_dataset_id(self, target) -> str:
+        """The dataset the curve of a profile window comes from: a saved
+        profile itself, the image of a live one."""
+        if isinstance(target, SavedProfilesOverviewWindow):
+            payload = target.operation_result_payload(None, None, "", {})
+            return str(payload[1]) if payload is not None else ""
+        if isinstance(target, SavedProfileWindow):
+            return str(target.item_id)
+        return self._profile_window_source_id(target)
+
+    def _change_watch(self, item_id: str, *, calibrated_along: bool = False) -> Callable[[], bool]:
+        """For a window that keeps the curve it takes from a dataset now: a
+        function that tells whether the dataset holds other values by then
+        (not one removed: Save says so). ``calibrated_along``: Calibrate
+        moves the window's energies with the dataset's."""
+
+        def held() -> tuple[np.ndarray, list[np.ndarray]] | None:
+            """Its values and its axes."""
+            item = self.experiment.get(item_id)
+            if item is None:
+                return None
+            if item.profile is not None:
+                array, values, energies = item.profile, item.profile.data, item.profile.dims[0]
+            elif item.full_stack is not None:
+                array, values, energies = item.full_stack.data_array, item.full_stack.data, "z"
+            else:
+                return None
+            shift = self._dataset_axis_shift(item_id) if calibrated_along else 0.0
+            return values, [
+                np.asarray(array[axis].values, dtype=np.float64) - (shift if axis == energies else 0.0)
+                for axis in array.dims
+            ]
+
+        def same_axis(first: np.ndarray, second: np.ndarray) -> bool:
+            # (But for the rounding of a calibration taken back.)
+            return first.shape == second.shape and np.allclose(
+                first, second, rtol=0.0, atol=1e-12 * float(np.nanmax(np.abs(second), initial=0.0)),
+                equal_nan=True,
+            )
+
+        then = held()
+        if then is None:
+            return lambda: False
+        values, axes = ValuesThen(then[0]), then[1]
+        del then  # an image's pixels would stay in memory
+
+        def changed() -> bool:
+            now = held()
+            return now is not None and not (
+                len(now[1]) == len(axes)
+                and all(map(same_axis, now[1], axes))
+                and values.are(now[0])
+            )
+
+        return changed
+
+    def _check_kept_curves(self) -> None:
+        """The windows that keep their curve say whether its dataset was
+        changed."""
+        for window in (
+            *self.peak_fit_windows, *self.profile_baseline_windows, *self.xps_background_windows
+        ):
+            window.check_dataset()
 
     def _save_saved_profile_operation(
         self,
@@ -415,6 +481,7 @@ class ProfileResultsMixin:
             parent=self,
         )
         window.result_ready.connect(self._result_saver(target, profile_type))
+        window.watch_dataset(self._change_watch(self._curve_dataset_id(target)))
         window.closed.connect(self._remove_profile_baseline_window)
         self.profile_baseline_windows.append(window)
         place_beside(window, self._placement_anchor())
@@ -465,6 +532,7 @@ class ProfileResultsMixin:
             parent=self,
         )
         window.result_ready.connect(self._result_saver(target, profile_type))
+        window.watch_dataset(self._change_watch(self._curve_dataset_id(target)))
         window.closed.connect(self._remove_xps_background_window)
         self.xps_background_windows.append(window)
         place_beside(window, self._placement_anchor())

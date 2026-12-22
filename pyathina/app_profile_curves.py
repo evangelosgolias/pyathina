@@ -78,7 +78,14 @@ class ProfileCurvesMixin:
                 index = self.saved_profile_registry.window_index(window)
                 name = f"{name} (window {index})"
             add_target(window, f"Saved profile - {name}")
-        return targets
+        items = (
+            self.experiment.get(
+                str(getattr(window, "item_id", "") or self._profile_window_source_id(window))
+            )
+            for _label, window in targets
+        )
+        labels = self.experiment.list_names(items, [label for label, _window in targets])
+        return [(label, window) for label, (_label, window) in zip(labels, targets)]
 
     def append_profiles_to_graph(self, item_ids, graph_window) -> None:
         if graph_window is None or not callable(

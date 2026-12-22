@@ -58,15 +58,18 @@ class ImageCalculationDialog(QDialog):
         first: ExperimentItem,
         second: ExperimentItem,
         parent=None,
+        *,
+        names: list[str] | None = None,
     ) -> None:
+        """``names``: what the lists show for the two, their own names else."""
         super().__init__(parent)
         self.setWindowTitle("Calculate image expression")
         self._items = (first, second)
         self.cmb_w1 = QComboBox()
         self.cmb_w2 = QComboBox()
-        for combo in (self.cmb_w1, self.cmb_w2):
-            combo.addItem(first.name, first.item_id)
-            combo.addItem(second.name, second.item_id)
+        for item, name in zip(self._items, names or [first.name, second.name]):
+            for combo in (self.cmb_w1, self.cmb_w2):
+                combo.addItem(name, item.item_id)
         self.cmb_w2.setCurrentIndex(1)
         self.expression_edit = QLineEdit("(w1-w2)/(w1+w2)")
         self.expression_edit.setPlaceholderText("Example: w1 + 2*log(w2)")
@@ -295,7 +298,9 @@ class XMCDMixin:
             selected = self.experiment.get(item_id)
             if selected is not None and selected.is_image:
                 selected_ids.append(item_id)
-        dialog = DomainPolarDialog(items, selected_ids[:2], self)
+        dialog = DomainPolarDialog(
+            items, selected_ids[:2], self, names=self.experiment.list_names(items)
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         settings = dialog.settings()
@@ -687,7 +692,9 @@ class XMCDMixin:
                 "Select exactly two image datasets in the Data Browser.",
             )
             return
-        dialog = ImageCalculationDialog(selected[0], selected[1], self)
+        dialog = ImageCalculationDialog(
+            selected[0], selected[1], self, names=self.experiment.list_names(selected)
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         w1_id, w2_id = dialog.source_ids()
@@ -949,6 +956,7 @@ class XMCDMixin:
                 )
             ),
             parent=self,
+            names=self.experiment.list_names(items),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None

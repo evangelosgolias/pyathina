@@ -35,12 +35,19 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.hdf5_profile_guess import guess_import_profile
+from pyathina.io import _h5_axis_info_from_import_profile
 from pyathina.models import AXES_4D
 from pyathina.settings import app_settings
 from pyathina.theme import set_button_role
 from pyathina.qt_signals import signals_blocked
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _is_list(node) -> bool:
+    """Whether an HDF5 dataset holds its values one after the other (a row
+    or a column too)."""
+    return isinstance(node, h5py.Dataset) and sum(size != 1 for size in node.shape or ()) <= 1
 
 
 class HDF5ImportProfileDialog(QDialog):
@@ -726,7 +733,19 @@ class HDF5ImportProfileDialog(QDialog):
                 if len(shape) == 2:
                     shape = (1, *shape)  # one layer, as the loader reads it
                 place = {"x": -1, "y": -2, "z": -3, "t": -4}
-                for axis, fields in self.profile().get("axes", {}).items():
+                axes = self.profile().get("axes", {})
+                # Load is asked which it can use: text, or the map of a
+                # position for each pixel, looked like enough values. (A map,
+                # as large as an image, is not read for this.)
+                lists = {
+                    axis: fields for axis, fields in axes.items()
+                    if isinstance(fields, dict) and _is_list(h5.get(str(fields.get("path", "")) or "/"))
+                }
+                taken = (
+                    _h5_axis_info_from_import_profile(h5, shape, {"axes": lists}) or {}
+                    if len(shape) in (3, 4) else {}
+                )
+                for axis, fields in axes.items():
                     path = str(fields.get("path", "")) if isinstance(fields, dict) else ""
                     if not path:
                         continue
@@ -748,6 +767,13 @@ class HDF5ImportProfileDialog(QDialog):
                             f"{axis} axis: {path} holds {count} values, the data "
                             f"{along} along {axis}: it is numbered instead"
                         )
+                    elif along is not None and not _is_list(node):
+                        lines.append(
+                            f"{axis} axis: {path} holds {' × '.join(map(str, node.shape))} values, "
+                            f"not a list of {along}: it is numbered instead"
+                        )
+                    elif "problem" in taken.get(axis, {}):
+                        lines.append(f"{axis} axis: {path} holds no numbers: it is numbered instead")
                     elif along is not None and count > along:
                         lines.append(
                             f"{axis} axis: {path} holds {count} values, the data "

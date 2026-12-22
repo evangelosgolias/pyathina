@@ -505,11 +505,13 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         selected_items: Callable[[], list],
         save_profile: Callable[[xr.DataArray, str], Any],
         item_path: Callable[[Any], str] | None = None,
+        list_names: Callable[[list], list[str]] | None = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Angle histogram")
         self._item_for = item_for
         self._item_path = item_path
+        self._list_names = list_names or (lambda items: [str(item.name) for item in items])
         self._image_items = image_items
         self._selected_items = selected_items
         self._save_profile = save_profile
@@ -830,12 +832,12 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                     or stack.n_images not in {1, layers}
                 ):
                     continue
-                candidates.append((item.name, item.item_id))
+                candidates.append(item)
         with signals_blocked(self.cmb_only):
             self.cmb_only.clear()
             self.cmb_only.addItem("All pixels", "")
-            for name, item_id in candidates:
-                self.cmb_only.addItem(name, item_id)
+            for item, name in zip(candidates, self._list_names(candidates)):
+                self.cmb_only.addItem(name, item.item_id)
             index = self.cmb_only.findData(current)
             self.cmb_only.setCurrentIndex(max(0, index))
         self._update_option_visibility()
@@ -1149,13 +1151,13 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             return
         entries = []
         try:
-            for item in items:
+            for item, name in zip(items, self._list_names(items)):
                 # In the window's rows and columns: the ROI and the Only
                 # where map are places on the sample, and a dataset stored
                 # from high y to low was counted in other pixels.
                 image = np.asarray(item.stack.along(window.stack).data[0])
                 entries.append(
-                    (item.name, self.count(image, window, 0, self._dataset_unit(item)))
+                    (name, self.count(image, window, 0, self._dataset_unit(item)))
                 )
         except LookupError as exc:
             QMessageBox.information(self, "Angle histogram series", str(exc))

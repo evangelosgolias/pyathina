@@ -120,13 +120,15 @@ class KConversionDialog(QDialog):
         self.note.setStyleSheet(f"color: {tokens().muted};")
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.btn_convert = self.buttons.addButton("Convert", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.btn_convert.setDefault(True)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         outer = QVBoxLayout(self)
         outer.addLayout(form)
         outer.addWidget(self.note)
         outer.addWidget(self.buttons)
+        # In the dialog now: set before, Qt made Cancel the default, and
+        # Return closed the dialog with nothing done.
+        self.btn_convert.setDefault(True)
 
         self._guess_axes()
         self._restore()

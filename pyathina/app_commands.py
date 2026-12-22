@@ -14,12 +14,14 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
     QComboBox,
     QDialog,
     QKeySequenceEdit,
     QLineEdit,
+    QMenuBar,
     QPlainTextEdit,
     QTextEdit,
 )
@@ -153,6 +155,28 @@ class CommandsMixin:
         )
         return isinstance(widget, editing_types)
 
+    def _key_is_typed(self, event) -> bool:
+        """Whether a key belongs to what has the keyboard, and is no
+        command: in a field, an open menu or list, and for letters in a
+        table, list or tree, where they start to edit a cell or jump to a
+        name ("nan" typed over a cell of Edit data made two datasets). The
+        letters of the Data Browser's list are commands."""
+        focus = QApplication.focusWidget()
+        if QApplication.activePopupWidget() is not None or self._shortcut_focus_is_editing(focus):
+            return True
+        commanded = event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        return (
+            isinstance(focus, (QAbstractItemView, QMenuBar))
+            and not self.workspace.data_tree_has_focus()
+            and not commanded
+            and len(event.text()) == 1
+            and event.text().isprintable()
+        )
+
     def _handle_command_shortcut(self, watched, event) -> bool:
         if event.isAutoRepeat():
             return False
@@ -161,8 +185,7 @@ class CommandsMixin:
             # "A" in a message box, or during an All chunks run, would start
             # a command behind it.
             return False
-        focus = QApplication.focusWidget()
-        if self._shortcut_focus_is_editing(focus):
+        if self._key_is_typed(event):
             return False
         for sequence in self._shortcut_candidates_from_event(event):
             for command_id in self._shortcut_to_commands.get(sequence, []):

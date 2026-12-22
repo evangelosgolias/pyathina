@@ -95,7 +95,7 @@ class SetsMixin:
                     operation, x, self._profile_values(item)
                 )
             except ValueError as exc:
-                failed.append(f"{item.name}: {exc}")
+                failed.append(f"{spectrum_set.name_of(item.item_id)}: {exc}")
                 continue
             made.append((item, x, values, name, details))
         saved = []

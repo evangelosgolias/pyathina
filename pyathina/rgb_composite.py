@@ -550,6 +550,7 @@ class RGBCompositeWindow(QMainWindow):
         layer_for: Callable[[Any], int],
         save_stack: Callable[[ImageStack, str], Any],
         item_path: Callable[[Any], str] | None = None,
+        list_names: Callable[[list], list[str]] | None = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("RGB composite")
@@ -558,6 +559,7 @@ class RGBCompositeWindow(QMainWindow):
         self._layer_for = layer_for
         self._save_stack = save_stack
         self._item_path = item_path or (lambda item: str(item.name))
+        self._list_names = list_names or (lambda items: [str(item.name) for item in items])
         self._codes: np.ndarray | None = None
         self._rgb: np.ndarray | None = None
         self._present: tuple[bool, ...] = (False,) * CHANNELS
@@ -845,8 +847,9 @@ class RGBCompositeWindow(QMainWindow):
         with signals_blocked(combo):
             combo.clear()
             combo.addItem("(none)", "")
-            for item in self._candidates():
-                combo.addItem(str(item.name), str(item.item_id))
+            candidates = self._candidates()
+            for item, name in zip(candidates, self._list_names(candidates)):
+                combo.addItem(name, str(item.item_id))
             found = combo.findData(current)
             combo.setCurrentIndex(max(0, found))
         if current and found < 0:  # the dataset went away

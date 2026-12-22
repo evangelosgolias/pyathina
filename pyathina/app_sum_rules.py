@@ -82,7 +82,7 @@ class SumRulesMixin:
         for item in self.experiment.items():
             if item.profile is not None:
                 if item.profile.ndim == 1 and item.profile.size >= 8:
-                    entries.append((item.item_id, f"{item.name}  (profile)"))
+                    entries.append((item, "profile"))
             elif (
                 item.is_image
                 and item.stack is not None
@@ -91,10 +91,11 @@ class SumRulesMixin:
                 # Complex stacks: a real part first (Extract to dataset…).
                 and not complex_data.is_complex(item.stack.data)
             ):
-                entries.append(
-                    (item.item_id, f"{item.name}  ({item.stack.n_images} energies)")
-                )
-        return entries
+                entries.append((item, f"{item.stack.n_images} energies"))
+        names = self.experiment.list_names(item for item, _what in entries)
+        return [
+            (item.item_id, f"{name}  ({what})") for name, (item, what) in zip(names, entries)
+        ]
 
     def _sum_rule_pair(
         self,
@@ -103,7 +104,8 @@ class SumRulesMixin:
     ) -> tuple[str | None, str | None]:
         """w1 and w2: two datasets selected in the Data Browser, else the
         ones chosen before, else the active image and another of the same
-        size (the other helicity), else the first two."""
+        size (the other helicity), of its own folder first, else the first
+        two."""
         ids = [item_id for item_id, _label in entries]
         selected = [i for i in self.workspace.selected_item_ids() if i in ids]
         if len(selected) >= 2:
@@ -127,10 +129,11 @@ class SumRulesMixin:
                 return other.stack.data.shape == item.stack.data.shape
             return (item.profile is None) == (other.profile is None)
 
-        second = next(
-            (i for i in ids if same_kind(self.experiment.get(i))),
-            next((i for i in ids if i != first), None),
-        )
+        partners = [i for i in ids if same_kind(self.experiment.get(i))]
+        # Scans in a folder each: the first of the experiment is another
+        # scan's (the moments of scan2/cm came out with scan1/cp).
+        beside = [i for i in partners if self.experiment.get(i).parent_id == item.parent_id]
+        second = next(iter(beside or partners), next((i for i in ids if i != first), None))
         return first, second
 
     def open_sum_rules(self) -> None:

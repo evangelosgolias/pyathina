@@ -69,12 +69,14 @@ class DataEditorMixin:
                 return
             if np.iscomplexobj(values) or tuple(values.shape) != editor.shape:
                 return
-            editor.show_axes(self._data_editor_axes(item, stack))
+            axes = self._data_editor_axes(item, stack)
+            editor.show_axes(axes)
             if editor._edits:
                 return
             editor.show_values(values)
-            editor.signature_box[0] = item.change_signature()
-            editor.signature_box[1] = chunk_ops.chunk_layout(item.full_stack)
+            editor.signature_box[:] = [
+                item.change_signature(), chunk_ops.chunk_layout(item.full_stack), axes
+            ]
         except RuntimeError:  # closed meanwhile
             self._data_editors.pop(item.item_id, None)
 
@@ -128,7 +130,8 @@ class DataEditorMixin:
                 f"{item.name} holds complex values, which Edit data cannot show.",
             )
             return
-        signature_box = [item.change_signature(), layout]
+        # What the values shown were taken from; Apply compares it.
+        signature_box = [item.change_signature(), layout, self._data_editor_axes(item, item.stack)]
         # 4D data: the editor shows (and Apply writes) the current chunk.
         title = item.name if chunk is None else f"{item.name} (chunk {chunk})"
         editor = DataEditorWindow(
@@ -196,6 +199,24 @@ class DataEditorMixin:
                 f"The chunks of {item.name} changed since the editor opened: "
                 "its values may belong to another chunk now. Close Edit data "
                 "and open it again to edit the new data.",
+            )
+            return False
+        stack = item.stack if chunk is None else item.full_stack.chunk(chunk)
+        moved = [
+            axis
+            for axis, values_now in self._data_editor_axes(item, stack).items()
+            if (then := signature_box[2].get(axis)) is not None
+            and len(then) == len(values_now)  # else the shape changed: see below
+            and not np.all((values_now == then) | ((values_now != values_now) & (then != then)))
+        ]
+        if moved:
+            # Flip Stack: the old layers went under each other's energies.
+            QMessageBox.warning(
+                self,
+                "Edit data",
+                f"The {' and '.join(moved)} values of {item.name} changed since the editor "
+                "opened: what was typed may belong to another place now. Close Edit data and "
+                "open it again to edit the new data.",
             )
             return False
         if item.change_signature() != signature_box[0]:

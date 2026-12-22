@@ -155,7 +155,10 @@ class DomainPolarDialog(QDialog):
         items: list[ExperimentItem],
         selected_ids: list[str] | None = None,
         parent=None,
+        *,
+        names: list[str] | None = None,
     ) -> None:
+        """``names``: what the lists show for ``items``, their own names else."""
         super().__init__(parent)
         self.setWindowTitle("Make domain polar plot")
         self.resize(560, 470)
@@ -171,9 +174,9 @@ class DomainPolarDialog(QDialog):
         form = QFormLayout()
         self.cmb_angle = QComboBox()
         self.cmb_radius = QComboBox()
-        for item in items:
+        for item, name in zip(items, names or [item.name for item in items]):
             shape = tuple(item.stack.data.shape) if item.stack is not None else ()
-            text = f"{item.name}  {shape}"
+            text = f"{name}  {shape}"
             self.cmb_angle.addItem(text, item.item_id)
             self.cmb_radius.addItem(text, item.item_id)
         if selected_ids:

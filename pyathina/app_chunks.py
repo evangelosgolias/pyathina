@@ -348,7 +348,9 @@ class ChunksMixin:
                 "Select 3D stacks only (no 4D datasets or backups).",
             )
             return
-        dialog = CombineChunksDialog([item.name for item in items], self)
+        dialog = CombineChunksDialog(
+            [item.name for item in items], self, shown=self.experiment.list_names(items)
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         settings = dialog.settings()

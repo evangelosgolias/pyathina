@@ -520,7 +520,7 @@ class RepeatProcessingWindowTests(MainWindowTestCase):
         self.window.experiment.add_stack(stack(name="scan"), name="scan", parent_id=folder.folder_id)
         self.add("other")
         names = sorted(name for _id, name, _complex in self.window._repeat_targets())
-        self.assertEqual(names, ["other", "root/run2/scan", "root/scan"])
+        self.assertEqual(names, ["other", "scan [root]", "scan [run2]"])
 
     def test_an_extraction_repeats_as_the_command(self) -> None:
         first = self.window.add_stack_to_experiment(waves(name="first", seed=1))

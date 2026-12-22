@@ -347,6 +347,40 @@ class DataEditorTests(MainWindowTestCase):
         self.assertIn("z = 302", cube.lbl_info.text())
         self.assertEqual(cube.model.data(cube.model.index(0, 0)), "-9")
 
+    def test_values_typed_before_the_axes_changed_are_refused(self) -> None:
+        # A value typed, the stack flipped, Apply and Overwrite: the layers
+        # stood under each other's energies (2026-12-22).
+        data = 1000.0 * np.arange(4)[:, None, None] * np.ones((4, 3, 5))
+        array = ImageStack(data, name="flip").data_array.assign_coords(z=[700.0, 701.0, 702.0, 703.0])
+        item_id = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="flip"))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+
+        def layers() -> dict:
+            stack = self.window.experiment.get(item_id).stack
+            return {float(z): float(layer[1, 1]) for z, layer in zip(stack.z_coords, stack.data)}
+
+        by_energy = {700.0: 0.0, 701.0: 1000.0, 702.0: 2000.0, 703.0: 3000.0}
+        editor = self.open_editor(item_id)
+        editor.model.setData(editor.model.index(0, 0), "-5")
+        self.window.flip_active_stack()
+        self.assertEqual(list(layers()), [703.0, 702.0, 701.0, 700.0])
+        with patch("PyQt6.QtWidgets.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Yes), \
+                patch("PyQt6.QtWidgets.QMessageBox.warning") as warning:
+            self.assertFalse(editor.apply())
+        self.assertIn("The z values of flip changed", warning.call_args.args[2])
+        self.assertEqual(layers(), by_energy)
+        self.assertTrue(editor.has_changes())  # still there to be copied
+        # Flipped back they belong where they were typed: asked, then written.
+        self.window.flip_active_stack()
+        with patch("PyQt6.QtWidgets.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Yes) as question:
+            self.assertTrue(editor.apply())
+        question.assert_called_once()
+        self.assertEqual(self.window.experiment.get(item_id).stack.data[0, 0, 0], -5.0)
+        self.assertEqual(layers(), by_energy)
+
     def test_revert_shows_the_dataset_as_it_is_now(self) -> None:
         editor = self.open_editor()
         model = editor.model

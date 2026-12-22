@@ -114,6 +114,9 @@ class MetadataDialog(_AsksBeforeLosingTheNote, QDialog):
         )
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
+        # Return in the search field is the search's: it saved the note.
+        for button in (self.btn_save_note, *buttons.buttons()):
+            button.setAutoDefault(False)
         self.finished.connect(
             lambda _result: self.closed.emit(self.item_id)
         )

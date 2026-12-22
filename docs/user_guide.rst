@@ -288,6 +288,11 @@ Data Browser selection when the Data Browser is in front.
   especially touching/border objects. **Save map** retains the result;
   **Export CSV** exports measurements.
 
+Robust PCA background, Particle analysis and FFT filtering stay open while
+you process their image: **Run**, **Update**, **Apply** and **Save** take the
+values it has then, and the window shows them. (After a change, Robust PCA is
+to be run again before it saves.) Spectral PCA works on a copy.
+
 These tools are experimental; inspect outputs against the source before
 quantitative use. Parameters and saved analysis metadata are described in
 :doc:`data_model` and :doc:`provenance`.

@@ -122,6 +122,32 @@ class ExperimentTests(unittest.TestCase):
             np.full((2, 3, 4), 1.0, dtype=np.float32),
         )
 
+    def test_a_list_shows_the_folder_of_datasets_with_one_name(self) -> None:
+        # Two scans, each with its cp: a list of both could not tell them
+        # apart (2026-12-22).
+        experiment = Experiment()
+        sample = experiment.create_folder("sample")
+        scan1 = experiment.create_folder("scan1", parent_id=sample.folder_id)
+        scan2 = experiment.create_folder("scan2")
+        root = experiment.root_folder_id
+        items = [
+            experiment.add_stack(self._stack(name), name=name, parent_id=parent)
+            for name, parent in (
+                ("cp", scan1.folder_id), ("cm", scan1.folder_id), ("cp", scan2.folder_id), ("cp", root),
+            )
+        ]
+        self.assertEqual(
+            experiment.list_names(items), ["cp [sample/scan1]", "cm", "cp [scan2]", "cp [root]"]
+        )
+        # Once in the list: the name alone. So is one dataset listed twice.
+        self.assertEqual(experiment.list_names(items[:2]), ["cp", "cm"])
+        self.assertEqual(experiment.list_names([items[0], items[0]]), ["cp", "cp"])
+        # A list that says more than the name, and an entry without a dataset.
+        self.assertEqual(
+            experiment.list_names([items[0], items[2], None], ["fit of cp", "fit of cp", "fit of cp"]),
+            ["fit of cp [sample/scan1]", "fit of cp [scan2]", "fit of cp"],
+        )
+
     def test_move_item_to_folder_and_disambiguate_name(self) -> None:
         experiment = Experiment()
         target = experiment.create_folder("Target")

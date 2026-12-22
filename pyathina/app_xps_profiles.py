@@ -849,8 +849,9 @@ class XPSProfilesMixin:
             )
             return []
         image_ids = {item.item_id for item in images}
+        names = dict(zip((item.item_id for item in selected), self.experiment.list_names(selected)))
         skipped = [
-            f"{item.name}: not a single image"
+            f"{names[item.item_id]}: not a single image"
             for item in selected
             if item.item_id not in image_ids
         ]
@@ -860,11 +861,11 @@ class XPSProfilesMixin:
             try:
                 saved_id, note = self._xps_profile_from_saved_parameters(item, params)
             except ValueError as exc:
-                skipped.append(f"{item.name}: {exc}")
+                skipped.append(f"{names[item.item_id]}: {exc}")
                 continue
             saved_ids.append(saved_id)
             if note:
-                pixel_notes.setdefault(note, []).append(item.name)
+                pixel_notes.setdefault(note, []).append(names[item.item_id])
         if skipped:
             QMessageBox.information(
                 self,
@@ -873,7 +874,7 @@ class XPSProfilesMixin:
                 + "\n".join(skipped),
             )
         notes = [
-            f" {item.name}: {note}."
+            f" {names[item.item_id]}: {note}."
             for item in images
             if (note := missing_place_unit(params.get("axis_units"), item.stack))
         ]

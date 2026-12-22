@@ -71,6 +71,7 @@ from pyathina.edge_steps_editor import (
 )
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.kept_curve import KeepsItsCurve
 from pyathina.models import ev_in
 from pyathina.plot_defaults import show_grid
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
@@ -127,6 +128,11 @@ class _SetFit:
     regions: dict = field(default_factory=dict)
     # What calibrations had moved its dataset's axis by.
     axis_shift: float = 0.0
+    # Whether its dataset holds other values than those fitted.
+    changed: Callable[[], bool] | None = None
+
+    def outdated(self) -> bool:
+        return self.result is not None and self.changed is not None and self.changed()
 
     def moved(self, delta: float) -> _SetFit:
         """The same on energies moved by ``delta``."""
@@ -510,7 +516,7 @@ class ElementLineDialog(QDialog):
             return None
 
 
-class PeakFitWindow(OwnTitle, QMainWindow):
+class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
     """Fit a spectrum with peaks, steps and a background."""
 
     # [(x, y, name, details), …]: the fit, the background and each line.
@@ -724,6 +730,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         self.lbl_source.setToolTip(self.source_name)
         set_label_role(self.lbl_source, "heading")
         layout.addWidget(self.lbl_source)
+        layout.addWidget(self._build_changed_note())
 
         spectrum = QGroupBox("Spectrum")
         spectrum_layout = QGridLayout(spectrum)
@@ -1898,6 +1905,11 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         self._rebuild_cards()
         self._model_edited()
 
+    def _for_the_new_values(self) -> str:
+        if self.set_bar.current_set() is not None and self.member_id is not None:
+            return "To fit its new values, show another spectrum of the set and this one again."
+        return "To fit its new values, open Peak fitting on it again."
+
     # ---------------------------------------------------------------- fit
     def fit_key(self) -> str:
         """Names the fit of the spectrum shown: the window may fit several,
@@ -2014,6 +2026,11 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         self._dataset_base = self._dataset_axis_now()  # its axis as it is now
         self.member_id = str(spectrum.item_id)
         self._restore(state)
+        self.watch_dataset(spectrum.changed)
+        if stored is not None and stored.outdated():
+            # The fit kept is of values the dataset no longer has: the
+            # start of a new one.
+            self._model_edited()
         if stored is not None and fit is None:
             # The model that came along is put on its axis and normalization.
             self.set_axis_mode(stored.axis)
@@ -2034,6 +2051,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             axis=self._axis_mode,
             regions=dict(self._norm_regions),
             axis_shift=self._dataset_axis_now(),
+            changed=self.dataset_changed,
         )
 
     def _kept(self, item_id: str) -> _SetFit | None:
@@ -2088,14 +2106,14 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             name = spectrum_set.name_of(item_id)
             stored = self._set_fits.get(item_id)
             offset = stored.offset if stored is not None else 0.0
-            error = ""
+            error, changed = "", None
             try:
                 if item_id == shown:
                     x, y = self._x, self._y
-                    offset = self.spectrum_offset()
+                    offset, changed = self.spectrum_offset(), self.dataset_changed
                 else:
                     spectrum = self.spectrum_source(item_id)
-                    name = spectrum.name
+                    name, changed = spectrum.name, spectrum.changed
                     x = np.asarray(spectrum.x, dtype=np.float64).reshape(-1)
                     y = np.asarray(spectrum.y, dtype=np.float64).reshape(-1)
                     keep = np.isfinite(x) & np.isfinite(y)
@@ -2108,7 +2126,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             except ValueError as exc:
                 result, error = None, str(exc)
             self._set_fits[item_id] = _SetFit(
-                name, result, error, offset, normalized, *made_on, self._axis_shift_of(item_id)
+                name, result, error, offset, normalized, *made_on, self._axis_shift_of(item_id), changed
             )
             reached.add(item_id)
 
@@ -2204,6 +2222,8 @@ class PeakFitWindow(OwnTitle, QMainWindow):
                 notes.append(f"not converged: {result.message}")
             if entry.normalized:
                 notes.append("normalized")
+            if entry.outdated():
+                notes.append("fitted before the spectrum was changed")
             cells += [
                 number(result.rse, 4),
                 f"{result.r_squared:.10g}" if exact else f"{result.r_squared:.5f}",
@@ -2572,6 +2592,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             record["energy_shift"] = self._energy_shift
         details = {
             "operation": "peak_fit",
+            **self._values_record(),
             pf.PEAK_FIT_METADATA_KEY: record,
         }
         payload = []

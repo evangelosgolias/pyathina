@@ -236,7 +236,6 @@ class CalibrateDialog(QDialog):
         self.btn_shift = self.buttons.addButton(
             "Shift", QDialogButtonBox.ButtonRole.AcceptRole
         )
-        self.btn_shift.setDefault(True)
         self.buttons.accepted.connect(self._accept)
         self.buttons.rejected.connect(self.reject)
 
@@ -245,6 +244,9 @@ class CalibrateDialog(QDialog):
         layout.addLayout(grid)
         layout.addWidget(self.chk_keep)
         layout.addWidget(self.buttons)
+        # In the dialog now: set before, Qt made Cancel the default, and
+        # Return closed the dialog with nothing done.
+        self.btn_shift.setDefault(True)
 
         self.cmb_reference.currentIndexChanged.connect(self._reference_changed)
         self.spin_reference.valueChanged.connect(self._reference_typed)

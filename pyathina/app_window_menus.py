@@ -219,11 +219,15 @@ class WindowMenusMixin:
         self._window_list_actions = []
         front = self._front_window()
         previous = None
-        for group, window in self._athina_windows():
+        windows = self._athina_windows()
+        titles = self.experiment.list_names(
+            (self.experiment.get(str(getattr(window, "item_id", "") or "")) for _group, window in windows),
+            [window.windowTitle().replace("[*]", "").strip() for _group, window in windows],
+        )
+        for (group, window), title in zip(windows, titles):
             if previous is not None and group != previous:
                 self._window_list_actions.append(menu.addSeparator())
             previous = group
-            title = window.windowTitle().replace("[*]", "").strip()
             action = add_menu_entry(menu, title)
             if window is front:
                 action.setCheckable(True)

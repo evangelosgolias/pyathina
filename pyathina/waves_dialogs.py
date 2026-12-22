@@ -677,8 +677,16 @@ class RedimensionDialog(WaveCommandDialog):
                 "type": kind, "reshape": reshape,
                 "initial": (sizes, precision.currentIndex(), kind.currentIndex()),
             })
+        self._name_rows()
         self._fit_width()
         self.refresh()
+
+    def _name_rows(self) -> None:
+        """The waves can be of several folders, and have one name there."""
+        names = self.context.experiment.list_names(row["item"] for row in self.rows)
+        for index, name in enumerate(names):
+            self.table.item(index, 0).setText(name)
+            self.table.item(index, 0).setToolTip(name)
 
     # The Wave column's least width: enough for both ends of a long name,
     # such as "rec_scan_000034_DM…obj/Sscan00G00/data".

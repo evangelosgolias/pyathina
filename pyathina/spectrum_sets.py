@@ -16,6 +16,7 @@ before ROI 10).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -73,6 +74,8 @@ class SetSpectrum:
     x_label: str = "Energy"
     y_label: str = "Signal"
     photon_energy: float | None = None
+    # Whether its dataset holds other values by now.
+    changed: Callable[[], bool] | None = None
 
 
 def natural_key(text: str) -> tuple:
@@ -171,17 +174,16 @@ def find_sets(experiment: Experiment) -> list[SpectrumSet]:
         if image is None or image.stack is None:
             continue
         areas.setdefault(image_id, []).append(item)
-    for image_id, members in areas.items():
-        if len(members) < 2:
-            continue
+    areas = {image_id: members for image_id, members in areas.items() if len(members) >= 2}
+    images = experiment.list_names(experiment.get(image_id) for image_id in areas)
+    for (image_id, members), image in zip(areas.items(), images):
         members.sort(key=lambda item: natural_key(item.name))
-        image = experiment.get(image_id)
         sets.append(
             SpectrumSet(
                 key=f"areas:{image_id}",
-                name=f"{image.name} · {len(members)} areas",
+                name=f"{image} · {len(members)} areas",
                 members=tuple(item.item_id for item in members),
-                names=tuple(item.name for item in members),
+                names=tuple(experiment.list_names(members)),
                 kind="areas",
                 source_id=image_id,
             )
