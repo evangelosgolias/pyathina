@@ -1080,6 +1080,7 @@ class DriftCorrectionTests(MainWindowTestCase):
 
     def test_the_history_names_the_interpolation_used(self) -> None:
         # Registrations interpolate linearly, whatever Preferences says.
+        self.addCleanup(Preferences().save, self.window.settings)
         Preferences(interpolation="cubic").save(self.window.settings)
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.random.rand(2, 32, 32), name="cubic")
@@ -1500,6 +1501,7 @@ class DriftCorrectionTests(MainWindowTestCase):
         Preferences says (it warped them linearly, on OpenCV's 1/32 px
         grid); a layer they turn is warped as before."""
         self.addCleanup(Preferences.load(self.window.settings).save, self.window.settings)
+        self.addCleanup(Preferences().save, self.window.settings)
         Preferences(interpolation="cubic").save(self.window.settings)
         data, _moved = self._drifting_stack()
         shifts = np.array([[0.0, 0.0], [0.4, -0.3], [-0.45, 0.2]])
@@ -1538,6 +1540,7 @@ class DriftCorrectionTests(MainWindowTestCase):
         0.2 to 0.9 % of the range off the source; review of the eighth
         hunt). Its phase-correlation fallback was shifted: shifted."""
         self.addCleanup(Preferences.load(self.window.settings).save, self.window.settings)
+        self.addCleanup(Preferences().save, self.window.settings)
         Preferences(interpolation="cubic").save(self.window.settings)
         data, _moved = self._drifting_stack()
         shifts = np.array([[0.0, 0.0], [0.4, -0.3], [-0.45, 0.2]])
