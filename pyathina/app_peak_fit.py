@@ -514,7 +514,12 @@ class PeakFitMixin:
         }
         self._step_calibration(number, undo=False)
         for other in windows:
-            other.shift_energies(delta, calibration=number if other is window else None)
+            # Each in its own axis's unit: Every open fit from a keV window
+            # moved an eV one by 0.002 eV for 2 eV (and the other way 2 keV).
+            other.shift_energies(
+                delta if other is window else shift_ev / other._ev_per_unit(),
+                calibration=number if other is window else None,
+            )
         dataset = self.experiment.get(dataset_id) if dataset_id else None
         what = APPLIED_TO[apply_to].format(dataset=dataset.name if dataset else "")
         self.statusBar().showMessage(f"Shifted the energies of {what} by {signed(shift_ev)} eV.")

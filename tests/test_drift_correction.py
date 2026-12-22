@@ -1526,6 +1526,42 @@ class DriftCorrectionTests(MainWindowTestCase):
             result[2], apply_warp(data[2], transforms[2].astype(np.float32))
         )
 
+    def test_apply_saved_warps_registration_translations_as_the_source(self) -> None:
+        """Registration moved a layer it only shifted with apply_warp: the
+        partner's layer is warped so too (it was shifted by apply_shift,
+        0.2 to 0.9 % of the range off the source; review of the eighth
+        hunt). Its phase-correlation fallback was shifted: shifted."""
+        self.addCleanup(Preferences.load(self.window.settings).save, self.window.settings)
+        Preferences(interpolation="cubic").save(self.window.settings)
+        data, _moved = self._drifting_stack()
+        shifts = np.array([[0.0, 0.0], [0.4, -0.3], [-0.45, 0.2]])
+        transforms = np.stack([translation_transform_from_shift(s) for s in shifts])
+        source = ImageStack(np.zeros((3, 48, 56)), name="corrections")
+        source.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
+            "version": 2,
+            "method": "image_registration",
+            "source_shape": [3, 48, 56],
+            "shifts_yx": shifts.tolist(),
+            "transforms": transforms.tolist(),
+            "models": ["translation", "translation", "translation [fallback]"],
+        }
+        source_id = self.window.add_stack_to_experiment(source)
+        target_id = self.window.add_stack_to_experiment(ImageStack(data, name="target"))
+        self.window.display_experiment_item(target_id)
+        self.window._set_active_window(target_id)
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+        self.window.processing.btn_apply_saved_drift.click()
+
+        result = self.window.experiment.get(target_id).stack.data
+        np.testing.assert_array_equal(result[0], data[0])
+        np.testing.assert_array_equal(
+            result[1], apply_warp(data[1], transforms[1].astype(np.float32))
+        )
+        np.testing.assert_allclose(
+            result[2], apply_shift(data[2], shifts[2], order=3), atol=1e-6
+        )
+
     def test_selected_saved_drift_turns_button_green_and_applies(self) -> None:
         source = ImageStack(np.zeros((2, 5, 6)), name="corrections")
         transforms = np.repeat(np.eye(3)[None, :, :], 2, axis=0)

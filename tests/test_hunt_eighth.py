@@ -143,5 +143,34 @@ class ParticlesOnAnUnevenAxisTests(unittest.TestCase):
         np.testing.assert_allclose([m["area"] for m in even.measurements], [3.6, 3.6])
 
 
+class CalibrateEveryOpenFitInMixedUnitsTests(_Qt):
+    def test_each_window_moves_by_the_shift_in_its_own_unit(self) -> None:
+        # Every open fit, chosen in a keV window, moved an eV window by
+        # 0.002 eV for +2 eV (review of the eighth hunt); chosen in an eV
+        # window, a keV one by 2 keV.
+        from pyathina.app import MainWindow
+        from pyathina.calibrate_dialog import Calibration
+        from pyathina.peak_fit_window import PeakFitWindow
+
+        window = MainWindow()
+        window._suppress_close_save_prompt = True
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        x_kev = np.linspace(0.700, 0.730, 301)
+        x_ev = x_kev * 1000.0
+        kev = PeakFitWindow(x_kev, np.ones_like(x_kev), source_name="keV", x_label="Photon energy (keV)")
+        ev = PeakFitWindow(x_ev, np.ones_like(x_ev), source_name="eV", x_label="Photon energy (eV)")
+        self.addCleanup(dispose, kev)
+        self.addCleanup(dispose, ev)
+        window.peak_fit_windows[:] = [kev, ev]
+        self.addCleanup(window.peak_fit_windows.clear)
+        window.apply_calibration(kev, Calibration(2.0, "typed", 709.0, "", 707.0, "open_fits", False))
+        self.assertAlmostEqual(kev.energy_shift(), 0.002)
+        self.assertAlmostEqual(ev.energy_shift(), 2.0)
+        window.apply_calibration(ev, Calibration(-1.0, "typed", 708.0, "", 709.0, "open_fits", False))
+        self.assertAlmostEqual(kev.energy_shift(), 0.001)
+        self.assertAlmostEqual(ev.energy_shift(), 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

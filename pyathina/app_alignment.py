@@ -1251,6 +1251,15 @@ class AlignmentMixin:
 
         # A layer that its correction leaves in place is copied as it is.
         ranks = [_correction_rank(matrix) for matrix in transforms]
+        if str(metadata.get("method", "")) in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE):
+            # Registration warped also the layers it only shifted (OpenCV,
+            # linear): warped again so, as the source was. Its phase
+            # correlation fallbacks were shifted.
+            ranks = [
+                2 if rank == 1 and "fallback" not in str(models[index] if index < len(models) else "")
+                else rank
+                for index, rank in enumerate(ranks)
+            ]
         order = Preferences.load(self.settings).interpolation_order
         measured_on = source.stack
 
