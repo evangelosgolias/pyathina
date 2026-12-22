@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from pyathina.experiment import Experiment
+from pyathina.file_checks import whole_path
 from pyathina.io import load_stack_auto
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.scripting import PyAthinaSession
@@ -93,6 +94,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        # Into a file or a pipe Windows writes with its code page: a name with
+        # a letter it does not have made an error of an import that was done.
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return _run(args)
     except (KeyError, ValueError, OSError, IndexError, TypeError) as error:
@@ -144,6 +149,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "import":
         imported = []
         for index, source in enumerate(args.files):
+            source = whole_path(source)
             stack = load_stack_auto(source)
             name = args.name if args.name and len(args.files) == 1 else stack.name
             imported.append(
@@ -151,7 +157,7 @@ def _run(args: argparse.Namespace) -> int:
                     stack,
                     name=name,
                     operation="import",
-                    parameters={"source_path": str(Path(source).resolve())},
+                    parameters={"source_path": str(source)},
                 )
             )
         session.save()

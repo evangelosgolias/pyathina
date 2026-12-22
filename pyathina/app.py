@@ -106,7 +106,9 @@ from pyathina.experiment import Experiment, ExperimentItem
 from pyathina.angle_histogram import AngleHistogramWindow
 from pyathina.rgb_composite import RGBCompositeWindow
 from pyathina.domain_polar import DomainPolarPlotWindow
+from pyathina.experiment_versions import FileVersion
 from pyathina.fft_filter import FFTFilterWindow
+from pyathina.file_checks import is_folder
 from pyathina.image_rotation import ImageRotationWindow
 from pyathina.pca_background import PCABackgroundWindow
 from pyathina.figure_clipboard import install_figure_copy_shortcut
@@ -357,6 +359,8 @@ class MainWindow(
         self._modified_timer.setInterval(300)
         self._modified_timer.timeout.connect(self._update_modified_marker)
         self.project_path: Path | None = None
+        # The version of each experiment file last read or saved here.
+        self._versions_seen: dict[Path, FileVersion] = {}
 
     def _init_scripting(self) -> None:
         """The scripting session of the Python console and the Jupyter
@@ -380,6 +384,7 @@ class MainWindow(
             lambda item: self.show_data_editor(item.item_id)
         )
         self.script_session.edit_requested = self._script_change_bridge.edit.emit
+        self.script_session.file_saved = self._note_experiment_version
         # Igor's ModifyImage imCmplxMode and ModifyGraph cmplxMode (the Igor
         # console runs in this thread).
         self.script_session.complex_view_requested = self._console_complex_view
@@ -498,7 +503,7 @@ class MainWindow(
         windows."""
         saved_root = self.settings.value("loader/root_path", str(Path.home()))
         root_path = Path(str(saved_root)).expanduser()
-        if not root_path.is_dir():
+        if not is_folder(root_path):  # out of reach now: it stays remembered
             root_path = Path.home()
         self.workspace = WorkspaceDock(root_path, self)
         self.workspace_dock = self.workspace

@@ -58,6 +58,9 @@ from pyathina import figure_export
 from pyathina.export_dialogs import (
     GRAPHICS_EXPORT_SETTINGS_KEY,
     ExportGraphicsDialog,
+    export_folder,
+    file_name,
+    in_folder,
 )
 from pyathina.formatting import compact_number
 from pyathina.icons import set_icon
@@ -1790,23 +1793,14 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         the size, resolution and text size chosen in the dialog, as PNG,
         TIFF, JPEG, PDF or SVG (figure_export)."""
         settings = app_settings()
-        directory = Path(
-            str(settings.value("export/last_directory", str(Path.home())))
-        ).expanduser()
-        if not directory.is_dir():
-            directory = Path.home()
-        invalid = '\\/:*?"<>|'
-        name = "".join(
-            "_" if character in invalid else character
-            for character in self.windowTitle()
-        ).strip() or "image"
         remembered = settings.value(GRAPHICS_EXPORT_SETTINGS_KEY, None)
         try:
             remembered = json.loads(str(remembered)) if remembered else None
         except ValueError:
             remembered = None
+        folder = export_folder()
         dialog = ExportGraphicsDialog(
-            directory / name,
+            folder / file_name(self.windowTitle(), "image"),
             window_size_pt=figure_export.window_size_pt(self.viewer),
             window_font_pt=self._axis_font_pt(),
             square_pixels=self._square_figure(),
@@ -1835,7 +1829,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if figure.format not in figure_export.VECTOR_FORMATS:
             columns, rows = layout.pixel_size(figure.dpi)
             size += f", {columns} × {rows} px at {figure.dpi:g} dpi"
-        self.statusBar().showMessage(f"Exported {path.name} ({size}).")
+        self.statusBar().showMessage(f"Exported {path.name}{in_folder(path, folder)} ({size}).")
         return True
 
     def copy_displayed_image_to_clipboard(self) -> bool:

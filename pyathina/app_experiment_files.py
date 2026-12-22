@@ -10,6 +10,7 @@ import logging
 import os
 import threading
 import time
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
@@ -31,7 +32,9 @@ from pyathina.experiment import (
     with_new_ids,
 )
 from pyathina.experiment_dialogs import SaveProgressDialog
+from pyathina.experiment_versions import FileVersion, file_version, is_another_version
 from pyathina.export_dialogs import ask_replace_file
+from pyathina.file_checks import is_file, is_folder, whole_path, write_protected
 from pyathina.igor_io import (
     load_browsable_experiment,
     load_h5xp_packed_data_experiment,
@@ -71,6 +74,7 @@ class ExperimentFilesMixin:
                 self._autosave_generation,
                 self._experiment_light_fingerprint(),
             ),
+            project_seen=self._project_version_note,
             parent=self,
         )
         self.autosave.saved.connect(
@@ -151,6 +155,12 @@ class ExperimentFilesMixin:
             return False
         # Back to the user's file (or untitled); unsaved until they save.
         self.project_path = entry["project_path"]
+        if self.project_path is not None:
+            # As the session before saw it: another athina may have saved it
+            # since. (Older recovery copies do not say.)
+            self._note_experiment_version(
+                self.project_path, FileVersion.from_note(entry.get("project_seen"))
+            )
         self._rebind_script_session()
         self._update_project_title()
         self.autosave.adopt(path)
@@ -219,7 +229,7 @@ class ExperimentFilesMixin:
                 self.open_experiment_file(path)
 
     def _remember_recent_experiment(self, path: str | Path) -> None:
-        resolved = Path(path).expanduser().resolve()
+        resolved = whole_path(path)
         if resolved.suffix.lower() not in {".h5", ".hdf5"}:
             return
         normalized = str(resolved)
@@ -237,7 +247,7 @@ class ExperimentFilesMixin:
         )
 
     def _forget_recent_experiment(self, path: str | Path) -> None:
-        normalized = str(Path(path).expanduser().resolve())
+        normalized = str(whole_path(path))
         self._recent_experiment_paths = [
             existing
             for existing in self._recent_experiment_paths
@@ -249,22 +259,25 @@ class ExperimentFilesMixin:
         )
 
     def _experiment_replace_action_for_path(self, path: str | Path) -> str:
-        candidate = Path(path).expanduser().resolve()
         if (
             self.project_path is not None
-            and candidate == self.project_path.expanduser().resolve()
+            and whole_path(path) == whole_path(self.project_path)
         ):
             return "reloading this experiment"
         return "opening another experiment"
 
     def _open_recent_experiment(self, path: str) -> None:
         candidate = Path(path).expanduser()
-        if not candidate.is_file():
-            self._forget_recent_experiment(candidate)
+        if not is_file(candidate):
+            if is_folder(candidate.parent):
+                self._forget_recent_experiment(candidate)
+                said = "The experiment file no longer exists"
+            else:
+                said = "The folder of the experiment cannot be reached now"
             QMessageBox.information(
                 self,
                 "Recent experiment unavailable",
-                f"The experiment file no longer exists:\n{candidate}",
+                f"{said}:\n{candidate}",
             )
             return
         if self._alignment_running:
@@ -281,6 +294,7 @@ class ExperimentFilesMixin:
         if (
             not self.open_experiment_file(candidate, confirm_unsaved=False)
             and not self._last_open_refused
+            and is_file(candidate)
         ):
             # Only a file that could not be read leaves the list.
             self._forget_recent_experiment(candidate)
@@ -290,16 +304,21 @@ class ExperimentFilesMixin:
         empty Data Browser's Recent button)."""
         menu = self.recent_experiments_menu if menu is None else menu
         menu.clear()
-        existing_paths = [
-            str(Path(path).expanduser().resolve())
-            for path in self._recent_experiment_paths
-            if Path(path).expanduser().is_file()
-        ][:10]
-        if existing_paths != self._recent_experiment_paths:
-            self._recent_experiment_paths = existing_paths
+        existing_paths, remembered = [], []
+        for path in self._recent_experiment_paths[:10]:
+            path = str(whole_path(path))
+            if is_file(path):
+                existing_paths.append(path)
+                remembered.append(path)
+            elif not is_folder(Path(path).parent):
+                # A disk not plugged in, a server out of reach: not shown now,
+                # but not forgotten either.
+                remembered.append(path)
+        if remembered != self._recent_experiment_paths:
+            self._recent_experiment_paths = remembered
             self.settings.setValue(
                 RECENT_EXPERIMENTS_SETTINGS_KEY,
-                existing_paths,
+                remembered,
             )
         if not existing_paths:
             empty_action = menu.addAction(
@@ -480,7 +499,7 @@ class ExperimentFilesMixin:
             str(payload.get("source_path", ""))
         ).expanduser()
         nodes = payload.get("nodes")
-        if not source_path.is_file() or not isinstance(nodes, list):
+        if not is_file(source_path) or not isinstance(nodes, list):
             QMessageBox.warning(
                 self,
                 "Import experiment error",
@@ -733,6 +752,8 @@ class ExperimentFilesMixin:
         self.statusBar().showMessage(f"Opening {Path(path).name}…")
         QApplication.setOverrideCursor(wait_cursor())
         QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        # Taken first: a version saved while this one is read is another one.
+        version = file_version(path)
         try:
             experiment = load_experiment_hdf5(path)
         except Exception as exc:
@@ -769,7 +790,8 @@ class ExperimentFilesMixin:
         )
         self._restore_alignment_settings(from_experiment=True)
         self._global_reference_visible = False
-        self.project_path = Path(path).expanduser().resolve()
+        self.project_path = whole_path(path)
+        self._note_experiment_version(self.project_path, version)
         self._rebind_script_session()
         if remember:
             self.settings.setValue(
@@ -835,28 +857,41 @@ class ExperimentFilesMixin:
     def save_experiment(self) -> bool:
         if self.project_path is None:
             return self.save_experiment_as_dialog()
+        folder = self.project_path.parent
+        if not is_folder(folder):
+            # Renamed or moved meanwhile: it was made again for the file, and
+            # the renamed one kept the experiment as it was before.
+            QMessageBox.information(
+                self,
+                "Save experiment",
+                f"The folder {folder} is no longer there, or cannot be reached: "
+                f"choose where to save {self.project_path.name}.",
+            )
+            return self.save_experiment_as_dialog()
         return self.save_experiment_file(self.project_path)
 
     def save_experiment_as_dialog(self) -> bool:
         initial = (
-            str(self.project_path)
+            self.project_path
             if self.project_path is not None
-            else str(
-                Path(
-                    str(
-                        self.settings.value(
-                            "experiment/last_directory",
-                            str(Path.home()),
-                        )
+            else Path(
+                str(
+                    self.settings.value(
+                        "experiment/last_directory",
+                        str(Path.home()),
                     )
                 )
-                / "experiment.h5"
             )
+            / "experiment.h5"
         )
+        if not is_folder(initial.parent):
+            # Where a renamed folder is seen under its new name.
+            above = initial.parent.parent
+            initial = (above if is_folder(above) else Path.home()) / initial.name
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save athina experiment",
-            initial,
+            str(initial),
             file_formats.save_experiment_dialog_filter(),
         )
         if not path:
@@ -878,7 +913,7 @@ class ExperimentFilesMixin:
         self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
             self._alignment_settings_payload()
         )
-        destination_path = Path(path).expanduser().resolve()
+        destination_path = whole_path(path)
         if (
             destination_path != self.project_path
             and is_source_file(destination_path, self._source_data_paths())
@@ -892,6 +927,23 @@ class ExperimentFilesMixin:
                 ),
             )
             return False
+        if write_protected(destination_path):
+            answer = self._ask_before_saving(
+                f"{destination_path.name} is write-protected: nothing was saved. "
+                "Take the protection off, or save the experiment under another name."
+            )
+            return answer == "Save As…" and self.save_experiment_as_dialog()
+        seen = self._versions_seen.get(destination_path)
+        if seen is not None and is_another_version(destination_path, seen):
+            answer = self._ask_before_saving(
+                f"{destination_path.name} has been saved by another athina since you "
+                "opened it here. Saving now replaces that version.",
+                "Replace",
+            )
+            if answer == "Save As…":
+                return self.save_experiment_as_dialog()
+            if answer != "Replace":
+                return False
         generation = self._data_generation
         try:
             destination = self._write_experiment_with_progress(destination_path)
@@ -899,7 +951,8 @@ class ExperimentFilesMixin:
             logger.exception("Save experiment failed")
             QMessageBox.critical(self, "Save experiment error", str(exc))
             return False
-        self.project_path = destination.resolve()
+        self.project_path = whole_path(destination)
+        self._note_experiment_version(self.project_path)
         self.script_session.project_path = self.project_path
         self.settings.setValue(
             "experiment/last_directory",
@@ -917,6 +970,39 @@ class ExperimentFilesMixin:
         else:
             self.notify("Saved; changes made while saving are not saved yet.", 8000)
         return True
+
+    def _ask_before_saving(self, text: str, *others: str) -> str:
+        """A question before a save that should not go to its file as it is:
+        Save As… (the default), ``others`` or Cancel; the answer."""
+        prompt = QMessageBox(self)
+        prompt.setIcon(QMessageBox.Icon.Warning)
+        prompt.setWindowTitle("Save experiment")
+        prompt.setText(text)
+        buttons = {"Save As…": prompt.addButton("Save As…", QMessageBox.ButtonRole.AcceptRole)}
+        for other in others:
+            buttons[other] = prompt.addButton(other, QMessageBox.ButtonRole.DestructiveRole)
+        buttons["Cancel"] = prompt.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        prompt.setDefaultButton(buttons["Save As…"])
+        prompt.setEscapeButton(buttons["Cancel"])
+        try:
+            prompt.exec()
+            clicked = prompt.clickedButton()
+            return next((name for name, button in buttons.items() if button is clicked), "Cancel")
+        finally:
+            prompt.deleteLater()
+
+    def _note_experiment_version(self, path, version: FileVersion | None = None) -> None:
+        """The version of an experiment file that was read or saved here (as
+        it is now, unless given): saving over it needs no question."""
+        version = version or file_version(path)
+        if version is not None:
+            self._versions_seen[whole_path(path)] = version
+
+    def _project_version_note(self) -> dict | None:
+        """The version last seen of the open experiment's file, for the note
+        beside a recovery copy."""
+        seen = self._versions_seen.get(self.project_path)
+        return None if seen is None else asdict(seen)
 
     def _write_experiment_with_progress(self, path: Path) -> Path:
         """Write the experiment on a worker thread, with a progress window

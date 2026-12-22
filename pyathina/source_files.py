@@ -8,6 +8,7 @@ from pathlib import Path
 from unicodedata import normalize
 
 from pyathina.analysis import get_analysis_metadata
+from pyathina.file_checks import is_foreign, same_file, whole_path
 from pyathina.file_formats import IMPORTABLE_SUFFIXES
 from pyathina.igor_io import IGOR_WAVE_METADATA_KEY
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
@@ -21,14 +22,19 @@ RAW_FILES_METADATA_KEY = "pyathina_raw_files"
 
 
 def _resolved(value) -> Path:
-    return Path(str(value)).expanduser().resolve()
+    # One of another kind of system is a file of another computer: as it
+    # stands, no file here is the same.
+    return Path(str(value)) if is_foreign(str(value)) else whole_path(str(value))
 
 
 def remember_raw_files(result, items) -> None:
     """Note in ``result``, joined from ``items``, the files of these."""
     files = source_data_paths(items)
     if files:
-        result.data_array.attrs[RAW_FILES_METADATA_KEY] = sorted(str(path) for path in files)
+        result.data_array.attrs[RAW_FILES_METADATA_KEY] = sorted(
+            # (a foreign one: a Mac's keeps its slashes on Windows)
+            str(path) if path.is_absolute() else path.as_posix() for path in files
+        )
 
 
 def source_data_paths(experiment) -> set[Path]:
@@ -88,9 +94,8 @@ def is_source_file(path: Path, source_files: Collection[Path]) -> bool:
     """Whether data of the experiment were loaded from this file, in
     whatever case its name is typed (the Mac and Windows ignore it) and
     however its accents are stored."""
-    path = path.expanduser().resolve()
+    path = whole_path(path)
     return path in source_files or any(
-        _name_key(source) == _name_key(path)
-        and path.exists() and source.exists() and path.samefile(source)
+        _name_key(source) == _name_key(path) and same_file(path, source)
         for source in source_files
     )

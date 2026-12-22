@@ -77,6 +77,7 @@ from pyathina.data_browser_menu import (
     populate_menu,
 )
 from pyathina.metadata_view import MetadataView
+from pyathina.file_checks import is_file, is_folder, whole_path
 from pyathina.icons import set_icon
 from pyathina.window_placement import show_remembered
 from pyathina.settings import app_settings
@@ -874,9 +875,9 @@ class WorkspaceDock(QWidget):
         record_history: bool = True,
     ) -> None:
         folder = Path(path).expanduser()
-        if not folder.is_dir():
+        if not is_folder(folder):
             return
-        resolved = str(folder.resolve())
+        resolved = str(whole_path(folder))
         if resolved == self._loader_current_path:
             self._update_loader_navigation()
             return
@@ -910,7 +911,7 @@ class WorkspaceDock(QWidget):
     def _go_loader_back(self) -> None:
         while self._loader_back_stack:
             previous = self._loader_back_stack.pop()
-            if Path(previous).is_dir():
+            if is_folder(previous):
                 if self._loader_current_path is not None:
                     self._loader_forward_stack.append(
                         self._loader_current_path
@@ -922,7 +923,7 @@ class WorkspaceDock(QWidget):
     def _go_loader_forward(self) -> None:
         while self._loader_forward_stack:
             following = self._loader_forward_stack.pop()
-            if Path(following).is_dir():
+            if is_folder(following):
                 if self._loader_current_path is not None:
                     self._loader_back_stack.append(
                         self._loader_current_path
@@ -958,7 +959,7 @@ class WorkspaceDock(QWidget):
     def _selected_folder(self) -> str | None:
         """The one folder selected in the Import list, if that is the selection."""
         paths = self._selected_paths()
-        if len(paths) == 1 and Path(paths[0]).is_dir():
+        if len(paths) == 1 and is_folder(paths[0]):
             return paths[0]
         return None
 
@@ -1031,7 +1032,7 @@ class WorkspaceDock(QWidget):
             ]
         path = Path(paths[0])
         names = [html.escape(path.name), html.escape(self._short_name(path.name))]
-        if path.is_dir():
+        if is_folder(path):
             return [
                 f"<b>{name}</b> — a folder: Load makes a dataset of each of its "
                 "DAT files, or else of its STXM scans; Load as stack makes them "
@@ -1077,7 +1078,7 @@ class WorkspaceDock(QWidget):
         return [
             path
             for path in self._selected_paths()
-            if Path(path).is_file()
+            if is_file(path)
             and Path(path).suffix.casefold() in BROWSABLE_SUFFIXES
         ]
 
@@ -1119,7 +1120,7 @@ class WorkspaceDock(QWidget):
         if not self._importable_index(index):
             return
         path = self.file_model.filePath(index)
-        if not path or not Path(path).is_file():
+        if not path or not is_file(path):
             return
         if Path(path).suffix.casefold() in BROWSE_ONLY_SUFFIXES:
             self.browse_paths_requested.emit([path])

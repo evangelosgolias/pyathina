@@ -28,6 +28,7 @@ from typing import Callable
 from PyQt6.QtCore import QObject, QStandardPaths, QTimer, pyqtSignal
 
 from pyathina.experiment import dataset_nbytes
+from pyathina.file_checks import is_folder
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.settings import SETTINGS_FILE_ENV
 
@@ -113,11 +114,11 @@ def find_recoverable() -> list[dict]:
 
     Newest first. Files of another athina that is still running are
     skipped. Each entry: ``path`` (recovery .h5), ``project_path`` (the
-    experiment it belongs to, or None if never saved), ``name`` and
-    ``saved_utc``.
+    experiment it belongs to, or None if never saved), ``project_seen`` (the
+    version of it that session last saw), ``name`` and ``saved_utc``.
     """
     directory = autosave_directory()
-    if not directory.is_dir():
+    if not is_folder(directory):
         return []
     entries = []
     for h5_path in directory.glob("*.h5"):
@@ -141,6 +142,7 @@ def find_recoverable() -> list[dict]:
             {
                 "path": h5_path,
                 "project_path": Path(project) if project else None,
+                "project_seen": info.get("project_seen"),
                 "name": str(info.get("name") or (Path(project).name if project else "Untitled experiment")),
                 "saved_utc": str(info.get("saved_utc", "")),
                 "mtime": mtime,
@@ -166,7 +168,7 @@ def remove_stale_partial_files(directory: Path | None = None) -> list[Path]:
     updating its file, so only files untouched for an hour are removed.
     """
     directory = Path(directory) if directory is not None else autosave_directory()
-    if not directory.is_dir():
+    if not is_folder(directory):
         return []
     removed = []
     cutoff = time.time() - STALE_PARTIAL_SECONDS
@@ -191,6 +193,8 @@ class AutosaveManager(QObject):
       experiment before a snapshot;
     * ``experiment()`` — the open :class:`Experiment`;
     * ``project_path()`` — its file, or None;
+    * ``project_seen()`` — the version of that file last read or saved
+      (experiment_versions), or None;
     * ``busy()`` — True while long processing runs (autosave waits);
     * ``state_key()`` — a cheap value that changes whenever the experiment
       does (dirty counter plus a light fingerprint).
@@ -208,12 +212,14 @@ class AutosaveManager(QObject):
         project_path: Callable[[], Path | None],
         busy: Callable[[], bool],
         state_key: Callable[[], object],
+        project_seen: Callable[[], dict | None] = lambda: None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._prepare = prepare
         self._experiment = experiment
         self._project_path = project_path
+        self._project_seen = project_seen
         self._busy = busy
         self._state_key = state_key
         self._session = uuid.uuid4().hex[:12]
@@ -285,6 +291,7 @@ class AutosaveManager(QObject):
         info = {
             **self._owner(),
             "project_path": str(project) if project else None,
+            "project_seen": self._project_seen(),
             "name": project.name if project else "Untitled experiment",
             "saved_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }

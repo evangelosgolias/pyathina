@@ -159,8 +159,9 @@ scale bar's label stays inside the image.
 **Image and axes only** leaves the histogram out. The axis lines and ticks
 are 1 pt wide and lie on the edge of the image, as in Igor. The dialog
 offers your last choices again and starts in the folder of your last
-export. athina asks before it replaces a file, and never writes onto one that
-data of the experiment were loaded from. PNG and TIFF files record their
+export, where a file name typed alone goes too. athina asks before it
+replaces a file, and never writes onto one that data of the experiment were
+loaded from. PNG and TIFF files record their
 resolution and where the figure
 comes from (dataset, layer, source file); PDF and SVG files carry the
 window's title: the dataset's name, or your own (:ref:`window-title`) with

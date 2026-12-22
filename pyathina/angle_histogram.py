@@ -28,7 +28,6 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGraphicsItem,
     QHBoxLayout,
@@ -52,7 +51,7 @@ from pyathina.analysis import (
 )
 from pyathina.color_wheel import lut_colors, wheel_values
 from pyathina.figure_clipboard import add_corner_copy_button
-from pyathina.export_dialogs import csv_destination
+from pyathina.export_dialogs import save_csv
 from pyathina.image_operations import DEGREE_UNITS, RADIAN_UNITS
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
@@ -491,24 +490,6 @@ def _write_csv(path: Path, entries: list[tuple[str, AngleHistogram]]) -> None:
             for _, histogram in entries:
                 row += [int(histogram.counts[index]), f"{histogram.percent[index]:.6g}"]
             writer.writerow(row)
-
-
-def _csv_destination(parent, title: str, name: str) -> Path | None:
-    settings = app_settings()
-    folder = Path(str(settings.value("export/last_directory", str(Path.home()))))
-    path, _ = QFileDialog.getSaveFileName(
-        parent,
-        title,
-        str(folder / f"{name}.csv"),
-        "CSV files (*.csv);;All files (*)",
-    )
-    if not path:
-        return None
-    destination = csv_destination(parent, path)
-    if destination is None:
-        return None
-    settings.setValue("export/last_directory", str(destination.parent))
-    return destination
 
 
 class AngleHistogramWindow(OwnTitle, QMainWindow):
@@ -1021,15 +1002,13 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         item = self._target_item()
         if self.histogram is None or item is None:
             return
-        destination = _csv_destination(self, "Save angle histogram", f"{item.name}_angles")
-        if destination is None:
-            return
-        try:
-            _write_csv(destination, [(item.name, self.histogram)])
-        except OSError as exc:
-            QMessageBox.warning(self, "Save angle histogram", str(exc))
-            return
-        self.statusBar().showMessage(f"Saved {destination.name}")
+        entries = [(item.name, self.histogram)]
+        destination = save_csv(
+            self, "Save angle histogram", f"{item.name}_angles",
+            lambda path: _write_csv(path, entries),
+        )
+        if destination is not None:
+            self.statusBar().showMessage(f"Saved {destination.name}")
 
     def profile_array(self) -> xr.DataArray | None:
         """The histogram shown, as a profile: wedge values against angle,
@@ -1305,12 +1284,9 @@ class AngleSeriesWindow(OwnTitle, QMainWindow):
             )
 
     def _save_data(self) -> None:
-        destination = _csv_destination(self, "Save angle histograms", "angle_histograms")
-        if destination is None:
-            return
-        try:
-            _write_csv(destination, self.entries)
-        except OSError as exc:
-            QMessageBox.warning(self, "Save angle histograms", str(exc))
-            return
-        self.statusBar().showMessage(f"Saved {destination.name}")
+        destination = save_csv(
+            self, "Save angle histograms", "angle_histograms",
+            lambda path: _write_csv(path, self.entries),
+        )
+        if destination is not None:
+            self.statusBar().showMessage(f"Saved {destination.name}")

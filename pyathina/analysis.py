@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from copy import deepcopy
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -13,6 +12,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.experiment import ExperimentItem
+from pyathina.file_checks import path_note
 from pyathina.formatting import in_units, no_unit, one_unit_missing
 from pyathina.models import _coord_edges, _rounded_span
 from pyathina.models import ImageStack
@@ -107,7 +107,7 @@ def _absolute_source_path(item: ExperimentItem) -> str | None:
         source_path = stack.data_array.attrs.get("source_filepath")
     if not source_path:
         return None
-    return str(Path(str(source_path)).expanduser().resolve())
+    return path_note(str(source_path))
 
 
 def source_metadata(

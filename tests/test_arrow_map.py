@@ -708,7 +708,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertEqual(saved[0].stack.data_array.attrs["units"], "deg")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "arrows.csv"
-            with patch("pyathina.angle_histogram.QFileDialog.getSaveFileName", return_value=(str(path), "")):
+            with patch("PyQt6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(path), "")):
                 dialog.btn_csv.click()
             lines = path.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 1 + 20)

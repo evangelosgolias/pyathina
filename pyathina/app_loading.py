@@ -34,6 +34,7 @@ from pyathina.cloud_files import (
 )
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import format_size
+from pyathina.file_checks import is_file, is_folder, whole_path
 from pyathina.file_formats import SPECTRUM_FILE_SUFFIXES
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.igor_io import ibw_is_profile, load_ibw
@@ -354,7 +355,7 @@ class LoadingMixin:
         with its folder is."""
         once: dict[str, Path] = {}
         for path in files:
-            once.setdefault(str(path.resolve()), path)
+            once.setdefault(str(whole_path(path)), path)
         return list(once.values())
 
     @staticmethod
@@ -671,7 +672,7 @@ class LoadingMixin:
         if not accepted or not identifier:
             return
         root = Path(self.workspace.root_edit.text()).expanduser()
-        if not root.is_dir():
+        if not is_folder(root):
             QMessageBox.warning(
                 self,
                 "Load ID to stack",
@@ -685,7 +686,7 @@ class LoadingMixin:
                 path
                 for path in root.iterdir()
                 if (
-                    path.is_file()
+                    is_file(path)
                     and not path.name.startswith(".")  # a Mac's "._" files
                     and marker in path.name
                     and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
@@ -714,7 +715,7 @@ class LoadingMixin:
                 return
             stack.data_array.attrs["load_id"] = identifier
             stack.data_array.attrs["load_id_pattern"] = f"*-{identifier}-*"
-            stack.data_array.attrs["load_id_search_root"] = str(root.resolve())
+            stack.data_array.attrs["load_id_search_root"] = str(whole_path(root))
             stack.data_array.attrs["load_id_search_scope"] = "root_only"
             self.add_stack_to_experiment(stack)
             self.statusBar().showMessage(
@@ -759,7 +760,7 @@ class LoadingMixin:
             )
             return None
         root = Path(self.workspace.root_edit.text()).expanduser()
-        if not root.is_dir():
+        if not is_folder(root):
             QMessageBox.warning(
                 self, title, "The current loader root directory is not available."
             )
@@ -890,7 +891,7 @@ class LoadingMixin:
                 return
             QApplication.restoreOverrideCursor()
             stack.data_array.attrs["load_pattern"] = pattern
-            stack.data_array.attrs["load_pattern_search_root"] = str(root.resolve())
+            stack.data_array.attrs["load_pattern_search_root"] = str(whole_path(root))
             stack.data_array.attrs["load_pattern_search_scope"] = (
                 "subfolders" if include_subfolders else "root_only"
             )
@@ -941,7 +942,7 @@ class LoadingMixin:
         files = [
             child
             for child in path.iterdir()
-            if child.is_file()
+            if is_file(child)
             and not child.name.startswith(".")
             and child.suffix.lower() in HDF5_FILE_EXTENSIONS
         ]
@@ -1003,7 +1004,7 @@ class LoadingMixin:
                 else:
                     raise ValueError(f"Selected path does not exist: {path}")
                 for candidate in candidates:
-                    key = str(candidate.resolve())
+                    key = str(whole_path(candidate))
                     if key not in seen:
                         seen.add(key)
                         files.append(candidate)

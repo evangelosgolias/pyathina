@@ -16,7 +16,6 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -32,7 +31,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.cursors import wait_cursor
-from pyathina.export_dialogs import csv_destination
+from pyathina.export_dialogs import save_csv
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
@@ -874,24 +873,21 @@ class ParticleAnalysisWindow(QMainWindow):
             self.update_analysis()
         if self.result is None:  # it said why
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export particle measurements",
-            str(Path.home() / f"{self.stack.name}_particles.csv"),
-            "CSV files (*.csv)",
+
+        def write(path: Path) -> None:
+            with path.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=PARTICLE_COLUMNS)
+                writer.writeheader()
+                writer.writerows(
+                    {key: "" if value != value else value for key, value in row.items()}  # NaN
+                    for row in self.result.measurements
+                )
+
+        destination = save_csv(
+            self, "Export particle measurements", f"{self.stack.name}_particles", write
         )
-        if not path:
-            return
-        destination = csv_destination(self, path)
         if destination is None:
             return
-        with destination.open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=PARTICLE_COLUMNS)
-            writer.writeheader()
-            writer.writerows(
-                {key: "" if value != value else value for key, value in row.items()}  # NaN
-                for row in self.result.measurements
-            )
         self.status.setText(
             f"Exported {len(self.result.measurements)} particles to "
             f"{destination}."

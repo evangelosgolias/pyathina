@@ -7,6 +7,7 @@ import sys
 
 import numpy as np
 
+from pyathina.file_checks import is_folder, whole_path
 from pyathina.io import load_stack_auto, save_stack_tiff
 from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
@@ -21,6 +22,7 @@ from pyathina.processing import (
     normalize_alignment_roi,
     suggest_alignment_rois,
 )
+from pyathina.source_files import is_source_file
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -133,8 +135,10 @@ def main(argv: list[str] | None = None) -> int:
     if Path(args.output_path).suffix.lower() not in {".tif", ".tiff", ".npy"}:
         parser.error("the output path must end with .tif, .tiff or .npy")
     for path in (args.output_path, args.save_shifts, args.save_transforms, args.save_auto_roi):
-        if path and not Path(path).parent.is_dir():
+        if path and not is_folder(Path(path).parent):
             parser.error(f"there is no folder {Path(path).parent} to save {Path(path).name} in")
+        if path and is_source_file(Path(path), {whole_path(args.input_path)}):
+            parser.error(f"{path} is the input, which stays as it is: give another name")
 
     unused = [f"--allow-{name}" for name in ("rotation", "scale", "skew") if getattr(args, f"allow_{name}")]
     if args.auto_roi and args.auto_roi_count > 1:

@@ -25,7 +25,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -39,6 +38,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import peak_fit as pf
 from pyathina import quantify as qn
+from pyathina.export_dialogs import save_csv
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role, tokens
 from pyathina.ui_features import ElidedLabel, show_tick_boxes, wrap_without_widening
@@ -448,11 +448,7 @@ class QuantifyWindow(QMainWindow):
                 writer.writerow(row)
 
     def _export_clicked(self) -> None:
-        path, _filter = QFileDialog.getSaveFileName(
-            self, "Export atomic %", "atomic_percent.csv", "CSV (*.csv)"
-        )
-        if path:
-            self.export_csv(path)
+        save_csv(self, "Export atomic %", "atomic_percent", self.export_csv)
 
     # ------------------------------------------------------------- events
     def changeEvent(self, event) -> None:  # noqa: N802 (Qt API)

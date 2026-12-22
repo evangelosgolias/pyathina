@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.export_dialogs import file_name, may_export_to, source_files_above
 from pyathina.formatting import axis_unit, compact_number
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.info_cursor import (
@@ -1033,14 +1034,15 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     @staticmethod
     def _image_save_format(path: Path, selected_filter: str) -> tuple[Path, str]:
         suffix = path.suffix.lower()
-        if not suffix:
+        if suffix not in {".png", ".jpg", ".jpeg", ".tif", ".tiff"}:
+            # No ending, or a dot in the name (Co_778.9eV): the type chosen.
             if "JPEG" in selected_filter:
-                path = path.with_suffix(".jpg")
+                suffix = ".jpg"
             elif "TIFF" in selected_filter:
-                path = path.with_suffix(".tif")
+                suffix = ".tif"
             else:
-                path = path.with_suffix(".png")
-            suffix = path.suffix.lower()
+                suffix = ".png"
+            path = path.with_name(path.name + suffix)
         if suffix in {".jpg", ".jpeg"}:
             return path, "JPEG"
         if suffix in {".tif", ".tiff"}:
@@ -1050,11 +1052,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     def save_displayed_image(self) -> bool:
         if self._slice_image.size == 0:
             return False
-        invalid = '\\/:*?"<>|'
-        safe_name = "".join(
-            "_" if character in invalid else character
-            for character in (self._source_name or self._stack_name or "plane_profile")
-        ).strip() or "plane_profile"
+        safe_name = file_name(self._source_name or self._stack_name, "plane_profile")
         path, selected_filter = QFileDialog.getSaveFileName(
             self,
             "Save plane profile image",
@@ -1067,6 +1065,10 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             Path(path),
             selected_filter,
         )
+        # Never onto a file the data came from (the raw stack was replaced
+        # by a picture of the plane).
+        if not may_export_to(self, destination, source_files_above(self), asked=Path(path)):
+            return False
         try:
             image = self._render_displayed_image(
                 max(1600, int(self.graphics.width() * 2))

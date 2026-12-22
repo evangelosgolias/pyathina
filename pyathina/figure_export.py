@@ -14,15 +14,20 @@ the same thing).
 
 from __future__ import annotations
 
+import errno
+import io
 import math
+import os
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 import tifffile
-from PyQt6.QtCore import QMarginsF, QRectF, QSize, QSizeF, Qt
+from PyQt6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSize, QSizeF, Qt
 from PyQt6.QtGui import (
     QColor,
     QFont,
@@ -33,6 +38,8 @@ from PyQt6.QtGui import (
     QPen,
 )
 from PyQt6.QtSvg import QSvgGenerator
+
+from pyathina.file_checks import is_there, whole_path
 
 POINTS_PER_INCH = 72.0
 # Length units of the export size, in points.
@@ -422,18 +429,60 @@ def write_figure(
     with laid_out(viewer, settings) as layout:
         if format_name == "PDF":
             with _sharp_vector_pixels(viewer, layout, settings.dpi):
-                _write_pdf(viewer, destination, layout, texts)
+                data = _pdf_file(viewer, layout, texts)
         elif format_name == "SVG":
             with _sharp_vector_pixels(viewer, layout, settings.dpi):
-                _write_svg(viewer, destination, layout, texts)
+                data = _svg_file(viewer, layout, texts)
         else:
             image = render_bitmap(viewer, layout, settings.dpi)
-            _write_bitmap(image, destination, format_name, settings.dpi, texts)
+            data = _bitmap_file(image, format_name, settings.dpi, texts)
+    try:
+        write_whole(destination, data)
+    except OSError as exc:
+        raise ValueError(
+            f"athina could not write the {format_name} file {destination}: "
+            f"{exc.strerror or exc}."
+        ) from exc
     return destination, layout
 
 
-def _write_pdf(viewer, path: Path, layout: FigureLayout, texts: dict) -> None:
-    writer = QPdfWriter(str(path))
+def write_whole(path: str | Path, data) -> None:
+    """Write ``data`` (bytes) as the file ``path``, which is whole then, or
+    raise OSError and leave what was there: written beside it first. Qt,
+    writing a PDF or SVG file itself, said nothing about a full disk."""
+    path = whole_path(path)  # of a link, the file it stands for
+    replaced = is_there(path)
+    if replaced and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+    beside = path.with_name(f".{uuid4().hex[:12]}.tmp")
+    try:
+        with open(beside, "xb") as file:
+            file.write(data)
+        if replaced:
+            shutil.copymode(path, beside)
+        os.replace(beside, path)
+    except BaseException:
+        beside.unlink(missing_ok=True)
+        raise
+
+
+def _new_buffer() -> QBuffer:
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    return buffer
+
+
+def picture_file(image: QImage, format_name: str, quality: int = -1) -> bytes:
+    """What a file of ``image`` holds."""
+    buffer = _new_buffer()
+    if not image.save(buffer, format_name, quality):
+        raise ValueError(f"Qt could not make a {format_name} file.")
+    return bytes(buffer.data())
+
+
+def _pdf_file(viewer, layout: FigureLayout, texts: dict) -> bytes:
+    buffer = _new_buffer()
+    writer = QPdfWriter(buffer)
     writer.setCreator(texts.get("Software", "athina"))
     title, dataset = texts.get("Title", ""), texts.get("Dataset", "")
     if dataset and dataset != title:
@@ -453,17 +502,17 @@ def _write_pdf(viewer, path: Path, layout: FigureLayout, texts: dict) -> None:
     )
     writer.setPageMargins(QMarginsF(0.0, 0.0, 0.0, 0.0))
     painter = QPainter(writer)
-    if not painter.isActive():  # no such folder, no permission, in use
-        raise ValueError(f"Qt could not write the PDF file {path}.")
     try:
         _paint(viewer, painter, layout)
     finally:
         painter.end()
+    return bytes(buffer.data())
 
 
-def _write_svg(viewer, path: Path, layout: FigureLayout, texts: dict) -> None:
+def _svg_file(viewer, layout: FigureLayout, texts: dict) -> bytes:
+    buffer = _new_buffer()
     generator = QSvgGenerator()
-    generator.setFileName(str(path))
+    generator.setOutputDevice(buffer)
     generator.setResolution(int(round(layout.screen_dpi)))
     generator.setSize(
         QSize(int(math.ceil(layout.width)), int(math.ceil(layout.height)))
@@ -478,12 +527,11 @@ def _write_svg(viewer, path: Path, layout: FigureLayout, texts: dict) -> None:
         )
     )
     painter = QPainter(generator)
-    if not painter.isActive():
-        raise ValueError(f"Qt could not write the SVG file {path}.")
     try:
         _paint(viewer, painter, layout)
     finally:
         painter.end()
+    return bytes(buffer.data())
 
 
 def qimage_rgb_array(image: QImage) -> np.ndarray:
@@ -502,25 +550,22 @@ def qimage_rgb_array(image: QImage) -> np.ndarray:
     ).copy()
 
 
-def _write_bitmap(
-    image: QImage, path: Path, format_name: str, dpi: float, texts: dict
-) -> None:
+def _bitmap_file(image: QImage, format_name: str, dpi: float, texts: dict) -> bytes | memoryview:
     for key, value in texts.items():
         if value:
             image.setText(key, value)
     if format_name == "TIFF":
+        file = io.BytesIO()
         tifffile.imwrite(
-            path,
+            file,
             qimage_rgb_array(image),
             photometric="rgb",
             resolution=(float(dpi), float(dpi)),
             resolutionunit="INCH",
             metadata={key: value for key, value in texts.items() if value},
         )
-        return
-    quality = 95 if format_name == "JPEG" else -1
-    if not image.save(str(path), format_name, quality):
-        raise ValueError(f"Qt could not write the {format_name} file {path}.")
+        return file.getbuffer()
+    return picture_file(image, format_name, 95 if format_name == "JPEG" else -1)
 
 
 def settings_for_window(viewer, base: FigureSettings) -> FigureSettings:

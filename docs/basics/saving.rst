@@ -18,7 +18,8 @@ Saving
    * - **File > Revert Changes…**
      - Go back to the last saved state (after asking).
    * - **File > Open Recent**
-     - Reopen a recent experiment.
+     - Reopen a recent experiment. One on a disk or a server that is away
+       is listed again when it is back.
 
 Saving writes a temporary file first and then replaces the old one, so a crash
 while saving never damages your existing file; who may open the file stays as
@@ -27,6 +28,14 @@ or opening another experiment, when there are unsaved changes.
 
 * **Unsaved changes** are shown in the Data Browser's title bar: a dot in the
   close button on macOS, an asterisk after the title elsewhere.
+* **Folder gone:** when you renamed or moved the experiment's folder
+  meanwhile, or it cannot be reached, **Save** says so and asks where to save.
+* **Saved by another athina meanwhile:** when the experiment is open on two
+  computers (a cloud drive, a share) and the other one saved it since you
+  opened it, **Save** asks before it replaces that version; **Save As…** keeps
+  both.
+* **Write-protected** experiments (read-only, or *Locked* in the Finder) are
+  not replaced: athina says so and offers **Save As…**.
 * **Free space:** the new file needs room beside the old one. When the disk
   has too little, athina says how much is needed and free before it starts,
   and your file stays as it is.

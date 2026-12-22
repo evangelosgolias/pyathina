@@ -38,7 +38,6 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -70,6 +69,7 @@ from pyathina.edge_steps_editor import (
     label_options,
     point_handle,
 )
+from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.models import ev_in
 from pyathina.plot_defaults import show_grid
@@ -2526,11 +2526,9 @@ class PeakFitWindow(OwnTitle, QMainWindow):
                     )
 
     def _export_clicked(self) -> None:
-        path, _filter = QFileDialog.getSaveFileName(
-            self, "Export fit", f"{self.source_name}_fit.csv", "CSV (*.csv)"
-        )
-        if path:
-            self.export_csv(path)
+        # (the window's title | the dataset, for the curve of a window)
+        name = self.source_name.rsplit(" | ", 1)[-1]
+        save_csv(self, "Export fit", f"{name}_fit", self.export_csv)
 
     def save_fit(self) -> None:
         """Send the fit, the background and each line to be saved."""

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
@@ -15,7 +14,6 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGraphicsPolygonItem,
     QHBoxLayout,
@@ -29,7 +27,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.experiment import ExperimentItem
-from pyathina.export_dialogs import csv_destination
+from pyathina.export_dialogs import save_csv
 from pyathina.theme import apply_plot_theme
 from pyathina.window_titles import OwnTitle
 
@@ -435,17 +433,6 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
         self.plot_widget.setYRange(-limit, limit, padding=0)
 
     def _save_data(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Save domain polar data",
-            str(Path.home() / "domain_polar.csv"),
-            "CSV files (*.csv);;All files (*)",
-        )
-        if not path:
-            return
-        destination = csv_destination(self, path)
-        if destination is None:
-            return
         values = np.column_stack(
             (
                 self.profile.base_theta_degrees,
@@ -453,14 +440,20 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
                 self.profile.base_counts,
             )
         )
-        np.savetxt(
-            destination,
-            values,
-            delimiter=",",
-            header="theta_degrees,radius,count",
-            comments="",
+        destination = save_csv(
+            self,
+            "Save domain polar data",
+            "domain_polar",
+            lambda path: np.savetxt(
+                path,
+                values,
+                delimiter=",",
+                header="theta_degrees,radius,count",
+                comments="",
+            ),
         )
-        self.statusBar().showMessage(f"Saved {destination}")
+        if destination is not None:
+            self.statusBar().showMessage(f"Saved {destination}")
 
     def _copy_plot(self) -> None:
         exporter = pyqtgraph.exporters.ImageExporter(

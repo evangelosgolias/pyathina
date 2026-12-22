@@ -16,6 +16,7 @@ import tifffile
 import xarray as xr
 
 from pyathina import file_formats
+from pyathina.file_checks import is_file, is_folder, whole_path
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
 from pyathina.elmitec import (
@@ -677,7 +678,7 @@ def _visit_h5_items(h5: h5py.File, visitor) -> None:
             return False  # a named type, or a link that leads nowhere
         file = obj.file.filename
         if file not in files:
-            files[file] = os.path.realpath(file)
+            files[file] = str(whole_path(file))
         # Not its hash, nor ==: they change when its file is opened again.
         place = (files[file], h5py.h5o.get_info(obj.id).addr)
         if place in seen:
@@ -1472,14 +1473,14 @@ def find_files_matching(
     """Image files in ``folder`` whose names match ``pattern``, naturally
     sorted (see :func:`filename_pattern_regex`)."""
     root = Path(folder).expanduser()
-    if not root.is_dir():
+    if not is_folder(root):
         raise ValueError(f"Not a folder: {root}")
     regex = filename_pattern_regex(pattern)
     candidates = root.rglob("*") if include_subfolders else root.iterdir()
     matches = [
         path
         for path in candidates
-        if path.is_file()
+        if is_file(path)
         and not _hidden(path)
         and path.suffix.casefold() in suffixes
         and regex.fullmatch(path.name.casefold())
@@ -1574,7 +1575,7 @@ def list_dat_files_in_folder(
     files = [
         child
         for child in folder.iterdir()
-        if child.is_file()
+        if is_file(child)
         and not _hidden(child)
         and child.suffix.casefold() == ".dat"
         and not _text_dat(child, unread)
@@ -1605,7 +1606,7 @@ def list_folder_stack_files(
         (
             child
             for child in folder.iterdir()
-            if child.is_file()
+            if is_file(child)
             and not _hidden(child)
             and _stxm_header(child, unread)
         ),
@@ -1649,7 +1650,7 @@ def with_files_read_along(paths) -> list[Path]:
         except OSError:
             continue
         for companion in companions:
-            if companion.is_file():
+            if is_file(companion):
                 add(companion)
     return result
 
@@ -1899,7 +1900,7 @@ def load_stacks_from_files(
     """Load compatible files and concatenate their layers."""
     if not paths:
         raise ValueError("No files were selected.")
-    ordered_paths = sorted((Path(path) for path in paths), key=_natural_path_key)
+    ordered_paths = sorted((Path(path).absolute() for path in paths), key=_natural_path_key)
 
     def refuse_4d(path: Path) -> None:
         raise ValueError(
@@ -1978,7 +1979,7 @@ def load_dat_folder(
     """Load every DAT file in a folder as one traceable stack; a folder of
     an STXM scan (its ``.hdr`` and ``.xim`` files) loads that scan.
     ``files``: only these of its files, listed before."""
-    folder = Path(path)
+    folder = Path(path).absolute()
     files = list_folder_stack_files(folder) if files is None else list(files)
     if files[0].suffix.casefold() == stxm_hdr.STXM_HEADER_SUFFIX:
         return load_stacks_from_files(files, dtype=dtype)
@@ -2007,7 +2008,10 @@ def load_stack_auto(
     import_profile: dict[str, Any] | None = None,
 ) -> ImageStack:
     """Load a supported image file using its filename extension."""
-    path = Path(path)
+    # The dataset keeps the whole path: a relative one names another file, or
+    # none, once athina runs in another folder, and the exports, which write
+    # over no file that data came from, did not know the raw file.
+    path = Path(path).absolute()
     suffix = path.suffix.lower()
     if suffix not in _SUPPORTED_STACK_EXTENSIONS:
         raise ValueError(f"Unsupported file type: {suffix}")

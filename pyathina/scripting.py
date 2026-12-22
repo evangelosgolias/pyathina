@@ -15,6 +15,7 @@ import xarray as xr
 
 from pyathina import __version__
 from pyathina.experiment import BACKUP_SUFFIX, Experiment, ExperimentItem, keep_drawing_keys
+from pyathina.file_checks import whole_path
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     append_operation_name,
@@ -219,7 +220,7 @@ class PyAthinaSession:
     ) -> None:
         self.experiment = experiment
         self.project_path = (
-            Path(project_path).expanduser().resolve()
+            whole_path(project_path)
             if project_path is not None
             else None
         )
@@ -232,6 +233,8 @@ class PyAthinaSession:
         # Images whose next replace() moves the pixels under the same axes
         # (rows or columns flipped): nothing can tell from the axes.
         self.pixels_moved: set[str] = set()
+        # Set by the GUI: told of each file :meth:`save` wrote.
+        self.file_saved: Callable[[Path], None] | None = None
         # Set by the GUI: opens a viewer for a dataset (``Display`` command).
         self.display_requested: Callable[[ExperimentItem], None] | None = None
         # Set by the GUI: opens Edit data for a dataset (Igor's ``Edit``).
@@ -590,7 +593,7 @@ class PyAthinaSession:
     def save(self, path: str | Path | None = None) -> Path:
         """Save without overwriting any imported source data file."""
         destination = (
-            Path(path).expanduser().resolve()
+            whole_path(path)
             if path is not None
             else self.project_path
         )
@@ -605,7 +608,9 @@ class PyAthinaSession:
                 "data file."
             )
         saved = save_experiment_hdf5(self.experiment, destination)
-        self.project_path = saved.resolve()
+        self.project_path = whole_path(saved)
+        if self.file_saved is not None:
+            self.file_saved(saved)
         return saved
 
     @staticmethod

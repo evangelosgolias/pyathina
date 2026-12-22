@@ -27,6 +27,7 @@ from pyathina.experiment import (
     format_size,
 )
 from pyathina import ondemand
+from pyathina.file_checks import write_protected
 from pyathina.hdf5_parallel import compressed_nbytes, read_array, write_compressed
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
 
@@ -43,6 +44,9 @@ PROJECT_VERSION = 2
 # Written only when the experiment holds 4D data (a chunk axis t), so that
 # other projects stay readable by athina versions before 4D support.
 PROJECT_VERSION_4D = 3
+# An attribute of the file: a random id, new with each save, by which athina
+# knows a version saved by another one (experiment_versions).
+SAVE_ID = "save_id"
 _TEXT_DTYPE = h5py.string_dtype(encoding="utf-8")
 
 
@@ -412,6 +416,8 @@ def save_experiment_hdf5(
             progress(done, total)
 
     destination = Path(path).expanduser()
+    if write_protected(destination):
+        raise PermissionError(f"{destination.name} is write-protected: nothing was saved.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     _check_free_space(experiment, destination.parent)
     # Created as any file is, for whom the umask says: a file of tempfile's
@@ -430,6 +436,7 @@ def save_experiment_hdf5(
                 )
                 else PROJECT_VERSION
             )
+            h5.attrs[SAVE_ID] = uuid4().hex
             h5.attrs["current_folder_id"] = experiment.current_folder_id
             _write_json(h5, "metadata", experiment.metadata)
 
@@ -501,6 +508,10 @@ def save_experiment_hdf5(
         _keep_permissions(destination, temporary)
         os.replace(temporary, destination)
     except BaseException:
+        try:
+            os.chmod(temporary, 0o600)  # Windows deletes no read-only file
+        except OSError:
+            pass
         temporary.unlink(missing_ok=True)
         raise
     return destination

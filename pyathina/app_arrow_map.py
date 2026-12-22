@@ -13,7 +13,8 @@ from PyQt6.QtWidgets import QMessageBox
 
 from pyathina import complex_data
 from pyathina.experiment import keep_drawing_keys
-from pyathina.angle_histogram import _csv_destination, guess_angle_unit
+from pyathina.export_dialogs import save_csv
+from pyathina.angle_histogram import guess_angle_unit
 from pyathina.arrow_map import (
     BLOCK_PRESETS,
     MAX_ARROWS,
@@ -784,19 +785,18 @@ class ArrowMapMixin:
             return
         settings, blocks = current
         angle = self.experiment.get(settings.angle_item_id)
-        destination = _csv_destination(self, "Export arrow map", f"{angle.name}_arrows")
-        if destination is None:
-            return
-        destination.write_text(
-            csv_text(
-                blocks,
-                settings,
-                x_units=window.stack.axis_units("x") or "px",
-                y_units=window.stack.axis_units("y") or "px",
-            ),
-            encoding="utf-8",
+        text = csv_text(
+            blocks,
+            settings,
+            x_units=window.stack.axis_units("x") or "px",
+            y_units=window.stack.axis_units("y") or "px",
         )
-        self.notify(f"Exported the arrow map to {destination.name}.")
+        destination = save_csv(
+            self, "Export arrow map", f"{angle.name}_arrows",
+            lambda path: path.write_text(text, encoding="utf-8"),
+        )
+        if destination is not None:
+            self.notify(f"Exported the arrow map to {destination.name}.")
 
     def _copy_arrow_map_to_drawing(self, window) -> None:
         """The arrows as drawing objects of the image (one undo step), in

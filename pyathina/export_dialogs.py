@@ -5,7 +5,6 @@ Image/stack…), and the graphics of an image window (Export graphics, ⇧⌘E).
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
-import os
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
@@ -27,6 +26,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyathina.file_checks import is_folder, is_there
 from pyathina.figure_export import (
     FIGURE_FORMATS,
     MAX_FIGURE_PIXELS,
@@ -36,6 +36,7 @@ from pyathina.figure_export import (
     FigureSettings,
 )
 from pyathina.qt_signals import signals_blocked
+from pyathina.settings import app_settings
 from pyathina.source_files import is_source_file
 from pyathina.theme import set_label_role
 from pyathina.ui_features import set_spin_box_width
@@ -57,6 +58,36 @@ STACK_EXPORT_FORMATS = {
 }
 # Other spellings of the formats' suffixes that a file name may have.
 SUFFIX_ALIASES = {".tiff": ".tif", ".jpeg": ".jpg"}
+
+
+# The folder of the last export (settings).
+EXPORT_FOLDER_KEY = "export/last_directory"
+
+
+def export_folder(instead: Path | None = None) -> Path:
+    """The folder an export starts in: that of the last one; while it cannot
+    be reached, ``instead`` (the experiment's folder) or the home folder."""
+    last = str(app_settings().value(EXPORT_FOLDER_KEY, "") or "")
+    for folder in (last, instead):
+        # ("." was remembered of a name typed without a folder.)
+        if folder and Path(folder).is_absolute() and is_folder(folder):
+            return Path(folder)
+    return Path.home()
+
+
+def file_name(name: str, instead: str = "dataset") -> str:
+    """``name`` as (part of) the name of a file: a path and Windows take some
+    characters for something else, as those of ``scan.h5:/entry/data``."""
+    return "".join(
+        "_" if character in '\\/:*?"<>|' or character < " " else character
+        for character in str(name)
+    ).strip() or instead
+
+
+def in_folder(path: Path, offered: Path) -> str:
+    """For the status bar: where the file went, when that is not the folder
+    the export offered."""
+    return "" if path.parent == offered else f" in {path.parent}"
 
 
 def with_format_suffix(path: Path, suffix: str, before: str = "") -> Path:
@@ -97,17 +128,56 @@ def ask_replace_file(parent, path: Path) -> bool:
         box.deleteLater()
 
 
+def source_files_above(window) -> Collection[Path]:
+    """The files the experiment's data came from, for an export of a window
+    that belongs to the main window, or to one that does."""
+    while window is not None:
+        if callable(getattr(window, "_source_data_paths", None)):
+            return window._source_data_paths()
+        window = window.parent()
+    return ()
+
+
 def csv_destination(parent, path: str | Path) -> Path | None:
     """The file a CSV export writes for the name typed: ``.csv`` is added to
     the whole name (``Co_778.9eV`` is not cut at its last dot), and when
     that makes another name than the Save dialog asked about, a file of
-    that name is replaced only on a yes. None: do not write."""
-    typed = Path(path).expanduser()
-    if typed.suffix.lower() == ".csv":
-        return typed
-    destination = typed.with_name(typed.name + ".csv")
-    if destination.exists() and not ask_replace_file(parent, destination):
+    that name is replaced only on a yes. Never a file the data came from (a
+    spectrum in a CSV file). None: do not write."""
+    typed = destination = Path(path).expanduser()
+    if typed.suffix.lower() != ".csv":
+        destination = typed.with_name(typed.name + ".csv")
+    if not may_export_to(parent, destination, source_files_above(parent), asked=typed):
         return None
+    return destination
+
+
+def save_csv(parent, title: str, name: str, write: Callable[[Path], None]) -> Path | None:
+    """Ask for a CSV file, offered as ``name`` in the folder of the last
+    export, and have ``write`` write it: the file, or None when the user
+    changed their mind or it cannot be written, which is told here."""
+    offered = beside_sources(
+        export_folder() / f"{file_name(name)}.csv", source_files_above(parent)
+    )
+    path, _filter = QFileDialog.getSaveFileName(
+        parent, title, str(offered), "CSV files (*.csv);;All files (*)"
+    )
+    destination = csv_destination(parent, path) if path else None
+    if destination is None:
+        return None
+    try:
+        write(destination)
+    except OSError as exc:
+        why = f"{exc.strerror or exc}."
+        if isinstance(exc, PermissionError):
+            why += " Is it open in another program, such as Excel?"
+        QMessageBox.warning(
+            parent,
+            title,
+            f"{destination.name} could not be written in {destination.parent}: {why}",
+        )
+        return None
+    app_settings().setValue(EXPORT_FOLDER_KEY, str(destination.parent))
     return destination
 
 
@@ -126,9 +196,9 @@ def may_export_to(
             "it is.",
         )
         return False
-    # os.path.exists: Path.exists raises for a name too long for a file (of a
-    # dataset of a dataset of …), which the writing reports.
-    return path == asked or not os.path.exists(path) or ask_replace_file(parent, path)
+    # A name too long for a file (of a dataset of a dataset of …) is not
+    # there: the writing reports it.
+    return path == asked or not is_there(path) or ask_replace_file(parent, path)
 
 
 class DatasetImageExportDialog(QDialog):
@@ -145,8 +215,10 @@ class DatasetImageExportDialog(QDialog):
         super().__init__(parent)
         # Complex values: the part exported, in words ("phase (rad)").
         self._complex_part = str(complex_part)
-        # The files the experiment's data came from; the suffix in the path
-        # field; the file the system's Save dialog has asked about.
+        # The folder offered, for a name typed alone; the files the
+        # experiment's data came from; the suffix in the path field; the file
+        # the system's Save dialog has asked about.
+        self._folder = Path(default_path).parent
         self._source_files = source_files
         self._suffix_shown = ""
         self._asked: Path | None = None
@@ -261,7 +333,7 @@ class DatasetImageExportDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export image/stack",
-            self.edit_path.text(),
+            str(self._folder / self.edit_path.text().strip()),
             f"{file_filter};;All files (*)",
         )
         if path:
@@ -279,7 +351,8 @@ class DatasetImageExportDialog(QDialog):
         path = Path(self.edit_path.text().strip()).expanduser()
         if not path.name:
             raise ValueError("Choose a filename for the export.")
-        path = with_format_suffix(path, str(self.cmb_format.currentData()))
+        # (a name alone went to the folder athina was started from)
+        path = self._folder / with_format_suffix(path, str(self.cmb_format.currentData()))
         return (
             path,
             str(self.cmb_format.currentText()),
@@ -380,6 +453,7 @@ class ExportGraphicsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         # As in DatasetImageExportDialog.
+        self._folder = Path(default_path).parent
         self._source_files = source_files
         self._suffix_shown = ""
         self._asked: Path | None = None
@@ -576,7 +650,7 @@ class ExportGraphicsDialog(QDialog):
         path = Path(self.edit_path.text().strip()).expanduser()
         if not path.name:
             raise ValueError("Choose a file name for the exported graphics.")
-        return with_format_suffix(path, self._suffix()), self.figure_settings()
+        return self._folder / with_format_suffix(path, self._suffix()), self.figure_settings()
 
     def accept(self) -> None:
         if Path(self.edit_path.text().strip()).name and not may_export_to(
@@ -667,7 +741,7 @@ class ExportGraphicsDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export graphics",
-            str(Path(self.edit_path.text().strip()).expanduser()),
+            str(self._folder / Path(self.edit_path.text().strip()).expanduser()),
             f"{GRAPHICS_FILE_FILTERS[self.format_name()]};;All files (*)",
         )
         if path:

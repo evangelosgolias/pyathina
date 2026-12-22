@@ -45,7 +45,8 @@ from PyQt6.QtWidgets import (
 from pyathina import complex_data
 from pyathina.colormaps import gradient_colormap
 from pyathina.experiment import DRAWING_METADATA_KEY
-from pyathina.export_dialogs import may_export_to
+from pyathina.export_dialogs import export_folder, file_name, may_export_to
+from pyathina.figure_export import picture_file, write_whole
 from pyathina.formatting import compact_number
 from pyathina.icons import icon
 from pyathina.image_operations import (
@@ -1827,13 +1828,9 @@ class SliceViewerWindow(QMainWindow):
 
     def export_graphics(self) -> bool:
         """⇧⌘E, File > Export > Graphics…: the picture Copy makes, as a file."""
-        settings = app_settings()
-        directory = Path(str(settings.value("export/last_directory", str(Path.home())))).expanduser()
-        if not directory.is_dir():
-            directory = Path.home()
-        name = "".join("_" if character in '\\/:*?"<>|' else character for character in self.name).strip() or "slices"
+        name = file_name(self.name, "slices")
         path, chosen = QFileDialog.getSaveFileName(
-            self, "Export graphics", str(directory / f"{name}_slices.png"),
+            self, "Export graphics", str(export_folder() / f"{name}_slices.png"),
             "PNG (*.png);;TIFF (*.tif *.tiff);;JPEG (*.jpg *.jpeg)",
         )
         if not path:
@@ -1848,10 +1845,12 @@ class SliceViewerWindow(QMainWindow):
         # by a picture of the views), and another only on a yes.
         if not may_export_to(self, destination, self.source_files(), asked=asked):
             return False
-        if not self.rendered().save(str(destination)):
-            QMessageBox.critical(self, "Export graphics", f"Could not write {destination.name}.")
+        try:
+            write_whole(destination, picture_file(self.rendered(), destination.suffix.lstrip(".")))
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export graphics", f"Could not write {destination.name}: {exc}")
             return False
-        settings.setValue("export/last_directory", str(destination.parent))
+        app_settings().setValue("export/last_directory", str(destination.parent))
         self.readout.setText(f"Exported {self._copied_text()} to {destination.name}.")
         return True
 

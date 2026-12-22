@@ -1085,7 +1085,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(restored_operation["overlap_indices"], [4, 5])
         self.assertEqual(
             restored_operation["source"]["system_path"],
-            str(Path("/data/random.h5").resolve()),  # with the drive on Windows
+            "/data/random.h5",
         )
 
     def test_xmcd_combinations_warns_above_one_hundred_layers(self) -> None:
@@ -1310,7 +1310,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertFalse(restored_operation["angle_list"])
         self.assertEqual(
             restored_operation["source"]["system_path"],
-            str(Path("/data/xmld.h5").resolve()),
+            "/data/xmld.h5",
         )
         self.window.workspace.data_tree.setCurrentItem(
             self.window.workspace._browser_items[restored_angle.item_id]
@@ -1359,7 +1359,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(
             record["source"]["data_browser_path"], experiment.item_path(source_id)
         )
-        self.assertEqual(record["source"]["system_path"], str(Path("/data/xmld.h5").resolve()))
+        self.assertEqual(record["source"]["system_path"], "/data/xmld.h5")
         self.assertEqual(record["fitted_dataset"], experiment.item_path(source_id))
         self.assertEqual(len(record["fit_maps"]), 5)
         self.assertIn(experiment.item_path(angle_map.item_id), record["fit_maps"])

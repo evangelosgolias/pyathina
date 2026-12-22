@@ -25,7 +25,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -45,6 +44,7 @@ from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.edge_steps_editor import ROWS, EdgeStepsEditor, label_options, point_handle
+from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.models import ev_in
 from pyathina.plot_defaults import show_grid
@@ -1643,11 +1643,7 @@ class SumRulesWindow(QMainWindow):
     def _export_clicked(self) -> None:
         if self.result is None:
             return
-        path, _filter = QFileDialog.getSaveFileName(
-            self, "Export sum rules", f"{self._names[0]}_sum_rules.csv", "CSV (*.csv)"
-        )
-        if path:
-            self.export_csv(path)
+        save_csv(self, "Export sum rules", f"{self._names[0]}_sum_rules", self.export_csv)
 
     def export_csv(self, path: str) -> None:
         """The results as # lines, then the spectra (edge step = 1), the

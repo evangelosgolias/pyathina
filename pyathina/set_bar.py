@@ -15,7 +15,6 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QComboBox,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -31,6 +30,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.export_dialogs import save_csv
 from pyathina.spectrum_sets import SET_HINT, SpectrumSet
 from pyathina.theme import set_button_role, set_label_role, set_themed_style, tabular_digits
 from pyathina.ui_features import ElidedLabel, wrap_without_widening
@@ -409,11 +409,9 @@ class SetResultsWindow(QMainWindow):
             csv.writer(handle).writerows(self.table_rows(exact=True))
 
     def _export_clicked(self) -> None:
-        path, _filter = QFileDialog.getSaveFileName(
-            self, "Export the results", self._file_name, "CSV (*.csv)"
+        save_csv(
+            self, "Export the results", self._file_name.removesuffix(".csv"), self.export_csv
         )
-        if path:
-            self.export_csv(path)
 
     def _double_clicked(self, row: int, _column: int) -> None:
         if 0 <= row < len(self._ids):

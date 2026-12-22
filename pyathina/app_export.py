@@ -11,7 +11,14 @@ from pathlib import Path
 from PyQt6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
 from pyathina.experiment import ExperimentItem
-from pyathina.export_dialogs import DatasetImageExportDialog, beside_sources, may_export_to
+from pyathina.export_dialogs import (
+    DatasetImageExportDialog,
+    beside_sources,
+    export_folder,
+    file_name,
+    in_folder,
+    may_export_to,
+)
 from pyathina.image_export import export_image_item
 from pyathina.source_files import source_data_paths
 from pyathina.stack_display import StackDisplayWindow
@@ -59,26 +66,10 @@ class ExportMixin:
         item: ExperimentItem,
         suffix: str,
     ) -> Path:
-        default_directory = (
-            self.project_path.parent
-            if self.project_path is not None
-            else Path.home()
+        directory = export_folder(
+            self.project_path.parent if self.project_path is not None else None
         )
-        directory = Path(
-            str(
-                self.settings.value(
-                    "export/last_directory",
-                    str(default_directory),
-                )
-            )
-        ).expanduser()
-        if not directory.is_dir():
-            directory = default_directory
-        invalid = '\\/:*?"<>|'
-        safe_name = "".join(
-            "_" if character in invalid else character
-            for character in item.name
-        ).strip() or "dataset"
+        safe_name = file_name(item.name)
         normalized_suffix = (
             suffix if suffix.startswith(".") else f".{suffix}"
         )
@@ -138,8 +129,9 @@ class ExportMixin:
         # Complex values: TIFF and pictures hold real values, so the part the
         # window shows is exported (the magnitude without a window).
         part = self._shown_part(item, display)
+        offered = self._export_initial_path(item, ".tiff")
         dialog = DatasetImageExportDialog(
-            self._export_initial_path(item, ".tiff"),
+            offered,
             stack_size=item.stack.n_images,
             current_index=current_index,
             complex_part=part.text() if part is not None else "",
@@ -172,6 +164,7 @@ class ExportMixin:
         part_text = f" ({part.text()})" if part is not None else ""
         self.statusBar().showMessage(
             f"Exported {item.name}{part_text} to {destination.name}"
+            + in_folder(destination, offered.parent)
         )
         return True
 
