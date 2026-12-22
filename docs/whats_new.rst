@@ -7,6 +7,184 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+An eighth search for bugs, the deepest so far: eight searches side by side (files and layouts, Undo and Restore, units and axes, peak fitting, drift and stack arithmetic, multivariate analysis, the Data Browser, band maps and the Slice viewer), each finding proved by running it and checked against an independent calculation, each fix tested before and after.
+
+* Calibrate on an energy axis in keV added the shift in eV to the keV
+  energies (+707 eV on 0.706 keV, a ruined axis): the dialog now shows the
+  lines in eV and moves the axis by the shift in keV. Peak fitting's +
+  Element… on a keV axis put a doublet's partner 13.1 keV away; the table's
+  energies are converted to the axis's unit.
+* Particle analysis on an uneven x or y axis gave every particle the area of
+  the mean pixel (two particles of 6 × 6 pixels, 1.8 and 18 µm², both 10.1
+  µm²); each particle sums its own pixels' areas.
+* Stack selected images joined images whose x or y axes are in other units
+  (µm and nm) under the first image's axes without a word; it refuses them,
+  as Insert into stack does.
+* FFT (⇧F) and FFT filtering labelled the frequencies of an image whose axes
+  are scaled but have no unit as per pixel, although they were per axis
+  unit; they now say 1/(x unit) there.
+* Line and plane profiles of a band map (deg or 1/Å against eV) along a
+  slanted line gave a distance mixing the two units, which changed with the
+  unit of energy; such a line is now measured in pixels, "distance (px)", as
+  in the Slice viewer.
+* Image > Second Derivative and Curvature…: the preview drew a band map
+  whose energies come in uneven steps (finer near E_F) as if they were even,
+  so its bands stood at the wrong energies on the preview's axis. They now
+  stand at their own energies.
+* Slice viewer: on complex data with Average above 1, the value under the
+  mouse was that of a single slice, not the magnitude of the averaged slices
+  the picture shows. It now reads what the picture shows.
+* Data > Convert Angles to k…: with all angles on one side of normal
+  emission, the line "It reads" gave a k range narrower than that of the
+  dataset the conversion then made. It now gives the result's range.
+* Image > Second Derivative and Curvature…: for a curvature along the layers
+  (an energy, for example), the preview could show the bands as lines of
+  another width than the result had, most where the plane was dimmer than
+  the rest of the map. The preview now shows what the result will have
+  there.
+* Image > Second Derivative and Curvature…: along an axis that holds one
+  value twice (two layers at the same energy), the result had two slices
+  without values and nothing said why. The dialog now says which value is
+  there twice.
+* Slice viewer: renaming its dataset in the Data Browser showed every view
+  whole again, losing the zoom. The views now stay as they were.
+* File > Export > Profile as TXT… now writes the units of the values next to
+  the column name, so loading the file back keeps them (they came back
+  empty; the axis units were already kept).
+* A TIFF written by File > Export > Image/stack… now loads back with its
+  energies, µm scales, units and notes; they were lost, and an image whose y
+  axis ran downward came back upside down.
+* A z-profile, line profile or plane profile window in a space that was not
+  selected when the experiment was saved now comes back after Open, in its
+  space, as image windows do; it was lost.
+* After File > Open, a z-profile and a line profile drawn on a plane profile
+  follow their dataset again: their area or line was not put back, so they
+  kept the old values when the data changed, and Save in the profile window
+  stored those.
+* Saved profiles dropped onto a saved profile's graph now come back with the
+  window after File > Open; the window came back with its own curve only.
+* Restore from backup no longer throws away a locked display range: with
+  Lock ticked, the levels stay as they were.
+* The console's Undo of KillWaves, after a new dataset took the name, brings
+  the backup back under the old dataset's new name (d_0_undo): Restore from
+  backup works again, and the new dataset can be processed.
+* Undo in the drawing tools no longer brings back a deleted object at its
+  old place after Flip stack, Remove image(s), Insert, Rotate image, Rotate
+  axes or Set scaling: drawing undo starts afresh after an operation that
+  moves the pixels.
+* Restore from backup after Set Dataset Scaling puts the saved profiles, the
+  area, the line and Measure back on the restored axes: they no longer lie
+  off the image.
+* Restore from backup no longer deletes the drawing of a second window that
+  draws apart: when the pixels moved since the backup (Flip stack, Rotate
+  image…, Remove image(s)), it gets its drawing of the backup's time back,
+  as the image does.
+* Restore from backup after Remove chunks or Swap z ↔ t shows again the
+  chunk and layer that were shown before, not another image.
+* Edit > Undo Move no longer stops part-way when one of the moved datasets
+  has a backup since: the others go back, the status bar says which stays,
+  and its move can be undone once the backup is gone. Undo Move after the
+  moved folder or its parent folder was removed no longer ends in
+  "Unexpected error".
+* Closing the window of a transient stack no longer leaves Edit data, the
+  Slice viewer and other tool windows open on the deleted stack: they close
+  with it, and values typed in Edit data and not applied are asked about
+  first (Cancel keeps the stack).
+* The RGB composite window no longer goes on showing the maps as they were
+  before File > Revert Changes: it shows (and exports) the maps as they are
+  in the reverted experiment.
+* The Arrow map dialog of a second window of an image no longer stops
+  following the Data Browser once the first window is closed: it now shows
+  renamed and removed angle maps, and Magnetism > Arrow map brings it up
+  again instead of opening another.
+* After a dataset is renamed, its Edit data, Metadata, FFT filtering, Rotate
+  image, Particle analysis, Robust PCA background and Spectral PCA windows
+  show the new name; before, a window could still say the old name while it
+  worked on the renamed dataset.
+* A profile dragged onto another graph now takes the new name when its
+  dataset is renamed, and goes from the graph when the dataset is removed;
+  before, it kept the old name and stayed drawn.
+* Robust PCA background of a single image: a Patch stride larger than the
+  Patch size left stripes of the image at 0 in both the background and the
+  foreground. Every pixel is now covered; the status line says when the
+  stride was reduced to the patch size.
+* Reference fit: with Energies at All, changing the OD stack's energies (a
+  new energy scale, a layer added) while the window was open left the new
+  end energies out of the fit. All now stays All.
+* Spectral PCA suggested one significant component too many: on a stack of
+  exactly three materials it proposed 4. It now proposes the components
+  before the elbow of the log-scree plot.
+* Reference fit: Add file… on an OD stack in keV took a table in eV (CXRO,
+  aXis2000) as keV, so no energy of the stack was in its range and the fit
+  was refused. Such a file is now read in eV, and the window says so (a file
+  in keV on a stack in eV likewise).
+* Spectral PCA, Load I₀ spectrum…: a spectrum exported with File > Export >
+  Profile as TXT… could not be loaded ("could not convert string"). It now
+  loads, as in the Reference fit's Add file….
+* Robust PCA background of a 4D dataset: the saved result's history named
+  the chunk shown when Save was pressed, not the chunk analysed.
+* Spectral PCA of a 4D dataset: the saved results did not say which chunk
+  was analysed; they now do.
+* Calculate OD of a 4D dataset with All chunks on: the OD stack remembered
+  the I₀ of the chunk shown as the I₀ of every chunk. It now remembers each
+  chunk's.
+* Fit maps of a normalized XAS spectrum with a Shirley, Shirley (data) or
+  Tougaard (data) background gave wrong areas, even negative ones, without a
+  word; they are now refused with a message that names the backgrounds that
+  work (Linear, Constant, None, Edge steps).
+* Fit maps with the default options (heights and background free) gave
+  negative areas, and an area % above 100, in pixels where a chemical state
+  is missing; they now give 0 there, as the Peak fitting window does.
+* Quantify divided one line of a doublet named by its subshell, such as "Fe
+  2p" measured over 2p3/2 only, by the cross section of the whole subshell,
+  so its amount and at. % came out 2/3 (or 1/3 over the 2p1/2 line alone) of
+  the right one; it now uses the cross section of the line that was
+  measured.
+* Results of the set lost a column when two chemical states of one doublet
+  had the same name and default partner names: the second state's main line
+  was shown under the first state's partner, whose numbers were missing;
+  every line now has its own column.
+* Changing the Axis of Peak fitting between kinetic and binding energy left
+  every doublet's ΔE as it was, so the partner line sat on the wrong side
+  and the fit went wrong; ΔE now changes its sign with the axis (one step of
+  Undo).
+* Calibrate on a kinetic-energy fit (or the Fermi edge on a kinetic axis)
+  started at a small shift, such as −0.003 eV, with Shift enabled, because
+  the fitted energy was rounded in the reference box; it now starts at
+  exactly no shift until a reference is typed.
+* **Apply saved** drift correction moved the partner stack by the last drift
+  correction of the selected dataset only: after a coarse and a fine
+  correction (or an automatic one and a manual touch-up) the partner stayed
+  several pixels off. The saved corrections now hold all of them together,
+  manual drift included.
+* **Apply saved** drift correction interpolated linearly, on a grid of 1/32
+  pixel, whatever Preferences > Interpolation said, so the two stacks of a
+  pair were smoothed differently. Layers that are only moved now are
+  interpolated as Preferences says, as drift correction moved the dataset
+  the corrections came from.
+* **Interactive XMC(L)D > Warp** turned the three landmark pairs into a
+  wrong warp when w1 and w2 had different axes (one in µm, the other in
+  pixels, say): w2 was shrunk instead of shifted. w2 is now shown on w1's
+  axes in the warp window, pixel for pixel as the XMCD pairs them.
+* **Interactive Calculation** with **Second operation** ticked: in **Align**
+  the right pane showed the second result instead of w2 after an arrow key
+  or a formula edit, and after Align (or Apply shift) the second result's
+  pane was gone. w2 stays in Align, and the second result comes back after.
+* **Interactive XMC(L)D** and **Interactive Calculation**: moving w2 with
+  the arrow keys (or by a warp) widened every pixel without a value by one
+  pixel in x and y, in w2 and in the result, even for a move by whole
+  pixels. A gap now moves with w2 and keeps its size.
+* **Calculate** and **Interactive Calculation** offered ``where``, but
+  refused every comparison, so its condition could not be written. A formula
+  may now compare two values, as in ``where(w2 > 0.1, w1/w2, nan)``; a
+  comparison counts 1 where it holds and 0 elsewhere.
+
 1.42.11 — 22 December 2026
 --------------------------
 
