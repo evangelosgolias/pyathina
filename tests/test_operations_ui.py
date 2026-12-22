@@ -370,7 +370,7 @@ class OperationsUITests(MainWindowTestCase):
         dialog.exec.return_value = QDialog.DialogCode.Accepted
         dialog.source_ids.return_value = (second_id, first_id)
         with patch(
-            "pyathina.app.XMCDSourceDialog",
+            "pyathina.app_xmcd.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_calculate_xmcd.click()
@@ -393,7 +393,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window.workspace._browser_items[second_id].setSelected(True)
         dialog.source_ids.return_value = (first_id, second_id)
         with patch(
-            "pyathina.app.XMCDSourceDialog",
+            "pyathina.app_xmcd.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_calculate_xmcd.click()
@@ -423,7 +423,7 @@ class OperationsUITests(MainWindowTestCase):
         dialog.source_ids.return_value = (first_id, second_id)
 
         with patch(
-            "pyathina.app.XMCDSourceDialog",
+            "pyathina.app_xmcd.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_calculate_xmcd.click()
@@ -555,7 +555,7 @@ class OperationsUITests(MainWindowTestCase):
         dialog.source_ids.return_value = (first_id, second_id)
 
         with patch(
-            "pyathina.app.XMCDSourceDialog",
+            "pyathina.app_xmcd.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_interactive_xmcd.click()
@@ -704,7 +704,7 @@ class OperationsUITests(MainWindowTestCase):
         dialog.source_ids.return_value = (first_id, second_id)
 
         with patch(
-            "pyathina.app.XMCDSourceDialog",
+            "pyathina.app_xmcd.XMCDSourceDialog",
             return_value=dialog,
         ):
             self.window.processing.btn_interactive_image_calculation.click()
@@ -758,7 +758,7 @@ class OperationsUITests(MainWindowTestCase):
         dialog.source_ids.return_value = (first_id, second_id)
         dialog.expression.return_value = "w1-2*log(w2)"
 
-        with patch("pyathina.app.ImageCalculationDialog", return_value=dialog):
+        with patch("pyathina.app_xmcd.ImageCalculationDialog", return_value=dialog):
             self.window.processing.btn_image_calculation.click()
 
         saved = next(
@@ -950,7 +950,7 @@ class OperationsUITests(MainWindowTestCase):
         select(three)
         with (
             patch("PyQt6.QtWidgets.QInputDialog.getInt", return_value=(1, True)),
-            patch("pyathina.app.random_sample_xmcd_indices", return_value=([2], [0], 5)),
+            patch("pyathina.app_xmcd.random_sample_xmcd_indices", return_value=([2], [0], 5)),
         ):
             record, _value = of(made(self.window.processing.btn_random_sample_xmcd.click))
         self.assertEqual((record["w1"]["images"], record["w2"]["images"]), (["third"], ["plus"]))
@@ -1035,7 +1035,7 @@ class OperationsUITests(MainWindowTestCase):
             "PyQt6.QtWidgets.QInputDialog.getInt",
             return_value=(6, True),
         ), patch(
-            "pyathina.app.random_sample_xmcd_indices",
+            "pyathina.app_xmcd.random_sample_xmcd_indices",
             return_value=(
                 [0, 1, 2, 3, 4, 5],
                 [4, 5, 6, 7, 8, 9],
@@ -3870,7 +3870,7 @@ class OperationsUITests(MainWindowTestCase):
             "color": "#1565c0",
             "title": "Domain polar plot",
         }
-        with patch("pyathina.app.DomainPolarDialog", return_value=dialog):
+        with patch("pyathina.app_xmcd.DomainPolarDialog", return_value=dialog):
             self.window.make_domain_polar_plot()
 
         self.assertEqual(len(self.window.domain_polar_windows), 1)

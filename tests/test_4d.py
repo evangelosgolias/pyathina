@@ -815,7 +815,7 @@ class AppTests(MainWindowTestCase):
     def _of_two(self, first, second, command, dialog):
         with (
             patch.object(self.window.workspace, "selected_item_ids", return_value=[first.item_id, second.item_id]),
-            patch(f"pyathina.app.{dialog}") as made,
+            patch(f"pyathina.app_xmcd.{dialog}") as made,
         ):
             made.return_value.exec.return_value = QDialog.DialogCode.Accepted
             made.return_value.source_ids.return_value = (first.item_id, second.item_id)

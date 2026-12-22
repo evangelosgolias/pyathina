@@ -29,7 +29,7 @@ class DichroismKeepsTheScaleBarTests(MainWindowTestCase):
         super().setUp()
         self.window._suppress_close_save_prompt = True
         for name in ("DomainSegmentationDialog", "ImageCalculationDialog", "XMCDSourceDialog"):
-            accept = patch(f"pyathina.app.{name}.exec", return_value=QDialog.DialogCode.Accepted)
+            accept = patch(f"pyathina.app_xmcd.{name}.exec", return_value=QDialog.DialogCode.Accepted)
             accept.start()
             self.addCleanup(accept.stop)
 

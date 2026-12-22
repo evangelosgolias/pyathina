@@ -395,7 +395,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         dialog = MagicMock()
         dialog.exec.return_value = QDialog.DialogCode.Accepted
         dialog.source_ids.return_value = (first_id, second_id)
-        with patch("pyathina.app.XMCDSourceDialog", return_value=dialog):
+        with patch("pyathina.app_xmcd.XMCDSourceDialog", return_value=dialog):
             self.window.processing.btn_calculate_xmcd.click()
 
         names = [item.name for item in self.window.experiment.items()]
