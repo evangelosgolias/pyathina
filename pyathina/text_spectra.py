@@ -81,6 +81,9 @@ class TextSpectra:
     # writes it, or a copy that stopped, may have cut the last number short.
     # (Some programs leave out the last line end.)
     last_line_open: bool = False
+    # Of a number like 1.600 that the file's other numbers decided: how it
+    # was read.
+    said: str = ""
 
 
 def _is_comment(line: str) -> bool:
@@ -124,38 +127,80 @@ def _fields(line: str, separator: str | None) -> list[str]:
     return pieces
 
 
-def _cells(lines: list[str], separator: str | None) -> list[list[str]]:
+def _cells(lines: list[str], separator: str | None) -> tuple[list[list[str]], str]:
     """The cells of each line, with the numbers in them as ``_number`` reads
     them: 1 600 and 1.600,5 become 1600 and 1600,5. Whether 1.600 is 1.6 or
-    1600 follows from the file's other numbers: from one that can only have a
-    decimal comma (700,5) or a decimal point (700.5). Where none tells, or
-    they contradict each other, its sign is the decimal one."""
+    1600 follows from the other numbers of its table: from one that can only
+    have a decimal comma (700,5) or a decimal point (700.5). Where none tells,
+    or they contradict each other, its sign is the decimal one. Beside them,
+    what is to be said of the first number that the others decided."""
+    said = ""
     rows = [_fields(plain_signs(line), separator) for line in lines]
     commas = any("," in cell for row in rows for cell in row)
     marks = WRITTEN_OUT if commas else _WITHOUT_COMMAS
     if not any(marks.search(cell) for row in rows for cell in row):
-        return rows
+        return rows, said
     forms = [[number_forms(_unquoted(cell)) for cell in row] for row in rows]
+    for table in _tables(lines, rows, forms):
+        shown = _decimal_sign([(rows[number], forms[number]) for number in table])
+        for number in table:
+            row = rows[number]
+            for index, (cell, form) in enumerate(zip(row, forms[number])):
+                if not form or not WRITTEN_OUT.search(cell):
+                    continue
+                # 700 120 with no separator beside it, and 700,1 600, are columns.
+                if len(cell.split()) > 1 and not ("," in cell if separator == "," else len(row) > 1):
+                    continue
+                if len(form) == 1:
+                    [sign] = form
+                else:  # a comma in a comma-separated file was in quotes: 1,600 is 1600
+                    alone = "," if "," in cell and separator != "," else "."
+                    sign = shown or alone
+                    if form[sign] != form[alone]:
+                        name = "comma" if sign == "," else "point"
+                        said = said or (
+                            f"{cell} was read as {form[sign]}, as others of its numbers "
+                            f"have a decimal {name}"
+                        )
+                row[index] = form[sign].replace(".", sign)
+    return rows, said
+
+
+def _decimal_sign(table: list[tuple[list[str], list[dict]]]) -> str:
+    """The decimal sign that the numbers of a table show; "" when they show
+    none, or both. A few numbers beside rows that are all in doubt (0,5 and
+    1,25 above 700.500 and 1.234) do not count."""
     signs: set[str] = set()
-    for line, row, read in zip(lines, rows, forms):
-        if _is_comment(line):
+    telling = doubtful = both = 0
+    for row, read in table:
+        shown = {sign for form in read if len(form) == 1 for sign in form}
+        doubt = any(len(form) == 2 and WRITTEN_OUT.search(cell) for cell, form in zip(row, read))
+        signs |= shown
+        telling += bool(shown)
+        doubtful += doubt
+        both += bool(shown) and doubt
+    return signs.pop() if len(signs) == 1 and (both or telling >= doubtful) else ""
+
+
+def _tables(lines: list[str], rows: list[list[str]], forms: list[list[dict]]) -> list[list[int]]:
+    """The lines (their numbers) of each run of rows with as many numbers. A
+    program can write 0,5 above or below a table with decimal points: what
+    stands there says nothing about 700.500 in the table."""
+    tables: list[list[int]] = []
+    columns = 0
+    for number, (line, row, read) in enumerate(zip(lines, rows, forms)):
+        if not any(row):
+            continue  # a blank line ends no table (as in _blocks)
+        if _is_comment(line) or not all(
+            form or _number(cell, False) is not None for cell, form in zip(row, read)
+        ):
+            columns = 0
             continue
-        if all(form or _number(cell, False) is not None for cell, form in zip(row, read)):
-            signs.update(sign for form in read if len(form) == 1 for sign in form)
-    shown = signs.pop() if len(signs) == 1 else ""
-    for row, read in zip(rows, forms):
-        for index, (cell, form) in enumerate(zip(row, read)):
-            if not form or not WRITTEN_OUT.search(cell):
-                continue
-            # 700 120 with no separator beside it, and 700,1 600, are columns.
-            if len(cell.split()) > 1 and not ("," in cell if separator == "," else len(row) > 1):
-                continue
-            if len(form) == 1:
-                [sign] = form
-            else:  # a comma in a comma-separated file was in quotes: 1,600 is 1600
-                sign = shown or ("," if "," in cell and separator != "," else ".")
-            row[index] = form[sign].replace(".", sign)
-    return rows
+        if len(row) != columns:
+            tables.append([])
+            columns = len(row)
+        tables[-1].append(number)
+    return tables
 
 
 def _unquoted(cell: str) -> str:
@@ -262,6 +307,7 @@ class Columns(NamedTuple):
     decimal_comma: bool
     cells: list[list[str]]  # of each line
     blocks: list[_Block]
+    said: str = ""  # of a number that the others decided (_cells)
 
 
 def find_columns(lines: list[str]) -> Columns | None:
@@ -271,7 +317,7 @@ def find_columns(lines: list[str]) -> Columns | None:
     best = (0, 0)
     chosen: Columns | None = None
     for separator in _SEPARATOR_NAMES:
-        cells = _cells(lines, separator)
+        cells, said = _cells(lines, separator)
         commas = any("," in cell for row in cells for cell in row)
         for decimal_comma in (False, True) if commas else (False,):
             blocks = _blocks(lines, cells, decimal_comma)
@@ -281,7 +327,7 @@ def find_columns(lines: list[str]) -> Columns | None:
             score = (len(longest.rows), longest.columns)
             if score > best:
                 best = score
-                chosen = Columns(separator, decimal_comma, cells, blocks)
+                chosen = Columns(separator, decimal_comma, cells, blocks, said)
     return chosen
 
 
@@ -324,7 +370,7 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         raise ValueError(
             f"{path.name} holds no spectrum: no two lines of numbers in columns."
         )
-    separator, decimal_comma, _cells_read, blocks = found
+    separator, decimal_comma, _cells_read, blocks, said = found
     block = max(blocks, key=lambda candidate: len(candidate.rows))
     table = np.asarray(block.rows, dtype=np.float64)
     # A separator at the end of every line: a last column with no values.
@@ -378,6 +424,7 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         other_blocks=len(blocks) - 1,
         x_is_index=x_is_index,
         last_line_open=last_line_open,
+        said=said,
     )
 
 
@@ -423,8 +470,11 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
             "long_name": name,
             "units": units,
         }
+        notes = [spectra.said] if spectra.said else []
         if spectra.last_line_open:
-            attrs[IMPORT_NOTE_KEY] = f"{path.name}: the last line has no end, it may be cut off"
+            notes.append("the last line has no end, it may be cut off")
+        if notes:
+            attrs[IMPORT_NOTE_KEY] = f"{path.name}: {'; '.join(notes)}"
         arrays.append(
             xr.DataArray(
                 np.asarray(values, dtype=np.float64),

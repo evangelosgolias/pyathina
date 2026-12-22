@@ -107,6 +107,41 @@ class TextSpectraTests(unittest.TestCase):
         self.assertEqual(self.numbers("707;889", "708;1,600"), [[707.0, 708.0], [889.0, 1.6]])
         self.assertEqual(self.numbers("707.5;0,25", "708.0;1,600"), [[707.5, 708.0], [0.25, 1.6]])
 
+    def test_a_number_in_doubt_is_decided_by_its_own_table(self) -> None:
+        # Beamline programs write a dwell time as the computer's language has
+        # it (0,5) and the table with decimal points: 700.500 is not 700500.
+        points = ("700.500\t1.234", "700.600\t1.250", "700.700\t1.300")
+        commas = tuple(line.replace(".", ",") for line in points)
+        read = [[700.5, 700.6, 700.7], [1.234, 1.25, 1.3]]
+        for title, lines in (
+            ("a comma above", ("0,5", *points)),
+            ("a comma below", (*points, "", "0,5")),
+            ("a table with commas below", (*points, "", "temperature", "0,5\t1,25", "0,6\t1,30")),
+            ("a point above", ("0.5", *commas)),
+        ):
+            with self.subTest(title):
+                self.assertEqual(self.numbers(*lines), read)
+        # In the first row of the table itself, too (that row is a point then).
+        for first, lines in (("0,5\t1,25", points), ("0.5\t1.25", commas)):
+            with self.subTest(first):
+                self.assertEqual(self.numbers(first, *lines), [[0.5, *read[0]], [1.25, *read[1]]])
+
+    def test_a_number_that_others_decided_is_said(self) -> None:
+        for text, value, said in (
+            ("708,0;1.600\n708,5;950\n", 1600.0,
+             "; s.txt: 1.600 was read as 1600, as others of its numbers have a decimal comma"),
+            ("708.0\t1,600\n708.5\t950\n", 1600.0,
+             "; s.txt: 1,600 was read as 1600, as others of its numbers have a decimal point"),
+            ("708;1.600\n709;950\n", 1.6, ""),  # nothing in the file says 1600
+            ("708,0;1.600,5\n708,5;950\n", 1600.5, ""),  # no doubt
+            ("708,0;1 600\n708,5;950\n", 1600.0, ""),
+        ):
+            with self.subTest(text):
+                path = self.file("s.txt", text)
+                (spectrum,) = load_text_spectra(path)
+                self.assertEqual(spectrum.values[0], value)
+                self.assertEqual(import_remarks([spectrum]), said)
+
     def test_numbers_in_quotes(self) -> None:
         # Excel's CSV: cut inside its quotes, TEY became two spectra, 1 and 200.
         path = self.file("e.csv", 'Energy (eV),"TEY, normalised"\n700.0,"1,200.5"\n700.5,980.0\n701.0,"1,600.0"\n')
