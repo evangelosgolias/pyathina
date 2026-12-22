@@ -826,6 +826,14 @@ class Experiment:
                     f"{expected_shape[1]}, while '{item.name}' is "
                     f"{item.stack.shape2d[0]} x {item.stack.shape2d[1]}."
                 )
+            for axis in ("x", "y"):
+                # As Insert into stack: the layers take the first image's axes.
+                if item.stack.axis_units(axis) != first.stack.axis_units(axis):
+                    raise ValueError(
+                        f"All selected datasets must have the same {axis}-axis units: "
+                        f"'{first.name}' is in '{first.stack.axis_units(axis)}', "
+                        f"'{item.name}' in '{item.stack.axis_units(axis)}'."
+                    )
 
         data = np.concatenate(
             [item.stack.along(first.stack).data for item in selected if item.stack is not None],

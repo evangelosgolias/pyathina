@@ -16,6 +16,8 @@ the windows are :mod:`pyathina.peak_fit_window`,
 
 from __future__ import annotations
 
+import dataclasses
+
 import json
 import logging
 import re
@@ -127,6 +129,39 @@ def _positive(value) -> float | None:
         return None
     return number if np.isfinite(number) and number > 0 else None
 
+
+
+def ev_per_unit(label: str) -> float:
+    """eV in one unit of an energy axis named ``label`` ("Photon energy
+    (keV)"): 1000 in keV, else 1."""
+    text = str(label or "")
+    unit = text[text.rfind("(") + 1 : -1].strip() if "(" in text and text.endswith(")") else ""
+    return 1000.0 if unit.casefold() == "kev" else 1.0
+
+
+def _lines_in_ev(lines, per_unit: float) -> list[tuple[str, float, float | None]]:
+    """(name, position, error) of lines on an axis in another unit, in eV."""
+    return [
+        (name, float(position) * per_unit, None if error is None else float(error) * per_unit)
+        for name, position, error in lines
+    ]
+
+
+def _fermi_in_ev(fermi, per_unit: float):
+    """The Fermi edge of ``fermi()`` in eV."""
+    if per_unit == 1.0:
+        return fermi
+
+    def in_ev() -> ec.FermiEdge:
+        edge = fermi()
+        return dataclasses.replace(
+            edge,
+            position=float(edge.position) * per_unit,
+            position_error=None if edge.position_error is None else float(edge.position_error) * per_unit,
+            fwhm=float(edge.fwhm) * per_unit,
+        )
+
+    return in_ev
 
 class PeakFitMixin:
     """The peak-fitting methods of MainWindow (``self`` is the main window)."""
@@ -416,11 +451,14 @@ class PeakFitMixin:
         at its reference energy, applied where the dialog says."""
         dataset_id = getattr(window, "dataset_id", None)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
+        # The dialog's references are in eV: a keV axis is shown in eV, and
+        # its shift taken back to keV (it added +707 to 0.706 keV).
+        per_unit = window._ev_per_unit()
         dialog = CalibrateDialog(
             window.source_name,
-            window.line_positions(),
+            _lines_in_ev(window.line_positions(), per_unit),
             axis=window.axis_mode(),
-            fermi=window.fermi_edge if window.axis_mode() != "xas" else None,
+            fermi=_fermi_in_ev(window.fermi_edge, per_unit) if window.axis_mode() != "xas" else None,
             dataset_name=dataset.name if dataset is not None else None,
             dataset_note=getattr(window, "dataset_note", "")
             or "The dataset of this spectrum is no longer there.",
@@ -434,7 +472,8 @@ class PeakFitMixin:
         """Shift the energies by ``calibration.shift``: of ``window``'s
         spectrum, every open fit, or the dataset's energy axis and every
         open fit of it; ``keep`` notes it in the datasets' metadata."""
-        delta = float(calibration.shift)
+        shift_ev = float(calibration.shift)
+        delta = shift_ev / window._ev_per_unit()  # in the axis's unit
         if not np.isfinite(delta) or delta == 0.0:
             return
         dataset_id = getattr(window, "dataset_id", None)
@@ -458,6 +497,7 @@ class PeakFitMixin:
             calibration.record(),
             applied_to=apply_to,
             fit=window.source_name,
+            shift_axis=delta,
             id=uuid4().hex,
             created_utc=datetime.now(timezone.utc).isoformat(),
         )
@@ -470,14 +510,14 @@ class PeakFitMixin:
             )
             actions += [("note", item_id) for item_id in noted if item_id]
         self._calibrations[number] = {
-            "delta": delta, "record": record, "actions": actions, "applied": False,
+            "delta": delta, "shift_ev": shift_ev, "record": record, "actions": actions, "applied": False,
         }
         self._step_calibration(number, undo=False)
         for other in windows:
             other.shift_energies(delta, calibration=number if other is window else None)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
         what = APPLIED_TO[apply_to].format(dataset=dataset.name if dataset else "")
-        self.statusBar().showMessage(f"Shifted the energies of {what} by {signed(delta)} eV.")
+        self.statusBar().showMessage(f"Shifted the energies of {what} by {signed(shift_ev)} eV.")
 
     def _calibration_stepped(self, before: int, after: int) -> None:
         """Undo or Redo in the window a calibration was made from: its
@@ -669,7 +709,10 @@ class PeakFitMixin:
             return
         x_label, _y_label = self._profile_target_axis_labels(target)
         axis = guess_axis_mode(x_label)
-        shown = tuple(target.plot_widget.getViewBox().viewRange()[0])
+        # In eV, as the dialog's references (a keV axis took eV shifts).
+        per_unit = ev_per_unit(x_label)
+        x = x * per_unit
+        shown = tuple(per_unit * value for value in target.plot_widget.getViewBox().viewRange()[0])
         fermi = None
         if axis != "xas":
             def fermi() -> ec.FermiEdge:
@@ -688,15 +731,16 @@ class PeakFitMixin:
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self.apply_profile_calibration(target, dialog.calibration(), dataset_id)
+        self.apply_profile_calibration(target, dialog.calibration(), dataset_id, per_unit=per_unit)
 
     def apply_profile_calibration(
-        self, target, calibration: Calibration, dataset_id: str
+        self, target, calibration: Calibration, dataset_id: str, *, per_unit: float = 1.0
     ) -> None:
         """Move the energy axis of ``dataset_id`` by ``calibration.shift``
         (noted in its metadata), and the open fits of it; one step of
         ``target``'s Undo (⌘Z, Edit > Undo)."""
-        delta = float(calibration.shift)
+        shift_ev = float(calibration.shift)
+        delta = shift_ev / float(per_unit or 1.0)  # in the axis's unit (eV per unit: 1000 in keV)
         dataset = self.experiment.get(dataset_id)
         if dataset is None or not np.isfinite(delta) or delta == 0.0:
             return
@@ -706,11 +750,13 @@ class PeakFitMixin:
             calibration.record(),
             applied_to="dataset",
             profile=self._profile_target_label(target),
+            shift_axis=delta,
             id=uuid4().hex,
             created_utc=datetime.now(timezone.utc).isoformat(),
         )
         self._calibrations[number] = {
             "delta": delta,
+            "shift_ev": shift_ev,
             "record": record,
             "actions": [("axis", dataset_id), ("note", dataset_id)],
             "applied": False,
@@ -722,7 +768,7 @@ class PeakFitMixin:
         self._profile_calibration_steps(target).add(number)
         self.statusBar().showMessage(
             f"Shifted the energies of every spectrum of {dataset.name} by "
-            f"{signed(delta)} eV; ⌘Z takes it back."
+            f"{signed(shift_ev)} eV; ⌘Z takes it back."
         )
 
     def _profile_calibration_steps(self, target) -> CalibrationSteps:
@@ -745,7 +791,7 @@ class PeakFitMixin:
         of = f" of {item.name}" if item is not None else ""
         self.statusBar().showMessage(
             f"{'Took back' if undo else 'Made again'} the energy calibration{of} "
-            f"({signed(entry['delta'])} eV)."
+            f"({signed(entry.get('shift_ev', entry['delta']))} eV)."
         )
 
     # ------------------------------------------------------------- fit maps
@@ -773,7 +819,8 @@ class PeakFitMixin:
                 return float(np.mean(apart)) + self._axis_calibration(stack)
         attrs = item.profile.attrs if item.profile is not None else item.stack.data_array.attrs
         return sum(
-            float(note.get("shift_ev", 0.0))
+            # In the axis's unit (notes before 22 December 2026: eV axes).
+            float(note.get("shift_axis", note.get("shift_ev", 0.0)))
             for note in attrs.get(CALIBRATION_METADATA_KEY) or []
             if note.get("applied_to") == "dataset"  # the others left the axis as it was
         )

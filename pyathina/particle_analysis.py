@@ -343,6 +343,11 @@ def analyze_particles(
     dx = _axis_step(x_coords)
     dy = _axis_step(y_coords)
     pixel_area = dx * dy
+    # Each pixel's own area, from its edges: on an uneven axis every
+    # particle had the mean pixel's (both of 6 × 6 px: 10.1 for 1.8 and 18).
+    pixel_areas = np.outer(
+        np.abs(np.diff(_coordinate_edges(y_coords))), np.abs(np.diff(_coordinate_edges(x_coords)))
+    )
     length_scale = float(np.sqrt(pixel_area))
     # A perimeter is counted along the pixels' sides and diagonals: a length
     # only where they are square (to 1 %, as exact as the count).
@@ -354,15 +359,14 @@ def analyze_particles(
     ):
         perimeter_px = float(region.perimeter_crofton) if square else float("nan")
         area_px = float(region.area)
+        area = float(pixel_areas[region.coords[:, 0], region.coords[:, 1]].sum())
         centroid_y, centroid_x = region.centroid
         measurements.append(
             {
                 "label": int(region.label),
                 "area_px": area_px,
-                "area": area_px * pixel_area,
-                "equivalent_diameter": float(
-                    2.0 * np.sqrt(area_px * pixel_area / np.pi)
-                ),
+                "area": area,
+                "equivalent_diameter": float(2.0 * np.sqrt(area / np.pi)),
                 "centroid_x": _pixel_to_coordinate(x_coords, centroid_x),
                 "centroid_y": _pixel_to_coordinate(y_coords, centroid_y),
                 "perimeter": perimeter_px * length_scale,

@@ -1554,7 +1554,9 @@ class PeakFitWindow(OwnTitle, QMainWindow):
 
     def add_element_line(self, symbol: str, orbital: str) -> pf.Component | None:
         line = pf.element_line(symbol, orbital)
-        component = self._component_at(line["position"], name=line["name"])
+        # The table is in eV: on a keV axis the partner was 13.1 keV away.
+        per_unit = self._ev_per_unit()
+        component = self._component_at(float(line["position"]) / per_unit, name=line["name"])
         if component is None:
             return None
         if line["doublet"]:
@@ -1565,7 +1567,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             component.partner = line["partner"]
             # Free where it depends on the chemical state (3d metals' 2p).
             component.splitting = pf.Parameter(
-                direction * float(line["splitting"]), bool(line.get("splitting_fixed", True))
+                direction * float(line["splitting"]) / per_unit, bool(line.get("splitting_fixed", True))
             )
             component.ratio = pf.Parameter(float(line["ratio"]), True)
         self._rebuild_cards()
