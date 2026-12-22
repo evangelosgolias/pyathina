@@ -153,7 +153,7 @@ class ImportWindowTests(MainWindowTestCase):
                 "PyQt6.QtWidgets.QFileDialog.getOpenFileName",
                 return_value=("/data/run.pxp", ""),
             ) as dialog,
-            patch("pyathina.app.load_pxp_experiment", return_value=igor) as load_pxp,
+            patch("pyathina.app_experiment_files.load_pxp_experiment", return_value=igor) as load_pxp,
         ):
             self.window.action_open_experiment.trigger()
         self.assertIn("Igor experiment (*.pxp *.h5xp)", dialog.call_args.args[3])
@@ -694,7 +694,7 @@ class ImportWindowTests(MainWindowTestCase):
 
         before = self.window.experiment
         with (
-            patch("pyathina.app.load_pxp_experiment", side_effect=read) as load,
+            patch("pyathina.app_experiment_files.load_pxp_experiment", side_effect=read) as load,
             patch("PyQt6.QtWidgets.QMessageBox.critical") as critical,
         ):
             for cancel in (True, False):

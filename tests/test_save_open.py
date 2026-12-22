@@ -21,7 +21,7 @@ import numpy as np
 from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 
-import pyathina.app as app_module
+from pyathina import app_experiment_files
 import pyathina.project_io as project_io
 from pyathina import hdf5_parallel
 from pyathina.experiment import Experiment
@@ -186,7 +186,7 @@ class SaveFeedbackTests(MainWindowTestCase):
         self.assertTrue(self.window.isWindowModified())
 
     def test_slow_save_shows_progress_and_holds_quitting(self) -> None:
-        real = app_module.save_experiment_hdf5
+        real = app_experiment_files.save_experiment_hdf5
         seen = {}
 
         def slow(snapshot, target, *, progress=None):
@@ -209,7 +209,7 @@ class SaveFeedbackTests(MainWindowTestCase):
             seen["second save"] = self.window.save_experiment_file(self.path("b.h5"))
 
         QTimer.singleShot(700, look)
-        with patch.object(app_module, "save_experiment_hdf5", slow):
+        with patch.object(app_experiment_files, "save_experiment_hdf5", slow):
             self.assertTrue(self.window.save_experiment_file(self.path()))
         self.assertEqual(
             seen, {"dialog": True, "closable": False, "quit": False, "second save": False}
@@ -224,7 +224,7 @@ class SaveFeedbackTests(MainWindowTestCase):
         typed = str(self.path("Sample 2.1"))
         with patch(
             "PyQt6.QtWidgets.QFileDialog.getSaveFileName", return_value=(typed, "")
-        ), patch("pyathina.app.ask_replace_file", return_value=False) as asked:
+        ), patch("pyathina.app_experiment_files.ask_replace_file", return_value=False) as asked:
             self.assertTrue(self.window.save_experiment_as_dialog())
             asked.assert_not_called()
             saved = self.path("Sample 2.1.h5")
@@ -239,7 +239,7 @@ class SaveFeedbackTests(MainWindowTestCase):
             self.assertTrue(self.window.save_experiment_as_dialog())
         with patch(  # of a whole name the dialog has asked itself
             "PyQt6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(saved), "")
-        ), patch("pyathina.app.ask_replace_file") as asked:
+        ), patch("pyathina.app_experiment_files.ask_replace_file") as asked:
             self.assertTrue(self.window.save_experiment_as_dialog())
             asked.assert_not_called()
         self.assertEqual(other.read_bytes(), b"another experiment")
@@ -257,14 +257,14 @@ class SaveFeedbackTests(MainWindowTestCase):
         self.assertTrue(self.window._experiment_data_dirty)
 
     def test_changes_made_while_saving_stay_unsaved(self) -> None:
-        real = app_module.save_experiment_hdf5
+        real = app_experiment_files.save_experiment_hdf5
 
         def slow(snapshot, target, *, progress=None):
             time.sleep(0.4)
             return real(snapshot, target, progress=progress)
 
         QTimer.singleShot(100, lambda: self.window._mark_experiment_dirty("add_stack"))
-        with patch.object(app_module, "save_experiment_hdf5", slow):
+        with patch.object(app_experiment_files, "save_experiment_hdf5", slow):
             self.assertTrue(self.window.save_experiment_file(self.path()))
         self.assertTrue(self.window._experiment_data_dirty)
 

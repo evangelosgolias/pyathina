@@ -24,8 +24,8 @@ from pyathina.app import (
     GRABBED_DISPLAY_SETTINGS_KEY,
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
     MainWindow,
-    RECENT_EXPERIMENTS_SETTINGS_KEY,
 )
+from pyathina.app_experiment_files import RECENT_EXPERIMENTS_SETTINGS_KEY
 from pyathina.app_commands import COMMAND_SHORTCUTS_SETTINGS_KEY
 from pyathina.app_alignment import ALIGNMENT_SETTINGS_KEY
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
