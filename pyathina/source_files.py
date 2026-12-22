@@ -1,0 +1,68 @@
+"""The files the data of an experiment were loaded from: nothing writes over
+them (Save as, the exports, ``session.save``)."""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from pathlib import Path
+from unicodedata import normalize
+
+from pyathina.analysis import get_analysis_metadata
+from pyathina.experiment import Experiment
+from pyathina.file_formats import IMPORTABLE_SUFFIXES
+from pyathina.igor_io import IGOR_WAVE_METADATA_KEY
+from pyathina.text_spectra import TEXT_SPECTRUM_KEY
+
+
+def _resolved(value) -> Path:
+    return Path(str(value)).expanduser().resolve()
+
+
+def source_data_paths(experiment: Experiment) -> set[Path]:
+    """Every file a dataset of ``experiment``, in whatever folder, came
+    from: images with their backups and originals, each file of a stack made
+    of several, spectra and profiles."""
+    paths: set[Path] = set()
+    for item in experiment.items():
+        if item.full_stack is None:
+            for key in (TEXT_SPECTRUM_KEY, IGOR_WAVE_METADATA_KEY):
+                record = item.metadata.get(key)
+                if isinstance(record, dict):  # a spectrum, a 1D wave
+                    # A wave of an experiment: "path" is its Igor path.
+                    path = Path(str(record.get("file") or record.get("path") or ""))
+                    if path.suffix.lower() in IMPORTABLE_SUFFIXES:
+                        paths.add(_resolved(path))
+            source = (get_analysis_metadata(item) or {}).get("source", {})
+            if isinstance(source, dict):
+                source_path = source.get("system_path") or source.get("source_path")
+                if source_path:
+                    paths.add(_resolved(source_path))
+            continue
+        for stack in (item.full_stack, item.original_stack):
+            if stack is None:
+                continue
+            if stack.source_path:
+                paths.add(_resolved(stack.source_path))
+            attrs = stack.data_array.attrs
+            for value in attrs.get("source_files", []):
+                paths.add(_resolved(value))
+            for entry in attrs.get("LoadedData", []):
+                if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                    paths.add(_resolved(entry[1]))
+    return paths
+
+
+def _name_key(path: Path) -> str:
+    return normalize("NFC", path.name).casefold()
+
+
+def is_source_file(path: Path, source_files: Collection[Path]) -> bool:
+    """Whether data of the experiment were loaded from this file, in
+    whatever case its name is typed (the Mac and Windows ignore it) and
+    however its accents are stored."""
+    path = path.expanduser().resolve()
+    return path in source_files or any(
+        _name_key(source) == _name_key(path)
+        and path.exists() and source.exists() and path.samefile(source)
+        for source in source_files
+    )

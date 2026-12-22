@@ -203,6 +203,8 @@ class DataEditorWindow(QMainWindow):
     """
 
     closed = pyqtSignal(object)
+    # The typed changes were discarded: the dataset may hold other values by now.
+    reverted = pyqtSignal(object)
 
     def __init__(
         self,
@@ -416,6 +418,17 @@ class DataEditorWindow(QMainWindow):
         self.model.refresh()
         self._update_state()
 
+    def show_axes(self, coordinates: dict[str, np.ndarray]) -> None:
+        """Other axis values for the headers (SetScale); a cell being typed
+        stays open."""
+        self.coordinates = {key: np.asarray(value) for key, value in coordinates.items()}
+        for orientation, count in (
+            (Qt.Orientation.Horizontal, self.model.columnCount()),
+            (Qt.Orientation.Vertical, self.model.rowCount()),
+        ):
+            self.model.headerDataChanged.emit(orientation, 0, count - 1)
+        self._update_info()
+
     def _update_state(self) -> None:
         count = len(self._edits)
         self.changed_cells = count
@@ -433,6 +446,7 @@ class DataEditorWindow(QMainWindow):
         self._edits.clear()
         self.model.refresh()
         self._update_state()
+        self.reverted.emit(self)
 
     def discard_changes(self) -> None:
         """Forget unapplied edits, including a cell still being typed (before

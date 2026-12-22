@@ -707,7 +707,7 @@ def _interp3d(call, wave, x, y, z):
 
 @igor("BinarySearch", "w,n")
 def _binarysearch(call, wave, value):
-    """BinarySearch(waveName, val): point p with w[p] <= val < w[p+1]"""
+    """BinarySearch(waveName, val): point p with w[p] <= val < w[p+1] (falling: w[p] >= val > w[p+1])"""
     values = _flat(wave).astype(np.float64)
 
     def one(val):
@@ -718,9 +718,10 @@ def _binarysearch(call, wave, value):
         if val < data[0] or val > data[-1]:
             before = (val < values[0]) if increasing else (val > values[0])
             return -1.0 if before else -2.0
+        if not increasing:  # the last p with w[p] >= val, also among equal values
+            return float(values.size - 1 - int(np.searchsorted(data, val, side="left")))
         index = int(np.searchsorted(data, val, side="right") - 1)
-        index = min(index, values.size - 1)
-        return float(index if increasing else values.size - 1 - index - (0 if data[index] == val else 1))
+        return float(min(index, values.size - 1))
 
     return _per_point(one, value)
 

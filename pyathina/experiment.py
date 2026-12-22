@@ -415,6 +415,9 @@ class Experiment:
         self._signatures: dict[str, ChangeSignature] = {}
         # Datasets touch() found replaced, for update_modified_times().
         self._replaced: set[str] = set()
+        # What came before each removed dataset or folder in its list (None:
+        # nothing), for putting it back where it was (Undo in the console).
+        self._came_after: dict[str, str | None] = {}
 
     def __len__(self) -> int:
         return len(self._items)
@@ -1116,7 +1119,7 @@ class Experiment:
             )
         else:
             source.kind = "loaded"
-        removed_backup = self._items.pop(backup.item_id)
+        removed_backup = self.remove(backup.item_id)
         return source, removed_backup
 
     def make_copy(self, item_id: str) -> ExperimentItem:
@@ -1149,7 +1152,40 @@ class Experiment:
         raise ValueError("Only dataset items can be copied.")
 
     def remove(self, item_id: str) -> ExperimentItem | None:
-        return self._items.pop(str(item_id), None)
+        item_id = str(item_id)
+        return self._take_out(self._items, item_id) if item_id in self._items else None
+
+    def _take_out(self, records: OrderedDict, key: str):
+        """Remove a dataset or folder and remember its place."""
+        before = None
+        for other in list(records):
+            if other == key:
+                break
+            before = other
+        self._came_after[key] = before
+        return records.pop(key)
+
+    def _put_back(self, records: OrderedDict, key: str, value) -> None:
+        """A removed dataset or folder where it was: after the one before
+        it, or, when that is gone too, after the one before that. One this
+        experiment never held goes to the end. Several come back in their
+        places when put back in the reverse order of their removal."""
+        records[key] = value
+        if key not in self._came_after:
+            return
+        before = self._came_after.pop(key)
+        while before is not None and before not in records:
+            before = self._came_after.get(before)
+        if before is None:
+            records.move_to_end(key, last=False)
+            return
+        keys = list(records)
+        for later in keys[keys.index(before) + 1 : -1]:
+            records.move_to_end(later)
+
+    def insert_folder(self, folder: ExperimentFolder) -> None:
+        """Put a removed folder back (used to undo a removal)."""
+        self._put_back(self._folders, folder.folder_id, folder)
 
     def insert_item(self, item: ExperimentItem) -> ExperimentItem:
         """Put a removed item back (used to undo a removal)."""
@@ -1160,7 +1196,7 @@ class Experiment:
         item.name = self._unique_name(item.name, parent_id=item.parent_id)
         if item.full_stack is not None:
             item.full_stack.name = item.name
-        self._items[item.item_id] = item
+        self._put_back(self._items, item.item_id, item)
         return item
 
     def remove_folder(
@@ -1185,11 +1221,11 @@ class Experiment:
         removed_items: list[ExperimentItem] = []
         for item_id, item in list(self._items.items()):
             if item.parent_id in folder_ids:
-                removed_items.append(self._items.pop(item_id))
+                removed_items.append(self._take_out(self._items, item_id))
         removed_folders: list[ExperimentFolder] = []
         for remove_id in list(self._folders):
             if remove_id in folder_ids:
-                removed_folders.append(self._folders.pop(remove_id))
+                removed_folders.append(self._take_out(self._folders, remove_id))
         if self.current_folder_id not in self._folders:
             self.current_folder_id = folder.parent_id or ROOT_FOLDER_ID
         return removed_folders, removed_items

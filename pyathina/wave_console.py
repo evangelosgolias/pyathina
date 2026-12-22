@@ -1157,9 +1157,10 @@ class WaveConsole(code.InteractiveConsole):
                     session._notify_changed(None)
             elif kind == "folder_remove":
                 _, folders, items, current = entry
-                for folder in folders:
-                    self.experiment._folders[folder.folder_id] = folder
-                for removed in items:
+                # The last one removed first, so that each finds its place.
+                for folder in reversed(folders):
+                    self.experiment.insert_folder(folder)
+                for removed in reversed(items):
                     if self.experiment.get(removed.item_id) is None:
                         self.experiment.insert_item(removed)
                 if self.experiment.get_folder(current) is not None:

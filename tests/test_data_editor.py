@@ -14,7 +14,7 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QMenu, QMessageBox
+from PyQt6.QtWidgets import QDialog, QMenu, QMessageBox
 
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
@@ -296,6 +296,55 @@ class DataEditorTests(MainWindowTestCase):
             self.assertFalse(editor.apply())
         warning.assert_called_once()
         self.assertIn("open it again", warning.call_args.args[2])
+
+    # ---------------------------------------------- the dataset as it is now
+    def headers(self, editor, orientation=Qt.Orientation.Vertical) -> list[str]:
+        model = editor.model
+        count = model.rowCount() if orientation == Qt.Orientation.Vertical else model.columnCount()
+        return [model.headerData(index, orientation) for index in range(count)]
+
+    def test_headers_follow_new_axis_values(self) -> None:
+        profile = xr.DataArray(
+            np.array([1.0, 2.0, 3.0]), dims=("energy",), coords={"energy": [700.0, 701.0, 702.0]}
+        )
+        spectrum = self.window.experiment.add_profile(profile, name="spectrum", kind="Igor wave")
+        console = self.window._console_window().console
+        editor = self.open_editor(spectrum.item_id)
+        console.run_igor_line('SetScale/P x,100,2,"eV",spectrum')
+        self.assertEqual(self.headers(editor), ["0 (100)", "1 (102)", "2 (104)"])
+        # Data > Set scaling, and the energy calibration.
+        ranges = {"energy": (10.0, 12.0)}
+        with patch("pyathina.app.DatasetScalingDialog") as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.scaling.return_value = (ranges, {"energy": "E"}, {"energy": "eV"})
+            self.window.set_item_scaling(spectrum.item_id)
+        self.assertEqual(self.headers(editor), ["0 (10)", "1 (11)", "2 (12)"])
+        self.window._shift_dataset_energies(spectrum, 5.0, {}, undo=False)
+        self.assertEqual(self.headers(editor), ["0 (15)", "1 (16)", "2 (17)"])
+
+        cube = self.open_editor()
+        self.assertEqual(self.headers(cube)[1], "1 (1)")
+        cube.set_layer(2)
+        cube.model.setData(cube.model.index(0, 0), "-9")  # waits for Apply
+        console.run_igor_line("SetScale/P y,50,10,cube")
+        console.run_igor_line("SetScale/P z,300,1,cube")
+        self.assertEqual(self.headers(cube), ["0 (50)", "1 (60)", "2 (70)", "3 (80)"])
+        self.assertIn("z = 302", cube.lbl_info.text())
+        self.assertEqual(cube.model.data(cube.model.index(0, 0)), "-9")
+
+    def test_revert_shows_the_dataset_as_it_is_now(self) -> None:
+        editor = self.open_editor()
+        model = editor.model
+        model.setData(model.index(0, 0), "5")
+        self.window._console_window().console.run_igor_line("cube = -p")
+        editor.btn_revert.click()
+        shown = [model.data(model.index(0, column)) for column in range(5)]
+        self.assertEqual([float(text) for text in shown], [0, -1, -2, -3, -4])
+        # The editor has the present data: Apply has nothing to ask.
+        model.setData(model.index(0, 1), "8")
+        with patch("pyathina.app.QMessageBox.question", side_effect=AssertionError("must not ask")):
+            self.assertTrue(editor.apply())
+        self.assertEqual(self.item().stack.data[0, 0].tolist(), [0, 8, -2, -3, -4])
 
 
 if __name__ == "__main__":

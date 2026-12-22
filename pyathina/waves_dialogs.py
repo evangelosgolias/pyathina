@@ -574,10 +574,10 @@ class SplitWaveDialog(WaveCommandDialog):
         if not items:
             raise ValueError("Choose the wave to split.")
         base = self.edit_base.text().strip()
-        if not base or not base.replace("_", "a").isalnum():
-            raise ValueError("Give a base name of letters, digits and _.")
+        if not base:
+            raise ValueError("Give a base name.")
         dims = int(self.cmb_dims.currentData() or len(igor_sizes(items[0])) - 1)
-        flags = ("/O" if self.chk_overwrite.isChecked() else "") + f"/N={base}"
+        flags = ("/O" if self.chk_overwrite.isChecked() else "") + f"/N={name_text(base)}"
         if dims != len(igor_sizes(items[0])) - 1:
             flags += f"/SDIM={dims}"
         if self.chk_scaling.isChecked():
@@ -1094,7 +1094,8 @@ class ComposeExpressionDialog(WaveCommandDialog):
         statement = self.statement()
         kind = self.kind()
         destination = self.cmb_destination.currentText().strip()
-        if kind != "Wave" and destination not in self._variables(strings=kind == "String"):
+        name = destination.split("[")[0].strip()  # s[0,1] = "text" sets characters of s
+        if kind != "Wave" and name not in self._variables(strings=kind == "String"):
             # A new variable: declared as Igor declares it.
             if statement.split()[1] != "=":
                 raise ValueError(f"'{destination}' is new: use Assign to (=).")
@@ -1103,8 +1104,7 @@ class ComposeExpressionDialog(WaveCommandDialog):
 
     def test(self) -> None:
         try:
-            statement = self.statement()
-            name, value = self.context.runtime.preview_assignment(statement)
+            name, value = self.context.runtime.preview_assignment(self.command())  # what Do It runs
         except Exception as exc:  # the console's own message
             self.lbl_test.setText(f"Test: {exc}")
             return

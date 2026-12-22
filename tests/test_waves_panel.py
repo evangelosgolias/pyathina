@@ -232,6 +232,26 @@ class TestPreviewTests(_Console):
         with self.assertRaises(IgorError):
             self.console.igor.preview_assignment("Make/N=3 b")
 
+    def test_variables_and_strings_as_the_command_would_set_them(self) -> None:
+        self.run_lines("Make/N=5 a = p", "Variable v = 2", 'String s = "hello"')
+        preview = self.console.igor.preview_assignment
+        before = dict(self.console.locals)
+        # Test showed "5 values" and "3", and a string of the two characters.
+        for command, message in (
+            ("Variable new = a*2", "needs a single number"), ("String new = 3", "must be text"),
+            ("Variable a = 1", "is a wave"), ("v = a*2", "assign a single number"),
+            ("v[0] = 1", "not a wave"), ('v = "text"', "assign a number"), ("new[0] = 1", "no wave"),
+        ):
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(IgorError, message):
+                    preview(command)
+                self.assertIn(message, self.run_lines(command))  # as the command itself
+        self.assertEqual(preview('s[0,1] = "JE"'), ("s", "JEllo"))
+        self.assertEqual(preview('s += "!"'), ("s", "hello!"))
+        self.assertEqual(preview("Variable new = mean(a)"), ("new", 2.0))
+        self.assertEqual(preview('String new = s + "!"'), ("new", "hello!"))
+        self.assertEqual(dict(self.console.locals), before)
+
     def test_a_list_of_values_is_refused_not_stored(self) -> None:
         # Test stored it: a held 1, 2 and 3, and Undo did not know of it.
         self.run_lines("Make/N=6 a = p + 10; Make/N=2 where = p + 1; Make/N=2 new = p")
@@ -473,6 +493,19 @@ class WaveDialogTests(MainWindowTestCase):
         compose.do_it()
         np.testing.assert_array_equal(np.asarray(self.item("x").stack.data)[0, 0], [3, 4, 5])
 
+    def test_split_wave_quotes_its_base_name(self) -> None:
+        # /N=240512_12_ is a number to Igor; "Å" ended in an error.
+        for name in ("240512_12", "Fe_Å"):
+            with self.subTest(name=name):
+                item = self.window.add_stack_to_experiment(ImageStack(np.zeros((3, 2, 2)), name=name))
+                split = self.dialog("split")
+                split.waves.select_ids([item])
+                self.assertEqual(split.command(), f"SplitWave/N='{name}_'/SCL=1 '{name}'")
+                split.do_it()
+                self.assertEqual(split.lbl_error.text(), "")
+                names = [item.name for item in self.window.experiment.items()]
+                self.assertEqual([f"{name}_{index}" in names for index in range(4)], [True] * 3 + [False])
+
     def test_waves_in_another_folder_get_their_path(self) -> None:
         folder = self.window.experiment.create_folder("Sample A")
         other = self.window.experiment.add_stack(
@@ -511,6 +544,28 @@ class WaveDialogTests(MainWindowTestCase):
         menu.aboutToShow.emit()
         groups = [action.text() for action in menu.actions()]
         self.assertIn("Complex numbers", groups)
+
+    def test_compose_expression_tests_what_do_it_runs(self) -> None:
+        self.window._console_window().console.run_igor_line('String s = "hello"')
+        dialog = self.dialog("compose")
+        dialog.kind_buttons["String"].setChecked(True)
+        dialog.cmb_destination.setCurrentText("s[0,1]")
+        dialog.edit_expression.setText('"JE"')
+        self.assertEqual(dialog.command(), 's[0,1] = "JE"')
+        dialog.test()
+        self.assertEqual(dialog.lbl_test.text(), 'Test: s = "JEllo" (not stored)')
+        dialog.do_it()
+        self.assertEqual(self.window._console_window().console.locals["s"], "JEllo")
+        dialog = self.dialog("compose")
+        dialog.kind_buttons["Variable"].setChecked(True)
+        dialog.cmb_destination.setCurrentText("new")
+        dialog.edit_expression.setText("ff*2")
+        dialog.test()
+        self.assertEqual(dialog.lbl_test.text(), "Test: Variable new: needs a single number")
+        dialog.btn_help.click()
+        guide = self.window._console_window().guide.browser.toPlainText()
+        self.assertNotIn("Nothing matches", guide)
+        self.assertIn("p  q  r  s", guide)
 
     def test_to_console_and_help(self) -> None:
         dialog = self.dialog("rotate")

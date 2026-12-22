@@ -77,9 +77,9 @@ _IGOR_RULES = (
         rules=(
             Rule("w[row][column][layer][chunk]", "point numbers, from 0"),
             Rule("w(x)(y)(z)(t)", "scaled values (SetScale); 1D waves interpolate, others take the nearest point"),
-            Rule("p  q  r  s", "row, column, layer and chunk of the point being set"),
-            Rule("x  y  z  t", "the same in scaled units of the destination"),
-            Rule("dest = w", "a wave on the right gives its value at the same p, q, r, s"),
+            Rule("p  q  r  s", "wave assignment: row, column, layer and chunk of the point being set"),
+            Rule("x  y  z  t", "wave assignment: the same in scaled units of the destination"),
+            Rule("dest = w", "wave assignment: a wave on the right gives its value at the same p, q, r, s"),
             Rule("Make/N=(256,256,40,12) ts", "a 4D wave: 12 chunks of 40 layers (one chunk is a 3D wave)"),
         ),
     ),

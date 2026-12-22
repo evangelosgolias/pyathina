@@ -530,6 +530,20 @@ class ComplexViewCommandTests(_Console):
         self.count = 0
         self.assertIn("no window shows a curve in front", self.run_lines("ModifyGraph cmplxMode=1"))
 
+    def test_instance_numbers(self) -> None:
+        # Igor's w#n was cut off at the #, which starts a comment elsewhere.
+        self.ok(
+            "ModifyImage img#0, imCmplxMode=1", "ModifyGraph cmplxMode(cw#1)=3 // a comment",
+            "ModifyGraph cmplxMode($\"cw\"#0)=4 # another", "ModifyGraph cmplxMode(cw)=1#2nd",
+        )
+        self.assertEqual(
+            self.calls,
+            [("img", "image", "real"), ("cw", "curve", "magnitude"), ("cw", "curve", "phase"),
+             ("cw", "curve", "real")],
+        )
+        self.ok("Make/N=2 w1=p#2 points", "realimg = 2 #2")
+        np.testing.assert_array_equal(self.igor("w1"), [0, 1])
+
 
 class ComplexViewWindowTests(MainWindowTestCase):
     def test_commands_change_the_windows(self) -> None:

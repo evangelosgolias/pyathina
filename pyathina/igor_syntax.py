@@ -58,6 +58,7 @@ class Token:
 _TOKEN = re.compile(
     r"""
     (?P<space>[ \t\r\f\n]+)
+    |(?P<instance>(?<=[A-Za-z0-9_'")])\#(?=\d))
     |(?P<comment>//.*|\#.*)
     |(?P<string>"(?:\\.|[^"\\\n])*"?)
     |(?P<qname>'[^'\n]*'?)
@@ -118,6 +119,14 @@ def tokenize(text: str) -> list[Token]:
         if kind == "space":
             space = True
             continue
+        if kind == "instance":
+            # ModifyImage w#0, ModifyGraph cmplxMode(w#1): Igor's instance
+            # numbers. Everywhere else # starts a comment.
+            if tokens[-1].kind == "number" or not any(
+                token.is_word("modifyimage", "modifygraph") for token in tokens
+            ):
+                break
+            kind = "op"
         if kind == "comment":
             break
         if kind == "other":
@@ -656,7 +665,11 @@ def parse_statement(tokens: list[Token], source: str, operations: Iterable[str])
     names = {name.casefold() for name in operations}
     if first.kind == "name" and first.text.casefold() in names:
         nxt = tokens[1] if len(tokens) > 1 else None
-        if nxt is None or not nxt.is_op(*ASSIGN_OPS):
+        # wave[1] = 5, wave(700) = 5: the points of a dataset with an
+        # operation's name. No operation's parameters begin with [.
+        if nxt is None or not (
+            nxt.is_op("[", *ASSIGN_OPS) or nxt.is_op("(") and _sets_points(tokens, source)
+        ):
             return Operation(text, first.start, name=first.text, tokens=_with_end(tokens[1:]))
     parser = Parser(_with_end(tokens), source)
     try:
@@ -679,6 +692,16 @@ def parse_statement(tokens: list[Token], source: str, operations: Iterable[str])
             raise parser.error("cannot assign to this expression")
         raise parser.error("unexpected text after the expression")
     return ExprStatement(text, first.start, expr=expr)
+
+
+def _sets_points(tokens: list[Token], source: str) -> bool:
+    """Whether the line is ``name(…) = …``."""
+    parser = Parser(_with_end(tokens), source)
+    try:
+        parser.postfix()
+    except IgorSyntaxError:
+        return False
+    return parser.tok.is_op(*ASSIGN_OPS)
 
 
 def _check_target(target: Node) -> None:

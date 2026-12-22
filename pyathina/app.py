@@ -280,6 +280,7 @@ from pyathina.cloud_files import (
 from pyathina.drawing import length_decimals, rescaled_drawing, rescaled_geometry
 from pyathina.export_dialogs import ask_replace_file, beside_sources, may_export_to
 from pyathina.info_cursor import info_cursor_for
+from pyathina.source_files import is_source_file, source_data_paths
 from pyathina.measurement_marks import mark_units
 from pyathina.workers import BackgroundCall
 from pyathina.workspace import (
@@ -3248,7 +3249,7 @@ class MainWindow(
         destination_path = Path(path).expanduser().resolve()
         if (
             destination_path != self.project_path
-            and destination_path in self._source_data_paths()
+            and is_source_file(destination_path, self._source_data_paths())
         ):
             QMessageBox.critical(
                 self,
@@ -3542,49 +3543,7 @@ class MainWindow(
         return True
 
     def _source_data_paths(self) -> set[Path]:
-        source_paths: set[Path] = set()
-        # Every kind of file a dataset can come from: none is overwritten.
-        source_suffixes = file_formats.IMPORTABLE_SUFFIXES
-        for item in self.experiment.items():
-            if not item.is_image:
-                for key in (TEXT_SPECTRUM_KEY, IGOR_WAVE_METADATA_KEY):
-                    record = item.metadata.get(key)
-                    if isinstance(record, dict):  # a spectrum, a 1D wave
-                        # A wave of an experiment: "path" is its Igor path.
-                        path = Path(str(record.get("file") or record.get("path") or ""))
-                        if path.suffix.lower() in source_suffixes:
-                            source_paths.add(path.resolve())
-                metadata = get_analysis_metadata(item) or {}
-                source = metadata.get("source", {})
-                if isinstance(source, dict):
-                    source_path = (
-                        source.get("system_path")
-                        or source.get("source_path")
-                    )
-                    if source_path:
-                        path = Path(str(source_path)).expanduser()
-                        if path.suffix.lower() in source_suffixes:
-                            source_paths.add(path.resolve())
-                continue
-            assert item.stack is not None
-            assert item.original_stack is not None
-            for stack in (item.full_stack, item.original_stack):
-                if stack.source_path:
-                    path = Path(stack.source_path).expanduser()
-                    if path.suffix.lower() in source_suffixes:
-                        source_paths.add(path.resolve())
-                attrs = dict(stack.data_array.attrs)
-                for value in attrs.get("source_files", []):
-                    source_paths.add(Path(str(value)).expanduser().resolve())
-                for entry in attrs.get("LoadedData", []):
-                    if (
-                        isinstance(entry, (list, tuple))
-                        and len(entry) >= 2
-                    ):
-                        source_paths.add(
-                            Path(str(entry[1])).expanduser().resolve()
-                        )
-        return source_paths
+        return source_data_paths(self.experiment)
 
     def _update_project_title(self) -> None:
         title = "athina Data Browser"
@@ -5389,6 +5348,7 @@ class MainWindow(
                     x_label=x_label,
                 )
             self._refresh_added_curves(item)
+            self._refresh_data_editor(item)
         self._refresh_browser(select_id=item.item_id)
         self.statusBar().showMessage(f"Updated scaling for {item.name}")
 
@@ -11328,16 +11288,14 @@ class MainWindow(
 
     def _refresh_data_editor(self, item: ExperimentItem) -> None:
         """Edit data of a dataset that changed elsewhere shows the new
-        numbers, while nothing typed in it waits to be applied (then Apply
-        asks, as before)."""
+        axes, and the new numbers while nothing typed in it waits to be
+        applied (then Apply asks, as before, or Revert shows them)."""
         editor = self._data_editors.get(item.item_id)
         if editor is None:
             return
         try:
-            if editor._edits:
-                return
-            if item.stack is not None:
-                stack = item.stack
+            stack = item.stack
+            if stack is not None:
                 chunk = getattr(editor, "chunk", None)
                 if chunk is not None:
                     if not item.is_4d or chunk >= item.full_stack.n_chunks:
@@ -11350,12 +11308,26 @@ class MainWindow(
                 return
             if np.iscomplexobj(values) or tuple(values.shape) != editor.shape:
                 return
+            editor.show_axes(self._data_editor_axes(item, stack))
+            if editor._edits:
+                return
             editor.show_values(values)
             editor.signature_box[0] = item.change_signature()
         except RuntimeError:  # closed meanwhile
             self._data_editors.pop(item.item_id, None)
 
     # -------------------------------------------------------------- edit data
+    @staticmethod
+    def _data_editor_axes(item: ExperimentItem, stack: ImageStack | None) -> dict[str, np.ndarray]:
+        """The axis values in Edit data's headers: of ``stack`` (one chunk of
+        a 4D dataset), or of the profile."""
+        if stack is not None:
+            return {
+                axis: np.asarray(stack.data_array.coords[axis].values)
+                for axis in ("z", "y", "x")
+            }
+        return {"x": np.asarray(item.profile[item.profile.dims[0]].values)}
+
     def show_data_editor(self, item_id: str) -> None:
         """Data Browser > Edit data...: a table of the dataset's values."""
         item = self.experiment.get(str(item_id))
@@ -11376,18 +11348,11 @@ class MainWindow(
             except RuntimeError:
                 self._data_editors.pop(item.item_id, None)
         if item.stack is not None:
-            data_array = item.stack.data_array
             values = np.asarray(item.stack.data)
-            coordinates = {
-                axis: np.asarray(data_array.coords[axis].values)
-                for axis in ("z", "y", "x")
-            }
             _item, display = self._target_for_id(item.item_id)
             start_layer = int(display.current_index) if display is not None else 0
         else:
-            profile = item.profile
-            values = np.asarray(profile.values)
-            coordinates = {"x": np.asarray(profile.coords[profile.dims[0]].values)}
+            values = np.asarray(item.profile.values)
             start_layer = 0
         if np.iscomplexobj(values):
             QMessageBox.information(
@@ -11403,7 +11368,7 @@ class MainWindow(
         editor = DataEditorWindow(
             title,
             values,
-            coordinates,
+            self._data_editor_axes(item, item.stack),
             lambda edited, changed, key=item.item_id, box=signature_box, chunk=chunk: (
                 self._apply_data_edits(key, edited, changed, box, chunk=chunk)
             ),
@@ -11415,6 +11380,7 @@ class MainWindow(
         # A bound method on "closed" (not a lambda on "destroyed", which
         # could run during teardown after self is gone).
         editor.closed.connect(self._forget_data_editor)
+        editor.reverted.connect(self._show_present_data_in_editor)
         self._data_editors[item.item_id] = editor
         place_beside(editor, self)
         editor.show()
@@ -11423,6 +11389,13 @@ class MainWindow(
         for item_id, value in list(self._data_editors.items()):
             if value is editor:
                 self._data_editors.pop(item_id, None)
+
+    def _show_present_data_in_editor(self, editor) -> None:
+        """Revert: the dataset may have changed while something was typed."""
+        for item_id, value in list(self._data_editors.items()):
+            item = self.experiment.get(item_id) if value is editor else None
+            if item is not None:
+                self._refresh_data_editor(item)
 
     def _apply_data_edits(
         self,

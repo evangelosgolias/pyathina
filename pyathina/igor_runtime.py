@@ -460,19 +460,24 @@ class IgorRuntime:
         """What the assignment ``text`` (``dest = expr``, or ``+=``, ``-=``,
         ``*=``, ``/=``) would store, without storing anything: ``(name, value)``, value the
         destination's new values (numpy order) for a wave, or the new value
-        of a variable. Raises IgorError (or IgorSyntaxError) when it cannot
+        of a variable (also of ``Variable v = expr`` and ``String s = expr``,
+        which make one). Raises IgorError (or IgorSyntaxError) when it cannot
         run. Compose expression's Test."""
+        self._reads.clear()
+        self._out_of_range, self._set_before_read = [], []
+        self._templates = []
+        self._names = {}
         statements = parse_line(text, self.operations.keys())
+        if len(statements) == 1 and isinstance(statements[0], Operation):
+            if statements[0].name.casefold() in ("variable", "string"):  # a new variable
+                name = OpCursor(self, statements[0], self.ctx()).target()[1]
+                return self._preview_variable(name, lambda: self.execute(statements[0]))
         if len(statements) != 1 or not isinstance(statements[0], Assign):
             raise IgorError("Test takes one assignment: destination = expression")
         statement = statements[0]
         if statement.op == ":=":
             raise IgorError("dependency formulas (:=) are not supported in athina; use =")
         ctx = self.ctx()
-        self._reads.clear()
-        self._out_of_range, self._set_before_read = [], []
-        self._templates = []
-        self._names = {}
         target = statement.target
         suffixes: list[Index] = []
         base = target
@@ -494,24 +499,28 @@ class IgorRuntime:
                     return resolved[1].name, self.new_values(resolved[1], suffixes, statement, ctx)
                 finally:
                     del self.assign_list
-            value = self.eval(statement.value, ctx)
             if resolved[0] == "var":
-                key = resolved[1]
-                current = dict.__getitem__(self.variables, key)
-                if isinstance(current, str):
-                    if not isinstance(value, str):
-                        raise IgorError(f"'{key}' is a string variable; assign a string")
-                    return key, current + value if statement.op == "+=" else value
-                value = self.numeric(value, ctx)
-                if statement.op != "=":
-                    with np.errstate(all="ignore"):
-                        value = _combine(statement.op, current, value)
-                return key, value
-            if statement.op != "=":
+                return self._preview_variable(resolved[1], lambda: self.assign(statement, ctx))
+            value = self.eval(statement.value, ctx)
+            if statement.op != "=" or suffixes:
                 raise IgorError(f"no wave or variable named '{resolved[2]}'")
             return resolved[2], value
         finally:
             self._reads.clear()
+
+    def _preview_variable(self, name: str, run: Callable[[], None]) -> tuple[str, Any]:
+        """The value ``run`` gives the variable ``name``, with the command's
+        own checks; every variable is then as it was before."""
+        before = dict(self.variables)
+        try:
+            with np.errstate(all="ignore"):
+                run()
+            return name, self.get_variable(name)
+        finally:
+            self._reads.clear()
+            for key in [key for key in self.variables if key not in before]:
+                dict.pop(self.variables, key)
+            dict.update(self.variables, before)
 
     def new_values(self, item: ExperimentItem, suffixes: list[Index], statement: Assign, ctx: Ctx) -> np.ndarray:
         """What assign_wave would store, without storing it."""
@@ -1609,10 +1618,13 @@ class IgorRuntime:
         count = len(per_dim[0])
         dest = Destination(item, wave.name, dims, [np.arange(count)], False)
         grids: dict[str, Any] = {}
+        # Igor takes the wave as 1D with a 1D index wave: "q, r, s, y, z and
+        # t return zero", not where the y axis starts.
+        scaled = 1 if index_dims.ndims == 1 else dims.ndims
         for dim in range(4):
             vector = symbols_from[dim] if dim < len(symbols_from) else np.zeros(count, dtype=np.int64)
             grids["pqrs"[dim]] = vector
-            grids["xyzt"[dim]] = dims.to_scale(dim, vector) if dim < dims.ndims else np.zeros(count)
+            grids["xyzt"[dim]] = dims.to_scale(dim, vector) if dim < scaled else np.zeros(count)
         dest.grids = grids
         dest.region_shape = (count,)
         rhs = Ctx(item.parent_id, dest)
@@ -1809,10 +1821,20 @@ class IgorRuntime:
                     continue
                 start = 0 if span.start in (None, STAR) else self.number(span.start, ctx)
                 if kind == "(" and dim < dims.ndims:
-                    start = float(np.floor(dims.to_index(dim, start) + 0.5))
-                step = 1 if (not span.is_range or span.step in (None, STAR)) else int(self.number(span.step, ctx))
+                    start = float(dims.to_index(dim, start))
+                size = dims.sizes[dim] if dim < dims.ndims else 1
+                if start == np.inf:
+                    start = size - 1
+                start = float(np.floor(start + 0.5))
+                # A list adds points after the end, never before the start:
+                # numpy counted a negative one from the end.
+                if not start >= 0:
+                    raise IgorError(f"index out of range for wave '{wave.name}' (point {start:g}, {size} points)")
+                step = 1.0 if (not span.is_range or span.step in (None, STAR)) else self.number(span.step, ctx)
+                if not step >= 1:
+                    raise IgorError("the subrange increment must be positive")
                 starts.append(int(start))
-                steps.append(step)
+                steps.append(int(min(step, 2**53)))
             else:
                 starts.append(0)
                 steps.append(1)
@@ -1825,6 +1847,7 @@ class IgorRuntime:
             needed.append(max(current, last + 1))
         igor_values = _to_igor_array(values, dims)
         if any(n != c for n, c in zip(needed, list(igor_values.shape) + [1] * len(needed))) or len(needed) > igor_values.ndim:
+            check_wave_size(math.prod(needed), values.dtype.itemsize, along=sum(needed))
             grown = np.zeros(needed, dtype=values.dtype)
             grown[tuple(slice(0, s) for s in igor_values.shape)] = igor_values.reshape(
                 igor_values.shape + (1,) * (len(needed) - igor_values.ndim)

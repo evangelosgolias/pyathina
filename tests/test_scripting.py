@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
@@ -11,9 +12,11 @@ from types import ModuleType
 from unittest.mock import patch
 
 import numpy as np
+import tifffile
 
 from pyathina.cli import main as cli_main
 from pyathina.experiment import Experiment
+from pyathina.io import load_stacks_from_files
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.scripting import (
@@ -21,6 +24,7 @@ from pyathina.scripting import (
     PyAthinaSession,
 )
 from pyathina.scripting_ui import JupyterKernelController
+from pyathina.text_spectra import load_text_spectra
 
 
 class ScriptingTests(unittest.TestCase):
@@ -233,6 +237,59 @@ class ScriptingTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "imported source"):
                 session.save(source)
+
+    def test_session_does_not_overwrite_spectra_or_the_files_of_a_stack(self) -> None:
+        # Only an image's own file was refused: a spectrum's, and every file
+        # but the first of a stack made of several, were written over.
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            spectrum = folder / "Spectrum.dat"
+            spectrum.write_text("# energy counts\n700 1\n701 2\n702 4\n", encoding="utf-8")
+            images = [folder / f"im{index}.tif" for index in range(3)]
+            for index, path in enumerate(images):
+                tifffile.imwrite(path, np.full((4, 5), index, np.uint16))
+            earlier = folder / "earlier.npy"
+            np.save(earlier, np.zeros((2, 3)))
+            files = [spectrum, *images, earlier]
+            contents = [path.read_bytes() for path in files]
+
+            experiment = Experiment()
+            inside = experiment.create_folder("beamtime").folder_id
+            experiment.add_profile(load_text_spectra(spectrum)[0], name="xas", kind="Text spectrum", parent_id=inside)
+            experiment.add_stack(load_stacks_from_files(images), parent_id=inside)
+            # The backup alone knows the file its data came from.
+            item = experiment.add_stack(
+                ImageStack(np.zeros((1, 2, 3)), name="map", source_path=str(earlier))
+            )
+            experiment.create_backup(item.item_id)
+            experiment.update_stack(item.item_id, ImageStack(np.ones((1, 2, 3)), name="map"))
+            item.original_stack = item.full_stack
+            session = PyAthinaSession(experiment)
+
+            other_names = [folder / "sub" / ".." / spectrum.name]
+            (folder / "sub").mkdir()
+            with contextlib.suppress(OSError):  # Windows may not allow it
+                (folder / "link.h5").symlink_to(spectrum)
+                other_names.append(folder / "link.h5")
+            if (folder / "SPECTRUM.DAT").exists():  # the Mac and Windows ignore case
+                other_names.append(folder / "SPECTRUM.DAT")
+            for path in [*files, *other_names]:
+                with self.subTest(path=path.name), self.assertRaisesRegex(
+                    ValueError, "imported source"
+                ):
+                    session.save(path)
+            here = os.getcwd()
+            os.chdir(folder)
+            try:
+                with self.assertRaisesRegex(ValueError, "imported source"):
+                    session.save("im2.tif")
+            finally:
+                os.chdir(here)
+            self.assertEqual([path.read_bytes() for path in files], contents)
+            # Any other file is written, and written again.
+            session.save(folder / "mine.h5")
+            session.save()
+            self.assertEqual(len(load_experiment_hdf5(folder / "mine.h5")), 4)
 
     def test_jupyter_support_explains_missing_optional_packages(self) -> None:
         controller = JupyterKernelController(

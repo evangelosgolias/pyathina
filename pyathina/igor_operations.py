@@ -37,7 +37,7 @@ from pyathina.igor_runtime import (
     resize_like,
     round_away,
 )
-from pyathina.igor_syntax import STAR, parse_statement
+from pyathina.igor_syntax import STAR, Dollar, Str, parse_statement
 
 OPERATIONS: dict = {}
 SUMMARIES: dict[str, str] = {}
@@ -348,6 +348,7 @@ def op_rename(runtime, cursor, name) -> None:
         item = kind[1]
         if runtime.find_wave(new_name, item.parent_id, alias=False) not in (None, item):
             raise IgorError(f"Rename: '{new_name}' already exists")
+        runtime.check_wave_name(item.parent_id, new_name)
         old = item.name
         runtime.session.rename(item, new_name)
         runtime.console._transaction.append(("rename", item.item_id, old))
@@ -355,8 +356,9 @@ def op_rename(runtime, cursor, name) -> None:
     if kind[0] == "var":
         if runtime.variable_key(new_name) is not None:
             raise IgorError(f"Rename: '{new_name}' already exists")
-        value = dict.pop(runtime.variables, kind[1])
-        dict.__setitem__(runtime.variables, new_name, value)
+        # Refuses the names of waves and athina's own, as Variable does.
+        runtime.set_variable(new_name, runtime.get_variable(kind[1]))
+        dict.__setitem__(runtime.variables, new_name, dict.pop(runtime.variables, kind[1]))
         return
     raise IgorError(f"Rename: no wave or variable named '{kind[2]}'")
 
@@ -374,6 +376,8 @@ def op_movewave(runtime, cursor, name) -> None:
     folder = runtime.folder_from_path(folder_text) if folder_text else runtime.current_folder()
     if runtime.find_wave(new_name, folder, alias=False) not in (None, item):
         raise IgorError(f"MoveWave: '{new_name}' already exists there")
+    if (folder, new_name) != (item.parent_id, item.name):
+        runtime.check_wave_name(folder, new_name)
     old_parent, old_name = item.parent_id, item.name
     experiment = runtime.experiment
     if folder != item.parent_id:
@@ -696,7 +700,7 @@ def op_concatenate(runtime, cursor, name) -> None:
     else:
         text = cursor.string()
         for wave_name in [n for n in text.split(";") if n]:
-            sources.append(cursor.wave(Ref(wave_name, quoted=True) if ":" not in wave_name else _path_ref(wave_name)))
+            sources.append(cursor.wave(Dollar(Str(wave_name))))  # as $"name": names may hold ":"
     cursor.expect(",", "a destination wave")
     folder, dest_name = cursor.target()
     cursor.end()
@@ -741,11 +745,6 @@ def op_concatenate(runtime, cursor, name) -> None:
         for item in {item.item_id: item for item in sources}.values():  # (given twice: killed once)
             removed = runtime.session.remove(item)
             runtime.console._transaction.append(("remove", removed))
-
-
-def _path_ref(text: str) -> Ref:
-    prefix, _, leaf = text.rpartition(":")
-    return Ref(leaf.strip("'"), quoted=True, folder=prefix + ":")
 
 
 @operation("Sort", summary="Sort [/R/A] key or {key1, key2}, wave, …")
@@ -2356,7 +2355,15 @@ def op_makeindex(runtime, cursor, name) -> None:
     order = np.lexsort(tuple(reversed(key_values)))
     if "R" in flags:
         order = order[::-1]
-    runtime.create_wave(folder, index_name, runtime.new_data((order.size,), np.float32, values=order.astype(np.float64)))
+    # Single precision holds the point numbers of up to 2^24 points, a double
+    # index wave more: rounded ones repeated some points and left out others.
+    dtype = np.dtype(np.float32 if order.size <= 2**24 else np.float64)
+    existing = runtime.find_wave(index_name, folder, alias=False)
+    if existing is not None:
+        kept = np.asarray(runtime.read(existing).values).dtype
+        if kept.kind == "f" and order.size <= 2 ** (np.finfo(kept).nmant + 1):
+            dtype = kept
+    runtime.create_wave(folder, index_name, runtime.new_data((order.size,), dtype, values=order.astype(np.float64)))
 
 
 @operation("IndexSort", summary="IndexSort indexWave, wave, …")

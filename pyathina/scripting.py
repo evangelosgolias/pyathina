@@ -30,6 +30,7 @@ from pyathina.image_operations import (
 )
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
 from pyathina.project_io import save_experiment_hdf5
+from pyathina.source_files import is_source_file, source_data_paths
 
 
 SCRIPT_OPERATION_METADATA_KEY = "pyathina_script_operation"
@@ -521,10 +522,10 @@ class PyAthinaSession:
             if refused:
                 raise ValueError(refused)
             backup = None if keep_backup else self.experiment.backup_for(item.item_id)
-            self.experiment.remove(item.item_id)
-            if backup is not None:
+            if backup is not None:  # first, as restore() puts it back last
                 self.experiment.remove(backup.item_id)
                 self._removed_backups[item.item_id] = backup
+            self.experiment.remove(item.item_id)
         if backup is not None:
             self._notify_changed(backup)  # its windows close too
         self._notify_changed(item)
@@ -592,7 +593,10 @@ class PyAthinaSession:
         )
         if destination is None:
             raise ValueError("Provide a path before saving this experiment.")
-        if destination in self._source_paths():
+        # The file it was opened from or saved to is its own, as in the window.
+        if destination != self.project_path and is_source_file(
+            destination, source_data_paths(self.experiment)
+        ):
             raise ValueError(
                 "The experiment cannot be saved over an imported source "
                 "data file."
@@ -600,16 +604,6 @@ class PyAthinaSession:
         saved = save_experiment_hdf5(self.experiment, destination)
         self.project_path = saved.resolve()
         return saved
-
-    def _source_paths(self) -> set[Path]:
-        paths: set[Path] = set()
-        for item in self.experiment.items():
-            if item.full_stack is None:
-                continue
-            for stack in (item.full_stack, item.original_stack):
-                if stack is not None and stack.source_path:
-                    paths.add(Path(stack.source_path).expanduser().resolve())
-        return paths
 
     @staticmethod
     def operations() -> tuple[str, ...]:

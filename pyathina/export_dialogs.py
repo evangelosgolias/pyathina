@@ -36,6 +36,7 @@ from pyathina.figure_export import (
     FigureSettings,
 )
 from pyathina.qt_signals import signals_blocked
+from pyathina.source_files import is_source_file
 from pyathina.theme import set_label_role
 from pyathina.ui_features import set_spin_box_width
 
@@ -68,17 +69,6 @@ def with_format_suffix(path: Path, suffix: str, before: str = "") -> Path:
         return path
     name = path.stem if ending == SUFFIX_ALIASES.get(before, before) else path.name
     return path.with_name(name + suffix)
-
-
-def is_source_file(path: Path, source_files: Collection[Path]) -> bool:
-    """Whether data of the experiment were loaded from this file, in
-    whatever case its name is typed (the Mac and Windows ignore it)."""
-    path = path.expanduser().resolve()
-    return path in source_files or any(
-        source.name.casefold() == path.name.casefold()
-        and path.exists() and source.exists() and path.samefile(source)
-        for source in source_files
-    )
 
 
 def beside_sources(path: Path, source_files: Collection[Path]) -> Path:
