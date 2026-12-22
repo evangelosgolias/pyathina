@@ -311,6 +311,31 @@ class ScriptingTests(unittest.TestCase):
             session.save()
             self.assertEqual(len(load_experiment_hdf5(folder / "mine.h5")), 4)
 
+    def test_a_stack_remembers_the_files_of_its_images(self) -> None:
+        # Once the images were removed, Save wrote over the files that the
+        # stack made of them holds.
+        with tempfile.TemporaryDirectory() as directory:
+            files = [Path(directory) / f"im{index}.tif" for index in range(4)]
+            for index, path in enumerate(files):
+                tifffile.imwrite(path, np.full((4, 5), index, np.uint16))
+            experiment = Experiment()
+            images = [
+                experiment.add_stack(load_stacks_from_files(files[:3]), name="three"),
+                experiment.add_stack(load_stacks_from_files(files[3:]), name="one"),
+            ]
+            made = experiment.stack_items([image.item_id for image in images])
+            again = experiment.stack_items([made.item_id, images[1].item_id], name="again")
+            for item in (*images, made):
+                experiment.remove(item.item_id)
+            project = Path(directory) / "mine.h5"
+            PyAthinaSession(experiment).save(project)
+            for opened in (experiment, load_experiment_hdf5(project)):
+                self.assertEqual([item.name for item in opened.items()], [again.name])
+                for path in files:
+                    with self.assertRaisesRegex(ValueError, "imported source"):
+                        PyAthinaSession(opened).save(path)
+            self.assertEqual(int(tifffile.imread(files[2])[0, 0]), 2)
+
     def test_jupyter_support_explains_missing_optional_packages(self) -> None:
         controller = JupyterKernelController(
             PyAthinaSession(Experiment())

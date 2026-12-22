@@ -293,7 +293,7 @@ from pyathina.drawing import (
 )
 from pyathina.export_dialogs import ask_replace_file, beside_sources, may_export_to
 from pyathina.info_cursor import info_cursor_for
-from pyathina.source_files import is_source_file, source_data_paths
+from pyathina.source_files import is_source_file, remember_raw_files, source_data_paths
 from pyathina.measurement_marks import mark_units
 from pyathina.workers import BackgroundCall
 from pyathina.workspace import (
@@ -8031,6 +8031,7 @@ class MainWindow(
             if answer != QMessageBox.StandardButton.Yes:
                 return
         operation = "append_images" if append else "insert_images"
+        remember_raw_files(result, [target, *selected])
         self._record_image_operation(
             result,
             target,
@@ -12935,6 +12936,7 @@ class MainWindow(
             function_name="complex_data.combine_stacks",
             **details,
         )
+        remember_raw_files(result, [first, second])
         saved = self._save_derived_image(result, name=result.name, kind="Complex")
         self._mark_experiment_dirty("combine_as_complex")
         self.display_experiment_item(saved.item_id)
@@ -13648,6 +13650,7 @@ class MainWindow(
         except ValueError as exc:
             QMessageBox.warning(self, "Combine into 4D", str(exc))
             return
+        remember_raw_files(result, items)
         self._record_image_operation(
             result,
             items[0],

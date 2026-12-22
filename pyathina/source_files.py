@@ -8,23 +8,35 @@ from pathlib import Path
 from unicodedata import normalize
 
 from pyathina.analysis import get_analysis_metadata
-from pyathina.experiment import Experiment
 from pyathina.file_formats import IMPORTABLE_SUFFIXES
 from pyathina.igor_io import IGOR_WAVE_METADATA_KEY
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY
 
 
+# The files behind a dataset joined from others (Make stack, Insert, Combine):
+# they stay known when those datasets are removed. Not one for each layer, as
+# "source_files" can be.
+RAW_FILES_METADATA_KEY = "pyathina_raw_files"
+
+
 def _resolved(value) -> Path:
     return Path(str(value)).expanduser().resolve()
 
 
-def source_data_paths(experiment: Experiment) -> set[Path]:
-    """Every file a dataset of ``experiment``, in whatever folder, came
-    from: images with their backups and originals, each file of a stack made
-    of several, spectra and profiles."""
+def remember_raw_files(result, items) -> None:
+    """Note in ``result``, joined from ``items``, the files of these."""
+    files = source_data_paths(items)
+    if files:
+        result.data_array.attrs[RAW_FILES_METADATA_KEY] = sorted(str(path) for path in files)
+
+
+def source_data_paths(experiment) -> set[Path]:
+    """Every file a dataset of ``experiment`` (or of a list of datasets), in
+    whatever folder, came from: images with their backups and originals, each
+    file of a stack made of several, spectra and profiles."""
     paths: set[Path] = set()
-    for item in experiment.items():
+    for item in experiment.items() if hasattr(experiment, "items") else experiment:
         if item.full_stack is None:
             for key in (TEXT_SPECTRUM_KEY, IGOR_WAVE_METADATA_KEY):
                 record = item.metadata.get(key)
@@ -45,7 +57,7 @@ def source_data_paths(experiment: Experiment) -> set[Path]:
             if stack.source_path:
                 paths.add(_resolved(stack.source_path))
             attrs = stack.data_array.attrs
-            for value in attrs.get("source_files", []):
+            for value in (*attrs.get("source_files", []), *attrs.get(RAW_FILES_METADATA_KEY, [])):
                 paths.add(_resolved(value))
             for entry in attrs.get("LoadedData", []):
                 if isinstance(entry, (list, tuple)) and len(entry) >= 2:

@@ -903,6 +903,9 @@ class Experiment:
             name="intensity",
         )
         stack = ImageStack.from_xarray(data_array, name=name)
+        from pyathina.source_files import remember_raw_files
+
+        remember_raw_files(stack, selected)
         return self.add_stack(
             stack,
             name=name,
