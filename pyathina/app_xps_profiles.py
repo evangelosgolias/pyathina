@@ -77,6 +77,8 @@ class XPSProfilesMixin:
         """The numbers of an XPS profile's energy scale become the ones
         recorded for the layer shown, while they hold those of the layer
         before; a value typed instead stays for every layer."""
+        scale = window.xps_scale()
+        markers = None if scale is None else (scale.low_ke_xy, scale.high_ke_xy)
         for key, spin, names in (
             ("start_voltage", window.spin_stv, ()),
             ("photon_energy", window.spin_hv, ()),
@@ -85,7 +87,7 @@ class XPSProfilesMixin:
             ("energy_per_pixel", window.spin_epp, ("Energy Per Pixel", "EPP", "energy_per_pixel")),
             ("work_function", window.spin_wf, ("Work Function", "Wf", "work_function")),
         ):
-            recorded = self._xps_parameter_value_for_item(item, frame_index, {}, key, names)
+            recorded = self._xps_parameter_value_for_item(item, frame_index, {}, key, names, markers)
             if recorded is None or not spin.minimum() <= recorded <= spin.maximum():
                 continue
             # 0: nothing was put in or typed yet.
@@ -1055,7 +1057,10 @@ class XPSProfilesMixin:
                 high_px[1] - low_px[1],
             ) <= 1e-12:
                 raise ValueError("Low KE and High KE markers must be separated.")
-            scale = window.set_xps_scale(low_ke_xy, high_ke_xy)
+            window.set_xps_scale(low_ke_xy, high_ke_xy)
+            # An energy per pixel recorded for x and y apart is known now.
+            self._xps_energies_follow_layer(window, item, display.current_index)
+            scale = window.xps_scale()
         except Exception as exc:
             logger.exception("XPS scale failed")
             window.set_scale_markers_visible(True)

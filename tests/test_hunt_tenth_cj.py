@@ -525,6 +525,12 @@ class XPSScaleOfTheMetadataTests(ProfileCase):
         profile = self.window.experiment.get(saved).profile
         np.testing.assert_allclose(np.sort(profile.coords[profile.dims[0]]), np.sort(energies))
 
+    def test_the_energy_per_pixel_of_its_direction(self) -> None:
+        # An image binned 2 × 3 (x, y) with 0.01 eV per pixel records each
+        # direction apart; its window opened with the default.
+        _item_id, _display, window = self._open(1, **{"EPP x": 0.02, "EPP y": 0.03})
+        self.assertEqual(self._numbers(window)[1], 0.02)  # the markers lie along x
+
     def test_they_follow_the_layer_until_one_is_typed(self) -> None:
         _item_id, display, window = self._open(2, EPP=[0.01, 0.02], Wf=[4.8, 4.9])
         self.assertEqual(self._numbers(window), (100.0, 0.01, 200.0, 4.8))
