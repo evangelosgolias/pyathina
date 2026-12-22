@@ -92,7 +92,9 @@ To profile many images the same way, set up one XPS profile and choose
 kept with the experiment. Then select the images in the Data Browser and
 right-click **XPS profiles from saved settings**: each image gets its own
 ``<name>_xps`` profile, with its own start voltage, photon energy, energy per
-pixel and work function when its metadata has them.
+pixel and work function when its metadata has them. **Presets > Restore saved
+parameters** does the same for the active image; on the image they were saved
+from, values you had typed come back.
 
 Measuring distances in profile graphs
 -------------------------------------

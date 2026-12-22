@@ -546,6 +546,39 @@ class LineCalibrationTests(unittest.TestCase):
         self.assertEqual(bottom.scale, 1.0)
         self.assertNotEqual(widget_role(window.btn_scale_line), "tool_on")
 
+    def test_scale_and_calibrate_ask_for_real_lengths_with_reciprocal_on(self) -> None:
+        # The line of 10 px is 100 nm, so the cursors, 2 px apart, are at 20 nm
+        # and 0.05 1/nm; set with Reciprocal on, the two changed places.
+        window = self.window
+        window.btn_measure.setChecked(True)
+        window._move_crosshair(0, 1.0, 2.0)
+        window._move_crosshair(1, 3.0, 2.0)
+        offered = []
+
+        def answer(value):
+            def accept(dialog):
+                offered.append(dialog.distance())
+                dialog.spin_distance.setValue(value)
+                dialog.edit_unit.setText("nm")
+                return QDialog.DialogCode.Accepted
+            return accept
+
+        for button, length in ((window.btn_scale_line, 100.0), (window.btn_calibrate, 20.0)):
+            with self.subTest(button.text()):
+                window.reset_scale()
+                window.btn_reciprocal_mode.setChecked(True)
+                with patch.object(LineCalibrationDialog, "exec", answer(length)):
+                    button.click()
+                self.assertIn("Reciprocal Δx = 0.05", window.measurement_label.text())
+                window.btn_reciprocal_mode.setChecked(False)
+                self.assertIn("Scaled Δx = 20", window.measurement_label.text())
+        self.assertEqual(offered, [10.0, 2.0])  # the distances as they are
+
+        # An experiment saved with such a scale opens with the right one.
+        state = {**window.scale_state(), "kind": "reciprocal"}
+        window.restore_scale_state(state)
+        self.assertIn("Scaled Δx = 20", window.measurement_label.text())
+
     def test_a_scale_is_not_kept_for_another_image(self) -> None:
         # Its pixels (or a 10 µm line of its own) took the scale set before.
         window = self.window

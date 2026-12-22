@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from copy import deepcopy
 from dataclasses import replace
@@ -85,12 +86,29 @@ class LiveProfilesMixin:
     window)."""
 
     def _set_zprofile_statistic(self, statistic: str) -> None:
-        """What the next z-profile adds up in its ROI (the Profilers
-        panel), as Preferences > Plots says."""
+        """What z-profiles take of their ROI (the Profilers panel), as
+        Preferences > Plots says."""
         combo = self.processing.cmb_zprofile_stat
         index = combo.findData(str(statistic))
         if index >= 0:
             combo.setCurrentIndex(index)
+
+    def _redraw_area_profiles(self) -> None:
+        """Mean value or Summed ROI intensity was chosen: the open z and t
+        profiles are drawn again with it, Compare too. They took it when the
+        area moved next."""
+        target = self._one_d_operations_target
+        for window, plot in (
+            (self.z_profile_window, self.plot_z_profile),
+            (self.t_profile_window, self.plot_t_profile),
+        ):
+            if window is None or not self._keep_in_layout(window):
+                continue
+            display = self._display_for_profile_window(window)
+            if display is not None:
+                plot(show_errors=False, bring_to_front=False, source_display=display)
+        if target is not self._one_d_operations_target:
+            self._set_1d_operations_target(target)
 
     def _active_plane_profile_window(self) -> LineSliceWindow | None:
         active_window = self._front_window()
@@ -163,6 +181,25 @@ class LiveProfilesMixin:
             dict(item.stack.data_array.attrs), (int(frame_index), item.stack.n_images)
         )
 
+    def _xps_energies_follow_layer(self, window, item: ExperimentItem, frame_index: int) -> None:
+        """STV and hv of an XPS profile become the ones recorded for the layer
+        shown, while they hold those of the layer before; a value typed
+        instead stays for every layer."""
+        for key, spin in (
+            ("start_voltage", window.spin_stv),
+            ("photon_energy", window.spin_hv),
+        ):
+            recorded = self._xps_parameter_value_for_item(item, frame_index, {}, key, ())
+            if recorded is None:
+                continue
+            # 0: nothing was put in or typed yet.
+            before = window.recorded_energies.get(key, 0.0)
+            if math.isclose(spin.value(), before, rel_tol=1e-9, abs_tol=1e-9):
+                with signals_blocked(spin):
+                    spin.setValue(recorded)
+            window.recorded_energies[key] = recorded
+        window.update_xps_scale_settings()
+
     def _xps_parameter_value_for_item(
         self,
         item: ExperimentItem,
@@ -197,17 +234,7 @@ class LiveProfilesMixin:
             display.current_index,
             raw_value=item.stack.z_value(display.current_index),
         )
-        if window.xps_scale() is None:
-            window.set_defaults(
-                start_voltage=self._default_xps_start_voltage(
-                    item,
-                    display.current_index,
-                ),
-                photon_energy=photon_energy_from_metadata(
-                    dict(item.stack.data_array.attrs),
-                    (display.current_index, item.stack.n_images),
-                ),
-            )
+        self._xps_energies_follow_layer(window, item, display.current_index)
         self._show_graph_linked_window(window, display)
         display.set_line_width(self._window_profile_width(window))
         display.viewer.set_line_endpoint_labels_visible(False)
@@ -291,6 +318,7 @@ class LiveProfilesMixin:
                 "scale": line_window.scale_state(),
                 "source_name": line_window._source_name,
                 "analysis_metadata": line_window._analysis_metadata,
+                "curve_style": line_window.profile_curve_style_state("main"),
                 "view_range": line_window.plot_widget.plotItem.vb.viewRange(),
             }
         slice_window = self.line_slice_window
@@ -425,6 +453,8 @@ class LiveProfilesMixin:
                 analysis_metadata=state.get("analysis_metadata"),
             )
             window.restore_scale_state(state.get("scale"))
+            if isinstance(state.get("curve_style"), dict):
+                window.set_profile_curve_style_state("main", state["curve_style"])
             restore_title(window, state)
             self._restore_geometry_text(window, state.get("geometry"))
             self._restore_plot_range(window.plot_widget, state)
@@ -1269,6 +1299,47 @@ class LiveProfilesMixin:
             )
         return self.line_slice_window
 
+    def _compared_item(self, window) -> ExperimentItem | None:
+        """The image that Compare of a profile window names. Renamed or moved
+        since, it is still that one, and the box takes its new path."""
+        path = window.comparison_path()
+        known_path, known_id = getattr(window, "_compared", ("", ""))
+        item = self.experiment.get(known_id) if path == known_path else None
+        if item is None or item.stack is None:
+            item = self._comparison_stack_from_path(path)
+        else:
+            path = self.experiment.item_path(item.item_id)
+            window.edit_compare_path.setText(path)
+        window._compared = (path, item.item_id if item is not None else "")
+        return item
+
+    def _refresh_profile_comparisons(self, item_ids=()) -> None:
+        """Compare curves of datasets that changed or were renamed
+        (``item_ids``), or are gone: they kept the old values, and w1/w2 was
+        worked out with those."""
+        front_xps = self.xps_profile_window
+        for window, update in (
+            (self.z_profile_window, self.update_z_profile_comparison),
+            (self.line_profile_window, self.update_line_profile_comparison),
+            *(
+                (xps, partial(self.update_xps_profile_comparison, xps))
+                for xps in self._iter_xps_profile_windows()
+            ),
+        ):
+            if (
+                window is None
+                or not self._keep_in_layout(window)
+                or not window.comparison_enabled()
+            ):
+                continue
+            was = getattr(window, "_compared", ("", ""))[1]
+            item = self._compared_item(window)
+            now = item.item_id if item is not None else ""
+            if now != was or now in item_ids:
+                update()
+                self._refresh_1d_operations_target(window)
+        self.xps_profile_window = front_xps
+
     def update_z_profile_comparison(self) -> None:
         window = self.z_profile_window
         if window is None:
@@ -1276,7 +1347,7 @@ class LiveProfilesMixin:
         if not window.comparison_enabled():
             window.clear_comparison_profile()
             return
-        comparison = self._comparison_stack_from_path(window.comparison_path())
+        comparison = self._compared_item(window)
         roi = window.profile_roi()
         if comparison is None or roi is None:
             window.clear_comparison_profile()
@@ -1284,7 +1355,10 @@ class LiveProfilesMixin:
         geometry = window.selection_geometry()
         if not isinstance(geometry, dict):
             geometry = {"type": "rectangle", "bounds": tuple(float(v) for v in roi)}
-        mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
+        # That of the curve shown, also when it could not be drawn again with
+        # the panel's (its area is hidden, say).
+        parameters = (window._analysis_metadata or {}).get("parameters") or {}
+        mode = str(parameters.get("statistic") or "mean")
         try:
             # The same pixels as the profile itself (analysis.area_mask: a
             # rectangle's every touched pixel, an ellipse's or polygon's
@@ -1325,7 +1399,7 @@ class LiveProfilesMixin:
         if not window.comparison_enabled():
             window.clear_comparison_profile()
             return
-        comparison = self._comparison_stack_from_path(window.comparison_path())
+        comparison = self._compared_item(window)
         line_points = window.line_points()
         if comparison is None or line_points is None:
             window.clear_comparison_profile()
@@ -1368,7 +1442,7 @@ class LiveProfilesMixin:
         if not window.comparison_enabled():
             window.clear_comparison_profile()
             return
-        comparison = self._comparison_stack_from_path(window.comparison_path())
+        comparison = self._compared_item(window)
         scale = window.xps_scale()
         line_points = window.line_points()
         if comparison is None or line_points is None or scale is None:
@@ -1553,19 +1627,29 @@ class LiveProfilesMixin:
             int(params.get("profile_width", 1)),
         )
         display.set_line_width(self._window_profile_width(window))
+        self._xps_energies_follow_layer(window, item, display.current_index)
         settings = params.get("settings", {})
         if isinstance(settings, dict):
-            stv = self._xps_parameter_value_for_item(
-                item,
-                display.current_index,
-                settings,
-                "start_voltage",
-                (),
-            )
-            epp = self._xps_parameter_value_for_item(
-                item,
-                display.current_index,
-                settings,
+
+            def value_for(key: str, names: tuple[str, ...]) -> float | None:
+                if item.item_id == params.get("source_id") and key in settings:
+                    # The image it was saved from: a value typed there, not
+                    # the one its layer has recorded, comes back.
+                    saved_at = min(int(params.get("frame_index", 0)), item.stack.n_images - 1)
+                    recorded = self._xps_parameter_value_for_item(
+                        item, saved_at, {}, key, names
+                    )
+                    saved = float(settings[key])
+                    if recorded is None or not math.isclose(
+                        saved, recorded, rel_tol=1e-9, abs_tol=1e-9
+                    ):
+                        return saved
+                return self._xps_parameter_value_for_item(
+                    item, display.current_index, settings, key, names
+                )
+
+            stv = value_for("start_voltage", ())
+            epp = value_for(
                 "energy_per_pixel",
                 (
                     "Energy Per Pixel",
@@ -1574,17 +1658,8 @@ class LiveProfilesMixin:
                     "energy per pixel",
                 ),
             )
-            hv = self._xps_parameter_value_for_item(
-                item,
-                display.current_index,
-                settings,
-                "photon_energy",
-                (),
-            )
-            wf = self._xps_parameter_value_for_item(
-                item,
-                display.current_index,
-                settings,
+            hv = value_for("photon_energy", ())
+            wf = value_for(
                 "work_function",
                 (
                     "Work Function",
@@ -1862,18 +1937,14 @@ class LiveProfilesMixin:
             elif window is self.line_profile_window:
                 self.plot_line_profile(**quietly)
             else:
-                if window.xps_scale() is None:
-                    window.set_defaults(
-                        start_voltage=self._default_xps_start_voltage(
-                            self.experiment.get(item_id), index
-                        )
-                    )
+                self._xps_energies_follow_layer(window, self.experiment.get(item_id), index)
                 self.plot_xps_profile(window=window, **quietly)
 
     def _replot_live_profiles(self, item_ids: set[str]) -> None:
         """The open profiles of datasets whose values, axes or name changed
         in place (processing, Restore from backup, Set scaling, Rename, the
-        console): they kept the old ones, and Save stored those."""
+        console): they kept the old ones, and Save stored those. So do the
+        Compare curves and the saved profiles' overviews of such datasets."""
         target = self._one_d_operations_target
         for window, plot in (
             (self.z_profile_window, self.plot_z_profile),
@@ -1900,6 +1971,8 @@ class LiveProfilesMixin:
                     plot(show_errors=False, bring_to_front=False, source_display=display)
         if target is not self._one_d_operations_target:
             self._set_1d_operations_target(target)
+        self._refresh_profile_comparisons(item_ids)
+        self._refresh_profile_overviews(item_ids)
 
     def plot_z_profile(
         self,
@@ -3456,6 +3529,18 @@ class LiveProfilesMixin:
             self.t_profile_window.save_requested.connect(self.save_t_profile)
             self.t_profile_window.layer_change_requested.connect(
                 self._set_t_profile_source_chunk
+            )
+            # Trace calcs, dropped profiles and closing it did nothing here.
+            self.t_profile_window.operation_result_requested.connect(
+                lambda x, y, name, details: self._save_profile_operation(
+                    self.t_profile_window, "t", x, y, name, details
+                )
+            )
+            self.t_profile_window.profiles_dropped.connect(
+                lambda item_ids: self._add_dropped_profiles(self.t_profile_window, item_ids)
+            )
+            self.t_profile_window.hidden.connect(
+                lambda: self._clear_1d_operations_target_if(self.t_profile_window)
             )
             self._place_window_on_available_screen(
                 self.t_profile_window,

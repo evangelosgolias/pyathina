@@ -48,14 +48,16 @@ Good to know
 * A saved area is marked on its image with a short tag: ``zprof``,
   ``zprof_0``, … **On image** in its window hides or shows the mark; the
   drawing tools (⌘T) restyle it or give it another tag (:ref:`drawing`).
-* **Mean value** or **Summed ROI intensity**: choose above **Plot z-profile**.
+* **Mean value** or **Summed ROI intensity**: choose above **Plot z-profile**;
+  the open curve and its Compare change at once.
   Sums grow with the area, so keep it fixed when comparing.
 * The horizontal axis uses the stack's Z coordinates (energy, time, angle or
   layer index).
 * **Align a moving stack first** (Drift panel), or the area drifts over
   different features.
-* **Compare** overlays a saved curve. Drop saved profiles from the
-  Data Browser onto the graph to add more curves.
+* **Compare** overlays the profile of the same area in another dataset, given
+  by its Data Browser path; it follows changes of that dataset. Drop saved
+  profiles from the Data Browser onto the graph to add more curves.
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
   normalize to one, maximum to one, normalise to a profile, custom formula).
 * Fitting, baselines, smoothing and normalization: **Process ▾**, or

@@ -527,7 +527,7 @@ class WindowTitleTests(MainWindowTestCase):
         window.show_angle_histogram()
         self.assertEqual(histogram.windowTitle(), "Angle histogram")
 
-    def test_the_saved_profiles_window_keeps_its_title_when_made_again(self) -> None:
+    def test_the_saved_profiles_window_keeps_its_title_at_a_save(self) -> None:
         window = self.window
         image = self.show_image()
         self.draw_line(image)
@@ -538,9 +538,8 @@ class WindowTitleTests(MainWindowTestCase):
         first.set_own_title("Walls")
         window.line_profile_window.btn_save_profile.click()  # one more to show
         QTest.qWait(20)
-        second = window.saved_profile_overview_windows[image.item_id]
-        self.assertIsNot(second, first)
-        self.assertEqual(second.windowTitle(), "Walls")
+        self.assertIs(window.saved_profile_overview_windows[image.item_id], first)
+        self.assertEqual(first.windowTitle(), "Walls")
 
 
 if __name__ == "__main__":

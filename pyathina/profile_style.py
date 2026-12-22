@@ -210,14 +210,20 @@ def load_profile_curve_style(
 def save_profile_curve_style(
     style: ProfileCurveStyle,
     *,
+    own_color: str | None = None,
     settings: QSettings | None = None,
 ) -> None:
-    target = settings or app_settings()
-    target.setValue(
-        PROFILE_CURVE_STYLE_SETTINGS_KEY,
-        json.dumps(style.to_dict(), sort_keys=True),
+    """Keep ``style`` as the default. Its color is no part of it while the
+    curve still has its own (``own_color``): a wider black curve would make
+    every new one black."""
+    payload = style.to_dict()
+    if own_color is not None and payload["color"] == _normalized_color(own_color, ""):
+        color = payload.pop("color")
+        if payload["fill_color"] == color:
+            del payload["fill_color"]
+    store_profile_curve_payload(
+        {} if profile_curve_payload_is_default(payload) else payload, settings=settings
     )
-    target.sync()
 
 
 def profile_curve_pen(style: ProfileCurveStyle):
@@ -513,7 +519,8 @@ class ProfileStylePanel(QFrame):
 
     def _save_current_as_default(self) -> None:
         style = self._style_from_controls()
-        save_profile_curve_style(style)
+        entry = self._target_entry() or {}
+        save_profile_curve_style(style, own_color=entry.get("own_color"))
         self.default_requested.emit(style)
 
     def _update_color_button(self, button: QPushButton, color: str) -> None:

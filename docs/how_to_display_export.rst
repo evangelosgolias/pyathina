@@ -107,12 +107,13 @@ Plot defaults
    color* leaves each curve its own color (the text color, or for a saved
    profile the color of its mark on the image); **Other color…** gives every
    new curve one color. **Style ▸ Save default** in a profile window sets
-   the same default.
+   the same default, with a color only if you chose one for that curve.
 5. **Point trace on at start** — in line, XPS and plane profiles
    (:ref:`point-trace`); the **Point trace** button in each window still turns
    it on and off. **On by default.**
 6. **Z-profile statistic** — what a z-profile takes of its ROI, layer by layer,
-   as in the **Profilers** panel. **Mean value by default.**
+   as in the **Profilers** panel; an open z-profile changes with it. **Mean
+   value by default.**
 7. **Line profile width** — the width new line, XPS and plane profiles sample
    across their line. **1 px by default.**
 8. **Restore plot defaults** — this tab back to athina's defaults

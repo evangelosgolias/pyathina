@@ -186,6 +186,7 @@ class ProfileGraphMixin(OwnTitle):
         return True
 
     def _profile_graph_default_color_for_target(self, target_id: str) -> str:
+        """A curve's own color, whatever Style made of it."""
         if target_id == "main":
             return str(getattr(self, "_annotation_color", "#000000") or "#000000")
         if target_id == "comparison":
@@ -196,7 +197,7 @@ class ProfileGraphMixin(OwnTitle):
             except (IndexError, TypeError, ValueError):
                 return "#000000"
             if 0 <= index < len(self._dropped_profiles):
-                return str(self._dropped_profiles[index].get("color", "#000000"))
+                return str(self._dropped_profiles[index].get("own_color", "#000000"))
         return "#000000"
 
     def _profile_graph_default_style_for_target(
@@ -276,8 +277,6 @@ class ProfileGraphMixin(OwnTitle):
             self._dropped_profiles[index]["color"] = style.color
         else:
             self._profile_curve_styles[target_id] = style
-            if target_id == "main" and hasattr(self, "_annotation_color"):
-                self._annotation_color = style.color
         self._profile_graph_apply_target_style(target_id)
         self._refresh_profile_legend()
 
@@ -286,6 +285,8 @@ class ProfileGraphMixin(OwnTitle):
         target_id: str,
         color: str,
     ) -> None:
+        if target_id == "main" and hasattr(self, "_annotation_color"):
+            self._annotation_color = str(color)  # its own from now on
         style = self._profile_graph_style_for_target(target_id).with_color(color)
         self._profile_graph_set_target_style(target_id, style)
 
@@ -314,6 +315,7 @@ class ProfileGraphMixin(OwnTitle):
         targets = [
             {
                 "id": "main",
+                "own_color": self._profile_graph_default_color_for_target("main"),
                 "label": "Main profile",
                 "style": self._profile_graph_style_for_target("main").to_dict(),
                 "default_style": self._profile_graph_default_style_for_target(
@@ -325,6 +327,7 @@ class ProfileGraphMixin(OwnTitle):
             targets.append(
                 {
                     "id": "comparison",
+                    "own_color": self._profile_graph_default_color_for_target("comparison"),
                     "label": "Comparison",
                     "style": self._profile_graph_style_for_target(
                         "comparison"
@@ -334,12 +337,14 @@ class ProfileGraphMixin(OwnTitle):
                     ).to_dict(),
                 }
             )
+        first = self._first_added_number()
         for index, entry in enumerate(self._dropped_profiles):
             target_id = f"dropped:{index}"
             targets.append(
                 {
                     "id": target_id,
-                    "label": f"w{index + 2} · {entry['name']}",
+                    "own_color": self._profile_graph_default_color_for_target(target_id),
+                    "label": f"w{index + first} · {entry['name']}",
                     "style": self._profile_graph_style_for_target(
                         target_id
                     ).to_dict(),
@@ -411,6 +416,11 @@ class ProfileGraphMixin(OwnTitle):
             "curve": curve,
         }
 
+    def _first_added_number(self) -> int:
+        """The w of the first added curve, as in the legend and in formulas:
+        with Compare on, w2 is its curve."""
+        return 2 if self._profile_graph_comparison_entry() is None else 3
+
     def _profile_graph_operation_data(self, x_values, y_values):
         extra_profiles = []
         comparison = self._profile_graph_comparison_entry()
@@ -456,6 +466,7 @@ class ProfileGraphMixin(OwnTitle):
                 "y": y_values,
                 "curve": curve,
                 "color": color,
+                "own_color": color,
                 "style": style,
                 "visible": True,
             }
@@ -582,8 +593,9 @@ class ProfileGraphMixin(OwnTitle):
         self.curve_menu.clear()
         if not self._dropped_profiles:
             return
+        first = self._first_added_number()
         for index, entry in enumerate(self._dropped_profiles):
-            submenu = self.curve_menu.addMenu(f"w{index + 2} · {entry['name']}")
+            submenu = self.curve_menu.addMenu(f"w{index + first} · {entry['name']}")
             visible_action = QAction("Visible", submenu)
             visible_action.setCheckable(True)
             visible_action.setChecked(bool(entry.get("visible", True)))

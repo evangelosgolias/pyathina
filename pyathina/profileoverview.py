@@ -25,6 +25,7 @@ from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
+from pyathina.qt_signals import signals_blocked
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
     HistogramLevelControls,
@@ -118,6 +119,15 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         outer.addLayout(content, stretch=1)
         self.setCentralWidget(central)
 
+        self._drawn_marks: set[str] = set()
+        self._build_tabs()
+        self.spin_layer.valueChanged.connect(self.set_source_layer)
+        self.tabs.currentChanged.connect(
+            lambda _index: self.operation_target_changed.emit()
+        )
+        self.set_source_layer(0)
+
+    def _build_tabs(self) -> None:
         # By graph: its analysis type, with its x label after it where a type
         # has graphs of several.
         self.curve_types: dict[str, str] = {}
@@ -130,17 +140,55 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         self.plane_items: list[ExperimentItem] = []
         self._build_curve_tabs()
         self._build_plane_tab()
-        self.spin_layer.valueChanged.connect(self.set_source_layer)
-        self.tabs.currentChanged.connect(
-            lambda _index: self.operation_target_changed.emit()
-        )
-        self.set_source_layer(0)
+
+    def show_source(self, source: ExperimentItem, source_stack: ImageStack) -> None:
+        """The source image as it is now (see ``source_stack`` above), on the
+        same layer if it still has it."""
+        self.source_stack = source_stack
+        self.setWindowTitle(f"Saved profiles - {source.name}")
+        with signals_blocked(self.spin_layer):
+            self.spin_layer.setRange(0, max(0, source_stack.n_images - 1))
+        self.set_source_layer(0)  # the levels are those of layer 0
+        if self.spin_layer.value():
+            self.set_source_layer(self.spin_layer.value())
+
+    def show_analyses(self, analyses: list[ExperimentItem]) -> None:
+        """The saved profiles as they are now, one more or one less perhaps:
+        the graph shown and the w1 of each graph stay."""
+        graph = self.current_graph()
+        w1 = {key: selector.currentData() for key, selector in self.operation_selectors.items()}
+        plane = self.cmb_plane.currentData() if self.plane_items else None
+        self.analyses = list(analyses)
+        with signals_blocked(self.tabs):
+            while self.tabs.count():
+                page = self.tabs.widget(0)
+                self.tabs.removeTab(0)
+                page.deleteLater()
+            self._build_tabs()
+            shown = self.curve_pages.get(graph)
+            for key, selector in self.operation_selectors.items():
+                for old_key, item_id in w1.items():
+                    index = selector.findData(item_id)
+                    if index >= 0:
+                        selector.setCurrentIndex(index)
+                        # A graph's key changes when its type gets a second.
+                        if old_key == graph and shown is None:
+                            shown = self.curve_pages[key]
+            if self.plane_items:
+                self.cmb_plane.setCurrentIndex(max(0, self.cmb_plane.findData(plane)))
+                if graph is None and plane is not None:
+                    shown = self.tabs.widget(self.tabs.count() - 1)
+            if shown is not None:
+                self.tabs.setCurrentWidget(shown)
+        self._draw_marks()
+        self.operation_target_changed.emit()
 
     def _build_curve_tabs(self) -> None:
         groups = (
             ("line_profile", "Line profiles"),
             ("xps_profile", "XPS profiles"),
             ("z_profile", "Z profiles"),
+            ("t_profile", "t profiles"),
         )
         graphs = []
         for analysis_type, title in groups:
@@ -356,7 +404,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         )
         self.plane_hist_levels = HistogramLevelControls(
             self.plane_hist,
-            parent=self,
+            parent=panel,
         )
         for widget in self.plane_hist_levels.widgets():
             selector_row.addWidget(widget)
@@ -391,6 +439,9 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
 
     def _draw_marks(self) -> None:
         """Every saved profile's mark on the source image, in its color."""
+        for mark in self._drawn_marks:  # also of a profile that is gone
+            self.image_viewer.remove_analysis_annotation(mark)
+        self._drawn_marks.clear()
         for item in self.analyses:
             metadata = get_analysis_metadata(item) or {}
             annotation = metadata.get(ANALYSIS_ANNOTATION_KEY)
@@ -401,6 +452,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             ):
                 continue
             source = metadata.get("source", {})
+            self._drawn_marks.add(str(annotation["id"]))
             self.image_viewer.set_analysis_annotation(
                 str(annotation["id"]),
                 geometry,

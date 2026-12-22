@@ -1266,6 +1266,9 @@ class MainWindow(
             self.show_alignment_roi
         )
         self.processing.z_profile_requested.connect(self.plot_z_profile)
+        self.processing.cmb_zprofile_stat.currentIndexChanged.connect(
+            lambda _index: self._redraw_area_profiles()
+        )
         self.processing.line_profile_requested.connect(self.plot_line_profile)
         self.processing.xps_profile_requested.connect(
             self.launch_xps_profile
@@ -1782,7 +1785,7 @@ class MainWindow(
     def _profile_target_type(self, target) -> str:
         if isinstance(target, SavedProfilesOverviewWindow):
             analysis_type = target.current_operation_analysis_type()
-            return "z" if analysis_type == "z_profile" else "line"
+            return "z" if analysis_type in {"z_profile", "t_profile"} else "line"
         return "z" if isinstance(target, ZProfileWindow) else "line"
 
     def _profile_target_label(self, target) -> str:
@@ -5350,6 +5353,7 @@ class MainWindow(
                 )
             self._refresh_added_curves(item)
             self._refresh_data_editor(item)
+            self._refresh_profile_overviews({item.item_id})
         self._refresh_browser(select_id=item.item_id)
         self.statusBar().showMessage(f"Updated scaling for {item.name}")
 
@@ -11139,6 +11143,7 @@ class MainWindow(
         self._reference_fit_experiment_changed()
         self._arrow_map_experiment_changed()
         self._refresh_slice_viewers()
+        self._refresh_profile_comparisons()
         composite = self.rgb_composite_window
         if composite is not None and composite.isVisible():
             composite.experiment_changed()
@@ -11170,6 +11175,9 @@ class MainWindow(
                 viewer.close()
             # The Slice viewer stayed open on data that were gone.
             self._close_tool_windows_for_item(item.item_id)
+            metadata = get_analysis_metadata(item)
+            if metadata is not None:  # a saved profile: its image forgets it
+                self._refresh_profile_overview_for_metadata(metadata)
         elif item is not None:
             self._script_image_to_new_axes(item)
         if item is not None:
@@ -11278,6 +11286,7 @@ class MainWindow(
             else:
                 box.enableAutoRange(axis="y")
         self._refresh_added_curves(item)
+        self._refresh_profile_overviews({item.item_id})
 
     def _refresh_added_curves(self, item: ExperimentItem) -> None:
         """Curves of ``item`` added to other graphs take its values as they
@@ -13104,6 +13113,8 @@ class MainWindow(
                 display = self._display_for_profile_window(window)
                 if display is not None:
                     plot(show_errors=False, bring_to_front=False, source_display=display)
+        self._refresh_profile_comparisons({item.item_id})
+        self._refresh_profile_overviews({item.item_id})
 
     # ------------------------------- 4D: the 4D data processing panel
     def _active_4d_context(self, title: str):

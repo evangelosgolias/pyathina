@@ -190,13 +190,15 @@ class SavedProfilesMixin:
             )
             kind = "line profile"
         else:
+            axis = "t" if str(analysis_type) == "t_profile" else "z"
             profile = z_profile_data_array(
                 x,
                 values,
                 metadata=derived_metadata,
                 z_attrs=axis_attrs,
+                axis=axis,
             )
-            kind = "z profile"
+            kind = f"{axis} profile"
         item = self._save_line_analysis(
             profile,
             name=f"{source_profile.name}_{safe_name}",
@@ -338,20 +340,21 @@ class SavedProfilesMixin:
                 "No saved profiles are linked to this source image.",
             )
             return
-        previous = self.saved_profile_overview_windows.pop(
-            source_id,
-            None,
-        )
-        title = previous.own_title if previous is not None else ""
-        if previous is not None:
-            previous.close()
+        window = self.saved_profile_overview_windows.get(source_id)
+        if window is not None:
+            window.show_source(source_item, self._values_stack(source_item))
+            window.show_analyses(analyses)
+            window.show()
+            window.raise_()
+            window.activateWindow()
+            self._set_1d_operations_target(window)
+            return
         window = SavedProfilesOverviewWindow(
             source_item,
             analyses,
             parent=self,
             source_stack=self._values_stack(source_item),
         )
-        window.set_own_title(title)
         window.closed.connect(
             lambda closed_id: self.saved_profile_overview_windows.pop(
                 closed_id,
@@ -372,6 +375,19 @@ class SavedProfilesMixin:
         window.raise_()
         window.activateWindow()
         self._set_1d_operations_target(window)
+
+    def _refresh_profile_overviews(self, item_ids) -> None:
+        """The overviews of images that changed, were renamed or show another
+        chunk, or whose saved profiles did: they drew the old values, while
+        their operations took the new ones."""
+        for source_id, window in list(self.saved_profile_overview_windows.items()):
+            source = self.experiment.get(source_id)
+            if source is None or source.stack is None or source.stack.is_empty:
+                continue
+            if source_id in item_ids:
+                window.show_source(source, self._values_stack(source))
+            if any(item.item_id in item_ids for item in window.analyses):
+                window.show_analyses(self._saved_analyses_for_source(source_id))
 
     def _analysis_annotation(
         self,
@@ -512,9 +528,12 @@ class SavedProfilesMixin:
         analyses = self._saved_analyses_for_source(source_id)
         for display in self._stack_displays_for_item(source_id):
             display.set_saved_profiles_available(bool(analyses))
-        if source_id in self.saved_profile_overview_windows:
+        window = self.saved_profile_overview_windows.get(source_id)
+        if window is not None:
             if analyses and self.experiment.get(source_id) is not None:
-                self.show_saved_profiles_overview(source_id)
+                # In place: a new window came to the front, with its first
+                # curve as the target of the 1D operations.
+                window.show_analyses(analyses)
             else:
-                window = self.saved_profile_overview_windows.pop(source_id)
+                self.saved_profile_overview_windows.pop(source_id)
                 window.close()

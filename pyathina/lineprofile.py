@@ -759,7 +759,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             )
             return
         dialog = LineCalibrationDialog(
-            self._reported_distance(raw_dx, "x"),
+            raw_dx * self.x_scale(),
             self._calibration_unit,
             parent=self,
         )
@@ -839,11 +839,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     ) -> None:
         self._calibration_source = source
         self._x_scale = float(x_scale)
-        self._scale_kind = (
-            "reciprocal"
-            if self.btn_reciprocal_mode.isChecked()
-            else "real"
-        )
+        # Calibrate and Scale ask for a real length, also with Reciprocal on.
+        self._scale_kind = "real"
         self._calibration_reference = (float(reference), 0.0)
         self._calibration_unit = str(unit or "").strip()
         self._update_scale_status()
@@ -951,7 +948,9 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.reset_scale()
         if not isinstance(state, dict):
             return
-        self._scale_kind = str(state["kind"])
+        # Of Calibrate and Scale it is a real length; "reciprocal" was kept
+        # with one set while Reciprocal was on.
+        self._scale_kind = "real" if state["source"] else str(state["kind"])
         self._x_scale = float(state["x_scale"])
         self._y_scale = float(state["y_scale"])
         self._calibration_reference = tuple(float(value) for value in state["reference"])

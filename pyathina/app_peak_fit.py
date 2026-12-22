@@ -650,6 +650,7 @@ class PeakFitMixin:
             viewer.set_profile(values, profile.values, x_label=x_label)
         self._refresh_added_curves(item)
         self._refresh_data_editor(item)
+        self._refresh_profile_overviews({item.item_id})
 
     def _note_calibration(self, item: ExperimentItem, record: dict, *, remove: bool) -> None:
         """Add (or take back) a calibration in a dataset's metadata."""

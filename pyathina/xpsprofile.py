@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.theme import button_style
 from pyathina.toolbar import Toolbar, ToolButton, captioned
+from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.ui_features import CompactDoubleSpinBox, set_spin_box_width
 from pyathina.qt_signals import signals_blocked
@@ -224,6 +225,8 @@ class XPSProfileWindow(LineProfileWindow):
         # The XPS energy axis has its own scale tool.
         self.btn_scale_line.hide()
         self._xps_scale: XPSScale | None = None
+        # The start voltage and photon energy recorded for the layer shown.
+        self.recorded_energies: dict[str, float] = {}
         self._scale_markers_visible = False
         self._syncing_layer = False
         self._trace_fraction: float | None = None
@@ -304,7 +307,10 @@ class XPSProfileWindow(LineProfileWindow):
         )
         self._trace_line.setZValue(75)
         self._trace_line.hide()
-        self.plot_widget.addItem(self._trace_line)
+        self.plot_widget.addItem(self._trace_line, ignoreBounds=True)
+        self._trace_log_watcher = LogModeWatcher(
+            self.plot_widget.getPlotItem(), self._refresh_trace_line
+        )
 
         self.btn_set_xps_scale.clicked.connect(self.scale_requested)
         self.btn_trace_dispersion.toggled.connect(self._trace_toggled)
@@ -358,17 +364,6 @@ class XPSProfileWindow(LineProfileWindow):
                 self.spin_layer.setSuffix(f" ({float(raw_value):.6g})")
         finally:
             self._syncing_layer = False
-
-    def set_defaults(
-        self,
-        *,
-        start_voltage: float | None = None,
-        photon_energy: float | None = None,
-    ) -> None:
-        if start_voltage is not None:
-            self.spin_stv.setValue(float(start_voltage))
-        if photon_energy is not None:
-            self.spin_hv.setValue(float(photon_energy))
 
     def xps_settings(self) -> dict[str, float | str]:
         return {
@@ -460,8 +455,9 @@ class XPSProfileWindow(LineProfileWindow):
     def _trace_line_changed(self) -> None:
         if self._syncing_trace or not self.trace_enabled():
             return
+        log_x = log_axes(self.plot_widget.getPlotItem())[0]
         fraction = self._trace_fraction_for_axis_value(
-            float(self._trace_line.value())
+            from_view(self._trace_line.value(), log_x)
         )
         if fraction is None:
             return
@@ -515,7 +511,9 @@ class XPSProfileWindow(LineProfileWindow):
         if self._trace_fraction is None:
             self._trace_fraction = 0.5
         x = self._axis_value_for_trace_fraction(self._trace_fraction)
-        if x is None:
+        if x is not None:  # where the view has it: on a log axis at its log10
+            x = to_view(x, log_axes(self.plot_widget.getPlotItem())[0])
+        if x is None or not np.isfinite(x):
             self._trace_line.hide()
             return
         self._syncing_trace = True

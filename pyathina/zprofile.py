@@ -31,7 +31,7 @@ from pyathina.profile_operations import (
 )
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.profile_graph import ProfileGraphMixin
-from pyathina.lineprofile import LineProfileWindow
+from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow
 from pyathina.qt_signals import signals_blocked
 
 
@@ -71,7 +71,7 @@ class ZProfileScaleDialog(QDialog):
             (self.spin_end, end),
         ):
             spin.setRange(-1.0e15, 1.0e15)
-            spin.setDecimals(9)
+            spin.setDecimals(DISTANCE_DECIMALS)  # steps of 2e-10 s became 0
             spin.setSingleStep(1.0)
             spin.setValue(float(value))
             spin.valueChanged.connect(self._update_calculated_value)
@@ -919,18 +919,26 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._fix_zero_width_ranges()
 
     def _fix_zero_width_ranges(self) -> None:
-        """The x-axis runs exactly from the first to the last value; an axis
-        whose data all share one value gets a fixed ±0.5 range.
+        """The x-axis runs exactly from the first to the last value of the
+        curves shown (added and compared ones were cut off at the ends of the
+        profile, or not to be seen); an axis whose data all share one value
+        gets a fixed ±0.5 range.
 
         pyqtgraph pads a zero-width range from the current view, so each
         autoscale (every ROI move) would otherwise widen it without limit.
         """
         view = self.plot_widget.getViewBox()
+        added = [entry for entry in self._dropped_profiles if entry["visible"]]
+        x_values = [self._x, *(entry["x"] for entry in added)]
+        y_values = [self._y, *(entry["y"] for entry in added)]
+        comparison = self._profile_graph_comparison_entry()
+        if comparison is not None:  # its y has an axis of its own
+            x_values.append(comparison["x"])
         for axis, values, setter, tight in (
-            (0, getattr(self, "_x", None), view.setXRange, True),
-            (1, self._y, view.setYRange, False),
+            (0, x_values, view.setXRange, True),
+            (1, y_values, view.setYRange, False),
         ):
-            finite = self._in_view(values if values is not None else [], axis)
+            finite = self._in_view(np.concatenate(values), axis)
             finite = finite[np.isfinite(finite)]
             if not finite.size:
                 continue
@@ -1032,8 +1040,9 @@ class TProfileWindow(ZProfileWindow):
     the layer shown, for every chunk, so values along the chunk axis t.
 
     The marker is the chunk shown; dragging it asks for another chunk
-    (``layer_change_requested`` carries the chunk number). Comparison,
-    presets and curve operations belong to the z profile and are hidden.
+    (``layer_change_requested`` carries the chunk number). Comparison and
+    presets belong to the z profile and are hidden; Curves shows once a
+    profile was dropped on the graph.
     """
 
     def __init__(self, parent=None) -> None:
@@ -1050,6 +1059,10 @@ class TProfileWindow(ZProfileWindow):
             "t profile."
         )
         self._update_z_scale_note()
+
+    def _update_legend_controls(self, has_entries: bool | None = None) -> None:
+        super()._update_legend_controls(has_entries)
+        self.btn_curve_menu.setVisible(bool(self._dropped_profiles))
 
     def _scale_note_text(self) -> str:
         return super()._scale_note_text().replace("Z scale", "t scale", 1)
