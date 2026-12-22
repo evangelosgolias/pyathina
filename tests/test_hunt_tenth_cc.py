@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -233,6 +235,26 @@ class PlainNameTests(MainWindowTestCase):
         viewer.add_dropped_profile("b", "XAS&XMCD", x, x)
         viewer._rebuild_profile_curve_menu()
         self.assertEqual([action.text() for action in viewer.curve_menu.actions()], ["w2 · XAS&&XMCD"])
+
+    def test_a_question_where_qt_was_looked_into_before(self) -> None:
+        # A script of the user's that had used Qt before it started athina:
+        # Qt.mightBeRichText was missing then; every box raised an error and
+        # showed the name without its <I>.
+        script = (
+            "from PyQt6.QtCore import Qt; Qt.Key\n"
+            "from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox\n"
+            "from pyathina import plain_text\n"
+            "app = QApplication([]); plain_text.install(app)\n"
+            "box = QMessageBox(QMessageBox.Icon.Question, 'athina', 'Delete <I> 300 K?')\n"
+            "box.show(); app.processEvents()\n"
+            "[text] = [w for w in box.findChildren(QLabel) if '<I>' in w.text()]\n"
+            "print(text.textFormat().name)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=120,
+            cwd=Path(__file__).resolve().parents[1],
+        )
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["PlainText"]), done.stderr[-2000:])
 
     def test_questions_and_tooltips(self) -> None:
         # Average and Delete Stack asked "Average ' 300 K', …".

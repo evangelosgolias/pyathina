@@ -59,7 +59,9 @@ class _PlainTextFilter(QObject):
             return False
         # A tooltip's label gets its text later; the others have it by now.
         if watched.inherits("QTipLabel") or (
-            Qt.mightBeRichText(watched.text())
+            # (Not Qt.mightBeRichText: it is missing where a script looked into
+            # Qt before the import of QtGui, which adds it.)
+            any(sign in watched.text() for sign in ("<", "&lt;"))
             and isinstance(watched.window(), QMessageBox | QInputDialog | QProgressDialog)
         ):
             watched.setTextFormat(Qt.TextFormat.PlainText)

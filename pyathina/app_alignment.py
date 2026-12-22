@@ -1464,7 +1464,7 @@ class AlignmentMixin:
                 )
             except _SearchCancelled:
                 self.statusBar().showMessage(f"Drift correction of {item.name} cancelled.")
-                return
+                return False
             except ValueError as exc:
                 QMessageBox.warning(
                     self,
