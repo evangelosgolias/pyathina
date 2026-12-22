@@ -487,7 +487,7 @@ class WorkspaceTests(MainWindowTestCase):
             self.assertTrue(self.window.action_export_profile_txt.isEnabled())
             profile_path = Path(directory) / "profile-output.txt"
             with patch(
-                "pyathina.app.QFileDialog.getSaveFileName",
+                "PyQt6.QtWidgets.QFileDialog.getSaveFileName",
                 return_value=(str(profile_path), "Text files (*.txt)"),
             ):
                 self.assertTrue(self.window.export_profile_txt_dialog())
@@ -544,7 +544,7 @@ class WorkspaceTests(MainWindowTestCase):
             item = self.window.experiment.add_stack(ImageStack(np.ones((1, 4, 5)), name="x" * 300))
             self.window._refresh_browser(select_id=item.item_id)
             with patch.object(DatasetImageExportDialog, "exec", self._press_save), patch(
-                "pyathina.app.QMessageBox.critical"
+                "PyQt6.QtWidgets.QMessageBox.critical"
             ) as critical, self.assertLogs("pyathina", level="ERROR"):
                 self.assertFalse(self.window.export_image_dialog())
             critical.assert_called_once()
@@ -597,7 +597,7 @@ class WorkspaceTests(MainWindowTestCase):
             # A text spectrum: its file was not among the data's files.
             self.window._refresh_browser(select_id=line_item.item_id)
             with patch(
-                "pyathina.app.QFileDialog.getSaveFileName", return_value=(str(spectrum), "")
+                "PyQt6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(spectrum), "")
             ) as save, patch("pyathina.export_dialogs.QMessageBox.warning") as warning:
                 self.assertFalse(self.window.export_profile_txt_dialog())
                 self.assertEqual(Path(save.call_args.args[2]).name, "xas_export.txt")
@@ -746,16 +746,16 @@ class WorkspaceTests(MainWindowTestCase):
         self.window._refresh_browser()
         self.assertEqual(dialog.note_edit.toPlainText(), "my text")
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Cancel,
         ) as question:
             dialog.btn_save_note.click()
         question.assert_called_once()
         self.assertEqual(folder.note, "console text")
-        with patch("pyathina.app.QMessageBox.question", return_value=yes):
+        with patch("PyQt6.QtWidgets.QMessageBox.question", return_value=yes):
             dialog.btn_save_note.click()
         self.assertEqual(folder.note, "my text")
-        with patch("pyathina.app.QMessageBox.question") as question:
+        with patch("PyQt6.QtWidgets.QMessageBox.question") as question:
             dialog.note_edit.setPlainText("my text, later")
             dialog.btn_save_note.click()
         question.assert_not_called()
@@ -929,7 +929,7 @@ class WorkspaceTests(MainWindowTestCase):
         )
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.workspace.btn_remove.click()
@@ -959,7 +959,7 @@ class WorkspaceTests(MainWindowTestCase):
         ]
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Cancel,
         ) as question:
             self.window.remove_experiment_items(item_ids)
@@ -988,7 +988,7 @@ class WorkspaceTests(MainWindowTestCase):
 
         # Removing the backup alone keeps its source.
         backup = experiment.create_backup(item_id)
-        with patch("pyathina.app.QMessageBox.question", return_value=yes):
+        with patch("PyQt6.QtWidgets.QMessageBox.question", return_value=yes):
             self.window.remove_experiment_items([backup.item_id])
         self.assertIsNone(experiment.get(backup.item_id))
         self.assertIsNotNone(experiment.get(item_id))
@@ -996,7 +996,7 @@ class WorkspaceTests(MainWindowTestCase):
         # A backup can only restore its source: it goes with it.
         backup = experiment.create_backup(item_id)
         with patch(
-            "pyathina.app.QMessageBox.question", return_value=yes
+            "PyQt6.QtWidgets.QMessageBox.question", return_value=yes
         ) as question:
             self.window.remove_experiment_items([item_id])
         self.assertEqual(
@@ -1013,7 +1013,7 @@ class WorkspaceTests(MainWindowTestCase):
         )
         experiment.create_backup(third_id)
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Cancel,
         ) as question:
             self.window.remove_experiment_items([other_id, third_id])
@@ -1259,7 +1259,7 @@ class WorkspaceTests(MainWindowTestCase):
         tree.setCurrentItem(self.window.workspace._browser_items[first_id])
         self.window.workspace._browser_items[second_id].setSelected(True)
 
-        with patch("pyathina.app.QMessageBox.critical") as critical:
+        with patch("PyQt6.QtWidgets.QMessageBox.critical") as critical:
             self.window.workspace.btn_make_stack.click()
 
         critical.assert_called_once()
@@ -1488,7 +1488,7 @@ class WorkspaceTests(MainWindowTestCase):
         )
 
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("kept_stack", True),
         ):
             self.window.rename_experiment_item(transient.item_id)
@@ -1500,7 +1500,7 @@ class WorkspaceTests(MainWindowTestCase):
         self.assertEqual(kept.name, "kept_stack")
 
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("ath_tr_stack", True),
         ):
             self.window.rename_experiment_item(transient.item_id)
@@ -1531,7 +1531,7 @@ class WorkspaceTests(MainWindowTestCase):
         )
         for name in ("ath_tr_stack_donotdelete", "ath_tr_stack"):
             with patch(
-                "pyathina.app.QInputDialog.getText",
+                "PyQt6.QtWidgets.QInputDialog.getText",
                 return_value=(name, True),
             ):
                 self.window.rename_experiment_item(transient.item_id)
@@ -2264,7 +2264,7 @@ class WorkspaceTests(MainWindowTestCase):
         original_attrs = dict(item.stack.data_array.attrs)
 
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("experiment alias", True),
         ):
             self.window.rename_experiment_item(item_id)
@@ -2357,7 +2357,7 @@ class WorkspaceTests(MainWindowTestCase):
 
         source.stack.data[:] = 7.0
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.workspace.restore_backup_requested.emit(
@@ -2460,7 +2460,7 @@ class WorkspaceTests(MainWindowTestCase):
         self.window._refresh_browser(select_id=folder.folder_id)
 
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("After", True),
         ):
             self.window.rename_experiment_folder(folder.folder_id)

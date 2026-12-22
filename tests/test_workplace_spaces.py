@@ -19,7 +19,7 @@ from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.app import PINNED_SPACE_TAG, WORKPLACE_SPACES_METADATA_KEY
+from pyathina.app_spaces import PINNED_SPACE_TAG, WORKPLACE_SPACES_METADATA_KEY
 from pyathina.models import ImageStack
 from tests.main_window_case import MainWindowTestCase
 
@@ -50,7 +50,7 @@ class WorkplaceSpacesTests(MainWindowTestCase):
         self.assertEqual(state["assignments"][f"image:{item_id}"], "Main")
 
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("Review", True),
         ):
             self.window.create_workplace_space()
@@ -420,7 +420,7 @@ class WorkplaceSpacesTests(MainWindowTestCase):
             self.window.spaces_panel.list_spaces.item(0)
         )
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("Renamed", True),
         ):
             QTest.mouseDClick(
@@ -641,7 +641,7 @@ class WorkplaceSpacesTests(MainWindowTestCase):
         self.assertEqual(button.text(), "Orphans")
         self.assertEqual(button.property(ROLE_PROPERTY), "neutral")
         # Deleting "Review" leaves its window in no space, hidden.
-        with patch("pyathina.app.QMessageBox.question",
+        with patch("PyQt6.QtWidgets.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Yes):
             self.window.delete_active_workplace_space()
         orphan = self.window.stack_display_windows[orphan_id]

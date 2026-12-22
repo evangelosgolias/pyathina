@@ -358,7 +358,7 @@ class MarkWindowTests(MainWindowTestCase):
             asked.append((value, decimals))
             return round(6.25e-9, decimals), True  # typed, as the field keeps it
 
-        with patch("pyathina.app.QInputDialog.getDouble", side_effect=ask):
+        with patch("PyQt6.QtWidgets.QInputDialog.getDouble", side_effect=ask):
             self.window.set_active_measurement_scale()
         value, decimals = asked[0]
         self.assertAlmostEqual(round(value, decimals) / 5e-9, 1.0, places=4)

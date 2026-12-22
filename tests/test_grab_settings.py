@@ -264,7 +264,7 @@ class GrabSettingsTests(MainWindowTestCase):
         target = self._target("grab-nothing")
         self._activate(target)
         with patch(
-            "pyathina.app.QMessageBox.information"
+            "PyQt6.QtWidgets.QMessageBox.information"
         ) as information:
             self.window.run_command("apply_display_settings")
         information.assert_called_once()
@@ -328,7 +328,7 @@ class GrabSettingsTests(MainWindowTestCase):
         # applied (with no saved view, S would say so in a message).
         with patch.object(
             QApplication, "focusWidget", return_value=source.edit_hist_low
-        ), patch("pyathina.app.QMessageBox.information") as information:
+        ), patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             QTest.keyClick(source.edit_hist_low, Qt.Key.Key_S, SHIFT)
             QTest.keyClick(source.edit_hist_low, Qt.Key.Key_S)
         information.assert_not_called()

@@ -430,7 +430,7 @@ class AreaOffTheImageTests(ProfileWindowCase):
         item_id, display = self._image(layers, "A", z=(700.0, 701.0, 702.0))
         z_profile = self._z_profile(item_id, display)
         np.testing.assert_allclose(z_profile._y, (1.0, 2.0, 3.0))
-        with patch("pyathina.app.QInputDialog.getItem", return_value=("XZY", True)):
+        with patch("PyQt6.QtWidgets.QInputDialog.getItem", return_value=("XZY", True)):
             self.window.rotate_active_axes()
         self.app.processEvents()
         stack = self.window.experiment.get(item_id).stack

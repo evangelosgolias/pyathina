@@ -768,7 +768,7 @@ class AppTests(MainWindowTestCase):
         def extract() -> list:
             known = {item.item_id for item in self.window.experiment.items()}
             self.window._set_active_window(self.item_id)
-            with patch("pyathina.app.QInputDialog.getText", return_value=("2,0", True)):
+            with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("2,0", True)):
                 self.window.extract_active_images_to_folder()
             return [item for item in self.window.experiment.items() if item.item_id not in known]
 
@@ -827,7 +827,7 @@ class AppTests(MainWindowTestCase):
         self.window._set_active_window(item.item_id)
         with (
             patch.object(self.window, "_selected_single_reference_item", return_value=reference),
-            patch("pyathina.app.QInputDialog.getText", return_value=("", True)),
+            patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("", True)),
         ):
             return self._made(command)
 
@@ -1017,7 +1017,7 @@ class AppTests(MainWindowTestCase):
     def test_remove_images_from_every_chunk(self) -> None:
         with (
             patch.object(QInputDialog, "getText", return_value=("1,2", True)),
-            patch("pyathina.app.QMessageBox.warning", side_effect=AssertionError),
+            patch("PyQt6.QtWidgets.QMessageBox.warning", side_effect=AssertionError),
         ):
             self.window.remove_active_images()
         full = self.item.full_stack
@@ -1166,7 +1166,7 @@ class AppUITests(MainWindowTestCase):
         self.window._set_active_window(self.item_id)
         self.item = self.window.experiment.get(self.item_id)
         self.display = self.window.stack_display_windows[self.item_id]
-        self.warnings = patch("pyathina.app.QMessageBox.warning", side_effect=AssertionError)
+        self.warnings = patch("PyQt6.QtWidgets.QMessageBox.warning", side_effect=AssertionError)
         self.warnings.start()
 
     def tearDown(self) -> None:
@@ -1400,7 +1400,7 @@ class AppUITests(MainWindowTestCase):
         shown(before)
         with (
             patch("sys.excepthook", lambda *error: errors.append(error)),
-            patch("pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes),
+            patch("PyQt6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes),
         ):
             self.window._overwrite_with_rotation(self.item_id, 90.0, False)
             # Turned about its centre the image has x = 0.5 … 4.5 and
@@ -1411,12 +1411,12 @@ class AppUITests(MainWindowTestCase):
 
     def test_restore_shows_the_image_shown_before_remove_chunks_or_swap(self) -> None:
         # Values t*1000 + z*100 + …: chunk 2, layer 1 starts at 2100.
-        yes = patch("pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes)
+        yes = patch("PyQt6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes)
         for name, operation in {
             "remove": self.window.remove_active_chunks,
             "swap": self.window.swap_active_layers_and_chunks,
         }.items():
-            with self.subTest(name), yes, patch("pyathina.app.QInputDialog.getText", return_value=("0", True)):
+            with self.subTest(name), yes, patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0", True)):
                 self.window.set_item_chunk(self.item_id, 2)
                 self.display.set_frame(1)
                 self.assertEqual(self.display.stack.data[1, 0, 0], 2100)
@@ -1429,7 +1429,7 @@ class AppUITests(MainWindowTestCase):
                 self.assertEqual(self.display.spin_chunk.value(), 2)
 
     def test_restore_after_values_only_keeps_the_chunk_shown(self) -> None:
-        with patch("pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        with patch("PyQt6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
             self.window.centre_active_histogram()
         self.window.set_item_chunk(self.item_id, 1)
         self.display.set_frame(3)

@@ -180,7 +180,7 @@ class LiveProfileTests(MainWindowTestCase):
         )
         provider = self.window.workspace.xps_saved_settings_provider
         self.assertFalse(provider())
-        with patch("pyathina.app.QMessageBox.information") as information:
+        with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             self.assertEqual(
                 self.window.xps_profiles_from_saved_settings([first]), []
             )
@@ -204,7 +204,7 @@ class LiveProfileTests(MainWindowTestCase):
         np.testing.assert_allclose(saved["line_points"], [[2.0, 2.0], [6.0, 2.0]])
         json.dumps(saved)  # kept in the experiment file as JSON
 
-        with patch("pyathina.app.QMessageBox.information") as information:
+        with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             made = self.window.xps_profiles_from_saved_settings(
                 [first, second, layered]
             )
@@ -228,12 +228,12 @@ class LiveProfileTests(MainWindowTestCase):
         # A line reaching the image's outer edge (half a pixel beyond the
         # first and last pixel centres, 0 and 11) is on the image.
         saved["line_points"] = [[-0.5, 2.0], [11.5, 2.0]]
-        with patch("pyathina.app.QMessageBox.information") as information:
+        with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             made = self.window.xps_profiles_from_saved_settings([first])
         information.assert_not_called()
         self.assertEqual(len(made), 1)
         saved["line_points"] = [[-0.5, 2.0], [12.5, 2.0]]
-        with patch("pyathina.app.QMessageBox.information") as information:
+        with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             self.assertEqual(self.window.xps_profiles_from_saved_settings([first]), [])
         self.assertIn("outside this image", information.call_args.args[2])
 
@@ -832,7 +832,7 @@ class LiveProfileTests(MainWindowTestCase):
         viewer.close()
         self.assertTrue(self._wait_until(lambda: first_id not in self.window.saved_profile_windows))
         self.window.experiment.remove(b_id)
-        with patch("pyathina.app_profiles.QMessageBox.information") as information:
+        with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             self.window._restore_saved_profile_layouts(layout)
         information.assert_not_called()
         viewer = self.window.saved_profile_windows[first_id]
@@ -1887,7 +1887,7 @@ class LiveProfileTests(MainWindowTestCase):
         self.window._set_active_window(item_id, interactive)
         interactive.viewer.set_rectangle_roi(QRectF(5.0, 5.0, 10.0, 10.0))
         self.window.plot_z_profile()
-        with patch("pyathina.app.QMessageBox.information") as information:
+        with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             self.window.z_profile_window.btn_save_profile.click()
         information.assert_not_called()
         saved = list(self.window.experiment.items())[-1]
@@ -3648,7 +3648,7 @@ class LiveProfileTests(MainWindowTestCase):
         self.window._set_active_window(item_id)
 
         try:
-            with patch("pyathina.app.QMessageBox.information") as information:
+            with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
                 self.window.plot_line_slice()
             information.assert_not_called()
             self.assertTrue(display.viewer._line_draw_mode)

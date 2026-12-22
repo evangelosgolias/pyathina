@@ -96,7 +96,7 @@ class CommandPaletteTests(_WindowTest):
         # The Data Browser is in front when the palette opens; the palette
         # (another window) is in front while the command is chosen.
         with patch.object(CommandPaletteDialog, "exec", choose), \
-                patch("pyathina.app.QApplication.activeWindow", return_value=self.window):
+                patch("PyQt6.QtWidgets.QApplication.activeWindow", return_value=self.window):
             self.window.show_command_palette()
         windows = self.window.particle_analysis_windows
         self.assertEqual([w.item_id for w in windows], [selected])

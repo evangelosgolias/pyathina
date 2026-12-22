@@ -138,8 +138,8 @@ class EmptyLayerTests(MainWindowTestCase):
         item.all_chunks = all_chunks
         self.window.display_experiment_item(item.item_id)
         with (
-            mock.patch(f"pyathina.app.{dialog}.exec", return_value=QDialog.DialogCode.Accepted),
-            mock.patch(f"pyathina.app.{dialog}.apply_all_layers", return_value=True),
+            mock.patch(f"pyathina.operation_dialogs.{dialog}.exec", return_value=QDialog.DialogCode.Accepted),
+            mock.patch(f"pyathina.operation_dialogs.{dialog}.apply_all_layers", return_value=True),
             mock.patch.object(QMessageBox, "warning") as warning,
         ):
             getattr(self.window, command)()

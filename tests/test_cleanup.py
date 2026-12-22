@@ -63,9 +63,9 @@ class CleanupTests(MainWindowTestCase):
             return QDialog.DialogCode.Accepted
 
         answer = QMessageBox.StandardButton.Yes if confirm else QMessageBox.StandardButton.Cancel
-        with patch("pyathina.app.QInputDialog.getDouble", return_value=(threshold, True)), \
+        with patch("PyQt6.QtWidgets.QInputDialog.getDouble", return_value=(threshold, True)), \
                 patch.object(CleanupExperimentDialog, "exec", fake_exec), \
-                patch("pyathina.app.QMessageBox.question", return_value=answer) as question:
+                patch("PyQt6.QtWidgets.QMessageBox.question", return_value=answer) as question:
             self.window.cleanup_experiment()
         seen["question"] = question
         return seen
@@ -175,8 +175,8 @@ class CleanupTests(MainWindowTestCase):
         self.assertEqual(self.window._stack_displays_for_item(backup.item_id), [])
 
     def test_nothing_above_the_threshold(self) -> None:
-        with patch("pyathina.app.QInputDialog.getDouble", return_value=(1000.0, True)), \
-                patch("pyathina.app.QMessageBox.information") as info, \
+        with patch("PyQt6.QtWidgets.QInputDialog.getDouble", return_value=(1000.0, True)), \
+                patch("PyQt6.QtWidgets.QMessageBox.information") as info, \
                 patch.object(CleanupExperimentDialog, "exec") as exec_dialog:
             self.window.cleanup_experiment()
         info.assert_called_once()

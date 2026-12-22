@@ -82,7 +82,7 @@ class ImportWindowTests(MainWindowTestCase):
             workspace.load_paths_requested.connect(loaded.append)
 
             with patch(
-                "pyathina.app.QFileDialog.getOpenFileNames"
+                "PyQt6.QtWidgets.QFileDialog.getOpenFileNames"
             ) as file_dialog:
                 with patch.object(
                     workspace, "_selected_paths", return_value=[str(image_file)]
@@ -150,7 +150,7 @@ class ImportWindowTests(MainWindowTestCase):
         igor.add_stack(ImageStack(np.zeros((1, 2, 3)), name="from_pxp"))
         with (
             patch(
-                "pyathina.app.QFileDialog.getOpenFileName",
+                "PyQt6.QtWidgets.QFileDialog.getOpenFileName",
                 return_value=("/data/run.pxp", ""),
             ) as dialog,
             patch("pyathina.app.load_pxp_experiment", return_value=igor) as load_pxp,
@@ -162,7 +162,7 @@ class ImportWindowTests(MainWindowTestCase):
         self.assertIsNone(self.window.project_path)  # saved as .h5, never over the .pxp
         with (
             patch(
-                "pyathina.app.QFileDialog.getOpenFileName",
+                "PyQt6.QtWidgets.QFileDialog.getOpenFileName",
                 return_value=("/data/mine.h5", ""),
             ),
             patch.object(self.window, "open_experiment_file") as open_file,
@@ -655,7 +655,7 @@ class ImportWindowTests(MainWindowTestCase):
             with patch(
                 "pyathina.cloud_files.download_files",
                 side_effect=OSError("The network went away"),
-            ), patch("pyathina.app.QMessageBox.critical") as critical, patch.object(
+            ), patch("PyQt6.QtWidgets.QMessageBox.critical") as critical, patch.object(
                 self.window,
                 "_confirm_replace_experiment_with_unsaved_changes",
                 return_value=True,
@@ -695,7 +695,7 @@ class ImportWindowTests(MainWindowTestCase):
         before = self.window.experiment
         with (
             patch("pyathina.app.load_pxp_experiment", side_effect=read) as load,
-            patch("pyathina.app.QMessageBox.critical") as critical,
+            patch("PyQt6.QtWidgets.QMessageBox.critical") as critical,
         ):
             for cancel in (True, False):
                 QTimer.singleShot(0, meanwhile)
@@ -806,7 +806,7 @@ class ImportWindowTests(MainWindowTestCase):
             # Busy with an XMLD fit: refused, and the file stays listed.
             self.window._xmld_fit_thread = object()
             try:
-                with patch("pyathina.app.QMessageBox.information") as information:
+                with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
                     self.window._open_recent_experiment(str(path))
             finally:
                 self.window._xmld_fit_thread = None
@@ -819,7 +819,7 @@ class ImportWindowTests(MainWindowTestCase):
                 self.window,
                 "_confirm_replace_experiment_with_unsaved_changes",
                 return_value=True,
-            ), patch("pyathina.app.QMessageBox.critical") as critical:
+            ), patch("PyQt6.QtWidgets.QMessageBox.critical") as critical:
                 self.window._open_recent_experiment(str(path))
             critical.assert_called_once()
             self.assertNotIn(str(path.resolve()), recent())
@@ -863,7 +863,7 @@ class ImportWindowTests(MainWindowTestCase):
             )
             _write_test_ibw(image, image_data, name="image")
 
-            with patch("pyathina.app.QMessageBox.critical") as error:
+            with patch("PyQt6.QtWidgets.QMessageBox.critical") as error:
                 self.window.load_workspace_paths([str(line), str(image)])
 
             error.assert_not_called()
@@ -986,7 +986,7 @@ class ImportWindowTests(MainWindowTestCase):
                 h5.create_dataset("first", data=np.zeros((2, 3, 4)))
 
             with patch(
-                "pyathina.app.QFileDialog.getOpenFileNames",
+                "PyQt6.QtWidgets.QFileDialog.getOpenFileNames",
                 return_value=([str(path)], "All files (*)"),
             ) as get_files:
                 self.window.load_hdf5_folder_dialog()
@@ -1073,7 +1073,7 @@ class ImportWindowTests(MainWindowTestCase):
 
     def test_set_hdf_import_profile_does_not_open_file_picker(self) -> None:
         with (
-            patch("pyathina.app.QFileDialog.getOpenFileName") as open_file,
+            patch("PyQt6.QtWidgets.QFileDialog.getOpenFileName") as open_file,
             patch.object(HDF5ImportProfileDialog, "exec", return_value=QDialog.DialogCode.Accepted),
         ):
             self.window.set_hdf_import_profile_dialog()
@@ -1117,7 +1117,7 @@ class ImportWindowTests(MainWindowTestCase):
             self.window.workspace.set_root_path(root)
 
             with patch(
-                "pyathina.app.QInputDialog.getText",
+                "PyQt6.QtWidgets.QInputDialog.getText",
                 return_value=("7206", True),
             ):
                 self.window.workspace.btn_load_id_stack.click()
@@ -1189,7 +1189,7 @@ class ImportWindowTests(MainWindowTestCase):
                 deep[0].stack.data[:, 0, 0], [1.0, 2.0, 10.0]
             )
 
-            with patch("pyathina.app.QMessageBox.information") as information:
+            with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
                 workspace.pattern_edit.setText("*-9999-*")
                 workspace.btn_load_pattern_stack.click()
                 self.assertTrue(self._wait_until(lambda: information.called))
@@ -1290,7 +1290,7 @@ class ImportWindowTests(MainWindowTestCase):
         self.window.display_experiment_item(imported["stack"].item_id)
         self.window._set_active_window(imported["stack"].item_id)
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.unpack_active_stack_to_sources()
@@ -1562,7 +1562,7 @@ class ImportWindowTests(MainWindowTestCase):
 
             # File > Open Experiment… takes Igor experiments too.
             with patch(
-                "pyathina.app.QFileDialog.getOpenFileName",
+                "PyQt6.QtWidgets.QFileDialog.getOpenFileName",
                 return_value=(str(path), "Igor experiment (*.pxp *.h5xp)"),
             ):
                 self.window.action_open_experiment.trigger()

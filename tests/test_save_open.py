@@ -223,7 +223,7 @@ class SaveFeedbackTests(MainWindowTestCase):
         other.write_bytes(b"another experiment")
         typed = str(self.path("Sample 2.1"))
         with patch(
-            "pyathina.app.QFileDialog.getSaveFileName", return_value=(typed, "")
+            "PyQt6.QtWidgets.QFileDialog.getSaveFileName", return_value=(typed, "")
         ), patch("pyathina.app.ask_replace_file", return_value=False) as asked:
             self.assertTrue(self.window.save_experiment_as_dialog())
             asked.assert_not_called()
@@ -238,7 +238,7 @@ class SaveFeedbackTests(MainWindowTestCase):
             asked.return_value = True
             self.assertTrue(self.window.save_experiment_as_dialog())
         with patch(  # of a whole name the dialog has asked itself
-            "pyathina.app.QFileDialog.getSaveFileName", return_value=(str(saved), "")
+            "PyQt6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(saved), "")
         ), patch("pyathina.app.ask_replace_file") as asked:
             self.assertTrue(self.window.save_experiment_as_dialog())
             asked.assert_not_called()
@@ -250,7 +250,7 @@ class SaveFeedbackTests(MainWindowTestCase):
         self.window._mark_experiment_dirty("add_stack")
         with patch.object(
             project_io.shutil, "disk_usage", return_value=(1e9, 1e9, 1e5)
-        ), patch("pyathina.app.QMessageBox.critical") as box:
+        ), patch("PyQt6.QtWidgets.QMessageBox.critical") as box:
             self.assertFalse(self.window.save_experiment_file(self.path()))
         self.assertIn("not enough free space", box.call_args.args[2])
         self.assertEqual(self.path().read_bytes(), before)

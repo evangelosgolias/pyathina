@@ -410,7 +410,7 @@ class ExperimentFileTests(MainWindowTestCase):
                 ImageStack(2.0 * np.ones((1, 3, 4)), name="unsaved")
             )
             with patch(
-                "pyathina.app.QMessageBox.question",
+                "PyQt6.QtWidgets.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Cancel,
             ) as question:
                 self.assertFalse(self.window.revert_experiment_changes())
@@ -418,7 +418,7 @@ class ExperimentFileTests(MainWindowTestCase):
             self.assertIsNotNone(self.window.experiment.get(unsaved_id))
 
             with patch(
-                "pyathina.app.QMessageBox.question",
+                "PyQt6.QtWidgets.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Ok,
             ) as question:
                 self.assertTrue(self.window.revert_experiment_changes())
@@ -495,7 +495,7 @@ class ExperimentFileTests(MainWindowTestCase):
             )
             self.window.add_stack_to_experiment(stack)
 
-            with patch("pyathina.app.QMessageBox.critical") as critical:
+            with patch("PyQt6.QtWidgets.QMessageBox.critical") as critical:
                 saved = self.window.save_experiment_file(source)
 
             self.assertFalse(saved)
@@ -518,7 +518,7 @@ class ExperimentFileTests(MainWindowTestCase):
             self.assertIn(popup, self.window.spectral_pca_windows)
             self.assertTrue(popup.is_running)
             event = QCloseEvent()
-            with patch("pyathina.app.QMessageBox.information"):
+            with patch("PyQt6.QtWidgets.QMessageBox.information"):
                 self.window.closeEvent(event)
             self.assertFalse(event.isAccepted())
         finally:
@@ -532,7 +532,7 @@ class ExperimentFileTests(MainWindowTestCase):
         original = self.window.experiment
         self.window._xmld_fit_thread = object()
         try:
-            with patch("pyathina.app.QMessageBox.information") as information:
+            with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
                 self.window.create_new_experiment()
                 self.assertFalse(self.window.open_experiment_file("/nonexistent.h5"))
                 self.assertFalse(self.window.open_igor_h5xp_file("/nonexistent.h5xp"))
@@ -550,7 +550,7 @@ class ExperimentFileTests(MainWindowTestCase):
             windows.append(busy)
             try:
                 event = QCloseEvent()
-                with patch("pyathina.app.QMessageBox.information") as information:
+                with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
                     self.window.closeEvent(event)
                 self.assertFalse(event.isAccepted())
                 information.assert_called_once()

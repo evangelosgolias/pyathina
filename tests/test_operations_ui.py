@@ -163,7 +163,7 @@ class OperationsUITests(MainWindowTestCase):
         )
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             window.btn_overwrite.click()
@@ -202,7 +202,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertIn("50 × 40 pixels", window.status.text())
         with (
             patch("pyathina.image_operations.physical_memory", return_value=16 * 2**30),
-            patch("pyathina.app.QMessageBox.warning") as warning,
+            patch("PyQt6.QtWidgets.QMessageBox.warning") as warning,
         ):
             window.spin_angle.setValue(0.5)
             window.btn_save_copy.click()
@@ -217,7 +217,7 @@ class OperationsUITests(MainWindowTestCase):
             item_id = self.window.add_stack_to_experiment(stack)
             self.window.display_experiment_item(item_id)
             self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
-            with patch("pyathina.app.QMessageBox.warning") as warning:
+            with patch("PyQt6.QtWidgets.QMessageBox.warning") as warning:
                 self.window.open_image_rotation()
             self.assertEqual(warning.called, stack is uneven)
             self.assertEqual(item_id in self.window.image_rotation_windows, stack is even)
@@ -320,7 +320,7 @@ class OperationsUITests(MainWindowTestCase):
                 "selected_item_ids",
                 return_value=[reference_id],
             ), patch(
-                "pyathina.app.QInputDialog.getText", return_value=(text, True)
+                "PyQt6.QtWidgets.QInputDialog.getText", return_value=(text, True)
             ):
                 button.click()
 
@@ -348,7 +348,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(len(averaged), 1)
         np.testing.assert_allclose(averaged[0].stack.data, 6.0 / 2.5)
 
-        with patch("pyathina.app.QMessageBox.warning") as warning:
+        with patch("PyQt6.QtWidgets.QMessageBox.warning") as warning:
             run("7")
         warning.assert_called_once()
         self.assertEqual(len(results()), 2)
@@ -465,8 +465,8 @@ class OperationsUITests(MainWindowTestCase):
             ("Partition", self.window.processing.btn_partition_image.click),
         ):
             with (
-                patch("pyathina.app.QMessageBox.information") as information,
-                patch("pyathina.app.QMessageBox.warning") as warning,
+                patch("PyQt6.QtWidgets.QMessageBox.information") as information,
+                patch("PyQt6.QtWidgets.QMessageBox.warning") as warning,
             ):
                 command()
             warning.assert_not_called()
@@ -490,8 +490,8 @@ class OperationsUITests(MainWindowTestCase):
         self.window.display_experiment_item(stacked.item_id)
         self.window._set_active_window(stacked.item_id)
         with (
-            patch("pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as question,
-            patch("pyathina.app.QMessageBox.warning") as warning,
+            patch("PyQt6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as question,
+            patch("PyQt6.QtWidgets.QMessageBox.warning") as warning,
         ):
             self.window.unpack_active_stack_to_sources()
         question.assert_not_called()
@@ -525,14 +525,14 @@ class OperationsUITests(MainWindowTestCase):
                 ("FlattenBackgroundDialog", self.window.processing.btn_flatten_background),
             ):
                 self.window._set_active_window(window.item_id, window)
-                with patch(f"pyathina.app.{dialog}.exec", return_value=QDialog.DialogCode.Accepted):
+                with patch(f"pyathina.operation_dialogs.{dialog}.exec", return_value=QDialog.DialogCode.Accepted):
                     button.click()
                 message = self.window.statusBar().currentMessage()
                 name = "plus" if window is display else "iXMCD"
                 self.assertEqual(message.partition(name)[2], end, message)
 
         self.window._set_active_window(interactive.item_id, interactive)
-        with patch("pyathina.app.QMessageBox.information") as information:
+        with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             self.window.open_image_rotation()
         self.assertIn("save its result", information.call_args.args[2])
         self.assertEqual(self.window.image_rotation_windows, {})
@@ -781,7 +781,7 @@ class OperationsUITests(MainWindowTestCase):
             self.window.processing.btn_interactive_image_calculation.isEnabled()
         )
 
-        with patch("pyathina.app.QMessageBox.information") as information:
+        with patch("PyQt6.QtWidgets.QMessageBox.information") as information:
             self.window.processing.btn_interactive_image_calculation.click()
 
         information.assert_called_once()
@@ -800,7 +800,7 @@ class OperationsUITests(MainWindowTestCase):
         tree.setCurrentItem(self.window.workspace._browser_items[first_id])
         self.window.workspace._browser_items[second_id].setSelected(True)
 
-        with patch("pyathina.app.QMessageBox.warning") as warning:
+        with patch("PyQt6.QtWidgets.QMessageBox.warning") as warning:
             self.window.processing.btn_calculate_xmcd.click()
         self.assertIn("identical dimensions", warning.call_args.args[2])
         self.assertFalse(
@@ -816,7 +816,7 @@ class OperationsUITests(MainWindowTestCase):
         )
         tree.setCurrentItem(self.window.workspace._browser_items[first_id])
         self.window.workspace._browser_items[matching_id].setSelected(True)
-        with patch("pyathina.app.QMessageBox.warning") as warning:
+        with patch("PyQt6.QtWidgets.QMessageBox.warning") as warning:
             self.window.processing.btn_interactive_xmcd.click()
         self.assertIn("two single images", warning.call_args.args[2])
         self.assertEqual(self.window.interactive_xmcd_windows, [])
@@ -949,7 +949,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual((record["w1"]["images"], record["w2"]["images"]), (["plus", "minus"], ["third"]))
         select(three)
         with (
-            patch("pyathina.app.QInputDialog.getInt", return_value=(1, True)),
+            patch("PyQt6.QtWidgets.QInputDialog.getInt", return_value=(1, True)),
             patch("pyathina.app.random_sample_xmcd_indices", return_value=([2], [0], 5)),
         ):
             record, _value = of(made(self.window.processing.btn_random_sample_xmcd.click))
@@ -1032,7 +1032,7 @@ class OperationsUITests(MainWindowTestCase):
             self.window.workspace._browser_items[source_id]
         )
         with patch(
-            "pyathina.app.QInputDialog.getInt",
+            "PyQt6.QtWidgets.QInputDialog.getInt",
             return_value=(6, True),
         ), patch(
             "pyathina.app.random_sample_xmcd_indices",
@@ -1097,7 +1097,7 @@ class OperationsUITests(MainWindowTestCase):
         )
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Cancel,
         ) as question:
             self.window.processing.btn_xmcd_combinations.click()
@@ -1446,7 +1446,7 @@ class OperationsUITests(MainWindowTestCase):
         tree = self.window.workspace.data_tree
         tree.setCurrentItem(self.window.workspace._browser_items[view.item_id])
         with patch("pyathina.app_xmld.QMessageBox.warning") as warning, patch(
-            "pyathina.app.QInputDialog.getItem"
+            "PyQt6.QtWidgets.QInputDialog.getItem"
         ) as chooser:
             self.window.processing.btn_inspect_xmld.click()
         warning.assert_not_called()
@@ -1474,7 +1474,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertIsNotNone(self.window.experiment.backup_for(angle_map.item_id))
         tree.setCurrentItem(self.window.workspace._browser_items[angle_map.item_id])
         with patch("pyathina.app_xmld.QMessageBox.warning") as warning, patch(
-            "pyathina.app.QInputDialog.getItem"
+            "PyQt6.QtWidgets.QInputDialog.getItem"
         ) as chooser:
             self.window.processing.btn_inspect_xmld.click()
         warning.assert_not_called()
@@ -1487,7 +1487,7 @@ class OperationsUITests(MainWindowTestCase):
         source_display = self.window.display_experiment_item(source_id)
         self.window._set_active_window(source_id, source_display)
         self.window.workspace.data_tree.clearSelection()
-        with patch("pyathina.app.QInputDialog.getItem") as chooser:
+        with patch("PyQt6.QtWidgets.QInputDialog.getItem") as chooser:
             self.window.processing.btn_inspect_xmld.click()
             # Again: the same window, not a second one.
             self.window.processing.btn_inspect_xmld.click()
@@ -1502,7 +1502,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(self.window.xmld_fit_windows, [])
         self.window.workspace.data_tree.clearSelection()
         with patch(
-            "pyathina.app.QInputDialog.getItem",
+            "PyQt6.QtWidgets.QInputDialog.getItem",
             return_value=(
                 "angular-series | fit fit-123 | K0 + K1*cos(2*(x - K2))",
                 True,
@@ -1766,7 +1766,7 @@ class OperationsUITests(MainWindowTestCase):
         item_id = self.window.add_stack_to_experiment(ImageStack(data, name="run"))
         self.window.display_experiment_item(item_id)
         self.window._set_active_window(item_id)
-        with patch("pyathina.app.QInputDialog.getItem", return_value=("YXZ  (new X=Y, Y=X, Z=Z)", True)):
+        with patch("PyQt6.QtWidgets.QInputDialog.getItem", return_value=("YXZ  (new X=Y, Y=X, Z=Z)", True)):
             self.window.processing.btn_rotate_axes.click()
         result = self.window.experiment.get(item_id).full_stack.data
         np.testing.assert_array_equal(result, data.transpose(0, 1, 3, 2))
@@ -1792,7 +1792,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window._set_active_window(item_id)
 
         with patch(
-            "pyathina.app.QInputDialog.getItem",
+            "PyQt6.QtWidgets.QInputDialog.getItem",
             return_value=("XZY  (new X=X, Y=Z, Z=Y)", True),
         ):
             self.window.processing.btn_rotate_axes.click()
@@ -1920,7 +1920,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(button.text(), "Rotate (meta)")
         turned = item.stack.data.copy()
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Cancel,
         ) as question:
             button.click()
@@ -2146,7 +2146,7 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(widget_role(self.window.processing.btn_operations_restore), "danger")
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.processing.btn_operations_restore.click()
@@ -2247,7 +2247,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window._set_active_window(item_id)
         with (
             patch("pyathina.app.BackgroundRemovalDialog") as dialog_type,
-            patch("pyathina.app.QMessageBox.information"),
+            patch("PyQt6.QtWidgets.QMessageBox.information"),
         ):
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
@@ -2360,7 +2360,7 @@ class OperationsUITests(MainWindowTestCase):
 
         with (
             patch("pyathina.app.BackgroundRemovalDialog") as dialog_type,
-            patch("pyathina.app.QMessageBox.information"),
+            patch("PyQt6.QtWidgets.QMessageBox.information"),
         ):
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
@@ -3065,7 +3065,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window._set_active_window(stacked.item_id)
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             self.window.processing.btn_unpack_to_source.click()
@@ -3103,7 +3103,7 @@ class OperationsUITests(MainWindowTestCase):
             self.window.display_experiment_item(stacked.item_id)
             self.window._set_active_window(stacked.item_id)
             with patch(
-                "pyathina.app.QMessageBox.question",
+                "PyQt6.QtWidgets.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Cancel,
             ) as question:
                 self.window.processing.btn_unpack_to_source.click()
@@ -3130,7 +3130,7 @@ class OperationsUITests(MainWindowTestCase):
             asked.append(text)
             return QMessageBox.StandardButton.Yes
 
-        with patch("pyathina.app.QMessageBox.question", side_effect=answer):
+        with patch("PyQt6.QtWidgets.QMessageBox.question", side_effect=answer):
             self.window.processing.btn_unpack_to_source.click()
 
         self.assertIn("1 source(s) hold real values and become complex", asked[0])
@@ -3165,9 +3165,9 @@ class OperationsUITests(MainWindowTestCase):
         self.window._set_active_window(stacked.item_id)
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
-        ) as asked, patch("pyathina.app.QMessageBox.warning") as warned:
+        ) as asked, patch("PyQt6.QtWidgets.QMessageBox.warning") as warned:
             self.window.processing.btn_unpack_to_source.click()
         warned.assert_not_called()
         self.assertIn("keeps its own x and y axes", asked.call_args.args[2])
@@ -3196,7 +3196,7 @@ class OperationsUITests(MainWindowTestCase):
         display.slider.setValue(2)
 
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("2", True),
         ):
             self.window.processing.btn_remove_images.click()
@@ -3225,7 +3225,7 @@ class OperationsUITests(MainWindowTestCase):
         )
 
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("1,3", True),
         ):
             self.window.processing.btn_extract_images.click()
@@ -3289,7 +3289,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window._set_active_window(source_id)
 
         with patch(
-            "pyathina.app.QInputDialog.getText",
+            "PyQt6.QtWidgets.QInputDialog.getText",
             return_value=("1,3", True),
         ):
             self.window.processing.btn_extract_images_to_folder.click()
@@ -3340,7 +3340,7 @@ class OperationsUITests(MainWindowTestCase):
         self.window._set_active_window(source_id)
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             self.window.processing.btn_average_delete_stack.click()
@@ -3454,9 +3454,9 @@ class OperationsUITests(MainWindowTestCase):
         self.window._set_active_window(second, display)
         self.window._refresh_browser(select_id=first)
         self.assertEqual(self.window.workspace.selected_item_id(), first)
-        with patch("pyathina.app.QApplication.activeWindow", return_value=display):
+        with patch("PyQt6.QtWidgets.QApplication.activeWindow", return_value=display):
             self.assertEqual(self.window._analysis_tool_item().item_id, second)
-        with patch("pyathina.app.QApplication.activeWindow", return_value=self.window):
+        with patch("PyQt6.QtWidgets.QApplication.activeWindow", return_value=self.window):
             self.assertEqual(self.window._analysis_tool_item().item_id, first)
 
     def test_dataset_scaling_changes_coords_and_labels_only(self) -> None:

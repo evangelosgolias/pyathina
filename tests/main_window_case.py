@@ -21,13 +21,13 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.app import (
-    ALIGNMENT_SETTINGS_KEY,
-    COMMAND_SHORTCUTS_SETTINGS_KEY,
     GRABBED_DISPLAY_SETTINGS_KEY,
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
     MainWindow,
     RECENT_EXPERIMENTS_SETTINGS_KEY,
 )
+from pyathina.app_commands import COMMAND_SHORTCUTS_SETTINGS_KEY
+from pyathina.app_alignment import ALIGNMENT_SETTINGS_KEY
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings

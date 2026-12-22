@@ -149,11 +149,11 @@ class DataEditorTests(MainWindowTestCase):
         self.window.experiment.update_stack(
             self.item_id, self.item().stack.copy(deep=True), update_name=False
         )
-        with patch("pyathina.app.QMessageBox.question",
+        with patch("PyQt6.QtWidgets.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Cancel):
             self.assertFalse(editor.apply())
         self.assertEqual(self.item().stack.data[0, 0, 0], 0)
-        with patch("pyathina.app.QMessageBox.question",
+        with patch("PyQt6.QtWidgets.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Yes):
             self.assertTrue(editor.apply())
         self.assertEqual(self.item().stack.data[0, 0, 0], 123)
@@ -290,9 +290,9 @@ class DataEditorTests(MainWindowTestCase):
             bin_stack(self.item().stack, (1, 2, 1), source_name="cube"),
             update_name=False,
         )
-        with patch("pyathina.app.QMessageBox.question",
+        with patch("PyQt6.QtWidgets.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Yes), \
-                patch("pyathina.app.QMessageBox.warning") as warning:
+                patch("PyQt6.QtWidgets.QMessageBox.warning") as warning:
             self.assertFalse(editor.apply())
         warning.assert_called_once()
         self.assertIn("open it again", warning.call_args.args[2])
@@ -342,7 +342,7 @@ class DataEditorTests(MainWindowTestCase):
         self.assertEqual([float(text) for text in shown], [0, -1, -2, -3, -4])
         # The editor has the present data: Apply has nothing to ask.
         model.setData(model.index(0, 1), "8")
-        with patch("pyathina.app.QMessageBox.question", side_effect=AssertionError("must not ask")):
+        with patch("PyQt6.QtWidgets.QMessageBox.question", side_effect=AssertionError("must not ask")):
             self.assertTrue(editor.apply())
         self.assertEqual(self.item().stack.data[0, 0].tolist(), [0, 8, -2, -3, -4])
 
@@ -360,13 +360,13 @@ class DataEditorTests(MainWindowTestCase):
         return self.window.experiment.get(item_id).full_stack.data[..., 0, 0, 0].tolist()
 
     def remove_chunks(self, text: str) -> None:
-        with patch("pyathina.app.QInputDialog.getText", return_value=(text, True)):
+        with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=(text, True)):
             self.window.remove_active_chunks()
 
     def assert_apply_refused(self, editor) -> None:
-        with patch("pyathina.app.QMessageBox.question",
+        with patch("PyQt6.QtWidgets.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.Yes), \
-                patch("pyathina.app.QMessageBox.warning") as warning:
+                patch("PyQt6.QtWidgets.QMessageBox.warning") as warning:
             self.assertFalse(editor.apply())
         warning.assert_called_once()
         self.assertIn("another chunk", warning.call_args.args[2])
@@ -409,7 +409,7 @@ class DataEditorTests(MainWindowTestCase):
             self.assertEqual(self.first_values(item_id), left)
             # Back as they were: only asked about, as any change elsewhere.
             self.window.restore_experiment_backup(item_id)
-            with patch("pyathina.app.QMessageBox.question",
+            with patch("PyQt6.QtWidgets.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.Yes):
                 self.assertTrue(editor.apply())
             expected = [0, 100, 200]

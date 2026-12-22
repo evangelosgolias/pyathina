@@ -136,7 +136,7 @@ class ToolWindowTests(MainWindowTestCase):
             opened = main._tool_windows_for_item(item_id)
             self.assertEqual(len(opened), 2)
             with patch(
-                "pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes
+                "PyQt6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes
             ) as question:
                 remove()
             question.assert_called_once()  # about the removal, not the edit

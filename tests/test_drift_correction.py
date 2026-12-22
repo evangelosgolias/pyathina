@@ -16,10 +16,10 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtWidgets import QGroupBox, QLabel, QMessageBox, QRadioButton
 
-from pyathina.app import (
+from pyathina.app import MainWindow
+from pyathina.app_alignment import (
     ALIGNMENT_EXPERIMENT_METADATA_KEY,
     ALIGNMENT_SETTINGS_KEY,
-    MainWindow,
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
 )
 from pyathina.image_operations import (
@@ -1021,7 +1021,7 @@ class DriftCorrectionTests(MainWindowTestCase):
         self.assertEqual(widget_role(self.window.processing.btn_restore), "danger")
 
         with patch(
-            "pyathina.app.QMessageBox.question",
+            "PyQt6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             self.window.restore_original_stack()
@@ -1699,7 +1699,7 @@ class DriftCorrectionTests(MainWindowTestCase):
             if item.kind == "backup"
         ]
         self.assertEqual([item.item_id for item in backups], [existing.item_id])
-        with patch("pyathina.app.QMessageBox.critical"):
+        with patch("PyQt6.QtWidgets.QMessageBox.critical"):
             self.window._on_alignment_failed("test failure")
         self.assertTrue(self.window.processing.btn_restore.isEnabled())
         self.window._cleanup_alignment_thread()

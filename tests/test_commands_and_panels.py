@@ -20,7 +20,7 @@ from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QDialog, QGroupBox, QMessageBox, QScrollArea
 
-from pyathina.app import COMMAND_SHORTCUTS_SETTINGS_KEY
+from pyathina.app_commands import COMMAND_SHORTCUTS_SETTINGS_KEY
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.settings import app_settings

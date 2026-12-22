@@ -162,7 +162,7 @@ class RecordsSayWhatWasUsedTests(unittest.TestCase):
 
         from PyQt6.QtWidgets import QDialog
 
-        from pyathina import app as app_module
+        from pyathina import operation_dialogs
         from pyathina.app import MainWindow
 
         window = MainWindow()
@@ -173,7 +173,7 @@ class RecordsSayWhatWasUsedTests(unittest.TestCase):
         item_id = window.add_stack_to_experiment(ImageStack(data, name="img"))
         window.display_experiment_item(item_id)
         window._set_active_window(item_id)
-        dialog = getattr(app_module, dialog_class)
+        dialog = getattr(operation_dialogs, dialog_class)
         patches = [patch.object(dialog, "exec", return_value=QDialog.DialogCode.Accepted)]
         patches += [patch.object(dialog, name, return_value=value) for name, value in values.items()]
         for active in patches:
