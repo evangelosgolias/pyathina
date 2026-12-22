@@ -53,6 +53,7 @@ from pyathina.analysis import (
 from pyathina.color_wheel import lut_colors, wheel_values
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.export_dialogs import csv_destination
+from pyathina.image_operations import DEGREE_UNITS, RADIAN_UNITS
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
@@ -874,6 +875,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
     def radius(self) -> str:
         return str(self.cmb_radius.currentData())
 
+    def refresh_look(self) -> None:
+        """The rose is drawn in the current appearance's colours."""
+        self.schedule_refresh()
+
     def _labels(self) -> list[str]:
         if self.cmb_labels.currentData() != "crystal":
             return list(DEGREE_LABELS)
@@ -933,14 +938,27 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         directions = (np.arange(histogram.bins * repeats) + 0.5) * histogram.bin_width
         return direction_colors(directions, viewer.hist, unit=self.unit, wheel_range=wheel)
 
-    def count(self, image, window, layer: int) -> AngleHistogram:
-        """The histogram of one layer's image, counted as the window says."""
+    def _dataset_unit(self, item) -> str:
+        """The unit of ``item``'s angles: the one its units name, else the
+        window's. Units as the active map's are read as that map is, also
+        where Angles in was changed by hand."""
+        units, shown = (
+            str(entry.stack.data_array.attrs.get("units", "") or "").strip().casefold()
+            for entry in (item, self._target_item())
+        )
+        if units == shown or units not in DEGREE_UNITS | RADIAN_UNITS:
+            return self.unit
+        return guess_angle_unit([], units)
+
+    def count(self, image, window, layer: int, unit: str | None = None) -> AngleHistogram:
+        """The histogram of one layer's image, counted as the window says
+        (``unit``: in this unit instead of the window's)."""
         mask = self._pixel_mask(window, np.shape(image), layer)
         return count_angles(
             image,
             period=self.period,
             bin_width=float(self.spin_bin.value()),
-            unit=self.unit,
+            unit=unit or self.unit,
             mask=mask,
         )
 
@@ -1121,7 +1139,8 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
 
     def show_dataset_series(self) -> None:
         """One rose per dataset selected in the Data Browser (their first
-        layers), counted as the window counts, on one scale."""
+        layers), counted as the window counts, each in its own unit, on
+        one scale."""
         window = self.target
         selected = [item for item in self._selected_items() if item.stack is not None]
         items = [item for item in selected if not item.is_4d]
@@ -1149,8 +1168,9 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 # In the window's rows and columns: the ROI and the Only
                 # where map are places on the sample, and a dataset stored
                 # from high y to low was counted in other pixels.
+                image = np.asarray(item.stack.along(window.stack).data[0])
                 entries.append(
-                    (item.name, self.count(np.asarray(item.stack.along(window.stack).data[0]), window, 0))
+                    (item.name, self.count(image, window, 0, self._dataset_unit(item)))
                 )
         except LookupError as exc:
             QMessageBox.information(self, "Angle histogram series", str(exc))
@@ -1255,10 +1275,22 @@ class AngleSeriesWindow(OwnTitle, QMainWindow):
         self.view.clear()
         self.canvases = []
         columns = self._columns()
-        scale = self.scale or None
-        for index, (name, histogram) in enumerate(self.entries):
+        for index in range(len(self.entries)):
             plot = self.view.addPlot(row=index // columns, col=index % columns)
-            canvas = RoseCanvas(plot)
+            self.canvases.append(RoseCanvas(plot))
+        self.refresh_look()
+        rows = int(ceil(len(self.entries) / columns))
+        cell = 240
+        screen = self.screen().availableGeometry() if self.screen() is not None else None
+        width, height = columns * cell + 30, rows * cell + 60
+        if screen is not None:
+            width, height = min(width, screen.width() - 40), min(height, screen.height() - 60)
+        self.resize(max(width, 300), max(height, 300))
+
+    def refresh_look(self) -> None:
+        """Draw the roses, in the current appearance's colours."""
+        scale = self.scale or None
+        for canvas, (name, histogram) in zip(self.canvases, self.entries):
             canvas.draw(
                 histogram,
                 self._colors,
@@ -1268,14 +1300,6 @@ class AngleSeriesWindow(OwnTitle, QMainWindow):
                 scale=scale,
                 caption=name,
             )
-            self.canvases.append(canvas)
-        rows = int(ceil(len(self.entries) / columns))
-        cell = 240
-        screen = self.screen().availableGeometry() if self.screen() is not None else None
-        width, height = columns * cell + 30, rows * cell + 60
-        if screen is not None:
-            width, height = min(width, screen.width() - 40), min(height, screen.height() - 60)
-        self.resize(max(width, 300), max(height, 300))
 
     def _save_data(self) -> None:
         destination = _csv_destination(self, "Save angle histograms", "angle_histograms")

@@ -9,6 +9,7 @@ from PIL import Image
 
 from pyathina import complex_data
 from pyathina.experiment import ExperimentItem
+from pyathina.models import ImageStack
 from pyathina.tiff_export import _metadata_value, export_image_item_tiff
 
 
@@ -30,6 +31,7 @@ def _normalized_uint8(data: np.ndarray) -> np.ndarray:
 
 def _export_metadata(
     item: ExperimentItem,
+    stack: ImageStack,
     *,
     scope: str,
     frame_index: int,
@@ -37,8 +39,8 @@ def _export_metadata(
     dpi: int,
     part: complex_data.ShownPart | None = None,
 ) -> dict[str, Any]:
-    stack = item.stack
-    assert stack is not None
+    """The record beside a picture of ``stack``: ``item``'s, its rows and
+    columns in the picture's order."""
     data_array = stack.data_array
     attrs = dict(data_array.attrs)
     complex_values = part is not None and complex_data.is_complex(stack.data)
@@ -102,6 +104,7 @@ def export_image_item(
             part=part,
         )
 
+    stack = stack.as_shown()
     data = (
         np.asarray(stack.data)
         if entire_stack
@@ -143,6 +146,7 @@ def export_image_item(
         json.dumps(
             _export_metadata(
                 item,
+                stack,
                 scope="stack" if entire_stack else "image",
                 frame_index=index,
                 format_name=format_key,

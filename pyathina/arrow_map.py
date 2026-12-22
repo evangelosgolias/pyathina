@@ -96,8 +96,10 @@ class ArrowMapSettings:
     line_width: float = 2.0
     offset: float = 0.0
     anticlockwise: bool = True
-    # Where the blocks start (px from the top-left corner), or centred: the
-    # pixels left over split between the sides (grid_origin).
+    # Where the blocks start (px from the first column and row as stored:
+    # the top-left corner of the image, except on an axis from high to low,
+    # which the dialog turns round), or centred: the pixels left over split
+    # between the sides (grid_origin).
     grid_x: int = 0
     grid_y: int = 0
     grid_centred: bool = False
@@ -710,7 +712,8 @@ class ArrowMapDialog(QDialog):
         self.setModal(False)
         self.setWindowTitle(f"Arrow map — {target_name}")
         self._updating = False
-        self._image_shape: tuple[int, int] | None = None  # (rows, columns), for Centre
+        self._image_shape: tuple[int, int] | None = None  # (rows, columns)
+        self._turned = (False, False)  # x and y from high to low?
         outer = QVBoxLayout(self)
         form = QFormLayout()
         # Rows as wide as the dialog. (On the Mac a form keeps each row at
@@ -990,6 +993,7 @@ class ArrowMapDialog(QDialog):
 
     def set_settings(self, settings: ArrowMapSettings) -> None:
         self._updating = True
+        grid_x, grid_y = self._other_corner(settings.grid_x, settings.grid_y, settings.block)
         try:
             for combo, value in (
                 (self.cmb_angles, settings.angle_item_id),
@@ -1009,8 +1013,8 @@ class ArrowMapDialog(QDialog):
                     spin.setMaximum(max(0, int(settings.block) - 1))
             for spin, value in (
                 (self.spin_block, settings.block),
-                (self.spin_grid_x, settings.grid_x),
-                (self.spin_grid_y, settings.grid_y),
+                (self.spin_grid_x, grid_x),
+                (self.spin_grid_y, grid_y),
                 (self.spin_threshold, settings.threshold),
                 (self.spin_scale, settings.scale),
                 (self.spin_width, settings.line_width),
@@ -1028,6 +1032,9 @@ class ArrowMapDialog(QDialog):
             self._updating = False
 
     def settings(self) -> ArrowMapSettings:
+        grid_x, grid_y = self._other_corner(
+            self.spin_grid_x.value(), self.spin_grid_y.value(), self.spin_block.value()
+        )
         return ArrowMapSettings(
             angle_item_id=str(self.cmb_angles.currentData() or ""),
             weight_item_id=str(self.cmb_weight.currentData() or ""),
@@ -1042,8 +1049,8 @@ class ArrowMapDialog(QDialog):
             line_width=float(self.spin_width.value()),
             offset=float(self.spin_offset.value()),
             anticlockwise=self.chk_anticlockwise.isChecked(),
-            grid_x=int(self.spin_grid_x.value()),
-            grid_y=int(self.spin_grid_y.value()),
+            grid_x=grid_x,
+            grid_y=grid_y,
             show_grid=self.chk_show_grid.isChecked(),
         )
 
@@ -1069,9 +1076,26 @@ class ArrowMapDialog(QDialog):
         self.status_wheel_note = False
         self.set_status(text)
 
-    def set_image_shape(self, rows: int, columns: int) -> None:
-        """The image's size in pixels, for Centre."""
+    def set_image_shape(self, rows: int, columns: int, turned=(False, False)) -> None:
+        """The image's size in pixels, and whether its x and y run from high
+        to low: the window shows the first column stored at the right, the
+        first row at the bottom."""
         self._image_shape = (int(rows), int(columns))
+        self._turned = tuple(bool(value) for value in turned)
+
+    def _other_corner(self, x: int, y: int, block: int) -> tuple[int, int]:
+        """The grid's offsets from the top-left corner, as the fields give
+        them, for those from the first pixel stored, as the settings keep
+        them, and the other way round: the same grid."""
+        if self._image_shape is None:
+            return int(x), int(y)
+        rows, columns = self._image_shape
+        block = max(1, int(block))
+        x, y = (
+            (size - min(int(value), block - 1)) % block if turned else int(value)
+            for value, size, turned in zip((x, y), (columns, rows), self._turned)
+        )
+        return x, y
 
     def _centre_grid(self) -> None:
         """Offsets that split the pixels left over between the sides."""
@@ -1081,7 +1105,7 @@ class ArrowMapDialog(QDialog):
             ArrowMapSettings(block=int(self.spin_block.value()), grid_centred=True),
             self._image_shape,
         )
-        self.show_grid_origin(x, y)
+        self.show_grid_origin(*self._other_corner(x, y, self.spin_block.value()))
         self._emit_changed()
 
     def show_grid_origin(self, x: int, y: int) -> None:

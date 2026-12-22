@@ -117,6 +117,30 @@ class SliceViewerTests(MainWindowTestCase):
         self.addCleanup(app_settings().remove, Y_UP_KEY)
         app_settings().remove(Y_UP_KEY)
 
+    def test_level_fields_left_as_they_were_keep_the_contrast_automatic(self) -> None:
+        data = np.tile(np.arange(20.0).reshape(4, 5), (3, 1, 1))
+        data[2] *= 100.0
+        viewer = self.view(ImageStack(data, name="levels"), layer=0)
+        viewer.btn_hist.setChecked(True)
+        viewer.chk_same.setChecked(True)
+
+        def levels() -> list[float]:  # of the layer z = 2
+            viewer.set_index("z", 2)
+            shown = list(viewer.views["z"].hist.getLevels())
+            viewer.set_index("z", 0)
+            return shown
+
+        automatic = levels()
+        low, high = viewer.level_controls.edit_low, viewer.level_controls.edit_high
+        for field in (low, high):  # clicked into, and left
+            field.editingFinished.emit()
+        self.assertEqual(levels(), automatic)
+        self.assertGreater(automatic[1], 1000.0)
+        high.selectAll()
+        QTest.keyClicks(high, "15")
+        QTest.keyClick(high, Qt.Key.Key_Return)
+        self.assertEqual(levels()[1], 15.0)
+
     def view(self, stack, layer: int = 2):
         self.item_id = self.window.add_stack_to_experiment(stack)
         self.window.display_experiment_item(self.item_id)
@@ -788,6 +812,22 @@ class SliceViewerTests(MainWindowTestCase):
                 self.assertTrue(self.window.export_graphics())
         self.assertTrue(target.is_file())
         self.assertIn("slices.png", viewer.readout.text())
+        # The type chosen, for a name without an ending; a dot in the name is
+        # no ending, and one typed wins over the type.
+        for typed, chosen, name, first in (
+            ("pic", "TIFF (*.tif *.tiff)", "pic.tif", (b"II*\0", b"MM\0*")),
+            ("pic", "JPEG (*.jpg *.jpeg)", "pic.jpg", (b"\xff\xd8",)),
+            ("my.scan", "PNG (*.png)", "my.scan.png", (b"\x89PNG",)),
+            ("two.TIFF", "PNG (*.png)", "two.TIFF", (b"II*\0", b"MM\0*")),
+        ):
+            with self.subTest(typed=typed, chosen=chosen), patch(
+                "pyathina.slice_viewer.QFileDialog.getSaveFileName",
+                return_value=(str(target.parent / typed), chosen),
+            ), patch("pyathina.slice_viewer.QMessageBox.critical"), patch(
+                "pyathina.export_dialogs.ask_replace_file", return_value=False
+            ):
+                self.assertTrue(viewer.export_graphics())
+                self.assertTrue((target.parent / name).read_bytes().startswith(first))
         # One view alone, from its right-click menu's command.
         viewer.copy_view(viewer.views["x"])
         self.assertLess(QApplication.clipboard().image().width(), views_only.width())

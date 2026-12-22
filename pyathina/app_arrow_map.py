@@ -128,7 +128,7 @@ class ArrowMapMixin:
             )
         )
         self._arrow_map_dialogs[key] = dialog
-        dialog.set_image_shape(*window.stack.shape2d)
+        dialog.set_image_shape(*window.stack.shape2d, self._arrow_map_turned(window))
         place_beside(dialog, window)
         dialog.show()
         self._apply_arrow_map(window, settings)
@@ -533,7 +533,7 @@ class ArrowMapMixin:
         """Draw the arrows of ``settings`` on ``window`` and say how many."""
         dialog = self._arrow_map_dialog_for(window)
         if dialog is not None:
-            dialog.set_image_shape(*window.stack.shape2d)
+            dialog.set_image_shape(*window.stack.shape2d, self._arrow_map_turned(window))
             if dialog.settings() != settings:
                 # Drawn from elsewhere (a saved graph, the layout): the
                 # dialog shows these, or its next change would put back its
@@ -570,15 +570,28 @@ class ArrowMapMixin:
         )
         self._watch_arrow_map_window(window)
         if dialog is not None:
-            lines = self._arrow_map_status(arrows, blocks, settings)
+            lines = self._arrow_map_status(arrows, blocks, settings, self._arrow_map_turned(window))
             angle = self.experiment.get(settings.angle_item_id)
             note = self._arrow_map_unit_note(angle, self._arrow_map_layer(angle, window))
             self._show_arrow_map_status(window, dialog, settings, lines + ([note] if note else []))
 
     @staticmethod
-    def _arrow_map_status(arrows, blocks, settings: ArrowMapSettings) -> list[str]:
+    def _arrow_map_turned(window) -> tuple[bool, bool]:
+        """Whether the window's x and y run from high to low: it shows low
+        values at the left and the top, so the first pixel stored is not at
+        its top left."""
+        return tuple(
+            coords.size > 1 and bool(coords[-1] < coords[0])
+            for coords in (window.stack.x_coords, window.stack.y_coords)
+        )
+
+    @staticmethod
+    def _arrow_map_status(
+        arrows, blocks, settings: ArrowMapSettings, turned=(False, False)
+    ) -> list[str]:
         """Short lines (the dialog has room for four): arrows drawn and
-        blocks hidden, and the pixels off the grid at each side."""
+        blocks hidden, and the pixels off the grid at each side of the
+        image as shown (``turned``: _arrow_map_turned)."""
         first = f"{arrows.count} arrows"
         if arrows.hidden:
             why = f"uniformity < {settings.threshold:.2f} or few pixels" if settings.hide else "too few pixels"
@@ -586,6 +599,10 @@ class ArrowMapMixin:
         lines = [first + "."]
         left, top = blocks.offset
         right, bottom = blocks.left_out
+        if turned[0]:
+            left, right = right, left
+        if turned[1]:
+            top, bottom = bottom, top
         sides = [
             f"{side} {count}"
             for count, side in ((left, "left"), (right, "right"), (top, "top"), (bottom, "bottom"))

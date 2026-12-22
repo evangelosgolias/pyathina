@@ -1029,8 +1029,12 @@ class XMCDTests(unittest.TestCase):
             self.assertFalse(window.chk_lock_levels.isHidden())
             self.assertFalse(window.hist_levels.edit_low.isHidden())
             self.assertIn("sub", window.hist_levels.lbl_low.text())
-            window.hist_levels.edit_low.setText("0.5")
-            window.hist_levels.edit_high.setText("1.5")
+            for field, text in (
+                (window.hist_levels.edit_low, "0.5"),
+                (window.hist_levels.edit_high, "1.5"),
+            ):
+                field.selectAll()
+                field.insert(text)  # as typed, unlike setText
             window.hist_levels.edit_low.editingFinished.emit()
             self.assertFalse(window.chk_lock_levels.isChecked())
             np.testing.assert_allclose(

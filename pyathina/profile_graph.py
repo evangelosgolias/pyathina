@@ -257,6 +257,12 @@ class ProfileGraphMixin(OwnTitle):
             self._profile_graph_style_for_target(str(target_id)),
         )
 
+    def refresh_look(self) -> None:
+        """The curves again: a black one is drawn in the text colour of the
+        current appearance (light or dark)."""
+        for target in self._profile_graph_style_targets():
+            self._profile_graph_apply_target_style(target["id"])
+
     def _profile_graph_set_target_style(
         self,
         target_id: str,

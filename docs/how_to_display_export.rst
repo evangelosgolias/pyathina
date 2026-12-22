@@ -197,7 +197,9 @@ processing:
   animated WebP;
 * TIFF keeps numerical values, coordinates, and metadata, and athina reads
   them back when the file is loaded again;
-* rendered formats receive a JSON sidecar with metadata;
+* the other formats show the image as its window does, also when x or y is
+  stored from high to low, and receive a JSON sidecar with metadata, its
+  coordinates in the picture's order (TIFF keeps the stored order);
 * a file that is there is replaced only after a question, and never one that
   data of the experiment were loaded from: for data from ``scan.tiff`` athina
   suggests ``scan_export.tiff``;

@@ -403,6 +403,19 @@ class ImageStack:
             return self
         return ImageStack.from_xarray(self.data_array.isel(turned), name=self.name, source_path=self.source_path)
 
+    def as_shown(self) -> "ImageStack":
+        """This stack with x rising to the right and y downwards, as an
+        image window shows it whatever the order it is stored in: for a
+        picture, which has no axes to tell the sides apart."""
+        turned = {
+            axis: slice(None, None, -1)
+            for axis, coords in (("y", self.y_coords), ("x", self.x_coords))
+            if coords.size > 1 and coords[-1] < coords[0]
+        }
+        if not turned:
+            return self
+        return ImageStack.from_xarray(self.data_array.isel(turned), name=self.name, source_path=self.source_path)
+
     @property
     def axes(self) -> tuple[str, ...]:
         """Dimension names: ``('z', 'y', 'x')`` or ``('t', 'z', 'y', 'x')``."""

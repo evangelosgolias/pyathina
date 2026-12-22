@@ -953,6 +953,11 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         self.plot.scene().sigMouseMoved.connect(self._mouse_moved)
         return splitter
 
+    def refresh_look(self) -> None:
+        """The points in the text colour of the current appearance."""
+        for item in (self.data_item, self.residual_item):
+            item.setSymbolBrush(pg.mkBrush(tokens().plot_fg))
+
     # -------------------------------------------------------------- state
     def spin_steps(self) -> dict[str, float]:
         span = float(self._x[-1] - self._x[0]) or 1.0

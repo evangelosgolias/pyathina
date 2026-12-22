@@ -1488,6 +1488,71 @@ class ImageWindowTests(MainWindowTestCase):
             np.allclose(display.viewer.hist.getLevels(), [-90, 90])
         )
 
+    def test_a_polygon_ends_with_the_corner_double_clicked_once(self) -> None:
+        """The corner was there twice: dragged, it left one behind."""
+        _item_id, display = self._marquee_test_display("polygon-roi")
+        viewer = display.viewer
+        viewport = viewer.viewport()
+        left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+
+        def point(x: float, y: float) -> QPoint:
+            return viewer.mapFromScene(viewer.plot.vb.mapViewToScene(QPointF(x, y)))
+
+        def double_click(at: QPoint) -> None:
+            # Press, release, double click, release, as the system sends them;
+            # the hand may move a pixel between the two.
+            QTest.mouseClick(viewport, left, none, at)
+            QTest.mouseDClick(viewport, left, none, at + QPoint(1, 0))
+
+        viewer.start_drawing("polygon")
+        QTest.mouseClick(viewport, left, none, point(1.0, 1.0))
+        double_click(point(8.0, 2.0))  # two corners: no polygon yet
+        self.assertIsNone(viewer.active_selection_type())
+        self.assertEqual(viewer.drawing_mode(), "polygon")
+        double_click(point(3.0, 7.0))
+        corners = viewer.selection_geometry()["points"]
+        self.assertEqual(len(corners), 3)
+        np.testing.assert_allclose(corners, [[1.0, 1.0], [8.0, 2.0], [3.0, 7.0]], atol=0.1)
+        # Saved with the repeat, it comes back without.
+        repeated = {"type": "polygon", "points": [*corners, corners[-1]]}
+        viewer.set_selection_geometry(repeated)
+        np.testing.assert_allclose(viewer.selection_geometry()["points"], corners)
+
+    def test_shift_drag_on_an_angle_cursor_moves_it_and_draws_no_roi(self) -> None:
+        _item_id, display = self._marquee_test_display("shift-angle")
+        viewer = display.viewer
+        viewport = viewer.viewport()
+        left, shift = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier
+        self.addCleanup(QTest.keyRelease, viewport, Qt.Key.Key_Shift)
+
+        def point(x: float, y: float) -> QPoint:
+            return viewer.mapFromScene(viewer.plot.vb.mapViewToScene(QPointF(x, y)))
+
+        self.window.processing.btn_measure_angle.setChecked(True)
+        self.app.processEvents()
+        # pyqtgraph skips moves that come fast after one another.
+        limit = pg.getConfigOption("mouseRateLimit")
+        self.addCleanup(pg.setConfigOption, "mouseRateLimit", limit)
+        pg.setConfigOption("mouseRateLimit", 0)
+
+        def shift_drag(start: QPoint, end: QPoint) -> None:
+            QTest.mouseMove(viewport, start)
+            self.app.processEvents()
+            QTest.mousePress(viewport, left, shift, start)
+            for step in range(1, 6):
+                QTest.mouseMove(viewport, start + (end - start) * step / 5)
+                self.app.processEvents()
+            QTest.mouseRelease(viewport, left, shift, end)
+            self.app.processEvents()
+
+        x, y = viewer.measurement_points()[2]  # the third cursor, the corner
+        shift_drag(point(x, y), point(x + 1.0, y + 1.5))
+        self.assertFalse(viewer.has_roi())
+        np.testing.assert_allclose(viewer.measurement_points()[2], [x + 1.0, y + 1.5], atol=0.15)
+        # Beside the cursors an ROI is drawn, on this image of 10 × 10 too.
+        shift_drag(point(0.5, 0.5), point(2.0, 3.0))
+        np.testing.assert_allclose(viewer.get_roi_bounds(), [0.5, 0.5, 1.5, 2.5], atol=0.1)
+
     def test_shift_drag_draws_roi_and_shift_click_outside_removes_any_roi(
         self,
     ) -> None:

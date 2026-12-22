@@ -88,7 +88,9 @@ Save the result
    The class of each pixel as a dataset, ``<maps>_classes``: 0 none, 1 the
    first map, 2 the second, 4 the third, and their sums for overlaps (3 the
    first two, 7 all three); no value where a map had none. The image window
-   shows it in the class colors, with its levels locked.
+   shows it in the class colors, with its levels locked. **RGB composite…**
+   opens it with the maps it was made of; the window names a map that is no
+   longer in the experiment.
 ``Save class mask``
    One class as a mask, ``<maps>_mask_<class>``: 1 in the class, 0
    elsewhere. Use it as an "Only where" map or in **Calculate**.

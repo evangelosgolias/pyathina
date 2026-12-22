@@ -32,6 +32,7 @@ from pyathina.colormaps import twilight_shifted
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.project_io import save_experiment_hdf5
+from pyathina.theme import DARK, LIGHT, apply_appearance
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -434,6 +435,21 @@ class WindowTests(MainWindowTestCase):
         series = histogram.series_windows[-1]
         self.assertEqual([angles(counted) for _, counted in series.entries], [[22.5], [62.5], [102.5]])
 
+    def test_the_labels_follow_the_appearance(self) -> None:
+        self.addCleanup(apply_appearance, "system")
+        apply_appearance("light")
+        histogram = self.open_histogram()
+        histogram.show_layer_series()
+        series = histogram.series_windows[-1]
+        size = series.size()
+        apply_appearance("dark")
+        self.settle()
+        for canvas in (histogram.canvas, *series.canvases):
+            texts = [text.textItem.toHtml() for text in canvas._texts]
+            self.assertTrue(any(DARK.plot_fg.lower() in text for text in texts))
+            self.assertFalse(any(f"color:{LIGHT.plot_fg}" in text for text in texts))
+        self.assertEqual(series.size(), size)
+
     def test_dataset_series_needs_two_selected(self) -> None:
         histogram = self.open_histogram()
         with patch.object(
@@ -471,6 +487,34 @@ class WindowTests(MainWindowTestCase):
         ), patch.object(QMessageBox, "information") as told:
             histogram.show_dataset_series()
         self.assertIn("4D datasets are left out", told.call_args.args[2])
+
+    def test_dataset_series_reads_each_map_in_its_own_unit(self) -> None:
+        # Three maps that all point to 32°: in degrees, in radians, and in
+        # radians without units (read in the window's unit: 0.56°).
+        def add(name: str, value: float, units: str) -> str:
+            stack = ImageStack(np.full((1, 30, 40), value), name=name)
+            stack.data_array.attrs["units"] = units
+            return self.window.add_stack_to_experiment(stack)
+
+        ids = [
+            add("degrees", 32.0, "deg"),
+            add("radians", np.radians(32.0), "Rad"),
+            add("bare", np.radians(32.0), ""),
+        ]
+        histogram = self.open_histogram()
+
+        def bins() -> list[float]:
+            with patch.object(self.window.workspace, "selected_item_ids", return_value=ids):
+                histogram.show_dataset_series()
+            entries = histogram.series_windows[-1].entries
+            return [float(counted.centers[np.argmax(counted.counts)]) for _, counted in entries]
+
+        self.assertEqual(histogram.unit, "degrees")  # the image in front: deg
+        self.assertEqual(bins(), [32.5, 32.5, 2.5])
+        # Angles in, changed by hand, is for the maps labelled as the image:
+        # 32 rad = 1833.46° = 10 × 180° + 33.46°.
+        histogram.cmb_unit.setCurrentIndex(histogram.cmb_unit.findData("radians"))
+        self.assertEqual(bins(), [32.5, 32.5, 32.5])
 
     def test_save_as_profile_and_csv(self) -> None:
         histogram = self.open_histogram()

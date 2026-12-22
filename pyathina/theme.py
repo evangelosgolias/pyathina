@@ -227,6 +227,7 @@ def refresh_theme(app=None) -> None:
     app = app or QApplication.instance()
     if app is None:
         return
+    own_looks = []
     for widget in app.allWidgets():
         try:
             role = widget.property(ROLE_PROPERTY)
@@ -247,13 +248,16 @@ def refresh_theme(app=None) -> None:
                 set_button_role(widget, str(role), **style)
         if isinstance(widget, pg.GraphicsView):
             apply_plot_theme(widget)
-        # A widget with colours of its own (curves, a hint) re-makes them.
         refresh_look = getattr(widget, "refresh_look", None)
         if callable(refresh_look):
-            try:
-                refresh_look()
-            except RuntimeError:  # deleted C++ object
-                continue
+            own_looks.append(refresh_look)
+    # A widget with colours of its own (curves, a hint) re-makes them, once
+    # its plots have the theme's: an axis in the colour of its curve lost it.
+    for refresh_look in own_looks:
+        try:
+            refresh_look()
+        except RuntimeError:  # deleted C++ object
+            continue
     from pyathina.icons import refresh_icons
 
     refresh_icons(app)
@@ -273,6 +277,8 @@ def apply_plot_theme(view) -> None:
             label = getattr(item, "label", None)
             if label is not None:
                 label.setDefaultTextColor(pg.mkColor(_current.plot_fg))
+        elif isinstance(item, pg.LabelItem) and item.text and item.opts.get("color") is None:
+            item.setText(item.text)  # a legend's names: written in the text colour
 
 
 # ---------------------------------------------------------------- buttons

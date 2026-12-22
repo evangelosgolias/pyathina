@@ -27,6 +27,7 @@ from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.stxm import OD_KIND, STXM_METADATA_KEY
 from pyathina.stxm_fit import REFERENCE_FIT_KIND
 from pyathina.stxm_fit_window import guess_kind, in_stack_units
+from pyathina.theme import DARK, apply_appearance
 from tests.main_window_case import MainWindowTestCase
 from tests.test_dataset_drops import drop
 
@@ -125,6 +126,21 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         viewer.set_rectangle_roi(rect)
         self.app.processEvents()
         return np.asarray(viewer.selection_mask(), dtype=bool)
+
+    def test_the_try_follows_the_appearance_at_its_zoom(self) -> None:
+        self.addCleanup(apply_appearance, "system")
+        apply_appearance("light")
+        window = self.open_with_references()
+        self.draw_roi(QRectF(1, 1, 5, 5))
+        window.refresh_try()
+        plot = window.plot_widget.getPlotItem()
+        plot.setXRange(705.0, 712.0, padding=0)
+        plot.setYRange(0.0, 0.1, padding=0)
+        apply_appearance("dark")
+        points, fit = plot.listDataItems()[0], plot.listDataItems()[-1]
+        self.assertEqual(points.scatter.opts["brush"].color().name(), DARK.plot_fg.lower())
+        self.assertEqual(fit.opts["pen"].color().name(), DARK.plot_fg.lower())
+        np.testing.assert_allclose(plot.viewRange(), [[705.0, 712.0], [0.0, 0.1]])
 
     def test_a_hidden_line_is_no_roi(self) -> None:
         """A line kept to be shown again (Line ROI unticked, its plane

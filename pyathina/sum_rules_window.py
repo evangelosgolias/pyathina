@@ -512,9 +512,7 @@ class SumRulesWindow(QMainWindow):
         foreground = tokens().plot_fg
 
         self.plot_xas = self._plot("XAS (edge step = 1)")
-        background = QColor(tokens().plot_bg)
-        background.setAlpha(225)
-        self.plot_xas.addLegend(offset=(-12, 8), brush=pg.mkBrush(background))
+        self.plot_xas.addLegend(offset=(-12, 8), brush=self._legend_brush())
         self.curve_w1 = self.plot_xas.plot([], [], pen=pg.mkPen(PLUS_COLOR, width=1.2), name="w1 (μ+)")
         self.curve_w2 = self.plot_xas.plot([], [], pen=pg.mkPen(MINUS_COLOR, width=1.2), name="w2 (μ−)")
         self.curve_mean = self.plot_xas.plot(
@@ -625,6 +623,23 @@ class SumRulesWindow(QMainWindow):
         self.lbl_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         side.addWidget(self.lbl_summary)
         return side
+
+    def refresh_look(self) -> None:
+        """Colours of the current appearance (light or dark), and the
+        integrals' own colour on their axes."""
+        for curve in (self.curve_mean, self.curve_xmcd):
+            curve.setPen(pg.mkPen(tokens().plot_fg, width=2))
+        self.plot_xas.getPlotItem().legend.setBrush(self._legend_brush())
+        for plot in (self.plot_xas, self.plot_xmcd):
+            axis = plot.getAxis("right")
+            axis.setPen(pg.mkPen(INTEGRAL_COLOR))
+            axis.setTextPen(pg.mkPen(INTEGRAL_COLOR))
+
+    @staticmethod
+    def _legend_brush():
+        background = QColor(tokens().plot_bg)
+        background.setAlpha(225)
+        return pg.mkBrush(background)
 
     # ---------------------------------------------------------- preferences
     def _load_preferences(self) -> None:

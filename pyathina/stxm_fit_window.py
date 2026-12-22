@@ -858,6 +858,13 @@ class ReferenceFitWindow(QMainWindow):
     def schedule_try(self, *_args) -> None:
         self._timer.start()
 
+    def refresh_look(self) -> None:
+        """The try in the colours of the current appearance, at its zoom."""
+        view = self.plot_widget.getPlotItem().getViewBox()
+        zoom = view.getState()
+        self.refresh_try()
+        view.setState(zoom)
+
     def refresh_try(self) -> None:
         """Draw the ROI's OD, each reference's part and the fit (or, with
         no ROI, the references themselves)."""

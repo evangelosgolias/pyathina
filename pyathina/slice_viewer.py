@@ -24,7 +24,7 @@ import pyqtgraph as pg
 import pyqtgraph.exporters
 import xarray as xr
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PyQt6.QtGui import QBrush, QColor, QIcon, QImage, QImageWriter, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -1832,7 +1832,7 @@ class SliceViewerWindow(QMainWindow):
         if not directory.is_dir():
             directory = Path.home()
         name = "".join("_" if character in '\\/:*?"<>|' else character for character in self.name).strip() or "slices"
-        path, _filter = QFileDialog.getSaveFileName(
+        path, chosen = QFileDialog.getSaveFileName(
             self, "Export graphics", str(directory / f"{name}_slices.png"),
             "PNG (*.png);;TIFF (*.tif *.tiff);;JPEG (*.jpg *.jpeg)",
         )
@@ -1840,8 +1840,10 @@ class SliceViewerWindow(QMainWindow):
             return False
         destination = Path(path)
         asked = destination
-        if not destination.suffix:
-            destination = destination.with_name(destination.name + ".png")
+        if destination.suffix.lower().lstrip(".").encode() not in QImageWriter.supportedImageFormats():
+            # No ending, or a dot in the name (my.scan): the type chosen.
+            ending = next((end for end in (".tif", ".jpg") if f"*{end}" in chosen), ".png")
+            destination = destination.with_name(destination.name + ending)
         # Never onto a file the data came from (the raw stack was replaced
         # by a picture of the views), and another only on a yes.
         if not may_export_to(self, destination, self.source_files(), asked=asked):

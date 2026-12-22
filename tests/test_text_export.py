@@ -85,6 +85,37 @@ class TextExportTests(unittest.TestCase):
             with Image.open(gif_path) as gif:
                 self.assertEqual(gif.n_frames, 3)
 
+    def test_pictures_show_axes_from_high_to_low_as_the_window(self) -> None:
+        # Stored first: y = 2 and x = 3, which the window shows at the
+        # bottom right: the brightest pixel last, half as bright beside it.
+        values = np.zeros((2, 3, 4))
+        values[:, 0, :2] = [10.0, 5.0]
+        stack = ImageStack(values, name="turned")
+        stack.data_array.coords["y"] = [2.0, 1.0, 0.0]
+        stack.data_array.coords["x"] = [3.0, 2.0, 1.0, 0.0]
+        shown = np.zeros((3, 4))
+        shown[2, 2:] = [128.0, 255.0]  # 5 of 10 is 127.5, rounded to even
+        item = Experiment().add_stack(stack)
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("PNG", "JPEG", "GIF", "WEBP", "PDF"):
+                path = Path(directory) / f"turned.{name.lower()}"
+                export_image_item(item, path, format_name=name, scope="stack")
+                sidecar = json.loads(Path(f"{path}.metadata.json").read_text(encoding="utf-8"))
+                self.assertEqual(sidecar["coordinates"]["y"]["values"], [0.0, 1.0, 2.0])
+                self.assertEqual(sidecar["coordinates"]["x"]["values"], [0.0, 1.0, 2.0, 3.0])
+                if name == "PDF":  # Pillow writes PDF files and reads none
+                    continue
+                with Image.open(path) as image:
+                    for frame in range(getattr(image, "n_frames", 1)):
+                        image.seek(frame)
+                        pixels = np.asarray(image.convert("L"), dtype=float)
+                        # JPEG and WebP are not exact.
+                        tolerance = 0.0 if name in {"PNG", "GIF"} else 40.0
+                        np.testing.assert_allclose(pixels, shown, atol=tolerance, err_msg=name)
+            tiff = Path(directory) / "turned.tiff"
+            export_image_item(item, tiff, format_name="TIFF", scope="stack")
+            np.testing.assert_array_equal(tifffile.imread(tiff), values)
+
     def test_exports_lossless_tiff_stack_with_metadata(self) -> None:
         original = np.arange(
             2 * 2 * 3,

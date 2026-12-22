@@ -219,6 +219,24 @@ def _same_image(stack, layer: int, other, other_layer: int) -> bool:
     )
 
 
+def _same_classes(stack, layer: int, class_map, bit: int, threshold) -> bool:
+    """Whether layer ``layer`` of ``stack`` is at or above ``threshold``
+    where ``class_map`` says its map ``bit`` is, and nowhere else."""
+    values = np.asarray(stack.along(class_map).data)
+    codes = np.asarray(class_map.data[0], dtype=np.float64)
+    if not 0 <= layer < len(values) or values[layer].shape != codes.shape:
+        return False
+    counted = np.isfinite(codes)  # not where a map had no value
+    values = np.asarray(values[layer][counted], dtype=np.float64)
+    present = (codes[counted].astype(np.int64) >> bit) & 1 == 1
+    try:
+        threshold = float(threshold)
+    except (TypeError, ValueError):
+        return False
+    with np.errstate(invalid="ignore"):
+        return bool(np.isfinite(values).all() and np.array_equal(values >= threshold, present))
+
+
 def _holds_object(mask: np.ndarray) -> bool:
     """Whether pixels of ``mask`` (an image) form an object 3 × 3 pixels
     across or more: a particle, not hot or dead pixels (spread over 2 × 2 at
@@ -544,6 +562,7 @@ class RGBCompositeWindow(QMainWindow):
         self._rgb: np.ndarray | None = None
         self._present: tuple[bool, ...] = (False,) * CHANNELS
         self._shown_names: list[str] = []
+        self._gone_note = ""  # maps a reopened class map no longer finds
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(30)
@@ -902,6 +921,7 @@ class RGBCompositeWindow(QMainWindow):
     ) -> None:
         """A row shows another map (or layer): its levels and threshold
         start again from that image."""
+        self._gone_note = ""
         row = self.rows[index]
         item_id = self.channel_ids()[index]
         item = self._item_for(item_id) if item_id else None
@@ -1042,7 +1062,7 @@ class RGBCompositeWindow(QMainWindow):
         if not any(present):
             self.image_item.clear()
             self._fill_table(None, names)
-            self._show_error("")
+            self._show_error(self._gone_note)
             self.lbl_status.setText("Pick up to three maps of one area.")
             self._update_buttons()
             return
@@ -1062,7 +1082,7 @@ class RGBCompositeWindow(QMainWindow):
             self.lbl_status.setText("")
             self._update_buttons()
             return
-        self._show_error("")
+        self._show_error(self._gone_note)
         images = [channel[2] if channel is not None else None for channel in channels]
         first = next(channel for channel in channels if channel is not None)
         stack = first[0].stack
@@ -1333,7 +1353,7 @@ class RGBCompositeWindow(QMainWindow):
             return False
         channels = record.get("channels") if isinstance(record.get("channels"), list) else []
         own_layers = COMPOSITE_METADATA_KEY in attrs and stack.n_images >= len(channels[:CHANNELS])
-        ids, layers = [], []
+        ids, layers, gone = [], [], []
         for index, entry in enumerate(channels[:CHANNELS]):
             entry = entry if isinstance(entry, dict) else {}
             item_id = str(entry.get("item_id") or "")
@@ -1343,7 +1363,9 @@ class RGBCompositeWindow(QMainWindow):
                 # Opened from a file: find the map by its name. Another
                 # dataset can have that name (run2/Fe for the deleted
                 # run1/Fe): a composite that holds its maps takes only one
-                # with the values it was made of.
+                # with the values it was made of, a class map (it holds no
+                # maps) only one that gives its classes.
+                path = str(entry.get("data_browser_path") or "")
                 named = [candidate for candidate in self._candidates() if name and candidate.name == name]
                 if own_layers:
                     named = [
@@ -1351,19 +1373,29 @@ class RGBCompositeWindow(QMainWindow):
                         for candidate in named
                         if _same_image(candidate.stack, layer, stack, index)
                     ]
+                elif CLASS_METADATA_KEY in attrs:
+                    named = [
+                        candidate
+                        for candidate in named
+                        if _same_classes(candidate.stack, layer, stack, index, entry.get("threshold"))
+                    ]
                 else:
-                    path = str(entry.get("data_browser_path") or "")
-                    named.sort(key=lambda candidate: str(self._item_path(candidate)) != path)
+                    named = [candidate for candidate in named if str(self._item_path(candidate)) == path]
+                named.sort(key=lambda candidate: str(self._item_path(candidate)) != path)
                 match = named[0] if named else None
                 item_id = str(match.item_id) if match is not None else ""
                 if not item_id and name and own_layers:
                     # The map is gone: the composite holds it as a layer.
                     item_id, layer = str(item.item_id), index
+                elif not item_id and name:
+                    gone.append(path or name)
             ids.append(item_id)
             layers.append(layer)
         self.set_palette(str(record.get("palette", "rgb")))
         self.set_mode(str(record.get("mode", "rgb")))
         self.set_channels(ids, layers)
+        if gone:
+            self._gone_note = "Not found in the experiment: " + ", ".join(gone) + "."
         for index, entry in enumerate(channels[:CHANNELS]):
             if not isinstance(entry, dict):
                 continue

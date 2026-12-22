@@ -185,7 +185,7 @@ class HistogramLevelControls(QObject):
             )
             edit.setToolTip(tooltip)
             edit.hide()
-            edit.editingFinished.connect(self.apply_fields)
+            edit.editingFinished.connect(self._fields_left)
         for histogram in self.histograms:
             histogram.sigLevelsChanged.connect(
                 lambda *_args, hist=histogram: self.update_fields(hist)
@@ -242,6 +242,12 @@ class HistogramLevelControls(QObject):
             self.edit_high.setCursorPosition(0)
         finally:
             self._syncing = False
+
+    def _fields_left(self) -> None:
+        # Also when only left: levels that were not typed stay as they are,
+        # automatic where they were.
+        if self.edit_low.isModified() or self.edit_high.isModified():
+            self.apply_fields()
 
     def apply_fields(self) -> None:
         if self._syncing:
@@ -1961,11 +1967,13 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def _measurement_target_at_scene_position(self, scene_pos) -> bool:
         """Return True only when the pointer is on a live measure target."""
-        for target in self.measurement_targets[:2]:
+        for target in self.measurement_targets:
             if not target.isVisible():
                 continue
-            local_pos = target.mapFromScene(scene_pos)
-            if target.boundingRect().adjusted(-4, -4, 4, 4).contains(local_pos):
+            # 4 pixels around it: in the image's units (µm, say) they
+            # reached over the whole image, and no ROI could be drawn.
+            shown = target.mapRectToScene(target.boundingRect())
+            if shown.adjusted(-4, -4, 4, 4).contains(scene_pos):
                 return True
         return False
 
@@ -2785,10 +2793,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                     and event.button() == Qt.MouseButton.LeftButton
                     and self._draw_mode == "polygon"
                 ):
-                    scene_pos = self.mapToScene(event.position().toPoint())
-                    point = self._scene_pos_to_image_point(scene_pos, clip=True)
-                    if point is not None:
-                        self._polygon_points.append(point)
+                    # Its first press added the corner. (A second one there
+                    # stayed behind when the corner was dragged.)
                     self._finish_polygon_selection()
                     return True
                 if (
@@ -2859,7 +2865,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
                 scene_pos = self.mapToScene(event.position().toPoint())
                 if self._measurement_target_at_scene_position(scene_pos):
                     # Let the TargetItem own this drag. The paired-target
-                    # handler moves both cursors while Shift is held.
+                    # handler moves both main cursors while Shift is held.
                     return False
                 start = self._scene_pos_to_image_point(scene_pos, clip=True)
                 if start is None:
@@ -3000,6 +3006,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.polygon_preview.show()
 
     def _finish_polygon_selection(self) -> None:
+        # Without repeats (a second click on the same place).
+        self._polygon_points = [
+            point for point, before in zip(self._polygon_points, [None, *self._polygon_points])
+            if before is None or (point.x(), point.y()) != (before.x(), before.y())
+        ]
         if len(self._polygon_points) < 3:
             return
         if self.polygon_roi is not None:

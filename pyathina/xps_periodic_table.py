@@ -751,7 +751,6 @@ class XPSPeriodicTableWindow(QMainWindow):
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         self.cross_section_plot = pg.PlotWidget()
         self.cross_section_plot.setMinimumHeight(145)
-        self.cross_section_plot.setBackground("w")
         self.cross_section_plot.showGrid(x=True, y=True, alpha=0.28)
         self.cross_section_plot.setLogMode(x=False, y=True)
         self.cross_section_plot.setLabel("bottom", "Photon energy (eV)")
@@ -759,13 +758,9 @@ class XPSPeriodicTableWindow(QMainWindow):
         plot_item = self.cross_section_plot.getPlotItem()
         plot_item.showAxis("top")
         plot_item.showAxis("right")
-        axis_pen = pg.mkPen("#111111", width=2)
-        for axis_name in ("left", "bottom", "right", "top"):
-            axis = plot_item.getAxis(axis_name)
-            axis.setPen(axis_pen)
-            axis.setTextPen("#111111")
-            if axis_name in {"right", "top"}:
-                axis.setStyle(showValues=False)
+        for axis_name in ("right", "top"):
+            plot_item.getAxis(axis_name).setStyle(showValues=False)
+        self.refresh_look()
         self._cross_section_items = []
         self._cross_section_data_bounds: tuple[float, float, float, float] | None = None
         self.crosshair_v = pg.InfiniteLine(
@@ -878,6 +873,15 @@ class XPSPeriodicTableWindow(QMainWindow):
                     item.setBackground(QColor("#eeeeee"))
                 self.table.setItem(row, column, item)
         self._update_cross_section_plot()
+
+    def refresh_look(self) -> None:
+        """The cross sections are drawn black on white in any appearance."""
+        self.cross_section_plot.setBackground("w")
+        axis_pen = pg.mkPen("#111111", width=2)
+        for axis_name in ("left", "bottom", "right", "top"):
+            axis = self.cross_section_plot.getPlotItem().getAxis(axis_name)
+            axis.setPen(axis_pen)
+            axis.setTextPen("#111111")
 
     def _update_cross_section_plot(self) -> None:
         for item in self._cross_section_items:

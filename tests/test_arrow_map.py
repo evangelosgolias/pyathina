@@ -534,6 +534,46 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertEqual((self.display.arrow_map_settings["grid_x"], self.display.arrow_map_settings["grid_y"]), (4, 0))
         self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (4, 0))
 
+    def test_grid_offsets_count_from_the_corner_shown_on_axes_from_high_to_low(self) -> None:
+        # 43 columns and 32 rows, both stored from high to low: the first
+        # pixel stored is at the bottom right of the window.
+        stack = ImageStack(np.full((1, 32, 43), 30.0), name="turned")
+        stack.data_array.attrs["units"] = "deg"
+        stack.data_array.coords["x"] = np.arange(43.0)[::-1]
+        stack.data_array.coords["y"] = np.arange(32.0)[::-1]
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.window.open_arrow_map_dialog()
+        dialog = self.window._arrow_map_dialogs[self.window._display_key_for_window(display)]
+        dialog.spin_block.setValue(10)
+        dialog.spin_grid_x.setValue(2)
+        dialog.spin_grid_y.setValue(0)
+
+        def edges() -> tuple:
+            # x rises to the right and y downwards: (left, right, top, bottom)
+            blocks = self.window._arrow_map_field(display, dialog.settings())
+            x, y = blocks.x_edges, blocks.y_edges
+            return float(x.min()), float(x.max()), float(y.min()), float(y.max())
+
+        # The image goes from -0.5 to 42.5 and to 31.5.
+        self.assertEqual(edges(), (1.5, 41.5, -0.5, 29.5))
+        self.assertIn("Off the grid: left 2, right 1, bottom 2 px.", dialog.lbl_status.text())
+        # The settings keep the offset from the first pixel stored (x = 42,
+        # y = 31), as arrow maps saved before did: they draw as they did.
+        kept = dict(display.arrow_map_settings)
+        self.assertEqual((kept["grid_x"], kept["grid_y"]), (1, 2))
+        old = dict(kept, grid_x=3, grid_y=0)
+        self.window._apply_arrow_map(display, ArrowMapSettings.from_dict(old))
+        self.assertEqual(edges(), (-0.5, 39.5, 1.5, 31.5))
+        self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (0, 2))
+        self.assertIn("Off the grid: right 3, top 2 px.", dialog.lbl_status.text())
+        # Centre: 1 and 2 of the 3 columns left over, 1 and 1 of the 2 rows.
+        dialog.btn_grid_centre.click()
+        self.assertEqual(edges(), (1.5, 41.5, 0.5, 30.5))
+        self.assertEqual((dialog.spin_grid_x.value(), dialog.spin_grid_y.value()), (2, 1))
+
     def _picture(self) -> np.ndarray:
         """The plot of the image window as painted now (RGB), once the
         contrast that follows the view (30 ms after it changes) has been

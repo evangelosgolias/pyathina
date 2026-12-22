@@ -403,6 +403,47 @@ class CompositeTests(MainWindowTestCase):
         self.assertEqual((item.item_id, layer), (saved.item_id, 0))
         np.testing.assert_array_equal(composite.composite_rgb(), shown)
 
+    def test_a_class_map_takes_no_namesake_of_a_map_that_is_gone(self) -> None:
+        window = self.window
+        window._suppress_close_save_prompt = True
+
+        def step(name: str, count: int) -> ImageStack:  # 9 in the first columns, else 1
+            row = np.where(np.arange(30) < count, 9.0, 1.0)
+            return ImageStack(np.tile(row, (1, 20, 1)), name=name)
+
+        run1, run2 = (window.experiment.create_folder(name) for name in ("run1", "run2"))
+        iron = window.add_stack_to_experiment(step("Fe", 10), run1.folder_id)
+        cobalt = window.add_stack_to_experiment(step("Co", 20), run1.folder_id)
+        window.add_stack_to_experiment(step("Fe", 25), run2.folder_id)
+        window.show_rgb_composite([iron, cobalt])
+        composite = window.rgb_composite_window
+        for index in (0, 1):
+            composite.set_threshold(index, 5.0)
+        saved = composite.save_class_map()
+
+        # Renamed and moved, a map is still found by its id.
+        window.experiment.rename_item(iron, "iron")
+        window.experiment.move_item(iron, run2.folder_id)
+        window.show_rgb_composite([saved.item_id])
+        self.assertEqual(composite.channel_ids(), [iron, cobalt, ""])
+        self.assertTrue(composite.lbl_error.isHidden())
+
+        window.experiment.remove(iron)
+        window._refresh_browser()
+        window.show_rgb_composite([saved.item_id])
+        QApplication.processEvents()
+        self.assertEqual(composite.channel_ids(), ["", cobalt, ""])
+        composite.refresh()  # as when the window comes to the front
+        self.assertIn("run1/Fe", composite.lbl_error.text())
+        self.assertFalse(composite.lbl_error.isHidden())
+
+        # Added again, in another folder: it gives the classes, so it is it.
+        again = window.add_stack_to_experiment(step("Fe", 10))
+        window.show_rgb_composite([saved.item_id])
+        self.assertEqual(composite.channel_ids(), [again, cobalt, ""])
+        self.assertTrue(composite.lbl_error.isHidden())
+        np.testing.assert_array_equal(composite.class_codes()[0, [5, 15, 25]], [3, 2, 0])
+
     def test_a_map_of_float64_added_again_is_found_by_its_name(self) -> None:
         # The composite keeps its maps as float32: compared as float64 no
         # map of float64 was ever the same.

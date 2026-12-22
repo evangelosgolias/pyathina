@@ -273,6 +273,26 @@ class ComplexWindowTests(MainWindowTestCase):
         action = next(a for a in menu.actions() if a.text() == "Extract to dataset…")
         self.assertTrue(action.isVisible())
 
+    def test_thumbnail_shows_axes_from_high_to_low_as_the_window(self) -> None:
+        from pyathina.browser_items import stack_thumbnail
+
+        values = np.zeros((1, 3, 4))
+        values[0, 0, 0] = 1.0
+        stack = ImageStack(values, name="turned")
+        for x, y, bright in (
+            ([0, 1, 2, 3], [0, 1, 2], (0, 0)),  # (column, row) from the top left
+            ([3, 2, 1, 0], [0, 1, 2], (3, 0)),
+            ([0, 1, 2, 3], [2, 1, 0], (0, 2)),
+        ):
+            stack.data_array.coords["x"] = np.array(x, dtype=float)
+            stack.data_array.coords["y"] = np.array(y, dtype=float)
+            image = stack_thumbnail(stack).toImage()
+            shown = [
+                (column, row) for row in range(3) for column in range(4)
+                if image.pixelColor(column, row).red() > 128
+            ]
+            self.assertEqual(shown, [bright])
+
     def test_thumbnail_and_details_of_complex_data(self) -> None:
         workspace = self.window.workspace
         self.assertTrue(workspace.show_dataset(self.item_id))

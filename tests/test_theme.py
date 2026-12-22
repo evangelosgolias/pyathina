@@ -10,6 +10,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+import xarray as xr
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QToolButton
 
 from pyathina.models import ImageStack
@@ -30,6 +31,7 @@ from pyathina.theme import (
     tokens,
     widget_role,
 )
+from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
 OLD_SIGNAL_COLOURS = ("#c62828", "#2e7d32", "#1976d2", "#1565c0", "#fbc02d")
@@ -155,6 +157,29 @@ class AppearanceTests(unittest.TestCase):
             LIGHT.plot_bg.casefold(),
         )
 
+    def test_axes_with_a_colour_of_their_own_keep_it(self) -> None:
+        """The switch gave every axis the text colour, the integrals' too,
+        and turned the photoemission database's white graph dark."""
+        from pyathina.sum_rules_window import INTEGRAL_COLOR, SumRulesWindow
+        from pyathina.xps_periodic_table import XPSPeriodicTableWindow
+
+        apply_appearance("light")
+        window, table = SumRulesWindow(), XPSPeriodicTableWindow()
+        for widget in (window, table):
+            self.addCleanup(dispose, widget)
+        apply_appearance("dark")
+        for curve in (window.curve_mean, window.curve_xmcd):
+            self.assertEqual(curve.opts["pen"].color().name(), DARK.plot_fg.lower())
+        axis = window.plot_xas.getAxis("right")
+        self.assertEqual(axis.pen().color().name(), INTEGRAL_COLOR)
+        self.assertEqual(axis.textPen().color().name(), INTEGRAL_COLOR)
+        legend = window.plot_xas.getPlotItem().legend
+        self.assertEqual(legend.opts["brush"].color().name(), DARK.plot_bg.lower())
+        self.assertIn(DARK.plot_fg.lower().lstrip("#"), legend.items[2][1].item.toHtml())
+        plot = table.cross_section_plot
+        self.assertEqual(plot.backgroundBrush().color().name(), "#ffffff")
+        self.assertEqual(plot.getAxis("left").pen().color().name(), "#111111")
+
     def test_drawing_tools_follow_the_appearance(self) -> None:
         from PyQt6.QtWidgets import QFrame
 
@@ -201,6 +226,53 @@ class AppearanceTests(unittest.TestCase):
             '{"appearance": "purple"}',
         )
         self.assertEqual(Preferences.load(settings).appearance, "system")
+
+
+class OpenGraphTests(MainWindowTestCase):
+    def test_the_curves_of_open_graphs_follow_the_appearance(self) -> None:
+        """Black data stayed black when the plots turned dark."""
+        self.addCleanup(apply_appearance, "system")
+        apply_appearance("light")
+        window = self.window
+        window._suppress_close_save_prompt = True
+        energies = np.linspace(700.0, 710.0, 60)
+        items = [
+            window.experiment.add_profile(
+                xr.DataArray(
+                    np.exp(-((energies - 705.0) ** 2)), dims=("energy",), coords={"energy": energies}
+                ),
+                name=name,
+                kind="z profile",
+                parent_id=window.experiment.root_folder_id,
+            )
+            for name in ("black", "blue")
+        ]
+        window._refresh_browser()
+        black, blue = (window.display_saved_profile(item) for item in items)
+        blue._profile_graph_set_target_color("main", "#2244cc")
+        window._set_1d_operations_target(black)
+        window.open_peak_fit(black, "saved")
+        fit = window.peak_fit_windows[-1]
+        for plot in (black.plot_widget, fit.plot):
+            plot.setXRange(703.0, 706.0, padding=0)
+
+        def colours() -> list[str]:
+            brushes = [item.scatter.opts["brush"] for item in (fit.data_item, fit.residual_item)]
+            return [
+                *(shown.curve.opts["pen"].color().name() for shown in (black, blue)),
+                *(brush.color().name() for brush in brushes),
+            ]
+
+        state = black.profile_curve_style_state()
+        self.assertEqual(colours(), ["#000000", "#2244cc", "#000000", "#000000"])
+        for theme, name in ((DARK, "dark"), (LIGHT, "light")):
+            apply_appearance(name)
+            text = theme.plot_fg.lower()
+            self.assertEqual(colours(), [text, "#2244cc", text, text])
+        self.assertEqual(black.profile_curve_style_state(), state)
+        self.assertFalse(fit.can_undo())
+        for plot in (black.plot_widget, fit.plot):
+            np.testing.assert_allclose(plot.viewRange()[0], [703.0, 706.0])
 
 
 class IconTests(unittest.TestCase):
