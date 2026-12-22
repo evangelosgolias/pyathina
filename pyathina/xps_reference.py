@@ -133,7 +133,7 @@ CORE_LEVEL_OVERRIDES: Mapping[tuple[str, str], CoreLevelOverride] = {
     # against the vacuum level, 7–11 eV above the Fermi-level energies of
     # solids used here; the rare gases are seen in solids implanted (argon
     # from sputter cleaning). Their lines without a measured solid value
-    # (Ne 2s/2p, Ar 1s/3s/3p, Kr 4s/4p, Xe 4p/5s/5p, the deep levels) are
+    # (Ne 2s/2p, Ar 1s/3s/3p, Kr 4s/4p, Xe 5s/5p, the deep levels) are
     # still the gas values. Cl 2p (200 eV) is already a solid's value.
     ("N", "1s"): CoreLevelOverride(
         element="N",
@@ -141,7 +141,7 @@ CORE_LEVEL_OVERRIDES: Mapping[tuple[str, str], CoreLevelOverride] = {
         value_ev=399.0,
         supersedes_ev=409.9,
         source_key="thermo_xps",
-        note="Solid-state value (Thermo XPS table: N 1s 399 eV; nitrides 396.5–397, organic N ~400); XDB 409.9 eV is N2 gas, vacuum level.",
+        note="Solid-state value (Thermo Fisher XPS elements poster: N 1s 399 eV; nitrides 396.5–397, organic N ~400); XDB 409.9 eV is N2 gas, vacuum level.",
     ),
     ("N", "2s"): CoreLevelOverride(
         element="N",
@@ -157,7 +157,7 @@ CORE_LEVEL_OVERRIDES: Mapping[tuple[str, str], CoreLevelOverride] = {
         value_ev=686.0,
         supersedes_ev=696.7,
         source_key="thermo_xps",
-        note="Solid-state value (Thermo XPS table: F 1s 686 eV; metal fluorides 684–685.5, organic F 688–689); XDB 696.7 eV is F2 gas, vacuum level.",
+        note="Solid-state value (Thermo Fisher XPS elements poster: F 1s 686 eV; metal fluorides 684–685.5, organic F 688–689); XDB 696.7 eV is F2 gas, vacuum level.",
     ),
     ("Ne", "1s"): CoreLevelOverride(
         element="Ne",
@@ -255,6 +255,22 @@ CORE_LEVEL_OVERRIDES: Mapping[tuple[str, str], CoreLevelOverride] = {
         source_key="xpsdatabase",
         note="Xe implanted in graphite (xpsdatabase.com: 682.13 eV); XDB 689.0 eV is the gas, vacuum level.",
     ),
+    ("Xe", "4p3/2"): CoreLevelOverride(
+        element="Xe",
+        orbital="4p3/2",
+        value_ev=139.7,
+        supersedes_ev=145.5,
+        source_key="nist_srd20",
+        note="Xe implanted in Ag (NIST SRD 20: 139.70 eV; xpsdatabase.com: Xe 4p 139 eV); XDB 145.5 eV is the gas, vacuum level.",
+    ),
+    ("Xe", "4p1/2"): CoreLevelOverride(
+        element="Xe",
+        orbital="4p1/2",
+        value_ev=140.9,
+        supersedes_ev=146.7,
+        source_key="nist_srd20",
+        note="Xe implanted: 4p3/2 139.7 eV + the table's splitting 1.2 eV (moved with its partner); XDB 146.7 eV is the gas, vacuum level.",
+    ),
     ("Xe", "4s"): CoreLevelOverride(
         element="Xe",
         orbital="4s",
@@ -312,7 +328,7 @@ SPIN_ORBIT_SPLITTINGS: Mapping[tuple[str, str], SpinOrbitSplitting] = {
     ("P", "2p"): SpinOrbitSplitting("P", "2p", 0.86, True),
     ("S", "2p"): SpinOrbitSplitting("S", "2p", 1.18, True),
     ("Cl", "2p"): SpinOrbitSplitting("Cl", "2p", 1.6, True),
-    ("Ar", "2p"): SpinOrbitSplitting("Ar", "2p", 2.2, True),
+    ("Ar", "2p"): SpinOrbitSplitting("Ar", "2p", 2.15, True, "NIST SRD 20 implanted Ar 243.93 − 241.79 = 2.14; gas 2.15; Thermo 2.2 (rounded)"),
     ("K", "2p"): SpinOrbitSplitting("K", "2p", 2.8, True, "compounds; metal 2.7"),
     ("Ca", "2p"): SpinOrbitSplitting("Ca", "2p", 3.5, True, "compounds; metal 3.7"),
     ("Sc", "2p"): SpinOrbitSplitting("Sc", "2p", 4.85, False, "metal; Sc2O3 4.3"),
@@ -358,7 +374,7 @@ SPIN_ORBIT_SPLITTINGS: Mapping[tuple[str, str], SpinOrbitSplitting] = {
     ("Ta", "4f"): SpinOrbitSplitting("Ta", "4f", 1.92, True),
     ("W", "4f"): SpinOrbitSplitting("W", "4f", 2.17, True),
     ("Re", "4f"): SpinOrbitSplitting("Re", "4f", 2.42, True),
-    ("Ir", "4f"): SpinOrbitSplitting("Ir", "4f", 2.95, False, "NIST 2.90–3.01, Thermo 3.2: sources disagree"),
+    ("Ir", "4f"): SpinOrbitSplitting("Ir", "4f", 2.95, True, "NIST 2.90–3.01 metal, 2.90 IrO2; Thermo 3.2 the outlier"),
     ("Pt", "4f"): SpinOrbitSplitting("Pt", "4f", 3.33, True),
     ("Au", "4f"): SpinOrbitSplitting("Au", "4f", 3.67, True),
     ("Hg", "4f"): SpinOrbitSplitting("Hg", "4f", 4.05, True),

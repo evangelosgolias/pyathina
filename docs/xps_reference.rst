@@ -124,11 +124,11 @@ values of solids instead, each with its source in :mod:`pyathina.xps_reference`:
    * - N 1s, N 2s
      - 409.9, 37.3 eV
      - 399.0, 19.0 eV
-     - Thermo Fisher XPS table; xpsdatabase.com
+     - Thermo Fisher XPS elements poster; xpsdatabase.com
    * - F 1s
      - 696.7 eV
      - 686.0 eV
-     - Thermo Fisher XPS table (metal fluorides 684–685.5, organic 688–689)
+     - Thermo Fisher XPS elements poster (metal fluorides 684–685.5, organic 688–689)
    * - Ne 1s
      - 870.2 eV
      - 862.3 eV
@@ -141,14 +141,14 @@ values of solids instead, each with its source in :mod:`pyathina.xps_reference`:
      - 93.8, 95.0, 214.4, 222.2 eV
      - 86.85, 88.05, 207.4, 215.2 eV
      - xpsdatabase.com; NIST SRD 20 (Kr in Cu and Ag); 3p1/2 moved with 3p3/2
-   * - Xe 3p, 3d, 4s, 4d
-     - 940.6/1002.1, 676.4/689.0, 213.2, 67.5/69.5 eV
-     - 934/995, 669.5/682.1, 206, 61.4/63.3 eV
-     - xpsdatabase.com (Xe in graphite); NIST SRD 20 (Xe in Ag)
+   * - Xe 3p, 3d, 4s, 4p, 4d
+     - 940.6/1002.1, 676.4/689.0, 213.2, 145.5/146.7, 67.5/69.5 eV
+     - 934/995, 669.5/682.1, 206, 139.7/140.9, 61.4/63.3 eV
+     - xpsdatabase.com (Xe in graphite); NIST SRD 20 (Xe in Ag); 4p1/2 moved with 4p3/2
 
 Rare gases are seen in solids implanted (argon from sputter cleaning); their
 energies depend on the host by about 1 eV. Their other levels (Ne 2s/2p,
-Ar 1s/3s/3p, Kr 4s/4p, Xe 4p/5s/5p and the deep levels) are still the gas
+Ar 1s/3s/3p, Kr 4s/4p, Xe 5s/5p and the deep levels) are still the gas
 values: no measured value of a solid was found. Cl 2p (200 eV) is already a
 solid's value. H 1s and He 1s are not seen in XPS.
 
@@ -160,12 +160,17 @@ one where known: from Thermo Fisher's XPS element pages and the doublet
 separations of NIST SRD 20, which agree within 0.05 eV (the middle of the
 two where they differ by up to 0.1 eV). The differences of the booklet's
 rounded energies were up to 0.45 eV off (Si 2p 0.40 for 0.61 eV, Ag 3d 5.7
-for 6.0, Cl 2p 2.0 for 1.6, Cr 2p 9.7 for 9.25). Ga 3d (0.45), Ge 3d (0.58),
-As 3d (0.69) and Se 3d (0.85), which the booklet gives as one energy, are
-doublets. The splitting is fixed, except where it changes with the chemical
-state: the 2p levels of Sc to Cu (Ti 6.1 eV metal, 5.7 in TiO\ :sub:`2`; Ni
-17.25 metal, 18.0 in NiO), Ce 3d (18.6 eV, oxides) and Ir 4f (2.95 eV; the
-sources differ by 0.3 eV), which start at the value given and are fitted.
+for 6.0, Cl 2p 2.0 for 1.6, Cr 2p 9.7 for 9.25). Ga 3d (0.45) and As 3d
+(0.69), which the booklet gives as one energy, are doublets; Ge 3d (0.58)
+and Se 3d (0.85) replace the booklet's 0.6 and 0.9. Ar 2p is 2.15 eV (NIST,
+implanted argon: 2.14; Thermo's 2.2 is rounded); Ir 4f is 2.95 eV (NIST:
+2.90–3.01 for the metal, 2.90 for IrO\ :sub:`2`; Thermo's 3.2 is the
+outlier). The splitting is fixed, except where it changes with the
+chemical state: the 2p levels of Sc to Cu (Ti 6.1 eV metal, 5.7 in
+TiO\ :sub:`2`; Ni 17.25 metal, 18.0 in NiO) and Ce 3d (18.6 eV, oxides),
+which start at the value given and are fitted. The table lists the
+booklet's energies of the partner lines (Cl 2p1/2 202.0 eV), not the main
+line plus the measured splitting: calibrate on the main line.
 Other doublets keep the booklet's difference, fixed. The booklet's own Na 2p
 and Co 3p components are in the wrong order (by 0.16 and 1.0 eV); they are
 shown as given.

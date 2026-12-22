@@ -23,9 +23,10 @@ Fixed
   rounded energies, fixed in the fit, up to 0.45 eV off: Si 2p 0.40 for
   0.61 eV, Ag 3d 5.7 for 6.0, Cl 2p 2.0 for 1.6, Au 4f 3.6 for 3.67, Cr 2p
   9.7 for 9.25. Measured splittings (Thermo Fisher and NIST, agreeing) are
-  used for 61 doublets; Ga, Ge, As and Se 3d are doublets now. The 2p
-  levels of Sc to Cu, Ce 3d and Ir 4f, whose splitting changes with the
-  chemical state, start at the metal's value and are fitted.
+  used for 61 doublets; Ga and As 3d are doublets now. The 2p levels of
+  Sc to Cu and Ce 3d, whose splitting changes with the chemical state, start
+  at the metal's (Ce: the oxides') value and are fitted.
+  Xe 4p is also at the value of a solid (139.7 eV, was 145.5).
 
 1.42.10 — 22 December 2026
 --------------------------

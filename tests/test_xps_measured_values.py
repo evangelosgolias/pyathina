@@ -29,6 +29,9 @@ class SolidStateEnergiesTests(unittest.TestCase):
             ("Kr", "3d5/2"): 86.85, ("Kr", "3d3/2"): 88.05,
             ("Xe", "3d5/2"): 669.5, ("Xe", "3d3/2"): 682.1,
             ("Xe", "4d5/2"): 61.4, ("Xe", "4d3/2"): 63.3,
+            # NIST SRD 20 (Xe in Ag) and xpsdatabase.com: Xe 4p3/2 139.7,
+            # not the gas's 145.5 between its moved 4s and 4d.
+            ("Xe", "4p3/2"): 139.7, ("Xe", "4p1/2"): 140.9,
             ("O", "1s"): 531.0,
         }
         for (symbol, transition), value in expected.items():
@@ -57,7 +60,9 @@ class SpinOrbitSplittingTests(unittest.TestCase):
             ("Si", "2p"): (0.61, True), ("P", "2p"): (0.86, True), ("Cl", "2p"): (1.6, True),
             ("Ag", "3d"): (6.0, True), ("Au", "4f"): (3.67, True), ("Pt", "4f"): (3.33, True),
             ("Ga", "3d"): (0.45, True), ("As", "3d"): (0.69, True),
-            ("Ti", "2p"): (6.1, False), ("Cr", "2p"): (9.25, False), ("Cu", "2p"): (19.8, False),
+            ("Ir", "4f"): (2.95, True), ("Ti", "2p"): (6.1, False), ("Cr", "2p"): (9.25, False), ("Cu", "2p"): (19.8, False),
+            # Ar 2p: 2.14 implanted (NIST SRD 20), 2.15 in the gas; 2.2 is rounded.
+            ("Ar", "2p"): (2.15, True),
         }
         for (symbol, orbital), (splitting, fixed) in expected.items():
             with self.subTest(line=f"{symbol} {orbital}"):
