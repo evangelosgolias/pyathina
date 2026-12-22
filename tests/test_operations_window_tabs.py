@@ -225,7 +225,7 @@ class OperationsWindowTabsTests(MainWindowTestCase):
         # Operations window closed hides those windows by code, without the
         # close the user makes: the panels stayed in the hidden windows and
         # were missing from the Operations window's tabs.
-        from pyathina.app import CURRENT_WORKSPACE_LAYOUT_METADATA_KEY
+        from pyathina.app_layout import CURRENT_WORKSPACE_LAYOUT_METADATA_KEY
 
         window = self.window
         self.choose(*DEFAULT_OPERATIONS_WINDOW_PANELS, "one_d", "four_d")
