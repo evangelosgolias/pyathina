@@ -446,6 +446,54 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         self.assertLess(low, energies[1])
         self.assertGreater(high, energies[-1])
 
+    def test_all_energies_stay_all_when_the_energies_change(self) -> None:
+        window = self.open_with_references()
+        self.assertIsNone(window.energy_range())
+        console = self.window._console_window()
+        # Calibrated by +0.5 eV: the boxes read 700.5 to 720 before, and
+        # 720.5 eV was left out of the fit.
+        console.run_igor_command('SetScale/P z 700.5,0.5,"eV", Fe_od')
+        self.app.processEvents()
+        self.assertAlmostEqual(window.spin_low.value(), 700.5)
+        self.assertAlmostEqual(window.spin_high.value(), 720.5)
+        self.assertIsNone(window.energy_range())
+        # A range the user chose is kept, within the new energies.
+        window.spin_low.setValue(705.0)
+        console.run_igor_command('SetScale/P z 699.5,0.5,"eV", Fe_od')
+        self.app.processEvents()
+        self.assertAlmostEqual(window.spin_low.value(), 705.0)
+        self.assertAlmostEqual(window.spin_high.value(), 719.5)
+
+    def test_a_file_in_ev_on_a_stack_in_kev(self) -> None:
+        # Tables are in eV: on a stack in keV the file's 690-730 were taken
+        # as keV, and no energy of the stack was in its range.
+        kev = self.window.add_stack_to_experiment(od_stack("Fe_keV", E / 1000.0, "keV"))
+        self.window.display_experiment_item(kev)
+        self.activate(kev)
+        window = self.open()
+        (row,) = window.add_files([self.feo_file])
+        self.assertEqual(row.units, "eV")
+        self.assertEqual(window.table.item(0, 4).text(), "690–730 eV")
+        self.assertIn("FeO_od1: energies taken in eV", window.lbl_status.text())
+        (feo,) = window.references()
+        np.testing.assert_allclose(feo.at(E / 1000.0), FEO, rtol=1e-6)
+        # The same values in keV on a stack in eV, the other way round.
+        window.clear_references()
+        in_kev = self.folder / "FeO_keV.txt"
+        in_kev.write_text(
+            "".join(f"{e / 1000.0:.7f} {v:.9e}\n" for e, v in zip(FINE, spectrum(707.0, FINE))),
+            encoding="utf-8",
+        )
+        window.set_target(self.item_id)
+        (row,) = window.add_files([in_kev])
+        self.assertEqual(row.units, "keV")
+        np.testing.assert_allclose(window.references()[0].at(E), FEO, rtol=1e-6)
+        # A file that meets the stack as it is keeps the stack's units.
+        window.clear_references()
+        (row,) = window.add_files([self.feo_file])
+        self.assertEqual(row.units, "eV")
+        self.assertEqual(window.lbl_status.text(), "")
+
     def test_references_keep_their_units(self) -> None:
         # A reference's energies and shift are in the units of the stack it
         # was added on; another stack in keV takes them converted, and the

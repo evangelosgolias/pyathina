@@ -767,6 +767,57 @@ class AppTests(MainWindowTestCase):
         ):
             return self._made(command)
 
+    def test_robust_pca_records_the_chunk_it_analysed(self) -> None:
+        # Opened on chunk 2, saved after stepping to chunk 0: recorded [0].
+        self.window.set_item_chunk(self.item_id, 2)
+        self.window.open_pca_background()
+        rpca = self.window.pca_background_windows[-1]
+        self.addCleanup(rpca.close)
+        rpca.spin_iterations.setValue(5)
+        rpca.update_preview_synchronously()
+        self.window.set_item_chunk(self.item_id, 0)
+        data, record = self._made(lambda: rpca.save_result("background"))
+        self.assertEqual(record["chunks"], [2])
+        # Chunk 2's values are 2000 and more, chunk 0's below 1000.
+        self.assertGreater(float(np.nanmedian(data)), 1500.0)
+
+    def test_spectral_pca_records_the_chunk_it_analysed(self) -> None:
+        from pyathina.analysis import ANALYSIS_METADATA_KEY
+
+        self.window.set_item_chunk(self.item_id, 1)
+        self.window.open_spectral_pca()
+        pca = self.window.spectral_pca_windows[-1]
+        self.addCleanup(pca.close)
+        pca.calculate_pca()
+        self.assertTrue(self._wait_until(lambda: not pca.is_running))
+        pca.save_results()
+        self.assertTrue(self._wait_until(lambda: not pca.is_running))
+        [eigenvalues] = [item for item in self.window.experiment.items() if item.name == "Eigenvalues"]
+        source = eigenvalues.profile.attrs[ANALYSIS_METADATA_KEY]["source"]
+        self.assertEqual(source["chunks"], [1])
+
+    def test_od_of_every_chunk_records_each_chunks_i0(self) -> None:
+        from pyathina.stxm import STXM_METADATA_KEY
+
+        # Chunk 1 recorded with three times the flux; the corner is empty.
+        i0 = np.array([[1000.0, 1100.0, 1200.0, 1300.0], [3000.0, 3300.0, 3600.0, 3900.0]])
+        thickness = np.ones((5, 6))
+        thickness[:3, :3] = 0.0
+        data = i0[:, :, None, None] * np.exp(-thickness)
+        item = self._add(data, "flux", chunk=1, all_chunks=True)
+        self.window.display_experiment_item(item.item_id)
+        self.window._set_active_window(item.item_id)
+        display = self.window.stack_display_windows[item.item_id]
+        display.viewer.set_rectangle_roi(QRectF(0.0, 0.0, 2.0, 2.0))
+        panel = self.window.processing
+        panel.cmb_stxm_i0.setCurrentIndex(panel.cmb_stxm_i0.findData("roi"))
+        saved = self.window.stxm_optical_density(show_errors=False)
+        np.testing.assert_allclose(saved.full_stack.data, np.broadcast_to(thickness, data.shape), atol=1e-6)
+        record = saved.full_stack.data_array.attrs[STXM_METADATA_KEY]
+        # Only the shown chunk's I₀ was recorded, as if every chunk's.
+        np.testing.assert_allclose(record["i0"]["values"], i0)
+        self.assertEqual(record["pixels_without_value"], 0)
+
     def test_a_4d_reference_gives_each_chunk_its_own(self) -> None:
         # Every chunk was divided by the chunk the reference showed.
         signal = hyper().astype(float) + 1.0

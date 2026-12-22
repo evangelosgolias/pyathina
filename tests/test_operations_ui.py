@@ -2450,6 +2450,39 @@ class OperationsUITests(MainWindowTestCase):
             0.5,
         )
 
+    def test_robust_pca_patch_stride_wider_than_patch_covers_every_pixel(
+        self,
+    ) -> None:
+        y, x = np.indices((24, 28), dtype=np.float64)
+        image = 1000.0 + 3.0 * x + 2.0 * y
+        editor = PCABackgroundWindow(
+            "rpca-stride",
+            ImageStack(image[np.newaxis], name="rpca-stride"),
+        )
+        self.addCleanup(editor.close)
+        editor.spin_patch_size.setValue(6)
+        editor.spin_patch_stride.setValue(10)
+
+        editor.update_preview_synchronously()
+
+        # With steps of 10 px, rows and columns 6-9, 16-17 (and more) were
+        # in no patch and came back as 0 in both parts.
+        np.testing.assert_allclose(
+            editor._background[0] + editor._corrected[0],
+            image,
+            rtol=1e-4,
+        )
+        self.assertEqual(editor._result_parameters["patch_stride_px"], 6)
+        self.assertIn(
+            "Patch stride 10 px is wider than the patch: 6 px used",
+            editor.status.text(),
+        )
+        # A stride within the patch again: recorded as it is, no note.
+        editor.spin_patch_stride.setValue(4)
+        editor.update_preview_synchronously()
+        self.assertEqual(editor._result_parameters["patch_stride_px"], 4)
+        self.assertNotIn("Patch stride", editor.status.text())
+
     def test_rpca_background_panel_saves_foreground_with_provenance(
         self,
     ) -> None:

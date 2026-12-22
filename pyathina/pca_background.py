@@ -267,7 +267,9 @@ def _patch_matrix(
     size = min(int(patch_size), height, width)
     if size < 2:
         raise ValueError("Patch size must be at least two pixels.")
-    step = max(1, int(stride))
+    # A step wider than the patch leaves stripes no patch covers, which
+    # came back as 0 in both background and foreground.
+    step = min(max(1, int(stride)), size)
     y_positions = list(range(0, max(1, height - size + 1), step))
     x_positions = list(range(0, max(1, width - size + 1), step))
     if y_positions[-1] != height - size:
@@ -364,6 +366,7 @@ class RobustPCABackgroundModel:
             foreground = sparse.reshape(source.shape)
             matrix_mode = "stack_layers_by_pixels"
             matrix_shape = list(matrix.shape)
+            stride_used = int(patch_stride)
         else:
             patches, positions, patch_shape = _patch_matrix(
                 filled[0],
@@ -394,6 +397,7 @@ class RobustPCABackgroundModel:
             )[np.newaxis, :, :]
             matrix_mode = "overlapping_image_patches"
             matrix_shape = list(patches.shape)
+            stride_used = min(max(1, int(patch_stride)), patch_shape[0])
         sigma = float(smoothing_sigma)
         if not np.isfinite(sigma) or sigma < 0.0:
             raise ValueError("Background smoothing sigma must be non-negative.")
@@ -419,7 +423,7 @@ class RobustPCABackgroundModel:
             "matrix_mode": matrix_mode,
             "matrix_shape": matrix_shape,
             "patch_size_px": int(patch_size),
-            "patch_stride_px": int(patch_stride),
+            "patch_stride_px": stride_used,
             "solver": str(solver),
             "rank_cap": int(rank_cap),
         }
@@ -507,6 +511,7 @@ class PCABackgroundWindow(QMainWindow):
         # can show others by the time its result is saved.
         self._run_parameters: dict = {}
         self._result_parameters: dict = {}
+        self._requested_stride = 0  # of the last run, for its status line
         self._worker: RobustPCAWorker | None = None
         self._thread: QThread | None = None
         self._close_after_run = False
@@ -708,6 +713,7 @@ class PCABackgroundWindow(QMainWindow):
         if self._thread is not None:
             return
         self._run_parameters = self.parameters()
+        self._requested_stride = int(self.spin_patch_stride.value())
         self._worker = RobustPCAWorker(
             self.stack,
             self._reconstruction_parameters(),
@@ -746,6 +752,7 @@ class PCABackgroundWindow(QMainWindow):
     def update_preview_synchronously(self) -> None:
         """Run the calculation directly for scripts and deterministic tests."""
         parameters = self.parameters()
+        self._requested_stride = int(self.spin_patch_stride.value())
         self._background, self._corrected = self.model.reconstruct(
             **self._reconstruction_parameters()
         )
@@ -787,6 +794,14 @@ class PCABackgroundWindow(QMainWindow):
             f"{diagnostics['relative_error']:.3g}, background rank "
             f"{diagnostics['rank']}, sparse fraction "
             f"{100.0 * diagnostics['sparse_fraction']:.3g}%."
+            + (
+                f" Patch stride {self._requested_stride} px is wider than the"
+                f" patch: {diagnostics['patch_stride_px']} px used, so every"
+                " pixel is covered."
+                if diagnostics.get("matrix_mode") == "overlapping_image_patches"
+                and diagnostics["patch_stride_px"] < self._requested_stride
+                else ""
+            )
         )
 
     def _on_failed(self, message: str) -> None:

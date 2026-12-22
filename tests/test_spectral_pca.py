@@ -24,6 +24,7 @@ from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.spectral_pca import (
     cluster_pca, fit_spectral_pca, pca_outputs, reconstruct_pca,
+    suggest_components,
 )
 from pyathina.spectral_pca_window import SpectralPCAWindow
 
@@ -55,6 +56,22 @@ class SpectralPCATests(unittest.TestCase):
         self.assertEqual(np.count_nonzero(result.eigenvalues > 1e-9), 2)
         for component in result.components:
             self.assertGreaterEqual(component[np.argmax(np.abs(component))], 0)
+
+    def test_suggestion_is_the_components_before_the_elbow(self):
+        # k values far above a flat noise level: the elbow on the log scree
+        # is the first noise value (index k), so k components are suggested.
+        for k in (1, 2, 3, 4):
+            scree = np.r_[np.geomspace(1e6, 1e4, k), np.linspace(1.2, 1.0, 20)]
+            self.assertEqual(suggest_components(scree), k)
+        # A stack of exactly three materials with noise.
+        rng = np.random.default_rng(3)
+        energies = np.linspace(700., 720., 30)
+        spectra = np.array([np.exp(-((energies - c) / 1.5) ** 2) + .3 for c in (705., 710., 715.)])
+        values = (spectra.T @ rng.uniform(.1, 1., (3, 20 * 20))).reshape(30, 20, 20)
+        values += rng.normal(0., .01, values.shape)
+        for center in (False, True):
+            result = fit_spectral_pca(ImageStack(values, name="three"), center=center)
+            self.assertEqual(result.suggested_components, 3)
 
     def test_centered_mean_and_error_monotonicity(self):
         source = mixture()
@@ -249,6 +266,22 @@ class SpectralPCAWindowTests(unittest.TestCase):
             with patch("pyathina.spectral_pca_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
                 self.window._load_i0()
             self.assertIn("extrapolation", self.window.status.text())
+
+    def test_i0_file_with_column_names_as_athina_exports_profiles(self):
+        # File > Export > Profile as TXT writes a line of column names
+        # without "#"; the I₀ loader stopped at it.
+        self.window.preprocessing.setCurrentIndex(2)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "I0 spectrum.txt"
+            path.write_text(
+                "# pyathina_text_export: 1\n# data_type: profile\n"
+                "Photon energy (eV)\tsignal\n280\t100\n300\t200\n",
+                encoding="utf-8",
+            )
+            with patch("pyathina.spectral_pca_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+                self.window._load_i0()
+            self.assertNotIn("Cannot load", self.window.status.text())
+            np.testing.assert_allclose(self.window.i0, [100, 110, 125, 150, 200])
 
     def test_close_during_task_cancels_and_defers_window_destruction(self):
         closed = []

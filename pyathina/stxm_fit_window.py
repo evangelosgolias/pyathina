@@ -422,14 +422,22 @@ class ReferenceFitWindow(QMainWindow):
             return
         low, high = float(np.nanmin(energies)), float(np.nanmax(energies))
         suffix = f" {units}" if units else ""
-        for spin in (self.spin_low, self.spin_high):
+        # Boxes that spanned every energy stay at All when the energies
+        # change (a SetScale, a layer added): clamped, they silently left
+        # the new end energies out of the fit.
+        chosen = sorted((self.spin_low.value(), self.spin_high.value()))
+        was_all = (
+            chosen[0] <= self.spin_low.minimum()
+            and chosen[1] >= self.spin_low.maximum()
+        )
+        for spin, end in ((self.spin_low, low), (self.spin_high, high)):
             with signals_blocked(spin):
                 value = spin.value()
                 spin.setDecimals(energy_decimals(units))
                 spin.setSingleStep(0.0005 if is_kev(units) else 0.5)
                 spin.setRange(low, high)
                 spin.setSuffix(suffix)
-                spin.setValue(min(max(value, low), high))
+                spin.setValue(end if was_all else min(max(value, low), high))
 
     def use_all_energies(self, *, refresh: bool = True) -> None:
         energies = self.stack_energies()
@@ -687,13 +695,38 @@ class ReferenceFitWindow(QMainWindow):
         for path in paths:
             try:
                 energies, values = sf.read_reference_file(path)
+                units = self._file_units(energies)
                 added.append(
-                    self.add_reference(Path(path).stem, energies, values, source=str(path))
+                    self.add_reference(
+                        Path(path).stem, energies, values, source=str(path), units=units
+                    )
                 )
+                if units is not None:
+                    problems.append(
+                        f"{Path(path).stem}: energies taken in {units}; in "
+                        f"{self.stack_units()} they miss the stack's."
+                    )
             except ValueError as exc:
                 problems.append(str(exc))
         self.show_status(" ".join(problems))
         return added
+
+    def _file_units(self, energies) -> str | None:
+        """eV or keV when a file's energies meet the stack's only in the
+        other of the two (tables such as CXRO's are in eV, a stack may be
+        in keV); None: the stack's units."""
+        stack, stack_units = self.stack_energies(), self.stack_units()
+        if stack is None or not np.any(np.isfinite(stack)) or stack_units.casefold() not in _KEV:
+            return None
+        low, high = float(np.nanmin(stack)), float(np.nanmax(stack))
+
+        def meets(values) -> bool:
+            return bool(np.nanmin(values) <= high and np.nanmax(values) >= low)
+
+        if meets(energies):
+            return None
+        other = "eV" if is_kev(stack_units) else "keV"
+        return other if meets(in_stack_units(energies, other, stack_units, "")) else None
 
     def add_from_roi(self) -> ReferenceRow | None:
         """The OD spectrum of the ROI on the stack, as a reference (an OD

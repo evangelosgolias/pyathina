@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 from pyathina import file_formats
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
+from pyathina.stxm_fit import read_reference_file
 from pyathina.preferences import Preferences
 from pyathina.viewer import FiniteLevelsImageItem, image_axis_items, put_x_axis_on_top
 from pyathina.icons import set_icon
@@ -299,7 +300,13 @@ class SpectralPCAWindow(QMainWindow):
             try:
                 table = np.loadtxt(path, ndmin=2)
             except ValueError:
-                table = np.loadtxt(path, delimiter=",", ndmin=2)
+                try:
+                    table = np.loadtxt(path, delimiter=",", ndmin=2)
+                except ValueError:
+                    # Column names without "#" (athina's own Profile as TXT),
+                    # semicolons, decimal commas: read as the reference fit
+                    # reads spectra.
+                    table = np.column_stack(read_reference_file(path))
             if table.ndim == 2 and table.shape[1] == 1:
                 if table.shape[0] != self.source.n_images:
                     raise ValueError("A one-column I₀ file needs one value per source layer.")
@@ -417,7 +424,7 @@ class SpectralPCAWindow(QMainWindow):
         self.cumulative.setLabel("bottom", "Component")
         self._show_component()
         self._retained_changed()
-        self.status.setText(f"PCA complete: {result.valid.sum()} valid pixels, {result.training.sum()} fitting pixels; {len(result.valid) - result.valid.sum()} excluded. Suggested elbow: {result.suggested_components}; inspect before accepting.")
+        self.status.setText(f"PCA complete: {result.valid.sum()} valid pixels, {result.training.sum()} fitting pixels; {len(result.valid) - result.valid.sum()} excluded. Suggested components (before the elbow): {result.suggested_components}; inspect before accepting.")
 
     def _show_component(self, *_):
         if self.result is None:

@@ -26,7 +26,8 @@ def _check_cancel(cancelled) -> None:
 
 
 def suggest_components(eigenvalues: np.ndarray) -> int:
-    """Suggest a log-scree elbow; this is a starting point for inspection."""
+    """Suggest the components before the log-scree elbow; this is a
+    starting point for inspection."""
     values = np.asarray(eigenvalues, dtype=float)
     if values.ndim != 1 or not values.size or not np.all(np.isfinite(values)) or values[0] <= 0:
         return 1
@@ -36,7 +37,10 @@ def suggest_components(eigenvalues: np.ndarray) -> int:
     x = np.arange(positive.size, dtype=float)
     y = np.log(positive)
     distances = np.abs((x[-1] * (y[0] - y)) - x * (y[0] - y[-1]))
-    return int(np.argmax(distances)) + 1
+    # The point farthest from the chord is the elbow, the first eigenvalue
+    # of the noise (Cattell's scree test): the components before it are
+    # the significant ones. Counting it suggested k + 1 for k materials.
+    return max(1, int(np.argmax(distances)))
 
 
 @dataclass

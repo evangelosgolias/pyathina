@@ -99,6 +99,7 @@ from pyathina.experiment import (
 from pyathina.data_browser_menu import show_shortcut_hint
 from pyathina.angle_histogram import AngleHistogramWindow, area_selection
 from pyathina.stxm import (
+    STXM_METADATA_KEY,
     element_map_stack,
     i0_from_mask,
     match_i0_spectrum,
@@ -7149,6 +7150,9 @@ class MainWindow(
         metadata = source_metadata(item, data_browser_path=self.experiment.item_path(item.item_id))
         metadata["snapshot_attrs"] = deepcopy(dict(item.stack.data_array.attrs))
         metadata.update(image_frame_record(item.stack))
+        if item.is_4d:
+            # The chunk analysed, as every other analysis records it.
+            metadata["chunks"] = [int(item.current_chunk)]
         window = SpectralPCAWindow(
             item.item_id, item.stack, source_metadata=metadata,
             selection_mask=mask, selection_geometry=geometry, parent=self,
@@ -7216,7 +7220,23 @@ class MainWindow(
                 str(exc),
             )
             return
-        window.save_requested.connect(self._save_pca_background_result)
+        if item.is_4d:
+            # The chunk analysed (the window keeps it), not the one shown at Save.
+            chunk = [int(item.current_chunk)]
+            window.save_requested.connect(
+                lambda source_id, result_type, result, parameters, chunk=chunk: (
+                    self._save_pca_background_result(
+                        source_id,
+                        result_type,
+                        result,
+                        {**parameters, "chunks": chunk}
+                        if isinstance(parameters, dict)
+                        else parameters,
+                    )
+                )
+            )
+        else:
+            window.save_requested.connect(self._save_pca_background_result)
         window.closed.connect(self._remove_pca_background_window)
         self.pca_background_windows.append(window)
         place_beside(window, self._placement_anchor())
@@ -9140,6 +9160,9 @@ class MainWindow(
             else:
                 i0, i0_record = self._stxm_i0_from_dataset(item)
             without_value = [0]
+            # Each chunk's I₀ from the ROI, by chunk index (every chunk of
+            # 4D data runs the shown one first).
+            values_by_chunk: dict[int, list[float]] = {}
 
             def operation(stack: ImageStack) -> ImageStack:
                 record = dict(i0_record)
@@ -9147,11 +9170,24 @@ class MainWindow(
                 if mask is not None:
                     reference = i0_from_mask(stack.data, mask)
                     record["values"] = [float(value) for value in reference]
+                    info = stack.chunk_info
+                    values_by_chunk[info.index if info is not None else 0] = record["values"]
                 result, bad = od_stack(stack, reference, i0_record=record)
                 without_value[0] += bad
                 return result
 
             result = self._per_chunk(item, operation)
+            if result.is_4d:
+                # The chunks' results keep one chunk's record: give it every
+                # chunk's I₀ values (by chunk) and pixels without a value.
+                od_record = dict(result.data_array.attrs[STXM_METADATA_KEY])
+                od_record["i0"] = dict(od_record["i0"])
+                if values_by_chunk:
+                    od_record["i0"]["values"] = [
+                        values_by_chunk[index] for index in sorted(values_by_chunk)
+                    ]
+                od_record["pixels_without_value"] = int(without_value[0])
+                result.data_array.attrs[STXM_METADATA_KEY] = od_record
         except ValueError as exc:
             if show_errors:
                 QMessageBox.warning(self, "Optical density", str(exc))

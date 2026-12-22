@@ -56,7 +56,8 @@ without sample; ``I₀ from`` says where it comes from:
 **Calculate OD** saves ``<name>_od``, with the same axes, and opens it. Where
 *I* or *I₀* is not positive there is no OD (no value); the status bar says
 how many such values there were. The OD stack remembers its I₀ (the ROI and
-its values, the value, or the dataset).
+its values, the value, or the dataset); with All chunks on, the ROI's values of
+each chunk, in the order of the chunks.
 
 Element map
 -----------
@@ -128,14 +129,17 @@ References
    outside a reference's range, shift included, are left out of the fit. A
    reference keeps the energy units of the stack it was added on (shown in
    its row); on a stack in keV a reference in eV is converted, and the
-   other way round.
+   other way round. A file whose energies meet the stack's only when read
+   in the other of eV and keV (a table in eV, a stack in keV) is taken in
+   that unit, and the window says so.
 ``Amounts``
    ``Not negative`` keeps every amount at zero or above (non-negative least
    squares, as aXis2000). ``Constant offset in each pixel`` adds a constant
    OD to each pixel, for what the references leave out at every energy
    (other elements, an I₀ a little off); it gets a map of its own.
 ``Energies``
-   The energies fitted; **All** takes every energy of the stack.
+   The energies fitted; **All** takes every energy of the stack, and stays
+   All when the stack's energies change (a new energy scale, a layer added).
 ``Save in``
    The new folder for the maps.
 

@@ -25,7 +25,9 @@ actual Z coordinates, including nonuniform energy spacing.
 For optical density, draw an area ROI before opening the tool and choose it
 as I0, or load a reference spectrum. Text files accept one intensity per source
 layer, or two columns of spectral coordinate and intensity (whitespace or comma
-separated, ``#`` comments allowed). Two-column spectra are linearly interpolated
+separated, ``#`` comments allowed; in two-column files, as in athina's own
+**Profile as TXT** export, other lines that do not start with two numbers, such
+as column names, are skipped too). Two-column spectra are linearly interpolated
 onto source coordinates; extrapolation is rejected. Coordinates must use the
 same units as source Z. I0 must be positive and finite. ROI references average
 only pixels positive and finite at every selected layer.
@@ -53,8 +55,9 @@ subtracted mean. **Subtract fitted mean spectrum** enables conventional centered
 PCA, using the fitting area's mean. No per-layer variance scaling is applied.
 
 Choose **Significant components** after inspecting the log-scree plot,
-cumulative fraction, eigenspectra and spatial structure. The initial log-scree
-elbow suggestion is a starting point, not a classification of signal versus
+cumulative fraction, eigenspectra and spatial structure. The initial
+suggestion, the components before the log-scree elbow (the first eigenvalue
+of the noise), is a starting point, not a classification of signal versus
 noise. Each eigenspectrum's largest absolute entry is made positive for stable
 signs; degenerate components may still rotate within their shared subspace.
 
