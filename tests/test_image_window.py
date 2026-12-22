@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.analysis import analysis_tag
-from pyathina.app import IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
+from pyathina.app_image_views import IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
 from pyathina.experiment import SAVED_ROI_VIEW_METADATA_KEY
 from pyathina.lineslice import LineSliceWindow
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY

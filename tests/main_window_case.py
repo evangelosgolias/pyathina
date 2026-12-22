@@ -20,10 +20,10 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from pyathina.app import (
+from pyathina.app import MainWindow
+from pyathina.app_image_views import (
     GRABBED_DISPLAY_SETTINGS_KEY,
     IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY,
-    MainWindow,
 )
 from pyathina.app_experiment_files import RECENT_EXPERIMENTS_SETTINGS_KEY
 from pyathina.app_commands import COMMAND_SHORTCUTS_SETTINGS_KEY
