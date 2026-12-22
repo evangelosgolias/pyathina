@@ -18,7 +18,6 @@ from PyQt6 import sip
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
-    QDialog,
     QMainWindow,
     QMessageBox,
 )
@@ -33,7 +32,6 @@ from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     get_analysis_metadata,
 )
-from pyathina.waves_dialogs import DIALOGS as WAVE_DIALOGS, WavesContext
 from pyathina.experiment import (
     Experiment,
     ExperimentItem,
@@ -88,7 +86,7 @@ from pyathina.processing import available_worker_count
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.saved_profile_registry import SavedProfileWindowRegistry
-from pyathina.scripting import PyAthinaSession, image_axes_change
+from pyathina.scripting import PyAthinaSession
 from pyathina.scripting_ui import (
     JupyterKernelController,
     PythonConsoleWindow,
@@ -159,6 +157,7 @@ from pyathina.app_image_tools import ImageToolsMixin
 from pyathina.app_xmcd import XMCDMixin
 from pyathina.app_stxm import STXMMixin
 from pyathina.app_data_editor import DataEditorMixin
+from pyathina.app_consoles import ConsolesMixin
 logger = logging.getLogger(__name__)
 
 
@@ -213,6 +212,7 @@ class MainWindow(
     XMCDMixin,
     STXMMixin,
     DataEditorMixin,
+    ConsolesMixin,
     QMainWindow,
 ):
     """Compact experiment controller for independent image windows."""
@@ -1957,74 +1957,6 @@ class MainWindow(
         self.workspace._update_preview()
         self._update_waves_target()
 
-    def _rebind_script_session(self) -> None:
-        self.script_session.experiment = self.experiment
-        # Backups kept for an Undo of the experiment before (no longer possible).
-        self.script_session._removed_backups.clear()
-        self.script_session.project_path = self.project_path
-        if self.python_console_window is not None:
-            # Undo there would bring waves of the experiment before into this one.
-            self.python_console_window.console.forget_undo()
-
-    def _on_script_dataset_changed(
-        self,
-        item: ExperimentItem | None,
-    ) -> None:
-        self._mark_experiment_dirty("script_dataset_changed")
-        removed = item is not None and self.experiment.get(item.item_id) is None
-        if removed:
-            # Killed from the console: close its windows.
-            for window in self._stack_displays_for_item(item.item_id):
-                window.close()
-            for viewer in self._saved_profile_viewers_for_item(item.item_id):
-                viewer.close()
-            # The Slice viewer stayed open on data that were gone.
-            self._close_tool_windows_for_item(item.item_id)
-            metadata = get_analysis_metadata(item)
-            if metadata is not None:  # a saved profile: its image forgets it
-                self._refresh_profile_overview_for_metadata(metadata)
-        elif item is not None:
-            self._script_image_to_new_axes(item)
-        if item is not None:
-            self.script_session.axes_before.pop(item.item_id, None)
-        self._refresh_browser(
-            select_id=item.item_id if item is not None and not removed else None
-        )
-        if item is not None:
-            self.statusBar().showMessage(
-                f"Console {'removed' if removed else 'updated'} {item.name}"
-            )
-
-    def _script_image_to_new_axes(self, item: ExperimentItem) -> None:
-        """The console or a script changed ``item``: its windows show it.
-        When its x and y values changed on the same pixels (SetScale; the
-        session moved the image's own drawing), what the windows hold and
-        its saved profiles' geometry move too, as after Data > Set scaling;
-        with other rows or columns a window's own text, shapes and marks
-        have no place any more."""
-        stack = item.full_stack
-        windows = self._stack_displays_for_item(item.item_id)
-        change = self.script_session.axes_before.get(item.item_id)
-        if change is None and windows and stack is not None:
-            # Undo in the console puts the old image back as it was (a window
-            # shows one chunk of a 4D dataset).
-            change = image_axes_change(windows[0].stack, item.stack)
-        if change is None:
-            self._refresh_views_of_item(item)
-            return
-        old_xy, new_xy = change
-        if new_xy is None:
-            self._drawing_lost_its_place(item.item_id, None)
-            self._refresh_views_of_item(item)
-        else:
-            self._rescale_saved_geometry(
-                item.item_id,
-                old_xy,
-                new_xy,
-                {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-            )
-            self._windows_to_new_axes(item, old_xy, new_xy)
-
     def _refresh_views_of_item(self, item: ExperimentItem) -> None:
         """A dataset changed in place: open windows show the new values."""
         if item.stack is not None and item.stack.is_empty:
@@ -2099,164 +2031,6 @@ class MainWindow(
                 box.enableAutoRange(axis="y")
         self._refresh_added_curves(item)
         self._refresh_profile_overviews({item.item_id})
-
-    def toggle_python_console(self) -> None:
-        """Show the Python console, or close it when it is already open."""
-        window = self.python_console_window
-        if window is not None and window.isVisible():
-            window.close()
-            return
-        self.show_python_console()
-
-    # ------------------------------------------------- Waves (Data menu)
-    def _console_window(self) -> PythonConsoleWindow:
-        """The console window, made (not shown) when needed: the Waves
-        dialogs run their commands in its Igor console."""
-        if self.python_console_window is None:
-            self.python_console_window = PythonConsoleWindow(self.script_session, self)
-        return self.python_console_window
-
-    def _waves_context(self) -> WavesContext:
-        window = self._console_window()
-        return WavesContext(
-            experiment=self.experiment,
-            runtime=window.console.igor,
-            run=self._run_waves_command,
-            to_console=self._waves_command_to_console,
-            help=self._waves_help,
-            selected_ids=lambda: list(self.workspace.selected_item_ids()),
-        )
-
-    def _run_waves_command(self, text: str) -> str | None:
-        """Run a Waves dialog's command in the Igor console; its error
-        (Igor's message), or None."""
-        captured = self._console_window().run_igor_command(text)
-        errors = [
-            line[len("error:"):].strip()
-            for line in captured.splitlines()
-            if line.startswith("error:")
-        ]
-        if errors:
-            return "\n".join(errors)
-        self.statusBar().showMessage(f"Ran {text}")
-        return None
-
-    def _waves_command_to_console(self, text: str) -> None:
-        window = self._console_window()
-        self.show_python_console()
-        window.put_igor_command(text)
-
-    def _waves_help(self, term: str) -> None:
-        window = self._console_window()
-        self.show_python_console()
-        window.show_guide_for(term)
-
-    def open_waves_dialog(self, key: str) -> bool:
-        """The Make/Edit data tab: open the dialog of Igor's Data-menu operation
-        ``key`` (waves_dialogs.DIALOGS), or athina's scaling dialog for
-        Change scaling…. True when it was accepted."""
-        if key == "scaling":
-            # The wave the tab's line names: the first selected, else the
-            # active window's.
-            selected = list(self.workspace.selected_item_ids())
-            item = self.experiment.get(selected[0] if selected else self.active_window_id or "")
-            if item is None:
-                QMessageBox.information(
-                    self,
-                    "Change scaling",
-                    "Select a wave (dataset) in the Data Browser, or bring its "
-                    "window to the front, first.",
-                )
-                return False
-            self.set_item_scaling(item.item_id)
-            return True
-        dialog_class = WAVE_DIALOGS.get(str(key))
-        if dialog_class is None:
-            return False
-        dialog = dialog_class(self._waves_context(), self)
-        return dialog.exec() == QDialog.DialogCode.Accepted
-
-    def _update_waves_target(self, *_args) -> None:
-        """The Make/Edit data tab's line: the current data folder and the waves
-        selected in the Data Browser."""
-        processing = getattr(self, "processing", None)
-        if processing is None or not hasattr(processing, "set_waves_target"):
-            return
-        folder = self.experiment.folder_path(self.experiment.current_folder_id) or "root"
-        folder_text = ":".join(part for part in folder.split("/") if part) + ":"
-        names = [
-            item.name
-            for item in (self.experiment.get(i) for i in self.workspace.selected_item_ids())
-            if item is not None
-        ]
-        text = f"Data folder: {folder_text}"
-        if names:
-            shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
-            text += f"  ·  selected: {shown}"
-        processing.set_waves_target(text)
-
-    def show_python_console(self) -> None:
-        if self.python_console_window is None:
-            self.python_console_window = PythonConsoleWindow(
-                self.script_session,
-                self,
-            )
-        show_remembered(
-            self.python_console_window,
-            "python_console",
-            self,
-            activate=True,
-        )
-
-    def start_jupyter_kernel(self) -> None:
-        try:
-            connection_file = self.jupyter_kernel.start()
-        except Exception as exc:
-            logger.exception("Jupyter kernel start failed")
-            QMessageBox.information(
-                self,
-                "Jupyter support",
-                str(exc),
-            )
-            return
-        self.action_start_jupyter.setEnabled(False)
-        self.action_copy_jupyter_command.setEnabled(True)
-        self.action_stop_jupyter.setEnabled(True)
-        QApplication.clipboard().setText(
-            self.jupyter_kernel.connection_command()
-        )
-        QMessageBox.information(
-            self,
-            "Jupyter kernel started",
-            (
-                f"Connection file:\n{connection_file}\n\n"
-                "A jupyter console connection command has been copied "
-                "to the clipboard. The live namespace contains session, "
-                "data, np, and xr."
-            ),
-        )
-
-    def copy_jupyter_connection_command(self) -> None:
-        try:
-            command = self.jupyter_kernel.connection_command()
-        except RuntimeError as exc:
-            QMessageBox.information(self, "Jupyter support", str(exc))
-            return
-        QApplication.clipboard().setText(command)
-        self.statusBar().showMessage(
-            "Copied Jupyter connection command"
-        )
-
-    def stop_jupyter_kernel(self) -> None:
-        ended = self.jupyter_kernel.stop()
-        self.action_start_jupyter.setEnabled(True)
-        self.action_copy_jupyter_command.setEnabled(False)
-        self.action_stop_jupyter.setEnabled(False)
-        self.statusBar().showMessage(
-            "Stopped Jupyter kernel"
-            if ended
-            else "The Jupyter kernel stops when its running command has ended"
-        )
 
     def _on_display_frame_changed(
         self,
