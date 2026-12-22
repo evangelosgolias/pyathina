@@ -160,6 +160,7 @@ from pyathina.app_data_editor import DataEditorMixin
 from pyathina.app_consoles import ConsolesMixin
 from pyathina.app_xps_profiles import XPSProfilesMixin
 from pyathina.app_profile_curves import ProfileCurvesMixin
+from pyathina.app_profile_results import ProfileResultsMixin
 logger = logging.getLogger(__name__)
 
 
@@ -217,6 +218,7 @@ class MainWindow(
     ConsolesMixin,
     XPSProfilesMixin,
     ProfileCurvesMixin,
+    ProfileResultsMixin,
     QMainWindow,
 ):
     """Compact experiment controller for independent image windows."""
