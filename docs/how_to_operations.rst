@@ -306,7 +306,11 @@ Drift correction
    transform, in which the layers can be turned and scaled too.
 
 ``Save drift metadata``
-   Stores correction matrices and settings in the dataset metadata.
+   Stores correction matrices and settings in the dataset metadata. A
+   dataset corrected more than once, automatically or by hand, keeps all
+   its corrections together, so that **Apply saved** moves another stack as
+   they moved this one. A correction made while it is unticked removes
+   them: they would no longer be what the dataset got.
 
 ``Drift``
    Runs drift correction with the selected method and settings. When a layer
@@ -324,6 +328,9 @@ Drift correction
 
 ``Apply saved``
    Applies drift corrections already stored in the selected dataset metadata.
+   Layers that they only move are moved by their shift, interpolated as
+   **Preferences > Interpolation** sets (as **Correlation** and **Phase**
+   moved them); layers that they turn, scale or skew, linearly.
 
 Manual drift correction
 -----------------------

@@ -31,6 +31,8 @@ from pyathina.processing import (
     ALIGNMENT_METHOD_PHASE,
     ALIGNMENT_REFERENCE_CUMULATIVE,
     ALIGNMENT_REFERENCE_GLOBAL,
+    WARP_MODEL_TRANSLATION,
+    _shift_from_transform,
     apply_shift,
     apply_warp,
     available_worker_count,
@@ -89,6 +91,83 @@ def repaired_saved_drift_transforms(
         ):
             repaired[index] = translation_transform_from_shift(shift)
     return repaired
+
+
+def saved_drift_in(attrs: dict, shape) -> dict | None:
+    """The saved drift corrections of a stack of ``shape`` (with ``attrs``):
+    those of this version, or the alignment matrices of older files."""
+    saved = attrs.get(SAVED_DRIFT_CORRECTIONS_METADATA_KEY)
+    if isinstance(saved, dict):
+        return dict(saved)
+    transforms = attrs.get("alignment_transforms")
+    shifts = attrs.get("alignment_shifts")
+    models = attrs.get("alignment_models")
+    if transforms is None or shifts is None or models is None:
+        return None
+    return {
+        "version": 0,
+        "transforms": np.asarray(transforms).tolist(),
+        "shifts_yx": np.asarray(shifts).tolist(),
+        "models": list(models),
+        "source_shape": list(shape),
+        "method": "legacy_alignment_metadata",
+    }
+
+
+def _correction_rank(matrix: np.ndarray) -> int:
+    """0 for a correction that leaves its layer as it is, 1 for one that
+    moves it, 2 for one that turns, scales or skews it."""
+    matrix = np.asarray(matrix)
+    if not (
+        np.array_equal(matrix[:2, :2], np.eye(2))
+        and np.array_equal(matrix[2], (0.0, 0.0, 1.0))
+    ):
+        return 2
+    return 1 if np.any(matrix[:2, 2]) else 0
+
+
+def composed_saved_drift(
+    previous: dict | None,
+    transforms,
+    models: list,
+    shape,
+) -> tuple[np.ndarray, list] | None:
+    """The saved drift corrections of a stack of ``shape`` after it was
+    corrected again by ``transforms``, as one matrix per layer: Apply saved
+    then moves a partner stack as all the corrections together moved this
+    one (it moved it by the last only). None without earlier corrections of
+    these layers and this image size (then the new ones are all there is).
+    apply_warp takes each output pixel from the input at matrix · position,
+    so the earlier correction's matrix comes first: previous @ new."""
+    if not isinstance(previous, dict):
+        return None
+    shape = tuple(int(value) for value in shape)
+    saved_shape = previous.get("source_shape")
+    if saved_shape and tuple(int(value) for value in saved_shape) != shape:
+        return None
+    try:
+        old = np.asarray(previous["transforms"], dtype=np.float64)
+        old_shifts = np.asarray(previous.get("shifts_yx", []), dtype=np.float64)
+        old_models = [str(model) for model in previous.get("models", [])]
+        old = np.asarray(
+            repaired_saved_drift_transforms(previous, old, old_shifts, old_models),
+            dtype=np.float64,
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    new = np.asarray(transforms, dtype=np.float64)
+    if old.shape != (shape[0], 3, 3) or new.shape != old.shape:
+        return None
+    composed = old @ new
+    # Each layer named by the correction that did most to it.
+    names = [
+        str(models[index])
+        if _correction_rank(new[index]) >= _correction_rank(old[index])
+        or index >= len(old_models)
+        else old_models[index]
+        for index in range(shape[0])
+    ]
+    return composed, names
 
 
 def _layers_where(models: list, test) -> list:
@@ -937,6 +1016,23 @@ class AlignmentMixin:
             }
             for layer, shift_yx in sorted(shifts.items())
         ]
+        if not result.is_4d and not item.is_4d:
+            # Saved with the stack's other drift corrections, so that Apply
+            # saved moves a partner stack by all of them (4D data: left as
+            # they were).
+            moved_by = np.zeros((result.n_images, 2))
+            for layer, shift_yx in shifts.items():
+                moved_by[layer] = shift_yx
+            attrs = dict(result.data_array.attrs)
+            self._store_saved_drift(
+                attrs,
+                result.data.shape,
+                moved_by,
+                np.stack([translation_transform_from_shift(shift) for shift in moved_by]),
+                [WARP_MODEL_TRANSLATION] * result.n_images,
+                {"method": operation},
+            )
+            result.data_array.attrs = attrs
         details = dict(details)
         details["subpixel_correction"] = not whole_pixels
         details["whole_pixels"] = whole_pixels
@@ -1018,22 +1114,52 @@ class AlignmentMixin:
     ) -> dict | None:
         if item is None or item.stack is None:
             return None
-        attrs = item.stack.data_array.attrs
-        saved = attrs.get(SAVED_DRIFT_CORRECTIONS_METADATA_KEY)
-        if isinstance(saved, dict):
-            return dict(saved)
-        transforms = attrs.get("alignment_transforms")
-        shifts = attrs.get("alignment_shifts")
-        models = attrs.get("alignment_models")
-        if transforms is None or shifts is None or models is None:
-            return None
-        return {
-            "version": 0,
-            "transforms": np.asarray(transforms).tolist(),
+        return saved_drift_in(item.stack.data_array.attrs, item.stack.data.shape)
+
+    def _store_saved_drift(
+        self,
+        attrs: dict,
+        shape,
+        shifts,
+        transforms,
+        models: list,
+        details: dict,
+        *,
+        compose: bool = True,
+    ) -> None:
+        """Into ``attrs`` of a stack of ``shape`` that was just corrected by
+        ``transforms`` (Save drift metadata ticked): its saved drift
+        corrections, these after those it had (``compose``), so that Apply
+        saved repeats all of them; with it unticked, none (they would no
+        longer be what the stack got)."""
+        keys = (
+            "alignment_shifts",
+            "alignment_transforms",
+            "alignment_models",
+            SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
+        )
+        if not self.processing.chk_save_drift_metadata.isChecked():
+            for key in keys:
+                attrs.pop(key, None)
+            return
+        composed = (
+            composed_saved_drift(saved_drift_in(attrs, shape), transforms, models, shape)
+            if compose
+            else None
+        )
+        if composed is not None:
+            transforms, models = composed
+            shifts = np.stack([_shift_from_transform(matrix) for matrix in transforms]) + 0.0
+        attrs["alignment_shifts"] = np.asarray(shifts)
+        attrs["alignment_transforms"] = np.asarray(transforms)
+        attrs["alignment_models"] = list(models)
+        attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
+            "version": SAVED_DRIFT_CORRECTIONS_VERSION,
+            **details,
+            "source_shape": [int(value) for value in shape],
             "shifts_yx": np.asarray(shifts).tolist(),
+            "transforms": np.asarray(transforms).tolist(),
             "models": list(models),
-            "source_shape": list(item.stack.data.shape),
-            "method": "legacy_alignment_metadata",
         }
 
     def _selected_saved_drift_source(self) -> ExperimentItem | None:
@@ -1123,6 +1249,9 @@ class AlignmentMixin:
                 QMessageBox.warning(self, "Apply saved drift corrections", str(exc))
                 return
 
+        # A layer that its correction leaves in place is copied as it is.
+        ranks = [_correction_rank(matrix) for matrix in transforms]
+        order = Preferences.load(self.settings).interpolation_order
         measured_on = source.stack
 
         def corrected(stack: ImageStack) -> ImageStack:
@@ -1139,7 +1268,17 @@ class AlignmentMixin:
                         order=0,
                         mode="nearest",
                     )
-                else:
+                elif ranks[layer] == 1:
+                    # By the shift, interpolated as Preferences says, as
+                    # drift correction moved the source (OpenCV's warp is
+                    # always linear, on a 1/32 px grid).
+                    result.data[layer] = apply_shift(
+                        turned.data[layer],
+                        tuple(_shift_from_transform(transforms[layer])),
+                        order=order,
+                        mode="nearest",
+                    )
+                elif ranks[layer] == 2:
                     result.data[layer] = apply_warp(
                         turned.data[layer],
                         transforms[layer],
@@ -1171,7 +1310,11 @@ class AlignmentMixin:
             result,
             target,
             "apply_saved_drift_corrections",
-            function_name="apply_shift" if whole_pixels else "apply_warp",
+            function_name=(
+                "apply_shift" if whole_pixels or max(ranks, default=0) < 2
+                else "apply_warp"
+            ),
+            interpolation_order=0 if whole_pixels else order,
             correction_source=source_metadata(
                 source,
                 data_browser_path=self.experiment.item_path(
@@ -1710,49 +1853,31 @@ class AlignmentMixin:
                 if self.processing.chk_save_drift_metadata.isChecked():
                     attrs["alignment_shifts"] = np.asarray(shifts)
                     attrs["alignment_models"] = [list(models) for models in transform_models]
-            elif self.processing.chk_save_drift_metadata.isChecked():
-                attrs["alignment_shifts"] = np.asarray(shifts)
-                attrs["alignment_transforms"] = np.asarray(transforms)
-                attrs["alignment_models"] = list(transform_models)
-                attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
-                    "version": SAVED_DRIFT_CORRECTIONS_VERSION,
-                    "method": str(
-                        self._alignment_operation_details.get("method", "")
-                    ),
-                    "reference_mode": str(
-                        self._alignment_operation_details.get(
-                            "reference_mode",
-                            "",
-                        )
-                    ),
-                    "reference_index": int(
-                        self._alignment_operation_details.get(
-                            "reference_index",
-                            0,
-                        )
-                    ),
-                    "source_shape": [
-                        int(value) for value in item.stack.data.shape
-                    ],
-                    "shifts_yx": np.asarray(shifts).tolist(),
-                    "transforms": np.asarray(transforms).tolist(),
-                    "models": list(transform_models),
-                }
-                auto_roi_details = self._alignment_operation_details.get(
-                    "auto_roi_details"
+            else:
+                details = self._alignment_operation_details
+                self._store_saved_drift(
+                    attrs,
+                    base_stack.data.shape,
+                    shifts,
+                    transforms,
+                    list(transform_models),
+                    {
+                        "method": str(details.get("method", "")),
+                        "reference_mode": str(details.get("reference_mode", "")),
+                        "reference_index": int(details.get("reference_index", 0)),
+                    },
+                    # One chunk of 4D data: the saved corrections may be
+                    # another chunk's.
+                    compose=source_full is None,
                 )
-                if auto_roi_details is not None:
+                auto_roi_details = details.get("auto_roi_details")
+                if (
+                    auto_roi_details is not None
+                    and SAVED_DRIFT_CORRECTIONS_METADATA_KEY in attrs
+                ):
                     attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY][
                         "auto_roi"
                     ] = dict(auto_roi_details)
-            else:
-                for key in (
-                    "alignment_shifts",
-                    "alignment_transforms",
-                    "alignment_models",
-                    SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
-                ):
-                    attrs.pop(key, None)
             aligned_da = xr.DataArray(
                 np.asarray(aligned_data),
                 dims=base_stack.data_array.dims,
@@ -1777,7 +1902,7 @@ class AlignmentMixin:
                 unaligned_layers=unaligned,
                 **({"layers_by_phase_correlation": by_phase} if by_phase else {}),
                 # What this run did: alignment_shifts and the saved
-                # corrections hold the last run's only.
+                # corrections hold all runs together.
                 **(
                     {}
                     if "chunk_shifts_yx" in self._alignment_operation_details

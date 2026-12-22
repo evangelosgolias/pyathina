@@ -391,8 +391,9 @@ How the tools treat complex data:
 
 * **Kept complex:** average, binning, resampling, rotation, flip and
   rotate axes, normalising (complex division), FFT (of the complex values),
-  Calculate (with ``real``, ``imag``, ``conj`` and ``phase``; ``minimum``
-  and ``maximum`` take real values), crops (Partition region, Save current
+  Calculate (with ``real``, ``imag``, ``conj`` and ``phase``; ``minimum``,
+  ``maximum`` and the comparisons ``<``, ``<=``, ``>``, ``>=`` take real
+  values), crops (Partition region, Save current
   view), extracting, inserting and removing layers, the 4D chunk tools, and
   the average, Gaussian and unsharp filters. Interpolation and filtering
   work on the real and imaginary parts, never on the magnitude and phase,

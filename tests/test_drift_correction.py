@@ -1244,6 +1244,127 @@ class DriftCorrectionTests(MainWindowTestCase):
             0.2 * np.abs(other[2] - other[0])[inner[1:]].mean(),
         )
 
+    def _finish_alignment(self, item_id: str, result) -> None:
+        """A drift correction of the dataset ending with ``result``."""
+        self.window._alignment_target_id = item_id
+        self.window._alignment_running = True
+        self.window._alignment_operation_details = {
+            "method": ALIGNMENT_METHOD_CORRELATION,
+            "reference_index": 0,
+        }
+        self.window._on_alignment_finished(*result)
+
+    def test_saved_drift_holds_every_correction_in_turn(self) -> None:
+        """Two drift corrections and a manual one: the saved corrections
+        are the three together, so that Apply saved moves a stack that
+        drifted alike as they moved this one (it moved it by the last one
+        only), and Restore from backup gives those the backup had."""
+        data, moved = self._drifting_stack()
+        source_id = self.window.add_stack_to_experiment(ImageStack(data, name="drift"))
+        self.window.display_experiment_item(source_id)
+        self.window._set_active_window(source_id)
+        self.window.processing.chk_save_drift_metadata.setChecked(True)
+        # Whole pixels, then sub-pixel, then a manual touch-up of layer 2.
+        self._finish_alignment(
+            source_id, whole_pixel_alignment(data, -moved + [[0, 0], [0.3, -0.2], [-0.4, 0.1]])
+        )
+        second = np.array([[0.0, 0.0], [0.25, -0.5], [-0.5, 0.25]])
+        current = self.window.experiment.get(source_id).stack.data
+        self._finish_alignment(
+            source_id,
+            (
+                np.stack([apply_shift(layer, s) for layer, s in zip(current, second)]),
+                second,
+                np.stack([translation_transform_from_shift(s) for s in second]),
+                ["translation"] * 3,
+            ),
+        )
+        item = self.window.experiment.get(source_id)
+        self.assertTrue(self.window._apply_manual_drift_shifts(
+            item,
+            self.window.stack_display_windows[source_id],
+            {2: (1.0, -1.0)},
+            operation="manual_drift",
+            details={},
+            crosshair_target=(0.0, 0.0),
+        ))
+        attrs = self.window.experiment.get(source_id).stack.data_array.attrs
+        # By hand: (2, -3) and (-3, 4) whole, then the sub-pixel run, then
+        # (1, -1) on layer 2.
+        total = [[0.0, 0.0], [-1.75, 2.5], [3.5, -4.75]]
+        np.testing.assert_allclose(
+            attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY]["shifts_yx"], total, atol=1e-6
+        )
+        np.testing.assert_allclose(attrs["alignment_shifts"], total, atol=1e-6)
+        corrected = self.window.experiment.get(source_id).stack.data
+
+        target_id = self.window.add_stack_to_experiment(ImageStack(data * 3.0, name="partner"))
+        self.window.display_experiment_item(target_id)
+        self.window._set_active_window(target_id)
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+        self.window.processing.btn_apply_saved_drift.click()
+        result = self.window.experiment.get(target_id).stack.data
+        inner = (slice(None), slice(8, -8), slice(8, -8))
+        np.testing.assert_allclose(result[inner], (corrected * 3.0)[inner], atol=0.01)
+
+        # Restored to the backup made before the manual drift: its saved
+        # corrections are the two runs', and the manual one is not added
+        # to the next correction.
+        self.window.restore_experiment_backup(source_id)
+        restored = self.window.experiment.get(source_id).stack
+        two_runs = [[0.0, 0.0], [-1.75, 2.5], [2.5, -3.75]]
+        np.testing.assert_allclose(
+            restored.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY]["shifts_yx"],
+            two_runs,
+            atol=1e-6,
+        )
+        self.window.display_experiment_item(source_id)
+        self.window._set_active_window(source_id)
+        self._finish_alignment(
+            source_id,
+            (
+                np.stack([apply_shift(layer, s) for layer, s in zip(restored.data, second)]),
+                second,
+                np.stack([translation_transform_from_shift(s) for s in second]),
+                ["translation"] * 3,
+            ),
+        )
+        saved = self.window.experiment.get(source_id).stack.data_array.attrs[
+            SAVED_DRIFT_CORRECTIONS_METADATA_KEY
+        ]
+        np.testing.assert_allclose(saved["shifts_yx"], np.add(two_runs, second), atol=1e-6)
+
+    def test_saved_drift_composition_is_the_order_apply_warp_reads(self) -> None:
+        """A turn, then a shift: warping once by the composed matrix gives
+        what warping by one and then the other gave."""
+        from pyathina.app_alignment import composed_saved_drift
+        from scipy.ndimage import gaussian_filter
+
+        image = gaussian_filter(np.random.default_rng(3).random((60, 70)), 4.0)
+        angle = np.deg2rad(3.0)
+        turn = np.array([
+            [np.cos(angle), -np.sin(angle), 4.0],
+            [np.sin(angle), np.cos(angle), -2.5],
+            [0.0, 0.0, 1.0],
+        ])
+        shift = translation_transform_from_shift((1.5, -2.25))
+        previous = {
+            "version": 2, "source_shape": [1, 60, 70],
+            "transforms": [turn.tolist()], "shifts_yx": [[2.5, -4.0]],
+            "models": ["euclidean"],
+        }
+        composed, models = composed_saved_drift(previous, shift[None], ["translation"], (1, 60, 70))
+        self.assertEqual(models, ["euclidean"])
+        twice = apply_warp(apply_warp(image, turn), shift)
+        once = apply_warp(image, composed[0])
+        inner = (slice(10, -10), slice(10, -10))
+        np.testing.assert_allclose(once[inner], twice[inner], atol=0.01 * np.ptp(image))
+        # Another image size: not these corrections, none composed.
+        self.assertIsNone(
+            composed_saved_drift(previous, shift[None], ["translation"], (1, 50, 70))
+        )
+
     def test_whole_pixels_reaches_every_drift_correction(self) -> None:
         processing = self.window.processing
         data, moved = self._drifting_stack()
@@ -1366,6 +1487,44 @@ class DriftCorrectionTests(MainWindowTestCase):
             [apply_shift(layer, shift) for layer, shift in zip(data, shifts)]
         )
         np.testing.assert_allclose(result, expected, atol=1e-4)
+
+    def test_apply_saved_shifts_as_preferences_interpolation_says(self) -> None:
+        """Layers that the saved corrections only move are moved by their
+        shift as drift correction moved the source, interpolated as
+        Preferences says (it warped them linearly, on OpenCV's 1/32 px
+        grid); a layer they turn is warped as before."""
+        self.addCleanup(Preferences.load(self.window.settings).save, self.window.settings)
+        Preferences(interpolation="cubic").save(self.window.settings)
+        data, _moved = self._drifting_stack()
+        shifts = np.array([[0.0, 0.0], [0.4, -0.3], [-0.45, 0.2]])
+        transforms = np.stack([translation_transform_from_shift(s) for s in shifts])
+        angle = np.deg2rad(2.0)
+        transforms[2, :2, :2] = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+        source = ImageStack(np.zeros((3, 48, 56)), name="corrections")
+        source.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
+            "version": 2,
+            "method": "correlation",
+            "source_shape": [3, 48, 56],
+            "shifts_yx": shifts.tolist(),
+            "transforms": transforms.tolist(),
+            "models": ["translation", "translation", "euclidean"],
+        }
+        source_id = self.window.add_stack_to_experiment(source)
+        target_id = self.window.add_stack_to_experiment(ImageStack(data, name="target"))
+        self.window.display_experiment_item(target_id)
+        self.window._set_active_window(target_id)
+        self.window.workspace.reveal_node("dataset", source_id)
+        self.app.processEvents()
+        self.window.processing.btn_apply_saved_drift.click()
+
+        result = self.window.experiment.get(target_id).stack.data
+        np.testing.assert_array_equal(result[0], data[0])
+        np.testing.assert_allclose(
+            result[1], apply_shift(data[1], shifts[1], order=3), atol=1e-9
+        )
+        np.testing.assert_array_equal(
+            result[2], apply_warp(data[2], transforms[2].astype(np.float32))
+        )
 
     def test_selected_saved_drift_turns_button_green_and_applies(self) -> None:
         source = ImageStack(np.zeros((2, 5, 6)), name="corrections")

@@ -21,11 +21,10 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyathina.resampling import nearest_fill
+from pyathina.resampling import nearest_fill, resample_with_gaps
 from pyathina.theme import set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import CompactDoubleSpinBox, defer_call, set_spin_box_width
-from scipy.ndimage import shift as nd_shift
 from scipy import ndimage as ndi
 from skimage import filters, measure, morphology
 
@@ -34,6 +33,7 @@ from pyathina.analysis import area_mask
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.image_frame import image_frame
 from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
+from pyathina.processing import apply_shift
 from pyathina.signals import PEEMSignals
 from pyathina.viewer import (
     HistogramLevelControls,
@@ -88,15 +88,21 @@ def _warp_image_with_affine(
     swap = np.asarray([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
     inverse_yx = swap @ inverse_xy @ swap
     offset_yx = swap @ (-inverse_xy @ translation_xy)
-    return ndi.affine_transform(
-        values,
-        inverse_yx,
-        offset=offset_yx,
-        output_shape=values.shape,
-        order=1,
-        mode="nearest",
-        prefilter=False,
-    )
+
+    def warped(array: np.ndarray, order: int, _is_mask: bool) -> np.ndarray:
+        return ndi.affine_transform(
+            array,
+            inverse_yx,
+            offset=offset_yx,
+            output_shape=array.shape,
+            order=order,
+            mode="nearest",
+            prefilter=False,
+        )
+
+    # A gap (NaN) stays where it is, not a pixel wider (a weight of 0 times
+    # NaN is NaN).
+    return resample_with_gaps(values, warped, 1)
 
 IMAGE_CALCULATION_FUNCTIONS = {
     "abs": np.abs,
@@ -136,6 +142,50 @@ def _real_comparison(function):
         return reduce(function, values)
 
     return compare
+
+
+# Comparisons, for the condition of where(…): calls that give 1 or 0, as
+# Igor does (NumPy's True + True is True, and True - True an error); those
+# that order values refuse complex ones, as minimum and maximum do.
+_COMPARISONS = {
+    ast.Gt: ("_greater", ">", np.greater),
+    ast.GtE: ("_greater_equal", ">=", np.greater_equal),
+    ast.Lt: ("_less", "<", np.less),
+    ast.LtE: ("_less_equal", "<=", np.less_equal),
+    ast.Eq: ("_equal", "==", np.equal),
+    ast.NotEq: ("_not_equal", "!=", np.not_equal),
+}
+
+
+def _comparison(function, symbol: str):
+    def compare(left, right):
+        if symbol not in ("==", "!=") and (
+            np.iscomplexobj(left) or np.iscomplexobj(right)
+        ):
+            raise ValueError(
+                f"{symbol} compares real values: use abs(…), real(…), "
+                "imag(…) or phase(…) of complex values."
+            )
+        return np.asarray(function(left, right), dtype=np.float64)
+
+    return compare
+
+
+class _ComparisonCalls(ast.NodeTransformer):
+    """a < b as the call of :func:`_comparison` (one operator each)."""
+
+    def visit_Compare(self, node: ast.Compare) -> ast.AST:
+        self.generic_visit(node)
+        return ast.copy_location(
+            ast.Call(
+                func=ast.Name(id=_COMPARISONS[type(node.ops[0])][0], ctx=ast.Load()),
+                args=[node.left, node.comparators[0]],
+                keywords=[],
+            ),
+            node,
+        )
+
+
 IMAGE_CALCULATION_CONSTANTS = {
     "pi": np.pi,
     "e": np.e,
@@ -471,11 +521,18 @@ def _validate_image_expression_node(node: ast.AST) -> None:
         ast.Mod,
         ast.USub,
         ast.UAdd,
+        ast.Compare,
+        *_COMPARISONS,
     )
     if not isinstance(node, allowed_nodes):
         raise ValueError(
             "Formula may only use w1, w2, numbers, arithmetic operators, "
-            "and supported math functions."
+            "comparisons, and supported math functions."
+        )
+    if isinstance(node, ast.Compare) and len(node.ops) != 1:
+        # NumPy compares arrays two at a time only.
+        raise ValueError(
+            "Compare two values at a time: a < b, not a < b < c."
         )
     if isinstance(node, ast.Name):
         allowed_names = {
@@ -514,6 +571,7 @@ def evaluate_image_expression(
     # a^b^c: Igor reads (a^b)^c, Python a^(b^c). Neither without brackets.
     refuse_power_chains(tree, formula)
     refuse_wrong_arguments(tree)
+    tree = ast.fix_missing_locations(_ComparisonCalls().visit(tree))
     w1 = np.asarray(w1)
     w2 = np.asarray(w2)
     # float64, or complex128 for complex values (complex arithmetic).
@@ -523,6 +581,10 @@ def evaluate_image_expression(
         **IMAGE_CALCULATION_FUNCTIONS,
         "minimum": _real_comparison(np.minimum),
         "maximum": _real_comparison(np.maximum),
+        **{
+            call: _comparison(function, symbol)
+            for call, symbol, function in _COMPARISONS.values()
+        },
         **IMAGE_CALCULATION_CONSTANTS,
     }
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
@@ -1176,12 +1238,13 @@ class InteractiveXMCDWindow(QMainWindow):
             self._warp_targets = []
 
     def _translated_w2_image(self) -> np.ndarray:
-        return nd_shift(
+        # As drift correction moves a layer: a gap (NaN) stays one, where
+        # a plain linear shift widened it by a pixel even for a whole one.
+        return apply_shift(
             np.asarray(self._w2_original.data[0], dtype=np.float64),
-            shift=tuple(self._drift_yx),
+            tuple(self._drift_yx),
             order=1,
             mode="nearest",
-            prefilter=False,
         )
 
     def _show_warp_preview(self) -> None:
@@ -1192,8 +1255,10 @@ class InteractiveXMCDWindow(QMainWindow):
                 self._w1, self._w1.data[0], "reference"
             )
         else:
+            # On w1's axes, as the reference cursors were placed: pixel for
+            # pixel, as the XMCD pairs the two (w2's own axes may differ).
             self._warp_window.show_image(
-                self._w2_original,
+                self._w1,
                 self._translated_w2_image(),
                 "alignment",
             )
@@ -1278,13 +1343,14 @@ class InteractiveXMCDWindow(QMainWindow):
         self.recalculate()
 
     def _warp_points_to_pixels(self, points: np.ndarray) -> np.ndarray:
+        """Cursor positions as pixels: both sets are on w1's axes."""
         return np.asarray(
             [
                 [
-                    self._w2_original.coord_to_pixel_float_extrapolated(
+                    self._w1.coord_to_pixel_float_extrapolated(
                         "x", float(x)
                     ),
-                    self._w2_original.coord_to_pixel_float_extrapolated(
+                    self._w1.coord_to_pixel_float_extrapolated(
                         "y", float(y)
                     ),
                 ]
@@ -1963,7 +2029,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self.edit_expression.setToolTip(
             "Use w1 and w2 with arithmetic and functions such as ln, log "
             "(natural, as ln), log10, sqrt, exp, abs, minimum, maximum, and "
-            "where. A power is ^ or **."
+            "where, as where(w2 > 0.1, w1/w2, nan). A power is ^ or **."
         )
         expression_row.addWidget(self.edit_expression, stretch=1)
         second_expression_row = QHBoxLayout()
@@ -2038,6 +2104,15 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
             and self.chk_second_operation.isChecked()
         )
 
+    def _align_toggled(self, enabled: bool) -> None:
+        was_aligning = self._aligning
+        super()._align_toggled(enabled)
+        if was_aligning and not self._aligning and self._second_operation_enabled():
+            # The right pane showed w2 while aligning: the second result
+            # again (it was left hidden, with Second operation ticked).
+            self.sum_viewer.setVisible(True)
+            self._show_second_result(reset_view=True)
+
     def recalculate(self, *_args) -> None:
         shifted = self._w2_original.copy(deep=True)
         shifted.data_array.data = np.asarray(
@@ -2066,9 +2141,10 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
                     name="iCalc2",
                 )
                 self._last_second_formula_error = ""
-                self._show_second_result(
-                    reset_view=self.sum_viewer.current_image is None
-                )
+                if not self._aligning:  # the right pane shows w2 then
+                    self._show_second_result(
+                        reset_view=self.sum_viewer.current_image is None
+                    )
             except ValueError as exc:
                 self._last_second_formula_error = str(exc)
         else:

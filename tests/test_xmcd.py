@@ -111,6 +111,31 @@ class XMCDTests(unittest.TestCase):
         np.testing.assert_allclose(result.data, 3.0)
         np.testing.assert_array_equal(result.x_coords, w1.x_coords)
 
+    def test_where_takes_a_comparison(self) -> None:
+        """where(…) is offered, so its condition can be written: one
+        comparison at a time (a < b < c is refused), and none that orders
+        complex values (NumPy orders them by their real parts)."""
+        w1 = np.array([[[-1.0, 2.0], [3.0, -4.0]]])
+        w2 = np.array([[[0.05, 1.0], [0.2, 0.0]]])
+        np.testing.assert_array_equal(
+            evaluate_image_expression("where(w1 > 0, w1, 0)", w1, w2), [[[0.0, 2.0], [3.0, 0.0]]]
+        )
+        np.testing.assert_array_equal(
+            evaluate_image_expression("where(w2 >= 0.2, w1/w2, nan)", w1, w2),
+            [[[np.nan, 2.0], [15.0, np.nan]]],
+        )
+        np.testing.assert_array_equal(
+            evaluate_image_expression("(w1 != 2) + (w1 <= -1) + (w1 == 3)", w1, w2),
+            [[[2.0, 0.0], [2.0, 2.0]]],
+        )
+        with self.assertRaisesRegex(ValueError, "two values at a time"):
+            evaluate_image_expression("where(0 < w1 < 3, w1, 0)", w1, w2)
+        with self.assertRaisesRegex(ValueError, "compares real values"):
+            evaluate_image_expression("where(w1 < 0, 0, w1)", w1 + 1j, w2)
+        np.testing.assert_array_equal(
+            evaluate_image_expression("abs(w1) < 2", w1 + 0j, w2), [[[1.0, 0.0], [0.0, 0.0]]]
+        )
+
     def test_image_expression_rejects_unsafe_names(self) -> None:
         with self.assertRaisesRegex(ValueError, "Unsupported formula function"):
             evaluate_image_expression(
@@ -292,6 +317,27 @@ class XMCDTests(unittest.TestCase):
         self.assertTrue(window.edit_second_expression.isHidden())
         self.assertTrue(window.sum_viewer.isHidden())
         self.assertEqual(window.drift_yx, (0.0, 0.0))
+
+    def test_interactive_calculation_align_keeps_w2_and_the_second_result(self) -> None:
+        """Second operation ticked: Align shows w2 in the right pane also
+        after an arrow key (the second result took its place), and the
+        second result is back there when Align ends (the pane was left
+        hidden)."""
+        w1 = ImageStack(np.full((1, 5, 6), 5.0), name="w1")
+        w2_data = np.arange(30, dtype=np.float64).reshape(1, 5, 6)
+        window = InteractiveImageCalculationWindow(
+            w1, ImageStack(w2_data, name="w2"), w1_name="w1", w2_name="w2"
+        )
+        self.addCleanup(window.close)
+        window.chk_second_operation.setChecked(True)
+        window.btn_align.setChecked(True)
+        window.spin_drift.setValue(1.0)
+        window.drift(0, 1)
+        moved = nd_shift(w2_data[0], (0.0, 1.0), order=1, mode="nearest")
+        np.testing.assert_allclose(window.sum_viewer.current_image, moved)
+        window.btn_align.setChecked(False)
+        self.assertFalse(window.sum_viewer.isHidden())
+        np.testing.assert_allclose(window.sum_viewer.current_image, w1.data[0] + moved)
 
     def test_split_stack_xmcd_uses_sequential_halves(self) -> None:
         source = ImageStack(
@@ -719,6 +765,61 @@ class XMCDTests(unittest.TestCase):
             window.btn_warp_image.click()
         finally:
             window.close()
+
+    def test_warp_cursors_are_on_w1_s_axes_when_w2_has_others(self) -> None:
+        """w1 in µm, w2 (w1 moved by 3 rows and -2 columns) in pixels: the
+        warp window shows w2 on w1's axes, as the reference cursors were
+        placed, and the warp is the translation (2, -3) px in (x, y). It
+        took the reference cursors to w2's pixels: a twenty-fold shrink."""
+        rng = np.random.default_rng(4)
+        from scipy.ndimage import gaussian_filter
+
+        base = gaussian_filter(rng.random((40, 48)), 3.0)
+        moved = nd_shift(base, (3.0, -2.0), order=1, mode="nearest")
+        step = 0.05
+        in_um = xr.DataArray(
+            base[None], dims=("z", "y", "x"),
+            coords={"z": [0.0], "y": np.arange(40) * step, "x": np.arange(48) * step},
+        )
+        w1 = ImageStack(in_um.values, name="w1", data_array=in_um)
+        w2 = ImageStack(moved[None], name="w2")  # axes in pixels
+        window = InteractiveXMCDWindow(w1, w2, w1_name="w1", w2_name="w2")
+        try:
+            window.btn_warp_image.click()
+            landmarks = np.array([[12.0, 10.0], [34.0, 12.0], [22.0, 30.0]])
+            window._set_target_positions(landmarks * step)
+            window.btn_set_warp_reference.click()
+            np.testing.assert_allclose(window._warp_window.viewer.x_coords, w1.x_coords)
+            window._set_target_positions((landmarks + [-2.0, 3.0]) * step)
+            window._warp_target_moved(0)
+            np.testing.assert_allclose(
+                window._warp_matrix, [[1.0, 0.0, 2.0], [0.0, 1.0, -3.0]], atol=1e-9
+            )
+            inner = (slice(6, -6), slice(6, -6))
+            np.testing.assert_allclose(window._w2_shifted[0][inner], base[inner], atol=1e-9)
+        finally:
+            window.close()
+
+    def test_moving_w2_moves_a_gap_without_widening_it(self) -> None:
+        """A pixel without a value (NaN) in w2 stays one pixel after a move
+        by a whole pixel, by the arrow keys or by a warp (it became a 2 x 2
+        block: a weight of 0 times NaN is NaN)."""
+        w2_data = np.arange(80, dtype=np.float64).reshape(1, 8, 10) + 1.0
+        w2_data[0, 3, 4] = np.nan
+        window = InteractiveXMCDWindow(
+            ImageStack(np.full((1, 8, 10), 2.0), name="w1"),
+            ImageStack(w2_data, name="w2"),
+            w1_name="w1",
+            w2_name="w2",
+        )
+        self.addCleanup(window.close)
+        window.spin_drift.setValue(1.0)
+        window.drift(1, 0)
+        np.testing.assert_array_equal(np.argwhere(np.isnan(window._w2_shifted[0])), [[4, 4]])
+        self.assertEqual(int(np.isnan(window.result_stack().data).sum()), 1)
+        warped = _warp_image_with_affine(w2_data[0], np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]]))
+        np.testing.assert_array_equal(np.argwhere(np.isnan(warped)), [[3, 5]])
+        np.testing.assert_array_equal(warped[2, 1:], w2_data[0, 2, :-1])
 
     def test_interactive_drift_accepts_subpixel_steps(self) -> None:
         first = np.full((1, 7, 9), 5.0)

@@ -58,7 +58,7 @@ Experimental affine warping
 1. Press ``Warp``. A separate warp window opens showing ``w1``.
 2. Move the three cursors to recognizable reference points.
 3. Press ``Reference``. The button is highlighted and the same window switches
-   to ``w2``.
+   to ``w2``, shown on ``w1``'s axes: pixel for pixel, as the XMCD pairs them.
 4. Move the three cursors to the corresponding points on ``w2``.
 5. athina calculates the affine transform from the point pairs and updates
    the XMCD image live.
