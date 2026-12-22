@@ -19,7 +19,7 @@ use_isolated_settings()
 import h5py
 import numpy as np
 import xarray as xr
-from PyQt6.QtCore import QItemSelectionModel, QMimeData, QPointF, Qt, QTimer
+from PyQt6.QtCore import QItemSelectionModel, QMimeData, QModelIndex, QPointF, Qt, QTimer
 from PyQt6.QtGui import QDropEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QProgressDialog, QPushButton
@@ -509,6 +509,20 @@ class ImportWindowTests(MainWindowTestCase):
             self.assertEqual(requested, [])
             workspace._load_double_clicked_file(data_index)
             self.assertEqual([[Path(path) for path in paths] for paths in requested], [[data]])
+
+    def test_the_list_stays_with_a_folder_that_was_only_just_made(self) -> None:
+        # Qt was listing the folder above when this one was made: it dropped
+        # it, and the list showed the computer's top level, "/".
+        workspace = self.window.workspace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "scan.png").write_bytes(b"")
+            workspace.set_root_path(root)
+            workspace.file_tree.setRootIndex(QModelIndex())
+            workspace.file_model.directoryLoaded.emit(str(root.parent))
+            shown = workspace.file_tree.rootIndex()
+            self.assertEqual(Path(workspace.file_model.filePath(shown)), root)
+            self.assertTrue(self._wait_until(lambda: workspace.file_model.rowCount(shown) == 1))
 
     def test_import_list_offers_pictures_in_any_letter_case(self) -> None:
         workspace = self.window.workspace

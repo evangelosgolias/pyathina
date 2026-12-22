@@ -416,6 +416,7 @@ class WorkspaceDock(QWidget):
 
         self.file_tree = QTreeView()
         self.file_tree.setModel(self.file_model)
+        self.file_model.directoryLoaded.connect(self._show_folder_again)
         self.file_tree.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
@@ -895,6 +896,12 @@ class WorkspaceDock(QWidget):
         if hasattr(self, "loader_help_text"):
             self._update_loader_selection_actions()
         self.root_changed.emit(resolved)
+
+    def _show_folder_again(self, _listed: str) -> None:
+        """Qt drops a folder made while it was still listing the one above
+        (on a slow drive, say): the list went to the computer's top level."""
+        if self._loader_current_path is not None and not self.file_tree.rootIndex().isValid():
+            self.file_tree.setRootIndex(self.file_model.index(self._loader_current_path))
 
     def _update_loader_navigation(self) -> None:
         current = (
