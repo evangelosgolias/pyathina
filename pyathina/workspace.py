@@ -317,6 +317,9 @@ class WorkspaceDock(QWidget):
         self._browser_items: dict[str, QTreeWidgetItem] = {}
         self._browser_nodes: dict[tuple[str, str], QTreeWidgetItem] = {}
         self._selected_dataset_order: list[str] = []
+        # Of these, the ones clicked before the last click: a Shift range
+        # starts at the last one.
+        self._clicked_before_last: list[str] = []
         self._active_item_id: str | None = None
         self._sort_mode = "name"
         self._sort_descending = False
@@ -1828,8 +1831,12 @@ class WorkspaceDock(QWidget):
         return selected[1]
 
     def selected_item_ids(self) -> list[str]:
+        """The selected datasets in the order they were ⌘-clicked; several
+        selected at once (a Shift range, ⌘A) in the list's order."""
         visible_order = self._selected_dataset_ids_in_tree_order()
         visible_set = set(visible_order)
+        if visible_set == set(self._selected_dataset_order):
+            return list(self._selected_dataset_order)
         retained = [
             item_id
             for item_id in self._selected_dataset_order
@@ -1839,8 +1846,17 @@ class WorkspaceDock(QWidget):
         additions = [
             item_id for item_id in visible_order if item_id not in retained_set
         ]
-        self._selected_dataset_order = retained + additions
-        return list(self._selected_dataset_order)
+        if len(additions) > 1 or self.data_tree.selecting_a_range():
+            # The row a range starts from was clicked first, whichever end
+            # of the range it is: it takes its place in the list too.
+            earlier = [i for i in self._clicked_before_last if i in visible_set]
+            earlier_set = set(earlier)
+            order = earlier + [i for i in visible_order if i not in earlier_set]
+        else:
+            order = retained + additions
+            self._clicked_before_last = order[:-1] if additions else []
+        self._selected_dataset_order = order
+        return list(order)
 
     def _selected_profile_item_ids(self) -> list[str]:
         if self._experiment is None:
@@ -2087,10 +2103,10 @@ class WorkspaceDock(QWidget):
             self.make_copies_requested.emit(item_ids)
 
     def select_datasets(self, item_ids) -> None:
-        """Select these datasets (and only these), the last one current, the
-        folders on the way to them expanded."""
-        rows = [self._browser_items.get(str(item_id)) for item_id in item_ids]
-        rows = [row for row in rows if row is not None]
+        """Select these datasets (and only these), in this order, the last
+        one current, the folders on the way to them expanded."""
+        item_ids = [str(item_id) for item_id in item_ids if str(item_id) in self._browser_items]
+        rows = [self._browser_items[item_id] for item_id in item_ids]
         if not rows:
             return
         self.reveal_item(rows[-1])
@@ -2105,7 +2121,12 @@ class WorkspaceDock(QWidget):
             while parent is not None:
                 parent.setExpanded(True)
                 parent = parent.parent()
-            row.setSelected(True)
+        with signals_blocked(self.data_tree):  # told once, in the order given
+            for row in rows[:-1]:
+                row.setSelected(True)
+        self._selected_dataset_order = item_ids
+        self._clicked_before_last = []
+        self._handle_data_selection_changed()
 
     def _emit_make_stack_selected(self) -> None:
         item_ids = self.selected_item_ids()

@@ -81,6 +81,8 @@ from pyathina.complex_dialogs import (
 from pyathina.experiment import (
     BACKUP_METADATA_KEY,
     BACKUP_SUFFIX,
+    arrays_in_memory,
+    arrays_nbytes,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
     SAVED_RECT_ROI_METADATA_KEY,
     SAVED_ROI_VIEW_METADATA_KEY,
@@ -201,6 +203,7 @@ from pyathina.tool_windows import (
 from pyathina.ui_features import add_menu_entry, defer_call
 from pyathina.settings import app_settings
 from pyathina.autosave import AutosaveManager, delete_recovery, find_recoverable
+from pyathina.dataset_windows import stored_note
 from pyathina.data_editor import DataEditorWindow
 from pyathina.energy_calibration import energy_axis_kind
 from pyathina.plot_defaults import set_plot_defaults
@@ -1005,6 +1008,7 @@ class MainWindow(
     def _prepare_experiment_for_saving(self) -> None:
         """Put pending edits into the experiment (Save and autosave)."""
         self._commit_open_notebooks()
+        self._commit_open_notes(ask=False)
         self._store_current_workspace_layout()
         self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
             self._alignment_settings_payload()
@@ -3257,6 +3261,7 @@ class MainWindow(
         if self._saving:
             return False
         self._commit_open_notebooks()
+        self._commit_open_notes()
         self._store_current_workspace_layout()
         self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
             self._alignment_settings_payload()
@@ -4569,6 +4574,9 @@ class MainWindow(
         ):
             self._transient_auto_delete_pending.discard(item.item_id)
         self._show_new_name(item)
+        backup = self.experiment.backup_for(item.item_id)
+        if backup is not None:  # renamed along
+            self._show_new_name(backup)
         self._refresh_browser(select_id=item.item_id)
         self.statusBar().showMessage(
             f"Renamed dataset to {item.name}. Source metadata is unchanged."
@@ -4894,6 +4902,9 @@ class MainWindow(
         if item is None:
             self._say_dataset_gone("Dataset note")
             return
+        dialog = self.metadata_windows.get(item.item_id)
+        if not self._may_replace_note(item, dialog):
+            return
         existing = item.metadata.get(USER_NOTE_METADATA_KEY, {})
         now = datetime.now(timezone.utc).isoformat()
         created = (
@@ -4906,7 +4917,6 @@ class MainWindow(
             "created_utc": created,
             "modified_utc": now,
         }
-        dialog = self.metadata_windows.get(item.item_id)
         if dialog is not None:
             dialog.update_item(item)
         self._refresh_browser_preview()
@@ -4935,24 +4945,29 @@ class MainWindow(
     def _on_folder_note_closed(self, folder_id: str) -> None:
         self.folder_note_windows.pop(str(folder_id), None)
 
+    def _may_replace_note(self, owner, dialog) -> bool:
+        """Asks when the note of ``owner`` (a dataset or a folder) was
+        changed elsewhere (the console) while it was edited in ``dialog``."""
+        if dialog is None or stored_note(owner) == dialog.loaded_note:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Folder note changed" if dialog in self.folder_note_windows.values() else "Dataset note changed",
+            f"The note of {owner.name} was changed elsewhere after you "
+            "started editing it. Replace it with your text?",
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
     def save_folder_note(self, folder_id: str, text: str) -> None:
         folder = self.experiment.get_folder(folder_id)
         if folder is None:
             return
         dialog = self.folder_note_windows.get(folder.folder_id)
-        if dialog is not None and folder.note != dialog.loaded_note:
-            # Changed elsewhere (the console) while edited here.
-            answer = QMessageBox.question(
-                self,
-                "Folder note changed",
-                f"The note of {folder.name} was changed elsewhere after you "
-                "started editing it. Replace it with your text?",
-                QMessageBox.StandardButton.Yes
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        if not self._may_replace_note(folder, dialog):
+            return
         self.experiment.set_folder_note(folder.folder_id, text)
         if dialog is not None:
             dialog.loaded_note = folder.note
@@ -5035,6 +5050,31 @@ class MainWindow(
                     text=text,
                 )
                 self._mark_experiment_dirty("commit_open_notebook")
+
+    def _typed_notes(self) -> list[tuple]:
+        """Dataset and folder notes typed in their windows and not saved
+        yet: the dataset or folder, its window and the text."""
+        typed = []
+        for windows, find in (
+            (self.metadata_windows, self.experiment.get),
+            (self.folder_note_windows, self.experiment.get_folder),
+        ):
+            for owner_id, window in windows.items():
+                owner = None if sip.isdeleted(window) else find(owner_id)
+                text = window.typed_note() if owner is not None else None
+                if text is not None:
+                    typed.append((owner, window, text))
+        return typed
+
+    def _commit_open_notes(self, *, ask: bool = True) -> None:
+        """Store the notes typed in open windows, as Save note does. One
+        changed elsewhere meanwhile asks before it is replaced, or is left
+        alone (``ask`` False: autosave)."""
+        for owner, window, text in self._typed_notes():
+            if ask or stored_note(owner) == window.loaded_note:
+                window.note_saved.emit(
+                    owner.item_id if isinstance(owner, ExperimentItem) else owner.folder_id, text
+                )
 
     @staticmethod
     def _fingerprint_array(
@@ -5134,6 +5174,8 @@ class MainWindow(
                     notebook.modified_utc,
                 )
             )
+        for owner, _window, text in self._typed_notes():
+            add_json(("typed note", owner.name, text))
         for item in self.experiment.items():
             add_json(
                 (
@@ -5223,6 +5265,7 @@ class MainWindow(
             self._experiment_dirty
             or self._experiment_data_dirty
             or self._experiment_layout_dirty
+            or self._typed_notes()
         ):
             return True
         if (
@@ -8430,6 +8473,8 @@ class MainWindow(
         the z profile's cursor stays there."""
         windows = self._stack_displays_for_item(item.item_id)
         windows.sort(key=lambda window: window is self._active_stack_display_window)
+        for window in windows:  # before one hands its new view to the other
+            self._unlink_other_units(self._display_key_for_window(window))
         self._windows_get_new_stack = True
         try:
             for window in windows:
@@ -8555,10 +8600,13 @@ class MainWindow(
         )
         try:
             labels = layer_labels(item.stack, source_name=item.name)
-            result = select_stack_layers(
-                item.stack,
-                [index],
-                source_name=item.name,
+            result = self._per_chunk(
+                item,
+                lambda stack: select_stack_layers(
+                    stack,
+                    [index],
+                    source_name=item.name,
+                ),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot save layer", str(exc))
@@ -10503,7 +10551,9 @@ class MainWindow(
             )
             return
         candidates.sort(key=lambda entry: entry["size_mb"], reverse=True)
-        dialog = CleanupExperimentDialog(candidates, threshold, self)
+        listed = [self.experiment.get(entry["item_id"]) for entry in candidates]
+        total_mb = arrays_nbytes(map(arrays_in_memory, listed)) / 1e6
+        dialog = CleanupExperimentDialog(candidates, threshold, self, total_mb=total_mb)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self._delete_cleanup_selection(dialog.checked_ids(), dialog.force_delete_displayed())
@@ -10517,26 +10567,16 @@ class MainWindow(
             return
         displayed = [item for item in items if self._dataset_displayed(item.item_id)]
 
-        def backups_of(going: list) -> tuple[list, float]:
+        def backups_of(going: list) -> list:
             """The backups of these datasets, which can restore nothing else
-            and go with them, and their size in MB (none for one whose values
-            are its dataset's original, counted there)."""
+            and go with them."""
             ids = {item.item_id for item in going}
-            backups, size = [], 0
-            for item in going:
-                backup = self.experiment.backup_for(item.item_id)
-                if backup is None or backup.item_id in ids:
-                    continue
-                backups.append(backup)
-                if not np.may_share_memory(item.original_stack.data, backup.full_stack.data):
-                    size += self.experiment.item_nbytes(backup.item_id)
-            return backups, size / 1e6
+            backups = [self.experiment.backup_for(item.item_id) for item in going]
+            return [b for b in backups if b is not None and b.item_id not in ids]
 
-        backups, backups_mb = backups_of(
-            items if force else [item for item in items if item not in displayed]
-        )
+        backups = backups_of(items if force else [item for item in items if item not in displayed])
         with_backups = f", with {len(backups)} backup(s)" if backups else ""
-        total_mb = sum(self.experiment.item_nbytes(item.item_id) for item in items) / 1e6 + backups_mb
+        total_mb = self.experiment.nbytes_freed(items + backups) / 1e6
         details = (
             f"{len(displayed)} of them are displayed: their windows will be "
             "closed and they will be deleted."
@@ -10564,8 +10604,8 @@ class MainWindow(
                 kept_displayed.append(item)
             else:
                 to_delete.append(item)
-        backups, backups_mb = backups_of(to_delete)
-        freed_mb = sum(self.experiment.item_nbytes(item.item_id) for item in to_delete) / 1e6 + backups_mb
+        backups = backups_of(to_delete)
+        freed_mb = self.experiment.nbytes_freed(to_delete + backups) / 1e6
         if to_delete:
             self._remove_items_now(to_delete + backups)
 
@@ -12188,6 +12228,25 @@ class MainWindow(
             in self._linked_views
         )
         self._refresh_linked_badges()
+
+    def _unlink_other_units(self, key: str) -> None:
+        """Only images with the same x and y units can be linked: when one
+        gets others (Set scaling, SetScale), the link ends, or the other
+        window went to places its image does not have."""
+        pair = []
+        for linked_key in (key, self._linked_views.get(key, "")):
+            window = self._stack_display_for_key(linked_key)
+            item = self.experiment.get(str(window.item_id)) if window is not None else None
+            if item is None or item.stack is None:
+                return
+            pair.append(item)
+        first, second = pair
+        if all(first.stack.axis_units(axis) == second.stack.axis_units(axis) for axis in ("x", "y")):
+            return
+        self._unlink_view(key)
+        message = f"Unlinked the views of {first.name} and {second.name}: their axes are in different units now."
+        # After the message of what changed the units.
+        defer_call(self, lambda: self.notify(message, 8000), 0)
 
     def _remap_linked_view_key(self, old_key: str, new_key: str) -> None:
         old_id = str(old_key)

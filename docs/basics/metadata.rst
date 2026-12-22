@@ -17,6 +17,8 @@ file, acquisition values, processing history and your notes.
    stored, or **Copy all metadata**.
 2. **Dataset note** — your observations; they travel with the dataset.
 3. **Save note** — stores the note. Save the experiment to keep it.
+   Saving the experiment also stores a note you typed and did not save yet,
+   as it does the text of an open notebook.
 
 Where to look
 -------------

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import weakref
 from collections import OrderedDict
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -348,22 +349,39 @@ class ExperimentNotebook:
     modified_utc: str = field(default_factory=_utc_now_iso)
 
 
+def arrays_in_memory(item: ExperimentItem) -> dict[int, int]:
+    """The arrays a dataset keeps: its data, and its original when that is a
+    separate copy. Where each is in memory (two datasets may share one: a
+    backup is its dataset's original), with its size. Only looks at where
+    they are: data read on demand stay in their file."""
+    if item.profile is not None:
+        kept = [item.profile.values]
+    else:
+        kept = [stack.data for stack in (item.full_stack, item.original_stack) if stack is not None]
+    arrays: dict[int, int] = {}
+    for values in map(np.asarray, kept):
+        owner = values  # a part of an array (a chunk) keeps all of it
+        while isinstance(owner.base, np.ndarray):
+            owner = owner.base
+        place = int(owner.ctypes.data)
+        arrays[place] = max(arrays.get(place, 0), int(values.nbytes))
+    return arrays
+
+
+def arrays_nbytes(arrays: Iterable[dict[int, int]]) -> int:
+    """Memory of the arrays of several datasets (:func:`arrays_in_memory` of
+    each), each counted once."""
+    sizes: dict[int, int] = {}
+    for one in arrays:
+        for place, size in one.items():
+            sizes[place] = max(sizes.get(place, 0), size)
+    return sum(sizes.values())
+
+
 def dataset_nbytes(item: ExperimentItem) -> int:
     """Memory used by a dataset: its data, plus its original when that is a
     separate copy."""
-    if item.profile is not None:
-        return int(item.profile.values.nbytes)
-    stack = item.full_stack
-    if stack is None:
-        return 0
-    current = np.asarray(stack.data)
-    size = int(current.nbytes)
-    original = item.original_stack
-    if original is not None and original is not stack:
-        data = np.asarray(original.data)
-        if not np.may_share_memory(data, current):
-            size += int(data.nbytes)
-    return size
+    return arrays_nbytes([arrays_in_memory(item)])
 
 
 def data_nbytes(item: ExperimentItem) -> int:
@@ -544,6 +562,15 @@ class Experiment:
         """Memory used by a dataset (see :func:`dataset_nbytes`)."""
         item = self.get(item_id)
         return dataset_nbytes(item) if item is not None else 0
+
+    def nbytes_freed(self, items: Iterable[ExperimentItem]) -> int:
+        """Memory that removing these datasets frees: what they share with
+        each other counts once, what one that stays shares, not at all."""
+        going = {item.item_id for item in items}
+        kept = {item.item_id: arrays_in_memory(item) for item in self.items()}
+        return arrays_nbytes(kept.values()) - arrays_nbytes(
+            arrays for item_id, arrays in kept.items() if item_id not in going
+        )
 
     def get(self, item_id: str) -> ExperimentItem | None:
         """Return a dataset by stable identifier."""
@@ -937,25 +964,28 @@ class Experiment:
         item = self._items[str(item_id)]
         if item.kind == "backup":
             raise ValueError("Backup datasets cannot be renamed.")
-        if self.backup_for(item.item_id) is not None:
-            raise ValueError(
-                "Remove the dataset backup before renaming its source."
-            )
         item_name = self._required_name(name, "Dataset")
-        if any(
-            sibling.parent_id == item.parent_id
-            and sibling.item_id != item.item_id
-            and sibling.name.casefold() == item_name.casefold()
-            for sibling in list(self._items.values())
-        ):
-            raise ValueError(
-                f"A dataset named '{item_name}' already exists here."
-            )
-        item.name = item_name
-        if item.full_stack is not None:
-            item.full_stack.name = item_name
-        if item.original_stack is not None:
-            item.original_stack.name = item_name
+        # Restore finds a backup by its source's name: it is renamed along.
+        backup = self.backup_for(item.item_id)
+        renamed = [(item, item_name)]
+        if backup is not None:
+            renamed.append((backup, f"{item_name}{BACKUP_SUFFIX}"))
+        for owner, new_name in renamed:
+            if any(
+                sibling.parent_id == item.parent_id
+                and sibling.item_id != owner.item_id
+                and sibling.name.casefold() == new_name.casefold()
+                for sibling in list(self._items.values())
+            ):
+                its_backup = " (the name its backup would get)" if owner is backup else ""
+                raise ValueError(
+                    f"A dataset named '{new_name}'{its_backup} already exists here."
+                )
+        for owner, new_name in renamed:
+            owner.name = new_name
+            for stack in (owner.full_stack, owner.original_stack):
+                if stack is not None:
+                    stack.name = new_name
         return item
 
     def update_stack(

@@ -22,6 +22,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -718,6 +719,20 @@ class DataBrowserTree(QTreeWidget):
         if parent is not None:
             return str(parent.data(0, Qt.ItemDataRole.UserRole))
         return str(self.default_folder_id)
+
+    def selecting_a_range(self) -> bool:
+        """Whether the selection changes by a Shift range (a click or the
+        arrow keys) or a frame dragged over the rows, not row by row."""
+        return (
+            self.state() == QAbstractItemView.State.DragSelectingState
+            or bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        )
+
+    def selectAll(self) -> None:  # noqa: N802 (Qt API)
+        # From nothing, so that ⌘A takes the list's order whatever was
+        # clicked before.
+        self.clearSelection()
+        super().selectAll()
 
     def _selected_dataset_ids_in_tree_order(self) -> list[str]:
         selected_ids = {

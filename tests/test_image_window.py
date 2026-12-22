@@ -20,6 +20,7 @@ from PyQt6.QtCore import QElapsedTimer, QEvent, QEventLoop, QPoint, QPointF, QRe
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
+    QDialog,
     QInputDialog,
     QLabel,
     QMessageBox,
@@ -2189,6 +2190,55 @@ class ImageWindowTests(MainWindowTestCase):
         second.close()
         self.app.processEvents()
         self.assertTrue(first.lbl_active.isHidden())
+
+    def test_a_linked_image_in_other_units_is_unlinked(self) -> None:
+        def shown(name: str):
+            stack = ImageStack(np.zeros((1, 40, 50)), name=name).with_linear_axis_ranges(
+                x_range=(0.0, 4.9), y_range=(0.0, 3.9), axis_units={"x": "µm", "y": "µm"}
+            )
+            item_id = self.window.add_stack_to_experiment(stack)
+            self.window.display_experiment_item(item_id)
+            return item_id, self.window.stack_display_windows[item_id]
+
+        def rescale(item_id: str, factor: float, units: str) -> None:
+            dialog = MagicMock()
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.scaling.return_value = (
+                {"x": (0.0, 4.9 * factor), "y": (0.0, 3.9 * factor), "z": None},
+                {"x": "x", "y": "y", "z": "layer"},
+                {"x": units, "y": units, "z": ""},
+            )
+            with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+                self.window.set_item_scaling(item_id)
+
+        def view(display) -> list[float]:
+            return [end for ends in display.viewer.plot.vb.viewRange() for end in ends]
+
+        first_id, first = shown("first")
+        second_id, second = shown("second")
+        self.window._link_views(first.display_id, second.display_id)
+        first.viewer.plot.vb.setRange(xRange=(2.0, 4.0), yRange=(1.0, 3.0), padding=0)
+        self.app.processEvents()
+        np.testing.assert_allclose(view(second), [2.0, 4.0, 1.0, 3.0])
+        rescale(first_id, 1.0, "µm")
+        self.assertIn(first.display_id, self.window._linked_views)
+
+        rescale(first_id, 1000.0, "nm")
+        np.testing.assert_allclose(view(first), [2000.0, 4000.0, 1000.0, 3000.0])
+        np.testing.assert_allclose(view(second), [2.0, 4.0, 1.0, 3.0])
+        self.assertEqual(self.window._linked_views, {})
+        self.assertTrue(
+            self._wait_until(lambda: "Unlinked the views of first and second" in self.window.statusBar().currentMessage())
+        )
+
+        # Two windows of one image get the new units together: still linked.
+        self.window.display_experiment_item(second_id)
+        [other] = self.window.additional_stack_display_windows.values()
+        self.window._link_views(second.display_id, other.display_id)
+        rescale(second_id, 1000.0, "nm")
+        self.assertIn(second.display_id, self.window._linked_views)
+        np.testing.assert_allclose(view(other), view(second))
+        np.testing.assert_allclose(view(second), [2000.0, 4000.0, 1000.0, 3000.0])
 
     def test_the_linked_badge_never_widens_the_window(self) -> None:
         first_id = self.window.add_stack_to_experiment(

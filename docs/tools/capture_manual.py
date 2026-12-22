@@ -502,7 +502,7 @@ capture(
     z_window,
     "Z-profile: a spectrum from an area",
     [
-        (z_window.btn_set_z_scale, "Set scale", "Calibrate or relabel the horizontal axis."),
+        (z_window.btn_set_z_scale, "Set scale", "Calibrate the horizontal axis."),
         (z_window.btn_measure, "Measure", "Two cursors for positions and differences."),
         (z_window.btn_process, "Process", "Peak fitting, baseline, smoothing, normalization."),
         (QPoint(420, 330), "Live curve", "Follows the ROI as you move it. The red line marks the current layer."),

@@ -20,6 +20,7 @@ import tifffile
 import xarray as xr
 from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
 from PyQt6.QtGui import QDragMoveEvent, QDropEvent, QPixmap
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox
 
 from pyathina.settings import app_settings
@@ -1099,6 +1100,78 @@ class WorkspaceTests(MainWindowTestCase):
         self.assertEqual(self.window.experiment.get(image_id).kind, "loaded")
         self.assertEqual(self.window.experiment.get(stack_id).kind, "loaded")
 
+    def test_a_range_is_in_the_lists_order_and_single_clicks_in_theirs(self) -> None:
+        workspace = self.window.workspace
+        tree = workspace.data_tree
+        ids = {
+            str(n): self.window.add_stack_to_experiment(
+                ImageStack(np.full((1, 3, 4), float(n)), name=f"scan_{n}")
+            )
+            for n in range(1, 6)
+        }
+        self.window.show()
+        QApplication.processEvents()
+        shift = Qt.KeyboardModifier.ShiftModifier
+        control = Qt.KeyboardModifier.ControlModifier  # ⌘ on a Mac
+
+        def order(*steps) -> str:
+            """The names selected after the steps: "3" clicks scan_3, "s3"
+            Shift-clicks and "c3" ⌘-clicks it."""
+            tree.clearSelection()
+            for step in steps:
+                if step == "all":
+                    QTest.keyClick(tree, Qt.Key.Key_A, control)
+                elif step == "up":
+                    QTest.keyClick(tree, Qt.Key.Key_Up, shift)
+                else:
+                    row = workspace._browser_items[ids[step[-1]]]
+                    tree.scrollToItem(row)
+                    modifier = {"s": shift, "c": control}.get(step[0], Qt.KeyboardModifier.NoModifier)
+                    QTest.mouseClick(
+                        tree.viewport(),
+                        Qt.MouseButton.LeftButton,
+                        modifier,
+                        tree.visualItemRect(row).center(),
+                    )
+            QTest.keyRelease(tree, Qt.Key.Key_Shift)
+            return "".join(
+                self.window.experiment.get(item_id).name[-1] for item_id in workspace.selected_item_ids()
+            )
+
+        for steps, right in (
+            (("1", "s5"), "12345"),
+            (("5", "s1"), "12345"),
+            (("2", "s1"), "12"),
+            (("3", "s5", "s1"), "123"),
+            (("4", "up", "up"), "234"),
+            # Clicked one by one: in the order of the clicks.
+            (("5", "c2", "c1", "c4"), "5214"),
+            (("2", "c1"), "21"),
+            # A range from 2 to 4 after a click on 5.
+            (("5", "c2", "s4"), "5234"),
+            (("3", "all"), "12345"),
+            (("5", "c4", "c3", "c2", "all"), "12345"),
+        ):
+            with self.subTest(steps=steps):
+                self.assertEqual(order(*steps), right)
+
+        self.assertEqual(order("5", "s1"), "12345")
+        workspace.btn_make_stack.click()
+        made = next(item for item in self.window.experiment.items() if item.kind == "stack")
+        np.testing.assert_array_equal(made.stack.data[:, 0, 0], [1, 2, 3, 4, 5])
+        # The copies are selected as their originals were.
+        told: list[str] = []
+        workspace.selection_changed.connect(
+            lambda item_ids: told.append("".join(self.window.experiment.get(i).name[5] for i in item_ids))
+        )
+        for steps in (("1", "s3"), ("4", "c1", "c5")):
+            right = order(*steps)
+            workspace.duplicate_selected()
+            copies = [self.window.experiment.get(i) for i in workspace.selected_item_ids()]
+            self.assertEqual({copy.kind for copy in copies}, {"copy"})
+            self.assertEqual("".join(copy.name[5] for copy in copies), right)
+            self.assertEqual(told[-1], right)
+
     def test_browser_make_stack_uses_selection_order_and_current_folder(
         self,
     ) -> None:
@@ -1324,6 +1397,32 @@ class WorkspaceTests(MainWindowTestCase):
         self.app.processEvents()
         self.assertIsNotNone(self.window.experiment.get(copy.item_id))
 
+    def test_a_processed_transient_stack_is_kept_by_renaming_it(self) -> None:
+        # Its backup refused the rename, and both went with the window.
+        ids = [
+            self.window.add_stack_to_experiment(ImageStack(np.full((1, 3, 4), float(n)), name=f"img{n}"))
+            for n in range(2)
+        ]
+        self.window.make_transient_stack_from_selected(ids)
+        transient = next(i for i in self.window.experiment.items() if i.kind == "transient stack")
+        display = self.window.stack_display_windows[transient.item_id]
+        self.assertTrue(self.window._ensure_processing_backup(transient, display))
+        transient.stack.data[:] = 7.0
+        backup = self.window.experiment.backup_for(transient.item_id)
+        self.window.display_experiment_item(backup.item_id)
+        with patch.object(QMessageBox, "warning") as warned:
+            self.window.rename_experiment_item(transient.item_id, "aligned")
+        warned.assert_not_called()
+        self.assertEqual((transient.name, backup.name), ("aligned", "aligned_undo"))
+        self.assertEqual(self.window.stack_display_windows[backup.item_id].windowTitle(), "aligned_undo")
+        self.assertIn("aligned_undo", self.window.workspace._browser_items[backup.item_id].text(0))
+        display.close()
+        self.app.processEvents()
+        self.assertIsNotNone(self.window.experiment.get(transient.item_id))
+        self.window.restore_experiment_backup(transient.item_id)
+        np.testing.assert_array_equal(transient.stack.data[:, 0, 0], [0.0, 1.0])
+        self.assertIsNone(self.window.experiment.get(backup.item_id))
+
     def test_duplicate_copies_every_selected_dataset(self) -> None:
         ids = [
             self.window.add_stack_to_experiment(ImageStack(np.full((1, 3, 4), float(n)), name=f"scan_{n}"))
@@ -1499,6 +1598,10 @@ class WorkspaceTests(MainWindowTestCase):
         self.window._refresh_browser()
         root = workspace._browser_nodes[("folder", "root")]
         self.assertIn(f"{format_size(dataset_nbytes(backup))} of it backups", root.toolTip(2))
+        # 13 MB of data, its original, and the backup, which is that original.
+        self.window.experiment.create_backup(big)
+        self.window._refresh_browser()
+        self.assertEqual(workspace._browser_nodes[("folder", "root")].text(2), "26 MB")
 
     def test_data_browser_columns_can_be_chosen_from_the_header(self) -> None:
         from pyathina.workspace import DATA_BROWSER_COLUMNS

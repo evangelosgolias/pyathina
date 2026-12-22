@@ -20,9 +20,9 @@ from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.experiment import Experiment
+from pyathina.experiment import USER_NOTE_METADATA_KEY, Experiment
 from pyathina.models import ImageStack
-from pyathina.project_io import save_experiment_hdf5
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from tests.main_window_case import MainWindowTestCase
 
 
@@ -220,6 +220,75 @@ class ExperimentFileTests(MainWindowTestCase):
             self.assertFalse(self.window._experiment_has_unsaved_changes())
             self.window.experiment.create_folder("After save")
         self.assertTrue(self.window._experiment_has_unsaved_changes())
+
+    def test_a_typed_note_is_kept_with_the_experiment(self) -> None:
+        window = self.window
+        item_id = window.add_stack_to_experiment(ImageStack(np.ones((1, 3, 4)), name="scan"))
+        folder = window.experiment.create_folder("Sample A")
+        window.show_item_metadata(item_id)
+        window.show_folder_note(folder.folder_id)
+        note = window.metadata_windows[item_id]
+        folder_note = window.folder_note_windows[folder.folder_id]
+
+        def stored(experiment) -> tuple[str, str]:
+            [item] = experiment.items()
+            [_root, other] = experiment.folders()
+            return item.metadata.get(USER_NOTE_METADATA_KEY, {}).get("text", ""), other.note
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "notes.h5"
+            self.assertTrue(window.save_experiment_file(path))
+            self.assertFalse(window._experiment_has_unsaved_changes())
+            folder_note.note_edit.setPlainText("  ")  # blank: no note
+            self.assertFalse(window._experiment_has_unsaved_changes())
+
+            note.note_edit.setPlainText("spot 3 is dirt")
+            self.assertTrue(window._experiment_has_unsaved_changes())
+            folder_note.note_edit.setPlainText("annealed at 600 K")
+            # New, Open and Quit ask their question; cancelled, all stays.
+            with patch.object(window, "_confirm_unsaved_experiment_changes", return_value=False) as asked:
+                window.create_new_experiment()
+                self.assertFalse(window.open_experiment_file(path))
+                event = QCloseEvent()
+                window.closeEvent(event)
+            self.assertEqual(asked.call_count, 3)
+            self.assertFalse(event.isAccepted())
+            self.assertEqual(note.note_edit.toPlainText(), "spot 3 is dirt")
+            self.assertEqual(stored(window.experiment), ("", ""))
+
+            self.assertTrue(window.save_experiment_file(path))
+            self.assertEqual(stored(load_experiment_hdf5(path)), ("spot 3 is dirt", "annealed at 600 K"))
+            self.assertFalse(window._experiment_has_unsaved_changes())
+            with patch.object(QMessageBox, "question") as asked:  # saved: nothing to ask
+                note.reject()
+            asked.assert_not_called()
+
+            # Changed in the console while typed here: Save asks, as Save
+            # note does, and autosave leaves both texts alone.
+            window.experiment.set_folder_note(folder.folder_id, "from the console")
+            folder_note.note_edit.setPlainText("typed here")
+            cancel = QMessageBox.StandardButton.Cancel
+            with patch.object(QMessageBox, "question", return_value=cancel) as asked:
+                window._prepare_experiment_for_saving()
+                asked.assert_not_called()
+                self.assertTrue(window.save_experiment_file(path))
+                asked.assert_called_once()
+            self.assertEqual(folder.note, "from the console")
+            window.show_item_metadata(item_id)
+            note = window.metadata_windows[item_id]
+            note.note_edit.setPlainText("spot 3 is clean")
+            window.experiment.get(item_id).metadata[USER_NOTE_METADATA_KEY] = {"text": "scan 12\rbroken"}
+            with patch.object(QMessageBox, "question", return_value=cancel) as asked:
+                window._prepare_experiment_for_saving()
+                asked.assert_not_called()
+                note.btn_save_note.click()
+                asked.assert_called_once()
+            self.assertEqual(stored(window.experiment)[0], "scan 12\rbroken")
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                note.btn_save_note.click()
+            self.assertEqual(stored(window.experiment)[0], "spot 3 is clean")
+            self.assertEqual(folder_note.note_edit.toPlainText(), "typed here")
+            self.assertTrue(window._experiment_has_unsaved_changes())
 
     def test_displaying_dataset_counts_as_unsaved_workspace_change(
         self,

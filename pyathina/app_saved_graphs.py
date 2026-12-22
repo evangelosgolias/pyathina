@@ -9,19 +9,30 @@ layout keeps it. MainWindow takes these methods from
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
+import numpy as np
 from PyQt6 import sip
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu, QMessageBox
 
 from pyathina import saved_graphs as graphs
-from pyathina.drawing import PROFILE_KIND, normalize_records, saved_records
+from pyathina.drawing import (
+    PROFILE_KIND,
+    coordinate_map,
+    normalize_records,
+    rescaled_drawing,
+    saved_records,
+    with_drawing,
+)
+from pyathina.measurement_marks import mark_units
 from pyathina.ui_features import add_menu_entry
 from pyathina.window_titles import restore_title, title_state
 
 if TYPE_CHECKING:
+    from pyathina.models import ImageStack
     from pyathina.workspace import StackDisplayWindow
 
 
@@ -34,6 +45,70 @@ def _whole_number(value, default: int) -> int:
         return int(value)
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _saved_axes(stack: ImageStack) -> dict:
+    """The first and last value and the size of an image's x and y axes, for
+    the record of a graph; an axis of uneven steps is left out."""
+    axes = {}
+    for axis in ("x", "y"):
+        values = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
+        even = np.linspace(values[0], values[-1], values.size)
+        step = abs(even[1] - even[0]) if values.size > 1 else 0.0
+        if np.isfinite(even).all() and np.all(np.abs(values - even) <= 1e-3 * step):
+            axes[axis] = [float(values[0]), float(values[-1]), int(values.size)]
+    return axes
+
+
+def _axes_changed_since(record: dict, stack: ImageStack):
+    """``(old, new)``, each (x values, y values), when the dataset of a saved
+    graph was given other coordinates on the same pixels since (Set scaling,
+    SetScale); None when it was not, or cannot be told: another size, or a
+    graph saved by athina 1.42.12 or earlier, without its axes."""
+    saved = record.get("axes")
+    old, new = [], []
+    for axis in ("x", "y"):
+        now = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
+        try:
+            first, last, size = saved[axis]
+            then = np.linspace(float(first), float(last), now.size)
+        except (KeyError, TypeError, ValueError):
+            return None
+        if size != now.size or not (np.isfinite(then).all() and np.isfinite(now).all()):
+            return None
+        slack = 1e-3 * abs(then[1] - then[0]) if then.size > 1 else 0.0
+        # Turned around exactly: the data went with their coordinates
+        # (Reverse), or not; its places are left as they are.
+        if np.all(np.abs(now - then) <= slack) or np.all(np.abs(now[::-1] - then) <= slack):
+            then = now
+        old.append(then)
+        new.append(now)
+    if all(then is now for then, now in zip(old, new)):
+        return None
+    return tuple(old), tuple(new)
+
+
+def _rounding(stack: ImageStack) -> float:
+    """A millionth of a pixel."""
+    coords = stack.data_array.coords
+    steps = [np.abs(np.diff(coords[axis].values)) for axis in ("x", "y")]
+    return 1e-6 * min((float(step.min()) for step in steps if step.size), default=0.0)
+
+
+def _same_drawing(first, second, slack: float) -> bool:
+    """Whether two drawings are the same, but for places that differ by the
+    rounding of a change of the axes (``slack``)."""
+    if isinstance(first, dict) and isinstance(second, dict):
+        return first.keys() == second.keys() and all(
+            _same_drawing(value, second[key], slack) for key, value in first.items()
+        )
+    if isinstance(first, (list, tuple)) and isinstance(second, (list, tuple)):
+        return len(first) == len(second) and all(
+            _same_drawing(one, other, slack) for one, other in zip(first, second)
+        )
+    if isinstance(first, float) and isinstance(second, float):
+        return math.isclose(first, second, rel_tol=1e-9, abs_tol=slack)
+    return first == second
 
 
 class SavedGraphsMixin:
@@ -175,6 +250,9 @@ class SavedGraphsMixin:
             "dataset_name": item.name,
             "saved_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             **self._image_window_state(window),
+            # What the view and the drawing are in, should the dataset be
+            # calibrated later.
+            "axes": _saved_axes(item.stack),
             # The window's drawing: the image's, or the window's own when it
             # draws apart (the saved profiles keep their marks).
             "drawing": window.drawing_records(),
@@ -217,12 +295,17 @@ class SavedGraphsMixin:
             existing for existing in normalize_records(record.get("drawing"))
             if existing.get("kind") != PROFILE_KIND
         ]
+        change = _axes_changed_since(record, item.stack)
+        if change is not None:
+            record, drawing = self._graph_on_new_axes(record, drawing, item.stack, *change)
         apart = any(
             other.shows_image_drawing
             for other in self._stack_displays_for_item(item.item_id)
         )
         put_back = False
-        if not apart and drawing != saved_records(item.stack.data_array.attrs):
+        if not apart and not _same_drawing(
+            drawing, saved_records(item.stack.data_array.attrs), _rounding(item.stack)
+        ):
             choice = graphs.ask_drawing_choice(self, name, item.name)
             if choice is None:
                 return None
@@ -247,6 +330,24 @@ class SavedGraphsMixin:
             layer.replace_records(marks + drawing)
         self.notify(f"Recreated {name}.")
         return window
+
+    @staticmethod
+    def _graph_on_new_axes(record: dict, drawing: list[dict], stack: ImageStack, old_xy, new_xy):
+        """The record and the drawing of a saved graph with the view and what
+        is drawn on the same pixels, as open windows keep them."""
+        units = mark_units(stack.axis_units("x"), stack.axis_units("y"))
+        moved = rescaled_drawing(with_drawing({}, drawing, units), old_xy, new_xy, units)
+        if moved is not None:
+            drawing = saved_records(moved)
+        maps = [coordinate_map(old, new) for old, new in zip(old_xy, new_xy)]
+        try:
+            view = [
+                sorted(to_new(float(end)) for end in ends)
+                for to_new, ends in zip(maps, record["view_range"], strict=True)
+            ]
+        except (KeyError, TypeError, ValueError):  # no view, or an axis not followed
+            return record, drawing
+        return {**record, "view_range": view}, drawing
 
     # -------------------------------------------------------------- delete
     def delete_saved_graph(self, name: str) -> bool:

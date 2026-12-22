@@ -322,7 +322,8 @@ is the same name as ``Graph``). A saved graph keeps:
 **Profiles > Saved Graphs** lists them by name, each with its dataset in
 brackets. Choose one and a new window of the dataset opens as it was saved;
 windows already open stay as they are. The graph follows its dataset when
-the dataset is renamed. A graph whose dataset was removed stays in the
+the dataset is renamed, and when it is calibrated (**Set dataset scaling**):
+the zoom and the drawing stay on the same pixels. A graph whose dataset was removed stays in the
 list, greyed out, until you delete it with **Profiles > Saved Graphs > Delete**,
 which asks first.
 

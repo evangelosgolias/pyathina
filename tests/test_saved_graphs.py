@@ -9,7 +9,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -538,6 +538,73 @@ class SavedGraphWindowTests(MainWindowTestCase):
         )
         item = self.window.experiment.get(item_id)
         self.assertEqual(ids(saved_records(item.stack.data_array.attrs)), ["t1"])
+
+    def test_a_graph_follows_the_calibration_of_its_dataset(self) -> None:
+        # The view stayed at 20-45 of an image that ended at 4.9 µm, and Put
+        # back put the drawing off the image.
+        item_id, display = self.show_image(shape=(1, 40, 50))
+        self.window._save_drawing_state(item_id, [TEXT, ARROW])
+        display.chk_lock_aspect.setChecked(False)
+        display.viewer.plot.setXRange(20.0, 45.0, padding=0)
+        display.viewer.plot.setYRange(10.0, 30.0, padding=0)
+        self.app.processEvents()
+        record, _ask = self.save_graph(display)
+        self.assertEqual(record["axes"], {"x": [0.0, 49.0, 50], "y": [0.0, 39.0, 40]})
+        display.close()
+
+        def calibrate(x_range, y_range, units) -> None:
+            dialog = MagicMock()
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.scaling.return_value = (
+                {"x": x_range, "y": y_range, "z": None},
+                {"x": "x", "y": "y", "z": "layer"},
+                {"x": units, "y": units, "z": ""},
+            )
+            with patch("pyathina.app.DatasetScalingDialog", return_value=dialog):
+                self.window.set_item_scaling(item_id)
+
+        # 0.1 µm per pixel, y counted from below: y = 4 - 0.1 row.
+        calibrate((0.0, 4.9), (4.0, 0.1), "µm")
+        recreated = self.recreate("Graph")  # only the scale changed: not asked
+        self.settle(recreated)
+        self.assert_view(recreated, ((2.0, 4.5), (1.0, 3.0)))
+        # A graph of athina 1.42.12 or earlier has no axes: as it was saved.
+        axes = find_graph(self.window.experiment.metadata, "Graph").pop("axes")
+        beside = self.recreate("Graph")
+        self.settle(beside)
+        self.assert_view(beside, ((20.0, 45.0), (10.0, 30.0)))
+        find_graph(self.window.experiment.metadata, "Graph")["axes"] = axes
+        beside.close()
+        recreated.close()
+
+        # The saved drawing back on its pixels.
+        self.window._save_drawing_state(item_id, [NOTE])
+        self.recreate("Graph", choice="put_back").close()
+        item = self.window.experiment.get(item_id)
+        text, arrow = saved_records(item.stack.data_array.attrs)
+        np.testing.assert_allclose(text["points"], [[0.5, 3.4]])
+        np.testing.assert_allclose(arrow["points"], [[0.2, 3.7], [0.9, 3.2]])
+
+        # Back in pixels, by way of nm: as it was saved, and not asked.
+        calibrate((0.0, 4900.0), (4000.0, 100.0), "nm")
+        calibrate((0.0, 49.0), (0.0, 39.0), "")
+        recreated = self.recreate("Graph")
+        self.settle(recreated)
+        self.assert_view(recreated, ((20.0, 45.0), (10.0, 30.0)))
+
+    def test_a_graph_of_a_cropped_dataset_keeps_its_place(self) -> None:
+        item_id, display = self.show_image(shape=(1, 40, 50))
+        display.chk_lock_aspect.setChecked(False)
+        display.viewer.plot.setXRange(20.0, 45.0, padding=0)
+        display.viewer.plot.setYRange(10.0, 30.0, padding=0)
+        self.save_graph(display)
+        display.close()
+        item = self.window.experiment.get(item_id)
+        cropped = item.stack.data_array.isel(x=slice(15, None))
+        self.window.experiment.update_stack(item_id, ImageStack(cropped, name="c"), update_name=False)
+        recreated = self.recreate("Graph")
+        self.settle(recreated)
+        self.assert_view(recreated, ((20.0, 45.0), (10.0, 30.0)))
 
     def test_the_chunk_of_4d_data_comes_back(self) -> None:
         item_id, display = self.show_image("hs", shape=(3, 4, 20, 24))

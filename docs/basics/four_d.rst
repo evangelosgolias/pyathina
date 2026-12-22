@@ -33,9 +33,10 @@ Getting 4D data
   :doc:`data_browser`, right-click and choose **Combine into 4D…** (or press
   **Combine stacks → 4D** in the 4D data processing panel, below). Give a
   name and the chunk axis: label, units, first value and step. The stacks
-  become chunks in the order you selected them. A stack whose energies run
-  in the opposite direction to the first one's is turned round, so that a
-  layer is one energy in every chunk.
+  become chunks in the order you selected them (⌘-click one by one; a Shift
+  range or ⌘A gives the list's order). A stack whose energies run in the
+  opposite direction to the first one's is turned round, so that a layer is
+  one energy in every chunk.
 * **The console.** ``Make/N=(rows, columns, layers, chunks)`` or
   ``Concatenate {stack1, stack2}, ts`` in Igor mode, ``Make("ts", (t, z, y,
   x))`` in Python mode (:doc:`../scripting`).

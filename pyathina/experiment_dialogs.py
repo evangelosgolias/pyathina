@@ -63,12 +63,21 @@ class CleanupExperimentDialog(QDialog):
     # Memory: the data plus its separate original copy (what deleting frees).
     COLUMNS = ("Dataset", "Folder", "Memory (MB)", "Shape", "Displayed")
 
-    def __init__(self, candidates: list[dict], threshold_mb: float, parent=None) -> None:
+    def __init__(
+        self,
+        candidates: list[dict],
+        threshold_mb: float,
+        parent=None,
+        *,
+        total_mb: float | None = None,
+    ) -> None:
+        """``total_mb``: the memory of all of them, less than their sum when
+        some share values (a backup and its dataset)."""
         super().__init__(parent)
         self.setWindowTitle("Cleanup experiment")
         self.resize(720, 460)
         layout = QVBoxLayout(self)
-        total = sum(entry["size_mb"] for entry in candidates)
+        total = sum(entry["size_mb"] for entry in candidates) if total_mb is None else total_mb
         summary = QLabel(
             f"{len(candidates)} dataset(s) larger than {threshold_mb:g} MB "
             f"({total:.1f} MB in all). Untick the ones to keep."

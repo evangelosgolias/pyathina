@@ -42,7 +42,8 @@ Everyday actions
      - Double-click it, or **Display**
      - ↵
    * - Rename
-     - Slow double-click, or **Folder > Rename**
+     - Slow double-click, or **Folder > Rename**. A backup
+       (``<name>_undo``) is renamed along with its dataset
      - ⌘R
    * - Make a folder
      - **Folder > New data folder**
@@ -67,14 +68,16 @@ Everyday actions
        out
      - ⌘D
    * - Combine images into a stack
-     - **Actions > Make stack**
+     - **Actions > Make stack**. The layers come in the order you ⌘-clicked
+       the images; a Shift range or ⌘A gives the list's order
      - ⇧⌘M
    * - Combine images into a stack for a look
      - Right-click > **Make transient stack**: ``ath_tr_stack``, which goes,
        with its backup, when its last window closes, also after processing
        such as drift correction; its Edit data and Slice viewer windows
        close with it (values typed and not applied are asked about first).
-       Rename it, or make a copy, to keep it
+       Rename it, or make a copy, to keep it. Saved with the experiment, it
+       is an ordinary dataset when you open that again, and stays
      -
    * - Combine stacks into 4D data
      - Right-click > **Combine into 4D…** (:doc:`four_d`)
@@ -175,7 +178,8 @@ were kept.
 
 **Memory** is what deleting frees: the dataset plus its separate original
 copy when it has one (so it can be twice the **Size** shown in the Data
-Browser). Deleting works like **Actions > Remove**: a dataset's backup
+Browser). A backup often shares its values with that original copy:
+sums (of a folder, of the list, of what was freed) count them once. Deleting works like **Actions > Remove**: a dataset's backup
 goes with it (the question and the status bar count the backups), and it
 becomes permanent when you save the experiment. Before that, **File > Revert
 Changes...** brings everything back (for an experiment saved before).

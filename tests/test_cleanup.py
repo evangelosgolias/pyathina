@@ -14,8 +14,9 @@ import numpy as np
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QDialog, QMessageBox
+from PyQt6.QtWidgets import QDialog, QLabel, QMessageBox
 
+from pyathina.experiment import Experiment, dataset_nbytes
 from pyathina.models import ImageStack
 from pyathina.workspace import CleanupExperimentDialog
 from tests.main_window_case import MainWindowTestCase
@@ -123,6 +124,42 @@ class CleanupTests(MainWindowTestCase):
             )
             self.assertEqual(sorted(self.names()), ["shown big", "small"])
             self.hidden = self.add("hidden big", (2, 500, 500))
+
+    def test_values_shared_with_a_backup_are_counted_once(self) -> None:
+        # The backup (4 MB) is the dataset's original too: 8 MB in all, and
+        # listed beside its dataset it made 12.
+        self.window.backup_experiment_item(self.hidden)
+        backup = self.window.experiment.backup_for(self.hidden)
+        hidden = self.window.experiment.get(self.hidden)
+        experiment = self.window.experiment
+        self.assertEqual(experiment.nbytes_freed([hidden, backup]), 8 * MB)
+        self.assertEqual(experiment.nbytes_freed([hidden]), 4 * MB)  # the backup keeps the rest
+        self.assertEqual(experiment.nbytes_freed([backup]), 0)
+        with patch.object(self.window, "notify") as notify:
+            seen = self.run_cleanup(threshold=1.0, untick=("shown big",))
+        self.assertEqual(sorted(seen["listed"]), ["hidden big", "hidden big_undo", "shown big"])
+        labels = " ".join(label.text() for label in seen["dialog"].findChildren(QLabel))
+        self.assertIn("(16.0 MB in all)", labels)
+        self.assertIn("delete 2 dataset(s) (8.0 MB)", seen["question"].call_args.args[2])
+        self.assertEqual(notify.call_args.args[0], "Cleanup: deleted 2 dataset(s), 8.0 MB.")
+
+    def test_data_read_on_demand_are_counted_once(self) -> None:
+        from pyathina import ondemand
+
+        chunk = np.zeros((2, 100, 100), dtype=np.float32)  # 80 kB
+        values = ondemand.fill_temporary((3, *chunk.shape), lambda _index: chunk)
+        experiment = Experiment()
+        item = experiment.add_stack(ImageStack(values, name="series"))
+        self.assertTrue(ondemand.is_on_demand(item.full_stack.data))
+        self.assertEqual(dataset_nbytes(item), 240_000)
+        backup = experiment.create_backup(item.item_id)
+        self.assertEqual(experiment.nbytes_freed([item, backup]), 240_000)
+        # Another chunk shown: a view of the same values.
+        item.chunk_index = 1
+        self.assertEqual(experiment.nbytes_freed([item, backup]), 240_000)
+        # Processed in memory: the file's values once, the new ones too.
+        experiment.update_stack(item.item_id, ImageStack(np.ones(values.shape, np.float32), name="n"), whole=True)
+        self.assertEqual(experiment.nbytes_freed([item, backup]), 480_000)
 
     def test_a_dataset_is_kept_while_its_backup_is_displayed(self) -> None:
         self.window.backup_experiment_item(self.hidden)

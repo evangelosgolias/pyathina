@@ -20,8 +20,9 @@ from pyathina import file_formats
 from pyathina import complex_data
 from pyathina.analysis import get_analysis_metadata
 from pyathina.experiment import (
+    arrays_in_memory,
+    arrays_nbytes,
     data_nbytes,
-    dataset_nbytes,
     ExperimentFolder,
     ExperimentItem,
     format_size,
@@ -253,13 +254,15 @@ def _item_size_text(item: ExperimentItem) -> str:
     return format_size(data_nbytes(item))
 
 
-# On a dataset row's Size cell: (its data, its memory, whether a backup).
+# On a dataset row's Size cell: (its data, its arrays in memory, whether a
+# backup).
 _SIZE_ROLE = Qt.ItemDataRole.UserRole + 3
 
 
 def _set_size_cell(tree_item: QTreeWidgetItem, item: ExperimentItem) -> None:
     data = data_nbytes(item)
-    memory = dataset_nbytes(item)
+    arrays = arrays_in_memory(item)
+    memory = arrays_nbytes([arrays])
     tree_item.setText(_SIZE_COLUMN, format_size(data))
     tree_item.setTextAlignment(
         _SIZE_COLUMN, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -270,7 +273,7 @@ def _set_size_cell(tree_item: QTreeWidgetItem, item: ExperimentItem) -> None:
         if memory > data
         else "",
     )
-    tree_item.setData(_SIZE_COLUMN, _SIZE_ROLE, (data, memory, item.kind == "backup"))
+    tree_item.setData(_SIZE_COLUMN, _SIZE_ROLE, (data, arrays, item.kind == "backup"))
 
 
 def _folder_size_tooltip(data: int, memory: int, backups: int, count: int) -> str:
@@ -285,23 +288,24 @@ def _folder_size_tooltip(data: int, memory: int, backups: int, count: int) -> st
     return "\n".join(lines)
 
 
-def _fill_folder_sizes(tree_item: QTreeWidgetItem) -> tuple[int, int, int, int]:
+def _fill_folder_sizes(tree_item: QTreeWidgetItem) -> list[tuple]:
     """Show in a folder row, and the folders in it, the memory of all it
     holds (with the original copies kept for Restore, as Finder's folder
-    sizes); returns (data, memory, backups, datasets)."""
-    totals = (0, 0, 0, 0)
+    sizes; an array that two datasets share once); returns the Size cells'
+    data of the datasets."""
+    held: list[tuple] = []
     for index in range(tree_item.childCount()):
         child = tree_item.child(index)
         if child.data(0, Qt.ItemDataRole.UserRole + 1) == "folder":
-            values = _fill_folder_sizes(child)
+            held += _fill_folder_sizes(child)
         else:
             sizes = child.data(_SIZE_COLUMN, _SIZE_ROLE)
-            if not sizes:
-                continue
-            data, memory, backup = sizes
-            values = (data, memory, memory if backup else 0, 1)
-        totals = tuple(a + b for a, b in zip(totals, values))
-    data, memory, backups, count = totals
+            if sizes:
+                held.append(sizes)
+    count = len(held)
+    data = sum(size for size, _arrays, _backup in held)
+    memory = arrays_nbytes(arrays for _size, arrays, _backup in held)
+    backups = arrays_nbytes(arrays for _size, arrays, backup in held if backup)
     tree_item.setText(_SIZE_COLUMN, format_size(memory) if count else "")
     tree_item.setTextAlignment(
         _SIZE_COLUMN, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -309,7 +313,7 @@ def _fill_folder_sizes(tree_item: QTreeWidgetItem) -> tuple[int, int, int, int]:
     tree_item.setToolTip(
         _SIZE_COLUMN, _folder_size_tooltip(data, memory, backups, count) if count else ""
     )
-    return totals
+    return held
 
 
 # The type icons, rendered once per name and colour (not for every row of

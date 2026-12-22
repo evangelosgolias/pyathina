@@ -230,14 +230,22 @@ class ExperimentTests(unittest.TestCase):
         source.stack.data[:] = 9.0
         np.testing.assert_array_equal(backup.stack.data, 1.0)
 
-    def test_backup_pair_cannot_be_renamed_or_moved(self) -> None:
+    def test_a_backup_is_renamed_only_with_its_dataset_and_the_pair_stays(self) -> None:
         experiment = Experiment()
         folder = experiment.create_folder("Other")
         source = experiment.add_stack(self._stack("raw"))
         backup = experiment.create_backup(source.item_id)
 
-        with self.assertRaisesRegex(ValueError, "before renaming"):
-            experiment.rename_item(source.item_id, "new name")
+        experiment.rename_item(source.item_id, "new name")
+        self.assertEqual((source.name, backup.name), ("new name", "new name_undo"))
+        self.assertEqual({backup.full_stack.name, backup.original_stack.name}, {"new name_undo"})
+        self.assertIs(experiment.backup_for(source.item_id), backup)
+        self.assertIs(experiment.source_for_backup(backup.item_id), source)
+        # Neither changes when one of the two names is taken.
+        experiment.add_stack(self._stack("Taken_undo"))
+        with self.assertRaisesRegex(ValueError, "'taken_undo' .the name its backup would get. already exists"):
+            experiment.rename_item(source.item_id, "taken")
+        self.assertEqual((source.name, backup.name), ("new name", "new name_undo"))
         with self.assertRaisesRegex(ValueError, "cannot be renamed"):
             experiment.rename_item(backup.item_id, "other backup")
         with self.assertRaisesRegex(ValueError, "before moving"):

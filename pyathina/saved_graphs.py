@@ -6,7 +6,8 @@ under :data:`SAVED_GRAPHS_METADATA_KEY` (in the order saved), so the
 experiment file keeps it: the dataset (its id, and its name when saved),
 the window's size and place, the layer shown, the chunk of 4D data, the
 view (zoom and pan), the display state (colour table, levels, Auto or µ±3σ,
-Lock, Hist, 1:1, Tight) and the dataset's drawing. Names are unique
+Lock, Hist, 1:1, Tight), the dataset's drawing and the x and y axes both are
+in, so that the graph follows a later calibration. Names are unique
 ignoring case, as Igor's names are: saving under a name in use replaces
 that graph, after asking (Igor's Replace). The default names are Graph,
 then Graph0, Graph1, …

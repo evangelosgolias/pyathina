@@ -128,6 +128,24 @@ class StateTests(MainWindowTestCase):
             self.window.centre_active_histogram()  # its backup d_undo can be made
         self.assertIsNotNone(self.window.experiment.backup_for(new_id))
 
+    def test_the_console_renames_a_backup_with_its_dataset_and_back(self) -> None:
+        item_id, _display = self.shown(image("d"))
+        with quiet():
+            self.window.centre_active_histogram()
+        backup = self.window.experiment.backup_for(item_id)
+        self.window.display_experiment_item(backup.item_id)
+        console = self.window._console_window().console
+        for line in ("Rename d, better", "MoveWave d, :better"):
+            with self.subTest(line=line):
+                self.console(line)
+                item = self.window.experiment.get(item_id)
+                self.assertEqual((item.name, backup.name), ("better", "better_undo"))
+                self.assertIs(self.window.experiment.backup_for(item_id), backup)
+                console._undo(console._undo_stack.pop())
+                self.assertEqual((item.name, backup.name), ("d", "d_undo"))
+        self.console("Rename d, better")
+        self.assertEqual(self.window.stack_display_windows[backup.item_id].windowTitle(), "better_undo")
+
     def test_the_console_cannot_write_into_a_backup(self) -> None:
         item_id, _display = self.shown(image("e"))
         before = self.window.experiment.get(item_id).stack.data.copy()

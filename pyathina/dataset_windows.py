@@ -31,9 +31,27 @@ from pyathina.metadata_view import MetadataView
 from pyathina.theme import set_label_role
 
 
+def stored_note(owner: ExperimentItem | ExperimentFolder) -> str:
+    """The note kept with a dataset or a folder ("" for none), its lines
+    ended as the editor gives them (a script may write Igor's returns)."""
+    if isinstance(owner, ExperimentFolder):
+        return owner.note
+    note = owner.metadata.get(USER_NOTE_METADATA_KEY, {})
+    text = str(note.get("text", "")) if isinstance(note, dict) else str(note or "")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 class _AsksBeforeLosingTheNote:
     """Escape, Close or the window's close button with a typed note that was
     not saved asked nothing, and the text was gone."""
+
+    def typed_note(self) -> str | None:
+        """The text typed and not saved yet, or None (blank text where no
+        note was is none)."""
+        text = self.note_edit.toPlainText()
+        if text == self.loaded_note or not (text.strip() or self.loaded_note.strip()):
+            return None
+        return text
 
     def close_without_asking(self) -> None:
         """Closed by the program (the experiment or the folder went)."""
@@ -73,12 +91,7 @@ class MetadataDialog(_AsksBeforeLosingTheNote, QDialog):
         layout = QVBoxLayout(self)
         self.metadata_view = MetadataView()
         self.metadata_view.set_metadata(_metadata_dict(item))
-        note_metadata = item.metadata.get(USER_NOTE_METADATA_KEY, {})
-        note_text = (
-            str(note_metadata.get("text", ""))
-            if isinstance(note_metadata, dict)
-            else str(note_metadata or "")
-        )
+        note_text = stored_note(item)
         note_group = QGroupBox("Dataset note")
         note_layout = QVBoxLayout(note_group)
         self.note_edit = QPlainTextEdit()
@@ -111,8 +124,7 @@ class MetadataDialog(_AsksBeforeLosingTheNote, QDialog):
     def update_item(self, item: ExperimentItem) -> None:
         self.setWindowTitle(f"Metadata - {item.name}")  # renamed, perhaps
         self.metadata_view.set_metadata(_metadata_dict(item))
-        note = item.metadata.get(USER_NOTE_METADATA_KEY, {})
-        text = str(note.get("text", "")) if isinstance(note, dict) else str(note or "")
+        text = stored_note(item)
         if self.note_edit.toPlainText() == text:
             self.loaded_note = text  # saved
 

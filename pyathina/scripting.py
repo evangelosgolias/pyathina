@@ -550,6 +550,9 @@ class PyAthinaSession:
     def rename(self, reference: str | ExperimentItem, name: str) -> ExperimentItem:
         with self._lock:
             item = self.experiment.rename_item(self.resolve(reference).item_id, name)
+            backup = self.experiment.backup_for(item.item_id)
+        if backup is not None:
+            self._notify_changed(backup)  # renamed along
         self._notify_changed(item)
         return item
 

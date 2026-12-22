@@ -30,7 +30,12 @@ from pyathina import chunks, ondemand
 from pyathina.chunks import ChunkRunCancelled
 from pyathina.experiment import Experiment
 from pyathina.hdf5_parallel import read_array, write_compressed
-from pyathina.image_operations import layer_images, layer_labels, reverse_stack
+from pyathina.image_operations import (
+    IMAGE_OPERATIONS_METADATA_KEY,
+    layer_images,
+    layer_labels,
+    reverse_stack,
+)
 from pyathina.io import _file_holds_4d, choose_h5_dataset, load_stack_auto, load_stacks_from_files
 from pyathina.models import ImageStack
 from pyathina.processing import translation_transform_from_shift
@@ -731,6 +736,22 @@ class AppTests(MainWindowTestCase):
             self.item, lambda stack: ImageStack(np.asarray(stack.data)[:2]), in_place=True
         )
         np.testing.assert_array_equal(result.data, hyper()[:, :2])
+
+    def test_save_layer_takes_the_chunk_shown_or_every_chunk(self) -> None:
+        self.window.set_item_chunk(self.item_id, 1)
+        self.window.stack_display_windows[self.item_id].set_frame(2)
+        for all_chunks, values in ((False, hyper()[1, 2:3]), (True, hyper()[:, 2:3])):
+            with self.subTest(all_chunks=all_chunks):
+                self.item.all_chunks = all_chunks
+                known = {item.item_id for item in self.window.experiment.items()}
+                self.window._set_active_window(self.item_id)
+                self.window.save_active_layer()
+                [saved] = [item for item in self.window.experiment.items() if item.item_id not in known]
+                self.assertEqual(saved.kind, "saved layer")
+                np.testing.assert_array_equal(saved.full_stack.data, values)
+                np.testing.assert_array_equal(saved.stack.z_coords, self.item.stack.z_coords[2:3])
+                record = saved.full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+                self.assertEqual(record["chunks"], "all" if all_chunks else [1])
 
     def _add(self, values, name, chunk=0, all_chunks=False):
         item = self.window.experiment.get(
