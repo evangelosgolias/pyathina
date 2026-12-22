@@ -305,7 +305,7 @@ capture(
         (meta.btn_save_note, "Save note", "Stores the note; save the experiment to keep it."),
     ],
 )
-meta.close()
+meta.close_without_asking()  # it would ask whether to save the note
 
 # --------------------------------------------------------- 5 image window
 window.display_experiment_item(stack_id)
