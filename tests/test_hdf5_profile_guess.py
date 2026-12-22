@@ -274,6 +274,38 @@ class DialogTests(unittest.TestCase):
                 dialog.accept()
             self.assertEqual(stored("MAXPEEM")["data_path"], "/scan/detector/images")
 
+    def test_set_active_uses_what_the_form_shows(self) -> None:
+        # Import went on with the profile stored under the name before.
+        from PyQt6.QtWidgets import QMessageBox
+
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        dialog = HDF5ImportProfileDialog()
+        self.addCleanup(dispose, dialog)
+        dialog.profile_name.setText("Beam A")
+        dialog.data_path.setText("/entry/raw")
+        dialog._save_current_profile()
+        dialog.data_path.setText("/entry/data")
+        dialog.axis_fields["z"][0].setText("/entry/energy")
+        dialog._set_current_profile_active()
+        self.addCleanup(dialog._clear_active_profile)
+        dialog.reject()
+        active = HDF5ImportProfileDialog.active_profile()
+        self.assertEqual(active["data_path"], "/entry/data")
+        self.assertEqual(active["axes"]["z"]["path"], "/entry/energy")
+        # A guess that the user does not let replace it is not made active.
+        dialog._clear_active_profile()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "other.h5"
+            _write_plain(path)
+            dialog.load_sample_file(path)
+        with patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel
+        ):
+            dialog._set_current_profile_active()
+        self.assertEqual(HDF5ImportProfileDialog.active_profile_name(), "")
+        self.assertEqual(dialog.active_label.text(), "Active profile: none")
+
     def test_a_profile_maps_the_chunk_axis(self) -> None:
         from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 
@@ -334,6 +366,68 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(HDF5ImportProfileDialog.active_profile_name(), "")
         self.assertEqual(dialog.active_label.text(), "Active profile: none")
         self.assertFalse(hasattr(dialog, "preview_button"))
+        # OK saves the form under its name: it brought the profile back.
+        dialog.accept()
+        self.assertNotIn("To delete", [profile["name"] for profile in dialog._load_profiles()])
+
+    def test_a_profile_named_anew_outlives_the_one_deleted(self) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        dialog = HDF5ImportProfileDialog()
+        self.addCleanup(dispose, dialog)
+        dialog.profile_name.setText("Old")
+        dialog._save_current_profile()
+        dialog.profile_name.setText("New")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            dialog.btn_delete_profile.click()
+        dialog.accept()
+        names = [profile["name"] for profile in dialog._load_profiles()]
+        self.assertIn("New", names)
+        self.assertNotIn("Old", names)
+
+    def test_a_double_click_fills_the_path_field_with_the_cursor(self) -> None:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        def double_click(name: str) -> None:
+            entry = dialog.tree.findItems(name, Qt.MatchFlag.MatchRecursive)[0]
+            dialog.tree.scrollToItem(entry)
+            position = dialog.tree.visualItemRect(entry).center()
+            for press in (QTest.mouseClick, QTest.mouseDClick):
+                press(dialog.tree.viewport(), Qt.MouseButton.LeftButton, pos=position)
+
+        def click(widget) -> None:
+            QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scan.h5"
+            with h5py.File(path, "w") as h5:
+                h5["images"] = np.zeros((3, 4, 5))
+                h5["energy"] = np.arange(3.0)
+                h5["current"] = np.arange(3.0)
+            dialog = HDF5ImportProfileDialog(path)
+            self.addCleanup(dispose, dialog)
+            dialog.show()
+            QTest.qWaitForWindowExposed(dialog)
+            z_path, _label, z_units = dialog.axis_fields["z"]
+            click(z_path)
+            double_click("current")
+            self.assertEqual(z_path.text(), "/current")
+            double_click("energy")  # another one, in the same field
+            self.assertEqual(z_path.text(), "/energy")
+            click(dialog.data_path)
+            double_click("images")
+            self.assertEqual((dialog.data_path.text(), z_path.text()), ("/images", "/energy"))
+            self.assertEqual(dialog.profile()["metadata"], [])
+            # With the cursor elsewhere it is metadata, as before.
+            click(z_units)
+            double_click("current")
+            self.assertEqual(z_units.text(), "")
+            self.assertEqual([entry["path"] for entry in dialog.profile()["metadata"]], ["/current"])
 
     def test_clear_active_resets_preset_and_preview_follows_edits(self) -> None:
         from PyQt6.QtTest import QTest

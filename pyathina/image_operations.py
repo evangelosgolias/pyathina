@@ -1347,7 +1347,7 @@ def remove_background(
         apply_all_layers=apply_all_layers,
         current_index=current_index,
     )
-    for index in indices:
+    for index in layers_with_values(data, indices):
         image = data[index]
         if method_key == "surface":
             background = _polynomial_surface(
@@ -1798,7 +1798,7 @@ def threshold_image_stack(
         apply_all_layers=apply_all_layers,
         current_index=current_index,
     )
-    for index in indices:
+    for index in layers_with_values(data, indices):
         image = data[index]
         finite = np.isfinite(image)
         values = image[finite]
@@ -1982,6 +1982,52 @@ def _operation_layer_indices(
     if index < 0 or index >= stack.n_images:
         raise ValueError("The current image is outside the stack.")
     return [index]
+
+
+def layers_with_values(data: np.ndarray, indices: list[int]) -> list[int]:
+    """Those of the layers ``indices`` that hold a value: one empty layer
+    (XMCD of two layers of zeros) refused the operation on all the others.
+    All of ``indices`` when none does, for the operation to refuse."""
+    return [index for index in indices if np.isfinite(data[index]).any()] or list(indices)
+
+
+class EmptyLayers:
+    """The layers without a value an operation leaves empty, for the status
+    line (:meth:`note`). Its :meth:`run` runs the operation, once for each of
+    ``chunks`` chunks. It touches no Qt: chunks run in a worker thread."""
+
+    def __init__(self, chunks: int = 1) -> None:
+        self._chunks_to_go = int(chunks)
+        self._any_done = False
+        self._empty: list[tuple[int | None, list[int]]] = []
+
+    def run(self, operation, stack: ImageStack, *, apply_all_layers: bool, current_index: int, **settings) -> ImageStack:
+        """``operation(stack, …)``; a chunk whose layers are all empty stays
+        as it is, unless all chunks are: then the operation refuses."""
+        self._chunks_to_go -= 1
+        layers = list(range(stack.n_images)) if apply_all_layers else [int(current_index)]
+        data = np.asarray(stack.data)
+        empty = [layer for layer in layers if not np.isfinite(data[layer]).any()]
+        if empty:
+            info = stack.chunk_info
+            self._empty.append((None if info is None else int(info.index), empty))
+        if len(empty) == len(layers) and (self._any_done or self._chunks_to_go > 0):
+            return _stack_with_replaced_data(stack, np.array(data, dtype=np.float64))
+        self._any_done = True
+        return operation(stack, apply_all_layers=apply_all_layers, current_index=current_index, **settings)
+
+    def note(self) -> str:
+        """"; layer 2 has no values", or "" when every layer has some."""
+        parts, count = [], 0
+        for chunk, layers in sorted(self._empty, key=lambda entry: entry[0] or 0):
+            count += len(layers)
+            shown = ", ".join(map(str, layers[:5])) + (" …" if len(layers) > 5 else "")
+            where = "" if chunk is None else f" of chunk {chunk}"
+            parts.append(f"layer{'s' if len(layers) > 1 else ''} {shown}{where}")
+        if not parts:
+            return ""
+        shown = ", ".join(parts[:3]) + (" …" if len(parts) > 3 else "")
+        return f"; {shown} {'has' if count == 1 else 'have'} no values"
 
 
 def _polynomial_surface(

@@ -1357,6 +1357,12 @@ class AlignmentMixin:
             )
             return
         item, display = context
+        if not auto_roi and self.processing.chk_alignment_roi.isChecked() and display.viewer.has_roi():
+            _x, _y, width, height = item.stack.physical_roi_to_pixel(display.viewer.get_roi_bounds())
+            if width == 0 or height == 0:
+                # The whole image was used instead, without saying so.
+                QMessageBox.warning(self, "Drift correction", "The ROI does not overlap the image.")
+                return
         manual_state = self._manual_drift_state(item.item_id)
         if manual_state["enabled"]:
             self.set_manual_drift_enabled(False)

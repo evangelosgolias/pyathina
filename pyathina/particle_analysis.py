@@ -36,6 +36,7 @@ from pyathina.export_dialogs import csv_destination
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
+from pyathina.ui_features import ExactDoubleSpinBox
 from pyathina.viewer import (
     FiniteLevelsImageItem,
     image_axis_items,
@@ -484,16 +485,12 @@ class ParticleAnalysisWindow(QMainWindow):
             ("Manual", "manual"),
         ):
             self.cmb_threshold.addItem(text, value)
-        self.spin_manual = QDoubleSpinBox()
-        self.spin_manual.setRange(-1e15, 1e15)
-        self.spin_manual.setDecimals(8)
+        self.spin_manual = ExactDoubleSpinBox(8)
         self.spin_local_block = QSpinBox()
         self.spin_local_block.setRange(3, 9999)
         self.spin_local_block.setSingleStep(2)
         self.spin_local_block.setValue(31)
-        self.spin_local_offset = QDoubleSpinBox()
-        self.spin_local_offset.setRange(-1e12, 1e12)
-        self.spin_local_offset.setDecimals(6)
+        self.spin_local_offset = ExactDoubleSpinBox(6)
         self.spin_sigma = QDoubleSpinBox()
         self.spin_sigma.setRange(0.0, 1000.0)
         self.spin_sigma.setValue(1.0)
@@ -657,8 +654,13 @@ class ParticleAnalysisWindow(QMainWindow):
         image = np.asarray(self.stack.data[self.current_layer], dtype=float)
         finite = image[np.isfinite(image)]
         if finite.size:
-            flat = is_flat(float(finite.min()), float(finite.max()))
-            self.spin_manual.setValue(float(finite.max() if flat else otsu_border(finite)))
+            low, high = float(finite.min()), float(finite.max())
+            flat = is_flat(low, high)
+            # To 8 decimals, and more for small values: a millionth of their
+            # range (Otsu's 3e-11 A became 0, and the mask took every pixel).
+            span = abs(high) if flat else high - low
+            decimals = max(8, 6 - int(np.floor(np.log10(span)))) if span > 0.0 else 8
+            self.spin_manual.set_rounded(high if flat else float(otsu_border(finite)), decimals)
 
     def parameters(self) -> dict:
         """Return the current segmentation controls."""

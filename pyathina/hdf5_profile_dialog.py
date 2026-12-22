@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 
 import h5py
-from PyQt6.QtCore import QSettings, QTimer
+from PyQt6.QtCore import QEvent, QSettings, Qt, QTimer
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -121,6 +121,11 @@ class HDF5ImportProfileDialog(QDialog):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Name", "Type", "Shape/value", "Path"])
         self.tree.itemDoubleClicked.connect(self._insert_tree_path)
+        # The path field the cursor was in when the tree was clicked: the
+        # click takes the focus from it.
+        self._path_field: QLineEdit | None = None
+        for widget in (self.tree, self.data_path, *(fields[0] for fields in self.axis_fields.values())):
+            widget.installEventFilter(self)
         self._populate_tree()
 
         self.preview = QPlainTextEdit()
@@ -337,11 +342,9 @@ class HDF5ImportProfileDialog(QDialog):
         name = str(profile.get("name", "")).strip()
         if not name:
             return
-        if not any(
-            str(existing.get("name", "")).strip() == name
-            for existing in self._profiles
-        ):
-            self._save_current_profile()
+        # What the form shows, not an older profile stored under its name.
+        if profile not in self._profiles and not self._save_current_profile():
+            return
         self.settings.setValue(self.ACTIVE_PROFILE_KEY, name)
         self.settings.sync()
         self._update_active_label()
@@ -407,6 +410,9 @@ class HDF5ImportProfileDialog(QDialog):
             self.settings.sync()
             self._update_active_label()
         self._rebuild_profile_combo()
+        # OK saves the form under the name in it: the deleted profile again.
+        if self.profile_name.text().strip() == name:
+            self.profile_name.clear()
 
     def _apply_selected_profile(self, index: int) -> None:
         profile = self.profile_combo.itemData(index)
@@ -638,13 +644,20 @@ class HDF5ImportProfileDialog(QDialog):
                 continue
             parent_item.addChild(item)
 
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
+        if event.type() == QEvent.Type.FocusOut and event.reason() != Qt.FocusReason.ActiveWindowFocusReason:
+            into_tree = QApplication.focusWidget() is self.tree
+            self._path_field = watched if into_tree and watched is not self.tree else None
+        return super().eventFilter(watched, event)
+
     def _insert_tree_path(self, item: QTreeWidgetItem) -> None:
         path = item.text(3).strip()
         if not path or path == "/":
             return
-        focused = QApplication.focusWidget()
-        if isinstance(focused, QLineEdit):
-            focused.setText(path)
+        if self._path_field is not None:
+            field = self._path_field
+            field.setText(path)
+            field.setFocus()  # the cursor stays where the path went
             self._update_preview()
             return
         row = self.metadata_table.currentRow()

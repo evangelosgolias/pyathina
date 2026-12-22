@@ -288,9 +288,16 @@ class FitModel:
         self._count = count
 
     def __call__(self, x: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
-        values = (float(coefficients[index]) for index in range(self._count))
+        x = np.asarray(x, dtype=np.float64)
+        values = [float(coefficients[index]) for index in range(self._count)]
         with np.errstate(all="ignore"):
-            return np.asarray(self._function(np.asarray(x, dtype=np.float64), *values), dtype=np.float64)
+            try:
+                return np.asarray(self._function(x, *values), dtype=np.float64)
+            except (ZeroDivisionError, OverflowError):
+                # 2*pi/K2 at the start K2 = 0 ended the whole fit: NumPy's
+                # numbers give inf there, and only that start is left out.
+                values = [np.float64(value) for value in values]
+                return np.asarray(self._function(x, *values), dtype=np.float64)
 
     def at_each(self, x: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
         """The function at ``x`` for every row of ``coefficients``, as rows."""
@@ -412,8 +419,10 @@ def _safe_numeric_value(text: str) -> float:
             ),
         ):
             raise ValueError(f"Invalid numeric constraint value: {text!r}.")
-        if isinstance(node, ast.Name) and node.id.casefold() != "pi":
-            raise ValueError(f"Invalid numeric constraint value: {text!r}.")
+        if isinstance(node, ast.Name):
+            if node.id.casefold() != "pi":
+                raise ValueError(f"Invalid numeric constraint value: {text!r}.")
+            node.id = "pi"  # Igor writes Pi
     try:
         return float(
             eval(
@@ -760,6 +769,9 @@ def _equivalent_representations(period: float) -> list[tuple[float, float]]:
 # 1.33, not twice.
 _PHASE_STARTS = 3
 _SAME_PHASE = 0.2
+# Instead of 0 where a formula has no value there (radians): a period K3 was
+# found in 22 of 30 pixels of a test with both, with 1 alone in 4.
+_INSTEAD_OF_ZERO = (1.0, np.pi)
 
 
 def _phase_starts(
@@ -1036,6 +1048,12 @@ def fit_xmld_map(
                     other[2] = there
                     best = better(other, best)
                     break
+        if best is None:
+            # No start gave numbers: a formula that divides by K3, or takes
+            # its logarithm, has none where that starts at 0.
+            for guess in guesses:
+                for start in _INSTEAD_OF_ZERO:
+                    best = better(np.where(guess == 0.0, start, guess), best)
         if best is None:
             return row, column, None, np.nan, False
         return row, column, *best

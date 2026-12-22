@@ -8,6 +8,7 @@ import unittest
 import numpy as np
 
 from pyathina.elmitec import build_elmitec_axis_info, read_elmitec_dat
+from pyathina.image_operations import layer_labels
 from pyathina.io import (
     list_dat_files_in_folder,
     load_dat_folder,
@@ -493,6 +494,26 @@ class ElmitecReaderTests(unittest.TestCase):
                     (1, str(folder / "scan_10.DAT")),
                 ],
             )
+
+    def test_dat_folder_names_the_file_of_every_layer(self) -> None:
+        # One name a file was kept: with several images in one, the layers
+        # were called scan[0], scan[1]…
+        def write(path: Path, *voltages: float) -> None:
+            content = _file_header(width=3, height=2, images=len(voltages))
+            for voltage in voltages:
+                content += _image_header(start_voltage=voltage) + np.full(6, voltage, "<u2").tobytes()
+            path.write_bytes(content)
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "scan"
+            folder.mkdir()
+            write(folder / "a.dat", 1.0, 2.0, 3.0)
+            alone = load_dat_folder(folder)
+            write(folder / "b.dat", 4.0)
+            both = load_dat_folder(folder)
+        for stack, names in ((alone, ["a.dat"] * 3), (both, ["a.dat", "a.dat", "a.dat", "b.dat"])):
+            np.testing.assert_array_equal(stack.data[:, 0, 0], [1.0, 2.0, 3.0, 4.0][:len(names)])
+            self.assertEqual([Path(label).name for label in layer_labels(stack, source_name="scan")], names)
 
     def test_multi_file_stack_rejects_different_image_dimensions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

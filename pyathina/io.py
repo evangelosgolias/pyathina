@@ -1964,11 +1964,8 @@ def load_dat_folder(path: str | Path, dtype=np.float32) -> ImageStack:
     )
     assert stack.data_array is not None
     attrs = dict(stack.data_array.attrs)
-    loaded_data = [
-        (index, str(file_path))
-        for index, file_path in enumerate(files)
-    ]
-    attrs["LoadedData"] = loaded_data
+    # The file of every layer, which files of several images have more of.
+    attrs.setdefault("LoadedData", [(index, str(files[0])) for index in range(stack.n_images)])
     attrs["source_files"] = [str(file_path) for file_path in files]
     stack.data_array.attrs = attrs
     stack.source_path = str(folder)

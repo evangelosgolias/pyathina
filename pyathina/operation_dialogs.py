@@ -38,7 +38,7 @@ from pyathina.preferences import Preferences
 from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
-from pyathina.ui_features import FormNoteLabel
+from pyathina.ui_features import ExactDoubleSpinBox, FormNoteLabel
 from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
@@ -794,9 +794,7 @@ class ThresholdDialog(QDialog):
         self.cmb_method.addItem("Otsu", "otsu")
         self.cmb_method.addItem("Mean intensity", "mean")
         self.cmb_method.addItem("Median intensity", "median")
-        self.spin_threshold = QDoubleSpinBox()
-        self.spin_threshold.setRange(-1.0e12, 1.0e12)
-        self.spin_threshold.setDecimals(6)
+        self.spin_threshold = ExactDoubleSpinBox(6)
         self.spin_threshold.setValue(0.0)
         self.cmb_polarity = QComboBox()
         self.cmb_polarity.addItem("Bright pixels >= threshold", "bright")
@@ -864,9 +862,7 @@ class DomainSegmentationDialog(QDialog):
         self.cmb_mode.addItem("Bright domain mask", "bright")
         self.cmb_mode.addItem("Dark domain mask", "dark")
         self.cmb_mode.addItem("Connected bright domains", "connected")
-        self.spin_threshold = QDoubleSpinBox()
-        self.spin_threshold.setRange(-1.0e12, 1.0e12)
-        self.spin_threshold.setDecimals(6)
+        self.spin_threshold = ExactDoubleSpinBox(6)
         self.spin_threshold.setValue(0.0)
         self.spin_sigma = QDoubleSpinBox()
         self.spin_sigma.setRange(0.0, 1000.0)  # pixels: 20000 took minutes

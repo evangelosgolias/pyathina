@@ -495,6 +495,34 @@ class CompactDoubleSpinBox(QDoubleSpinBox):
             return self.value()
 
 
+class ExactDoubleSpinBox(CompactDoubleSpinBox):
+    """A number in the unit of an image's values, which may be 1e-11 (currents
+    in A) or 1e13: kept as typed. Shown with ``shown_decimals`` decimals, and
+    with the digits it has (3e-11) where these would show another number."""
+
+    _KEPT_DECIMALS = 40  # Qt rounds the number to them, not only its text
+
+    def __init__(self, shown_decimals: int, parent=None) -> None:
+        self._shown_decimals = int(shown_decimals)
+        super().__init__(parent)
+        self.setRange(-1.0e15, 1.0e15)
+        self.setDecimals(self._KEPT_DECIMALS)
+
+    def textFromValue(self, value: float) -> str:  # noqa: N802 (Qt API)
+        text = f"{value:.{self._shown_decimals}f}"
+        return text if float(text) == value else repr(float(value))
+
+    def stepBy(self, steps: int) -> None:  # noqa: N802 (Qt API)
+        super().stepBy(steps)
+        self.set_rounded(self.value(), self._shown_decimals)  # 1.1 - 1 is 0.1
+
+    def set_rounded(self, value: float, decimals: int) -> None:
+        """Take ``value`` rounded as a box with ``decimals`` decimals does."""
+        self.setDecimals(decimals)
+        self.setValue(value)
+        self.setDecimals(self._KEPT_DECIMALS)
+
+
 @dataclass(frozen=True)
 class UserCommand:
     command_id: str

@@ -32,6 +32,7 @@ from pyathina import complex_data
 from pyathina.analysis import area_mask
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.image_frame import image_frame
+from pyathina.image_operations import layers_with_values
 from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
 from pyathina.processing import apply_shift
 from pyathina.signals import PEEMSignals
@@ -456,7 +457,12 @@ def segment_domains(
         indices = [index]
     segmented = []
     layer_details = []
+    with_values = layers_with_values(data, indices)
     for index in indices:
+        if index not in with_values:  # empty: no domains there
+            segmented.append(np.zeros(data[index].shape, dtype=np.uint32))
+            layer_details.append({"source_layer": int(index), "pixel_counts": {0: int(data[index].size)}})
+            continue
         labels, details = _segment_domain_image(
             data[index],
             method=method,

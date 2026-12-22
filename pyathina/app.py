@@ -118,6 +118,7 @@ from pyathina.domain_polar import (
 from pyathina.image_operations import (
     AVERAGING_IMAGE_FILTERS,
     AXIS_PERMUTATIONS,
+    EmptyLayers,
     IMAGE_OPERATIONS_METADATA_KEY,
     LAYER_METADATA_KEYS,
     LIST_OF_OPERATIONS_METADATA_KEY,
@@ -6932,9 +6933,11 @@ class MainWindow(
             )
 
         layer = display.current_index  # read here: the chunks may run in a worker thread
+        empty = EmptyLayers(item.full_stack.n_chunks if item.all_chunks else 1)
 
         def run(stack: ImageStack) -> ImageStack:
-            return remove_background(
+            return empty.run(
+                remove_background,
                 stack,
                 method=method,
                 order=order,
@@ -6965,6 +6968,7 @@ class MainWindow(
                 item, display, run, title="Remove background", suffix="bgr",
                 kind="processed", record="remove_background",
                 details={"function_name": "remove_background", **details},
+                note=empty.note,
             )
             return
         try:
@@ -6992,7 +6996,7 @@ class MainWindow(
                 with signals_blocked(self.processing.chk_line_roi):
                     self.processing.chk_line_roi.setChecked(False)
         self.statusBar().showMessage(
-            f"Removed background from {item.name}; backup retained."
+            f"Removed background from {item.name}{empty.note()}; backup retained."
         )
 
     def flatten_active_background(self) -> None:
@@ -7449,9 +7453,11 @@ class MainWindow(
         apply_all = dialog.apply_all_layers()
 
         layer = display.current_index  # read here: the chunks may run in a worker thread
+        empty = EmptyLayers(item.full_stack.n_chunks if item.all_chunks else 1)
 
         def run(stack: ImageStack) -> ImageStack:
-            return threshold_image_stack(
+            return empty.run(
+                threshold_image_stack,
                 stack,
                 method=method,
                 threshold=threshold,
@@ -7476,6 +7482,7 @@ class MainWindow(
                     "apply_to": "all_layers" if apply_all else "current_layer",
                     "current_layer": int(layer),
                 },
+                note=empty.note,
             )
             return
         try:
@@ -7501,7 +7508,7 @@ class MainWindow(
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
-            f"Applied {method} threshold to {item.name}; backup retained."
+            f"Applied {method} threshold to {item.name}{empty.note()}; backup retained."
         )
 
     def open_fft_filter(self) -> None:
@@ -8789,8 +8796,10 @@ class MainWindow(
         min_size = dialog.minimum_size()
         fill_holes = dialog.fill_holes()
         apply_all = dialog.apply_all_layers()
+        empty = EmptyLayers()
         try:
-            result = segment_domains(
+            result = empty.run(
+                segment_domains,
                 source,
                 method=method,
                 mode=mode,
@@ -8829,7 +8838,7 @@ class MainWindow(
         )
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(
-            f"Saved domain segmentation as {saved.name}."
+            f"Saved domain segmentation as {saved.name}{empty.note()}."
         )
 
     def make_domain_polar_plot(self) -> None:
@@ -11025,11 +11034,13 @@ class MainWindow(
         kind: str,
         record: str,
         details: dict | None = None,
+        note: Callable[[], str] | None = None,
     ) -> ExperimentItem | None:
         """A tool that changes real data in place, run on complex data: on
         the part ``display`` shows, into a new dataset
         ``<name>_<part>_<suffix>`` opened in its own window. The complex
-        dataset stays as it is (its imaginary part is never dropped)."""
+        dataset stays as it is (its imaginary part is never dropped).
+        ``note``: what the status line says besides, asked after the run."""
         part = self._shown_part(item, display)
         assert part is not None
         QApplication.setOverrideCursor(wait_cursor())
@@ -11056,7 +11067,7 @@ class MainWindow(
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(
             f"{title}: applied to the {part.text()} of {item.name} as "
-            f"{saved.name}; {item.name} stays complex."
+            f"{saved.name}{note() if note else ''}; {item.name} stays complex."
         )
         return saved
 

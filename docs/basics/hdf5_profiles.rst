@@ -26,7 +26,8 @@ Steps
 2. Check **Data path** and the **Z / Y / X axis** paths, labels and units
    (**T axis** is for 4D data). The **Preview** updates as you type and
    reports missing paths.
-3. Give it a **Profile name**, press **Save profile**, then **Set active**.
+3. Give it a **Profile name** and press **Set active**: the profile is saved
+   as the form shows it, and Import uses it. (**Save profile** saves it only.)
    athina asks before a profile guessed from a file replaces a saved one of
    that name.
 4. Import files as usual (:doc:`importing`).

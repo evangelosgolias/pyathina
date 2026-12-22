@@ -76,6 +76,31 @@ class XMLDFitTests(unittest.TestCase):
             parse_initial_guesses("-pi/4, 0, pi/4"),
             (-np.pi / 4, 0.0, np.pi / 4),
         )
+        # Pi as Igor writes it: in the formula, the constraints, the guesses.
+        lower, upper = parse_constraints("K1 >= 0, K2 > -Pi/2, K2 <= PI/2", names)
+        self.assertEqual((lower[2], upper[2]), (-np.pi / 2, np.pi / 2))
+        self.assertEqual(parse_initial_guesses("0, Pi/4"), (0.0, np.pi / 4))
+
+    def test_a_formula_that_divides_by_a_parameter(self) -> None:
+        # A period of 1.2 rad: K2 or K3, which start at 0. It stopped the
+        # whole fit (2*pi/K2), or no pixel had a start (K3).
+        angles = np.deg2rad(np.arange(0.0, 360.0, 15.0))
+        data = (5.0 + 2.0 * np.cos(2.0 * np.pi * (angles - 0.2) / 1.2))[:, None, None]
+        for function, period in (
+            ("K0 + K1*cos(2*pi*(x - K3)/K2)", 2),
+            ("K0 + K1*cos(2*pi/K2*(x - K3))", 2),
+            ("K0 + K1*cos(2*pi/K3*(x - K2))", 3),
+        ):
+            with self.subTest(function=function):
+                result = fit_xmld_map(data, angles, fit_function=function, constraints="K1 >= 0")
+                self.assertEqual(result.error_count, 0)
+                fitted = result.coefficients[:, 0, 0]
+                np.testing.assert_allclose(fitted[:2], [5.0, 2.0], atol=1e-6)
+                self.assertAlmostEqual(abs(fitted[period]), 1.2, places=6)
+                self.assertAlmostEqual(np.cos(2.0 * np.pi * (fitted[5 - period] - 0.2) / 1.2), 1.0, places=6)
+        # Too large a number at a start leaves out that start only.
+        model, _names = compile_fit_function("K0 + (K1*1000)^200*x")
+        self.assertEqual(model(np.array([1.0]), np.array([0.0, 1.0]))[0], np.inf)
 
     def test_fits_coefficient_maps_in_parallel(self) -> None:
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 13))
