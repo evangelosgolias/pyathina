@@ -24,8 +24,8 @@ Your files and your data:
   over an imported text spectrum, or over a file of a stack loaded from
   several files, and the raw data were gone. It now refuses every file the
   data came from, as File > Save as does, also when the images a stack or an
-  XMC(L)D was made of have been removed; both also notice such a file when
-  its name is typed in another case.
+  XMC(L)D was made of have been removed (stacks made from this version on);
+  both also notice such a file when its name is typed in another case.
 * **Edit data** on 4D data: after **Remove chunks** or **Swap z ↔ t**,
   **Apply** in a table opened before could write a whole chunk over another
   one; it is refused now, and the typed values stay in the table. Choosing
@@ -203,6 +203,14 @@ Spectra and fits:
   z-profile or t profile no longer goes on showing (and saving) its old
   curve: it is empty until the area is on the image again, as a line profile
   is.
+* On an energy axis in meV, Peak fitting (+ Element…, Doublet, Fit maps),
+  Calibrate, Quantify, Sum rules, the Tougaard background and Baseline took
+  the energies as eV. They are converted now, as keV was, and so are the
+  energies of an I₀ spectrum or stack in meV.
+* Fit maps with free widths (or positions far from the fit) went wrong in
+  pixels ten or more times brighter than the fitted spectrum: an area of 0
+  or a line at the edge of its window. Such pixels are now also started from
+  their own heights.
 
 Images and stacks:
 
@@ -210,6 +218,11 @@ Images and stacks:
   (0,5 µm a scale bar of 5 µm), and an "Unexpected error" box could appear
   when they opened. They take the comma as the decimal point now, as every
   other box, and an exponent (2e-5 became 25).
+* 3.5 or 3,5 typed in a box for whole numbers became 35; 2e12 in a box that
+  ends at 1000 became 20, and 1.25e2 in a box with three decimals 1.25. Such
+  a number is now refused: the number from before comes back, and the button
+  pressed (or Return) waits for another press. 1,234.5 and 1.234,5 pasted
+  into a number box are 1234.5.
 * Images selected in the Data Browser with Shift from the last to the first
   went into Make stack and Combine into 4D with the last one first, and
   copies just made (⌘D) were selected with the last one first. A Shift range
@@ -240,6 +253,8 @@ Images and stacks:
 * Drift correction with Use ROI ticked and the ROI wholly off the image says
   "The ROI does not overlap the image." and does nothing; it used the whole
   image without saying so.
+* Drift correction with a ROI that covers only one row or column of pixels
+  used the whole image without saying so. It now asks for a larger ROI.
 * Fit XMLD map takes Pi, as Igor writes it, in the constraints and the
   initial K2 values too: with K2 > -Pi/2 the fit did not start, and nothing
   said why.
@@ -285,6 +300,9 @@ Images and stacks:
 * Save Layer… on 4D data saved the layer of the chunk shown also with All
   chunks on; it now saves that layer of every chunk, as the other stack
   tools do.
+* Extract to folder on 4D data with All chunks on took only the chunk shown.
+  It now makes an image of each layer of every chunk (name_t001_extract_4);
+  Cancel leaves nothing behind.
 * A saved graph of an image that was calibrated afterwards (Set dataset
   scaling, SetScale) opened on an empty part of the axes, and Put back saved
   drawing put the drawing off the image. Graphs saved from this version on
@@ -300,6 +318,9 @@ Images and stacks:
 * ``python -m pyathina.batch_align`` aligned every frame and only then found
   that a folder to save in does not exist, and used the whole image, without
   a word, when ``--roi`` lay outside it; both are refused before the run.
+* python -m pyathina.batch_align left out --allow-rotation, --allow-scale
+  and --allow-skew without a word when the method was correlation or
+  phase_correlation. It now says so and stops before the run.
 
 Windows:
 
@@ -321,6 +342,9 @@ Windows:
   high one jumped back without a word, so 100 and then 200 gave 0 to 200. It
   stays in its field now and counts once the high level is typed. A comma is
   the decimal point in these fields too.
+* In image windows and the plane profile, clicking into H low or H high and
+  out again rounded the contrast levels to the digits shown. They stay as
+  they are now.
 * After Copy to drawing layer in the Arrow map dialog, Edit > Undo was
   greyed out and ⌘Z did nothing (or took back a zoom made before) unless the
   drawing tools were open. Undo now takes the copied arrows back from the
