@@ -492,11 +492,13 @@ Headless alignment
 
       python -m pyathina.batch_align input.h5 aligned_stack.tif \
           --dataset-path /root/entry/instrument/tvips/data \
-          --method image_registration --auto-roi --auto-roi-count 5 \
+          --method phase_correlation --auto-roi --auto-roi-count 5 \
           --reference-mode frame_to_frame_cumulative
 
    ``--method`` is ``correlation``, ``phase_correlation``,
    ``image_registration`` or ``feature_registration``. ``--auto-roi`` lets
-   athina choose several regions rich in features and combine them;
+   athina choose several regions rich in features and combine their shifts
+   (with ``correlation`` or ``phase_correlation`` only; the registrations and
+   ``--allow-rotation``, ``--allow-scale``, ``--allow-skew`` take one region);
    ``--roi X Y W H`` gives one region, in pixels. ``--help`` lists every
    option.

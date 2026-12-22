@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -18,6 +19,8 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QRectF
 from PyQt6.QtWidgets import QApplication
+
+from PyQt6.QtWidgets import QInputDialog
 
 from pyathina.measurement_marks import mark_to_drawing
 from pyathina.models import ImageStack
@@ -199,6 +202,25 @@ class STXMPanelTests(MainWindowTestCase):
         self.display.set_frame(4)
         self.panel.btn_stxm_on_shown.click()
         self.assertEqual(self.panel.spin_stxm_on.value(), 4)
+        self.assertEqual(self.panel.lbl_stxm_on.text(), "708 eV")
+
+    def test_layers_follow_a_target_that_grows_or_shrinks(self) -> None:
+        # 700, 702, … 720 eV; the same image window all along.
+        self.panel.spin_stxm_pre.setValue(3)
+        more = self.window.add_stack_to_experiment(stxm_stack())
+        self.window.workspace.selected_item_ids = lambda: [more]
+        self.window.append_selected_images()
+        self.assertEqual(self.window.experiment.get(self.item_id).stack.n_images, 22)
+        self.assertEqual(self.panel.stxm_layers(), (3, 10, 0))
+        self.display.set_frame(15)
+        self.panel.btn_stxm_on_shown.click()  # took layer 10, the last there was
+        self.assertEqual(self.panel.spin_stxm_on.value(), 15)
+        self.assertEqual(self.panel.lbl_stxm_on.text(), "708 eV")
+        # Fewer layers: the last one left.
+        with patch.object(QInputDialog, "getText", return_value=("5-21", True)):
+            self.window.remove_active_images()
+        self.assertEqual(self.window.experiment.get(self.item_id).stack.n_images, 5)
+        self.assertEqual(self.panel.stxm_layers(), (3, 4, 0))
         self.assertEqual(self.panel.lbl_stxm_on.text(), "708 eV")
 
     def test_od_from_an_roi_drawn_after_pressing(self) -> None:

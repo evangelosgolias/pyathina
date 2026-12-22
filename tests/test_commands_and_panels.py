@@ -95,6 +95,16 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         warning.assert_called_once()
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
 
+    def test_shortcut_editor_takes_one_stroke(self) -> None:
+        # A second key in the cell made "Ctrl+J, Ctrl+U", which was saved and
+        # shown and never ran: it replaces the first now.
+        dialog = self._shortcut_editor()
+        editor = dialog._editors["average"]
+        editor.clear()
+        for key in (Qt.Key.Key_J, Qt.Key.Key_U):
+            QTest.keyClick(editor, key, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(dialog.shortcuts()["average"], "Ctrl+U")
+
     def test_a_users_key_stays_theirs_over_a_new_default(self) -> None:
         # Bound before ⌘T opened the drawing tools: the user's key wins.
         self.window._command_shortcuts = {"fft": "Ctrl+T"}

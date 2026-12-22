@@ -2131,28 +2131,31 @@ class ProcessingPanel(QWidget):
                 text += " · OD"
             self.lbl_stxm_target.setText(text)
         item_id = str(item.item_id) if enabled else ""
-        if item_id != self._stxm_item_id:
-            self._stxm_item_id = item_id
-            pre, on, width = self._stxm_layers.get(
-                item_id,
-                (0, self._stxm_frame if 0 < self._stxm_frame < count else count - 1, 0),
-            )
-            for spin, value in (
-                (self.spin_stxm_pre, pre),
-                (self.spin_stxm_on, on),
-                (self.spin_stxm_width, width),
-            ):
-                with signals_blocked(spin):
-                    if spin is not self.spin_stxm_width:
-                        spin.setRange(0, max(0, count - 1))
-                    spin.setValue(int(value))
-            self._stxm_width_suffix(self.spin_stxm_width.value())
-            if enabled:
-                self.cmb_stxm_map_from.setCurrentIndex(
-                    self.cmb_stxm_map_from.findData(
-                        "od" if is_optical_density(stack) else "intensities"
-                    )
+        another = item_id != self._stxm_item_id
+        self._stxm_item_id = item_id
+        pre, on, width = self._stxm_layers.get(
+            item_id,
+            (0, self._stxm_frame if 0 < self._stxm_frame < count else count - 1, 0)
+            if another
+            else self.stxm_layers(),
+        )
+        # The same dataset too: its number of layers changes (Append, Remove).
+        for spin, value in (
+            (self.spin_stxm_pre, pre),
+            (self.spin_stxm_on, on),
+            (self.spin_stxm_width, width),
+        ):
+            with signals_blocked(spin):
+                if spin is not self.spin_stxm_width:
+                    spin.setRange(0, max(0, count - 1))
+                spin.setValue(int(value))
+        self._stxm_width_suffix(self.spin_stxm_width.value())
+        if another and enabled:
+            self.cmb_stxm_map_from.setCurrentIndex(
+                self.cmb_stxm_map_from.findData(
+                    "od" if is_optical_density(stack) else "intensities"
                 )
+            )
         layered = enabled and count > 1
         self.btn_stxm_od.setEnabled(enabled)
         # A stack to fit, or a map of a fit (its references come back).

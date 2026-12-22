@@ -7113,7 +7113,7 @@ class MainWindow(
                 with signals_blocked(self.processing.chk_line_roi):
                     self.processing.chk_line_roi.setChecked(False)
         self.statusBar().showMessage(
-            f"Removed background from {item.name}{empty.note()}; backup retained."
+            f"Removed background from {item.name}{empty.note()}{self._backup_note(item)}."
         )
 
     def flatten_active_background(self) -> None:
@@ -7188,7 +7188,7 @@ class MainWindow(
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
             f"Flattened background in {item.name}"
-            f"{' (divided by it)' if kind == 'multiplicative' else ''}; backup retained."
+            f"{' (divided by it)' if kind == 'multiplicative' else ''}{self._backup_note(item)}."
         )
 
     def _analysis_tool_item(self) -> ExperimentItem | None:
@@ -7551,7 +7551,7 @@ class MainWindow(
         angles = self._angles_note(item.stack) if method in AVERAGING_IMAGE_FILTERS else ""
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
-            f"Applied {method} filter to {item.name}{angles}; backup retained."
+            f"Applied {method} filter to {item.name}{angles}{self._backup_note(item)}."
         )
 
     def threshold_active_image(self) -> None:
@@ -7625,7 +7625,7 @@ class MainWindow(
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
-            f"Applied {method} threshold to {item.name}{empty.note()}; backup retained."
+            f"Applied {method} threshold to {item.name}{empty.note()}{self._backup_note(item)}."
         )
 
     def open_fft_filter(self) -> None:
@@ -7674,6 +7674,8 @@ class MainWindow(
             return
         item, display = context
         assert item.stack is not None
+        if self._refuse_preview(item, "Rotate image"):
+            return
         existing = self.image_rotation_windows.get(item.item_id)
         if existing is not None:
             existing.show()
@@ -7927,8 +7929,7 @@ class MainWindow(
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
-            f"Applied {method} edge detection to {item.name}; "
-            "backup retained."
+            f"Applied {method} edge detection to {item.name}{self._backup_note(item)}."
         )
 
     def insert_selected_images(self) -> None:
@@ -8212,6 +8213,11 @@ class MainWindow(
                 raise ValueError(
                     "A stack cannot unpack a layer back into itself."
                 )
+            if target.kind == "backup":
+                raise ValueError(
+                    f"Layer {stack_layer} came from the backup '{target.name}', "
+                    "which is protected and cannot be overwritten."
+                )
             assert target.stack is not None
             target_layer = int(source.get("source_layer", 0))
             if target_layer < 0 or target_layer >= target.stack.n_images:
@@ -8305,6 +8311,11 @@ class MainWindow(
             backup_available=True,
         )
         return True
+
+    def _backup_note(self, item: ExperimentItem) -> str:
+        """The end of a message about processing ``item`` in place: an
+        interactive window's preview has no backup."""
+        return "; backup retained" if self.experiment.backup_for(item.item_id) else ""
 
     # ------------------------------------------------------------ 4D chunks
     def _per_chunk(
@@ -11484,6 +11495,7 @@ class MainWindow(
                 return
             editor.show_values(values)
             editor.signature_box[0] = item.change_signature()
+            editor.signature_box[1] = chunk_ops.chunk_layout(item.full_stack)
         except RuntimeError:  # closed meanwhile
             self._data_editors.pop(item.item_id, None)
 
@@ -11510,12 +11522,18 @@ class MainWindow(
             QMessageBox.information(self, "Edit data", f"{item.name} has no points to edit.")
             return
         existing = self._data_editors.get(item.item_id)
+        chunk = item.current_chunk if item.is_4d else None
+        layout = chunk_ops.chunk_layout(item.full_stack)
         if existing is not None:
             try:
-                existing.show()
-                existing.raise_()
-                existing.activateWindow()
-                return
+                # 4D data: a table of another chunk gives way to the chunk
+                # shown; closing it asks about values typed there.
+                same = existing.chunk == chunk and existing.signature_box[1] == layout
+                if same or not existing.close():
+                    existing.show()
+                    existing.raise_()
+                    existing.activateWindow()
+                    return
             except RuntimeError:
                 self._data_editors.pop(item.item_id, None)
         if item.stack is not None:
@@ -11532,9 +11550,8 @@ class MainWindow(
                 f"{item.name} holds complex values, which Edit data cannot show.",
             )
             return
-        signature_box = [item.change_signature()]
+        signature_box = [item.change_signature(), layout]
         # 4D data: the editor shows (and Apply writes) the current chunk.
-        chunk = item.current_chunk if item.is_4d else None
         title = item.name if chunk is None else f"{item.name} (chunk {chunk})"
         editor = DataEditorWindow(
             title,
@@ -11592,6 +11609,17 @@ class MainWindow(
                 self, "Edit data", "Wait for drift correction to finish."
             )
             return False
+        layout = chunk_ops.chunk_layout(item.full_stack)
+        if layout != signature_box[1] or (chunk is None) != (layout is None):
+            # The values would go over another chunk.
+            QMessageBox.warning(
+                self,
+                "Edit data",
+                f"The chunks of {item.name} changed since the editor opened: "
+                "its values may belong to another chunk now. Close Edit data "
+                "and open it again to edit the new data.",
+            )
+            return False
         if item.change_signature() != signature_box[0]:
             answer = QMessageBox.question(
                 self,
@@ -11604,7 +11632,7 @@ class MainWindow(
             if answer != QMessageBox.StandardButton.Yes:
                 return False
         target_stack = item.stack
-        if chunk is not None and item.is_4d and chunk < item.full_stack.n_chunks:
+        if chunk is not None:
             target_stack = item.full_stack.chunk(chunk)
         current_shape = (
             target_stack.data.shape if target_stack is not None else item.profile.shape
@@ -12131,7 +12159,7 @@ class MainWindow(
             if units == source_units:
                 candidates.append(
                     (
-                        f"{item.name}  "
+                        f"{window.own_title or item.name}  "
                         f"[{self.experiment.item_path(window.item_id)}]",
                         item_id,
                     )
@@ -12145,6 +12173,11 @@ class MainWindow(
             )
             return
         labels = [label for label, _item_id in candidates]
+        # Two windows of one image: one text for both linked the last.
+        labels = [
+            f"{label}  (window {labels[:index + 1].count(label)})" if labels.count(label) > 1 else label
+            for index, label in enumerate(labels)
+        ]
         selected, accepted = QInputDialog.getItem(
             self,
             "Linked view",
@@ -12155,7 +12188,7 @@ class MainWindow(
         )
         if not accepted:
             return
-        target_id = dict(candidates)[selected]
+        target_id = candidates[labels.index(selected)][1]
         self._link_views(source_id, target_id)
 
     def _link_views(self, first_id: str, second_id: str) -> None:
@@ -12800,7 +12833,7 @@ class MainWindow(
             detail = " layer by layer (the fits are in the History)"
         self.statusBar().showMessage(
             f"Removed the phase {'ramp' if plane else 'offset'} of {item.name}"
-            f"{detail}; backup retained."
+            f"{detail}{self._backup_note(item)}."
         )
         return True
 
@@ -13617,8 +13650,10 @@ class MainWindow(
         self._refresh_browser(select_id=saved.item_id)
         self._mark_experiment_dirty("combine_stacks")
         self.display_experiment_item(saved.item_id)
+        differing = result.data_array.attrs[chunk_ops.CHUNKS_METADATA_KEY][-1]["axes_from_first"]
+        axes = f", with the {', '.join(differing)} values of {items[0].name}" if differing else ""
         self.statusBar().showMessage(
-            f"Combined {count} stacks into the 4D dataset {saved.name}."
+            f"Combined {count} stacks into the 4D dataset {saved.name}{axes}."
         )
 
     def set_item_all_chunks(self, item_id: str, enabled: bool) -> None:

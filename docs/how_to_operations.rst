@@ -324,7 +324,9 @@ Drift correction
 
 ``Auto drift``
    Selects stable ROIs automatically, combines their shifts, and applies the
-   correction to the whole stack. The edge of a round field of view stands
+   correction to the whole stack. It only shifts the layers, by
+   **Correlation** or **Phase**; with another method chosen it uses
+   **Correlation**, and the status bar says so. The edge of a round field of view stands
    still while the sample drifts under it: ROIs inside the field are taken
    where they agree on a larger drift than those on its edge.
 
@@ -382,7 +384,8 @@ Processing operations
    as a stack made from selected images takes those of its first image. An
    image whose z axis has another name or unit than the stack's leaves all
    layers numbered 0, 1, 2, …: athina asks first when the stack's own z
-   values (its energies, say) would be lost. Marks stay on their image.
+   values (its energies, say) would be lost. Layers that are only numbered
+   (0, 1, 2, …) stay numbered so with the new ones. Marks stay on their image.
 
 ``Append``
    Appends selected images to the end of a stack, as Insert does.
@@ -401,7 +404,8 @@ Processing operations
    folders). A stack imported from an experiment together with its images
    writes into those imported. Complex stacks unpack as
    well; a real source given complex layers becomes complex, as in Igor
-   athina (the question says which). athina refuses when it cannot tell which
+   athina (the question says which). A layer that came from a backup is not
+   written back: the backup is protected. athina also refuses when it cannot tell which
    image each layer is: for 4D data and all that was made of it, and after a
    console command that can have moved layers.
 

@@ -1085,6 +1085,35 @@ class ImageOperationTests(unittest.TestCase):
         )
 
 
+    def test_insert_goes_on_numbering_layers_that_are_only_numbered(self):
+        def joined(target_z, added_z, index, units="index"):
+            target, addition = (
+                ImageStack(np.zeros((len(z), 3, 4))).with_linear_axis_ranges(axis_units={"z": units})
+                for z in (target_z, added_z)
+            )
+            for stack, z in ((target, target_z), (addition, added_z)):
+                attrs = dict(stack.data_array.coords["z"].attrs)
+                stack.data_array.coords["z"] = ("z", np.asarray(z, dtype=float), attrs)
+            size = len(target_z) + len(added_z)
+            result = insert_stack_data(
+                target, [addition], index=index,
+                stacked_images=[""] * size, stacked_sources=[{}] * size,
+            )
+            self.assertEqual(result.axis_units("z"), units)
+            return result.z_coords.tolist()
+
+        # The new layer was 0 again: 0, 1, 2, 0 and 0, 0, 1, 2.
+        self.assertEqual(joined([0, 1, 2], [0], 3), [0, 1, 2, 3])
+        self.assertEqual(joined([0, 1, 2], [0], 1), [0, 1, 2, 3])
+        self.assertEqual(joined([0, 1], [0, 1, 2], 2), [0, 1, 2, 3, 4])
+        self.assertEqual(joined([0, 1, 2], [0], 3, units=""), [0, 1, 2, 3])
+        # Values of its own that follow on are kept, and so are energies.
+        self.assertEqual(joined([0, 1, 2], [4.5], 3, units=""), [0, 1, 2, 4.5])
+        self.assertEqual(joined([0, 1, 2], [0], 3, units="eV"), [0, 1, 2, 0])
+        self.assertEqual(joined([700, 705], [702], 1, units="eV"), [700, 702, 705])
+        # A stack that was numbered anew before stays as it is.
+        self.assertEqual(joined([0, 1, 0], [0], 3), [0, 1, 0, 0])
+
     def test_insert_takes_images_at_other_positions_but_not_other_units(self):
         # A scan at another position joins the stack (its layers take the
         # stack's axes, as Stack selected images does); other units do not.

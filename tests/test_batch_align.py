@@ -58,6 +58,64 @@ class BatchAlignTests(unittest.TestCase):
         load.assert_not_called()
         self.assertEqual([path.name for path in self.folder.iterdir()], ["in.npy"])
 
+    def test_several_automatic_rois_refuse_what_they_cannot_do(self) -> None:
+        # The method became correlation and the rotation was left out, silently.
+        automatic = ("--auto-roi", "--auto-roi-size", "24")
+        with patch.object(batch_align, "load_stack_auto") as load:
+            for options in (
+                ("--method", "image_registration"),
+                ("--method", "feature_registration"),
+                ("--allow-rotation",),
+                ("--allow-scale",),
+                ("--allow-skew",),
+            ):
+                code, said = self.run_main("out.npy", *automatic, *options)
+                self.assertEqual(code, 2)
+                self.assertIn(f"cannot use {' '.join(options)};", said)
+        load.assert_not_called()
+        for options, model in (
+            (("--method", "correlation"), "multi_roi_correlation"),
+            (("--method", "phase_correlation"), "multi_roi_phase_correlation"),
+            (("--method", "image_registration", "--allow-rotation", "--auto-roi-count", "1"), "euclidean"),
+        ):
+            code, said = self.run_main("out.npy", *automatic, *options)
+            self.assertEqual(code, 0)
+            self.assertIn(model, said.splitlines()[-1])
+
+    def test_the_method_when_none_is_given(self) -> None:
+        source, target = str(self.folder / "in.npy"), str(self.folder / "out.npy")
+        for options, model in (((), "translation"), (("--auto-roi", "--auto-roi-size", "24"), "multi_roi_correlation")):
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                self.assertEqual(batch_align.main([source, target, "--workers", "1", *options]), 0)
+            self.assertIn(model, said.getvalue().splitlines()[-1])
+
+    def test_a_missing_folder_is_refused_before_the_run(self) -> None:
+        # All frames were aligned, and then nothing could be saved.
+        missing = str(self.folder / "missing" / "x.npy")
+        with patch.object(batch_align, "load_stack_auto") as load:
+            for output, options in (
+                (missing, ()),
+                ("out.npy", ("--save-shifts", missing)),
+                ("out.npy", ("--save-transforms", missing)),
+                ("out.npy", ("--auto-roi", "--save-auto-roi", missing)),
+            ):
+                code, said = self.run_main(output, *options)
+                self.assertEqual(code, 2)
+                self.assertIn(f"there is no folder {self.folder / 'missing'} to save x.npy in", said)
+        load.assert_not_called()
+
+    def test_a_roi_outside_the_image_is_refused(self) -> None:
+        # The images are 64 wide and 60 high; the whole image was used.
+        with patch.object(batch_align, "align_stack_to_reference") as align:
+            for roi in ("64 5 10 10", "5 60 10 10", "-30 -30 20 20", "5 5 0 0"):
+                code, said = self.run_main("out.npy", "--roi", *roi.split())
+                self.assertEqual(code, 2)
+                self.assertIn(f"--roi {roi} (X Y W H) leaves no region in images of 64 x 60 pixels", said)
+        align.assert_not_called()
+        # Partly inside: the part inside, as before.
+        self.assertEqual(self.run_main("out.npy", "--roi", "30", "30", "90", "90")[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1933,14 +1933,18 @@ def _z_axis_identity(stack: ImageStack) -> tuple[str, str]:
     return str(attrs.get("long_name", "z")), str(attrs.get("units", ""))
 
 
+def _layers_simply_numbered(stack: ImageStack) -> bool:
+    """Whether the z values only count the layers: 0, 1, 2, … without a unit."""
+    return stack.axis_units("z") in ("", "index") and np.array_equal(
+        stack.z_coords, np.arange(stack.n_images)
+    )
+
+
 def loses_z_values(target: ImageStack, addition: ImageStack) -> bool:
     """Whether the stack's own z values (its energies, say) give way to 0,
     1, 2, … when ``addition`` is inserted: its z axis is another one, and
     the stack's layers are not simply numbered already."""
-    numbered = target.axis_units("z") in ("", "index") and np.array_equal(
-        target.z_coords, np.arange(target.n_images)
-    )
-    return not numbered and _z_axis_identity(target) != _z_axis_identity(addition)
+    return not _layers_simply_numbered(target) and _z_axis_identity(target) != _z_axis_identity(addition)
 
 
 def _inserted_z_axis(
@@ -1967,6 +1971,9 @@ def _inserted_z_axis(
             np.asarray(target.z_coords[index:], dtype=np.float64),
         ]
     )
+    if _layers_simply_numbered(target) and not np.all(np.diff(values) > 0.0):
+        # Layer numbers go on counting (they started at 0 again: 0, 1, 2, 0).
+        values = np.arange(values.size, dtype=np.float64)
     return values, dict(target.data_array.coords["z"].attrs)
 
 

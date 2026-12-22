@@ -608,6 +608,14 @@ class ChunkOperationTests(unittest.TestCase):
         np.testing.assert_array_equal(joined.data, hyper()[[0, 2]])
         with self.assertRaisesRegex(ValueError, "one size"):
             chunks.combine_stacks([a, ImageStack(np.zeros((4, 5, 5)))], name="bad")
+        # B in nm took A's µm, and 0.85 keV became 700 eV.
+        for axis, unit in (("x", "nm"), ("y", "nm"), ("z", "keV")):
+            first = a.with_linear_axis_ranges(axis_units={"z": "eV"})
+            other = first.with_linear_axis_ranges(axis_units={axis: unit})
+            with self.assertRaisesRegex(ValueError, f"same {axis}-axis units"):
+                chunks.combine_stacks([first, other], name="bad")
+        numbered = [b.with_linear_axis_ranges(axis_units={"z": unit}) for unit in ("index", "eV")]
+        self.assertEqual(chunks.combine_stacks(numbered, name="both").n_chunks, 2)
         self.assertEqual(chunks.parse_chunk_selection("0, 2-3", 4), [0, 2, 3])
 
 
@@ -1407,6 +1415,14 @@ class AppUITests(MainWindowTestCase):
         np.testing.assert_array_equal(combined.full_stack.data, hyper()[:2])
         np.testing.assert_array_equal(combined.full_stack.t_coords, [10.0, 15.0])
         self.assertEqual(combined.full_stack.axis_label("t"), "time (s)")
+        message = self.window.statusBar().currentMessage()
+        self.assertEqual(message, "Combined 2 stacks into the 4D dataset ab.")
+        # Another energy per layer, same unit: said, not refused.
+        moved = ImageStack(hyper()[1], name="c").with_linear_axis_ranges(z_range=(5.0, 8.0))
+        third = self.window.add_stack_to_experiment(moved)
+        with patch("pyathina.app.CombineChunksDialog", return_value=dialog):
+            self.window.combine_stacks_to_4d([first, third])
+        self.assertIn("with the z values of a.", self.window.statusBar().currentMessage())
 
 
 def _write_ibw(path: Path, data: np.ndarray, *, sf_a, sf_b, units) -> None:

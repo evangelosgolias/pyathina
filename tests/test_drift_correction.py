@@ -1126,8 +1126,10 @@ class DriftCorrectionTests(MainWindowTestCase):
                 return_value=fake_thread,
             ),
         ):
+            self.window.processing.radio_registration.setChecked(True)
             self.window.run_alignment(auto_roi=True)
 
+        started = self.window.statusBar().currentMessage()
         _args, kwargs = worker_factory.call_args
         self.assertIsNotNone(kwargs["roi"])
         self.assertEqual(len(kwargs["roi"]), 4)
@@ -1152,6 +1154,10 @@ class DriftCorrectionTests(MainWindowTestCase):
         self.window._alignment_running = False
         self.window._alignment_thread = None
         self.window._alignment_worker = None
+        note = "Auto drift only shifts the layers: Correlation is used, not Registration."
+        self.assertIn(note, started)
+        self.window._finish_alignment_feedback([], [])
+        self.assertIn(note, self.window.statusBar().currentMessage())
 
     def test_drift_metadata_can_be_disabled(self) -> None:
         item_id = self.window.add_stack_to_experiment(

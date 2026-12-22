@@ -1390,6 +1390,7 @@ class AlignmentMixin:
         auto_rois = None
         auto_roi_details = None
         alignment_method = self._current_alignment_method()
+        self._alignment_method_note = ""
         if auto_roi:
             auto_roi_count = int(self.processing.spin_auto_roi_count.value())
             self.statusBar().showMessage(
@@ -1420,6 +1421,10 @@ class AlignmentMixin:
                 ALIGNMENT_METHOD_CORRELATION,
                 ALIGNMENT_METHOD_PHASE,
             ):
+                chosen = self._alignment_method_buttons()[alignment_method].text()
+                self._alignment_method_note = (
+                    f" Auto drift only shifts the layers: Correlation is used, not {chosen}."
+                )
                 alignment_method = ALIGNMENT_METHOD_CORRELATION
         backup = self.experiment.backup_for(item.item_id)
         self._alignment_made_backup = None
@@ -1550,6 +1555,7 @@ class AlignmentMixin:
         )
         self.statusBar().showMessage(
             f"Drift correction started for {item.name}{worker_note}."
+            f"{self._alignment_method_note}"
         )
 
     def _start_alignment_worker(self, data, options: dict) -> None:
@@ -1989,6 +1995,8 @@ class AlignmentMixin:
             1,
             state="finished",
         )
+        # Again at the end: the progress wrote over it at once.
+        method_note = getattr(self, "_alignment_method_note", "")
         notes = []
         if unaligned:
             count, names = _layers_text(unaligned)
@@ -2008,11 +2016,11 @@ class AlignmentMixin:
             )
         if notes:
             self.notify(
-                f"Drift correction finished, but {'; '.join(notes)}.",
+                f"Drift correction finished, but {'; '.join(notes)}.{method_note}",
                 timeout_ms=12000,
             )
             return
-        self.notify("Drift correction finished.")
+        self.notify(f"Drift correction finished.{method_note}")
 
     def _on_alignment_failed(self, message: str) -> None:
         self._alignment_chunk_run = None

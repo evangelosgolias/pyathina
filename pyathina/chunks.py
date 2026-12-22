@@ -41,6 +41,16 @@ def chunk_value_text(stack: ImageStack, index: int) -> str:
     return f"{label} = {format_axis_value(value, units)}"
 
 
+def chunk_layout(stack: ImageStack | None) -> tuple | None:
+    """What stays the same while chunk ``k`` is the same chunk: their number,
+    the order of their t values and the operations on the chunks (a swap of
+    z and t can keep the other two). None for data without chunks."""
+    if stack is None or not stack.is_4d:
+        return None
+    order = np.argsort(np.asarray(stack.t_coords), kind="stable").tolist()
+    return stack.n_chunks, order, deepcopy(stack.data_array.attrs.get(CHUNKS_METADATA_KEY))
+
+
 def parse_chunk_selection(text: str, n_chunks: int) -> list[int]:
     """0-based chunks such as '0,3,5-8', in the order given."""
     from pyathina.image_operations import parse_layer_selection
@@ -132,6 +142,16 @@ def combine_stacks(
                 f"{first.n_images} x {first.shape2d[0]} x {first.shape2d[1]}: "
                 "stacks combined into chunks must have one size."
             )
+        for axis in AXES_3D:
+            # As Make stack: the chunks take the first stack's axes.
+            units, other = first.axis_units(axis), stack.axis_units(axis)
+            if axis == "z" and {units, other} & {"", "index"}:
+                continue  # layers that are only numbered pair by number
+            if units != other:
+                raise ValueError(
+                    f"All selected datasets must have the same {axis}-axis units: "
+                    f"'{first.name}' is in '{units}', '{stack.name}' in '{other}'."
+                )
     result = ImageStack.from_chunks(
         stacks,
         name=name,

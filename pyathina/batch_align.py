@@ -18,6 +18,7 @@ from pyathina.processing import (
     align_stack_multi_roi_translation,
     align_stack_to_reference,
     available_worker_count,
+    normalize_alignment_roi,
     suggest_alignment_rois,
 )
 
@@ -44,8 +45,11 @@ def _build_parser() -> argparse.ArgumentParser:
             ALIGNMENT_METHOD_ECC,
             ALIGNMENT_METHOD_FEATURE,
         ),
-        default=ALIGNMENT_METHOD_ECC,
-        help="Alignment method",
+        default=None,
+        help=(
+            f"Alignment method (default: {ALIGNMENT_METHOD_ECC}, or "
+            f"{ALIGNMENT_METHOD_CORRELATION} with several automatic ROIs)"
+        ),
     )
     parser.add_argument(
         "--reference-mode",
@@ -70,7 +74,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--auto-roi",
         action="store_true",
-        help="Automatically choose feature-rich ROIs for drift estimation",
+        help=(
+            "Automatically choose feature-rich ROIs for drift estimation. Several "
+            f"ROIs only shift the layers, by {ALIGNMENT_METHOD_CORRELATION} or "
+            f"{ALIGNMENT_METHOD_PHASE}"
+        ),
     )
     parser.add_argument(
         "--auto-roi-size",
@@ -124,6 +132,22 @@ def main(argv: list[str] | None = None) -> int:
     # Before the run: it can take hours, and was lost over the name.
     if Path(args.output_path).suffix.lower() not in {".tif", ".tiff", ".npy"}:
         parser.error("the output path must end with .tif, .tiff or .npy")
+    for path in (args.output_path, args.save_shifts, args.save_transforms, args.save_auto_roi):
+        if path and not Path(path).parent.is_dir():
+            parser.error(f"there is no folder {Path(path).parent} to save {Path(path).name} in")
+
+    if args.auto_roi and args.auto_roi_count > 1:
+        # Several ROIs are combined into shifts: these were left out silently.
+        unused = [
+            f"--allow-{name}" for name in ("rotation", "scale", "skew") if getattr(args, f"allow_{name}")
+        ]
+        if args.method in {ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE}:
+            unused.insert(0, f"--method {args.method}")
+        if unused:
+            parser.error(
+                f"--auto-roi with several ROIs only shifts the layers, and cannot use "
+                f"{', '.join(unused)}; --auto-roi-count 1 can"
+            )
 
     dtype = np.dtype(args.dtype)
     stack = load_stack_auto(args.input_path, dataset_path=args.dataset_path, dtype=dtype)
@@ -135,6 +159,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--auto-roi cannot be combined with --roi")
 
     roi = tuple(args.roi) if args.roi is not None else None
+    if roi is not None and normalize_alignment_roi(roi, stack.shape2d) is None:
+        # The whole image would be used instead, without a word.
+        parser.error(
+            f"--roi {' '.join(map(str, roi))} (X Y W H) leaves no region in images of "
+            f"{stack.shape2d[1]} x {stack.shape2d[0]} pixels"
+        )
     rois = None
     auto_roi_details = None
     if args.auto_roi:
@@ -158,17 +188,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{done}/{n_total}] aligned", file=sys.stderr, flush=True)
 
     if rois is not None and len(rois) > 1:
-        multi_roi_method = (
-            args.method
-            if args.method in {ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION}
-            else ALIGNMENT_METHOD_CORRELATION
-        )
         aligned, shifts, transforms, transform_models = (
             align_stack_multi_roi_translation(
                 stack.data,
                 rois,
                 reference_index=int(args.reference_index),
-                method=multi_roi_method,
+                method=args.method or ALIGNMENT_METHOD_CORRELATION,
                 upsample_factor=int(args.upsample_factor),
                 mode=str(args.mode),
                 cval=float(args.cval),
@@ -182,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
             stack.data,
             reference_index=int(args.reference_index),
             roi=roi,
-            method=args.method,
+            method=args.method or ALIGNMENT_METHOD_ECC,
             upsample_factor=int(args.upsample_factor),
             allow_rotation=bool(args.allow_rotation),
             allow_scale=bool(args.allow_scale),

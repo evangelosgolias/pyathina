@@ -275,6 +275,30 @@ class SubjectMenuTests(MainWindowTestCase):
         self.entries("View")
         self.assertFalse(action.isChecked())
 
+    def test_linked_view_tells_two_windows_of_one_image_apart(self) -> None:
+        # Both had one text in the list, and either choice linked the last.
+        twice, _display = self.show_image("twice")
+        self.window.display_experiment_item(twice)
+        [first, second] = [
+            key for key, window in self.window._all_stack_display_entries() if window.item_id == twice
+        ]
+        front, display = self.show_image("front")
+        numbered = ["twice  [root/twice]  (window 1)", "twice  [root/twice]  (window 2)"]
+        titled = ["twice  [root/twice]", "zoomed  [root/twice]"]
+        for title, expected in (("", numbered), ("zoomed", titled)):
+            self.window._stack_display_for_key(second).set_own_title(title)
+            for choice, key in ((0, first), (1, second)):
+                self.window._set_active_window(front, display)
+                with patch.object(
+                    QInputDialog, "getItem",
+                    side_effect=lambda _parent, _title, _label, items, *args: (items[choice], True),
+                ) as ask:
+                    self.window.toggle_linked_view()
+                self.assertEqual(ask.call_args.args[3], expected)
+                self.assertEqual(self.window._linked_views[front], key)
+                self.window._set_active_window(front, display)
+                self.window.toggle_linked_view()
+
     def test_entries_show_the_shortcuts_as_they_are_now(self) -> None:
         self.window._command_shortcuts = {"z_profile": "Shift+Z", "line_profile": ""}
         self.window._install_command_shortcuts()

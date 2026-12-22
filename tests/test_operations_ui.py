@@ -476,6 +476,67 @@ class OperationsUITests(MainWindowTestCase):
         self.assertEqual(len(self.window.experiment.items()), 2)
         self.assertEqual(self.window.stack_display_windows, {})
 
+    def test_unpack_leaves_a_protected_backup_alone(self) -> None:
+        # The stack was made with a backup in it: Unpack to source wrote over
+        # the backup and made an ordinary dataset of it.
+        experiment = self.window.experiment
+        first, second = (
+            self.window.add_stack_to_experiment(ImageStack(np.full((1, 3, 4), value), name=name))
+            for name, value in (("a", 1.0), ("b", 2.0))
+        )
+        backup = self.window._create_backup(first)
+        stacked = experiment.stack_items([second, backup.item_id], name="stack")
+        stacked.stack.data[:] = 50.0
+        self.window.display_experiment_item(stacked.item_id)
+        self.window._set_active_window(stacked.item_id)
+        with (
+            patch("pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as question,
+            patch("pyathina.app.QMessageBox.warning") as warning,
+        ):
+            self.window.unpack_active_stack_to_sources()
+        question.assert_not_called()
+        self.assertIn("Layer 1 came from the backup 'a_undo'", warning.call_args.args[2])
+        self.assertIs(experiment.backup_for(first), backup)
+        np.testing.assert_array_equal(backup.stack.data, 1.0)
+        np.testing.assert_array_equal(experiment.get(second).stack.data, 2.0)
+
+    def test_a_preview_has_no_backup_to_speak_of_and_does_not_rotate(self) -> None:
+        # "Applied average filter to iXMCD; backup retained.": there was none.
+        # Rotate image opened a window that could not save.
+        sources = [
+            self.window.experiment.get(
+                self.window.add_stack_to_experiment(
+                    ImageStack(np.random.default_rng(n).random((1, 8, 9)) + 1, name=name)
+                )
+            )
+            for n, name in enumerate(("plus", "minus"))
+        ]
+        with patch.object(self.window, "_select_xmcd_sources", return_value=sources):
+            self.window.open_interactive_xmcd()
+        [interactive] = self.window.interactive_xmcd_windows
+        self.addCleanup(interactive.close)
+        self.window.display_experiment_item(sources[0].item_id)
+        display = self.window.stack_display_windows[sources[0].item_id]
+        for window, end in ((interactive, "."), (display, "; backup retained.")):
+            for dialog, button in (
+                ("ImageFilterDialog", self.window.processing.btn_filter_image),
+                ("ThresholdDialog", self.window.processing.btn_threshold_image),
+                ("EdgeDetectionDialog", self.window.processing.btn_detect_edges),
+                ("FlattenBackgroundDialog", self.window.processing.btn_flatten_background),
+            ):
+                self.window._set_active_window(window.item_id, window)
+                with patch(f"pyathina.app.{dialog}.exec", return_value=QDialog.DialogCode.Accepted):
+                    button.click()
+                message = self.window.statusBar().currentMessage()
+                name = "plus" if window is display else "iXMCD"
+                self.assertEqual(message.partition(name)[2], end, message)
+
+        self.window._set_active_window(interactive.item_id, interactive)
+        with patch("pyathina.app.QMessageBox.information") as information:
+            self.window.open_image_rotation()
+        self.assertIn("save its result", information.call_args.args[2])
+        self.assertEqual(self.window.image_rotation_windows, {})
+
     def test_interactive_xmcd_is_non_destructive_and_saves_state(self) -> None:
         first_data = np.full((1, 7, 9), 5.0)
         second_data = np.zeros((1, 7, 9))

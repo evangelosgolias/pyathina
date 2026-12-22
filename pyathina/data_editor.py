@@ -390,7 +390,8 @@ class DataEditorWindow(QMainWindow):
 
     def set_dataset_name(self, name: str) -> None:
         """The dataset was renamed (the window edits it by its id)."""
-        self.name = str(name)
+        chunk = getattr(self, "chunk", None)
+        self.name = str(name) if chunk is None else f"{name} (chunk {chunk})"
         self._update_state()
 
     def has_changes(self) -> bool:

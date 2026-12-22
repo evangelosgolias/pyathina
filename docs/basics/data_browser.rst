@@ -151,6 +151,11 @@ changes asks first; removing the dataset closes its table. If another tool
 changed the dataset while the table was open, **Apply** asks before
 overwriting.
 
+Of 4D data the table holds the chunk shown, named in its title. **Edit
+data...** on another chunk opens that one, and asks first about values typed
+and not applied. After chunks were removed, or swapped with the layers,
+**Apply** refuses values typed before: they may belong to another chunk.
+
 .. _cleanup-experiment:
 
 Cleanup experiment

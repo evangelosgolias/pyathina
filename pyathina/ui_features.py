@@ -699,7 +699,7 @@ class ShortcutEditorDialog(QDialog):
 
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Click a shortcut cell, press the new key sequence, then Save."
+            "Click a shortcut cell, press the new key, then Save."
         )
         set_label_role(hint, "hint")
         self.table = QTableWidget(len(self._commands), 4)
@@ -722,6 +722,7 @@ class ShortcutEditorDialog(QDialog):
             self.table.setItem(row, 0, QTableWidgetItem(command.label))
             self.table.setItem(row, 1, QTableWidgetItem(command.category))
             editor = QKeySequenceEdit()
+            editor.setMaximumSequenceLength(1)  # keys of two strokes never ran
             editor.setKeySequence(
                 QKeySequence(str(shortcuts.get(command.command_id, "")))
             )

@@ -346,6 +346,106 @@ class DataEditorTests(MainWindowTestCase):
             self.assertTrue(editor.apply())
         self.assertEqual(self.item().stack.data[0, 0].tolist(), [0, 8, -2, -3, -4])
 
+    # ------------------------------------------------------------ 4D data
+    def add_4d(self, n_layers: int = 2) -> str:
+        # Chunk k holds 100 k, 100 k + 1, …
+        data = np.arange(n_layers * 4 * 5, dtype=float).reshape(n_layers, 4, 5)
+        data = data + 100.0 * np.arange(3)[:, None, None, None]
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="run"))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        return item_id
+
+    def first_values(self, item_id: str) -> list:
+        return self.window.experiment.get(item_id).full_stack.data[..., 0, 0, 0].tolist()
+
+    def remove_chunks(self, text: str) -> None:
+        with patch("pyathina.app.QInputDialog.getText", return_value=(text, True)):
+            self.window.remove_active_chunks()
+
+    def assert_apply_refused(self, editor) -> None:
+        with patch("pyathina.app.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Yes), \
+                patch("pyathina.app.QMessageBox.warning") as warning:
+            self.assertFalse(editor.apply())
+        warning.assert_called_once()
+        self.assertIn("another chunk", warning.call_args.args[2])
+        self.assertTrue(editor.has_changes())  # still there to be copied
+
+    def test_edit_data_opens_the_chunk_shown(self) -> None:
+        item_id = self.add_4d()
+        editor = self.open_editor(item_id)
+        self.assertEqual(editor.model.data(editor.model.index(0, 0)), "0")
+        self.window.set_item_chunk(item_id, 2)
+        editor = self.open_editor(item_id)  # the table of chunk 0 came back
+        self.assertEqual(editor.windowTitle(), "Edit data – run (chunk 2)")
+        self.assertEqual(editor.model.data(editor.model.index(0, 0)), "200")
+        editor.model.setData(editor.model.index(0, 0), "999")
+        self.window.set_item_chunk(item_id, 1)
+        # Typed values are asked about; Cancel keeps their table.
+        with patch("pyathina.data_editor.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Cancel) as question:
+            self.assertIs(self.open_editor(item_id), editor)
+        question.assert_called_once()
+        self.assertEqual(self.first_values(item_id), [0, 100, 200])
+        with patch("pyathina.data_editor.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Save):
+            newer = self.open_editor(item_id)
+        self.assertEqual(self.first_values(item_id), [0, 100, 999])
+        self.assertEqual(newer.model.data(newer.model.index(0, 0)), "100")
+        # The same chunk: the same table, its title with the chunk.
+        self.assertIs(self.open_editor(item_id), newer)
+        self.window.rename_experiment_item(item_id, "new")
+        self.assertEqual(newer.windowTitle(), "Edit data – new (chunk 1)")
+
+    def test_values_typed_for_a_chunk_never_go_into_another(self) -> None:
+        for editor_chunk, removed, left in ((2, "2", [0, 100]), (1, "0", [100, 200])):
+            item_id = self.add_4d()
+            self.window.set_item_chunk(item_id, editor_chunk)
+            editor = self.open_editor(item_id)
+            editor.model.setData(editor.model.index(0, 0), "-1")
+            self.remove_chunks(removed)
+            self.assert_apply_refused(editor)
+            self.assertEqual(self.first_values(item_id), left)
+            # Back as they were: only asked about, as any change elsewhere.
+            self.window.restore_experiment_backup(item_id)
+            with patch("pyathina.app.QMessageBox.question",
+                       return_value=QMessageBox.StandardButton.Yes):
+                self.assertTrue(editor.apply())
+            expected = [0, 100, 200]
+            expected[editor_chunk] = -1
+            self.assertEqual(self.first_values(item_id), expected)
+
+    def test_swapped_chunks_of_the_same_size_refuse_typed_values(self) -> None:
+        item_id = self.add_4d(n_layers=3)  # 3 x 3: the shape stays
+        editor = self.open_editor(item_id)
+        editor.model.setData(editor.model.index(0, 0), "-1")
+        self.window.swap_active_layers_and_chunks()
+        self.assert_apply_refused(editor)
+        self.assertEqual(self.first_values(item_id), [0, 20, 40])
+
+    def test_edits_of_a_stack_that_became_4d_are_refused(self) -> None:
+        # One chunk left is a stack; Restore makes it 4D again.
+        item_id = self.add_4d()
+        self.remove_chunks("0,2")
+        self.assertFalse(self.window.experiment.get(item_id).is_4d)
+        editor = self.open_editor(item_id)
+        editor.model.setData(editor.model.index(0, 0), "-1")
+        self.window.restore_experiment_backup(item_id)
+        self.assert_apply_refused(editor)
+        self.assertEqual(self.first_values(item_id), [0, 100, 200])
+
+    def test_an_unchanged_table_follows_the_chunks_that_are_left(self) -> None:
+        item_id = self.add_4d()
+        self.window.set_item_chunk(item_id, 1)
+        editor = self.open_editor(item_id)
+        self.remove_chunks("0")
+        # Chunk 1 is the former chunk 2 now, and shown as such.
+        self.assertEqual(editor.model.data(editor.model.index(0, 0)), "200")
+        editor.model.setData(editor.model.index(0, 0), "-1")
+        self.assertTrue(editor.apply())
+        self.assertEqual(self.first_values(item_id), [100, -1])
+
 
 if __name__ == "__main__":
     unittest.main()
