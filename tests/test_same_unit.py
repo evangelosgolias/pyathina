@@ -12,7 +12,7 @@ from pyathina.formatting import same_unit
 from pyathina.image_operations import insert_stack_data
 from pyathina.models import ImageStack
 
-ONE_UNIT = (("µm", "μm"), ("µm", "um"), ("px", ""), ("pixel", "px"), ("nm", "nm"), ("deg", "°"))
+ONE_UNIT = (("µm", "μm"), ("µm", "um"), ("px", ""), ("pixel", "px"), ("nm", "nm"), ("deg", "°"), ("eV", "EV"), ("KEV", "keV"))
 OTHERS = (("µm", "nm"), ("µm", ""), ("px", "µm"), ("eV", "keV"), ("furlong", "mile"), ("meV", "MeV"))
 
 

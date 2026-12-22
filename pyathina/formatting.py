@@ -66,8 +66,9 @@ def attrs_unit(attrs: dict) -> str:
 _UNITS = {
     "pm": ("length", -12), "\u00c5": ("length", -10), "nm": ("length", -9),
     "\u03bcm": ("length", -6), "um": ("length", -6), "mm": ("length", -3), "m": ("length", 0),
-    "meV": ("energy", -3), "mev": ("energy", -3), "eV": ("energy", 0), "ev": ("energy", 0),
-    "keV": ("energy", 3), "KeV": ("energy", 3), "kev": ("energy", 3),
+    "meV": ("energy", -3), "mev": ("energy", -3),
+    **dict.fromkeys(("eV", "ev", "EV"), ("energy", 0)),
+    **dict.fromkeys(("keV", "KeV", "kev", "KEV"), ("energy", 3)),
     "fs": ("time", -15), "ps": ("time", -12), "ns": ("time", -9),
     "\u03bcs": ("time", -6), "us": ("time", -6), "ms": ("time", -3), "s": ("time", 0),
     **dict.fromkeys(("px", "pixel", "pixels"), ("pixels", 0)),

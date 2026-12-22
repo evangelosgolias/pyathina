@@ -12,8 +12,8 @@ take what is typed:
 * An exponent can be typed: a plain box refused the "e", and 2e-5 became 25.
 * 3.5 (or 3,5) in a whole-number box, and 2e12 where 1000 is the limit, are
   refused as a whole, not key by key (35, 20): the number from before comes
-  back. The button pressed with it, or Return, then does nothing: it must be
-  pressed again, with the number the box shows.
+  back. The button pressed with it, Return or a step (the arrows, the wheel)
+  then does nothing: it must be pressed again, with the number the box shows.
 """
 
 from __future__ import annotations
@@ -69,6 +69,9 @@ def _take(box: QAbstractSpinBox, *, qt_follows: bool = False) -> bool:
 _NUMBER = re.compile(r"[+-]?(\d+[.,]?\d*|[.,]\d+)([eE][+-]?\d*)?")
 # Pasted with the thousands apart: 1,234.5 and 1.234,5.
 _GROUPED = re.compile(r"[+-]?[1-9]\d{0,2}(?:(,)\d{3}(?:,\d{3})*\.\d+|(\.)\d{3}(?:\.\d{3})*,\d+)")
+
+# Two numbers (cells of a table: 12 13), not one with its thousands apart.
+_TWO_NUMBERS = re.compile(r"\d\s*[\t\r\n]\s*\d|\d\s+(?=\d)(?!\d{3}(?!\d))")
 
 
 class _TypedNumber(QValidator):
@@ -145,15 +148,29 @@ class _TypedNumber(QValidator):
         box = self.parent()
         text, before = box.findChild(QLineEdit).text(), self._before
         self.start_over()
-        number = self._number(text)
-        typed = _NUMBER.fullmatch(number.strip())
-        if typed and self.validate(text, 0)[0] != QValidator.State.Acceptable:
+        number = "".join(self._number(text).split())  # 12 000 is a number too
+        typed = _NUMBER.fullmatch(number)
+        if typed and (
+            _TWO_NUMBERS.search(self._number(text))
+            or self.validate(text, 0)[0] != QValidator.State.Acceptable
+        ):
             box.setValue(before)
+            # Qt changes the text without a word: OK of its own dialogs
+            # (Set scale…, Random sample) stayed greyed out.
+            edit = box.findChild(QLineEdit)
+            edit.textChanged.emit(edit.text())
             box.selectAll()
             return False
         if typed and typed[2] and not self._own_takes(text):
             box.setValue(float(number))
         return True
+
+
+# Return, and the steps: Up made 3.5 in a whole-number box 3, and 1.25e2 1.25.
+_TAKING_KEYS = (
+    Qt.Key.Key_Return, Qt.Key.Key_Enter,
+    Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+)
 
 
 class _NumberBoxFilter(QObject):
@@ -168,9 +185,18 @@ class _NumberBoxFilter(QObject):
         if kind == QEvent.Type.MouseButtonPress:
             if not isinstance(watched, QWidget):
                 return False
+            if isinstance(watched, QSpinBox | QDoubleSpinBox) and watched.hasFocus():  # its arrows
+                return not _take(watched, qt_follows=True)
             refused = not take_typed(watched) or self._refused_by_press
             self._refused_by_press = False
-            return refused and isinstance(watched, QAbstractButton) and watched.text() not in ("Cancel", "Close")
+            return refused and isinstance(watched, QAbstractButton) and (
+                watched.text().replace("&", "") not in ("Cancel", "Close")
+            )
+        elif kind == QEvent.Type.Wheel:
+            # The wheel takes the focus as a press does; no press comes now.
+            self._refused_by_press = False
+            if isinstance(watched, QSpinBox | QDoubleSpinBox) and watched.hasFocus():
+                return not _take(watched, qt_follows=True)
         elif kind == QEvent.Type.Shortcut:
             return not take_typed()
         elif not isinstance(watched, QSpinBox | QDoubleSpinBox):
@@ -180,7 +206,7 @@ class _NumberBoxFilter(QObject):
         elif kind == QEvent.Type.FocusOut:
             taken = _take(watched, qt_follows=True)
             self._refused_by_press = not taken and event.reason() == Qt.FocusReason.MouseFocusReason
-        elif kind == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        elif kind == QEvent.Type.KeyPress and event.key() in _TAKING_KEYS:
             return not _take(watched, qt_follows=True)
         return False
 

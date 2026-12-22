@@ -18,14 +18,18 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QLocale, Qt, QTimer
+from PyQt6.QtCore import QLocale, QPoint, QPointF, Qt, QTimer
+from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QInputDialog,
     QLineEdit,
     QSpinBox,
+    QStyle,
+    QStyleOptionSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -192,11 +196,75 @@ class BoxTests(_Case):
 
     def test_cancel_is_pressed_whatever_was_typed(self) -> None:
         pressed = []
-        self.button.setText("Cancel")
+        self.button.clicked.connect(lambda: pressed.append(True))
+        for text in ("Cancel", "&Cancel"):  # with its Alt key on Linux
+            self.button.setText(text)
+            pressed.clear()
+            self.type_into(self.whole, "3.5")
+            QTest.mouseClick(self.button, LEFT)
+            self.assertEqual(pressed, [True], text)
+
+    def test_a_step_does_not_go_on_from_half_a_number(self) -> None:
+        # Up, an arrow or the wheel made 3.5 a 3, and 2e12 a 20.
+        for box, text, values in (
+            (self.whole, "3.5", (7, 8)), (self.whole, "12", (13, 14)), (self.plain, "2e12", (7.0, 8.0)),
+            (self.plain, "1.25e2", (126.0, 127.0)), (self.compact, "2e12", (7.0, 8.0)),
+        ):
+            box.setRange(0, 1000)
+            box.setKeyboardTracking(True)
+            for step in ("key", "arrow", "wheel"):
+                with self.subTest(box=type(box).__name__, text=text, step=step):
+                    box.setValue(7)
+                    self.type_into(box, text)
+                    for value in values:
+                        self.step_up(box, step)
+                        self.assertEqual(box.value(), value)
+
+    def step_up(self, box, how: str) -> None:
+        if how == "key":
+            QTest.keyClick(box, Qt.Key.Key_Up)
+        elif how == "arrow":
+            option = QStyleOptionSpinBox()
+            box.initStyleOption(option)
+            arrow = box.style().subControlRect(
+                QStyle.ComplexControl.CC_SpinBox, option, QStyle.SubControl.SC_SpinBoxUp, box
+            )
+            QTest.mouseClick(box, LEFT, pos=arrow.center())
+        else:
+            self.wheel(box)
+
+    def wheel(self, box) -> None:
+        at = QPoint(5, 5)
+        QApplication.sendEvent(box, QWheelEvent(
+            QPointF(at), QPointF(box.mapToGlobal(at)), QPoint(), QPoint(0, 120), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        ))
+
+    def test_the_wheel_over_another_box_leaves_no_dead_button(self) -> None:
+        pressed = []
         self.button.clicked.connect(lambda: pressed.append(True))
         self.type_into(self.whole, "3.5")
+        self.plain.setFocus(Qt.FocusReason.MouseFocusReason)  # as Qt does for the wheel
+        self.wheel(self.plain)
         QTest.mouseClick(self.button, LEFT)
         self.assertEqual(pressed, [True])
+
+    def test_numbers_with_spaces(self) -> None:
+        # 12 000 above the limit went on with the 7; two cells became 1213.
+        pressed = []
+        self.button.clicked.connect(lambda: pressed.append(self.compact.value()))
+        for limit, text, value in ((1e3, "12 000", 7.0), (1e6, "12 13", 7.0), (1e6, "12\t130", 7.0), (1e6, "12 000", 12000.0)):
+            with self.subTest(text=text, limit=limit):
+                self.compact.setRange(0, limit)
+                self.compact.setValue(7)
+                self.compact.setFocus()
+                QApplication.clipboard().setText(text)
+                self.compact.selectAll()
+                self.compact.lineEdit().paste()
+                pressed.clear()
+                QTest.mouseClick(self.button, LEFT)
+                self.assertEqual(pressed, [value] if value != 7.0 else [])
+                self.assertEqual(self.compact.value(), value)
 
     def test_pasted_numbers_with_the_thousands_apart(self) -> None:
         # 1,234.5 was refused in the threshold boxes (1.42.12 took it).
@@ -250,6 +318,34 @@ class QtMadeBoxTests(_Case):
 
         QTimer.singleShot(0, answer)
         return ask()
+
+    def test_ok_can_be_pressed_after_a_refused_number(self) -> None:
+        # The number from before was back, but OK stayed greyed out.
+        for ask, value in (
+            (lambda: QInputDialog.getInt(None, "Random sample", "Images:", 7, 1, 100), 7),
+            (lambda: QInputDialog.getDouble(None, "Clean up", "Limit:", 7.0, 0.0, 100.0, 1), 7.0),
+        ):
+            enabled = []
+
+            def answer() -> None:
+                dialog = QApplication.activeModalWidget()
+                box = QApplication.focusWidget()
+                if dialog is None or not isinstance(box, QDoubleSpinBox | QSpinBox):
+                    QTimer.singleShot(1, answer)
+                    return
+                try:
+                    box.selectAll()
+                    QTest.keyClicks(box, "2e5")
+                    ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+                    for _press in range(2):
+                        QTest.mouseClick(ok, LEFT)
+                        enabled.append(ok.isEnabled())
+                finally:
+                    dialog.close()
+
+            QTimer.singleShot(0, answer)
+            self.assertEqual(ask(), (value, True))
+            self.assertEqual(enabled, [True, True])
 
     def test_a_comma_and_no_error(self) -> None:
         errors = []
