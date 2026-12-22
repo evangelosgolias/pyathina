@@ -94,9 +94,10 @@ class QuitTests(MainWindowTestCase):
         next(button for button in box.buttons() if button.text() == self.answer).click()
         return 0
 
-    def quit(self, *meanwhile) -> bool:
+    def quit(self, *meanwhile, wait: int = 100) -> bool:
         """⌘Q while athina runs; whether it ended. ``meanwhile``: (ms, what
-        happens then)."""
+        happens then); ``wait``: for so long after the answer (ms), more than
+        enough when the quit itself ends athina."""
         stays_open = QTimer()  # stopped below: exit() outlives an event loop
         stays_open.setSingleShot(True)
         stays_open.timeout.connect(lambda: self.app.exit(1))
@@ -104,7 +105,7 @@ class QuitTests(MainWindowTestCase):
 
         def ask() -> None:
             self.app.quit()
-            stays_open.start(100)  # answered: athina ends at once, or not at all
+            stays_open.start(wait)
 
         for milliseconds, action in ((0, ask), *meanwhile):
             QTimer.singleShot(milliseconds, action)
@@ -240,7 +241,8 @@ class QuitTests(MainWindowTestCase):
         self.assertTrue(self.quit())
 
     def test_a_message_closes_and_athina_quits(self) -> None:
-        # macOS lets ⌘Q through while one of these is open.
+        # macOS lets ⌘Q through while one of these is open. athina is asked
+        # again once it is gone.
         window = self.window
         ok = QMessageBox.StandardButton.Ok
 
@@ -266,13 +268,13 @@ class QuitTests(MainWindowTestCase):
             with self.subTest(show):
                 self.questions.clear()
                 QTimer.singleShot(0, busy)
-                self.assertFalse(self.quit())
+                self.assertFalse(self.quit(wait=1000))
                 self.assertEqual(left_open, [before])
                 self.assertEqual((self.asked, self.visible()), ([], before))
                 self.assertEqual(self.questions, [QUESTION])
         self.answer = "Discard"
         QTimer.singleShot(0, message)
-        self.assertTrue(self.quit())
+        self.assertTrue(self.quit(wait=1000))
         self.assertEqual(self.visible(), set())
 
     def _open_color_dialog(self) -> QColorDialog:
