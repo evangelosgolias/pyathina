@@ -99,6 +99,18 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(set(re.findall(r"\bapp_\w+", app.__doc__)), parts)
         self.assertEqual({path.stem for path in PACKAGE.glob("app_*.py")}, parts)
 
+    def test_no_test_makes_a_real_file_dialog(self) -> None:
+        # Qt remembers its folders in the user's own settings, on a Mac
+        # whatever HOME and athina's settings say: use a stand-in.
+        found = [
+            f"{path.name}:{node.lineno}"
+            for path in sorted(Path(__file__).parent.glob("*.py"))
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Call)
+            and "QFileDialog" in (getattr(node.func, "id", ""), getattr(node.func, "attr", ""))
+        ]
+        self.assertEqual(found, [])
+
     def test_the_check_finds_a_second_method(self) -> None:
         source = (
             "class A:\n"

@@ -28,7 +28,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QColorDialog,
     QDialog,
-    QFileDialog,
     QMessageBox,
     QWidget,
 )
@@ -251,10 +250,12 @@ class QuitTests(MainWindowTestCase):
             box.setStandardButtons(ok)
             QDialog.exec(box)
 
+        class OpenWindow(QDialog):
+            """In place of a real file dialog, which on a Mac writes into the
+            user's own Qt settings, whatever settings athina was given."""
+
         def open_window() -> None:
-            dialog = QFileDialog(window)
-            dialog.setOption(QFileDialog.Option.DontUseNativeDialog)
-            dialog.exec()
+            OpenWindow(window).exec()
 
         self.change()
         before = self.visible()
@@ -265,7 +266,7 @@ class QuitTests(MainWindowTestCase):
                 show()
                 left_open.append(self.visible())  # what comes after it
 
-            with self.subTest(show):
+            with self.subTest(show), patch("pyathina.app.QFileDialog", OpenWindow):
                 self.questions.clear()
                 QTimer.singleShot(0, busy)
                 self.assertFalse(self.quit(wait=1000))
