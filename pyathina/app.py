@@ -434,12 +434,9 @@ class ImageCalculationDialog(QDialog):
         return self.expression_edit.text().strip()
 
 
-
-
 # File > Import > Import Window… (⇧⌘I): the File menu's New, Open, Save and
 # Save As take the standard keys (⌘N, ⌘O, ⌘S, ⇧⌘S).
 IMPORT_SHORTCUT = "Ctrl+Shift+I"
-
 
 
 class MainWindow(
@@ -11468,38 +11465,6 @@ class MainWindow(
         self._refresh_added_curves(item)
         self._refresh_profile_overviews({item.item_id})
 
-    def _graphs_with_curves_of(self, item_id: str) -> list:
-        """The graphs with added curves whose own curve, or one of the added
-        ones, is of a dataset."""
-        return [
-            window
-            for window in QApplication.topLevelWidgets()
-            if getattr(window, "_dropped_profiles", None)
-            and (
-                item_id in (str(getattr(window, "item_id", "")), self._profile_window_source_id(window))
-                or any(entry["item_id"] == item_id for entry in window._dropped_profiles)
-            )
-        ]
-
-    def _refresh_added_curves(self, item: ExperimentItem) -> None:
-        """Curves of ``item`` added to other graphs take its values as they
-        are now: w1 / w2 there divided by those of when it was added, under
-        the dataset's name."""
-        if item.profile is None or item.profile.ndim != 1:
-            return
-        for window in self._graphs_with_curves_of(item.item_id):
-            if not any(entry.get("item_id") == item.item_id for entry in window._dropped_profiles):
-                continue
-            x, x_unit = self._added_curve_x(item.profile)
-            window.update_dropped_profile(
-                item.item_id,
-                self._profile_part_name(item),
-                x,
-                self._profile_values(item),
-                **x_unit,
-            )
-            self._refresh_1d_operations_target(window)
-
     def _refresh_data_editor(self, item: ExperimentItem) -> None:
         """Edit data of a dataset that changed elsewhere shows the new
         axes, and the new numbers while nothing typed in it waits to be
@@ -12426,34 +12391,6 @@ class MainWindow(
             "Press and drag in the active image window to draw a line ROI."
         )
 
-    @staticmethod
-    def _line_point_at_fraction(
-        start_xy: tuple[float, float],
-        end_xy: tuple[float, float],
-        fraction: float,
-    ) -> tuple[float, float]:
-        f = min(max(float(fraction), 0.0), 1.0)
-        x0, y0 = (float(value) for value in start_xy)
-        x1, y1 = (float(value) for value in end_xy)
-        return x0 + f * (x1 - x0), y0 + f * (y1 - y0)
-
-    @staticmethod
-    def _line_fraction_for_point(
-        point_xy: tuple[float, float],
-        start_xy: tuple[float, float],
-        end_xy: tuple[float, float],
-    ) -> float:
-        px, py = (float(value) for value in point_xy)
-        x0, y0 = (float(value) for value in start_xy)
-        x1, y1 = (float(value) for value in end_xy)
-        dx = x1 - x0
-        dy = y1 - y0
-        denominator = dx * dx + dy * dy
-        if denominator <= 1e-24:
-            return 0.0
-        fraction = ((px - x0) * dx + (py - y0) * dy) / denominator
-        return min(max(float(fraction), 0.0), 1.0)
-
     def _connect_point_trace(self, window) -> None:
         """Draw a profile graph's Point trace dots on its source image."""
         window.point_trace.changed.connect(
@@ -12488,21 +12425,6 @@ class MainWindow(
         if context is None:
             return None
         return context[1]
-
-    @staticmethod
-    def _focus_display_viewport(display) -> None:
-        viewer = getattr(display, "viewer", None)
-        viewport_getter = getattr(viewer, "viewport", None)
-        if callable(viewport_getter):
-            viewport_getter().setFocus()
-            return
-        graphics = getattr(display, "graphics", None)
-        graphics_viewport = getattr(graphics, "viewport", None)
-        if callable(graphics_viewport):
-            graphics_viewport().setFocus()
-            return
-        if viewer is not None:
-            viewer.setFocus()
 
     def start_active_drawing(self, mode: str) -> None:
         display = self._drawing_target_for_mode(
@@ -12539,40 +12461,6 @@ class MainWindow(
         self._clear_profile_draw_selection_if_idle(
             self.stack_display_windows.get(item_id)
         )
-
-    def _item_for_data_browser_path(self, path: str) -> ExperimentItem | None:
-        target = str(path).strip().strip("/")
-        if not target:
-            return None
-        for item in self.experiment.items():
-            if self.experiment.item_path(item.item_id) == target:
-                return item
-        casefolded = target.casefold()
-        for item in self.experiment.items():
-            if self.experiment.item_path(item.item_id).casefold() == casefolded:
-                return item
-        return None
-
-    def _comparison_stack_from_path(self, path: str) -> ExperimentItem | None:
-        item = self._item_for_data_browser_path(path)
-        if item is None or not item.is_image or item.stack is None:
-            return None
-        return item
-
-    @staticmethod
-    def _pixel_edge_range(coordinates) -> tuple[float, float]:
-        """The span an image axis covers: from the outer edge of its first
-        pixel to that of its last (pixel centres ± half a step)."""
-        values = np.asarray(coordinates, dtype=np.float64)
-        low, high = float(np.min(values)), float(np.max(values))
-        step = abs(float(values[1] - values[0])) if values.size > 1 else 1.0
-        # A hair more, for a point placed exactly on the edge.
-        margin = 0.5 * step * (1.0 + 1e-9)
-        return low - margin, high + margin
-
-    @staticmethod
-    def _distance_axis_attrs(item: ExperimentItem, start_xy=None, end_xy=None) -> dict:
-        return {"long_name": "distance", "units": item.stack.distance_units(start_xy, end_xy)}
 
     # ------------------------------------------------ marquee / ROI menus
     def _install_region_menus(self, window, item_id: str) -> None:
