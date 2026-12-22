@@ -525,6 +525,45 @@ class WorkplaceSpacesTests(MainWindowTestCase):
         self.assertTrue(self.window.stack_display_windows[main_id].isVisible())
         self.assertFalse(self.window.stack_display_windows[review_id].isVisible())
 
+    def test_live_profiles_in_a_space_not_selected_come_back_after_open(self) -> None:
+        # A z-profile and a line profile in "Main", saved with "Review"
+        # selected: they were left out of the layout and gone after Open.
+        state = self._two_spaces(active=0)
+        self.window.show_workplace_spaces()
+        data = 10.0 * np.arange(3.0)[:, None, None] + np.ones((3, 8, 1)) * np.arange(9.0)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="A"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.show_roi(True)
+        display.viewer.set_roi(1.6, 1.6, 2.8, 2.8)  # columns 2 to 4
+        self.window.plot_z_profile()
+        display.viewer._set_line_roi_points(QPointF(1.0, 5.0), QPointF(7.0, 5.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=display)
+        self.assertTrue(self._wait_until(
+            lambda: {"live_profile:z", "live_profile:line"} <= set(state["assignments"])
+        ))
+        state["active_index"] = 1
+        self.window._apply_workplace_space_visibility()
+        self.assertFalse(self.window.z_profile_window.isVisible())
+        path = Path(tempfile.mkdtemp()) / "spaces.h5"
+        self.addCleanup(lambda: path.parent.exists() and __import__("shutil").rmtree(path.parent))
+        self.assertTrue(self.window.save_experiment_file(path))
+        self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+        z_profile = self.window.z_profile_window
+        line = self.window.line_profile_window
+        self.assertIsNotNone(z_profile)
+        self.assertIsNotNone(line)
+        self.assertFalse(z_profile.isVisible())  # "Review" is still selected
+        self.assertFalse(line.isVisible())
+        state = self.window._workplace_spaces_state()
+        state["active_index"] = 0
+        self.window._apply_workplace_space_visibility()
+        self.assertTrue(z_profile.isVisible())
+        self.assertTrue(line.isVisible())
+        np.testing.assert_allclose(z_profile._y, [3.0, 13.0, 23.0])
+
     def test_opening_spaces_keeps_visible_windows_without_a_space(self) -> None:
         item_id = self._space_image("legacy")
         state = self.window._workplace_spaces_state()

@@ -194,7 +194,8 @@ processing:
 * single images can be exported as common image files;
 * stacks can be exported as multi-image TIFF, multi-page PDF, animated GIF, or
   animated WebP;
-* TIFF keeps numerical values, coordinates, and metadata;
+* TIFF keeps numerical values, coordinates, and metadata, and athina reads
+  them back when the file is loaded again;
 * rendered formats receive a JSON sidecar with metadata;
 * a file that is there is replaced only after a question, and never one that
   data of the experiment were loaded from: for data from ``scan.tiff`` athina

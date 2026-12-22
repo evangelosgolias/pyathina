@@ -242,7 +242,7 @@ class LiveProfilesMixin:
         z_window = self.z_profile_window
         if (
             z_window is not None
-            and z_window.isVisible()
+            and self._keep_in_layout(z_window)
             and z_window._y.size
         ):
             result["z_profile"] = {
@@ -266,11 +266,14 @@ class LiveProfilesMixin:
                 "current_frame_index": z_window._current_frame_index,
                 "current_raw_value": z_window._current_raw_value,
                 "z_display_scale": z_window.z_display_scale_state(),
+                # The area on the image, put back at Open so that the
+                # profile follows its dataset again.
+                "selection_geometry": z_window.selection_geometry(),
             }
         line_window = self.line_profile_window
         if (
             line_window is not None
-            and line_window.isVisible()
+            and self._keep_in_layout(line_window)
             and line_window._y.size
         ):
             result["line_profile"] = {
@@ -291,7 +294,7 @@ class LiveProfilesMixin:
         slice_window = self.line_slice_window
         if (
             slice_window is not None
-            and slice_window.isVisible()
+            and self._keep_in_layout(slice_window)
             and slice_window._slice_image.size
         ):
             result["line_slice"] = {
@@ -341,6 +344,12 @@ class LiveProfilesMixin:
                     display, state["line_points"], state.get("profile_width", 1)
                 )
         state = states.get("z_profile")
+        geometry = state.get("selection_geometry") if isinstance(state, dict) else None
+        if isinstance(geometry, dict):
+            source = (state.get("analysis_metadata") or {}).get("source") or {}
+            display = self.stack_display_windows.get(str(source.get("item_id", "")))
+            if display is not None:
+                display.viewer.set_selection_geometry(geometry)
         if isinstance(state, dict):
             window = self._ensure_z_profile_window()
             window.set_profile(
@@ -358,6 +367,7 @@ class LiveProfilesMixin:
                 source_name=state.get("source_name", ""),
                 analysis_metadata=state.get("analysis_metadata"),
             )
+            window._selection_geometry = geometry if isinstance(geometry, dict) else None
             window.set_annotation_color(
                 state.get("annotation_color", "#000000")
             )
@@ -436,6 +446,21 @@ class LiveProfilesMixin:
             self._restore_plot_range(window.plot, state)
             window.show()
             window.raise_()
+        # A line profile of a line on the plane profile: its line goes back
+        # on the plane window, so that it follows the plane profile again.
+        state = states.get("line_profile")
+        plane = self.line_slice_window
+        if (
+            isinstance(state, dict)
+            and state.get("line_points")
+            and plane is not None
+            and plane._slice_image.size
+            and self.line_profile_window is not None
+            and str(((state.get("analysis_metadata") or {}).get("source") or {}).get("item_id", ""))
+            == plane.item_id
+        ):
+            self._put_profile_line(plane, state["line_points"], state.get("profile_width", 1))
+            self._link_graph_window(self.line_profile_window, plane)
 
     def _update_plane_measurement_report(self, first, second) -> None:
         display = self._active_stack_display_window

@@ -743,6 +743,78 @@ class LiveProfileTests(MainWindowTestCase):
         self.window.restore_experiment_backup(item_id)
         check(1.0)
 
+    def test_reopened_profiles_follow_a_dataset_that_changes_in_place(self) -> None:
+        """After Save and Open the z-profile had no area on the image and the
+        line profile of the plane profile no line on it: both kept the old
+        values, and Save stored them."""
+        # Layer k holds 10 k + the column.
+        data = 10.0 * np.arange(3.0)[:, None, None] + np.ones((3, 8, 1)) * np.arange(9.0)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="S"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.viewer._set_line_roi_points(QPointF(1.0, 5.0), QPointF(7.0, 5.0))
+        display.viewer.set_line_profile_defined(True)
+        self.window.plot_line_slice(source_display=display)
+        plane = self.window.line_slice_window
+        plane._set_line_roi_points(QPointF(2.0, 0.0), QPointF(2.0, 2.0))  # at column 3
+        plane.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=plane)
+        area = {"type": "ellipse", "bounds": [1.6, 1.6, 2.8, 2.8]}  # columns 2 to 4
+        display.viewer.set_selection_geometry(area)
+        self.window.plot_z_profile()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "follow.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+        display = self.window.stack_display_windows[item_id]
+        z_profile = self.window.z_profile_window
+        line = self.window.line_profile_window
+        self.assertEqual(display.viewer.selection_geometry(), area)
+        self.assertEqual(z_profile.selection_geometry(), area)
+        np.testing.assert_allclose(
+            display.viewer.get_line_profile_points(), ((1.0, 5.0), (7.0, 5.0))
+        )
+        item = self.window.experiment.get(item_id)
+        self.window._replace_active_processed_stack(item, display, ImageStack(2.0 * data, name="S"))
+        # Columns 2 to 4 of 2 (10 k + column), and column 3 of the plane.
+        np.testing.assert_allclose(z_profile._y, [6.0, 26.0, 46.0])
+        np.testing.assert_allclose(line._y, [6.0, 26.0, 46.0])
+
+    def test_curves_dropped_on_a_saved_profile_come_back_after_open(self) -> None:
+        def make(name: str, values: list[float]) -> str:
+            profile = xr.DataArray(
+                values,
+                dims=("energy",),
+                coords={"energy": 700.0 + np.arange(len(values), dtype=float)},
+            )
+            return self.window.experiment.add_profile(profile, name=name, kind="z profile").item_id
+
+        first_id = make("Fe edge A", [1.0, 2.0, 3.0])
+        b_id = make("Fe edge B", [3.0, 2.0, 1.0])
+        c_id = make("Fe edge C", [2.0, 2.5, 3.0])
+        self.window.display_experiment_item(first_id)
+        self.window.saved_profile_windows[first_id].profiles_dropped.emit([b_id, c_id])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "curves.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+        viewer = self.window.saved_profile_windows[first_id]
+        self.assertEqual(
+            [(entry["item_id"], entry["name"]) for entry in viewer._dropped_profiles],
+            [(b_id, "Fe edge B"), (c_id, "Fe edge C")],
+        )
+        np.testing.assert_array_equal(viewer._dropped_profiles[0]["y"], [3.0, 2.0, 1.0])
+        # A curve whose profile is gone is left out, without a message.
+        layout = self.window._current_workspace_layout_state()
+        viewer.close()
+        self.assertTrue(self._wait_until(lambda: first_id not in self.window.saved_profile_windows))
+        self.window.experiment.remove(b_id)
+        with patch("pyathina.app_profiles.QMessageBox.information") as information:
+            self.window._restore_saved_profile_layouts(layout)
+        information.assert_not_called()
+        viewer = self.window.saved_profile_windows[first_id]
+        self.assertEqual([entry["item_id"] for entry in viewer._dropped_profiles], [c_id])
+
     def test_set_scaling_keeps_area_line_and_view_on_their_pixels(self) -> None:
         """They stayed at their numbers, so on other pixels, and the open
         profiles with them; a zoomed view had nothing of the image in it."""

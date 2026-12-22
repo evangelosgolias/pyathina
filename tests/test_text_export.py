@@ -13,8 +13,10 @@ from PIL import Image
 
 from pyathina.experiment import Experiment
 from pyathina.image_export import export_image_item
+from pyathina.io import load_stack_from_tiff
 from pyathina.models import ImageStack
 from pyathina.text_export import export_profile_item_txt
+from pyathina.text_spectra import load_text_spectra
 from pyathina.tiff_export import export_image_item_tiff
 
 
@@ -138,6 +140,56 @@ class TextExportTests(unittest.TestCase):
             [-1.0, 0.0, 1.0],
         )
 
+    def test_tiff_export_loads_back_with_its_coordinates_and_metadata(self) -> None:
+        original = np.arange(3 * 4 * 5, dtype=np.uint16).reshape(3, 4, 5) * 1000
+        data_array = xr.DataArray(
+            original,
+            dims=("z", "y", "x"),
+            coords={
+                "z": xr.DataArray([705.0, 707.5, 710.0], dims=("z",), attrs={"units": "eV"}),
+                # y runs downward: row 0 is drawn at the bottom
+                "y": xr.DataArray([3.0, 2.0, 1.0, 0.0], dims=("y",), attrs={"units": "µm"}),
+                "x": xr.DataArray(
+                    [10.0, 10.1, 10.2, 10.3, 10.4],
+                    dims=("x",),
+                    attrs={"long_name": "position", "units": "µm"},
+                ),
+            },
+            attrs={
+                "units": "cts",
+                "note": "Fe L3",
+                "alignment_shifts": [[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]],
+            },
+            name="intensity",
+        )
+        experiment = Experiment()
+        item = experiment.add_stack(ImageStack.from_xarray(data_array, name="Fe_L3"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Fe_L3.tiff"
+            export_image_item_tiff(item, path)
+            back = load_stack_from_tiff(path).data_array
+            frame_path = Path(directory) / "Fe_L3_frame.tiff"
+            export_image_item_tiff(item, frame_path, frame_index=2)
+            frame = load_stack_from_tiff(frame_path).data_array
+
+        np.testing.assert_array_equal(back.values, original)
+        for axis, values in (
+            ("z", [705.0, 707.5, 710.0]),
+            ("y", [3.0, 2.0, 1.0, 0.0]),
+            ("x", [10.0, 10.1, 10.2, 10.3, 10.4]),
+        ):
+            np.testing.assert_array_equal(back[axis].values, values)
+            self.assertEqual(dict(back[axis].attrs), dict(data_array[axis].attrs))
+        self.assertEqual((back.attrs["units"], back.attrs["note"]), ("cts", "Fe L3"))
+        self.assertEqual(back.attrs["source_format"], "tiff")
+        # One frame: the third layer's energy.
+        np.testing.assert_array_equal(frame.values, original[2:3])
+        np.testing.assert_array_equal(frame.z.values, [710.0])
+        np.testing.assert_array_equal(frame.y.values, [3.0, 2.0, 1.0, 0.0])
+        # What belongs to each layer: the third layer's only.
+        self.assertEqual(frame.attrs["alignment_shifts"], [[3.0, 4.0]])
+        self.assertEqual(back.attrs["alignment_shifts"], [[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]])
+
     def test_exports_profile_as_axis_value_columns(self) -> None:
         profile = xr.DataArray(
             [4.0, 5.0, 6.0],
@@ -168,6 +220,51 @@ class TextExportTests(unittest.TestCase):
         self.assertIn('# name: "scan_lprof"', text)
         self.assertIn("distance (um)\tsignal", text)
         self.assertIn("0.5\t5", text)
+
+    def test_profile_text_keeps_the_data_units_on_load(self) -> None:
+        energy = xr.DataArray(
+            [705.0, 710.0, 715.0],
+            dims=("energy",),
+            attrs={"long_name": "Photon energy", "units": "eV"},
+        )
+        profile = xr.DataArray(
+            [1.5, 2.5, 4.0],
+            dims=("energy",),
+            coords={"energy": energy},
+            attrs={"units": "cts"},
+            name="TEY",
+        )
+        complex_profile = xr.DataArray(
+            [1 + 2j, 3 - 4j, 5j],
+            dims=("energy",),
+            coords={"energy": energy},
+            attrs={"units": "cts"},
+            name="cw",
+        )
+        experiment = Experiment()
+        item = experiment.add_profile(profile, name="TEY", kind="z profile")
+        complex_item = experiment.add_profile(complex_profile, name="cw", kind="z profile")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "TEY.txt"
+            export_profile_item_txt(item, path)
+            text = path.read_text(encoding="utf-8")
+            (back,) = load_text_spectra(path)
+            complex_path = Path(directory) / "cw.txt"
+            export_profile_item_txt(complex_item, complex_path)
+            complex_text = complex_path.read_text(encoding="utf-8")
+            real, imag = load_text_spectra(complex_path)
+
+        self.assertIn("Photon energy (eV)\tTEY (cts)\n", text)
+        self.assertEqual(back.attrs["units"], "cts")
+        self.assertEqual(back.attrs["long_name"], "TEY")
+        self.assertEqual(back.x.attrs["units"], "eV")
+        np.testing.assert_array_equal(back.values, [1.5, 2.5, 4.0])
+        self.assertIn("Photon energy (eV)\tcw.real (cts)\tcw.imag (cts)\n", complex_text)
+        self.assertEqual(
+            [(real.attrs["long_name"], real.attrs["units"]), (imag.attrs["long_name"], imag.attrs["units"])],
+            [("cw.real", "cts"), ("cw.imag", "cts")],
+        )
+        np.testing.assert_array_equal(imag.values, [2.0, -4.0, 5.0])
 
 
 if __name__ == "__main__":

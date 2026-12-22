@@ -97,6 +97,18 @@ class SavedProfilesMixin:
                 view = state.get("curve_view")
                 if window.is_complex and view in complex_data.CURVE_VIEWS:
                     window.set_curve_view(view)
+                dropped = state.get("dropped")
+                # Only curves whose saved profiles are still there.
+                dropped = [
+                    other.item_id
+                    for other in (
+                        self.experiment.get(str(other_id))
+                        for other_id in (dropped if isinstance(dropped, list) else [])
+                    )
+                    if other is not None and other.profile is not None and other.profile.ndim == 1
+                ]
+                if dropped:
+                    self._add_dropped_profiles(window, dropped)
                 self._restore_plot_range(window.plot_widget, state)
         overviews = layout.get("profile_overviews", {})
         if isinstance(overviews, dict):

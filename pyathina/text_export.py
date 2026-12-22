@@ -64,7 +64,11 @@ def export_profile_item_txt(
     dimension = profile.dims[0]
     coordinate = profile.coords[dimension]
     axis_label = _coordinate_label(dimension, dict(coordinate.attrs))
-    value_label = str(profile.name or "value")
+    value_name = str(profile.name or "value")
+    # The data units as "name (units)", as the axis: the text reader takes
+    # units from the brackets, so they come back on Load.
+    value_units = {"units": profile.attrs.get("units", "")}
+    value_label = _coordinate_label(value_name, value_units)
     with destination.open("w", encoding="utf-8", newline="\n") as handle:
         _write_header(handle, "pyathina_text_export", TEXT_EXPORT_VERSION)
         _write_header(handle, "data_type", "profile")
@@ -78,7 +82,9 @@ def export_profile_item_txt(
             # As Igor saves a complex wave: real and imaginary columns (its
             # tables name them wave.d.real and wave.d.imag).
             _write_header(handle, "values", "complex")
-            handle.write(f"{axis_label}\t{value_label}.real\t{value_label}.imag\n")
+            real_label = _coordinate_label(f"{value_name}.real", value_units)
+            imag_label = _coordinate_label(f"{value_name}.imag", value_units)
+            handle.write(f"{axis_label}\t{real_label}\t{imag_label}\n")
             columns = (np.asarray(coordinate.values), values.real, values.imag)
         else:
             handle.write(f"{axis_label}\t{value_label}\n")

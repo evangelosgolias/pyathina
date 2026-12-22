@@ -1053,14 +1053,87 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
         left_out = sum(len(one.pages) for one in tiff.series) - sum(
             len(one.pages) for one in alike
         )
+        own = _own_export(tiff)
     metadata = {
         "user_metadata": {},
+        # athina's own export: the dataset's metadata (units, note, drawing)
+        **(_own_export_attrs(own) if own is not None else {}),
         "source_format": "tiff",
         **color_metadata,
         **({"tiff_images_left_out": left_out} if left_out else {}),
     }
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata)
+    if own is not None:
+        data_array = data_array.assign_coords(
+            _own_export_coords(own, dict(data_array.sizes))
+        )
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
+
+
+def _own_export(tiff) -> dict | None:
+    """The description athina's TIFF export writes (coordinates, attrs), or
+    None for other TIFF files."""
+    try:
+        said = (tiff.shaped_metadata or [{}])[0]
+    except Exception:  # no such description
+        return None
+    if isinstance(said, dict) and bool(said.get("pyathina_tiff_export")):
+        return said
+    return None
+
+
+def _own_export_frame(said: dict) -> tuple[int, int] | None:
+    """(the frame, the layers of its stack) of athina's export of one frame,
+    else None."""
+    frame = said.get("exported_frame_index")
+    coordinates = said.get("coordinates")
+    z = coordinates.get("z") if isinstance(coordinates, dict) else None
+    values = _as_float_1d_array(z.get("values")) if isinstance(z, dict) else None
+    if not isinstance(frame, int) or values is None or not values.size:
+        return None
+    # The export keeps the frame number as asked and writes the nearest one.
+    return max(0, min(frame, values.size - 1)), int(values.size)
+
+
+def _own_export_attrs(said: dict) -> dict[str, Any]:
+    """The dataset's metadata athina's TIFF export kept. Of one frame, what
+    belongs to each layer (marks, per-layer records) is that frame's only."""
+    attrs = said.get("attrs")
+    if not isinstance(attrs, dict):
+        return {}
+    one = _own_export_frame(said)
+    if one is None:
+        return attrs
+    from pyathina.image_operations import rearrange_layers  # (it loads cv2)
+
+    frame, n_images = one
+    return rearrange_layers(attrs, [frame], n_images=n_images)
+
+
+def _own_export_coords(said: dict, sizes: dict[str, int]) -> dict[str, xr.DataArray]:
+    """The coordinates (values and attrs) athina's TIFF export kept, of each
+    axis whose length is the data's; the other axes keep their pixels."""
+    saved = said.get("coordinates")
+    coords: dict[str, xr.DataArray] = {}
+    if not isinstance(saved, dict):
+        return coords
+    one = _own_export_frame(said)
+    for axis, size in sizes.items():
+        entry = saved.get(axis)
+        if not isinstance(entry, dict):
+            continue
+        values = _as_float_1d_array(entry.get("values"))
+        if values is None:
+            continue
+        if axis == "z" and one is not None and size == 1:
+            values = values[one[0] : one[0] + 1]  # one frame: its own z value
+        if values.size != size:
+            continue
+        attrs = entry.get("attrs")
+        coords[axis] = xr.DataArray(
+            values, dims=(axis,), attrs=dict(attrs) if isinstance(attrs, dict) else {}
+        )
+    return coords
 
 
 def _tiff_series_alike(tiff) -> list:

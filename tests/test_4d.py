@@ -337,7 +337,11 @@ class FileTests(unittest.TestCase):
         exported = export_image_item_tiff(item, self.directory / "all.tif")
         with tifffile.TiffFile(exported) as tiff:
             self.assertEqual(tiff.series[0].axes, "TZYX")
-        np.testing.assert_array_equal(load_stack_auto(exported).data, values)
+        loaded = load_stack_auto(exported)
+        np.testing.assert_array_equal(loaded.data, values)
+        # The times the export kept, not chunk numbers.
+        np.testing.assert_array_equal(loaded.t_coords, [0.0, 1.0, 2.0])
+        self.assertEqual(loaded.axis_units("t"), "s")
         frame = export_image_item_tiff(item, self.directory / "one.tif", frame_index=2)
         np.testing.assert_array_equal(tifffile.imread(frame), values[1, 2])
 

@@ -2317,6 +2317,8 @@ class MainWindow(
                 ),
                 # Complex curves: what the window shows of them.
                 **({"curve_view": window.curve_view} if window.is_complex else {}),
+                # Saved profiles dropped onto its graph, as more curves.
+                "dropped": [str(entry["item_id"]) for entry in window._dropped_profiles],
             }
             for profile_id, window in self._all_saved_profile_entries()
             if window.isVisible() or getattr(window, "_hidden_by_spaces_view", False)
