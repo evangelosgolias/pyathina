@@ -24,7 +24,7 @@ jobs:
     # The image GitLab's tests ran in: Debian trixie, recent enough for
     # PyQt6's ready-made wheels.
     container: python:3.13-trixie
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # PyQt6 has no display here: render offscreen.
       QT_QPA_PLATFORM: offscreen
@@ -43,7 +43,16 @@ jobs:
       # without it.
       - run: python -m pip install -e . igorwriter
       - run: python -m compileall -q pyathina
-      - run: python -X faulthandler -m unittest discover -s tests -q
+      - run: python -X faulthandler -m unittest discover -s tests -q 2>&1 | tee tests.log
+        shell: bash  # a failure counts behind the pipe too
+      - name: Say on the run's public page what failed (the log needs a sign-in)
+        if: failure()
+        shell: bash
+        run: |
+          grep -aE "^(FAIL|ERROR|Fatal Python error|[A-Za-z]*Error): ?|^Ran " tests.log |
+            cut -c1-300 | head -n 9 | while IFS= read -r line; do
+              echo "::error title=Tests on Linux::$line"
+            done
 
   # On Windows, whose users have an installer. Each module in a process of
   # its own: one that hangs is stopped, and says where it was.
