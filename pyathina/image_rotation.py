@@ -221,6 +221,11 @@ class ImageRotationWindow(QMainWindow):
         self.update_preview()
         self.plot.autoRange()
 
+    def set_dataset_name(self, name: str) -> None:
+        """The dataset was renamed (the window rotates it by its id)."""
+        self.name = str(name)
+        self.setWindowTitle(f"Rotate image - {self.name}")
+
     def set_stack(self, stack: ImageStack, name: str | None = None) -> None:
         """Show new source data (after Overwrite) at angle 0."""
         self.stack = stack

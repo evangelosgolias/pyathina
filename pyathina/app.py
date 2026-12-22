@@ -92,6 +92,8 @@ from pyathina.experiment import (
     format_size,
     DRAWING_KEY_KINDS,
     keep_drawing_keys,
+    operation_names,
+    VALUES_ONLY_OPERATIONS,
     with_new_ids,
 )
 from pyathina.data_browser_menu import show_shortcut_hint
@@ -648,6 +650,9 @@ class MainWindow(
         self._windows_get_new_stack = False
         self._combination_metadata_visible = False
         self._move_undo: dict | None = None
+        # By backup id: what Restore from backup gives back that the backup's
+        # data do not hold (see _create_backup).
+        self._backup_window_state: dict[str, dict] = {}
 
     def _init_tasks(self) -> None:
         """Recent experiments, the background tasks (Task Center,
@@ -3141,6 +3146,10 @@ class MainWindow(
         self.active_window_id = None
         self.processing.set_active_target(None, None)
         self._refresh_browser(select_id=self.experiment.current_folder_id)
+        composite = self.rgb_composite_window
+        if composite is not None and composite.isVisible():
+            # Revert gives the same ids and names other values: draw again.
+            composite.data_changed(composite.channel_ids())
         if Preferences.load(self.settings).restore_layout:
             self._restore_current_workspace_layout()
         # Restored windows keep the spaces saved with the experiment (they
@@ -4622,6 +4631,18 @@ class MainWindow(
             item.item_id
         ):
             profile_viewer.set_profile_name(item.name)
+        self._refresh_added_curves(item)  # under its name on other graphs
+        # Tool windows work on the dataset by its id: only the name they
+        # show was the old one.
+        for window in [
+            *self._tool_windows_for_item(item.item_id),
+            *(w for w in self.fft_filter_windows if w.item_id == item.item_id),
+        ]:
+            if not sip.isdeleted(window) and hasattr(window, "set_dataset_name"):
+                window.set_dataset_name(item.name)
+        metadata_window = self.metadata_windows.get(item.item_id)
+        if metadata_window is not None and not sip.isdeleted(metadata_window):
+            metadata_window.update_item(item)
         if self.active_window_id == item.item_id:
             self.processing.set_active_target(
                 item,
@@ -4809,41 +4830,64 @@ class MainWindow(
         self._move_undo = None
         if not isinstance(move, dict):
             return
-        try:
-            if move.get("type") == "datasets":
-                restored = 0
-                for item_id, parent_id, name, moved_name in move.get("items", []):
-                    item = self.experiment.get(item_id)
-                    if (
-                        item is not None
-                        and self.experiment.get_folder(parent_id) is not None
-                    ):
-                        # A number the move gave it goes; a new name stays.
-                        shown_name = item.name
+        if move.get("type") == "datasets":
+            restored = 0
+            # A dataset that may not move now (it got a backup since) stays,
+            # and so does its undo, while the others go back.
+            refused: list = []
+            reasons: list[str] = []
+            for entry in move.get("items", []):
+                item_id, parent_id, name, moved_name = entry
+                item = self.experiment.get(item_id)
+                if (
+                    item is not None
+                    and self.experiment.get_folder(parent_id) is not None
+                ):
+                    # A number the move gave it goes; a new name stays.
+                    shown_name = item.name
+                    try:
                         self.experiment.move_item(
                             item_id,
                             parent_id,
                             name=name if shown_name == moved_name else None,
                         )
-                        if item.name != shown_name:
-                            self._show_new_name(item)
-                        restored += 1
-                self._refresh_browser(
-                    select_id=(
-                        move.get("items", [[""]])[-1][0]
-                        if move.get("items")
-                        else None
-                    )
+                    except ValueError as exc:
+                        refused.append(entry)
+                        reasons.append(f"{item.name} stays: {exc}")
+                        continue
+                    if item.name != shown_name:
+                        self._show_new_name(item)
+                    restored += 1
+            if refused:
+                self._move_undo = {"type": "datasets", "items": refused}
+            self._refresh_browser(
+                select_id=(
+                    move.get("items", [[""]])[-1][0]
+                    if move.get("items")
+                    else None
                 )
-                self.notify(f"Restored {restored} dataset move(s).")
-            elif move.get("type") == "folder":
-                folder_id = str(move.get("folder_id", ""))
-                parent_id = str(move.get("parent_id", ""))
+            )
+            message = f"Restored {restored} dataset move(s)."
+            if reasons:
+                message += " " + " ".join(reasons)
+            self.notify(message)
+        elif move.get("type") == "folder":
+            folder_id = str(move.get("folder_id", ""))
+            parent_id = str(move.get("parent_id", ""))
+            if (
+                self.experiment.get_folder(folder_id) is None
+                or self.experiment.get_folder(parent_id) is None
+            ):
+                self.notify("The folder move can no longer be undone.")
+                return
+            try:
                 self.experiment.move_folder(folder_id, parent_id)
-                self._refresh_browser(select_id=folder_id)
-                self.notify("Restored the folder move.")
-        except ValueError as exc:
-            QMessageBox.warning(self, "Cannot undo move", str(exc))
+            except ValueError as exc:
+                self._move_undo = move
+                QMessageBox.warning(self, "Cannot undo move", str(exc))
+                return
+            self._refresh_browser(select_id=folder_id)
+            self.notify("Restored the folder move.")
 
     def show_item_metadata(self, item_id: str) -> None:
         item = self.experiment.get(item_id)
@@ -5294,6 +5338,7 @@ class MainWindow(
                 whole=True,
             )
             self._windows_to_new_axes(item, old_xy, new_xy)
+            self._forget_drawing_undo(item.item_id)
             # The open profiles follow when the Data Browser is refreshed.
         else:
             assert item.profile is not None
@@ -5377,6 +5422,13 @@ class MainWindow(
             window.rescale_selections(old_xy, new_xy, area)
         self._rescale_xps_scale(item.item_id, old_xy, new_xy)
 
+    def _forget_drawing_undo(self, item_id: str) -> None:
+        """The pixels or layers of an image moved: no drawing undo step of
+        its windows crosses that (it would bring an object back at the old
+        place), as when the drawing shown changes."""
+        for window in self._stack_displays_for_item(item_id):
+            window.viewer.drawing_layer.forget_undo()
+
     def _drawing_lost_its_place(self, item_id: str, attrs: dict | None) -> None:
         """The pixels of an image move (turned, axes swapped, rows taken
         out): text, shapes and marks would stay at their old places while
@@ -5385,6 +5437,7 @@ class MainWindow(
         wheels stay; a backup keeps the rest."""
         if attrs is not None:
             keep_drawing_keys(attrs)
+        self._forget_drawing_undo(item_id)
         for window in self._stack_displays_for_item(item_id):
             if window.own_drawing is not None:
                 window.use_own_drawing(
@@ -5421,6 +5474,39 @@ class MainWindow(
         units = str(attrs.get("units") or "").strip()
         return f"{name} ({units})" if units and f"({units})" not in name else name
 
+    def _create_backup(self, item_id: str) -> ExperimentItem:
+        """The ``_undo`` backup of a dataset, with the drawing of each of its
+        windows that draws apart (by display id): the backup's data keep
+        only the image's own, and Restore gives both back when the pixels
+        moved since."""
+        backup = self.experiment.create_backup(item_id)
+        self._backup_window_state[backup.item_id] = {
+            "drawings": {
+                self._display_key_for_window(window): window.drawing_records()
+                for window in self._stack_displays_for_item(item_id)
+                if window.own_drawing is not None
+            }
+        }
+        return backup
+
+    def _keep_view_for_restore(self, item: ExperimentItem) -> None:
+        """Remove chunks and Swap z ↔ t show the same image at another chunk
+        and layer: Restore from backup shows the chunk and layers shown
+        before the first of them since the backup."""
+        backup = self.experiment.backup_for(item.item_id)
+        if backup is None:
+            return
+        self._backup_window_state.setdefault(backup.item_id, {}).setdefault(
+            "view",
+            (
+                item.current_chunk,
+                {
+                    self._display_key_for_window(window): window.current_index
+                    for window in self._stack_displays_for_item(item.item_id)
+                },
+            ),
+        )
+
     def backup_experiment_item(self, item_id: str) -> None:
         item = self.experiment.get(item_id)
         if item is None:
@@ -5433,7 +5519,7 @@ class MainWindow(
             )
             return
         try:
-            backup = self.experiment.create_backup(item.item_id)
+            backup = self._create_backup(item.item_id)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot create backup", str(exc))
             return
@@ -5473,6 +5559,15 @@ class MainWindow(
                 "Wait for drift correction to finish before restoring this data.",
             )
             return
+        # Set scaling since the backup, and nothing else that moved pixels:
+        # what is placed on the image goes back to the old axes, as the
+        # console's Undo of SetScale does.
+        before = source.full_stack
+        then = operation_names(backup.full_stack)
+        now = operation_names(before)
+        rescaled_only = now[: len(then)] == then and set(now[len(then) :]) <= (
+            VALUES_ONLY_OPERATIONS | {"set_dataset_scaling"}
+        )
         try:
             source, backup = self.experiment.restore_from_backup(
                 selected.item_id
@@ -5480,7 +5575,10 @@ class MainWindow(
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot restore backup", str(exc))
             return
-        if not getattr(self.experiment, "restored_drawing_kept", True):
+        change = image_axes_change(before, source.full_stack) if rescaled_only else None
+        kept = self._backup_window_state.pop(backup.item_id, {})
+        drawing_kept = getattr(self.experiment, "restored_drawing_kept", True)
+        if not drawing_kept:
             # The image's own drawing is the backup's; a window that draws
             # apart kept what was drawn on the moved pixels.
             self._drawing_lost_its_place(source.item_id, None)
@@ -5488,10 +5586,40 @@ class MainWindow(
         self._close_tool_windows_for_item(backup.item_id)
         for backup_window in self._stack_displays_for_item(backup.item_id):
             backup_window.close()
-        self._show_stack_in_windows(source)
+        if "view" in kept and source.is_4d:
+            # The chunk and layers shown before Remove chunks or Swap z ↔ t
+            # moved them to keep the image on screen.
+            chunk, layers = kept["view"]
+            if chunk < source.full_stack.n_chunks:
+                source.chunk_index = chunk
+            for window in self._stack_displays_for_item(source.item_id):
+                layer = layers.get(self._display_key_for_window(window))
+                if layer is not None and layer < source.stack.n_images:
+                    window.current_index = layer
+        if change is not None and change[1] is not None:
+            old_xy, new_xy = change
+            stack = source.full_stack
+            self._rescale_saved_geometry(
+                source.item_id,
+                old_xy,
+                new_xy,
+                {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
+            )
+            self._windows_to_new_axes(source, old_xy, new_xy)
+        else:
+            self._show_stack_in_windows(source)
+        if not drawing_kept:
+            # A window that drew apart at the backup gets its drawing of
+            # then back, as the image does (on the backup's axes already).
+            drawings = kept.get("drawings", {})
+            for window in self._stack_displays_for_item(source.item_id):
+                records = drawings.get(self._display_key_for_window(window))
+                if records is not None and window.own_drawing is not None:
+                    window.use_own_drawing(records)
         for display in self._stack_displays_for_item(source.item_id):
             display.set_frame(display.current_index)
-            display._update_visible_contrast(force=True)
+            # Locked levels stay, as after the operation it undoes.
+            display._update_visible_contrast()
             display.viewer.show_crosshair(False, reset_position=False)
             display.viewer.set_anchor_marker(None)
             display.viewer.set_linear_reference(None)
@@ -8058,7 +8186,7 @@ class MainWindow(
         backup = self.experiment.backup_for(item.item_id)
         if backup is None:
             try:
-                self.experiment.create_backup(item.item_id)
+                self._create_backup(item.item_id)
             except ValueError as exc:
                 QMessageBox.warning(
                     self,
@@ -8211,6 +8339,9 @@ class MainWindow(
             # window that draws apart keeps its own.
             for window in self._stack_displays_for_item(item.item_id):
                 window.renumber_own_layers(layers)
+        names = operation_names(result)
+        if layers is not None or (names and names[-1] not in VALUES_ONLY_OPERATIONS):
+            self._forget_drawing_undo(item.item_id)
         if item.item_id in self._interactive_xmcd_items:
             item.stack = result
             display.set_stack(result, item.name)
@@ -10192,6 +10323,22 @@ class MainWindow(
             if isinstance(window, DataEditorWindow):
                 window.discard_changes()  # the dataset is being removed
             window.close()
+        self._remove_added_curves(item_id)
+
+    def _remove_added_curves(self, item_id: str) -> None:
+        """Curves of a dataset being removed, added to other graphs, go."""
+        for window in QApplication.topLevelWidgets():
+            entries = getattr(window, "_dropped_profiles", None)
+            if not entries:
+                continue
+            indices = [
+                index for index, entry in enumerate(entries)
+                if entry.get("item_id") == str(item_id)
+            ]
+            for index in reversed(indices):
+                window.remove_dropped_profile(index)
+            if indices:
+                self._refresh_1d_operations_target(window)
 
     # ---------------------------------------------------- cleanup experiment
     def _dataset_displayed(self, item_id: str) -> bool:
@@ -10428,6 +10575,9 @@ class MainWindow(
                 self.stack_display_windows[item_id] = replacement
                 self._remap_linked_view_key(replacement_id, item_id)
                 self._remap_space_key(f"image_instance:{replacement_id}", f"image:{item_id}")
+                arrow_dialog = self._arrow_map_dialogs.pop(replacement_id, None)
+                if arrow_dialog is not None:
+                    self._arrow_map_dialogs[item_id] = arrow_dialog
         if self._active_stack_display_window is window:
             self._active_stack_display_window = None
         if self._stack_displays_for_item(item_id):
@@ -10474,13 +10624,23 @@ class MainWindow(
                 and getattr(self, "_alignment_target_id", None) == item_id
             )
         )
+        if remove_transient and not self._drop_transient_edits(item):
+            # Kept with the typed values; it goes with its next last window.
+            self._transient_auto_delete_pending.add(item_id)
+            self.statusBar().showMessage(
+                f"Kept transient stack {item.name}: Edit data holds changes."
+            )
+            remove_transient = False
         if remove_transient:
             backup = self.experiment.backup_for(item_id)
+            # As Remove does: the windows working on it close with it.
+            self._close_tool_windows_for_item(item_id)
             removed = self.experiment.remove(item_id)
             if backup is not None:
                 self._transient_auto_delete_pending.discard(backup.item_id)
                 for backup_window in self._stack_displays_for_item(backup.item_id):
                     backup_window.close()
+                self._close_tool_windows_for_item(backup.item_id)
                 self.experiment.remove(backup.item_id)
             if self.active_window_id == item_id:
                 self.active_window_id = None
@@ -10498,6 +10658,27 @@ class MainWindow(
             self.active_window_id = None
             self.processing.set_active_target(None, None)
             self._refresh_browser()
+
+    def _drop_transient_edits(self, item: ExperimentItem) -> bool:
+        """Before a transient stack goes with its last window: True when
+        Edit data holds no unapplied values for it, or the user lets them
+        go; False keeps the stack."""
+        editor = self._data_editors.get(item.item_id)
+        if editor is None or sip.isdeleted(editor):
+            return True
+        editor.commit_pending_edit()
+        if not editor.has_changes():
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Delete transient stack",
+            f"Edit data holds changes to '{item.name}' that are not "
+            "applied. Delete the transient stack and drop them?",
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     @staticmethod
     def _is_transient_generated_name(name: str) -> bool:
@@ -13015,6 +13196,7 @@ class MainWindow(
             removed_chunks=list(indices),
             chunks="all",
         )
+        self._keep_view_for_restore(item)
         if item.current_chunk in indices:
             item.chunk_index = 0
         else:
@@ -13040,6 +13222,7 @@ class MainWindow(
             function_name="swap_z_and_t",
             chunks="all",
         )
+        self._keep_view_for_restore(item)
         # The same image stays on screen: chunk c, layer l → chunk l, layer c.
         chunk, layer = item.current_chunk, display.current_index
         item.chunk_index = layer

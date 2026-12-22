@@ -869,6 +869,10 @@ class PCABackgroundWindow(QMainWindow):
             dict(self._result_parameters),
         )
 
+    def set_dataset_name(self, name: str) -> None:
+        """The dataset was renamed (the window works on it by its id)."""
+        self.setWindowTitle(f"Robust PCA background extraction - {name}")
+
     def closeEvent(self, event) -> None:
         if self._thread is not None:
             self._close_after_run = True

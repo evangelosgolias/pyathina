@@ -173,6 +173,55 @@ class ToolWindowTests(MainWindowTestCase):
             )
         self.assertEqual(main.experiment.items(), [])
 
+    def test_tool_windows_say_the_new_name_of_their_dataset(self) -> None:
+        # Renamed "A_old" (another dataset then called "A"), the windows
+        # said "A" while they worked on A_old.
+        main = self.window
+        item_id = main.add_stack_to_experiment(
+            ImageStack(np.random.default_rng(1).random((5, 16, 16)), name="A")
+        )
+        display = main.display_experiment_item(item_id)
+        main._refresh_browser(select_id=item_id)
+        for open_window in (
+            lambda: main.show_data_editor(item_id),
+            main.open_fft_filter,
+            main.open_image_rotation,
+            lambda: main.show_item_metadata(item_id),
+            main.open_particle_analysis,
+            main.open_pca_background,
+            main.open_spectral_pca,
+        ):
+            main._set_active_window(item_id, display)
+            open_window()
+        windows = [
+            *main._tool_windows_for_item(item_id),
+            *main.fft_filter_windows,
+            main.metadata_windows[item_id],
+        ]
+        self.assertEqual(len(windows), 7)
+        self.assertTrue(all(w.windowTitle().endswith(" A") for w in windows))
+        main.rename_experiment_item(item_id, "A_old")
+        self.assertEqual(
+            sorted(w.windowTitle() for w in windows),
+            [
+                "Edit data – A_old",
+                "FFT filtering - A_old",
+                "Metadata - A_old",
+                "Particle analysis - A_old",
+                "Robust PCA background extraction - A_old",
+                "Rotate image - A_old",
+                "Spectral PCA / clusters — A_old",
+            ],
+        )
+        editor = main._data_editors[item_id]
+        editor.model.setData(editor.model.index(0, 0), "42")
+        self.assertEqual(editor.windowTitle(), "Edit data – A_old *")
+        with patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard
+        ) as question:
+            editor.close()
+        self.assertIn("to A_old before closing", question.call_args.args[2])
+
 
 if __name__ == "__main__":
     unittest.main()

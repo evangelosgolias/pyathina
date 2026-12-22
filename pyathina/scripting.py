@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
-from pyathina.experiment import Experiment, ExperimentItem, keep_drawing_keys
+from pyathina.experiment import BACKUP_SUFFIX, Experiment, ExperimentItem, keep_drawing_keys
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     append_operation_name,
@@ -537,6 +537,11 @@ class PyAthinaSession:
                 self.experiment.insert_item(item)
             backup = self._removed_backups.pop(item.item_id, None)
             if backup is not None and self.experiment.get(backup.item_id) is None:
+                # Restore finds a backup by its source's name, which is
+                # another one when a new dataset took the name meanwhile.
+                backup.name = f"{self.experiment.get(item.item_id).name}{BACKUP_SUFFIX}"
+                if backup.original_stack is not None:
+                    backup.original_stack.name = backup.name
                 self.experiment.insert_item(backup)
         self._notify_changed(item)
         return item

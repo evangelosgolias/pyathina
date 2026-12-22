@@ -908,6 +908,10 @@ class ParticleAnalysisWindow(QMainWindow):
             f"{destination}."
         )
 
+    def set_dataset_name(self, name: str) -> None:
+        """The dataset was renamed (the window works on it by its id)."""
+        self.setWindowTitle(f"Particle analysis - {name}")
+
     def closeEvent(self, event) -> None:
         self.closed.emit(self)
         super().closeEvent(event)

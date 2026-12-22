@@ -490,6 +490,10 @@ class SpectralPCAWindow(QMainWindow):
         self.save_requested.emit(self.source_id, outputs)
         self.status.setText("Results prepared for the Data Browser.")
 
+    def set_dataset_name(self, name: str) -> None:
+        """The dataset was renamed (the window works on it by its id)."""
+        self.setWindowTitle(f"Spectral PCA / clusters — {name}")
+
     def closeEvent(self, event):
         if self._thread is not None:
             self._closing = True

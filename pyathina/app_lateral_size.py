@@ -103,7 +103,7 @@ class LateralSizeMixin:
                 try:
                     result = crop_laterally(item.full_stack, crop)
                     if keep_backup and self.experiment.backup_for(item.item_id) is None:
-                        self.experiment.create_backup(item.item_id)
+                        self._create_backup(item.item_id)
                 except ValueError as exc:
                     failed.append(f"{item.name}: {exc}")
                     continue

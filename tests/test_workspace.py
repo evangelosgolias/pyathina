@@ -1248,6 +1248,56 @@ class WorkspaceTests(MainWindowTestCase):
             self.window.stack_display_windows,
         )
 
+    def test_transient_stack_takes_its_tool_windows_and_asks_for_edits(self) -> None:
+        from PyQt6 import sip
+
+        ids = [
+            self.window.add_stack_to_experiment(
+                ImageStack(np.full((1, 3, 4), float(n)), name=f"img{n}")
+            )
+            for n in range(2)
+        ]
+        self.window.make_transient_stack_from_selected(ids)
+        transient = next(
+            i for i in self.window.experiment.items() if i.kind == "transient stack"
+        )
+        tid = transient.item_id
+        self.window.open_slice_viewer([tid])
+        self.window.show_data_editor(tid)
+        slices = self.window.slice_viewer_windows[tid]
+        editor = self.window._data_editors[tid]
+        editor.model.setData(editor.model.index(0, 0), "99")
+        self.assertTrue(editor.has_changes())
+
+        def gone(window) -> bool:
+            return sip.isdeleted(window) or not window.isVisible()
+
+        # Cancel: the stack, the typed value and the windows stay.
+        with patch.object(
+            QMessageBox, "question",
+            return_value=QMessageBox.StandardButton.Cancel,
+        ) as question:
+            self.window.stack_display_windows[tid].close()
+            self.app.processEvents()
+        self.assertEqual(question.call_count, 1)
+        self.assertIn("not applied", question.call_args.args[2])
+        self.assertIsNotNone(self.window.experiment.get(tid))
+        self.assertTrue(editor.has_changes())
+        self.assertFalse(gone(editor) or gone(slices))
+        self.assertIn("Kept transient stack", self.window.statusBar().currentMessage())
+
+        # Its next last window: Yes deletes it with its tool windows.
+        self.window.display_experiment_item(tid)
+        with patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
+        ):
+            self.window.stack_display_windows[tid].close()
+            self.app.processEvents()
+        self.assertIsNone(self.window.experiment.get(tid))
+        self.assertTrue(gone(editor))
+        self.assertTrue(gone(slices))
+        self.assertNotIn(tid, self.window.slice_viewer_windows)
+
     def test_processed_transient_stack_goes_with_its_backup_copies_stay(self) -> None:
         # Drift correction made the stack "processed" and kept an _undo
         # backup: neither went when the window closed.

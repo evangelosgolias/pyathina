@@ -386,6 +386,11 @@ class DataEditorWindow(QMainWindow):
             result[cell] = number
         return result
 
+    def set_dataset_name(self, name: str) -> None:
+        """The dataset was renamed (the window edits it by its id)."""
+        self.name = str(name)
+        self._update_state()
+
     def has_changes(self) -> bool:
         return bool(self._edits)
 

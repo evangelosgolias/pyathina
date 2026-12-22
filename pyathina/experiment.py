@@ -47,6 +47,16 @@ VALUES_ONLY_OPERATIONS = frozenset({
 _OPERATIONS_KEY = "pyathina_image_operations"  # as in pyathina.image_operations
 
 
+def operation_names(stack: ImageStack) -> list[str]:
+    """The names of the operations recorded on ``stack``, oldest first."""
+    records = stack.data_array.attrs.get(_OPERATIONS_KEY, [])
+    records = [records] if isinstance(records, dict) else records
+    return [
+        str(record.get("operation", "")) if isinstance(record, dict) else ""
+        for record in (records if isinstance(records, list) else [])
+    ]
+
+
 def keep_what_is_drawn(present: ImageStack, restored: ImageStack) -> bool:
     """Restore from backup: give ``restored`` (the backup's image) the
     drawing and the marks ``present`` has now, when every pixel is where it
@@ -64,15 +74,7 @@ def keep_what_is_drawn(present: ImageStack, restored: ImageStack) -> bool:
         ):
             return False
 
-    def operations(stack: ImageStack) -> list:
-        records = stack.data_array.attrs.get(_OPERATIONS_KEY, [])
-        records = [records] if isinstance(records, dict) else records
-        return [
-            str(record.get("operation", "")) if isinstance(record, dict) else ""
-            for record in (records if isinstance(records, list) else [])
-        ]
-
-    now, then = operations(present), operations(restored)
+    now, then = operation_names(present), operation_names(restored)
     if now[: len(then)] != then or not set(now[len(then) :]) <= VALUES_ONLY_OPERATIONS:
         return False
     for key in (DRAWING_METADATA_KEY, MEASUREMENT_METADATA_KEY):

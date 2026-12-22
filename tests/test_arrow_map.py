@@ -21,6 +21,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.arrow_map import (
@@ -753,6 +754,40 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.display.close()
         self.app.processEvents()
         self.assertIsNone(self.window._arrow_map_dialogs.get(self.amplitude_id))
+
+    def test_dialog_of_a_second_window_that_takes_the_first_ones_place(self) -> None:
+        first_dialog = self.open()
+        second = self.window.display_experiment_item(self.amplitude_id)
+        self.assertIsNot(second, self.display)
+
+        def open_on_second():
+            self.window._set_active_window(self.amplitude_id, second)
+            self.window._active_stack_display_window = second
+            self.window.open_arrow_map_dialog()
+            self.app.processEvents()
+            return self.window._arrow_map_dialog_for(second)
+
+        dialog = open_on_second()
+        self.assertIsNot(dialog, first_dialog)
+        # The first window closes: its dialog goes, the second's stays its.
+        self.display.close()
+        self.app.processEvents()
+        self.assertTrue(sip.isdeleted(first_dialog) or not first_dialog.isVisible())
+        self.assertIs(self.window._arrow_map_dialog_for(second), dialog)
+        self.assertTrue(dialog.isVisible())
+        # It follows a rename, and Magnetism > Arrow map raises it.
+        self.window.rename_experiment_item(self.phase_id, "phase_renamed")
+        self.app.processEvents()
+        offered = [dialog.cmb_angles.itemText(i) for i in range(dialog.cmb_angles.count())]
+        self.assertIn("phase_renamed (deg)", offered)
+        self.assertNotIn("w33_xmld_phase (deg)", offered)
+        self.assertIs(open_on_second(), dialog)
+        self.assertEqual(list(self.window._arrow_map_dialogs.values()), [dialog])
+        # It closes with its window.
+        second.close()
+        self.app.processEvents()
+        self.assertEqual(self.window._arrow_map_dialogs, {})
+        self.assertTrue(sip.isdeleted(dialog) or not dialog.isVisible())
 
     def test_arrows_of_a_stack_follow_its_layer(self) -> None:
         values = np.stack([np.full((32, 40), 10.0), np.full((32, 40), 70.0)]).astype(np.float32)

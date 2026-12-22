@@ -77,6 +77,29 @@ class FollowingTests(MainWindowTestCase):
         _x, y, extras = graph._operation_profile_data()
         np.testing.assert_array_equal(np.asarray(y) / np.asarray(extras[0][2] if len(extras[0]) > 2 else extras[0][1]), 2.0)
 
+    def test_an_added_curve_takes_a_new_name_and_goes_with_its_dataset(self) -> None:
+        # It kept the old name after a rename, and stayed drawn after its
+        # dataset was removed (Remove and Remove folder).
+        spec = self.profile("spec", 20.0)
+        self.window.display_experiment_item(spec.item_id)
+        graph = self.window._saved_profile_viewers_for_item(spec.item_id)[0]
+        folder = self.window.experiment.create_folder("F")
+        p, q = self.profile("P", 5.0), self.profile("Q", 3.0)
+        self.window.experiment.move_item(q.item_id, folder.folder_id)
+        self.window._add_dropped_profiles(graph, [p.item_id, q.item_id])
+        names = lambda: [entry["name"] for entry in graph._dropped_profiles]
+        self.assertEqual(names(), ["P", "Q"])
+        self.window.rename_experiment_item(p.item_id, "P_renamed")
+        self.assertEqual(names(), ["P_renamed", "Q"])
+        curves = [entry["curve"] for entry in graph._dropped_profiles]
+        self.window._remove_items_now([self.window.experiment.get(p.item_id)])
+        self.assertEqual(names(), ["Q"])
+        self.assertNotIn(curves[0], graph.plot_widget.getPlotItem().items)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.remove_experiment_folder(folder.folder_id)
+        self.assertEqual(names(), [])
+        self.assertNotIn(curves[1], graph.plot_widget.getPlotItem().items)
+
     def test_edit_data_shows_what_changed_elsewhere(self) -> None:
         data = np.arange(24.0).reshape(2, 3, 4) + 1.0
         item_id = self.window.add_stack_to_experiment(ImageStack(data, name="img"))

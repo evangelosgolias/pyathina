@@ -2341,6 +2341,12 @@ class DrawingLayer(QObject):
     def can_undo(self) -> bool:
         return bool(self._undo)
 
+    def forget_undo(self) -> None:
+        """The image's pixels or layers moved: an undo step would bring an
+        object back where its feature no longer is."""
+        self._undo.clear()
+        self._redo.clear()
+
     def can_redo(self) -> bool:
         return bool(self._redo)
 

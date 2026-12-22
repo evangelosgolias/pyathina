@@ -72,7 +72,9 @@ Everyday actions
    * - Combine images into a stack for a look
      - Right-click > **Make transient stack**: ``ath_tr_stack``, which goes,
        with its backup, when its last window closes, also after processing
-       such as drift correction. Rename it, or make a copy, to keep it
+       such as drift correction; its Edit data and Slice viewer windows
+       close with it (values typed and not applied are asked about first).
+       Rename it, or make a copy, to keep it
      -
    * - Combine stacks into 4D data
      - Right-click > **Combine into 4D…** (:doc:`four_d`)

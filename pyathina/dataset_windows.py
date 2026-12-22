@@ -109,6 +109,7 @@ class MetadataDialog(_AsksBeforeLosingTheNote, QDialog):
         layout.addWidget(buttons)
 
     def update_item(self, item: ExperimentItem) -> None:
+        self.setWindowTitle(f"Metadata - {item.name}")  # renamed, perhaps
         self.metadata_view.set_metadata(_metadata_dict(item))
         note = item.metadata.get(USER_NOTE_METADATA_KEY, {})
         text = str(note.get("text", "")) if isinstance(note, dict) else str(note or "")

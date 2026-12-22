@@ -399,7 +399,11 @@ Processing operations
 ``Restore``
    Restores the selected processed dataset from its backup. What was drawn on
    the image since the backup stays, unless the pixels moved in between (a
-   rotation, a crop, binning): then the backup's own drawing comes back.
+   rotation, a crop, binning): then the drawing of the backup's time comes
+   back, in a second window that draws apart too.
+   After Set Dataset Scaling, the saved profiles, the area, the line and
+   Measure stay on their pixels, on the backup's axes again. After Remove
+   chunks or Swap z ↔ t, the chunk and layer shown before them are shown.
 
 ``Average stack``
    Averages all layers into one image. Maps of angles take circular means,

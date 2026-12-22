@@ -1267,7 +1267,7 @@ class AlignmentMixin:
         self._alignment_made_backup = None
         if backup is None:
             try:
-                backup = self.experiment.create_backup(item.item_id)
+                backup = self._create_backup(item.item_id)
                 # Taken away again when the user declines the result.
                 self._alignment_made_backup = backup.item_id
             except ValueError as exc:

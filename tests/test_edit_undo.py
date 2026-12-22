@@ -19,7 +19,7 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QLineEdit, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QLineEdit, QMessageBox, QVBoxLayout, QWidget
 
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow
@@ -150,6 +150,63 @@ class EditUndoTests(MainWindowTestCase):
         add("xmld", first)
         self.undo(self.window)
         self.assertEqual(paths(), ["root/A/xmcd", "root/A/good one", "root/A/xmld_0"])
+
+    def test_undo_move_goes_on_past_a_dataset_that_may_not_move(self) -> None:
+        experiment = self.window.experiment
+        folder = experiment.create_folder("F").folder_id
+        ids = {
+            name: self.window.add_stack_to_experiment(
+                ImageStack(np.zeros((1, 2, 2)), name=name)
+            )
+            for name in ("A", "B", "C")
+        }
+        self.window.move_experiment_items(list(ids.values()), folder)
+        experiment.create_backup(ids["B"])  # B may not move while it has one
+        self.window._refresh_browser()
+        with patch.object(QMessageBox, "warning") as warning:
+            self.undo(self.window)
+        warning.assert_not_called()  # said in the status bar
+        paths = {name: experiment.item_path(i) for name, i in ids.items()}
+        self.assertEqual(paths, {"A": "root/A", "B": "root/F/B", "C": "root/C"})
+        message = self.window.statusBar().currentMessage()
+        self.assertIn("Restored 2 dataset move(s).", message)
+        self.assertIn("B stays: Remove the dataset backup", message)
+        # The Data Browser shows A and C back in root.
+        tree = self.window.workspace.data_tree
+        top_names = [tree.topLevelItem(0).child(i).text(0).split("  ")[0]
+                     for i in range(tree.topLevelItem(0).childCount())]
+        self.assertIn("A", top_names)
+        self.assertIn("C", top_names)
+        # B's move can still be undone, once its backup is gone.
+        self.assertEqual(self.entries(self.window)[0], "Undo Move")
+        experiment.remove(experiment.backup_for(ids["B"]).item_id)
+        self.undo(self.window)
+        self.assertEqual(experiment.item_path(ids["B"]), "root/B")
+        self.assertEqual(self.entries(self.window)[0], "Undo (off)")
+
+    def test_undo_move_of_a_folder_removed_since(self) -> None:
+        experiment = self.window.experiment
+        for removed in ("moved", "new parent", "old parent"):
+            old_parent = experiment.create_folder("P").folder_id
+            moved = experiment.create_folder("F", parent_id=old_parent).folder_id
+            new_parent = experiment.create_folder("G").folder_id
+            self.window._refresh_browser()
+            self.window.move_experiment_folder(moved, new_parent)
+            experiment.remove_folder(
+                {"moved": moved, "new parent": new_parent,
+                 "old parent": old_parent}[removed]
+            )
+            self.window._refresh_browser()
+            self.window.undo_last_move()  # raised KeyError
+            self.assertEqual(
+                self.window.statusBar().currentMessage(),
+                "The folder move can no longer be undone.",
+                removed,
+            )
+            self.assertEqual(self.entries(self.window)[0], "Undo (off)")
+            for folder_id in (old_parent, new_parent):
+                if experiment.get_folder(folder_id) is not None:
+                    experiment.remove_folder(folder_id)
 
     def test_a_new_experiment_forgets_the_last_move(self) -> None:
         destination = self.window.experiment.create_folder("Destination")

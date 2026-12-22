@@ -120,15 +120,24 @@ class ArrowMapMixin:
         dialog.csv_requested.connect(lambda window=window: self._export_arrow_map_csv(window))
         dialog.copy_requested.connect(lambda window=window: self._copy_arrow_map_to_drawing(window))
         dialog.remove_requested.connect(lambda window=window: self._remove_arrow_map(window))
-        window.closed.connect(lambda *_args, key=key: self._close_arrow_map_dialog(key))
+        # The window's key changes when it takes the place of a closed first
+        # window of its dataset: look it up when it closes.
+        window.closed.connect(
+            lambda *_args, window=window, dialog=dialog: self._close_arrow_map_dialog(
+                self._display_key_for_window(window), dialog
+            )
+        )
         self._arrow_map_dialogs[key] = dialog
         dialog.set_image_shape(*window.stack.shape2d)
         place_beside(dialog, window)
         dialog.show()
         self._apply_arrow_map(window, settings)
 
-    def _close_arrow_map_dialog(self, key: str) -> None:
-        dialog = self._arrow_map_dialogs.pop(key, None)
+    def _close_arrow_map_dialog(self, key: str, dialog=None) -> None:
+        """Close the dialog of ``key``, or ``dialog`` (leaving the one that
+        took its key, of a window that took its window's place)."""
+        if dialog is None or self._arrow_map_dialogs.get(key) is dialog:
+            dialog = self._arrow_map_dialogs.pop(key, None)
         if dialog is not None:
             try:
                 dialog.close()

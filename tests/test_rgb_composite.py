@@ -233,6 +233,32 @@ class CompositeWindowTests(MainWindowTestCase):
         self.window._on_script_dataset_changed(item)
         self.assertTrue(self._wait_until(lambda: not np.array_equal(composite.composite_rgb(), before)))
 
+    def test_revert_draws_the_composite_of_the_saved_maps(self) -> None:
+        # Revert reloads the same ids and names: the composite went on
+        # showing (and exporting) the values from before it.
+        composite = self.open()
+        composite.set_mode("rgb")
+        for index in range(3):
+            composite.set_levels(index, 0.0, 100.0)
+        composite.refresh()
+        at_save = composite.composite_rgb().copy()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "revert.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            item = self.window.experiment.get(self.ids[1])
+            item.stack.data[...] *= 2  # in place, as the console does
+            self.window._on_script_dataset_changed(item)
+            self.assertTrue(self._wait_until(
+                lambda: not np.array_equal(composite.composite_rgb(), at_save)
+            ))
+            self.assertTrue(self.window.open_experiment_file(
+                path, confirm_unsaved=False, remember=False
+            ))
+        self.assertEqual(composite.channel_ids(), self.ids)
+        self.assertTrue(self._wait_until(
+            lambda: np.array_equal(composite.composite_rgb(), at_save), timeout=1.0
+        ))
+
     def test_composite_of_three_maps(self) -> None:
         composite = self.open()
         self.assertEqual(composite.channel_names(), ["Fe", "Co", "Ni"])

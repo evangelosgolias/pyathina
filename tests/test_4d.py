@@ -1294,6 +1294,33 @@ class AppUITests(MainWindowTestCase):
             self.window.restore_experiment_backup(self.item_id)
             shown(before)
 
+    def test_restore_shows_the_image_shown_before_remove_chunks_or_swap(self) -> None:
+        # Values t*1000 + z*100 + …: chunk 2, layer 1 starts at 2100.
+        yes = patch("pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes)
+        for name, operation in {
+            "remove": self.window.remove_active_chunks,
+            "swap": self.window.swap_active_layers_and_chunks,
+        }.items():
+            with self.subTest(name), yes, patch("pyathina.app.QInputDialog.getText", return_value=("0", True)):
+                self.window.set_item_chunk(self.item_id, 2)
+                self.display.set_frame(1)
+                self.assertEqual(self.display.stack.data[1, 0, 0], 2100)
+                operation()
+                self.assertEqual(self.display.stack.data[self.display.current_index, 0, 0], 2100)
+                self.window.restore_experiment_backup(self.item_id)
+                self.app.processEvents()
+                self.assertEqual((self.item.current_chunk, self.display.current_index), (2, 1))
+                self.assertEqual(self.display.stack.data[1, 0, 0], 2100)
+                self.assertEqual(self.display.spin_chunk.value(), 2)
+
+    def test_restore_after_values_only_keeps_the_chunk_shown(self) -> None:
+        with patch("pyathina.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.centre_active_histogram()
+        self.window.set_item_chunk(self.item_id, 1)
+        self.display.set_frame(3)
+        self.window.restore_experiment_backup(self.item_id)
+        self.assertEqual((self.item.current_chunk, self.display.current_index), (1, 3))
+
     def test_combine_selected_stacks(self) -> None:
         first = self.window.add_stack_to_experiment(ImageStack(hyper()[0], name="a"))
         second = self.window.add_stack_to_experiment(ImageStack(hyper()[1], name="b"))

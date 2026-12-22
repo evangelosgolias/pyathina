@@ -107,6 +107,27 @@ class StateTests(MainWindowTestCase):
         self.assertEqual(sorted(item.name for item in self.window.experiment.items()), ["d", "d_undo"])
         self.assertIsNotNone(self.window.experiment.backup_for(item_id))
 
+    def test_undo_of_killwaves_renames_the_backup_with_its_dataset(self) -> None:
+        item_id, _display = self.shown(image("d"))
+        before = self.window.experiment.get(item_id).stack.data.copy()
+        with quiet():
+            self.window.centre_active_histogram()
+        self.console("KillWaves d")
+        new_id, _new = self.shown(image("d", seed=3))  # the name is taken
+        console = self.window._console_window().console
+        console._undo(console._undo_stack.pop())
+        QApplication.processEvents()
+        self.assertEqual(
+            sorted(item.name for item in self.window.experiment.items()), ["d", "d_0", "d_0_undo"]
+        )
+        with quiet():
+            self.window.restore_experiment_backup(item_id)
+        np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, before)
+        self.window._set_active_window(new_id)
+        with quiet():
+            self.window.centre_active_histogram()  # its backup d_undo can be made
+        self.assertIsNotNone(self.window.experiment.backup_for(new_id))
+
     def test_the_console_cannot_write_into_a_backup(self) -> None:
         item_id, _display = self.shown(image("e"))
         before = self.window.experiment.get(item_id).stack.data.copy()
@@ -146,6 +167,71 @@ class StateTests(MainWindowTestCase):
             self.window.restore_experiment_backup(item_id)
         QApplication.processEvents()
         self.assertEqual(second.viewer.drawing_layer.records(), [])
+
+    def test_restore_keeps_locked_levels(self) -> None:
+        item_id, display = self.shown(image("lock"))
+        display.viewer.hist.setLevels(0.25, 0.5)
+        display.chk_lock_levels.setChecked(True)
+        with quiet():
+            self.window.centre_active_histogram()
+            self.window.restore_experiment_backup(item_id)
+        QApplication.processEvents()
+        self.assertTrue(display.chk_lock_levels.isChecked())
+        self.assertEqual(tuple(display.viewer.hist.getLevels()), (0.25, 0.5))
+
+    def test_restore_after_set_scaling_puts_back_what_is_placed_on_the_image(self) -> None:
+        from PyQt6.QtCore import QPointF
+
+        from pyathina.analysis import get_analysis_metadata
+        from pyathina.operation_dialogs import DatasetScalingDialog
+
+        item_id, display = self.shown(image("sc"))  # x 100…129.5 µm, 0.5 µm pixels
+        display.viewer._set_line_roi_points(QPointF(105.0, 52.0), QPointF(120.0, 52.0))
+        display.viewer.set_line_profile_defined(True)
+        display.viewer.line_roi.show()
+        with quiet():
+            self.window.plot_line_profile()
+        self.window.line_profile_window.btn_save_profile.click()
+        QApplication.processEvents()
+        (profile,) = [item for item in self.window.experiment.items() if item.kind == "line profile"]
+        display.show_roi(True)
+        display.viewer.set_roi(105.0, 52.0, 5.0, 3.0)
+        self.window._set_active_window(item_id)
+        with quiet():
+            self.window.centre_active_histogram()
+        scaling = ({"x": (0.0, 59.0), "y": None, "z": None}, {"x": "", "y": "", "z": ""}, {"x": "µm", "y": "µm", "z": ""})
+        with quiet(), patch.object(DatasetScalingDialog, "exec", return_value=1), patch.object(
+            DatasetScalingDialog, "scaling", return_value=scaling
+        ):
+            self.window.set_item_scaling(item_id)
+        self.assertEqual(display.viewer.get_roi_bounds()[0], 10.0)  # pixel 10 at 1 µm
+        with quiet():
+            self.window.restore_experiment_backup(item_id)
+        QApplication.processEvents()
+        # Pixel 10 is 100 + 0.5·10 = 105 µm again, pixel 40 is 120 µm.
+        geometry = get_analysis_metadata(self.window.experiment.get(profile.item_id))["geometry"]
+        np.testing.assert_allclose(geometry["start_physical"], (105.0, 52.0))
+        np.testing.assert_allclose(geometry["end_physical"], (120.0, 52.0))
+        np.testing.assert_allclose(display.viewer.get_roi_bounds(), (105.0, 52.0, 5.0, 3.0))
+
+    def test_restore_after_rotate_axes_is_not_taken_for_a_rescale(self) -> None:
+        # A square image with x and y swapped has other x and y values on as
+        # many pixels, but its pixels moved: the area is left where it is.
+        from PyQt6.QtWidgets import QInputDialog
+
+        item_id, display = self.shown(image("sq", ny=40, nx=40))
+        display.show_roi(True)
+        display.viewer.set_roi(105.0, 52.0, 5.0, 3.0)
+        with quiet():
+            self.window.centre_active_histogram()
+        with quiet(), patch.object(QInputDialog, "getItem", return_value=("YXZ", True)):
+            self.window.rotate_active_axes()
+        QApplication.processEvents()
+        area = display.viewer.get_roi_bounds()
+        with quiet():
+            self.window.restore_experiment_backup(item_id)
+        QApplication.processEvents()
+        self.assertEqual(display.viewer.get_roi_bounds(), area)
 
     def test_windows_in_a_space_not_selected_come_back_after_open(self) -> None:
         window = self.window

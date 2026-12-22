@@ -237,6 +237,64 @@ class DrawingsFollowTests(MainWindowTestCase):
         texts = [record["text"] for record in first.viewer.drawing_layer.records()]
         self.assertEqual(texts, ["old"])
 
+    def test_no_drawing_undo_crosses_a_flip_or_a_turn(self) -> None:
+        # A mark deleted on layer 2, then Flip stack: ⌘Z brought it back on
+        # layer 2, which holds old layer 1 since.
+        flips = (lambda item_id: self.window.flip_active_stack(), image(layers=4))
+        turns = (lambda item_id: self.window._overwrite_with_rotation(item_id, 90.0, False), image("sq", ny=40, nx=40))
+        for name, (operation, stack) in {"flip": flips, "turn": turns}.items():
+            with self.subTest(name):
+                item_id, first, _second = self.shown(stack)
+                layer = first.viewer.drawing_layer
+                object_id = layer.add_record(
+                    {"kind": "distance", "points": [[105.0, 60.0], [117.0, 60.0]], "layer": 0}
+                )
+                layer.remove_objects([object_id])
+                self.assertTrue(layer.can_undo())
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                    operation(item_id)
+                QApplication.processEvents()
+                self.assertFalse(layer.can_undo())
+                self.assertFalse(layer.undo())
+                self.assertEqual(layer.records(), [])
+
+    def test_drawing_undo_stays_after_an_operation_on_values(self) -> None:
+        item_id, first, _second = self.shown(image(layers=2))
+        layer = first.viewer.drawing_layer
+        layer.remove_objects([layer.add_record({"kind": "text", "pin": "image", "points": [[117.0, 60.0]], "text": "B"})])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), patch.object(
+            QMessageBox, "information"
+        ), patch.object(QMessageBox, "warning"):
+            self.window.centre_active_histogram()
+        QApplication.processEvents()
+        self.assertTrue(layer.undo())
+        self.assertEqual(self.text_at(first), [117.0, 60.0])
+
+    def test_restore_gives_a_second_window_its_drawing_of_the_backup_back(self) -> None:
+        # The second window draws apart; its text was written before any
+        # processing, and Restore after the pixels moved deleted it for good.
+        def texts(window) -> list[str]:
+            return [record["text"] for record in window.viewer.drawing_layer.records() if record["kind"] == "text"]
+
+        flips = (lambda item_id: self.window.flip_active_stack(), image(layers=4))
+        turns = (lambda item_id: self.window._overwrite_with_rotation(item_id, 90.0, False), image("sq", ny=40, nx=40))
+        for name, (operation, stack) in {"flip": flips, "turn": turns}.items():
+            with self.subTest(name):
+                item_id, first, second = self.shown(stack, second=True)
+                self.assertFalse(second.shows_image_drawing)
+                for window, text in ((first, "one"), (second, "two")):
+                    window.viewer.drawing_layer.add_record(
+                        {"kind": "text", "pin": "image", "points": [[105.0, 55.0]], "text": text}
+                    )
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                    self.window.centre_active_histogram()
+                    operation(item_id)
+                second.viewer.drawing_layer.add_record(
+                    {"kind": "text", "pin": "image", "points": [[110.0, 52.0]], "text": "after"}
+                )
+                self.restore(item_id)
+                self.assertEqual((texts(first), texts(second)), (["one"], ["two"]))
+
     def test_a_second_windows_marks_go_with_their_layers(self) -> None:
         item_id, first, second = self.shown(image(layers=4), second=True)
         for window in (first, second):

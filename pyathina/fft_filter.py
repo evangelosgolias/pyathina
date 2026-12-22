@@ -790,6 +790,10 @@ class FFTFilterWindow(QMainWindow):
             for angle in angles
         ]
 
+    def set_dataset_name(self, name: str) -> None:
+        """The dataset was renamed (the window works on it by its id)."""
+        self.setWindowTitle(f"FFT filtering - {name}")
+
     def closeEvent(self, event) -> None:
         try:
             self.graphics.viewport().removeEventFilter(self)
