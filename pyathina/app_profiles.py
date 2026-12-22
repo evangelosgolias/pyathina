@@ -13,20 +13,18 @@ from __future__ import annotations
 import logging
 import re
 from copy import deepcopy
-from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF, QRect
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QMessageBox
 
 from pyathina import chunks as chunk_ops
 from pyathina.analysis import (
     analysis_metadata,
     ANALYSIS_METADATA_KEY,
-    area_mask,
     area_statistic,
     geometry_in_units,
     get_analysis_metadata,
@@ -41,13 +39,7 @@ from pyathina.analysis import (
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.experiment import ExperimentItem
 from pyathina.formatting import (
-    attrs_unit,
-    in_units,
-    missing_unit_text,
-    no_unit,
-    one_unit_missing,
     plain_digits,
-    unlike_units_text,
 )
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow
@@ -56,11 +48,8 @@ from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
 from pyathina.processing import (
     line_slice_from_stack,
 )
-from pyathina.profile_operations import on_same_points
 from pyathina.profile_sampling import (
-    sample_line_profile_from_points,
     sample_line_profile_from_surface,
-    sample_xps_profile_from_points,
     sampled_angle_period,
     sampling_record,
 )
@@ -767,148 +756,6 @@ class LiveProfilesMixin:
             )
         return self.line_profile_window
 
-    def _profile_append_graph_targets(self) -> list[tuple[str, object]]:
-        targets: list[tuple[str, object]] = []
-
-        def add_target(window, label: str) -> None:
-            if window is None or not callable(
-                getattr(window, "add_dropped_profile", None)
-            ):
-                return
-            try:
-                visible = bool(window.isVisible())
-            except RuntimeError:
-                return
-            if not visible:
-                return
-            # By the title the user gave it, if any (Window Title…).
-            targets.append((window.own_title or label, window))
-
-        add_target(self.line_profile_window, "Line profile")
-        add_target(self.z_profile_window, "Z profile")
-        for window in self._iter_xps_profile_windows():
-            source_name = getattr(window, "_source_name", "") or "XPS profile"
-            add_target(window, f"XPS profile - {source_name}")
-        for _profile_id, window in self._all_saved_profile_entries():
-            name = getattr(window, "_profile_name", "") or window.windowTitle()
-            viewers = self._saved_profile_viewers_for_item(window.item_id)
-            if len(viewers) > 1:
-                index = self.saved_profile_registry.window_index(window)
-                name = f"{name} (window {index})"
-            add_target(window, f"Saved profile - {name}")
-        return targets
-
-    def append_profiles_to_graph(self, item_ids, graph_window) -> None:
-        if graph_window is None or not callable(
-            getattr(graph_window, "add_dropped_profile", None)
-        ):
-            QMessageBox.information(
-                self,
-                "No profile graph",
-                "Open a line, XPS, Z, or saved profile graph first.",
-            )
-            return
-        self._add_dropped_profiles(graph_window, item_ids)
-        graph_window.show()
-        graph_window.raise_()
-        graph_window.activateWindow()
-        self._set_1d_operations_target(graph_window)
-
-    def _add_dropped_profiles(self, window, item_ids) -> None:
-        added = []
-        rejected = []
-        target_item_id = str(getattr(window, "item_id", "") or "")
-        for item_id in dict.fromkeys(str(value) for value in item_ids):
-            if target_item_id and item_id == target_item_id:
-                continue
-            item = self.experiment.get(item_id)
-            if item is None or item.profile is None or item.profile.ndim != 1:
-                rejected.append(item_id)
-                continue
-            x, x_unit = self._added_curve_x(item.profile)
-            window.add_dropped_profile(
-                item.item_id,
-                self._profile_part_name(item),
-                x,
-                self._profile_values(item),
-                **x_unit,
-            )
-            added.append(item.name)
-        if added:
-            window.autoscale()
-            self._refresh_1d_operations_target(window)
-            self.statusBar().showMessage(
-                "Added profile line" + ("s: " if len(added) > 1 else ": ")
-                + ", ".join(added)
-                + self._unlike_curves_note(window)
-            )
-        if rejected:
-            QMessageBox.information(
-                window,
-                "Profiles only",
-                "Only saved one-dimensional profiles can be dropped onto "
-                "a profile plot.",
-            )
-
-    @staticmethod
-    def _profile_x_unit(profile: xr.DataArray) -> str:
-        axis = profile.dims[0]
-        return attrs_unit(profile.coords[axis].attrs) if axis in profile.coords else ""
-
-    def _added_curve_x(self, profile: xr.DataArray) -> tuple[np.ndarray, dict]:
-        """A saved profile's x values and, for the graph it is added to, the
-        unit they are in and whether that is of a scale set by hand."""
-        axis = profile.coords[profile.dims[0]]
-        return np.asarray(axis.values), {
-            "unit": self._profile_x_unit(profile),
-            "calibrated": "calibration_scale" in axis.attrs,
-        }
-
-    def _graphs_with_curves_of(self, item_id: str) -> list:
-        """The graphs with added curves whose own curve, or one of the added
-        ones, is of a dataset."""
-        return [
-            window
-            for window in QApplication.topLevelWidgets()
-            if getattr(window, "_dropped_profiles", None)
-            and (
-                item_id in (str(getattr(window, "item_id", "")), self._profile_window_source_id(window))
-                or any(entry["item_id"] == item_id for entry in window._dropped_profiles)
-            )
-        ]
-
-    def _refresh_added_curves(self, item: ExperimentItem) -> None:
-        """Curves of ``item`` added to other graphs take its values as they
-        are now: w1 / w2 there divided by those of when it was added, under
-        the dataset's name."""
-        if item.profile is None or item.profile.ndim != 1:
-            return
-        for window in self._graphs_with_curves_of(item.item_id):
-            if not any(entry.get("item_id") == item.item_id for entry in window._dropped_profiles):
-                continue
-            x, x_unit = self._added_curve_x(item.profile)
-            window.update_dropped_profile(
-                item.item_id,
-                self._profile_part_name(item),
-                x,
-                self._profile_values(item),
-                **x_unit,
-            )
-            self._refresh_1d_operations_target(window)
-
-    @staticmethod
-    def _unlike_curves_note(window) -> str:
-        """For the status bar: the curves added to a graph whose unit cannot
-        be converted into that of its axis, or is missing."""
-        note = ""
-        for entry in window._dropped_profiles:
-            units = (entry["unit"], window._shown_x_unit())
-            if entry["unlike"]:
-                note += f". {entry['name']}: {unlike_units_text(*units)}; drawn by its numbers"
-            elif entry["unit"] is not None and entry["x"] is entry["given_x"] and one_unit_missing(*units):
-                note += f". {entry['name']}: {missing_unit_text(*units)}"
-        return note
-
     def _ensure_line_slice_window(self) -> LineSliceWindow:
         if self.line_slice_window is None:
             self.line_slice_window = LineSliceWindow(self)
@@ -951,287 +798,6 @@ class LiveProfilesMixin:
                 force=True,
             )
         return self.line_slice_window
-
-    def _compared_item(self, window) -> ExperimentItem | None:
-        """The image that Compare of a profile window names. Renamed or moved
-        since, it is still that one, and the box takes its new path."""
-        path = window.comparison_path()
-        known_path, known_id = getattr(window, "_compared", ("", ""))
-        item = self.experiment.get(known_id) if path == known_path else None
-        if item is None or item.stack is None:
-            item = self._comparison_stack_from_path(path)
-        else:
-            path = self.experiment.item_path(item.item_id)
-            window.edit_compare_path.setText(path)
-        window._compared = (path, item.item_id if item is not None else "")
-        return item
-
-    def _item_for_data_browser_path(self, path: str) -> ExperimentItem | None:
-        target = str(path).strip().strip("/")
-        if not target:
-            return None
-        for item in self.experiment.items():
-            if self.experiment.item_path(item.item_id) == target:
-                return item
-        casefolded = target.casefold()
-        for item in self.experiment.items():
-            if self.experiment.item_path(item.item_id).casefold() == casefolded:
-                return item
-        return None
-
-    def _comparison_stack_from_path(self, path: str) -> ExperimentItem | None:
-        item = self._item_for_data_browser_path(path)
-        if item is None or not item.is_image or item.stack is None:
-            return None
-        return item
-
-    def _compare_asked(self, window, update) -> None:
-        window._compare_said = ""  # said again when asked again
-        update()
-
-    def _compare_says(self, window, text: str) -> None:
-        """Why Compare shows no curve, or not on the graph's axis; once, not
-        at every move of the area or line."""
-        if text and text != getattr(window, "_compare_said", ""):
-            self.notify(f"Compare: {text}.")
-        window._compare_said = text
-
-    def _no_comparison(self, window, comparison: ExperimentItem | None) -> None:
-        """No Compare curve; the box says of a path why it gives none."""
-        window.clear_comparison_profile()
-        path = window.comparison_path()
-        text = ""
-        if comparison is None and path:
-            named = self._item_for_data_browser_path(path)
-            if named is None:
-                text = f"there is no dataset {path}"
-            elif named.profile is not None:
-                text = f"{path} is a curve; drop it onto the graph instead (Compare takes an image dataset)"
-            else:
-                text = f"{path} is not an image dataset"
-        self._compare_says(window, text)
-
-    @staticmethod
-    def _place_units(window) -> dict | None:
-        """The x and y units of the image that a profile's line or area was
-        read in."""
-        geometry = (window._analysis_metadata or {}).get("geometry") or {}
-        return geometry.get("axis_units")
-
-    def _set_comparison_curve(self, window, x, unit: str, set_curve, comparison: ExperimentItem) -> None:
-        """Show Compare's curve, ``set_curve`` of its x values: in ``unit``,
-        they go where the graph's axis has them."""
-        name = comparison.name
-        own_unit = window.own_x_unit()
-        placed = in_units(x, unit, own_unit)
-        missing = one_unit_missing(unit, own_unit)
-        window._comparison_unlike = (unit, own_unit) if placed is None and not (missing or no_unit(unit)) else None
-        if placed is not None and placed is not x:
-            placed = on_same_points(placed, getattr(window, "_raw_x", window._x))
-        set_curve(x if placed is None else placed)
-        unlike = (window._profile_graph_comparison_entry() or {}).get("unlike")
-        place = missing_place_unit(self._place_units(window), comparison.stack)
-        if unlike:
-            text = f"{name}: {unlike_units_text(*unlike)}; drawn by its numbers"
-        elif place:
-            text = f"{name}: {place}"
-        elif missing and getattr(window, "_z_display_scale", None) is None:
-            text = f"{name}: {missing_unit_text(unit, own_unit)}"
-        else:
-            text = ""
-        self._compare_says(window, text)
-
-    def _refresh_profile_comparisons(self, item_ids=()) -> None:
-        """Compare curves of datasets that changed or were renamed
-        (``item_ids``), or are gone: they kept the old values, and w1/w2 was
-        worked out with those."""
-        front_xps = self.xps_profile_window
-        for window, update in (
-            (self.z_profile_window, self.update_z_profile_comparison),
-            (self.line_profile_window, self.update_line_profile_comparison),
-            *(
-                (xps, partial(self.update_xps_profile_comparison, xps))
-                for xps in self._iter_xps_profile_windows()
-            ),
-        ):
-            if (
-                window is None
-                or not self._keep_in_layout(window)
-                or not window.comparison_enabled()
-            ):
-                continue
-            was = getattr(window, "_compared", ("", ""))[1]
-            item = self._compared_item(window)
-            now = item.item_id if item is not None else ""
-            if now != was or now in item_ids:
-                update()
-                self._refresh_1d_operations_target(window)
-        self.xps_profile_window = front_xps
-
-    def update_z_profile_comparison(self) -> None:
-        window = self.z_profile_window
-        if window is None:
-            return
-        if not window.comparison_enabled():
-            window.clear_comparison_profile()
-            return
-        comparison = self._compared_item(window)
-        roi = window.profile_roi()
-        if comparison is None or roi is None:
-            self._no_comparison(window, comparison)
-            return
-        geometry = window.selection_geometry()
-        if not isinstance(geometry, dict):
-            geometry = {"type": "rectangle", "bounds": tuple(float(v) for v in roi)}
-        # That of the curve shown, also when it could not be drawn again with
-        # the panel's (its area is hidden, say).
-        parameters = (window._analysis_metadata or {}).get("parameters") or {}
-        mode = str(parameters.get("statistic") or "mean")
-        try:
-            geometry = geometry_in_units(geometry, self._place_units(window), comparison.stack)
-        except ValueError as exc:
-            window.clear_comparison_profile()
-            self._compare_says(window, f"no curve of {comparison.name}: {exc}")
-            return
-        try:
-            # The same pixels as the profile itself (analysis.area_mask: a
-            # rectangle's every touched pixel, an ellipse's or polygon's
-            # centres inside). Complex data: the part its window shows.
-            stack = self._values_stack(comparison)
-            mask = area_mask(geometry, stack.x_coords, stack.y_coords)
-            if not np.any(mask):
-                window.clear_comparison_profile()
-                return
-            selected = np.asarray(stack.data)[:, mask]
-            if mode == "mean":
-                profile = area_statistic(selected, "mean")
-                label = "Comparison mean"
-            else:
-                profile = area_statistic(selected, "sum")
-                label = "Comparison sum"
-        except (IndexError, KeyError, TypeError, ValueError):
-            window.clear_comparison_profile()
-            return
-        except Exception:
-            logger.exception("Could not update the Z-profile comparison")
-            window.clear_comparison_profile()
-            return
-        self._set_comparison_curve(
-            window,
-            comparison.stack.z_coords,
-            attrs_unit(comparison.stack.data_array.coords["z"].attrs),
-            lambda x: window.set_comparison_profile(profile, x, label=f"{comparison.name} {label}"),
-            comparison,
-        )
-
-    def update_line_profile_comparison(self) -> None:
-        window = self.line_profile_window
-        if window is None:
-            return
-        display = self._display_for_profile_window(window)
-        if isinstance(display, LineSliceWindow):
-            window.clear_comparison_profile()
-            return
-        if not window.comparison_enabled():
-            window.clear_comparison_profile()
-            return
-        comparison = self._compared_item(window)
-        line_points = window.line_points()
-        if comparison is None or line_points is None:
-            self._no_comparison(window, comparison)
-            return
-        try:
-            start_xy, end_xy = points_in_units(line_points, self._place_units(window), comparison.stack)
-        except ValueError as exc:
-            window.clear_comparison_profile()
-            self._compare_says(window, f"no curve of {comparison.name}: {exc}")
-            return
-        # The layer number of the profile itself, whichever image is in front.
-        parameters = (window._analysis_metadata or {}).get("parameters") or {}
-        frame_index = min(
-            max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
-        )
-        try:
-            sample = sample_line_profile_from_points(
-                self._values_stack(comparison),
-                frame_index,
-                start_xy,
-                end_xy,
-                width_px=window.profile_width(),
-            )
-        except (IndexError, TypeError, ValueError):
-            window.clear_comparison_profile()
-            return
-        except Exception:
-            logger.exception("Could not update the line-profile comparison")
-            window.clear_comparison_profile()
-            return
-        self._set_comparison_curve(
-            window,
-            sample.distance,
-            comparison.stack.distance_units(start_xy, end_xy).strip(),
-            lambda x: window.set_comparison_profile(x, sample.profile, label=f"{comparison.name} signal"),
-            comparison,
-        )
-
-    def update_xps_profile_comparison(
-        self,
-        window: XPSProfileWindow | None = None,
-    ) -> None:
-        window = window or self.xps_profile_window
-        if window is None:
-            return
-        self.xps_profile_window = window
-        if not window.comparison_enabled():
-            window.clear_comparison_profile()
-            return
-        comparison = self._compared_item(window)
-        scale = window.xps_scale()
-        line_points = window.line_points()
-        if comparison is None or line_points is None or scale is None:
-            self._no_comparison(window, comparison)
-            return
-        try:
-            start_xy, end_xy, low_ke_xy, high_ke_xy = points_in_units(
-                (*line_points, scale.low_ke_xy, scale.high_ke_xy), self._place_units(window), comparison.stack
-            )
-        except ValueError as exc:
-            window.clear_comparison_profile()
-            self._compare_says(window, f"no curve of {comparison.name}: {exc}")
-            return
-        # The layer number of the profile itself, whichever image is in front.
-        parameters = (window._analysis_metadata or {}).get("parameters") or {}
-        frame_index = min(
-            max(int(parameters.get("frame_index", 0)), 0), comparison.stack.n_images - 1
-        )
-        try:
-            sample = sample_xps_profile_from_points(
-                self._values_stack(comparison),
-                frame_index,
-                start_xy,
-                end_xy,
-                width_px=window.profile_width(),
-                scale=replace(scale, low_ke_xy=low_ke_xy, high_ke_xy=high_ke_xy),
-            )
-            energy, _mode, scale = self._xps_display_axis(
-                window,
-                scale,
-                sample.kinetic_energy,
-            )
-        except (IndexError, TypeError, ValueError):
-            window.clear_comparison_profile()
-            return
-        except Exception:
-            logger.exception("Could not update the XPS-profile comparison")
-            window.clear_comparison_profile()
-            return
-        window.set_comparison_profile(
-            energy,
-            sample.profile,
-            label=f"{comparison.name} signal",
-        )
-        place = missing_place_unit(self._place_units(window), comparison.stack)
-        self._compare_says(window, f"{comparison.name}: {place}" if place else "")
 
     def save_z_profile_parameters(self) -> None:
         window = self.z_profile_window
