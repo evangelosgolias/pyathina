@@ -39,6 +39,7 @@ from pyathina import fit_maps as fm
 from pyathina import peak_fit as pf
 from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, stored_analysis_metadata
 from pyathina.calibrate_dialog import CalibrateDialog, Calibration, CalibrationSteps, signed
+from pyathina.energy_calibration import ev_per_unit
 from pyathina.experiment import ExperimentItem
 from pyathina.fit_maps_dialog import (
     TRIAL_PIXELS,
@@ -84,9 +85,10 @@ def fit_map_kind(key: str) -> str:
 
 
 def fit_map_name(key: str) -> str:
-    """A dataset name for a map: "Fe 2p3/2 area %" → "Fe_2p3_2_area_pct"."""
+    """A dataset name for a map: "Fe 2p3/2 area %" → "Fe_2p3_2_area_pct".
+    Letters of any alphabet stay (α and β were both saved as "area")."""
     key = plain_digits(key.replace("%", "pct"))
-    return re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_") or "map"
+    return re.sub(r"[\W_]+", "_", key).strip("_") or "map"
 
 
 def saved_fit_record(item: ExperimentItem) -> dict | None:
@@ -128,15 +130,6 @@ def _positive(value) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if np.isfinite(number) and number > 0 else None
-
-
-
-def ev_per_unit(label: str) -> float:
-    """eV in one unit of an energy axis named ``label`` ("Photon energy
-    (keV)"): 1000 in keV, else 1."""
-    text = str(label or "")
-    unit = text[text.rfind("(") + 1 : -1].strip() if "(" in text and text.endswith(")") else ""
-    return 1000.0 if unit.casefold() == "kev" else 1.0
 
 
 def _lines_in_ev(lines, per_unit: float) -> list[tuple[str, float, float | None]]:
@@ -413,11 +406,14 @@ class PeakFitMixin:
                 photon_energy = self._photon_energy_in(
                     stored_analysis_metadata(item), item.profile.attrs
                 )
+            model = pf.model_from_record(record["model"])
+            if "ev_per_unit" not in record["model"]:  # an older record
+                model.ev_per_unit = ev_per_unit(self._profile_axis_label(item.profile))
             entries.append(
                 FitEntry(
                     key=f"item:{item.item_id}",
                     name=item.name,
-                    model=pf.model_from_record(record["model"]),
+                    model=model,
                     photon_energy=photon_energy,
                     fit_id=fit_id,
                 )

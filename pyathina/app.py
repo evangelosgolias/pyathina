@@ -202,6 +202,7 @@ from pyathina.ui_features import add_menu_entry, defer_call
 from pyathina.settings import app_settings
 from pyathina.autosave import AutosaveManager, delete_recovery, find_recoverable
 from pyathina.data_editor import DataEditorWindow
+from pyathina.energy_calibration import energy_axis_kind
 from pyathina.plot_defaults import set_plot_defaults
 from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyathina.theme import apply_appearance
@@ -1776,11 +1777,7 @@ class MainWindow(
         plot_widget = getattr(target, "plot_widget", None)
         if plot_widget is not None:  # the axis name the graph shows
             labels.append(plot_widget.getPlotItem().getAxis("bottom").labelText)
-        text = " ".join(str(label or "") for label in labels).lower()
-        return any(
-            word in text
-            for word in ("binding", "kinetic", "start voltage", "stv")
-        )
+        return any(energy_axis_kind(label) in ("binding", "kinetic") for label in labels)
 
     def _profile_target_type(self, target) -> str:
         if isinstance(target, SavedProfilesOverviewWindow):

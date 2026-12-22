@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina.energy_calibration import energy_axis_kind, ev_per_unit
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
@@ -189,21 +190,25 @@ def tougaard_xps_background(
     d: float = 1.0,
     integrate_to_high_x: bool = True,
     auto_scale: bool = True,
+    ev_per_unit: float = 1.0,
 ) -> tuple[np.ndarray, dict]:
+    """``scale``, ``c`` and ``d`` are in eV²: ``ev_per_unit`` is what one
+    unit of x is in eV (1000 in keV)."""
     region_x, region_y, _indices = _finite_region(x_values, y_values, bounds)
     left = _edge_average(region_y, edge_points, start=True)
     right = _edge_average(region_y, edge_points, start=False)
     endpoint = right if integrate_to_high_x else left
     signal = region_y - endpoint
-    spacing = np.gradient(region_x)
+    energies = region_x * float(ev_per_unit)
+    spacing = np.gradient(energies)
     shape = np.zeros(region_y.shape, dtype=np.float64)
-    for index, x_value in enumerate(region_x):
+    for index, energy in enumerate(energies):
         if integrate_to_high_x:
-            slc = slice(index, region_x.size)
-            transfer = region_x[slc] - x_value
+            slc = slice(index, energies.size)
+            transfer = energies[slc] - energy
         else:
             slc = slice(0, index + 1)
-            transfer = x_value - region_x[slc]
+            transfer = energy - energies[slc]
         transfer = np.asarray(transfer, dtype=np.float64)
         denominator = (float(c) + float(c_d) * transfer ** 2) ** 2
         denominator += float(d) * transfer ** 2
@@ -256,6 +261,7 @@ def xps_background(
     d: float = 1.0,
     integrate_to_high_x: bool = True,
     auto_scale: bool = True,
+    ev_per_unit: float = 1.0,
 ) -> tuple[np.ndarray, dict]:
     method_key = str(method)
     if method_key == "linear":
@@ -286,6 +292,7 @@ def xps_background(
             d=d,
             integrate_to_high_x=integrate_to_high_x,
             auto_scale=auto_scale,
+            ev_per_unit=ev_per_unit,
         )
     raise ValueError(f"Unsupported XPS background method: {method}")
 
@@ -545,7 +552,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
             return False
         if mode == "kinetic":
             return True
-        return "binding" not in self._x_label.casefold()
+        return energy_axis_kind(self._x_label) != "binding"
 
     def _bounds(self) -> tuple[float, float]:
         return tuple(sorted(float(value) for value in self.range_region.getRegion()))
@@ -569,6 +576,7 @@ class XPSBackgroundSubtractionWindow(QMainWindow):
                 d=float(self.spin_tougaard_d.value()),
                 integrate_to_high_x=self._integrate_to_high_x(),
                 auto_scale=bool(self.chk_tougaard_auto_scale.isChecked()),
+                ev_per_unit=ev_per_unit(self._x_label),
             )
         except ValueError as exc:
             # Not the background of the region before: Subtract saved it.

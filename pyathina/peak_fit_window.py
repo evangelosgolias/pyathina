@@ -151,16 +151,9 @@ def _moved_regions(regions: dict, delta: float) -> dict:
 
 
 def guess_axis_mode(x_label: str) -> str:
-    """Binding energy, kinetic energy or XAS from an axis name."""
-    text = str(x_label).casefold()
-    if "binding" in text:
-        return "binding"
-    # PEEM spectra over the start voltage (STV) are on a kinetic scale.
-    if any(word in text for word in ("kinetic", "start voltage", "stv", "start energy")):
-        return "kinetic"
-    if "photon" in text or "hv" in text or "hν" in text:
-        return "xas"
-    return "binding"
+    """Binding energy, kinetic energy or XAS from an axis name (binding
+    energy when it does not say)."""
+    return ec.energy_axis_kind(x_label) or "binding"
 
 
 def _fmt(number, digits: int = 6) -> str:
@@ -568,6 +561,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         self.model = pf.FitModel(
             fit_range=(float(self._x_raw[0]), float(self._x_raw[-1])),
             x_reference=float(self._x_raw[0]),
+            ev_per_unit=self._ev_per_unit(),
         )
         self.result: pf.FitResult | None = None
         self._fitted = False
@@ -1035,6 +1029,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             self._x = self._x_raw
         self._calibration = state.calibration
         self.model = state.model.copy()
+        self.model.ev_per_unit = self._ev_per_unit()  # another spectrum may be in keV
         self._fitted = state.fitted
         self.result = state.result
         self._norm_regions = dict(state.regions) or self._norm_regions
@@ -2026,6 +2021,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         normalized = self._normalization is not None
         made_on = self._axis_mode, dict(self._norm_regions)
         shown = self.member_id
+        reached: set[str] = set()  # the spectra fitted before Stop
         fitted = 0
 
         def fit_one(item_id: str) -> None:
@@ -2055,6 +2051,7 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             self._set_fits[item_id] = _SetFit(
                 name, result, error, offset, normalized, *made_on, self._axis_shift_of(item_id)
             )
+            reached.add(item_id)
 
         self.set_bar.set_busy(True)
         try:
@@ -2065,8 +2062,9 @@ class PeakFitWindow(OwnTitle, QMainWindow):
         finally:
             self.set_bar.set_busy(False)
         # (Unless the Data Browser changed the set meanwhile and another
-        # spectrum is shown now.)
-        entry = self._set_fits.get(shown) if shown is not None and shown == self.member_id else None
+        # spectrum is shown now.) Stopped before the one shown, the model
+        # stays: what is kept of it is an older fit.
+        entry = self._set_fits.get(shown) if shown in reached and shown == self.member_id else None
         if entry is not None and entry.result is not None:
             self._show_fit(entry.result)
         self.show_set_results()

@@ -24,7 +24,9 @@ from PyQt6.QtWidgets import (
 )
 from scipy.ndimage import gaussian_filter1d
 from scipy.special import wofz
+from pyathina.energy_calibration import ev_per_unit
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
 from pyathina.models import fit_unit
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
@@ -735,8 +737,11 @@ class BaselineSubtractionWindow(QMainWindow):
         self._y_label = str(y_label or "Signal")
         self._nodes = np.empty((0, 2), dtype=np.float64)
         self._added_nodes: list[tuple[float, float]] = []  # by clicks, the last at the end
+        self._nodes_by_hand = False  # dragged, added or removed since they were placed
         self._node_items: list[pg.TargetItem] = []
         self._mask_regions: list[pg.LinearRegionItem] = []
+        # Of each region: its edges where the view has them, and their x.
+        self._placed_edges: dict[pg.LinearRegionItem, tuple[list[float], list[float]]] = {}
         self._baseline = np.full(self._y.shape, np.nan, dtype=np.float64)
         self._fit_details: dict = {}
         self._manual_fit_result: tuple[np.ndarray, dict] | None = None
@@ -799,17 +804,19 @@ class BaselineSubtractionWindow(QMainWindow):
         outer.addWidget(splitter, stretch=1)
         self.setCentralWidget(central)
 
+        # The graph's view holds the log10 of the values on a log axis; the
+        # nodes and the regions are kept in the data's values.
+        self._log = log_axes(self.plot_widget.plotItem)
+        self._log_watcher = LogModeWatcher(self.plot_widget.plotItem, self._log_axes_changed)
         self.subrange_region = pg.LinearRegionItem(
-            values=self._initial_region(),
             orientation="vertical",
             brush=pg.mkBrush(46, 125, 50, 30),
             pen=pg.mkPen("#2e7d32", width=1.6),
             movable=True,
         )
         self.subrange_region.setZValue(20)
-        self.subrange_region.sigRegionChanged.connect(
-            self._schedule_baseline_refresh
-        )
+        self._place_region(self.subrange_region, self._initial_region())
+        self.subrange_region.sigRegionChanged.connect(self._subrange_moved)
         self.plot_widget.scene().sigMouseClicked.connect(
             self._plot_mouse_clicked
         )
@@ -903,6 +910,15 @@ class BaselineSubtractionWindow(QMainWindow):
         self.spin_manual_xas_width.setDecimals(3)
         self.spin_manual_xas_width.setSingleStep(0.1)
         self.spin_manual_xas_width.setValue(0.6)
+        per_unit = ev_per_unit(self._x_label)
+        if per_unit != 1.0:
+            # 13 and 0.6 eV on an axis in keV too (13 keV drew a flat line).
+            for spin in (self.spin_manual_xas_split, self.spin_manual_xas_width):
+                spin.setDecimals(6)
+                spin.setMinimum(0.001 / per_unit)
+                spin.setSingleStep(0.1 / per_unit)
+            self.spin_manual_xas_split.setValue(13.0 / per_unit)
+            self.spin_manual_xas_width.setValue(0.6 / per_unit)
         self.spin_manual_xas_ratio = QDoubleSpinBox()
         self.spin_manual_xas_ratio.setRange(0.01, 100.0)
         self.spin_manual_xas_ratio.setDecimals(2)
@@ -1098,7 +1114,7 @@ class BaselineSubtractionWindow(QMainWindow):
         self.btn_remove_last.clicked.connect(self._remove_last_node)
         self.btn_reset_nodes.clicked.connect(self._auto_nodes)
         self.chk_use_masks.toggled.connect(self._masks_toggled)
-        self.cmb_mask_mode.currentIndexChanged.connect(lambda _index: self._auto_nodes())
+        self.cmb_mask_mode.currentIndexChanged.connect(self._fit_context_changed)
         self.btn_add_mask.clicked.connect(self._add_mask_region)
         self.btn_clear_masks.clicked.connect(self._clear_mask_regions)
         self.chk_subrange.toggled.connect(self._subrange_toggled)
@@ -1126,11 +1142,57 @@ class BaselineSubtractionWindow(QMainWindow):
             return (low - 0.5, high + 0.5)
         return (low, high)
 
+    def _place_region(self, region: pg.LinearRegionItem, values) -> None:
+        """Put ``region`` on two x values of the data."""
+        low, high = sorted(float(value) for value in values)
+        shown = [to_view(low, self._log[0]), to_view(high, self._log[0])]
+        if not np.all(np.isfinite(shown)):
+            # An edge at 0 or below has no place on a log axis: it is shown
+            # at the first point that has one.
+            positive = self._x[np.isfinite(self._x) & (self._x > 0)]
+            first = to_view(positive.min(), True) if positive.size else 0.0
+            shown = [value if np.isfinite(value) else first for value in shown]
+        self._placed_edges[region] = (shown, [low, high])
+        region.setRegion(shown)
+
+    def _region_values(self, region: pg.LinearRegionItem) -> tuple[float, float]:
+        """The x values of the data between which ``region`` lies. An edge
+        not moved since it was placed is the value it was placed on: taken
+        back from its log10, the point on the edge fell outside."""
+        shown = sorted(float(value) for value in region.getRegion())
+        low, high = sorted(
+            value if now == then else from_view(now, self._log[0])
+            for now, then, value in zip(shown, *self._placed_edges[region])
+        )
+        return low, high
+
+    def _log_axes_changed(self) -> None:
+        """Log X or Log Y was turned on or off (Plot Options > Transforms):
+        the nodes and the regions go where the axes have their values now."""
+        regions = [self.subrange_region, *self._mask_regions]
+        values = [self._region_values(region) for region in regions]
+        self._log = log_axes(self.plot_widget.plotItem)
+        with signals_blocked(*regions):
+            for region, edges in zip(regions, values):
+                self._place_region(region, edges)
+        self._rebuild_node_items()
+        self._show_node_items()
+
+    def _node_view(self, node) -> tuple[float, float]:
+        """Where the graph's view has a node (NaN: nowhere, a value of 0 or
+        below on a log axis)."""
+        return to_view(node[0], self._log[0]), to_view(node[1], self._log[1])
+
+    def _show_node_items(self) -> None:
+        shown = self._node_items_should_be_visible()
+        for item, node in zip(self._node_items, self._nodes):
+            item.setVisible(shown and bool(np.all(np.isfinite(self._node_view(node)))))
+
     def _active_range_mask(self) -> np.ndarray:
         x_values = np.asarray(self._x, dtype=np.float64)
         if not self.chk_subrange.isChecked():
             return np.ones(x_values.shape, dtype=bool)
-        low, high = sorted(float(value) for value in self.subrange_region.getRegion())
+        low, high = self._region_values(self.subrange_region)
         return (x_values >= low) & (x_values <= high)
 
     def _fit_mask(self) -> np.ndarray:
@@ -1139,7 +1201,7 @@ class BaselineSubtractionWindow(QMainWindow):
         if self.chk_use_masks.isChecked() and self._mask_regions:
             in_any_region = np.zeros(x_values.shape, dtype=bool)
             for region in self._mask_regions:
-                low, high = sorted(float(value) for value in region.getRegion())
+                low, high = self._region_values(region)
                 in_any_region |= (x_values >= low) & (x_values <= high)
             if str(self.cmb_mask_mode.currentData()) == "include":
                 mask &= in_any_region
@@ -1254,14 +1316,18 @@ class BaselineSubtractionWindow(QMainWindow):
         ):
             self._reset_manual_nodes()
             return
-        for item in self._node_items:
-            item.setVisible(self._node_items_should_be_visible())
+        self._show_node_items()
         self._refresh_baseline(rebuild_nodes=self._node_items_should_be_visible())
 
+    def _subrange_moved(self, *_args) -> None:
+        # As a mask that moves: Subtract saved the fit of the range before.
+        self._clear_manual_fit()
+        self._schedule_baseline_refresh()
+
     def _fit_context_changed(self, *_args) -> None:
-        if self._current_mode() == "manual":
-            self._clear_manual_fit()
-        if self._current_mode() == "nodes":
+        # In every mode: a fit made before is shown again on the Manual tab.
+        self._clear_manual_fit()
+        if self._current_mode() == "nodes" and not self._nodes_by_hand:
             self._auto_nodes()
         else:
             self._refresh_baseline(rebuild_nodes=self._node_items_should_be_visible())
@@ -1286,6 +1352,7 @@ class BaselineSubtractionWindow(QMainWindow):
                     dtype=np.float64,
                 )
         self._nodes = nodes
+        self._nodes_by_hand = False
         self._refresh_baseline(rebuild_nodes=True)
 
     def _manual_node_count(self) -> int:
@@ -1300,6 +1367,7 @@ class BaselineSubtractionWindow(QMainWindow):
 
     def _reset_manual_nodes(self) -> None:
         self._clear_manual_fit()
+        self._nodes_by_hand = False
         count = self._manual_node_count()
         x_values, y_values, finite = _finite_xy(self._x, self._y)
         if np.count_nonzero(finite) == 0:
@@ -1711,6 +1779,7 @@ class BaselineSubtractionWindow(QMainWindow):
                 )
                 if isinstance(details.get("nodes"), list):
                     self._nodes = np.asarray(details["nodes"], dtype=np.float64)
+                    self._nodes_by_hand = False
             elif mode == "manual":
                 if self._manual_fit_result is not None:
                     self._baseline = self._manual_fit_result[0].copy()
@@ -1733,8 +1802,7 @@ class BaselineSubtractionWindow(QMainWindow):
         self.residual_curve.setData(self._x, residual)
         if rebuild_nodes:
             self._rebuild_node_items()
-        for item in self._node_items:
-            item.setVisible(self._node_items_should_be_visible())
+        self._show_node_items()
         node_count = int(self._nodes.shape[0])
         fit_count = int(np.count_nonzero(self._fit_mask()))
         if mode == "auto":
@@ -1766,9 +1834,9 @@ class BaselineSubtractionWindow(QMainWindow):
                 except RuntimeError:
                     pass
             self._node_items.clear()
-            for index, (x_value, y_value) in enumerate(self._nodes):
+            for node in self._nodes:
                 target = pg.TargetItem(
-                    pos=(float(x_value), float(y_value)),
+                    pos=tuple(np.nan_to_num(self._node_view(node))),
                     size=12,
                     symbol="o",
                     pen=pg.mkPen("#222222", width=1.4),
@@ -1808,7 +1876,10 @@ class BaselineSubtractionWindow(QMainWindow):
         position = target_item.pos()
         self._clear_manual_fit()
         before = tuple(self._nodes[index])
-        self._nodes[index, :] = [float(position.x()), float(position.y())]
+        self._nodes[index, :] = [
+            from_view(position.x(), self._log[0]), from_view(position.y(), self._log[1])
+        ]
+        self._nodes_by_hand = True
         self._added_nodes = [
             tuple(self._nodes[index]) if node == before else node for node in self._added_nodes
         ]
@@ -1822,10 +1893,16 @@ class BaselineSubtractionWindow(QMainWindow):
     def _plot_mouse_clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        # Add node stays pressed when its tab is left: a click on the line of
+        # the Manual tab put it back on the data, and its fit was gone.
+        if self._current_mode() != "nodes":
+            return
         point = self.plot_widget.plotItem.vb.mapSceneToView(event.scenePos())
+        x_value = from_view(point.x(), self._log[0])
+        y_value = from_view(point.y(), self._log[1])
         modifiers = event.modifiers()
         if modifiers & Qt.KeyboardModifier.ShiftModifier:
-            self._remove_nearest_node(float(point.x()), float(point.y()))
+            self._remove_nearest_node(x_value, y_value)
             event.accept()
             return
         if not self.btn_add_node.isChecked():
@@ -1834,34 +1911,34 @@ class BaselineSubtractionWindow(QMainWindow):
         self._nodes = np.vstack(
             [
                 self._nodes,
-                np.array([[float(point.x()), float(point.y())]], dtype=np.float64),
+                np.array([[x_value, y_value]], dtype=np.float64),
             ]
         )
         self._added_nodes.append(tuple(self._nodes[-1]))
+        self._nodes_by_hand = True
         self._nodes = _unique_sorted_nodes(self._nodes)
-        if (
-            self._current_mode() == "manual"
-            and self._nodes.shape[0] != self._manual_node_count()
-        ):
-            self._reset_manual_nodes()
-            event.accept()
-            return
         self._refresh_baseline(rebuild_nodes=True)
         event.accept()
 
     def _remove_nearest_node(self, x_value: float, y_value: float) -> None:
         if self._nodes.shape[0] <= 2:
             return
-        self._clear_manual_fit()
         view_range = self.plot_widget.plotItem.vb.viewRange()
         x_span = max(abs(view_range[0][1] - view_range[0][0]), 1e-12)
         y_span = max(abs(view_range[1][1] - view_range[1][0]), 1e-12)
+        # As the graph shows them; those it cannot show are not near.
+        shown = np.array([self._node_view(node) for node in self._nodes])
+        x_view, y_view = self._node_view((x_value, y_value))
         distances = (
-            ((self._nodes[:, 0] - float(x_value)) / x_span) ** 2
-            + ((self._nodes[:, 1] - float(y_value)) / y_span) ** 2
+            ((shown[:, 0] - x_view) / x_span) ** 2
+            + ((shown[:, 1] - y_view) / y_span) ** 2
         )
-        index = int(np.argmin(distances))
+        if not np.any(np.isfinite(distances)):
+            return
+        self._clear_manual_fit()
+        index = int(np.nanargmin(distances))
         self._nodes = np.delete(self._nodes, index, axis=0)
+        self._nodes_by_hand = True
         self._refresh_baseline(rebuild_nodes=True)
 
     def _remove_last_node(self) -> None:
@@ -1873,6 +1950,7 @@ class BaselineSubtractionWindow(QMainWindow):
             self._added_nodes.pop()  # removed since, or other nodes made
         nodes.remove(self._added_nodes.pop() if self._added_nodes else nodes[-1])
         self._nodes = np.array(nodes, dtype=np.float64)
+        self._nodes_by_hand = True
         self._refresh_baseline(rebuild_nodes=True)
 
     def _add_mask_region(self) -> None:
@@ -1883,13 +1961,13 @@ class BaselineSubtractionWindow(QMainWindow):
         else:
             values = (low + 0.4 * width, low + 0.6 * width)
         region = pg.LinearRegionItem(
-            values=values,
             orientation="vertical",
             brush=pg.mkBrush(251, 192, 45, 55),
             pen=pg.mkPen("#f9a825", width=1.4),
             movable=True,
         )
         region.setZValue(25)
+        self._place_region(region, values)
         region.sigRegionChanged.connect(self._fit_context_changed)
         self.plot_widget.addItem(region)
         self._mask_regions.append(region)
@@ -1903,6 +1981,7 @@ class BaselineSubtractionWindow(QMainWindow):
                 self.plot_widget.removeItem(region)
             except RuntimeError:
                 pass
+            self._placed_edges.pop(region, None)
         self._mask_regions.clear()
         self._fit_context_changed()
 
@@ -1921,20 +2000,18 @@ class BaselineSubtractionWindow(QMainWindow):
         self._fit_context_changed()
 
     def _reset_subrange(self) -> None:
-        self.subrange_region.setRegion(self._initial_region())
+        self._place_region(self.subrange_region, self._initial_region())
         self._fit_context_changed()
 
     def _baseline_details(self, output: str) -> dict:
         mask_regions = [
-            list(sorted(float(value) for value in region.getRegion()))
+            list(self._region_values(region))
             for region in self._mask_regions
             if region.isVisible()
         ]
         subrange = None
         if self.chk_subrange.isChecked():
-            subrange = list(
-                sorted(float(value) for value in self.subrange_region.getRegion())
-            )
+            subrange = list(self._region_values(self.subrange_region))
         return {
             "operation": "baseline_subtraction",
             "mode": self._current_mode(),

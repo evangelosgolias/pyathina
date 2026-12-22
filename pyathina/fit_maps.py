@@ -198,13 +198,16 @@ def fit_maps(
 
 
 def _component_names(template: pf.FitModel) -> dict[str, str]:
-    """Unique names (a repeated name gets its number)."""
+    """Unique names (a repeated name gets the next number not taken: the
+    second "A" took the place of a component named "A (2)")."""
     names: dict[str, str] = {}
-    seen: dict[str, int] = {}
     for component in template.components:
-        base = component.name.strip() or "C"
-        seen[base] = seen.get(base, 0) + 1
-        names[component.uid] = base if seen[base] == 1 else f"{base} ({seen[base]})"
+        base = name = component.name.strip() or "C"
+        count = 1
+        while name in names.values():
+            count += 1
+            name = f"{base} ({count})"
+        names[component.uid] = name
     return names
 
 

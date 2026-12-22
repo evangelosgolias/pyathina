@@ -113,9 +113,10 @@ def populations_from_model(
 ) -> list[Population]:
     """One population per fitted line component (steps have no area). A
     doublet with one of its lines outside the fit range is the other line:
-    the areas are those in the range."""
+    the areas are those in the range, in eV whatever the axis is in (a line
+    on an axis in keV counted 1000 times less than one in eV)."""
     areas = {
-        (row["component"], row["partner"]): float(row["area"])
+        (row["component"], row["partner"]): float(row["area"]) * float(model.ev_per_unit)
         for row in pf.component_table(model)
         if row["area"] is not None and row["component"]
     }

@@ -325,6 +325,7 @@ class FitModel:
     # The points of the edge-steps background (with the levels of the data
     # at the pre- and post-edge points); None until they are placed.
     edge_steps: xe.EdgeSteps | None = None
+    ev_per_unit: float = 1.0  # eV in one unit of x: 1000 on an axis in keV
 
     def find(self, uid: str) -> Component | None:
         return next((c for c in self.components if c.uid == uid), None)
@@ -504,6 +505,7 @@ def data_background(model: FitModel, x, y) -> np.ndarray | None:
         bounds=model.fit_range,
         edge_points=3,
         integrate_to_high_x=not model.binding_energy,
+        ev_per_unit=model.ev_per_unit,
     )
     return np.asarray(background, dtype=np.float64)
 
@@ -1249,6 +1251,7 @@ def model_to_record(model: FitModel) -> dict:
         "slope": _parameter_record(model.slope),
         "shirley": _parameter_record(model.shirley),
         "edge_steps": None if model.edge_steps is None else xe.to_record(model.edge_steps),
+        "ev_per_unit": float(model.ev_per_unit),
         "components": [
             {
                 "uid": c.uid,
@@ -1287,6 +1290,7 @@ def model_from_record(record: dict) -> FitModel:
         ),
         x_reference=float(reference) if reference is not None else None,
         edge_steps=xe.from_record(record.get("edge_steps")),
+        ev_per_unit=float(record.get("ev_per_unit") or 1.0),
     )
     defaults = Component()
     for entry in record.get("components", []) or []:

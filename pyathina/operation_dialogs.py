@@ -288,11 +288,14 @@ class DatasetScalingDialog(QDialog):
             if interval_count == 0:
                 end = start
             expected_end = start + step * interval_count
+            # As exact as the texts, on an axis that ends at 0 too: −50 to 0
+            # was refused for the last digit of its step.
+            size = max(abs(start), abs(end), abs(step) * interval_count)
             if not np.isclose(
                 expected_end,
                 end,
                 rtol=1e-9,
-                atol=1e-12,
+                atol=max(1e-12, 1e-9 * size),
             ):
                 raise ValueError(
                     f"{axis.upper()} axis start/step/end are inconsistent."

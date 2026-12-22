@@ -1266,8 +1266,10 @@ class ProfileOperationsBar(QWidget):
         except (SyntaxError, ValueError, TypeError) as exc:
             QMessageBox.warning(self, "Invalid line expression", str(exc))
             return
-        # Only w1: it can be made on the spectra of a set too.
-        self.last_operation = None if aligned_profiles else {
+        # Only w1: it can be made on the spectra of a set too, whatever else
+        # is on the graph.
+        used = set(re.findall(r"\bw[0-9]+\b", dialog.expression()))
+        self.last_operation = None if used - {"w1"} else {
             "kind": "expression",
             "expression": dialog.expression(),
             "name": dialog.result_name(),

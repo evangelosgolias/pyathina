@@ -21,6 +21,7 @@ anywhere, for the strongest peak).
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -36,6 +37,35 @@ _FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
 SEARCH_EV = 3.0
 # The name of the strongest peak of a curve among its lines.
 STRONGEST = "Strongest peak"
+# Short names of an energy axis: whole words with these capitals, so that
+# "Be 1s", "beam" and "make" are none.
+_BINDING_NAME = re.compile(r"\b(?:BE|E_?[Bb]|E_?[Bb]ind?)\b")
+_KINETIC_NAME = re.compile(r"\b(?:KE|E_?[Kk]|E_?[Kk]in)\b")
+
+
+def energy_axis_kind(label: str) -> str | None:
+    """The energies of an axis by its name: "binding", "kinetic", "xas"
+    (photon energy), or None when the name does not say."""
+    text = str(label or "")
+    folded = text.casefold()
+    if "binding" in folded:
+        return "binding"
+    # PEEM spectra over the start voltage (STV) are on a kinetic scale.
+    if any(word in folded for word in ("kinetic", "start voltage", "stv", "start energy")):
+        return "kinetic"
+    if "photon" in folded or "hv" in folded or "hν" in folded:
+        return "xas"
+    if _BINDING_NAME.search(text):
+        return "binding"
+    return "kinetic" if _KINETIC_NAME.search(text) else None
+
+
+def ev_per_unit(label: str) -> float:
+    """eV in one unit of an energy axis named ``label`` ("Photon energy
+    (keV)"): 1000 in keV, else 1."""
+    text = str(label or "")
+    unit = text[text.rfind("(") + 1 : -1].strip() if "(" in text and text.endswith(")") else ""
+    return 1000.0 if unit.casefold() == "kev" else 1.0
 
 
 def reference_energy(element: str, line: str) -> float | None:
