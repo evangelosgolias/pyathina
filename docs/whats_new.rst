@@ -7,6 +7,400 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+A ninth search for bugs, along the lines of athina that its tests never ran
+and along the manual's own promises, tried one by one. Each fault was proved
+by running it and checked against an independent answer; each fix has a test
+that failed before it.
+
+Your files and your data:
+
+* In the Python console and Jupyter, session.save() wrote the experiment
+  over an imported text spectrum, or over a file of a stack loaded from
+  several files, and the raw data were gone. It now refuses every file the
+  data came from, as File > Save as does, also when the images a stack or an
+  XMC(L)D was made of have been removed; both also notice such a file when
+  its name is typed in another case.
+* **Edit data** on 4D data: after **Remove chunks** or **Swap z ↔ t**,
+  **Apply** in a table opened before could write a whole chunk over another
+  one; it is refused now, and the typed values stay in the table. Choosing
+  **Edit data...** while the table of another chunk was open brought that
+  table back, so the value typed went into a chunk that was not shown: the
+  chunk shown opens now, after a question when typed values wait.
+* **Unpack to source** of a stack that held a layer of a backup wrote over
+  the backup, which was then no backup any more and could not be restored;
+  it is refused now.
+* Avg+del on a stack that drift correction was still working on averaged the
+  uncorrected layers, deleted the stack and lost the correction, and athina
+  said "Drift correction finished". It now asks to wait; removing another
+  dataset meanwhile no longer switches the processing buttons on again.
+* Avg+del dropped values typed in Edit data and not yet applied, without a
+  word: the average was of the old values. Its question now says so.
+* A dataset or folder note that was typed but not yet stored with Save note
+  was lost without a question at New, Open and Quit, also after Save
+  Experiment. Saving the experiment now stores it, as it does the text of an
+  open notebook, and athina asks about it as about other unsaved changes.
+* A dataset with a backup could not be renamed, so a transient stack that
+  had been filtered or drift corrected could not be kept by renaming it, as
+  the manual says, and went with its window. The backup (<name>_undo) is now
+  renamed along with its dataset, and Restore from backup works after.
+* Edit data kept the old axis values in its row and column titles after
+  SetScale, Set scaling or an energy calibration. And when the dataset had
+  changed while a typed value waited, Revert showed numbers the dataset no
+  longer held.
+* **Peak fitting**, **Fit all with this model**: **Stop** before the
+  spectrum shown was reached put its older fit in place of the model on
+  screen (a peak added since was gone). The model stays now.
+* The mark of unsaved changes in the title bar stayed off after a dataset
+  note, moving a dataset, Save view, renaming a space, typing in a notebook,
+  and changing the layer, zoom, levels or colormap of an image, although
+  closing athina asked to save.
+* Right after the start, with nothing done, File > Open Experiment…, New and
+  Quit asked to save changes to "this new experiment".
+* File > Open Experiment… of an Igor experiment (.pxp, .h5xp) that OneDrive
+  or iCloud keeps online only froze athina until it was downloaded. It now
+  shows the progress window with Cancel first.
+* A folder of DAT files loaded as a stack keeps the file name of every layer
+  when a file holds several images: the layers were called scan[0], scan[1]…
+  instead, as were the names made from them.
+* Set active in the HDF5 import profile dialog saves and uses the profile as
+  the form shows it: after a correction to a saved profile, Import went on
+  with the old paths.
+* In the HDF5 import profile dialog a deleted profile no longer comes back
+  when the dialog is closed with OK, and a double-click in the file
+  structure puts the path into the path field the cursor is in (it always
+  became a row of the metadata).
+
+Spectra and fits:
+
+* Peak fitting: a template, or **Fit all with this model**, on a spectrum
+  about four times brighter (or more) than the one the model was made on put
+  lines where there are none, sometimes without a word. Such a spectrum is
+  now also fitted from its own heights, and the better fit is kept. Look at
+  the fit all the same when intensities differ by a hundred.
+* Spectra on an axis named **BE**, **E_B**, **KE**, **Ekin** or the like
+  (the column ``BE/eV`` of a text file, say) were taken for the other kind
+  of energy: **Background > Tougaard** integrated a ``BE`` axis from the
+  wrong side, **Calibrate energy…** and **Peak fitting** took ``KE`` for
+  binding energy, and **Background…** was missing from **Process ▾**. These
+  names count as "Binding energy" and "Kinetic energy" now.
+* Saved profiles dropped onto a graph in another unit (nm on a graph in µm,
+  meV on one in eV) are now drawn at their place on its axis, and Normalise
+  to profile and Calculate from expression use them there; they kept their
+  bare numbers, so w1 / w2 gave wildly wrong values. Units of different
+  kinds (µm and eV) are refused in w1 / w2; a curve without a unit is taken
+  by its numbers, as before, and the status bar says so.
+* Presets > Restore saved parameters, XPS profiles from saved settings and
+  Compare now take the line or area to the same place on an image in another
+  unit (µm and nm), and say so where that is not possible (µm and pixels);
+  they used the bare numbers, so a curve came from a few pixels near the
+  corner. Compare's energies are converted too (keV and eV). Parameters
+  saved before have no unit and are used as before.
+* Compare in the z, line and XPS profile windows went on showing the old
+  values of its dataset after that changed, and w1/w2 in Custom calculation
+  was worked out with them; the curve now follows. Compare also took the
+  mean or the sum that the Profilers panel said, even when the curve on the
+  graph was made with the other one.
+* Choosing Mean value or Summed ROI intensity in the Profilers panel did not
+  change the open z-profile until its area moved, while its Compare curve
+  could already be of the other kind; both, and an open t profile, now
+  change at once.
+* In a line profile's window, Scale or Calibrate pressed while Reciprocal
+  was on made direct and reciprocal distances change places (200 nm was
+  shown as 0.005 and the other way round), and Calibrate offered the
+  reciprocal of the distance.
+* XPS profile: after Set XPS scale every layer kept the start voltage and
+  photon energy of the first, so the energy axis of the others was wrong;
+  STV and hv now follow the layer shown when its own values are recorded,
+  and a value you type stays for every layer. Presets > Restore saved
+  parameters on the same image no longer replaces an STV you had typed.
+* Set scale in a z-profile window showed steps below 1e-9 (a delay in
+  seconds, say) as 0, and OK then put every point at 0.
+* **Tougaard** backgrounds (**Background...** and **Tougaard (data)** in
+  **Peak fitting** and **Fit maps**) on an energy axis in keV took C = 1643
+  eV² as keV², which gave another background and other peak areas than the
+  same spectrum in eV. Both give the same now. In **Baseline > Manual**, the
+  **XAS L2,3** steps on a keV axis start 13 eV apart, not 13 keV.
+* **Quantify**: the areas of a line fitted on an energy axis in keV were
+  added to those in eV as they were, 1000 times too small (C 1s in keV
+  beside O 1s in eV came to 0.1 %). All areas are in eV there now, also
+  those of fits saved before.
+* **Baseline**, Manual: dragging the range of **Fit and subtract selected x
+  range** after **Fit** kept the fit of the range before, and **Subtract**
+  saved that one. The fit is dropped now, as it is when a mask moves: press
+  **Fit** again.
+* **Baseline**: ticking **Fit and subtract selected x range**, adding,
+  moving or clearing a mask, or choosing how masks are used placed all nodes
+  automatically again, also those dragged or added by hand, and on the
+  Manual tab the mask box put the automatic nodes in place of the line
+  drawn. Nodes changed by hand stay now, until **Auto nodes**, **Reset** or
+  another number of nodes is chosen.
+* **Baseline**: with **Add node** still pressed on the Nodes tab, any click
+  on the graph on the Manual tab put the nodes back at the ends of the data
+  and dropped the fit, so **Subtract** took a line that was not fitted;
+  Shift-click removed a node there. Clicks add and remove nodes on the
+  **Nodes** tab only.
+* **Baseline** on log axes (right-click > **Plot Options > Transforms**): a
+  node clicked or dragged at 100 went in at 2, its logarithm, and the
+  handles, the range and the masks stayed at the linear values, away from
+  the curve. They follow the axes now, and turning **Log X** or **Log Y** on
+  or off changes nothing in the baseline.
+* **Set Dataset Scaling** refused an axis from a negative value to 0 (−50 to
+  0 with 1024 points, or energies from −5 to 0 eV) as "inconsistent", also
+  when only the unit of another axis was changed. The step it calculates
+  itself is accepted now.
+* **Fit maps**: with components named A, A and A (2), the maps of one were
+  lost: the second A was given the third's name. Every component keeps its
+  maps now, and components named in Greek letters (α, β) keep their names in
+  the maps, which were all saved as "area", "area_0".
+* **1D operations**: an expression of w1 alone (``2*w1``) could not be made
+  on every spectrum of a set (**Apply to all**) when another curve was on
+  the graph, though it did not use it. It can now.
+* Peak fitting: the first **+ Peak** or **+ Element…** overwrote an Offset,
+  Slope or Shirley k that was typed and fixed; it stays now.
+* Peak fitting: **+ Element…** put a line whose energy lies outside the fit
+  range on the tallest peak without a word; the text under the graph now
+  says so, with the energy of the table.
+* Peak fitting: ticking **Doublet** on a kinetic-energy axis put the partner
+  on the wrong side of the line, and on an axis in keV 1 keV away; it starts
+  1 eV toward higher binding energy.
+* Peak fitting: with a set, the heading over the controls kept the name of
+  the first spectrum.
+* t profile window: the Trace calcs of the graph's marquee menu did nothing
+  and a saved profile dropped on the graph was ignored; after closing the
+  window, 1D Data Processing went on working on it.
+* With Saved profiles open, Save in a live profile window brought Saved
+  profiles to the front and made its first curve the target, so the next
+  Normalize or Smooth worked on another curve; it also went back to its
+  first graph, first curve and first layer at every save.
+* The Saved profiles window went on drawing the old curves, image and names
+  after a dataset was changed or renamed, while its operations took the new
+  values.
+* Saved profiles of a 4D image left its t profiles out: with no other saved
+  profile the window had the image and no graph.
+* z-profile window: a profile dropped on the graph, or the Compare curve,
+  with energies outside those of the profile was cut off or not shown at
+  all.
+* XPS profile with Dispersion on: on a logarithmic energy axis the marker
+  stood far off the spectrum, squeezed it into a line and pointed at the
+  wrong place of the image.
+* With Compare on, the Curves menu and Style gave the added curves a number
+  one too low: "w2" there was w3 in the legend and in Custom calculation.
+* Curve style: Save default in a z-profile window made every new curve
+  black, saved profiles too; Reset did not bring a curve's color back once
+  the Style panel had been closed; and the style of a line profile's curve
+  was lost at Save and Open. A default saved so before keeps its black until
+  Preferences > Plots > Curve is set back to Text color.
+* Compare in a profile window says in the status bar when there is no
+  dataset at the path typed, or when it is a curve (drop that onto the
+  graph); nothing appeared and nothing was said.
+* After Rotate axes, or when the area is dragged off the image, an open
+  z-profile or t profile no longer goes on showing (and saving) its old
+  curve: it is empty until the area is on the image again, as a line profile
+  is.
+
+Images and stacks:
+
+* In Set scale…, Scale bar… and Clean Up Experiment… a typed 3,67 became 367
+  (0,5 µm a scale bar of 5 µm), and an "Unexpected error" box could appear
+  when they opened. They take the comma as the decimal point now, as every
+  other box, and an exponent (2e-5 became 25).
+* Images selected in the Data Browser with Shift from the last to the first
+  went into Make stack and Combine into 4D with the last one first, and
+  copies just made (⌘D) were selected with the last one first. A Shift range
+  of three or more, ⌘A and copies now come in the list's order; images
+  ⌘-clicked one by one keep the order of the clicks. Of two images picked
+  with Shift, the one clicked first stays first, so the sign of an XMC(L)D
+  is what it was.
+* **Append** and **Insert** into a stack whose layers are only numbered (no
+  energies) gave the new layers the number 0 again (0, 1, 2, 0), so a
+  Z-profile drew them back at the start; the layers are now numbered on.
+* Operations > STXM: after layers were appended to the target stack,
+  **Shown** set the old last layer instead of the layer shown, and the
+  element map was made with it.
+* **Combine into 4D…** took stacks with other axis units (nm beside µm, keV
+  beside eV) and gave them the first one's axes without a word; they are
+  refused now, as **Make stack** refuses them. When only the axis values
+  differ, the status bar says whose were taken. Two spellings of one unit
+  (µm and um) are the same, here and in Make stack and Insert.
+* Threshold, Domain segmentation and Particle analysis take a manual
+  threshold of any size: for an image of small values (currents in A, 1e-11)
+  the box turned the typed number, and the one Particle analysis starts
+  Manual with, into 0, and the mask took every pixel. The box now keeps the
+  number as typed, 3e-11 too.
+* Threshold, Remove background and Domain segmentation work on a stack with
+  an empty layer (one without values, as the XMCD of two zero images): that
+  layer stays empty and the status line names it. One such layer made them
+  refuse the whole stack.
+* Drift correction with Use ROI ticked and the ROI wholly off the image says
+  "The ROI does not overlap the image." and does nothing; it used the whole
+  image without saying so.
+* Fit XMLD map takes Pi, as Igor writes it, in the constraints and the
+  initial K2 values too: with K2 > -Pi/2 the fit did not start, and nothing
+  said why.
+* Fit XMLD map fits formulas that divide by a parameter, 2*pi/K2 or 2*pi/K3
+  say: the parameters start at 0, and the fit stopped with "float division
+  by zero" or left every pixel unfitted.
+* The results of XMC(L)D (also Combinations, Split stack, Random sample and
+  the interactive windows), Calculate and Segment came without the scale bar
+  and the color wheel drawn on their source (w1). They keep them now, as
+  every other operation's result.
+* In Interactive XMC(L)D, the image of Show sum stayed w1 + w2 when the
+  factor f was changed. It is w1 + f·w2 now, what the XMCD divides by.
+* A result saved in Interactive XMC(L)D after the warp window was closed was
+  recorded with the warp "not enabled", though w2 was warped. The record
+  says now whether w2 was warped.
+* The Angle histogram's series with one rose per selected dataset counted a
+  map in radians among maps in degrees (or the other way round) in the unit
+  of the active image: every pixel of it landed near 0°. Each map is now
+  read in the unit it names.
+* Opening a saved class map in RGB composite after one of its maps was
+  removed showed another dataset of the same name in its place, with other
+  classes and areas. The window now takes only a map that gives the saved
+  classes, and says which map it did not find.
+* In the Arrow map, Offset x and y and the status 'Off the grid: ...' named
+  the wrong side on an image whose x or y axis runs from high to low. They
+  now count from the top-left corner of the image as shown; the arrows of
+  saved arrow maps stay where they are.
+* File > Export > Image/stack as PNG, JPEG, GIF, PDF or WebP, and the
+  preview in the Data Browser, showed an image upside down or mirrored when
+  its y or x axis runs from high to low. They now show it as its window
+  does; TIFF files keep the stored order with the coordinates.
+* ROI Draw > Polygon kept the last corner twice when it was set by a double
+  click: dragging that corner left the old one behind, and Statistics and
+  Z-profiles took a crossed shape. The polygon now has the corners you
+  clicked.
+* STXM: **Calculate OD** took an I₀ spectrum or stack with energies in keV,
+  on a stack in eV, in the order of its values: one recorded the other way
+  round gave a wrong OD. The energies are now compared, as they are within
+  one unit.
+* STXM: how many values have no OD (**Calculate OD**) was never seen:
+  'Operations target: …' took its place in the status bar at once, as it did
+  with the messages of other tools that open their result.
+* Save Layer… on 4D data saved the layer of the chunk shown also with All
+  chunks on; it now saves that layer of every chunk, as the other stack
+  tools do.
+* A saved graph of an image that was calibrated afterwards (Set dataset
+  scaling, SetScale) opened on an empty part of the axes, and Put back saved
+  drawing put the drawing off the image. Graphs saved from this version on
+  follow the calibration, as open windows do.
+* Two linked image windows stayed linked when one image was given other
+  units (µm to nm), and the other window went blank. They are now unlinked,
+  and the status bar says so.
+* ``python -m pyathina.batch_align --auto-roi`` left out the registration
+  method and ``--allow-rotation``, ``--allow-scale`` and ``--allow-skew``
+  without a word (the manual's own example too); it refuses them now. **Auto
+  drift** with **Registration** or **Feature** chosen says in the status bar
+  that it uses **Correlation**.
+* ``python -m pyathina.batch_align`` aligned every frame and only then found
+  that a folder to save in does not exist, and used the whole image, without
+  a word, when ``--roi`` lay outside it; both are refused before the run.
+
+Windows:
+
+* With a distance measured on one image and another image in front, Mark
+  distance saved "D = 0" at the corner of the image in front, Set scale… and
+  Distance (off) acted on the wrong image, and the Reciprocal space tick
+  said something else than the report. The Measure controls now show and
+  change the measurement of the window in front, and each window keeps its
+  own. Mark angle no longer saves an angle when only Distance is on. Right
+  after a plane profile was opened, Set scale… and Reciprocal space replaced
+  the angle just measured by an empty distance.
+* Preferences > Display > Contrast range "Full intensity range" was not used
+  for the image a new window opened with: it showed mean ± 3σ until another
+  layer was chosen or Auto was pressed.
+* Preferences > Plots > Line profile width did nothing for line, plane and
+  XPS profiles once one had been opened in the session, and the first plane
+  profile always sampled 1 px.
+* Contrast levels typed one after the other: a low level above the present
+  high one jumped back without a word, so 100 and then 200 gave 0 to 200. It
+  stays in its field now and counts once the high level is typed. A comma is
+  the decimal point in these fields too.
+* After Copy to drawing layer in the Arrow map dialog, Edit > Undo was
+  greyed out and ⌘Z did nothing (or took back a zoom made before) unless the
+  drawing tools were open. Undo now takes the copied arrows back from the
+  image or the Arrow map dialog, and Redo puts them back.
+* When the Mac or Preferences switched between light and dark, graphs that
+  were open kept their black (or pale) data on the new background: the
+  points of Peak fitting, the curves of Sum rules and profile windows, the
+  labels of the Angle histogram, the Reference fit's ROI and the names in
+  legends. They now change with the background; colours you chose stay.
+* Slice viewer, Same contrast in all: a click into H low or H high and out
+  again, with nothing typed, stopped the automatic contrast, and a layer
+  with larger values came up saturated. Only levels you type are kept now.
+* Slice viewer > Export graphics wrote a PNG for a name without an ending
+  although TIFF or JPEG was chosen, and refused a name with a dot such as
+  my.scan. It now adds the ending of the chosen type; one you type wins.
+* With Measure > Angle on, a Shift-drag on the third cursor drew a rectangle
+  ROI, in place of the ROI there was, instead of moving the cursor. And on
+  an image a few units wide (10 µm, say) Shift-drag could draw no ROI at all
+  while the measuring cursors were shown.
+* With an **Interactive XMC(L)D** or calculation window in front, Filter,
+  Threshold, Edge detection and the background tools said "backup retained"
+  although a preview has no backup, and **Rotate image…** opened a window
+  that could not save; it now asks for the result to be saved first, as
+  **Make copy** does.
+* **Linked view** listed two windows of one image with the same text, and
+  linked the last one whichever was chosen; a window's own title is shown
+  now, and equal ones are numbered.
+* A second key pressed in a cell of the keyboard shortcut editor made a
+  shortcut of two strokes, which was saved and shown and never worked; it
+  replaces the first key now.
+* After an operation, the memory of a folder in the Data Browser and the
+  sizes in Clean Up Experiment counted a dataset's original twice, once with
+  the dataset and once with its backup, which are the same values. They are
+  counted once.
+* In a profile calibrated along x (Calibrate or Scale), Measure and Mark Δ
+  called the height difference "Scaled Δy" though y was not scaled. It is
+  "Δy" now. The manual's pages on profiles, display and export, and the XMLD
+  map describe the present buttons and names again.
+* The manual's page on operations said that Auto and µ±3σ use a visible ROI;
+  they use the visible image area, or a marquee drawn while Hist is on.
+
+The console and scripts:
+
+* In the console, w[-1] = {99} overwrote the last point of the wave (and
+  im[][-1] = {…} the last column) without a word; it is now refused, as
+  w[-1] = 99 is. w[1.7] = {50} sets point 2, as w[1.7] = 50 does.
+* In the console, wave[1] = 100 changed nothing and said nothing for a
+  dataset called "wave" (or "silent", "sleep", "beep"), and gave an error
+  for one called "average", "crop" or "bin". The points are set.
+* In the console and with Make/Edit data > Rename, a wave could get the name
+  of a variable (norm = counts/i0 then divided by the variable, without a
+  word), and a variable the name of a wave or of one of athina's own names.
+  Rename and MoveWave now refuse it, as Make and Variable do.
+* In the console, MakeIndex rounded the point numbers of waves of more than
+  16.7 million points, so IndexSort repeated some values and lost others. It
+  also no longer turns a double-precision index wave into single precision.
+* In the console, Undo of KillWaves or KillDataFolder put the waves back at
+  the end of the list, so WaveList and a Concatenate of its waves then ran
+  in another order. They return to their places.
+* In the console, Concatenate with a list in a string, as WaveList gives it,
+  did not find datasets with ":" in their names (HDF5 datasets such as
+  scan.h5:/entry/data) nor names in quotes ("'my wave';w2;").
+* Make/Edit data > Split wave ended in an error, with the base name it
+  suggests, for a dataset whose name starts with a digit or holds a letter
+  such as Å. Any name may be given now.
+* Make/Edit data > Compose expression: Help opened the console guide with
+  "Nothing matches"; Test approved variables and strings that Do It then
+  refused ("needs a single number", "must be text"); and s[0,1] = "JE" for a
+  string s ended in an error. All three work.
+* In the console, y, z and t on the right side of image[indexWave] = … with
+  a 1D index wave gave where the axis starts (a photon energy, for
+  instance); they are 0, as in Igor.
+* In the console, BinarySearch in a falling wave with equal neighbours gave
+  the first of them; it gives the point whose next value is smaller, as in
+  Igor.
+* In the console, ModifyImage image#0, … and ModifyGraph
+  cmplxMode(curve#0)=… ended in an error: the # was read as a comment.
+* The records of datasets made in the console, by scripts and from the
+  command line named the version of athina '0.4-dev' whatever it was.
+
 1.42.12 — 22 December 2026
 --------------------------
 
