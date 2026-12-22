@@ -1148,8 +1148,7 @@ class WaveConsole(code.InteractiveConsole):
                     # refuses a dataset with a backup).
                     if parent_id != item.parent_id and self.experiment.get_folder(parent_id) is not None:
                         self.experiment.move_item(item_id, parent_id)
-                    self.experiment.rename_item(item_id, old)
-                    session._notify_changed(self.experiment.get(item_id))
+                    session.rename(item_id, old)
             elif kind == "folder_add":
                 folder_id = entry[1]
                 if (

@@ -240,6 +240,24 @@ class ScriptingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "imported source"):
                 session.save(source)
 
+    def test_session_does_not_overwrite_the_images_of_an_xmcd_result(self) -> None:
+        # Removed from the experiment since, only the result's record names them.
+        with tempfile.TemporaryDirectory() as directory:
+            files = [Path(directory) / f"w{index}.h5" for index in (1, 2)]
+            experiment = Experiment()
+            result = experiment.add_stack(ImageStack(np.zeros((1, 2, 3)), name="xmcd"))
+            result.full_stack.data_array.attrs["pyathina_image_operations"] = [{
+                "operation": "xmcd",
+                "sources": {f"w{i}": {"name": path.stem, "system_path": str(path)} for i, path in enumerate(files, 1)},
+            }]
+            session = PyAthinaSession(experiment)
+            for path in files:
+                path.write_bytes(b"measured")
+                with self.assertRaisesRegex(ValueError, "imported source"):
+                    session.save(path)
+                self.assertEqual(path.read_bytes(), b"measured")
+            session.save(Path(directory) / "mine.h5")
+
     def test_session_does_not_overwrite_spectra_or_the_files_of_a_stack(self) -> None:
         # Only an image's own file was refused: a spectrum's, and every file
         # but the first of a stack made of several, were written over.

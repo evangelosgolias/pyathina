@@ -383,7 +383,7 @@ def op_movewave(runtime, cursor, name) -> None:
     if folder != item.parent_id:
         experiment.move_item(item.item_id, folder)
     if new_name != item.name:
-        experiment.rename_item(item.item_id, new_name)
+        runtime.session.rename(item, new_name)  # tells the backup's windows too
     runtime.console._transaction.append(("move", item.item_id, old_parent, old_name))
     runtime.session._notify_changed(item)
 

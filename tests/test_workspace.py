@@ -1123,6 +1123,8 @@ class WorkspaceTests(MainWindowTestCase):
                     QTest.keyClick(tree, Qt.Key.Key_A, control)
                 elif step == "up":
                     QTest.keyClick(tree, Qt.Key.Key_Up, shift)
+                elif step == "refresh":
+                    self.window._refresh_browser()
                 else:
                     row = workspace._browser_items[ids[step[-1]]]
                     tree.scrollToItem(row)
@@ -1149,6 +1151,10 @@ class WorkspaceTests(MainWindowTestCase):
             (("2", "c1"), "21"),
             # A range from 2 to 4 after a click on 5.
             (("5", "c2", "s4"), "5234"),
+            # The same with a row ⌘-clicked off again before the range, and
+            # with the list drawn anew (an operation ended) meanwhile.
+            (("5", "c2", "c4", "c4", "s3"), "5234"),
+            (("5", "c2", "refresh", "s4"), "5234"),
             (("3", "all"), "12345"),
             (("5", "c4", "c3", "c2", "all"), "12345"),
         ):
@@ -1415,6 +1421,13 @@ class WorkspaceTests(MainWindowTestCase):
         warned.assert_not_called()
         self.assertEqual((transient.name, backup.name), ("aligned", "aligned_undo"))
         self.assertEqual(self.window.stack_display_windows[backup.item_id].windowTitle(), "aligned_undo")
+        console = self.window._console_window().console
+        for command, title in (("MoveWave aligned, root:moved", "moved_undo"), (None, "aligned_undo")):
+            if command is None:
+                console._undo(console._undo_stack.pop())
+            else:
+                console.run_igor_line(command)
+            self.assertEqual(self.window.stack_display_windows[backup.item_id].windowTitle(), title)
         self.assertIn("aligned_undo", self.window.workspace._browser_items[backup.item_id].text(0))
         display.close()
         self.app.processEvents()

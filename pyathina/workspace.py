@@ -1208,6 +1208,7 @@ class WorkspaceDock(QWidget):
         changed_ids = experiment.update_modified_times()
         selected = self.selected_node()
         selected_item_ids = self.selected_item_ids()
+        clicked_before_last = self._clicked_before_last
         expanded_ids = {
             node_id
             for (node_type, node_id), tree_item in self._browser_nodes.items()
@@ -1262,6 +1263,7 @@ class WorkspaceDock(QWidget):
                 for item_id in retained_ids:
                     self._browser_items[item_id].setSelected(True)
             self._selected_dataset_order = retained_ids
+            self._clicked_before_last = clicked_before_last
         self._show_folder_sizes()
         self.data_tree.show_empty_hint(root_item.childCount() == 0)
         self._apply_tree_filter()
@@ -1854,7 +1856,13 @@ class WorkspaceDock(QWidget):
             order = earlier + [i for i in visible_order if i not in earlier_set]
         else:
             order = retained + additions
-            self._clicked_before_last = order[:-1] if additions else []
+            if additions:
+                self._clicked_before_last = order[:-1]
+            elif QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier:
+                # ⌘-clicked off: a range starts at that row, not at one of these.
+                self._clicked_before_last = list(order)
+            else:
+                self._clicked_before_last = []
         self._selected_dataset_order = order
         return list(order)
 

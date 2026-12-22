@@ -11,6 +11,7 @@ from pyathina.analysis import get_analysis_metadata
 from pyathina.experiment import Experiment
 from pyathina.file_formats import IMPORTABLE_SUFFIXES
 from pyathina.igor_io import IGOR_WAVE_METADATA_KEY
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY
 
 
@@ -49,6 +50,21 @@ def source_data_paths(experiment: Experiment) -> set[Path]:
             for entry in attrs.get("LoadedData", []):
                 if isinstance(entry, (list, tuple)) and len(entry) >= 2:
                     paths.add(_resolved(entry[1]))
+            paths.update(_files_of_operands(attrs.get(IMAGE_OPERATIONS_METADATA_KEY)))
+    return paths
+
+
+def _files_of_operands(records) -> set[Path]:
+    """The files of the images a result was calculated from (w1 and w2 of
+    XMC(L)D), which may have been removed since."""
+    paths: set[Path] = set()
+    for record in records if isinstance(records, (list, tuple)) else [records]:
+        sources = record.get("sources") if isinstance(record, dict) else None
+        if isinstance(sources, dict):
+            sources = list(sources.values())
+        for source in sources if isinstance(sources, (list, tuple)) else []:
+            if isinstance(source, dict) and source.get("system_path"):
+                paths.add(_resolved(source["system_path"]))
     return paths
 
 
