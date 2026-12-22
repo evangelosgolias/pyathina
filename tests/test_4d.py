@@ -1444,7 +1444,7 @@ class AppUITests(MainWindowTestCase):
         dialog.settings.return_value = {
             "name": "ab", "label": "time", "units": "s", "start": 10.0, "step": 5.0,
         }
-        with patch("pyathina.app.CombineChunksDialog", return_value=dialog):
+        with patch("pyathina.app_chunks.CombineChunksDialog", return_value=dialog):
             self.window.combine_stacks_to_4d([first, second])
         (combined,) = self.items_named("ab")
         np.testing.assert_array_equal(combined.full_stack.data, hyper()[:2])
@@ -1455,7 +1455,7 @@ class AppUITests(MainWindowTestCase):
         # Another energy per layer, same unit: said, not refused.
         moved = ImageStack(hyper()[1], name="c").with_linear_axis_ranges(z_range=(5.0, 8.0))
         third = self.window.add_stack_to_experiment(moved)
-        with patch("pyathina.app.CombineChunksDialog", return_value=dialog):
+        with patch("pyathina.app_chunks.CombineChunksDialog", return_value=dialog):
             self.window.combine_stacks_to_4d([first, third])
         self.assertIn("with the z values of a.", self.window.statusBar().currentMessage())
 

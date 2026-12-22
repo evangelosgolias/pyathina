@@ -186,7 +186,7 @@ class FrameWindowTests(MainWindowTestCase):
         lab = self.add(np.repeat(TAKEN, 2, axis=0), "lab", FoVRot=0.0)
         self.front(lab)
         self.window.rotate_active_image_from_metadata()
-        with patch("pyathina.app.CombineChunksDialog") as dialog:
+        with patch("pyathina.app_chunks.CombineChunksDialog") as dialog:
             dialog.return_value.exec.return_value = 1
             dialog.return_value.settings.return_value = {
                 "name": "four", "start": 0.0, "step": 1.0, "units": "s", "label": "t",
@@ -628,7 +628,7 @@ class FrameWindowTests(MainWindowTestCase):
     def test_each_chunk_has_the_fovrot_of_the_stack_it_was(self) -> None:
         taken = {0.0: TAKEN, 180.0: TAKEN[:, ::-1, ::-1]}
         items = [self.add(np.repeat(image, 2, axis=0), f"at {value:g}", FoVRot=value) for value, image in taken.items()]
-        with patch("pyathina.app.CombineChunksDialog") as dialog:
+        with patch("pyathina.app_chunks.CombineChunksDialog") as dialog:
             dialog.return_value.exec.return_value = 1
             dialog.return_value.settings.return_value = {"name": "two", "start": 0.0, "step": 1.0, "units": "", "label": "t"}
             [two] = self.made(lambda: self.window.combine_stacks_to_4d([item.item_id for item in items]))
