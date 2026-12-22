@@ -1292,10 +1292,13 @@ class MainWindow(
                     self._spaces_last_window = watched
                     self.spaces_panel.set_top_window(watched.windowTitle())
         elif kind == QEvent.Type.Show and watched is not self.spaces_panel:
-            if getattr(watched, "_hidden_by_spaces_view", False):
-                # On screen again, whoever showed it: closed now, it is
-                # closed by the user and a view must not bring it back.
-                watched._hidden_by_spaces_view = False
+            if watched is not self._spaces_view_shows and not event.spontaneous():
+                # Opened anew: it joins the selected space (a live profile, used
+                # again for the next image, stayed in that of the one before),
+                # and closed now, it is closed by the user: no view brings it back.
+                self._spaces_known_windows.discard(watched)
+                if getattr(watched, "_hidden_by_spaces_view", False):
+                    watched._hidden_by_spaces_view = False
             defer_call(watched, lambda target=watched: self._register_space_window(target), 0)
             self._mark_window_layout_dirty(watched)
         elif kind == QEvent.Type.Hide:
@@ -1600,6 +1603,9 @@ class MainWindow(
             )
         )
         window.drawing_stopped.connect(self._on_display_drawing_stopped)
+        window.signals.drawing_started.connect(
+            lambda item_id=item.item_id: self._sync_roi_ticks(item_id)
+        )
         window.signals.left_clicked.connect(
             lambda x, y, target=window: (
                 self._on_display_left_clicked(target.item_id, x, y, target)
@@ -1718,6 +1724,9 @@ class MainWindow(
                 replacement = self.stack_display_windows.get(item_id)
                 if replacement is not None:
                     self._set_active_window(item_id, replacement)
+            # A profile measured in the closed one goes on with the others:
+            # with their layer, and their line or area where they have one.
+            self._replot_live_profiles({item_id})
             return
         # What waited for an ROI or a line here is off: one drawn after the
         # image was opened again ran a background removal given up before.
@@ -2037,6 +2046,7 @@ class MainWindow(
                 self.workspace.reveal_node("folder", select_id)
         self._refresh_browser_preview()
         self._sync_folder_note_windows()
+        self._sync_metadata_windows()
         self._schedule_modified_marker()
         self._update_saved_drift_selection()
         self._refresh_dataset_lists()

@@ -442,19 +442,17 @@ class RegionsMixin:
     @staticmethod
     def _selection_metadata(
         item: ExperimentItem,
-        display,
-        selection_type: str,
         geometry: dict,
         mask,
     ) -> tuple[dict, tuple[float, float, float, float]]:
         """The record of the area selected in an image window, as saved
         with a z-profile, and its bounds (x, y, width, height)."""
-        if selection_type == "rectangle":
-            roi_phys = display.viewer.get_roi_bounds()
+        if geometry["type"] == "rectangle":
+            roi_phys = tuple(float(v) for v in geometry["bounds"])
             # The pixels the analysis takes: those whose centres lie in the
             # rectangle (the record named every pixel the rectangle touches).
             roi_px = mask_pixel_bounds(mask) or item.stack.physical_roi_to_pixel(roi_phys)
-            return rectangular_roi_metadata(item, roi_phys, roi_px), tuple(roi_phys)
+            return rectangular_roi_metadata(item, roi_phys, roi_px), roi_phys
         if "bounds" in geometry:
             roi_phys = tuple(float(v) for v in geometry["bounds"])
         elif "point" in geometry:
@@ -477,6 +475,23 @@ class RegionsMixin:
         return metadata, roi_phys
 
     # --------------------------------------- an area or line has changed
+    def _sync_roi_ticks(self, item_id: str) -> None:
+        """The panel's ROI ticks say whether the active image shows the
+        rectangle, also when a line that is begun takes it away: "Use ROI"
+        stayed ticked, and Drift took the whole image."""
+        if item_id != self.active_window_id:
+            return
+        _item, display = self._target_for_id(item_id)
+        if display is None:
+            return
+        for checkbox in (
+            self.processing.chk_profile_roi,
+            self.processing.chk_operations_roi,
+            self.processing.chk_alignment_roi,
+        ):
+            with signals_blocked(checkbox):
+                checkbox.setChecked(display.viewer.has_roi())
+
     def _on_display_roi_changed(self, item_id: str) -> None:
         item_key = str(item_id)
         self._schedule_sum_rules_update(item_key)
@@ -484,25 +499,7 @@ class RegionsMixin:
         if item_id == self.active_window_id:
             _, display = self._target_for_id(item_id)
             if display is not None:
-                visible = display.viewer.has_roi()
-                for checkbox in (
-                    self.processing.chk_profile_roi,
-                    self.processing.chk_operations_roi,
-                ):
-                    with signals_blocked(checkbox):
-                        checkbox.setChecked(visible)
-                if (
-                    not visible
-                    and self.processing.chk_alignment_roi.isChecked()
-                ):
-                    with signals_blocked(self.processing.chk_alignment_roi):
-                        self.processing.chk_alignment_roi.setChecked(False)
-                elif (
-                    visible
-                    and not self.processing.chk_alignment_roi.isChecked()
-                ):
-                    with signals_blocked(self.processing.chk_alignment_roi):
-                        self.processing.chk_alignment_roi.setChecked(True)
+                self._sync_roi_ticks(item_id)
                 pending = self._pending_profile_after_draw.get(item_key)
                 if (
                     pending in {"z", "stxm_od", "stxm_fit"}

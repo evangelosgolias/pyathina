@@ -217,8 +217,12 @@ class DrawingMixin:
         self, item: ExperimentItem | None, source_item_id: str
     ) -> tuple[dict, dict] | None:
         """A saved profile's metadata and annotation as kept (only read
-        them), when it is a saved profile of this image with a mark."""
-        metadata = None if item is None else self._stored_analysis_metadata(item)
+        them), when it is a saved profile of this image with a mark. A backup
+        has none: its copy lay over the mark, and stayed when that was
+        hidden."""
+        if item is None or item.kind == "backup":
+            return None
+        metadata = self._stored_analysis_metadata(item)
         if metadata is None:
             return None
         source = metadata.get("source")

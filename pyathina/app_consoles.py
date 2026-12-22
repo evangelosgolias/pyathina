@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import logging
 
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.analysis import get_analysis_metadata
 from pyathina.experiment import ExperimentItem
 from pyathina.scripting import image_axes_change
 from pyathina.scripting_ui import PythonConsoleWindow
+from pyathina.ui_features import run_dialog
 from pyathina.waves_dialogs import DIALOGS as WAVE_DIALOGS, WavesContext
 from pyathina.window_placement import show_remembered
 
@@ -167,8 +168,7 @@ class ConsolesMixin:
         dialog_class = WAVE_DIALOGS.get(str(key))
         if dialog_class is None:
             return False
-        dialog = dialog_class(self._waves_context(), self)
-        return dialog.exec() == QDialog.DialogCode.Accepted
+        return run_dialog(dialog_class(self._waves_context(), self))
 
     def _update_waves_target(self, *_args) -> None:
         """The Make/Edit data tab's line: the current data folder and the waves

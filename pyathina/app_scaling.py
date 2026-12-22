@@ -148,11 +148,31 @@ class ScalingMixin:
         windows = self._stack_displays_for_item(item.item_id)
         zoomed = [window.viewer.zoomed_area() for window in windows]
         self._refresh_views_of_item(item)  # every window of the image
+        self._profiles_to_new_axes(item.item_id, old_xy, new_xy)
         for window, area in zip(windows, zoomed):
             window.rescale_measurement(old_xy, new_xy)  # Measure too
             window.rescale_own_drawing(old_xy, new_xy)  # a second window's
             window.rescale_selections(old_xy, new_xy, area)
         self._rescale_xps_scale(item.item_id, old_xy, new_xy)
+
+    def _profiles_to_new_axes(self, item_id: str, old_xy, new_xy) -> None:
+        """The area or line that an open profile of the image was measured on
+        stays on its pixels too: the image may not show it any more."""
+        def of_image(*windows) -> list:
+            return [
+                window for window in windows
+                if window is not None and self._profile_window_source_id(window) == item_id
+            ]
+
+        for window in of_image(self.z_profile_window, self.t_profile_window):
+            area = window.selection_geometry()
+            window._selection_geometry = rescaled_geometry(area, old_xy, new_xy) or area
+        for window in of_image(
+            self.line_profile_window, self.line_slice_window, *self._iter_xps_profile_windows()
+        ):
+            moved = rescaled_geometry({"points": window._line_points}, old_xy, new_xy)
+            if moved is not None and window._line_points is not None:
+                window._line_points = tuple(tuple(point) for point in moved["points"])
 
     def _forget_drawing_undo(self, item_id: str) -> None:
         """The pixels or layers of an image moved: no drawing undo step of

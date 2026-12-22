@@ -289,6 +289,8 @@ class SavedProfilesMixin:
     ) -> list[ExperimentItem]:
         result = []
         for item in self.experiment.items():
+            if item.kind == "backup":
+                continue
             # Read only, so no copy (the menus ask after every command).
             metadata = stored_analysis_metadata(item)
             if not isinstance(metadata, dict):
@@ -429,8 +431,8 @@ class SavedProfilesMixin:
 
     def _profile_mark_shown(self, item: ExperimentItem) -> bool:
         """Whether a saved profile's mark shows on its image (never when
-        the image is gone)."""
-        resolved = self._analysis_annotation(item)
+        the image is gone, nor for a backup)."""
+        resolved = None if item.kind == "backup" else self._analysis_annotation(item)
         if resolved is None or not resolved[1].get("shown", False):
             return False
         source = resolved[0].get("source")
@@ -485,6 +487,12 @@ class SavedProfilesMixin:
             return
         resolved = self._analysis_annotation(analysis_item)
         if resolved is None:
+            return
+        if analysis_item.kind == "backup":
+            self._sync_source_buttons(analysis_item.item_id, False)
+            self.statusBar().showMessage(
+                f"{analysis_item.name} is a backup: the mark on the image is that of its dataset."
+            )
             return
         metadata, annotation = resolved
         source = metadata.get("source", {})

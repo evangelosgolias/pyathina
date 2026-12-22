@@ -21,6 +21,7 @@ from pyathina.models import ImageStack
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import remember_raw_files
 from pyathina.stack_display import StackDisplayWindow
+from pyathina.ui_features import run_dialog
 
 
 class ComplexDataMixin:
@@ -438,7 +439,7 @@ class ComplexDataMixin:
                 )
                 return None
         dialog = CombineComplexDialog(items, self, names=self.experiment.list_names(items))
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return None
         first_id, second_id = dialog.item_ids()
         if first_id == second_id:

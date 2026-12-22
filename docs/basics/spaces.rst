@@ -43,7 +43,7 @@ Good to know
   removes the space after asking, not its windows), or from experiments
   saved by older versions. A space view hides them; the amber
   **Orphans (N)** button shows them, then Shift-click a space to move the
-  last-used one there.
+  last-used one there. A window you open while the orphans show is one too.
 * Keep data tidy too: folders and the **current folder** in the
   :doc:`data_browser`, and window positions are restored when you reopen the
   experiment.

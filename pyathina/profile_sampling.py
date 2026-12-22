@@ -154,9 +154,11 @@ def sample_line_profile_from_surface(
     *,
     width_px: int,
     interpolation_order: int = 1,
+    line: tuple | None = None,
 ) -> LineProfileSample:
-    """Sample a line profile from any compatible image-window surface."""
-    start_xy, end_xy = surface.viewer.get_line_profile_points()
+    """Sample a line profile from any compatible image-window surface, along
+    its line or ``line`` (start, end)."""
+    start_xy, end_xy = line or surface.viewer.get_line_profile_points()
     return sample_line_profile_from_points(
         stack,
         int(surface.current_index),
@@ -228,8 +230,9 @@ def sample_xps_profile_from_surface(
     width_px: int,
     scale: XPSScale,
     interpolation_order: int = 1,
+    line: tuple | None = None,
 ) -> XPSProfileSample:
-    start_xy, end_xy = surface.viewer.get_line_profile_points()
+    start_xy, end_xy = line or surface.viewer.get_line_profile_points()
     return sample_xps_profile_from_points(
         stack,
         int(surface.current_index),

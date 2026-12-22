@@ -100,9 +100,14 @@ class UnsavedChangesMixin:
 
         metadata = dict(self.experiment.metadata)
         if layout:
-            metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = (
-                self._current_workspace_layout_state()
-            )
+            state = self._current_workspace_layout_state()
+            for profile in state["live_profiles"].values():
+                # An open profile is measured anew when its image comes to
+                # the front: the time of that is nothing to save.
+                record = dict(profile["analysis_metadata"] or {})
+                record.pop("created_utc", None)
+                profile["analysis_metadata"] = record
+            metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = state
         else:
             metadata.pop(CURRENT_WORKSPACE_LAYOUT_METADATA_KEY, None)
             # Of the spaces only their names: not which window is in which.

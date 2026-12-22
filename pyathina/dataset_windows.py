@@ -126,11 +126,18 @@ class MetadataDialog(_AsksBeforeLosingTheNote, QDialog):
         layout.addWidget(buttons)
 
     def update_item(self, item: ExperimentItem) -> None:
-        self.setWindowTitle(f"Metadata - {item.name}")  # renamed, perhaps
-        self.metadata_view.set_metadata(_metadata_dict(item))
+        """Follow a rename, a processing step, a new scale. A note changed
+        elsewhere (the console) replaces the text when it has not been edited
+        here, as in :meth:`FolderNoteDialog.update_folder`."""
+        self.setWindowTitle(f"Metadata - {item.name}")
+        metadata = _metadata_dict(item)
+        if str(metadata) != str(self.metadata_view._metadata):
+            self.metadata_view.set_metadata(metadata)  # else it stays as it was opened up
         text = stored_note(item)
+        if text != self.loaded_note and self.note_edit.toPlainText() == self.loaded_note:
+            self.note_edit.setPlainText(text)
         if self.note_edit.toPlainText() == text:
-            self.loaded_note = text  # saved
+            self.loaded_note = text  # also: saved here
 
 
 class FolderNoteDialog(_AsksBeforeLosingTheNote, QDialog):

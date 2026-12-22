@@ -2101,6 +2101,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.polygon_preview.hide()
         if mode_key == "line":
             self.start_line_profile_drawing()
+        else:
+            self.signals.drawing_started.emit()
 
     def drawing_mode(self) -> str | None:
         return self._draw_mode
@@ -2191,6 +2193,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             start, end = self.get_line_profile_points()
             return {"type": "line", "points": [list(start), list(end)]}
         if selection_type == "polygon" and self.polygon_roi is not None:
+            self.plot.vb.updateMatrix()  # as get_line_profile_points
             points = []
             for _, scene_position in self.polygon_roi.getSceneHandlePositions():
                 view_position = self.plot.vb.mapSceneToView(scene_position)
@@ -2347,6 +2350,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.line_roi.hide()
         self.line_profile_band.hide()
         self._hide_line_endpoint_labels()
+        self.signals.drawing_started.emit()
 
     def has_line_profile_roi(self) -> bool:
         return bool(self.line_roi.isVisible())
@@ -2650,6 +2654,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     def get_line_profile_points(self) -> tuple[tuple[float, float], tuple[float, float]]:
         if not (self.line_roi.isVisible() or self._line_profile_defined):
             raise ValueError("Line ROI is not visible")
+        # A view changed just now (Set scaling) moves its items later: the
+        # first positions read were those of before.
+        self.plot.vb.updateMatrix()
         handles = self.line_roi.getSceneHandlePositions()
         if len(handles) < 2:
             raise ValueError("Line ROI has insufficient handles")

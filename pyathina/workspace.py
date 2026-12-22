@@ -120,7 +120,6 @@ from pyathina.browser_items import (
     _set_time_cells,
     _set_type_icon,
     _timestamp_sort_value,
-    _TYPE_COLUMN,
 )
 from pyathina.browser_tree import DataBrowserTree
 from pyathina.import_list import ImportFileModel
@@ -1677,51 +1676,6 @@ class WorkspaceDock(QWidget):
         self._browser_items[item.item_id] = tree_item
         self._browser_nodes[("dataset", item.item_id)] = tree_item
         return tree_item
-
-    def move_dataset_node(
-        self,
-        item: ExperimentItem,
-        folder_id: str,
-        active_item_id: str | None,
-    ) -> bool:
-        tree_item = self._browser_items.get(item.item_id)
-        target_folder = self._browser_nodes.get(("folder", str(folder_id)))
-        if tree_item is None or target_folder is None:
-            return False
-
-        old_parent = tree_item.parent()
-        if old_parent is not target_folder:
-            if old_parent is not None:
-                old_parent.removeChild(tree_item)
-            target_folder.addChild(tree_item)
-
-        label = (
-            f"{item.name}  [active]"
-            if item.item_id == active_item_id
-            else item.name
-        )
-        with signals_blocked(self.data_tree):  # a new name is no renaming
-            tree_item.setText(0, label)
-            tree_item.setData(0, Qt.ItemDataRole.UserRole + 2, item.name)
-            tree_item.setText(
-                1,
-                _item_shape_text(item),
-            )
-            _set_size_cell(tree_item, item)
-            _set_time_cells(tree_item, item)
-            tree_item.setText(_TYPE_COLUMN, _item_type_text(item))
-            _set_type_icon(tree_item, _item_type_icon(item))
-            tree_item.setToolTip(
-                0,
-                _item_source_path(item) or "In-memory dataset",
-            )
-
-        self._show_folder_sizes()
-        target_folder.setExpanded(True)
-        self.reveal_item(tree_item)
-        self._update_preview()
-        self.data_tree.viewport().update()
-        return True
 
     def _show_folder_sizes(self) -> None:
         """Every folder row: the memory of all it holds."""

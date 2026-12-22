@@ -29,12 +29,23 @@ class NotesMixin:
             dialog.closed.connect(self._on_metadata_closed)
             dialog.note_saved.connect(self.save_dataset_note)
             self.metadata_windows[item.item_id] = dialog
+        else:
+            dialog.update_item(item)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
 
     def _on_metadata_closed(self, item_id: str) -> None:
         self.metadata_windows.pop(str(item_id), None)
+
+    def _sync_metadata_windows(self) -> None:
+        """Open metadata windows show their datasets as they are now: they
+        kept the axes, the operations and the note of when they were opened,
+        also when Show metadata was asked for again."""
+        for item_id, dialog in list(self.metadata_windows.items()):
+            item = self.experiment.get(item_id)
+            if item is not None and not sip.isdeleted(dialog):
+                dialog.update_item(item)
 
     def _say_dataset_gone(self, title: str) -> None:
         """A window that stayed open is to save for a dataset removed since."""

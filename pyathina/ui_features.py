@@ -375,6 +375,17 @@ def keys_wait(seconds: float = 0.7):
         app.setAttribute(own, before)
 
 
+def run_dialog(dialog: QDialog) -> bool:
+    """Run a dialog with exec(): whether it was accepted. For one that holds
+    data: it is deleted when its caller has returned, who may read it, or run
+    it again, until then. As a child of its window it stayed there, hidden,
+    with a stack or the whole experiment, until athina quit."""
+    try:
+        return dialog.exec() == QDialog.DialogCode.Accepted
+    finally:
+        dialog.deleteLater()
+
+
 def menu_text(name: str) -> str:
     """A name as the text of a menu entry: "&" shows as it is, instead of
     marking the next letter as the entry's mnemonic."""

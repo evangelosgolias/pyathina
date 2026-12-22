@@ -303,6 +303,8 @@ Drift correction
    round field of view, draw it inside the field: the field's edge stands
    still while the sample drifts under it, and pulls a correction on the
    whole image towards no shift. ``Auto drift`` sees to this itself.
+   Drift stops and says so when the box is ticked and the image shows no
+   rectangle (a line drawn since takes it away).
 
 ``Cumulative``
    Estimates drift frame-to-frame and composes transforms back to the

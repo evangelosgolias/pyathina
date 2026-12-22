@@ -1389,6 +1389,12 @@ class AlignmentMixin:
                 "An alignment job is already running.",
             )
             return
+        if self.processing.chk_alignment_roi.isChecked() and not context[1].viewer.has_roi():
+            QMessageBox.warning(
+                self, "Drift correction",
+                "Use ROI is ticked, but the image shows no rectangular ROI: draw one, or untick Use ROI.",
+            )
+            return
         # From here on: events are handled while it starts, and a second
         # click on Auto drift started another run inside the first.
         self._alignment_running = True
@@ -1406,7 +1412,7 @@ class AlignmentMixin:
     def _start_alignment(self, item, display, *, auto_roi: bool) -> bool:
         """Start drift correction of ``item``, shown in ``display``; False
         when it does not start (a message said why)."""
-        if not auto_roi and self.processing.chk_alignment_roi.isChecked() and display.viewer.has_roi():
+        if not auto_roi and self.processing.chk_alignment_roi.isChecked():
             _x, _y, width, height = item.stack.physical_roi_to_pixel(display.viewer.get_roi_bounds())
             if width == 0 or height == 0:
                 # The whole image was used instead, without saying so.

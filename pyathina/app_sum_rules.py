@@ -310,9 +310,7 @@ class SumRulesMixin:
                     raise ValueError("The area holds no pixels.")
                 if tuple(mask.shape) != shape:
                     raise ValueError("The area does not fit the images of w1 and w2.")
-                geometry, _bounds = self._selection_metadata(
-                    owner, display, selection_type, selection, mask
-                )
+                geometry, _bounds = self._selection_metadata(owner, selection, mask)
                 count = int(np.count_nonzero(mask))
                 region_text = f"{selection_type.capitalize()} in {owner.name}: {count} px"
             else:

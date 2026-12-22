@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.band_sharpen import METHODS, sharpen_stack
 from pyathina.band_sharpen_dialog import SUFFIX, SharpenDialog
@@ -15,6 +15,7 @@ from pyathina.k_conversion import ENERGY_KINDS, convert
 from pyathina.k_conversion_dialog import KConversionDialog
 from pyathina.models import ImageStack
 from pyathina.stack_display import StackDisplayWindow
+from pyathina.ui_features import run_dialog
 
 logger = logging.getLogger("pyathina")
 
@@ -43,7 +44,7 @@ class BandToolsMixin:
         # Of complex data the result is named after the part too.
         dialog.stack.name = item.name if part is None else f"{item.name}_{part.suffix()}"
         dialog._changed()
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         settings = dialog.settings()
         method, axes = settings["method"], tuple(settings["axes"])
@@ -136,7 +137,7 @@ class BandToolsMixin:
         dialog = KConversionDialog(item.stack, self)
         dialog.stack.name = item.name
         dialog._changed()
-        while dialog.exec() == QDialog.DialogCode.Accepted:
+        while run_dialog(dialog):
             settings = dialog.settings()
             QApplication.setOverrideCursor(wait_cursor())
             try:

@@ -330,7 +330,9 @@ class SpacesMixin:
 
     def _register_space_window(self, window) -> None:
         """A window the user opens joins the selected space, with the Spaces
-        panel open or not, so no new window is left without a space.
+        panel open or not, so no new window is left without a space; while
+        the orphans are shown it is one of them (given to a space that is not
+        shown, it was gone when the experiment was opened again).
 
         A window that belonged to another space moves to the selected one
         (it is on screen now; that space is hidden), and a pinned window
@@ -347,13 +349,17 @@ class SpacesMixin:
         self._spaces_known_windows.add(window)
         state = self._workplace_spaces_state()
         active_name = state["spaces"][state["active_index"]]["name"]
+        orphans = state["mode"] == "orphans"
         previous = state["assignments"].get(key)
-        if previous not in {active_name, PINNED_SPACE_TAG}:
-            state["assignments"][key] = active_name
+        if previous not in {None if orphans else active_name, PINNED_SPACE_TAG}:
+            if orphans:
+                state["assignments"].pop(key)
+            else:
+                state["assignments"][key] = active_name
             if previous and any(space["name"] == previous for space in state["spaces"]):
                 self.notify(
-                    f"Moved {window.windowTitle()} from space "
-                    f"\u201c{previous}\u201d to \u201c{active_name}\u201d.",
+                    f"Moved {window.windowTitle()} from space \u201c{previous}\u201d to "
+                    + ("the orphans." if orphans else f"\u201c{active_name}\u201d."),
                     6000,
                 )
         self._schedule_spaces_orphan_update()
@@ -471,6 +477,8 @@ class SpacesMixin:
             except RuntimeError:
                 self._spaces_last_window = None
                 self.spaces_panel.set_top_window(None)
+        else:
+            self.spaces_panel.set_top_window(None)  # it was closed
 
     def _unique_space_name(self, proposed: str, ignore_index=None) -> bool:
         name = str(proposed).strip()
@@ -632,6 +640,7 @@ class SpacesMixin:
         state = self._workplace_spaces_state()
         mode = state["mode"]
         active_name = state["spaces"][state["active_index"]]["name"]
+        shown_again = set()  # the images of the profiles that come back
         for key, window in self._space_window_entries():
             if key in SPACE_UTILITY_WINDOW_KEYS:
                 continue
@@ -683,13 +692,32 @@ class SpacesMixin:
                     window.isVisible()
                     or getattr(window, "_hidden_by_spaces_view", False)
                 )
+                if visible and not window.isVisible() and self._space_key_is_profile_like(key):
+                    shown_again.add(self._profile_window_source_id(window))
+                self._spaces_view_shows = window  # not opened by the user
                 window.setVisible(visible)
                 setattr(window, "_hidden_by_spaces_view", hidden_by_view)
                 if visible and self._space_key_is_profile_like(key):
                     setattr(window, "_hidden_by_workplace_space", False)
             except RuntimeError:
                 continue
+            finally:
+                self._spaces_view_shows = None
+        shown_again.discard("")
+        if shown_again:  # not plotted while hidden: the data may have changed
+            self._replot_live_profiles(shown_again)
         self._update_spaces_orphan_indicator()
+
+    @property
+    def _spaces_last_window(self):
+        """The window that was in front last, held weakly: an image that was
+        closed stayed in memory with its data until another came to the
+        front."""
+        return None if self._spaces_last is None else self._spaces_last()
+
+    @_spaces_last_window.setter
+    def _spaces_last_window(self, window) -> None:
+        self._spaces_last = None if window is None else weakref.ref(window)
 
     def _init_spaces(self) -> None:
         """The Spaces panel; no window seen yet."""
@@ -698,4 +726,5 @@ class SpacesMixin:
         # Windows Spaces has already seen (weak: closed windows drop out, and
         # a new window can never be mistaken for an old one).
         self._spaces_known_windows: weakref.WeakSet = weakref.WeakSet()
+        self._spaces_view_shows = None  # the window a view shows or hides now
         self._spaces_orphan_update_pending = False

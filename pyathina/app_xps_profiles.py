@@ -1220,7 +1220,10 @@ class XPSProfilesMixin:
             if show_errors:
                 self.launch_xps_profile()
             return
-        if not self._has_profile_line(display, follows=source_display is not None and not show_errors):
+        line = self._profile_line(
+            display, window, item, follows=source_display is not None and not show_errors
+        )
+        if line is None:
             if show_errors:
                 self._arm_profile_drawing(
                     display,
@@ -1246,6 +1249,7 @@ class XPSProfilesMixin:
                 display,
                 width_px=width,
                 scale=scale,
+                line=line,
             )
             energy, mode, scale = self._xps_display_axis(
                 window,

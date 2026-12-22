@@ -10,7 +10,7 @@ import numpy as np
 from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
 from pyathina import chunks as chunk_ops
-from pyathina.analysis import mask_pixel_bounds, rectangular_roi_metadata, source_metadata
+from pyathina.analysis import source_metadata
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import ExperimentItem
 from pyathina.image_frame import image_frame_record
@@ -248,13 +248,14 @@ class ChunksMixin:
         self.statusBar().showMessage(f"{title} of {item.name} as {saved.name}{angles}.")
 
     def _selection_region(
-        self, item: ExperimentItem, display, title: str, *, quiet: bool = False, off_image: bool = False
+        self, item: ExperimentItem, display, title: str, *, quiet: bool = False, window=None
     ):
-        """(mask, geometry metadata, physical bounds) of the image window's
-        selection, or None (with a message unless ``quiet``); of one without
-        pixels only where ``off_image`` allows it."""
-        selection_type = display.viewer.active_selection_type()
-        if selection_type not in {"point", "rectangle", "circle", "ellipse", "polygon"}:
+        """(mask, geometry, its metadata, physical bounds) of the image
+        window's selection, or None (with a message unless ``quiet``).
+        ``window``: an open profile that follows the image; its own area
+        does where the image shows none, also one without pixels."""
+        geometry, mask = self._profile_area(display, window, item)
+        if geometry is None:
             if not quiet:
                 QMessageBox.information(
                     self,
@@ -262,37 +263,11 @@ class ChunksMixin:
                     "Draw a region (or a point) in the image window first.",
                 )
             return None
-        geometry = display.viewer.selection_geometry()
-        mask = display.viewer.selection_mask()
-        if geometry is None or not (np.any(mask) or off_image):
+        if not (np.any(mask) or window is not None):
             if not quiet:
                 QMessageBox.information(self, title, "The selection contains no pixels.")
             return None
-        if selection_type == "rectangle":
-            roi_phys = display.viewer.get_roi_bounds()
-            roi_px = mask_pixel_bounds(mask) or item.stack.physical_roi_to_pixel(roi_phys)
-            geometry_metadata = rectangular_roi_metadata(item, roi_phys, roi_px)
-        else:
-            if "bounds" in geometry:
-                roi_phys = tuple(float(v) for v in geometry["bounds"])
-            elif "point" in geometry:
-                x, y = geometry["point"]
-                roi_phys = (float(x), float(y), 0.0, 0.0)
-            else:
-                vertices = np.asarray(geometry["points"], dtype=float)
-                x0, y0 = np.min(vertices, axis=0)
-                x1, y1 = np.max(vertices, axis=0)
-                roi_phys = (float(x0), float(y0), float(x1 - x0), float(y1 - y0))
-            geometry_metadata = {
-                **geometry,
-                "coordinate_space": "physical",
-                "pixel_count": int(np.count_nonzero(mask)),
-                "axis_units": {
-                    "x": item.stack.axis_units("x"),
-                    "y": item.stack.axis_units("y"),
-                },
-            }
-        return mask, geometry_metadata, roi_phys
+        return mask, geometry, *self._selection_metadata(item, geometry, mask)
 
     def make_active_tz_map(self) -> None:
         """4D data processing ▸ t–z map: the region's mean (or sum) for every
@@ -304,7 +279,7 @@ class ChunksMixin:
         region = self._selection_region(item, display, "t–z map")
         if region is None:
             return
-        mask, geometry_metadata, _roi = region
+        mask, _geometry, geometry_metadata, _roi = region
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
         QApplication.setOverrideCursor(wait_cursor())
         # Complex data: of the part the window shows (the name says which).

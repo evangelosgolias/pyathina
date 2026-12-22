@@ -532,6 +532,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     ) -> tuple[tuple[float, float], tuple[float, float]]:
         if not self.line_roi.isVisible():
             raise ValueError("Line ROI is not visible")
+        self.plot.vb.updateMatrix()  # as the image windows' viewer
         handles = self.line_roi.getSceneHandlePositions()
         if len(handles) < 2:
             raise ValueError("Line ROI has insufficient handles")

@@ -236,15 +236,9 @@ class DataBrowserMixin:
         }
         if item.name != previous_name:
             self._show_new_name(item)
-        if not self.workspace.move_dataset_node(
-            item,
-            folder.folder_id,
-            self.active_window_id,
-        ):
-            self._refresh_browser(select_id=item.item_id)
-        else:
-            self._refresh_dataset_lists()
-        self._schedule_modified_marker()
+        # As for several: when only the row moved, the sets of spectra kept
+        # one dragged out of their folder, and Apply to all took it.
+        self._refresh_browser(select_id=item.item_id)
         rename_text = (
             f" and renamed it to {item.name}"
             if item.name != previous_name

@@ -815,8 +815,6 @@ class WorkspaceTests(MainWindowTestCase):
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 8, 9)), name="scan")
         )
-        original_parent = self.window.workspace._browser_items[item_id].parent()
-
         self.window.workspace.move_item_requested.emit(
             item_id,
             folder.folder_id,
@@ -831,6 +829,7 @@ class WorkspaceTests(MainWindowTestCase):
         )
         self.assertTrue(tree_item.parent().isExpanded())
         self.assertIs(self.window.workspace.data_tree.currentItem(), tree_item)
+        original_parent = self.window.workspace._browser_nodes[("folder", "root")]
         self.assertNotIn(
             item_id,
             [
@@ -1611,6 +1610,8 @@ class WorkspaceTests(MainWindowTestCase):
         self.assertTrue(root.toolTip(2).startswith("2 datasets"))
         # A move changes both folders at once.
         self.window.move_experiment_item(big, "root")
+        root = workspace._browser_nodes[("folder", "root")]
+        scans = workspace._browser_nodes[("folder", folder.folder_id)]
         self.assertEqual(scans.text(2), "")
         self.assertEqual(root.text(2), "26 MB")
         backup = self.window.experiment.create_backup(small)
@@ -1853,18 +1854,18 @@ class WorkspaceTests(MainWindowTestCase):
             ImageStack(np.zeros((2, 8, 9)), name="traveller")
         )
 
+        def rows():
+            nodes = self.window.workspace._browser_nodes
+            return nodes[("folder", first.folder_id)], nodes[("folder", second.folder_id)]
+
         self.window.move_experiment_item(item_id, first.folder_id)
-        first_tree = self.window.workspace._browser_nodes[
-            ("folder", first.folder_id)
-        ]
-        second_tree = self.window.workspace._browser_nodes[
-            ("folder", second.folder_id)
-        ]
+        first_tree, second_tree = rows()
         self.assertEqual(first_tree.childCount(), 1)
         self.assertEqual(second_tree.childCount(), 0)
 
         self.window.move_experiment_item(item_id, second.folder_id)
 
+        first_tree, second_tree = rows()
         self.assertEqual(first_tree.childCount(), 0)
         self.assertEqual(second_tree.childCount(), 1)
         self.assertEqual(

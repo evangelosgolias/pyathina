@@ -37,6 +37,7 @@ from pyathina.image_operations import (
 )
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import DomainSegmentationDialog, XMCDSourceDialog
+from pyathina.ui_features import run_dialog
 from pyathina.window_placement import place_beside
 from pyathina.xmcd import (
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
@@ -301,7 +302,7 @@ class XMCDMixin:
         dialog = DomainPolarDialog(
             items, selected_ids[:2], self, names=self.experiment.list_names(items)
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         settings = dialog.settings()
         angle_item = self.experiment.get(settings["angle_item_id"])
@@ -667,6 +668,7 @@ class XMCDMixin:
         window.roi_changed.connect(self._on_display_roi_changed)
         window.line_roi_changed.connect(self._on_display_line_changed)
         window.line_roi_finished.connect(self._on_display_line_finished)
+        window.signals.drawing_started.connect(lambda: self._sync_roi_ticks(window.item_id))
         window.result_recalculated.connect(
             self._on_interactive_xmcd_recalculated
         )
@@ -695,7 +697,7 @@ class XMCDMixin:
         dialog = ImageCalculationDialog(
             selected[0], selected[1], self, names=self.experiment.list_names(selected)
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         w1_id, w2_id = dialog.source_ids()
         if w1_id == w2_id:
@@ -806,6 +808,7 @@ class XMCDMixin:
         window.roi_changed.connect(self._on_display_roi_changed)
         window.line_roi_changed.connect(self._on_display_line_changed)
         window.line_roi_finished.connect(self._on_display_line_finished)
+        window.signals.drawing_started.connect(lambda: self._sync_roi_ticks(window.item_id))
         window.result_recalculated.connect(
             self._on_interactive_xmcd_recalculated
         )
