@@ -1879,7 +1879,8 @@ class BaselineSubtractionWindow(QMainWindow):
         self._nodes[index, :] = [
             from_view(position.x(), self._log[0]), from_view(position.y(), self._log[1])
         ]
-        self._nodes_by_hand = True
+        if self._current_mode() == "nodes":  # not the one to three of Manual
+            self._nodes_by_hand = True
         self._added_nodes = [
             tuple(self._nodes[index]) if node == before else node for node in self._added_nodes
         ]

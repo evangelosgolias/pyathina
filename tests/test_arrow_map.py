@@ -726,6 +726,26 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertEqual(self.display.arrow_count, 0)
         self.assertIsNone(self.display.arrow_map_settings)
 
+    def test_undo_after_a_number_typed_just_before_the_copy(self) -> None:
+        # On the Mac the button does not take the focus: Undo took back the
+        # typing, never the copy.
+        layer = self.display.viewer.drawing_layer
+        dialog = self.open()
+        dialog.btn_copy.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        dialog.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(dialog))
+        self.app.processEvents()
+        dialog.spin_block.setFocus()
+        self.assertIs(QApplication.focusWidget(), dialog.spin_block)
+        dialog.spin_block.selectAll()
+        QTest.keyClicks(dialog.spin_block, "8")
+        QTest.mouseClick(dialog.btn_copy, Qt.MouseButton.LeftButton)
+        self.assertGreater(len(layer.records()), 0)
+        with patch.object(self.window, "_front_window", return_value=dialog):
+            self.window.edit_undo()
+        self.assertEqual(len(layer.records()), 0)
+        self.assertEqual(dialog.spin_block.value(), 8)
+
     def test_undo_takes_the_copied_arrows_back(self) -> None:
         # Edit > Undo and ⌘Z did it only with the drawing tools open: they
         # did nothing, or took back a zoom made before.

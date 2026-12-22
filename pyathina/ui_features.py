@@ -472,7 +472,8 @@ class CompactDoubleSpinBox(QDoubleSpinBox):
             text = text[len(self.prefix()):]
         if self.suffix() and text.endswith(self.suffix()):
             text = text[:-len(self.suffix())]
-        return text.strip()
+        # Without spaces: of 12 000 only the 12 was taken.
+        return "".join(text.split())
 
     def validate(self, text: str, position: int):
         validator = QDoubleValidator(self.minimum(), self.maximum(), self.decimals())

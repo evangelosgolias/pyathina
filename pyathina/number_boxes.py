@@ -9,9 +9,12 @@ take what is typed:
   The boxes all use the point, whatever the computer's own number format: the
   comma of the thousands made 3,67 into 367, and on a Swedish or German
   computer the point made 3.67 into 367.
+* An exponent can be typed: a plain box refused the "e", and 2e-5 became 25.
 """
 
 from __future__ import annotations
+
+import re
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QLocale, QObject
@@ -41,8 +44,13 @@ def take_typed(pressed: QWidget | None = None) -> None:
     box.interpretText()
 
 
+# "2e" or "2e-", on the way to 2e-5.
+_EXPONENT_BEGUN = re.compile(r"[+-]?(\d+[.,]?\d*|[.,]\d+)[eE][+-]?")
+
+
 class _CommaValidator(QValidator):
-    """A box's own validator, given a point for a comma."""
+    """A box's own validator, given a point for a comma, that lets an
+    exponent be begun."""
 
     def __init__(self, box: QDoubleSpinBox, edit: QLineEdit) -> None:
         super().__init__(box)
@@ -53,7 +61,10 @@ class _CommaValidator(QValidator):
         number = text.removeprefix(box.prefix()).removesuffix(box.suffix())
         if number.count(",") == 1 and "." not in number:
             text = text.replace(number, number.replace(",", "."))
-        return self._own.validate(text, position)
+        result = self._own.validate(text, position)
+        if result[0] == QValidator.State.Invalid and _EXPONENT_BEGUN.fullmatch(number.strip()):
+            return QValidator.State.Intermediate, text, position
+        return result
 
     def fixup(self, text: str) -> str:
         return self._own.fixup(text)

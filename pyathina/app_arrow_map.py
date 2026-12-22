@@ -820,6 +820,11 @@ class ArrowMapMixin:
         window.clear_arrow_map()
         dialog = self._arrow_map_dialog_for(window)
         if dialog is not None:
+            focus = dialog.focusWidget()
+            if focus is not None:
+                # On the Mac the button does not take the focus: Undo took
+                # back the typing in a number box, never the copy.
+                focus.clearFocus()
             dialog.show_message(
                 f"{arrows.count} arrows are now drawing objects (Edit > Undo takes "
                 "them back); change a setting to draw an arrow map again."

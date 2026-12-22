@@ -126,6 +126,10 @@ class BaselineTests(unittest.TestCase):
         values, details = self.saved(window)
         self.assertEqual(details["nodes"], [[0.0, 20.0], [100.0, 30.0]])
         np.testing.assert_allclose(values, -15.0, atol=1e-12)  # 5 + 0.1 x - (20 + 0.1 x)
+        # They are not nodes placed on the Nodes tab, which would stay there.
+        window.mode_tabs.setCurrentIndex(2)
+        window.chk_subrange.setChecked(True)
+        self.assertEqual(window._nodes.shape[0], 8)
 
     def test_clicks_change_the_nodes_on_their_tab_only(self) -> None:
         x = np.linspace(0.0, 100.0, 201)

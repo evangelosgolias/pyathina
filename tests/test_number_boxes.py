@@ -36,7 +36,7 @@ from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.sum_rules import SUM_RULES_METADATA_KEY
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.toolbar import ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.ui_features import CompactDoubleSpinBox, ExactDoubleSpinBox
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
@@ -128,6 +128,30 @@ class BoxTests(_Case):
         self.plain.interpretText()
         self.assertEqual(self.plain.value(), 1234.5)
 
+    def test_an_exponent_can_be_typed_in_every_box(self) -> None:
+        # The plain box refused the "e": 2e-5 became 25.
+        self.plain.setDecimals(6)
+        self.plain.setSuffix(" µm")
+        for box in (self.plain, self.compact):
+            for text, value in (("2e-5", 2e-5), ("-1,5E+2", -150.0), ("3e", 0.25), ("x4", 4.0)):
+                with self.subTest(box=type(box).__name__, text=text):
+                    box.setValue(0.25)
+                    self.type_into(box, text)
+                    box.interpretText()
+                    self.assertEqual(box.value(), value)
+
+    def test_spaces_between_the_thousands(self) -> None:
+        # Only the 12 of 12 000 was taken.
+        threshold = ExactDoubleSpinBox(6)
+        self.window.layout().addWidget(threshold)
+        threshold.show()
+        for box in (self.plain, self.compact, threshold):
+            with self.subTest(box=type(box).__name__):
+                box.setRange(-1e6, 1e6)
+                self.type_into(box, "12 000")
+                box.interpretText()
+                self.assertEqual(box.value(), 12000.0)
+
     def test_every_box_uses_the_point(self) -> None:
         # Whatever the computer's number format: where that has a decimal
         # comma, 3.67 became 367.
@@ -164,7 +188,7 @@ class QtMadeBoxTests(_Case):
     def test_a_comma_and_no_error(self) -> None:
         errors = []
         with patch.object(sys, "excepthook", lambda *error: errors.append(error[1])):
-            for text, value in (("3,67", 3.67), ("3.67", 3.67), ("0,5", 0.5), ("1,234,5", 1.2345), ("12", 12.0)):
+            for text, value in (("3,67", 3.67), ("3.67", 3.67), ("0,5", 0.5), ("1,234,5", 1.2345), ("12", 12.0), ("5e-1", 0.5)):
                 with self.subTest(text=text):
                     self.assertEqual(
                         self.typed(lambda: drawing.ask_scale_bar_length(None, 1.0, "µm"), text), value
