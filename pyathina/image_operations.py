@@ -23,6 +23,7 @@ from pyathina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
 )
+from pyathina.formatting import same_unit
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
 from pyathina.console_lines import step_moves_nothing
@@ -1921,7 +1922,7 @@ def _validate_lateral_compatibility(
             "as the active stack."
         )
     for axis in ("x", "y"):
-        if target.axis_units(axis) != addition.axis_units(axis):
+        if not same_unit(target.axis_units(axis), addition.axis_units(axis)):
             raise ValueError(
                 f"Inserted datasets must have the stack's {axis}-axis units "
                 f"('{target.axis_units(axis)}', not '{addition.axis_units(axis)}')."

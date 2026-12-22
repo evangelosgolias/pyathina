@@ -100,6 +100,16 @@ def no_unit(unit: str) -> bool:
     return str(unit or "").strip().casefold() in {"", "index"}
 
 
+def same_unit(unit: str, other: str) -> bool:
+    """Two spellings of one unit (the two characters µ, um; deg and °). An
+    axis without a unit is in pixels."""
+    if no_unit(unit) and no_unit(other):
+        return True
+    unit, other = ("px" if no_unit(text) else text for text in (unit, other))
+    factor = in_units(1.0, unit, other)
+    return factor is not None and float(factor) == 1.0
+
+
 def one_unit_missing(unit: str, wanted: str) -> bool:
     """One of two axes has a unit, the other none (spectra from text files
     often have none): their numbers are taken as they are, and it is said."""

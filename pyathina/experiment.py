@@ -13,6 +13,7 @@ from uuid import uuid4
 import numpy as np
 import xarray as xr
 
+from pyathina.formatting import same_unit
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
 
@@ -860,7 +861,7 @@ class Experiment:
                 )
             for axis in ("x", "y"):
                 # As Insert into stack: the layers take the first image's axes.
-                if item.stack.axis_units(axis) != first.stack.axis_units(axis):
+                if not same_unit(item.stack.axis_units(axis), first.stack.axis_units(axis)):
                     raise ValueError(
                         f"All selected datasets must have the same {axis}-axis units: "
                         f"'{first.name}' is in '{first.stack.axis_units(axis)}', "

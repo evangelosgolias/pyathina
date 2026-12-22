@@ -17,6 +17,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina import complex_data
+from pyathina.formatting import same_unit
 from pyathina.image_operations import CHUNKS_METADATA_KEY, angle_period, mean_direction
 from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value
 
@@ -147,7 +148,7 @@ def combine_stacks(
             units, other = first.axis_units(axis), stack.axis_units(axis)
             if axis == "z" and {units, other} & {"", "index"}:
                 continue  # layers that are only numbered pair by number
-            if units != other:
+            if not same_unit(units, other):
                 raise ValueError(
                     f"All selected datasets must have the same {axis}-axis units: "
                     f"'{first.name}' is in '{units}', '{stack.name}' in '{other}'."
