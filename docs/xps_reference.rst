@@ -178,8 +178,27 @@ shown as given.
 Auger data
 ----------
 
-ATH and LG4X Auger relative sensitivity factors are consistent to floating
-point precision. Auger kinetic energies need an explicit transition-family
-mapping before they should be judged as discrepant: LG4X often uses family
-labels such as ``KLL``, ``LMM``, and ``MNN``, while ATH stores resolved
-transitions such as ``KL23L23`` and ``L23M23M23``.
+Auger lines are XPS values: the kinetic energy of the peak (not of a
+derivative spectrum), relative to the Fermi level, as NIST SRD 20 gives
+them. On the binding-energy scale a line lies at hν − KE, whatever the
+spectrometer's work function; in KE mode at KE − φ, the kinetic energy the
+analyser measures, as the core levels. Lines whose first core hole lies
+above the photon energy are not shown (Al KLL with Al Kα: Al 1s is at
+1559.6 eV).
+
+The energies are NIST's recommended values for the elements (C. J. Powell,
+*J. Electron Spectrosc. Relat. Phenom.* 182, 11 (2010); M. P. Seah 1998 for
+Cu, Ag and Au), and NIST records of compounds where the element is seen so
+(O KLL 512.0 eV of metal oxides, F KLL 655.5 eV of fluorides, N KVV 379.2 eV
+of BN); Na KLL is Thermo Fisher's 989.6 eV of sodium compounds. Ag, In, Sn
+and Sb have both M4N45N45 and M5N45N45. Auger lines move with the chemical
+state by several eV (Cu 918.7 metal, 916.6 Cu\ :sub:`2`\ O; Zn 992.4 metal,
+988.5 ZnO).
+
+Before, the table held LG4X's electron-beam AES energies (Mroczkowski and
+Lichtman 1985: derivative spectra, vacuum level) and placed a line at
+hν − KE − φ: Cu LMM at 562.1 eV for 567.9. Lines without a measured XPS
+value keep those energies and are marked **(AES)**: they are a few eV
+(up to about 10) from where XPS finds them. Open-source XPS programs were
+compared (LG4X, KherveFitting, xpl, XPS-Explorer): most copy one of a few
+tables without saying which; only NIST's values are used here.

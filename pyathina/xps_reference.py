@@ -398,6 +398,265 @@ def spin_orbit_splitting(element: str, orbital: str) -> SpinOrbitSplitting | Non
     return SPIN_ORBIT_SPLITTINGS.get((element, orbital))
 
 
+@dataclass(frozen=True)
+class AugerLine:
+    """An Auger line as XPS measures it: the kinetic energy of the N(E)
+    peak, relative to the Fermi level (on the binding-energy scale it lies
+    at hν − KE)."""
+
+    transition: str
+    kinetic_energy_ev: float
+    state: str
+    url: str
+
+    @property
+    def source_key(self) -> str:
+        return "thermo_xps" if "thermofisher" in self.url else "nist_srd20"
+
+
+AUGER_XPS_LINES: Mapping[tuple[str, str], tuple[AugerLine, ...]] = {
+    ("Li", "KLL"): (
+        AugerLine("KVV", 52.9, "Li metal", "https://srdata.nist.gov/xps/SpectralByElm/Li"),
+    ),
+    ("Be", "KLL"): (
+        AugerLine("KVV", 102.5, "Be metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("B", "KLL"): (
+        AugerLine("KVV", 176.6, "B element", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("C", "KLL"): (
+        AugerLine("KVV", 266.8, "C element (graphite)", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("N", "KLL"): (
+        AugerLine("KVV", 379.2, "BN", "https://srdata.nist.gov/xps/SpectralByElm/N"),
+    ),
+    ("O", "KLL"): (
+        AugerLine("KL23L23", 512.0, "metal oxides (Cr2O3 512.0, Fe2O3 512.4)", "https://srdata.nist.gov/Xps/XPSSummaryPage/32603"),
+    ),
+    ("F", "KLL"): (
+        AugerLine("KL23L23(1D)", 655.5, "metal fluorides (CaF2 655.4, MgF2 654.4, NiF2 655.4-655.6, MnF2 655.5)", "https://srdata.nist.gov/xps/SpectralByElm/F"),
+    ),
+    ("Ne", "KLL"): (
+        AugerLine("KL23L23(1D)", 818.0, "Ne (implanted/solid)", "https://srdata.nist.gov/xps/SpectralByElm/Ne"),
+    ),
+    ("Na", "KLL"): (
+        AugerLine("KL23L23(1D)", 989.6, "Na compounds", "https://www.thermofisher.com/us/en/home/materials-science/learning-center/periodic-table/alkali-metal/sodium.html"),
+    ),
+    ("Mg", "KLL"): (
+        AugerLine("KL23L23(1D)", 1185.2, "Mg metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Al", "KLL"): (
+        AugerLine("KL23L23(1D)", 1393.09, "Al metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Al", "LMM"): (
+        AugerLine("L23VV", 67.2, "Al metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Si", "KLL"): (
+        AugerLine("KL23L23(1D)", 1615.5, "Si element", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Si", "LMM"): (
+        AugerLine("L23VV", 92.9, "Si element", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("P", "KLL"): (
+        AugerLine("KL23L23(1D)", 1857.2, "P element", "https://srdata.nist.gov/xps/SpectralByElm/P"),
+    ),
+    ("S", "KLL"): (
+        AugerLine("KL23L23(1D)", 2116.1, "S element", "https://srdata.nist.gov/xps/SpectralByElm/S"),
+    ),
+    ("Ar", "LMM"): (
+        AugerLine("L3M23M23", 212.8, "Ar implanted", "https://srdata.nist.gov/xps/SpectralByElm/Ar"),
+    ),
+    ("Sc", "LMM"): (
+        AugerLine("L23M23M23", 337.1, "Sc metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Ti", "LMM"): (
+        AugerLine("L23M23V", 418.9, "Ti metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("V", "LMM"): (
+        AugerLine("L23M23V", 471.8, "V metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Cr", "LMM"): (
+        AugerLine("L23M23V", 527.3, "Cr metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Mn", "LMM"): (
+        AugerLine("L23M23V", 586.2, "Mn metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Fe", "LMM"): (
+        AugerLine("L3VV", 702.7, "Fe metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Co", "LMM"): (
+        AugerLine("L3VV", 773.4, "Co metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Co", "MNN"): (
+        AugerLine("M23VV", 53.6, "Co metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Ni", "LMM"): (
+        AugerLine("L3VV", 846.1, "Ni metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Ni", "MNN"): (
+        AugerLine("M23VV", 59.7, "Ni metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Cu", "LMM"): (
+        AugerLine("L3M45M45(1G)", 918.69, "Cu metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Cu", "MNN"): (
+        AugerLine("M23VV", 62.37, "Cu metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Zn", "LMM"): (
+        AugerLine("L3M45M45(1G)", 992.4, "Zn metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Zn", "MNN"): (
+        AugerLine("M23VV", 59.9, "Zn metal", "https://srdata.nist.gov/XPS/Recommend"),
+    ),
+    ("Ga", "LMM"): (
+        AugerLine("L3M45M45(1G)", 1067.9, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-78"),
+    ),
+    ("Ga", "MNN"): (
+        AugerLine("M23VV", 56.1, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-79"),
+    ),
+    ("Ge", "LMM"): (
+        AugerLine("L3M45M45(1G)", 1145.5, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-80"),
+    ),
+    ("As", "LMM"): (
+        AugerLine("L3M45M45(1G)", 1224.8, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-81"),
+    ),
+    ("Se", "LMM"): (
+        AugerLine("L3M45M45(1G)", 1306.7, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-82"),
+    ),
+    ("Y", "LMM"): (
+        AugerLine("L3M45M45(1G)", 1733.6, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-83"),
+    ),
+    ("Y", "MNN"): (
+        AugerLine("M45N23V", 130.6, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-84"),
+    ),
+    ("Zr", "LMM"): (
+        AugerLine("L3M45M45(1G)", 1837.1, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-85"),
+    ),
+    ("Zr", "MNN"): (
+        AugerLine("M45N23V", 148.8, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-86"),
+    ),
+    ("Nb", "LMM"): (
+        AugerLine("L3M45M45(1G)", 1937.1, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-87"),
+    ),
+    ("Nb", "MNN"): (
+        AugerLine("M45N23V", 167.7, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-88"),
+    ),
+    ("Mo", "LMM"): (
+        AugerLine("L3M45M45(1G)", 2037.1, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-89"),
+    ),
+    ("Mo", "MNN"): (
+        AugerLine("M45N23V", 187.1, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-90"),
+    ),
+    ("Ru", "MNN"): (
+        AugerLine("M45N45N45", 274.3, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-91"),
+    ),
+    ("Rh", "MNN"): (
+        AugerLine("M45N45N45", 301.4, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-92"),
+    ),
+    ("Pd", "MNN"): (
+        AugerLine("M5N45N45(1G)", 327.4, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-93"),
+    ),
+    ("Ag", "MNN"): (
+        AugerLine("M4N45N45", 357.88, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-94"),
+        AugerLine("M5N45N45", 351.8, "Ag metal (records 351.6–351.9)", "https://srdata.nist.gov/xps/QueryByElmType/Ag/A"),
+    ),
+    ("Cd", "MNN"): (
+        AugerLine("M4N45N45", 383.6, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-95"),
+    ),
+    ("In", "MNN"): (
+        AugerLine("M4N45N45", 410.2, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-96"),
+        AugerLine("M5N45N45", 402.6, "In metal", "https://srdata.nist.gov/xps/QueryByElmType/In/A"),
+    ),
+    ("Sn", "MNN"): (
+        AugerLine("M4N45N45", 437.2, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-97"),
+        AugerLine("M5N45N45", 428.9, "Sn metal (records 428.85–429.0)", "https://srdata.nist.gov/xps/QueryByElmType/Sn/A"),
+    ),
+    ("Sb", "MNN"): (
+        AugerLine("M4N45N45", 464.0, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-98"),
+        AugerLine("M5N45N45", 455.1, "Sb metal", "https://srdata.nist.gov/xps/QueryByElmType/Sb/A"),
+    ),
+    ("Te", "MNN"): (
+        AugerLine("M4N45N45", 491.9, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-99"),
+    ),
+    ("Xe", "MNN"): (
+        AugerLine("M4N45N45", 545.0, "Xe in a solid (records 544.8, 545.2)", "https://srdata.nist.gov/xps/QueryByElmType/Xe/A"),
+    ),
+    ("Cs", "NOO"): (
+        AugerLine("N5O23O23", 46.3, "Cs metal (one record)", "https://srdata.nist.gov/xps/QueryByElmType/Cs/A"),
+    ),
+    ("Ba", "MNN"): (
+        AugerLine("M4N45N45", 601.9, "Ba metal (records 601.0-602.0)", "https://srdata.nist.gov/xps/QueryByElmType/Ba/A"),
+    ),
+    ("Nd", "MNN"): (
+        AugerLine("M45N45N45", 724.9, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-100"),
+    ),
+    ("Gd", "MNN"): (
+        AugerLine("M45N45N45", 883.5, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-101"),
+    ),
+    ("Gd", "NOO"): (
+        AugerLine("N45VV", 139.1, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-102"),
+    ),
+    ("Hf", "MNN"): (
+        AugerLine("M5N67N67", 1617.5, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-103"),
+    ),
+    ("Hf", "NOO"): (
+        AugerLine("N5N67N67", 170.0, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-104"),
+    ),
+    ("Ta", "MNN"): (
+        AugerLine("M5N67N67", 1674.8, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-105"),
+    ),
+    ("Ta", "NOO"): (
+        AugerLine("N5N67N67", 168.2, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-106"),
+    ),
+    ("W", "MNN"): (
+        AugerLine("M5N67N67", 1730.5, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-107"),
+    ),
+    ("W", "NOO"): (
+        AugerLine("N5N67N67", 166.5, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-108"),
+    ),
+    ("Re", "MNN"): (
+        AugerLine("M5N67N67", 1785.0, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-109"),
+    ),
+    ("Re", "NOO"): (
+        AugerLine("N5N67N67", 163.9, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-110"),
+    ),
+    ("Os", "NOO"): (
+        AugerLine("N4N67N67", 175.1, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-111"),
+    ),
+    ("Ir", "MNN"): (
+        AugerLine("M5N67N67", 1900.8, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-112"),
+    ),
+    ("Ir", "NOO"): (
+        AugerLine("N4N67N67", 172.2, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-113"),
+    ),
+    ("Pt", "MNN"): (
+        AugerLine("M5N67N67", 1961.8, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-114"),
+    ),
+    ("Pt", "NOO"): (
+        AugerLine("N4N67N67", 169.7, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-115"),
+    ),
+    ("Au", "MNN"): (
+        AugerLine("M5N67N67", 2015.8, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-116"),
+    ),
+    ("Hg", "MNN"): (
+        AugerLine("M4N67N67", 2159.8, "Hg (one record)", "https://srdata.nist.gov/xps/QueryByElmType/Hg/A"),
+    ),
+    ("Pb", "MNN"): (
+        AugerLine("M5N67N67", 2180.5, "Pb metal (one record)", "https://srdata.nist.gov/xps/QueryByElmType/Pb/A"),
+    ),
+    ("Bi", "MNN"): (
+        AugerLine("M5N67N67", 2229.3, "elemental solid (NIST recommended)", "https://srdata.nist.gov/xps/ElmRefPopup/R-119"),
+    ),
+}
+"""Auger energies measured by XPS (NIST SRD 20: Powell's recommended values
+for the elements, J. Electron Spectrosc. 182, 11 (2010), Seah 1998 for Cu,
+Ag and Au, and records of compounds where the element is seen so; Thermo
+Fisher for Na), by the family of the LG4X table they replace. The LG4X
+energies are electron-beam AES values (derivative spectra, vacuum level;
+Mroczkowski and Lichtman 1985), several eV from an XPS peak: those without
+a measured XPS value are kept, marked "(AES)"."""
+
+
 def core_level_override(element: str, orbital: str) -> CoreLevelOverride | None:
     """Return the audited online override for ``element``/``orbital`` if any."""
 
@@ -428,6 +687,8 @@ __all__ = [
     "ReferenceSource",
     "core_level_override",
     "resolve_core_level_energy",
+    "AUGER_XPS_LINES",
+    "AugerLine",
     "SPIN_ORBIT_SPLITTINGS",
     "SpinOrbitSplitting",
     "spin_orbit_splitting",

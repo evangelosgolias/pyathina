@@ -26,6 +26,13 @@ Fixed
   used for 61 doublets; Ga and As 3d are doublets now. The 2p levels of
   Sc to Cu and Ce 3d, whose splitting changes with the chemical state, start
   at the metal's (Ce: the oxides') value and are fitted.
+* **Auger lines in the photoemission database** were electron-beam AES
+  energies (derivative spectra, vacuum level) placed at hν − KE − φ on the
+  binding-energy scale: Cu LMM at 562.1 eV for 567.9, C KVV 9.7 eV off.
+  They are XPS energies of NIST (Fermi level, peak), at hν − KE; Ag, In, Sn
+  and Sb have both MNN lines. Lines the photons cannot excite (Al KLL with
+  Al Kα) are not shown. Lines without a measured XPS value are marked
+  "(AES)".
   Xe 4p is also at the value of a solid (139.7 eV, was 145.5).
 
 1.42.10 — 22 December 2026

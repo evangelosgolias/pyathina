@@ -83,14 +83,16 @@ class XPSDatabaseTests(unittest.TestCase):
             ),
             1197.9,
         )
-        self.assertAlmostEqual(auger.kinetic_energy_ev, 272.0)
+        # C KVV of graphite on the XPS (Fermi) scale, NIST SRD 20: on the
+        # binding-energy scale hν − KE, without the analyser's work function.
+        self.assertAlmostEqual(auger.kinetic_energy_ev, 266.8)
         self.assertAlmostEqual(
             auger.display_energy(
                 kinetic_mode=False,
                 photon_energy_ev=1486.6,
                 work_function_ev=4.5,
             ),
-            1210.1,
+            1219.8,
         )
 
     def test_photoionization_cross_sections_load_from_bundled_table(self) -> None:

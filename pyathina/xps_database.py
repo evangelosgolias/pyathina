@@ -6,12 +6,14 @@ from dataclasses import dataclass
 from importlib import import_module
 from importlib import resources
 from functools import lru_cache
+import re
 import struct
 from typing import Iterable
 
 import numpy as np
 
 from pyathina.xps_reference import (
+    AUGER_XPS_LINES,
     CORE_LEVEL_OVERRIDES,
     REFERENCE_SOURCES,
     resolve_core_level_energy,
@@ -34,6 +36,9 @@ class XPSLine:
     relative_sensitivity: float | None
     source_key: str
     note: str = ""
+    # Auger lines: the binding energy of the core hole that starts them (a
+    # photon of less energy cannot excite the line).
+    initial_binding_energy_ev: float | None = None
 
     def display_energy(
         self,
@@ -53,9 +58,17 @@ class XPSLine:
             return value if value >= 0.0 else None
         if self.kinetic_energy_ev is None:
             return None
+        if (
+            self.initial_binding_energy_ev is not None
+            and self.initial_binding_energy_ev > photon_energy_ev
+        ):
+            return None  # its core hole is beyond the photons
+        # XPS Auger energies are relative to the Fermi level: on the binding
+        # scale hν − KE; the analyser measures KE − φ, as for core levels.
         if kinetic_mode:
-            return self.kinetic_energy_ev
-        value = photon_energy_ev - self.kinetic_energy_ev - work_function_ev
+            value = self.kinetic_energy_ev - work_function_ev
+        else:
+            value = photon_energy_ev - self.kinetic_energy_ev
         return value if value >= 0.0 else None
 
     def photoionization_cross_section(
@@ -136,21 +149,44 @@ def load_xps_elements() -> tuple[XPSElement, ...]:
 
         auger_lines: list[XPSLine] = []
         aes = entry.get("aes", {})
+        core_energies = {line.transition: line.binding_energy_ev for line in core_lines}
         for transition, ke, rsf in zip(
             aes.get("trans", []),
             aes.get("ke", []),
             aes.get("rsf", []),
         ):
+            measured = AUGER_XPS_LINES.get((symbol, str(transition)))
+            if measured:
+                for line in measured:
+                    auger_lines.append(
+                        XPSLine(
+                            element=symbol,
+                            transition=line.transition,
+                            kind="auger",
+                            binding_energy_ev=None,
+                            kinetic_energy_ev=float(line.kinetic_energy_ev),
+                            relative_sensitivity=float(rsf),
+                            source_key=line.source_key,
+                            note=f"XPS, Fermi level: {line.state} ({line.url})",
+                            initial_binding_energy_ev=_initial_hole_energy(line.transition, core_energies),
+                        )
+                    )
+                continue
             auger_lines.append(
                 XPSLine(
                     element=symbol,
-                    transition=str(transition),
+                    transition=f"{transition} (AES)",
                     kind="auger",
                     binding_energy_ev=None,
                     kinetic_energy_ev=float(ke),
                     relative_sensitivity=float(rsf),
                     source_key=LG4X_SOURCE_KEY,
-                    note=_source_label(LG4X_SOURCE_KEY),
+                    note=(
+                        "Electron-beam AES energy (derivative spectrum, vacuum level; "
+                        "Mroczkowski and Lichtman 1985, via LG4X): approximate, a few eV "
+                        "from the XPS peak; no XPS value was found."
+                    ),
+                    initial_binding_energy_ev=_initial_hole_energy(str(transition), core_energies),
                 )
             )
 
@@ -372,3 +408,27 @@ __all__ = [
     "selected_xps_lines",
     "xps_element_map",
 ]
+
+
+_SUBSHELLS = {
+    "K": ("1s",),
+    "L": ("2s", "2p1/2", "2p3/2"),
+    "M": ("3s", "3p1/2", "3p3/2", "3d3/2", "3d5/2"),
+    "N": ("4s", "4p1/2", "4p3/2", "4d3/2", "4d5/2", "4f5/2", "4f7/2"),
+    "O": ("5s", "5p1/2", "5p3/2", "5d3/2", "5d5/2"),
+}
+
+
+def _initial_hole_energy(transition: str, core_energies: dict) -> float | None:
+    """The binding energy of the core hole an Auger transition starts from
+    ("L3M45M45" → 2p3/2; "M45N23V" → the lower of 3d3/2 and 3d5/2; "KLL" →
+    1s; "MNN" → the shell's lowest level), or None when the table lacks it."""
+    match = re.match(r"([KLMNO])(\d*)", str(transition).strip())
+    if match is None:
+        return None
+    shell = _SUBSHELLS[match.group(1)]
+    digits = match.group(2)
+    chosen = [shell[int(d) - 1] for d in digits if 0 < int(d) <= len(shell)] if digits else list(shell)
+    energies = [core_energies.get(level) for level in chosen]
+    energies = [float(value) for value in energies if value is not None]
+    return min(energies) if energies else None
