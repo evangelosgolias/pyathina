@@ -23,7 +23,7 @@ import h5py
 import numpy as np
 from PIL import Image
 from PyQt6.QtCore import QPoint, QTimer
-from PyQt6.QtWidgets import QProgressDialog
+from PyQt6.QtWidgets import QMessageBox, QProgressDialog
 
 from pyathina.experiment import Experiment
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
@@ -96,6 +96,39 @@ class CloudLoadingTests(MainWindowTestCase):
 
     def files(self) -> list[Path]:
         return sorted(self.folder.iterdir())
+
+    def test_quitting_asks_while_files_are_downloaded(self) -> None:
+        # athina quit without a word, and the files were not loaded.
+        window = self.window
+        np.save(self.folder / "image.npy", np.ones((3, 4)))
+        drive = CloudDrive(self, *self.files())
+        drive.hold()
+        self.addCleanup(drive.let_go)
+        window.import_dropped_files([str(self.folder / "image.npy")], "")
+        window._suppress_close_save_prompt = False
+        self.addCleanup(setattr, window, "_suppress_close_save_prompt", True)
+
+        def close() -> tuple[int, int]:
+            """Asked about the work still running, asked whether to save."""
+            with patch(
+                "PyQt6.QtWidgets.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Cancel,
+            ) as work, patch.object(
+                window, "_experiment_has_unsaved_changes", return_value=True
+            ), patch.object(
+                window, "_confirm_close_with_unsaved_changes", return_value=False
+            ) as save:
+                self.assertFalse(window.close())
+            if work.called:
+                self.assertIn("1 task(s) still running", work.call_args.args[2])
+            return work.call_count, save.call_count
+
+        self.assertEqual(close(), (1, 0))
+        self.start_anew()  # they were for the experiment before
+        self.assertEqual(close(), (0, 1))
+        drive.let_go()
+        self.finish()
+        self.assertEqual(self.names(), [])
 
     # ----------------------------------------------------- one dropped file
     def test_a_dropped_file_is_downloaded_before_it_is_read(self) -> None:

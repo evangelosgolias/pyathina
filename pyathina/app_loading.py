@@ -250,6 +250,8 @@ class LoadingMixin:
         job = BackgroundDownload(
             pending, on_progress=progress, on_done=finished, parent=self
         )
+        # What it is for: quitting asks as long as something will be loaded.
+        job.experiment = experiment if same_experiment else None
         self._downloads.append(job)
         job.start()
 

@@ -2174,8 +2174,13 @@ class MainWindow(
             event.ignore()
             return
         # Fit maps, moment maps, a reference fit, a download… still working:
-        # quitting dropped their results without a word.
-        running = [*self._background_calls, *self._downloads]  # till each ends
+        # quitting dropped their results without a word. (Files downloaded for
+        # an experiment that has been replaced are not loaded anyway.)
+        running = list(self._background_calls)  # taken out when each ends
+        running += [
+            job for job in self._downloads
+            if job.experiment is None or job.experiment is self.experiment
+        ]
         if running and not self._suppress_close_save_prompt:
             answer = QMessageBox.question(
                 self,
