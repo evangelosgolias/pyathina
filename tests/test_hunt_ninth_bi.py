@@ -55,8 +55,8 @@ class DichroismKeepsTheScaleBarTests(MainWindowTestCase):
         return item_id
 
     def select(self, *item_ids) -> None:
-        # The last of the list is selected first: w1.
-        self.window.workspace.select_datasets(list(reversed(item_ids)))
+        # In this order: the first is w1.
+        self.window.workspace.select_datasets(list(item_ids))
         self.app.processEvents()
 
     def result_of(self, command, *selected) -> ImageStack:
