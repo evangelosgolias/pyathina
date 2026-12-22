@@ -16,7 +16,12 @@ import xarray as xr
 
 from pyathina import complex_data, ondemand
 from pyathina.experiment import Experiment
-from pyathina.io import load_all_stacks_from_h5, load_h5_dataset_stacks
+from pyathina.io import (
+    IMPORT_NOTE_KEY,
+    import_remarks,
+    load_all_stacks_from_h5,
+    load_h5_dataset_stacks,
+)
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
 from pyathina.softimax_ptycho import is_softimax_ptycho_file
 
@@ -27,6 +32,9 @@ IGOR_PACKED_DATA_PATH = "/Packed Data"
 # Experiment metadata of an imported packed experiment: the waves left out,
 # each {"path": Igor path, "reason": "text wave", ...}.
 IGOR_SKIPPED_WAVES_KEY = "igor_skipped_waves"
+# Of an HDF5 file or athina experiment that is damaged: what could not be
+# read, each {"path": …, "reason": …}.
+UNREAD_DATASETS_KEY = "unread_datasets"
 
 # Packed experiment records read (Igor Technical Note PTN003); the others
 # (variables, history, procedures, notebooks, ...) are skipped unread.
@@ -92,7 +100,10 @@ def load_browsable_experiment(path: str | Path) -> Experiment:
     with h5py.File(source, "r") as h5:
         file_format = _text(h5.attrs.get("pyathina_format"))
     if file_format in READABLE_PROJECT_FORMATS:
-        return load_experiment_hdf5(source)
+        unread: list[dict[str, str]] = []
+        experiment = load_experiment_hdf5(source, unread=unread)
+        experiment.metadata[UNREAD_DATASETS_KEY] = unread
+        return experiment
     return load_hdf5_dataset_experiment(source)
 
 
@@ -105,18 +116,23 @@ def load_hdf5_dataset_experiment(path: str | Path) -> Experiment:
         # frames that a link leads to.
         for stack in load_all_stacks_from_h5(source):
             experiment.add_stack(stack, name=stack.name, kind="HDF5 dataset")
-        return experiment
-    with h5py.File(source, "r") as h5:
-        _import_hdf5_dataset_group(
-            h5,
-            experiment,
-            experiment.root_folder_id,
-            source,
-        )
+    else:
+        with h5py.File(source, "r") as h5:
+            _import_hdf5_dataset_group(
+                h5,
+                experiment,
+                experiment.root_folder_id,
+                source,
+            )
     if not experiment.items():
+        unread = unread_datasets_text(experiment.metadata.get(UNREAD_DATASETS_KEY, []))
         raise ValueError(
-            "No numeric 2D or 3D image datasets were found in this HDF5 file."
+            "No numeric 2D or 3D image datasets were found in this HDF5 file"
+            + (f" ({unread})." if unread else ".")
         )
+    remarks = import_remarks(item.full_stack for item in experiment.items())
+    if remarks:  # what the file lacks
+        experiment.metadata[IMPORT_NOTE_KEY] = remarks.removeprefix("; ")
     return experiment
 
 
@@ -162,8 +178,18 @@ def _import_hdf5_dataset_group(
         if not _is_numeric_wave(obj) or not obj.size:
             continue
         # Not obj.name: of a linked dataset, that is its name in its own file.
-        stacks = load_h5_dataset_stacks(source, f"{path}/{name}")
+        try:
+            stacks = load_h5_dataset_stacks(source, f"{path}/{name}")
+        except MemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the others are whole
+            experiment.metadata.setdefault(UNREAD_DATASETS_KEY, []).append(
+                {"path": f"{path}/{name}", "reason": str(exc)}
+            )
+            continue
         for stack in stacks:
+            if not stack.data.size:  # none of its images was ever written
+                continue
             component = stack.data_array.attrs.get("complex_component")
             experiment.add_stack(
                 stack,
@@ -192,7 +218,8 @@ def load_h5xp_experiment(path: str | Path) -> Experiment:
         )
     if not experiment.items():
         raise ValueError(
-            "No numeric Igor waves were found in this H5XP file."
+            "No numeric Igor waves were found in this H5XP file"
+            + _nothing_imported(experiment)
         )
     return experiment
 
@@ -222,7 +249,8 @@ def load_h5xp_packed_data_experiment(path: str | Path) -> Experiment:
         )
     if not experiment.items():
         raise ValueError(
-            "No numeric Igor waves were found in /Packed Data."
+            "No numeric Igor waves were found in /Packed Data"
+            + _nothing_imported(experiment)
         )
     return experiment
 
@@ -245,7 +273,7 @@ def load_pxp_experiment(path: str | Path, *, skip_packages: bool = False) -> Exp
     skipped: list[dict[str, str]] = []
     created: list[str] = []
     with source.open("rb") as handle:
-        records = _packed_records(handle, source)
+        records, cut_off = _packed_records(handle, source)
         blocks = _wave6_blocks(handle, records)
         # (folder id, Igor path) from root to the current data folder.
         folders = [(experiment.root_folder_id, "root")]
@@ -310,13 +338,33 @@ def load_pxp_experiment(path: str | Path, *, skip_packages: bool = False) -> Exp
             experiment.remove_folder(folder_id)
     if skipped:
         experiment.metadata[IGOR_SKIPPED_WAVES_KEY] = skipped
+    if cut_off:
+        experiment.metadata[IMPORT_NOTE_KEY] = (
+            f"{source.name} ends early (nothing but zeros follows): waves are "
+            "missing, and the last one may be in part zeros"
+        )
     if not experiment.items():
-        summary = skipped_waves_summary(experiment)
         raise ValueError(
             "No numeric Igor waves were found in this packed experiment"
-            + (f" ({summary})." if summary else ".")
+            + _nothing_imported(experiment)
         )
     return experiment
+
+
+def _nothing_imported(experiment: Experiment) -> str:
+    """Why, for the end of an error: which waves were left out."""
+    summary = skipped_waves_summary(experiment)
+    skipped = experiment.metadata.get(IGOR_SKIPPED_WAVES_KEY, [])
+    detail = next((entry["detail"] for entry in skipped if entry.get("detail")), "")
+    return (f" ({summary})." if summary else ".") + (f" {detail}" if detail else "")
+
+
+def unread_datasets_text(unread: list[dict[str, str]]) -> str:
+    """"2 could not be read: root/a, root/b" ("" of none)."""
+    if not unread:
+        return ""
+    names = ", ".join(str(entry.get("path", "")) for entry in unread[:3])
+    return f"{len(unread)} could not be read: {names}{', …' if len(unread) > 3 else ''}"
 
 
 def skipped_waves_summary(experiment: Experiment) -> str:
@@ -337,8 +385,10 @@ def skipped_waves_summary(experiment: Experiment) -> str:
 def _packed_records(
     handle: BinaryIO,
     source: Path,
-) -> list[tuple[int, bool, int, int]]:
-    """Type, superseded flag, data offset and data size of each record.
+) -> tuple[list[tuple[int, bool, int, int]], bool]:
+    """Type, superseded flag, data offset and data size of each record, and
+    whether the file ends in zeros instead of records: a copy that made room
+    for the whole file and stopped before its end.
 
     The record headers are little- or big-endian (files from PowerPC Macs);
     the right byte order is the one whose records end exactly at the end of
@@ -373,8 +423,12 @@ def _packed_records(
                 )
             )
             offset = start + size
+        zeros = 0  # (an empty record of type 0, eight zeros, is none)
+        while records and records[-1][0] == records[-1][3] == 0:
+            records.pop()
+            zeros += 1
         if records and offset == file_size:
-            return records
+            return records, zeros > 0
     raise ValueError(
         f"{source.name} is not an Igor packed experiment, or it is damaged."
     )
@@ -903,6 +957,7 @@ def _read_binary_wave(
     head = handle.read(min(end - start, _WAVE5_HEADER_BYTES))
     if len(head) < 2:
         raise ValueError("Not a valid Igor binary wave.")
+    _check_wave_size(head, end - start)
     payload = None
     layout = _on_demand_wave_layout(head, dtype)
     if layout is not None:
@@ -913,6 +968,36 @@ def _read_binary_wave(
     elif int(payload.get("version", 0)) == 7:
         payload[_LONG_NAME_KEY] = _long_wave_name_at(handle, start, end)
     return payload
+
+
+def _check_wave_size(head: bytes, size: int) -> None:
+    """Refuse a wave that says of itself, in its first 384 bytes ``head``, to
+    be larger than the ``size`` bytes there are of it. igor2 makes room for
+    what a damaged header says: gigabytes, for a file of 700 bytes."""
+    from igor2.binarywave import TYPE_TABLE
+
+    order = ">" if head[0] == 0 else "<"
+    version = struct.unpack_from(f"{order}h", head, 0)[0]
+    if version in (5, 7):
+        # The sizes of formula, note, units, labels and text from byte 8 on.
+        header, type_at, points_at, parts = _WAVE5_HEADER_BYTES, 80, 76, (8, 12)
+    elif version in (1, 2, 3):
+        # The sizes of note, picture and (3) formula from byte 6 on.
+        type_at = {1: 8, 2: 16, 3: 20}[version]
+        header, points_at = type_at + 110, type_at + 42
+        parts = (6, {1: 0, 2: 2, 3: 3}[version])
+    else:
+        return  # igor2 says that it does not know it
+    fits = size >= header
+    if fits:
+        sizes = struct.unpack_from(f"{order}{parts[1]}l", head, parts[0])
+        (points,) = struct.unpack_from(f"{order}l", head, points_at)
+        value_type = TYPE_TABLE.get(struct.unpack_from(f"{order}h", head, type_at)[0])
+        # (Of a text wave, how long its values are is not said here.)
+        values = 0 if value_type is None else points * np.dtype(value_type).itemsize
+        fits = min(sizes, default=0) >= 0 and header + values + sum(sizes) <= size
+    if not fits:
+        raise ValueError("the wave is larger than its file: the file is cut off, or damaged")
 
 
 def _on_demand_wave_layout(
@@ -1238,11 +1323,19 @@ def _import_h5_group(
                 {"path": obj.name, "reason": reason}
             )
             continue
-        wave = _h5_wave(
-            obj,
-            source=source,
-            file_attrs=file_attrs,
-        )
+        try:
+            wave = _h5_wave(
+                obj,
+                source=source,
+                file_attrs=file_attrs,
+            )
+        except MemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - as of a packed experiment's
+            experiment.metadata.setdefault(IGOR_SKIPPED_WAVES_KEY, []).append(
+                {"path": obj.name, "reason": "unreadable wave", "detail": str(exc)}
+            )
+            continue
         add = (
             experiment.add_stack
             if isinstance(wave, ImageStack)

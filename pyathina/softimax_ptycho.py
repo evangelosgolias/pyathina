@@ -24,6 +24,8 @@ from typing import Any
 import h5py
 import numpy as np
 
+from pyathina.hdf5_parallel import unwritten_images
+
 # Frames summed at a time: bounds the memory a large scan needs.
 _FRAMES_PER_BLOCK = 32
 
@@ -61,7 +63,7 @@ def is_softimax_ptycho_file(path: str | Path) -> bool:
     try:
         with h5py.File(path, "r") as h5:
             return _entry_name(h5) is not None
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, RuntimeError):  # of a damaged file too
         return False
 
 
@@ -74,6 +76,7 @@ class PtychoTransmission:
     count_time_s: float | None
     eiger_file: str
     entry: str
+    frames_unwritten: int = 0  # their counts are NaN
 
 
 def _first_float(group: h5py.Group, name: str) -> float | None:
@@ -100,9 +103,14 @@ def read_ptycho_transmission(path: str | Path) -> PtychoTransmission:
         try:
             frames = entry["eiger/data"]
         except KeyError:
+            where = f"The detector frames of {path.name} are in {eiger_file}, "
+            if (path.parent / eiger_file).is_file():
+                raise ValueError(
+                    f"{where}which cannot be read: it is not whole (its copy "
+                    "stopped, say), or the scan still runs and writes it."
+                ) from None
             raise ValueError(
-                f"The detector frames of {path.name} are in {eiger_file}, "
-                "which is not beside it. Put both files in the same folder."
+                f"{where}which is not beside it. Put both files in the same folder."
             ) from None
         if not isinstance(frames, h5py.Dataset) or frames.ndim != 3:
             raise ValueError(f"{path.name}: the Eiger frames are not a stack of images.")
@@ -125,6 +133,11 @@ def read_ptycho_transmission(path: str | Path) -> PtychoTransmission:
             counts[start:start + block.shape[0]] = block.sum(
                 axis=(1, 2), dtype=np.float64
             )
+        unwritten = unwritten_images(frames)  # a scan that still runs, or was stopped
+        if unwritten is not None:
+            if unwritten.all():
+                raise ValueError(f"{path.name}: none of its {count} detector frames was written.")
+            counts[unwritten] = np.nan  # (they read as zero counts)
         counter = entry["counter0"]
         energy = _first_float(counter, "energy")
         if energy is None and "instrument/monochromator" in entry:
@@ -137,6 +150,7 @@ def read_ptycho_transmission(path: str | Path) -> PtychoTransmission:
             count_time_s=_first_float(counter, "count_time"),
             eiger_file=str(eiger_file),
             entry=entry_name,
+            frames_unwritten=0 if unwritten is None else int(unwritten.sum()),
         )
 
 

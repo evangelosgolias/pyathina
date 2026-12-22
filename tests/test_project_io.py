@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import stat
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -104,6 +105,27 @@ class ProjectIOTests(unittest.TestCase):
             ):
                 _keep_permissions(path, path)
             self.assertEqual(may()[0], 0o600)
+
+    def test_what_saves_that_were_cut_off_left_is_removed(self) -> None:
+        # Hidden files as large as the experiment stayed beside it for good.
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            old, new = time.time() - 90000, time.time() - 80000
+            files = {
+                ".run+1.h5.0123abcd.tmp": old,  # goes
+                ".run+1.h5.0123abce.tmp": new,  # another athina may write it
+                ".run+1.h5.backup.tmp": old,  # the user's own
+                ".runn1.h5.0123abcd.tmp": old,  # of another experiment
+                "run+1.h5.0123abcd.tmp": old,
+            }
+            for name, changed in files.items():
+                (folder / name).write_bytes(b"x")
+                os.utime(folder / name, (changed, changed))
+            save_experiment_hdf5(Experiment(), folder / "run+1.h5")
+            self.assertEqual(
+                {path.name for path in folder.iterdir()},
+                {"run+1.h5", *files} - {".run+1.h5.0123abcd.tmp"},
+            )
 
     def test_nul_characters_do_not_stop_the_file(self) -> None:
         # One of them, pasted from a log file, and no save worked any more.

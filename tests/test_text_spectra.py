@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pyathina.io import import_remarks
 from pyathina.text_spectra import (
     TEXT_SPECTRUM_KEY,
     is_elmitec_dat,
@@ -18,6 +19,25 @@ from pyathina.text_spectra import (
 
 
 class TextSpectraTests(unittest.TestCase):
+    def test_a_last_line_without_an_end_is_said(self) -> None:
+        # Loaded while it is written, or cut off in copying: the last number,
+        # 1.25 here, came in as 1.2 without a word.
+        whole = "Energy (eV)\tTEY\n700.0\t1.05\n700.5\t1.15\n701.0\t1.25\n"
+        said = "; scan.txt: the last line has no end, it may be cut off"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scan.txt"
+            for text, points, remark in (
+                (whole, 3, ""),
+                (whole[:-2], 3, said),  # in its last number
+                (whole[:-8], 2, said),  # before it: no point
+                (whole + "# end of scan", 3, ""),
+            ):
+                path.write_text(text, encoding="utf-8")
+                (spectrum,) = load_text_spectra(path)
+                with self.subTest(text[-12:]):
+                    self.assertEqual(spectrum.size, points)
+                    self.assertEqual(import_remarks([spectrum]), remark)
+
     def setUp(self) -> None:
         self._folder = tempfile.TemporaryDirectory()
         self.folder = Path(self._folder.name)

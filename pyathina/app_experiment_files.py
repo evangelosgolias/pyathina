@@ -36,11 +36,14 @@ from pyathina.experiment_versions import FileVersion, file_version, is_another_v
 from pyathina.export_dialogs import ask_replace_file
 from pyathina.file_checks import is_file, is_folder, whole_path, write_protected
 from pyathina.igor_io import (
+    UNREAD_DATASETS_KEY,
     load_browsable_experiment,
     load_h5xp_packed_data_experiment,
     load_pxp_experiment,
     skipped_waves_summary,
+    unread_datasets_text,
 )
+from pyathina.io import IMPORT_NOTE_KEY
 from pyathina.preferences import Preferences
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.source_files import is_source_file
@@ -123,9 +126,25 @@ class ExperimentFilesMixin:
             prompt = QMessageBox(self)
             prompt.setIcon(QMessageBox.Icon.Warning)
             prompt.setWindowTitle("Recover experiment")
+            doubts = []
+            if entry["newer"]:
+                doubts.append(
+                    f"{entry['name']} itself was saved after that, on "
+                    f"{entry['newer']:%Y-%m-%d %H:%M}: the copy is older."
+                )
+            if entry["computer"]:
+                doubts.append(
+                    f"The copy was made on the computer {entry['computer']}, "
+                    "where athina may still be running."
+                )
             prompt.setText(
-                f"athina did not close normally. An autosaved copy of "
-                f"{entry['name']} from {when} was found."
+                " ".join(
+                    [
+                        "athina did not close normally. An autosaved copy of "
+                        f"{entry['name']} from {when} was found.",
+                        *doubts,
+                    ]
+                )
             )
             prompt.setInformativeText(
                 "Recover opens the copy; save it to keep it. Discard deletes "
@@ -138,8 +157,8 @@ class ExperimentFilesMixin:
             )
             recover = prompt.addButton("Recover", QMessageBox.ButtonRole.AcceptRole)
             discard = prompt.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
-            prompt.addButton("Later", QMessageBox.ButtonRole.RejectRole)
-            prompt.setDefaultButton(recover)
+            later = prompt.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+            prompt.setDefaultButton(later if doubts else recover)
             prompt.exec()
             clicked = prompt.clickedButton()
             if clicked is discard:
@@ -153,8 +172,10 @@ class ExperimentFilesMixin:
         path = Path(entry["path"])
         if not self.open_experiment_file(path, confirm_unsaved=False, remember=False):
             return False
-        # Back to the user's file (or untitled); unsaved until they save.
-        self.project_path = entry["project_path"]
+        # Back to the user's file (or untitled); unsaved until they save. Of
+        # a damaged copy only a part is open: that keeps no file.
+        if self.project_path is not None:
+            self.project_path = entry["project_path"]
         if self.project_path is not None:
             # As the session before saw it: another athina may have saved it
             # since. (Older recovery copies do not say.)
@@ -412,8 +433,10 @@ class ExperimentFilesMixin:
         self._update_project_title()
         what = source_path.name if is_pxp else f"/Packed Data from {source_path.name}"
         skipped = skipped_waves_summary(experiment)
+        note = experiment.metadata.get(IMPORT_NOTE_KEY)  # what the file lacks
         self.statusBar().showMessage(
             f"Imported {what}{f' ({skipped})' if skipped else ''}; save as .h5."
+            + (f" {note}." if note else "")
         )
         return True
 
@@ -478,9 +501,13 @@ class ExperimentFilesMixin:
             str(path.parent),
         )
         skipped = skipped_waves_summary(imported)
+        note = imported.metadata.get(IMPORT_NOTE_KEY)  # of a plain HDF5 file
+        unread = unread_datasets_text(imported.metadata.get(UNREAD_DATASETS_KEY, []))
         self.statusBar().showMessage(
             f"Browsing experiment {path.name}"
             + (f" ({skipped})" if skipped else "")
+            + (f"; {note}" if note else "")
+            + (f"; {unread}" if unread else "")
         )
 
     def _take_browsed_nodes(self, payload: dict) -> None:
@@ -727,7 +754,10 @@ class ExperimentFilesMixin:
         *,
         confirm_unsaved: bool = True,
         remember: bool = True,
+        in_part: bool = True,
     ) -> bool:
+        """``in_part``: of a damaged file, open what can be read (as a new
+        experiment without a file, so that no Save replaces the damaged one)."""
         # Every return before the file is read says nothing about the file.
         self._last_open_refused = True
         if self._alignment_running or self._xmld_fit_thread is not None:
@@ -754,8 +784,9 @@ class ExperimentFilesMixin:
         QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         # Taken first: a version saved while this one is read is another one.
         version = file_version(path)
+        unread: list[dict[str, str]] = []
         try:
-            experiment = load_experiment_hdf5(path)
+            experiment = load_experiment_hdf5(path, unread=unread if in_part else None)
         except Exception as exc:
             QApplication.restoreOverrideCursor()
             self.statusBar().clearMessage()  # it went on saying "Opening …"
@@ -790,13 +821,15 @@ class ExperimentFilesMixin:
         )
         self._restore_alignment_settings(from_experiment=True)
         self._global_reference_visible = False
-        self.project_path = whole_path(path)
-        self._note_experiment_version(self.project_path, version)
+        source_path = whole_path(path)
+        self.project_path = None if unread else source_path
+        if self.project_path is not None:
+            self._note_experiment_version(self.project_path, version)
         self._rebind_script_session()
         if remember:
             self.settings.setValue(
                 "experiment/last_directory",
-                str(self.project_path.parent),
+                str(source_path.parent),
             )
         self.active_window_id = None
         self.processing.set_active_target(None, None)
@@ -820,10 +853,25 @@ class ExperimentFilesMixin:
         self._update_project_title()
         self.autosave.discard()
         self.statusBar().showMessage(
-            f"Opened experiment {self.project_path.name}"
+            f"Opened experiment {source_path.name}"
         )
         if remember:
-            self._remember_recent_experiment(self.project_path)
+            self._remember_recent_experiment(source_path)
+        if unread:
+            self.experiment.metadata[UNREAD_DATASETS_KEY] = [
+                {**entry, "file": str(source_path)} for entry in unread
+            ]
+            self._mark_experiment_dirty("opened_in_part")
+            lines = [f"{entry['path']}: {entry['reason']}" for entry in unread[:12]]
+            if len(unread) > 12:
+                lines.append(f"… and {len(unread) - 12} more")
+            QMessageBox.warning(
+                self,
+                "Open experiment",
+                f"{source_path.name} is damaged. What can be read of it is open "
+                "as a new experiment: save it under another name.\n\n"
+                "Could not be read:\n" + "\n".join(lines),
+            )
         return True
 
     def revert_experiment_changes(self) -> bool:
@@ -849,9 +897,11 @@ class ExperimentFilesMixin:
         )
         if answer != QMessageBox.StandardButton.Ok:
             return False
+        # Not in part: what is open holds more than a damaged file.
         return self.open_experiment_file(
             self.project_path,
             confirm_unsaved=False,
+            in_part=False,
         )
 
     def save_experiment(self) -> bool:

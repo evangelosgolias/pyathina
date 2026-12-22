@@ -6,8 +6,10 @@ import base64
 import json
 import logging
 import os
+import re
 import shutil
 import stat
+import time
 from datetime import date, datetime
 from collections.abc import Callable
 from pathlib import Path
@@ -30,6 +32,7 @@ from pyathina import ondemand
 from pyathina.file_checks import write_protected
 from pyathina.formatting import storable
 from pyathina.hdf5_parallel import compressed_nbytes, read_array, write_compressed
+from pyathina.hdf5_writing import HDF5Output
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
 
 LOGGER = logging.getLogger(__name__)
@@ -49,6 +52,9 @@ PROJECT_VERSION_4D = 3
 # knows a version saved by another one (experiment_versions).
 SAVE_ID = "save_id"
 _TEXT_DTYPE = h5py.string_dtype(encoding="utf-8")
+# A temporary file of a save untouched for this long was left by one that was
+# cut off.
+LEFT_BEHIND_SECONDS = 86400
 
 
 def _json_value(value: Any) -> Any:
@@ -326,9 +332,8 @@ def _payload_nbytes(item: ExperimentItem) -> int:
 
 
 def _check_free_space(experiment: Experiment, folder: Path) -> None:
-    """Refuse a file that does not fit on its disk before it is started:
-    HDF5 2.0 crashes the program, and the unsaved work with it, when a write
-    fails."""
+    """Refuse a file that does not fit on its disk before it is started, not
+    after minutes of writing (what fails then: pyathina.hdf5_writing)."""
     try:
         total, _used, free = shutil.disk_usage(folder)
     except OSError:
@@ -387,7 +392,7 @@ def is_experiment_file(path: str | Path) -> bool:
                 _attr_text(h5.attrs.get("pyathina_format", ""))
                 in READABLE_PROJECT_FORMATS
             )
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, RuntimeError):  # of a damaged file too
         return False
 
 
@@ -406,6 +411,7 @@ def save_experiment_hdf5(
     """
 
     def check_cancelled() -> None:
+        output.check()
         if cancelled is not None and cancelled():
             raise InterruptedError("Saving the experiment was cancelled.")
 
@@ -427,12 +433,10 @@ def save_experiment_hdf5(
         raise PermissionError(f"{destination.name} is write-protected: nothing was saved.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     _check_free_space(experiment, destination.parent)
-    # Created as any file is, for whom the umask says: a file of tempfile's
-    # is its owner's alone, and so was every experiment saved.
     temporary = destination.with_name(f".{destination.name}.{uuid4().hex[:8]}.tmp")
-    os.close(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    output = HDF5Output(temporary, destination)
     try:
-        with h5py.File(temporary, "w", track_order=True) as h5:
+        with output, h5py.File(output, "w", track_order=True) as h5:
             h5.attrs["pyathina_format"] = PROJECT_FORMAT
             h5.attrs["format_version"] = (
                 PROJECT_VERSION_4D
@@ -519,13 +523,114 @@ def save_experiment_hdf5(
             os.chmod(temporary, 0o600)  # Windows deletes no read-only file
         except OSError:
             pass
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass  # its disk is gone: the error that is raised says so
         raise
+    _remove_left_behind(destination)
     return destination
 
 
-def load_experiment_hdf5(path: str | Path) -> Experiment:
-    """Load a native athina HDF5 experiment."""
+def _remove_left_behind(destination: Path) -> None:
+    """Delete the temporary files of saves of this experiment that were cut
+    off (athina was killed, or the computer): hidden ones, as large as the
+    experiment. Not one touched within a day: another athina may write it."""
+    left = re.compile(rf"\.{re.escape(destination.name)}\.[0-9a-f]{{8}}\.tmp")
+    try:
+        with os.scandir(destination.parent) as entries:
+            files = [entry for entry in entries if left.fullmatch(entry.name)]
+        for entry in files:
+            if time.time() - entry.stat().st_mtime > LEFT_BEHIND_SECONDS:
+                os.unlink(entry.path)
+    except OSError:
+        LOGGER.warning("Could not clean up beside %s", destination, exc_info=True)
+
+
+def _read_item(item_id: str, group: h5py.Group) -> tuple[ExperimentItem, Exception | None]:
+    """One dataset, and the error when only its original cannot be read: the
+    dataset is its own original then."""
+    name = _attr_text(group.attrs["name"])
+    item_type = _attr_text(group.attrs.get("item_type", "image"))
+    about = {
+        "item_id": item_id,
+        "name": name,
+        "parent_id": _attr_text(group.attrs["parent_id"]),
+        "added_utc": _attr_text(group.attrs.get("added_utc", "")),
+        "modified_utc": _attr_text(group.attrs.get("modified_utc", "")),
+    }
+    if item_type == "line_profile":
+        return ExperimentItem(
+            **about,
+            stack=None,
+            original_stack=None,
+            kind=_attr_text(group.attrs.get("kind", "line profile")),
+            profile=_read_data_array(group["profile"]),
+        ), None
+    current_data = group["current"]["data"]
+    values = _read_values(current_data)
+    original_stack = problem = None
+    try:
+        original_data = group["original"]["data"]
+        if original_data == current_data and values.ndim == 4:
+            # Unchanged 4D data are shared, read-only, by the dataset and
+            # its original instead of held twice (processing builds new
+            # arrays; a stray in-place write fails instead of changing
+            # the original).
+            values.flags.writeable = False
+            original_values = values
+        elif original_data == current_data:
+            # An unchanged dataset stores its data once (hard link):
+            # copy it instead of decompressing it again.
+            original_values = values.copy()
+        else:
+            original_values = _read_values(original_data)
+        original_stack = _read_stack(group["original"], original_values)
+    except MemoryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - given back, with the dataset
+        problem = exc
+    stack = _read_stack(group["current"], values)
+    stack.name = name
+    return ExperimentItem(
+        **about,
+        stack=stack,
+        original_stack=stack.owned_copy() if original_stack is None else original_stack,
+        kind=_attr_text(group.attrs.get("kind", "loaded")),
+        chunk_index=int(group.attrs.get("chunk_index", 0)),
+        all_chunks=bool(group.attrs.get("all_chunks", False)) and stack.is_4d,
+    ), problem
+
+
+def _read_notebook(notebook_id: str, group: h5py.Group) -> ExperimentNotebook:
+    text = group["text"][()]
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    return ExperimentNotebook(
+        notebook_id=notebook_id,
+        title=_attr_text(group.attrs.get("title", "Untitled Notebook")),
+        text=str(text),
+        created_utc=_attr_text(group.attrs.get("created_utc", "")),
+        modified_utc=_attr_text(group.attrs.get("modified_utc", "")),
+    )
+
+
+def load_experiment_hdf5(
+    path: str | Path, *, unread: list[dict[str, str]] | None = None
+) -> Experiment:
+    """Load a native athina HDF5 experiment.
+
+    What cannot be read (a file damaged by a bad disk, say) is an error. With
+    a list ``unread`` the rest is loaded, and each part that is not is added
+    to the list: {"path": "root/image", "reason": …}. Never save such an
+    experiment over its file: what is damaged there would be lost for good.
+    """
+
+    def failed(what: str, exc: Exception) -> None:
+        if unread is None or isinstance(exc, MemoryError):
+            raise exc
+        unread.append({"path": what, "reason": str(exc)})
+
     source = Path(path).expanduser()
     with h5py.File(source, "r") as h5:
         file_format = _attr_text(h5.attrs.get("pyathina_format", ""))
@@ -553,105 +658,51 @@ def load_experiment_hdf5(path: str | Path) -> Experiment:
         if not any(folder.folder_id == ROOT_FOLDER_ID for folder in folders):
             raise ValueError("The athina experiment has no root folder.")
 
+        parents = {folder.folder_id: folder for folder in folders}
+
+        def item_path(item_id: str) -> str:
+            try:
+                attrs = datasets[item_id].attrs
+                names = [_attr_text(attrs["name"])]
+                folder = parents.get(_attr_text(attrs["parent_id"]))
+            except Exception:  # noqa: BLE001 - not even its name
+                return item_id
+            while folder is not None:
+                names.append(folder.name)
+                folder = parents.get(folder.parent_id)
+            return "/".join(reversed(names))
+
         items = []
-        for item_id, group in h5["datasets"].items():
-            name = _attr_text(group.attrs["name"])
-            item_type = _attr_text(
-                group.attrs.get("item_type", "image")
-            )
-            if item_type == "line_profile":
-                items.append(
-                    ExperimentItem(
-                        item_id=str(item_id),
-                        name=name,
-                        stack=None,
-                        original_stack=None,
-                        parent_id=_attr_text(group.attrs["parent_id"]),
-                        kind=_attr_text(
-                            group.attrs.get("kind", "line profile")
-                        ),
-                        profile=_read_data_array(group["profile"]),
-                        added_utc=_attr_text(
-                            group.attrs.get("added_utc", "")
-                        ),
-                        modified_utc=_attr_text(
-                            group.attrs.get("modified_utc", "")
-                        ),
-                    )
-                )
+        datasets = h5["datasets"]
+        error = None
+        for item_id in datasets:
+            try:
+                item, problem = _read_item(str(item_id), datasets[item_id])
+            except Exception as exc:  # noqa: BLE001 - noted, or raised again
+                error = error or exc
+                failed(item_path(item_id), exc)
                 continue
-            current_data = group["current"]["data"]
-            values = _read_values(current_data)
-            original_data = group["original"]["data"]
-            if original_data == current_data and values.ndim == 4:
-                # Unchanged 4D data are shared, read-only, by the dataset and
-                # its original instead of held twice (processing builds new
-                # arrays; a stray in-place write fails instead of changing
-                # the original).
-                values.flags.writeable = False
-                original_values = values
-            elif original_data == current_data:
-                # An unchanged dataset stores its data once (hard link):
-                # copy it instead of decompressing it again.
-                original_values = values.copy()
-            else:
-                original_values = _read_values(original_data)
-            stack = _read_stack(group["current"], values)
-            original_stack = _read_stack(group["original"], original_values)
-            stack.name = name
-            items.append(
-                ExperimentItem(
-                    item_id=str(item_id),
-                    name=name,
-                    stack=stack,
-                    original_stack=original_stack,
-                    parent_id=_attr_text(group.attrs["parent_id"]),
-                    kind=_attr_text(group.attrs.get("kind", "loaded")),
-                    added_utc=_attr_text(
-                        group.attrs.get("added_utc", "")
-                    ),
-                    modified_utc=_attr_text(
-                        group.attrs.get("modified_utc", "")
-                    ),
-                    chunk_index=int(group.attrs.get("chunk_index", 0)),
-                    all_chunks=bool(group.attrs.get("all_chunks", False))
-                    and stack is not None
-                    and stack.is_4d,
-                )
-            )
+            items.append(item)
+            if problem is not None:
+                failed(f"{item_path(item_id)} (its original)", problem)
+        if error is not None and not items:
+            raise error
         current_folder_id = _attr_text(
             h5.attrs.get("current_folder_id", ROOT_FOLDER_ID)
         )
-        metadata = (
-            _read_json(h5, "metadata")
-            if "metadata" in h5
-            else {}
-        )
+        try:
+            metadata = _read_json(h5, "metadata") if "metadata" in h5 else {}
+        except Exception as exc:  # noqa: BLE001 - noted, or raised again
+            failed("window layout, spaces and settings", exc)
+            metadata = {}
         notebooks = []
         notebooks_group = h5.get("Notebooks")
         if isinstance(notebooks_group, h5py.Group):
             for notebook_id, group in notebooks_group.items():
-                text = group["text"][()]
-                if isinstance(text, bytes):
-                    text = text.decode("utf-8")
-                notebooks.append(
-                    ExperimentNotebook(
-                        notebook_id=str(notebook_id),
-                        title=_attr_text(
-                            group.attrs.get(
-                                "title",
-                                "Untitled Notebook",
-                            )
-                        ),
-                        text=str(text),
-                        created_utc=_attr_text(
-                            group.attrs.get("created_utc", "")
-                        ),
-                        modified_utc=_attr_text(
-                            group.attrs.get("modified_utc", "")
-                        ),
-                    )
-                )
+                try:
+                    notebooks.append(_read_notebook(str(notebook_id), group))
+                except Exception as exc:  # noqa: BLE001 - noted, or raised again
+                    failed("a notebook", exc)
     return Experiment.from_records(
         folders,
         items,

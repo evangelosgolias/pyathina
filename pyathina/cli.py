@@ -8,7 +8,7 @@ from typing import Any
 
 from pyathina.experiment import Experiment
 from pyathina.file_checks import whole_path
-from pyathina.io import load_stack_auto
+from pyathina.io import import_remarks, load_stack_auto
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.scripting import PyAthinaSession
 
@@ -163,6 +163,9 @@ def _run(args: argparse.Namespace) -> int:
         session.save()
         for item in imported:
             print(f"{item.item_id}\t{item.name}")
+        remarks = import_remarks(item.full_stack for item in imported)
+        if remarks:  # what a file lacks
+            print(f"pyathina cli: {remarks.removeprefix('; ')}", file=sys.stderr)
         return 0
     if args.command == "apply":
         parameters = dict(args.param)

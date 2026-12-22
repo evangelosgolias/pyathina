@@ -104,6 +104,74 @@ class HDF5ImportProfileTests(unittest.TestCase):
                     )
                     self.assertEqual(stack.axis_label("y"), "Y (um)")
 
+    def test_images_that_were_never_written(self) -> None:
+        """A scan that was stopped, or still runs, in a file made for all its
+        images: HDF5 gave zeros for the others."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scan.h5"
+            with h5py.File(path, "w") as h5:
+                scan = h5.create_dataset("scan/images", (10, 3, 4), "u2", chunks=(1, 3, 4))
+                for layer in (0, 1, 3):
+                    scan[layer] = 100 + layer
+                h5["scan/energy"] = 700.0 + np.arange(10)
+                runs = h5.create_dataset("runs", (4, 3, 5, 6), "f4", chunks=(1, 1, 5, 6))
+                runs[0] = 1.0
+                runs[1, 0] = 2.0
+                h5.create_dataset("reserved", (7, 3, 4), "f4", chunks=(2, 3, 4))
+                h5["whole"] = np.zeros((2, 3, 4))  # zeros that were measured
+            profile = {"data_path": "/scan/images", "axes": {"z": {"path": "/scan/energy", "units": "eV"}}}
+            stack = load_stack_from_h5(path, import_profile=profile)
+            np.testing.assert_array_equal(stack.data[:, 0, 0], [100, 101, 0, 103])
+            np.testing.assert_array_equal(stack.z_coords, [700, 701, 702, 703])
+            self.assertEqual(
+                import_remarks([stack]),
+                "; scan.h5: 3 of 10 images are in the file (the others were never "
+                "written); 1 of the 4 loaded are zeros",
+            )
+            four = load_stack_from_h5(path, "runs")
+            np.testing.assert_array_equal(four.data[..., 0, 0], [[1, 1, 1], [2, 0, 0]])
+            self.assertIn("4 of 12 images are in the file", import_remarks([four]))
+            self.assertEqual(load_stack_from_h5(path, "reserved").data.shape, (0, 3, 4))
+            whole = load_stack_from_h5(path, "whole")
+            self.assertEqual((whole.data.shape, import_remarks([whole])), ((2, 3, 4), ""))
+            # Browse Experiment leaves out what holds no image.
+            browsed = load_browsable_experiment(path)
+            self.assertEqual({item.name for item in browsed.items()}, {"images", "runs", "whole"})
+            self.assertIn("3 of 10 images", browsed.metadata["import_note"])
+
+    def test_images_in_files_that_are_not_there(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            layout = h5py.VirtualLayout((3, 3, 4), "u2")
+            for number in range(3):
+                with h5py.File(folder / f"raw_{number}.h5", "w") as raw:
+                    raw["image"] = np.full((3, 4), 10 + number, dtype="u2")
+                layout[number] = h5py.VirtualSource(f"raw_{number}.h5", "image", (3, 4))
+            with h5py.File(folder / "master.h5", "w") as h5:
+                h5.create_virtual_dataset("scan", layout)
+            with h5py.File(folder / "links.h5", "w") as h5:
+                for number in range(3):
+                    h5[f"image_{number}"] = h5py.ExternalLink(f"raw_{number}.h5", "/image")
+            self.assertEqual(import_remarks(load_all_stacks_from_h5(folder / "master.h5")), "")
+            self.assertEqual(import_remarks(load_all_stacks_from_h5(folder / "links.h5")), "")
+
+            (folder / "raw_1.h5").unlink()
+            (stack,) = load_all_stacks_from_h5(folder / "master.h5")
+            np.testing.assert_array_equal(stack.data[:, 0, 0], [10, 0, 12])
+            self.assertEqual(
+                import_remarks([stack]),
+                "; master.h5: 1 of 3 images are zeros, whole or in part: raw_1.h5 is "
+                "not there or cannot be read",
+            )
+            stacks = load_all_stacks_from_h5(folder / "links.h5")
+            self.assertEqual([stack.data[0, 0, 0] for stack in stacks], [10, 12])
+            self.assertEqual(
+                import_remarks(stacks),
+                "; links.h5: raw_1.h5, to which it links, is not there or cannot be read",
+            )
+            with self.assertRaisesRegex(ValueError, "/image_1: raw_1.h5 is not there"):
+                load_stack_from_h5(folder / "links.h5", "image_1")
+
     def test_files_of_one_stack_without_their_energies(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             paths = [Path(directory) / f"frame-{number}.h5" for number in (1, 2)]

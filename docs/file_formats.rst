@@ -43,8 +43,12 @@ Imported image formats
    ``t`` axis like the others. Loading a file without choosing a dataset
    opens its largest stack, else its largest 4D dataset, else its largest
    image. Datasets in other files that the file links to (a beamline's
-   master file) open like its own, when they are where the links say. An
-   athina experiment opens in Browse Experiment, to drag its datasets from.
+   master file) open like its own, when they are where the links say; the
+   status bar names files that are not. Images that were never written, in
+   the file of a scan that was stopped or still runs, are left out at the end
+   of a stack and counted in the status bar; between others they are zeros.
+   An athina experiment opens in Browse Experiment, to drag its datasets
+   from.
 
    Complex datasets, such as the object and probe of a PtyPy
    reconstruction (``.ptyr``), open as complex datasets (complex64): their
@@ -72,8 +76,9 @@ Imported image formats
    X and Sample Y in µm); each row of an image is one Sample Y point, in the
    order scanned, so y grows down the image as in every athina window. The
    layers are at the header's energies
-   in eV; a stack that was stopped loads the images recorded. Values are the
-   counts as recorded. The scan type, channel, dwell time, the energy, ring
+   in eV; a stack that was stopped loads the images recorded, one that still
+   runs those that are whole, and the status bar names an image that is
+   missing between others. Values are the counts as recorded. The scan type, channel, dwell time, the energy, ring
    current and time of each image, and the whole header are kept in the
    metadata. Load the ``.hdr`` file, or the folder that holds a stack; scans
    of several regions are not read.
@@ -102,7 +107,9 @@ Imported image formats
    Single images and stacks (each page a layer, each channel of an ImageJ
    stack too), and hyperstacks with time frames and slices (ImageJ
    ``TZYX``) as 4D data. Pages of another size or type than the first are
-   left out; the status bar counts them. Four-dimensional files
+   left out; the status bar counts them. Of a file that is cut off (a copy
+   that stopped, a scan still being written), the whole images load, and the
+   status bar says how many there are. Four-dimensional files
    without a time axis (slices and channels, for example) are not opened.
    Files compressed with Deflate or LZW open too. Color images
    become gray (see `Color pictures`_). Exporting a 4D dataset as TIFF
@@ -158,6 +165,8 @@ several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
   (``BE/eV``, known units only: ``I/I0`` stays a name) become the axis's
   units. Without names, the columns are x and y (y1, y2… for several).
   athina guesses no units a file does not give.
+* A **last line without an end** may be cut off within its last number (a
+  file still being written, a copy that stopped): the status bar says so.
 
 Each dataset records the file, its column, the separator and the header
 lines (``text_spectrum`` in its metadata). Spectra are no images: **Load as

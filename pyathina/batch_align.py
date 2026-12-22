@@ -8,7 +8,7 @@ import sys
 import numpy as np
 
 from pyathina.file_checks import is_folder, whole_path
-from pyathina.io import load_stack_auto, save_stack_tiff
+from pyathina.io import import_remarks, load_stack_auto, save_stack_tiff
 from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
     ALIGNMENT_METHOD_ECC,
@@ -161,6 +161,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if stack.is_4d:
         parser.error("the input holds a 4D dataset; alignment needs one stack of images")
+    remarks = import_remarks([stack])
+    if remarks:  # what the file lacks
+        print(remarks.removeprefix("; "), file=sys.stderr, flush=True)
     total = int(stack.n_images)
     if args.auto_roi and args.roi is not None:
         parser.error("--auto-roi cannot be combined with --roi")

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -25,6 +28,7 @@ from pyathina import app_experiment_files
 import pyathina.project_io as project_io
 from pyathina import hdf5_parallel
 from pyathina.experiment import Experiment
+from pyathina.hdf5_writing import HDF5Output
 from pyathina.models import ImageStack
 from pyathina.processing import align_stack_multi_roi_translation, align_stack_to_reference
 from tests.main_window_case import MainWindowTestCase
@@ -104,9 +108,110 @@ class ParallelHdf5Tests(unittest.TestCase):
         self.assertFalse(np.shares_memory(restored.stack.data, restored.original_stack.data))
 
 
+class _FailingFile:
+    """A disk that goes away: from the ``last``-th call on, ``calls`` fail."""
+
+    def __init__(self, file, last: int, calls=("write", "readinto", "truncate")) -> None:
+        self._file, self._left, self._calls = file, last, calls
+
+    def __getattr__(self, name):
+        def call(*args):
+            if name in self._calls:
+                self._left -= 1
+                if self._left <= 0:
+                    raise OSError(errno.EIO, "Input/output error")
+            return getattr(self._file, name)(*args)
+
+        return call
+
+    def close(self) -> None:
+        self._file.close()
+        if "close" in self._calls:
+            raise OSError(errno.EIO, "Input/output error")
+
+
+class FailingDiskTests(unittest.TestCase):
+    """A drive pulled out, or filled, while an experiment is saved: HDF5
+    ended the program (a segmentation fault) when it closed the file."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.path = self.folder / "experiment.h5"
+        noise = np.random.default_rng(0).normal(size=(12, 1, 64, 64)).astype(np.float32)
+        self.experiment = Experiment()
+        for index, image in enumerate(noise):
+            self.experiment.add_stack(ImageStack(image, name=f"image {index}"))
+        project_io.save_experiment_hdf5(self.experiment, self.path)
+        self.saved = self.path.read_bytes()
+
+    def test_the_error_is_told_and_the_old_file_stays(self) -> None:
+        calls = ("write", "readinto", "truncate")
+        for last, failing in ((1, calls), (2, calls), (90, calls), (400, calls), (0, ("close",))):
+            with self.subTest(last=last, failing=failing), patch(
+                "pyathina.hdf5_writing.open",
+                lambda *args, **kwargs: _FailingFile(open(*args, **kwargs), last, failing),
+                create=True,
+            ):
+                with self.assertRaises(OSError) as told:
+                    project_io.save_experiment_hdf5(self.experiment, self.path)
+                self.assertEqual(told.exception.errno, errno.EIO)
+                # It names the experiment, not the temporary file.
+                self.assertEqual(told.exception.filename, str(self.path))
+                self.assertEqual(self.path.read_bytes(), self.saved)
+                self.assertEqual(list(self.folder.iterdir()), [self.path])
+        # The drive is back.
+        project_io.save_experiment_hdf5(self.experiment, self.path)
+        loaded = project_io.load_experiment_hdf5(self.path)
+        for item, before in zip(loaded.items(), self.experiment.items(), strict=True):
+            np.testing.assert_array_equal(item.stack.data, before.stack.data)
+
+    def test_what_the_disk_did_not_take_is_read_back(self) -> None:
+        rng = np.random.default_rng(1)
+        for last in (1, 7, 20, 1000):
+            output = HDF5Output(self.folder / f"{last}.tmp", self.path)
+            output._file = _FailingFile(output._file, last, ("write",))
+            model = bytearray(4000)
+            for _ in range(60):
+                start, size = int(rng.integers(0, 3000)), int(rng.integers(1, 900))
+                output.seek(start)
+                if rng.random() < 0.6:
+                    data = rng.bytes(size)
+                    self.assertEqual(output.write(memoryview(data)), size)
+                    model[start : start + size] = data
+                else:
+                    got = bytearray(b"x" * size)
+                    output.readinto(got)
+                    self.assertEqual(got, model[start : start + size])
+            if last > 60:
+                output.__exit__()
+            else:
+                with self.assertRaises(OSError):
+                    output.__exit__()
+
+    @unittest.skipIf(os.name == "nt", "Windows has no limit for a file's size")
+    def test_athina_outlives_a_disk_that_takes_half_of_the_file(self) -> None:
+        """In a process of its own, which HDF5 used to end."""
+        code = (
+            "import resource, sys; from pathlib import Path\n"
+            "from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5\n"
+            "path = Path(sys.argv[1]); experiment = load_experiment_hdf5(path)\n"
+            "half = path.stat().st_size // 2\n"
+            "resource.setrlimit(resource.RLIMIT_FSIZE, (half, resource.RLIM_INFINITY))\n"
+            "try: save_experiment_hdf5(experiment, path)\n"
+            "except OSError as error: print(error.filename == str(path), error.strerror)\n"
+        )
+        run = subprocess.run(
+            [sys.executable, "-c", code, str(self.path)],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual((run.returncode, run.stdout.split()[:1]), (0, ["True"]), run.stderr[-500:])
+        self.assertEqual(self.path.read_bytes(), self.saved)
+
+
 class FreeSpaceTests(unittest.TestCase):
-    """HDF5 2.0 crashes the program when a write fails on a full disk, so a
-    file that does not fit must not be started."""
+    """A file that does not fit on its disk is not started."""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()

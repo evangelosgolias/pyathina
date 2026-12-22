@@ -26,7 +26,7 @@ from pyathina.igor_io import (
     load_pxp_experiment,
     skipped_waves_summary,
 )
-from pyathina.io import load_stack_auto
+from pyathina.io import load_all_stacks_from_h5, load_stack_auto
 
 
 def _igor_c_string(value: str, size: int) -> bytes:
@@ -345,6 +345,34 @@ class IgorIOTests(unittest.TestCase):
                 },
             )
 
+    def test_a_wave_larger_than_its_file_is_refused_at_once(self) -> None:
+        # Of one damaged byte in the sizes of its texts, igor2 made room for
+        # gigabytes; of a file cut off, "buffer is too small for requested array".
+        image = np.arange(20 * 30, dtype=np.float32).reshape(20, 30)
+        whole = {
+            "version 5": _test_ibw_bytes(image, name="a", note="n"),
+            "big-endian": _test_ibw_bytes(image, name="a", note="n", byte_order=">"),
+            "version 7": _test_ibw_bytes(image, name="a", version=7, long_name="a" * 40),
+            "version 2": _test_ibw_v2_bytes(np.arange(50.0), name="a"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "wave.ibw"
+            for name, raw in whole.items():
+                order = ">" if name == "big-endian" else "<"
+                note_size = 6 if name == "version 2" else 12
+                huge = bytearray(raw)
+                struct.pack_into(f"{order}l", huge, note_size, 2_000_000)
+                negative = bytearray(raw)
+                struct.pack_into(f"{order}l", negative, note_size, -5)
+                path.write_bytes(raw)
+                igor_io.load_ibw(path)
+                for damaged in (huge, negative, raw[: len(raw) // 2], raw[:90]):
+                    path.write_bytes(damaged)
+                    with self.subTest(name, size=len(damaged)), self.assertRaisesRegex(
+                        ValueError, "larger than its file"
+                    ):
+                        igor_io.load_ibw(path)
+
     def test_units_beyond_ascii(self) -> None:
         # "µm" is three bytes in UTF-8 (Igor 7 and later), so it lies in the
         # header's field of four, whose bytes were read one by one ("��m").
@@ -595,6 +623,45 @@ class IgorIOTests(unittest.TestCase):
                         items["curve"].profile.values, [1 - 1j, 2 - 2j]
                     )
 
+    def test_a_damaged_image_leaves_the_others(self) -> None:
+        # In an .h5xp file, and in the HDF5 file of a beamline.
+        noise = np.random.default_rng(0).normal(size=(3, 20, 30)).astype(np.float32)
+        with tempfile.TemporaryDirectory() as directory:
+            for path, group in (
+                (Path(directory) / "waves.h5xp", "Packed Data"),
+                (Path(directory) / "scan.h5", "entry"),
+            ):
+                with h5py.File(path, "w") as h5:
+                    for name, image in zip("abc", noise):
+                        h5.create_dataset(
+                            f"{group}/{name}", data=image, chunks=(20, 30), compression="gzip"
+                        )
+                    place = h5[f"{group}/b"].id.get_chunk_info(0).byte_offset
+                content = bytearray(path.read_bytes())
+                content[place + 20 : place + 60] = bytes(40)
+                path.write_bytes(content)
+                with self.subTest(path.name):
+                    browsed = igor_io.load_browsable_experiment(path)
+                    self.assertEqual([item.name for item in browsed.items()], ["a", "c"])
+                    if path.suffix == ".h5xp":
+                        self.assertEqual(
+                            igor_io.skipped_waves_summary(browsed),
+                            "not imported: 1 unreadable wave",
+                        )
+                        continue
+                    self.assertEqual(
+                        igor_io.unread_datasets_text(browsed.metadata["unread_datasets"]),
+                        "1 could not be read: /entry/b",
+                    )
+                    with self.assertRaises(OSError):  # not without a word
+                        load_all_stacks_from_h5(path)
+                    unread = []
+                    loaded = load_all_stacks_from_h5(path, unread=unread)
+                    self.assertEqual(
+                        [stack.name for stack in loaded], ["scan.h5:/entry/a", "scan.h5:/entry/c"]
+                    )
+                    self.assertRegex(unread[0], r"^scan.h5:/entry/b \(")
+
     def test_h5xp_start_delta_produces_nonzero_end(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "large-wave.h5xp"
@@ -781,6 +848,24 @@ class IgorPackedExperimentTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._directory.cleanup()
+
+    def test_a_packed_experiment_that_ends_in_zeros(self) -> None:
+        # A copy that made room for the whole file and did not finish: eight
+        # zeros read as an empty record, so the waves behind were missing
+        # without a word.
+        path = self.directory / "experiment.pxp"
+        waves = [(_PXP_WAVE, _test_ibw_bytes(np.arange(9.0) + k, name=f"w{k}")) for k in range(3)]
+        _write_test_pxp(path, waves)
+        self.assertNotIn("import_note", load_pxp_experiment(path).metadata)
+        content = path.read_bytes()
+        second = len(content) // 3
+        path.write_bytes(content[:second].ljust(len(content) // 8 * 8 + second % 8, b"\0"))
+        experiment = load_pxp_experiment(path)
+        self.assertEqual([item.name for item in experiment.items()], ["w0"])
+        self.assertIn("ends early", experiment.metadata["import_note"])
+        path.write_bytes(bytes(4000))
+        with self.assertRaisesRegex(ValueError, "not an Igor packed experiment"):
+            load_pxp_experiment(path)
 
     def test_pxp_imports_folders_profiles_and_calibrated_waves(self) -> None:
         path = self.directory / "experiment.pxp"

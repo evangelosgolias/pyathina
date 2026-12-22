@@ -22,9 +22,11 @@ The header is a nested structure: ``Key = value;`` with ``{ … }`` groups,
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 from typing import Any
+import warnings
 
 import numpy as np
 
@@ -182,22 +184,22 @@ class StxmScan:
     def is_stack(self) -> bool:
         return "stack" in str(self.header["ScanDefinition"].get("Flags", "")).casefold()
 
-    def image_files(self, channel: int = 0) -> list[Path]:
-        """The ``.xim`` files of one channel, in energy order. A stopped
-        stack has fewer files than energies."""
+    def image_files(self, channel: int = 0) -> dict[int, Path]:
+        """The ``.xim`` files of one channel that are there, by the number of
+        their energy. A stopped stack has fewer files than energies; of one
+        that is still being copied, any can be missing."""
         letter = chr(ord("a") + int(channel))
         folder = self.header_path.parent
         stem = self.header_path.stem
         if not self.is_stack:
             single = folder / f"{stem}_{letter}{STXM_IMAGE_SUFFIX}"
             if single.is_file():
-                return [single]
-        files: list[Path] = []
+                return {0: single}
+        files: dict[int, Path] = {}
         for index in range(self.energies.size):
             candidate = folder / f"{stem}_{letter}{index:03d}{STXM_IMAGE_SUFFIX}"
-            if not candidate.is_file():
-                break
-            files.append(candidate)
+            if candidate.is_file():
+                files[index] = candidate
         if not files:
             raise ValueError(
                 f"No images of {self.header_path.name} were found: expected "
@@ -268,5 +270,21 @@ def read_stxm_header(path: str | Path) -> StxmScan:
 
 def read_xim(path: str | Path) -> np.ndarray:
     """The counts of one ``.xim`` image, rows as in the file."""
-    data = np.loadtxt(path, dtype=np.float64, ndmin=2)
-    return data
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # an empty file: 0 × 1
+            return np.loadtxt(path, dtype=np.float64, ndmin=2)
+    except ValueError as exc:
+        # NumPy's advice on it is for those who program.
+        reason = "its rows differ in length" if "number of columns" in str(exc) else str(exc)
+        raise ValueError(f"{Path(path).name}: {reason}") from exc
+
+
+def ends_with_a_line(path: str | Path) -> bool:
+    """Whether a text file ends with the end of a line, as a whole ``.xim``
+    does: cut off within its last number, it has the right size."""
+    with open(path, "rb") as handle:
+        if not handle.seek(0, os.SEEK_END):
+            return False  # an empty one
+        handle.seek(-1, os.SEEK_END)
+        return handle.read(1) in b"\r\n"

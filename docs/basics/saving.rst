@@ -90,7 +90,19 @@ At the next start athina finds the copy and asks:
 * **Discard** — deletes the copy.
 * **Later** — keeps it and asks again at the next start.
 
+When the experiment itself was saved after the copy was made (after **Later**,
+or on another computer), athina says so, with both times: the copy is the older
+one then.
+
 Autosave is a safety net, not a replacement for saving: save whenever you
 reach a result you want to keep.
+
+A damaged file
+--------------
+
+When some datasets of an experiment cannot be read (a bad disk, a copy that
+went wrong), **File > Open Experiment…** opens the others and lists what is
+missing. They are open as a new experiment: **Save** asks for a name, and does
+not write over the damaged file.
 
 See also: :doc:`data_browser` · :doc:`../getting_started`

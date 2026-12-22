@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import errno
 import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import tifffile
@@ -13,7 +15,7 @@ from PIL import Image
 
 from pyathina.experiment import Experiment
 from pyathina.image_export import export_image_item
-from pyathina.io import load_stack_from_tiff
+from pyathina.io import load_stack_auto, load_stack_from_tiff
 from pyathina.models import ImageStack
 from pyathina.text_export import export_profile_item_txt
 from pyathina.text_spectra import load_text_spectra
@@ -21,6 +23,31 @@ from pyathina.tiff_export import export_image_item_tiff
 
 
 class TextExportTests(unittest.TestCase):
+    def test_a_disk_that_fills_up_leaves_the_earlier_export(self) -> None:
+        # The file was written straight over the earlier one, which was gone.
+        item = Experiment().add_stack(ImageStack(np.ones((2, 20, 30), np.float32), name="a"))
+
+        def half(*args, **_kwargs) -> None:
+            next(arg for arg in args if isinstance(arg, Path)).write_bytes(b"half of it")
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with tempfile.TemporaryDirectory() as directory:
+            for name, format_name, writer in (
+                ("export.tif", "TIFF", "pyathina.tiff_export.tifffile.imwrite"),
+                ("export.png", "PNG", "PIL.Image.Image.save"),
+            ):
+                path = Path(directory) / name
+                path.write_bytes(b"the earlier export")
+                kwargs = {"format_name": format_name, "scope": "image", "frame_index": 0, "dpi": 100}
+                before = set(Path(directory).iterdir())
+                with patch(writer, half), self.assertRaises(OSError):
+                    export_image_item(item, path, **kwargs)
+                self.assertEqual(path.read_bytes(), b"the earlier export")
+                self.assertEqual(set(Path(directory).iterdir()), before)
+                export_image_item(item, path, **kwargs)
+                self.assertEqual(load_stack_auto(path).data.shape, (1, 20, 30))
+                self.assertFalse([left for left in Path(directory).iterdir() if left.name[0] == "."])
+
     def test_exports_current_image_as_png_with_dpi_and_metadata(self) -> None:
         experiment = Experiment()
         item = experiment.add_stack(

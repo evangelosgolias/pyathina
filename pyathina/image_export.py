@@ -10,7 +10,11 @@ from PIL import Image
 from pyathina import complex_data
 from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack
-from pyathina.tiff_export import _metadata_value, export_image_item_tiff
+from pyathina.tiff_export import (
+    _metadata_value,
+    export_image_item_tiff,
+    replaced_when_whole,
+)
 
 
 def _normalized_uint8(data: np.ndarray) -> np.ndarray:
@@ -121,7 +125,8 @@ def export_image_item(
     if format_key == "PDF":
         first = first.convert("RGB")
         rest = [image.convert("RGB") for image in rest]
-        save_kwargs.update(save_all=bool(rest), append_images=rest)
+        # (Pillow takes the title from the file's name otherwise.)
+        save_kwargs.update(save_all=bool(rest), append_images=rest, title=destination.stem)
     elif format_key == "GIF":
         save_kwargs = {
             "save_all": True,
@@ -139,23 +144,23 @@ def export_image_item(
         )
     elif format_key in {"JPEG", "JPG"}:
         save_kwargs["quality"] = 95
-    first.save(destination, format=format_key, **save_kwargs)
+    with replaced_when_whole(destination) as beside:
+        first.save(beside, format=format_key, **save_kwargs)
 
     sidecar = destination.with_suffix(destination.suffix + ".metadata.json")
-    sidecar.write_text(
-        json.dumps(
-            _export_metadata(
-                item,
-                stack,
-                scope="stack" if entire_stack else "image",
-                frame_index=index,
-                format_name=format_key,
-                dpi=dpi,
-                part=part,
-            ),
-            indent=2,
-            default=str,
+    metadata = json.dumps(
+        _export_metadata(
+            item,
+            stack,
+            scope="stack" if entire_stack else "image",
+            frame_index=index,
+            format_name=format_key,
+            dpi=dpi,
+            part=part,
         ),
-        encoding="utf-8",
+        indent=2,
+        default=str,
     )
+    with replaced_when_whole(sidecar) as beside:
+        beside.write_text(metadata, encoding="utf-8")
     return destination

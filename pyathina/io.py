@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import fnmatch
+import json
+import math
 from pathlib import Path
 import re
 import struct
 from collections.abc import Callable
-from typing import Any, Dict, List
+from typing import Any, Dict, List, NamedTuple
 
 import h5py
 import numpy as np
@@ -19,6 +21,7 @@ from pyathina.file_checks import is_file, is_folder, whole_path
 from pyathina.formatting import composed, plain_digits, same_unit
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
+from pyathina.hdf5_parallel import unwritten_images
 from pyathina.elmitec import (
     build_elmitec_axis_info,
     build_elmitec_import_metadata,
@@ -90,12 +93,87 @@ def _complex_to_real(data: np.ndarray, component: str) -> np.ndarray:
     return function(data)
 
 
+def _h5_images_there(ds: h5py.Dataset) -> tuple[int, str]:
+    """How many entries of the first axis of an HDF5 dataset to load, and
+    what to say of the images that are not in the file. HDF5 fills them in,
+    mostly with zeros, without a word: images that were never written (left
+    out where they end the stack), and those of a virtual dataset whose
+    files are not there."""
+    if ds.ndim < 2 or not ds.size:
+        return int(ds.shape[0]), ""
+    filled = "zeros" if not ds.fillvalue else f"filled with {ds.fillvalue}"
+    total = math.prod(ds.shape[:-2])
+    unwritten = unwritten_images(ds)
+    if unwritten is not None:
+        if ds.ndim == 2:
+            return int(ds.shape[0]), f"the image was never written ({filled})"
+        written = total - int(unwritten.sum())
+        note = f"{written} of {total} images are in the file (the others were never written)"
+        begun = np.flatnonzero(~unwritten.reshape(ds.shape[0], -1).all(axis=1))
+        count = int(begun[-1]) + 1 if begun.size else 0
+        between = int(unwritten[:count].sum())
+        if between:
+            note += f"; {between} of the {unwritten[:count].size} loaded are {filled}"
+        return count, note
+    if ds.is_virtual:
+        missing, files = _h5_sources_missing(ds)
+        if files:
+            return int(ds.shape[0]), (
+                f"{int(missing.sum())} of {total} images are {filled}, whole or in part: "
+                f"{_not_there(files)}"
+            )
+    return int(ds.shape[0]), ""
+
+
+def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
+    """Which images of a virtual dataset come, whole or in part, from files
+    that are not where it says, and the names of those files."""
+    missing = np.zeros(ds.shape[:-2], dtype=bool)
+    folder = Path(ds.file.filename).parent
+    found: dict[tuple[str, str], bool] = {}
+    for source in ds.virtual_sources():
+        place = (source.file_name, source.dset_name)
+        if "%" in place[0]:
+            continue  # a pattern: HDF5 takes the files there are
+        if place not in found:
+            found[place] = _h5_source_there(ds.file, folder, *place)
+        if not found[place]:
+            start, end = source.vspace.get_select_bounds()
+            missing[tuple(slice(a, b + 1) for a, b in zip(start, end))[: missing.ndim]] = True
+    return missing, [name for (name, _dataset), there in found.items() if not there]
+
+
+def _not_there(files: list[str], relation: str = "") -> str:
+    """"raw_1.h5 and 2 more are not there or cannot be read"."""
+    files = list(dict.fromkeys(files))
+    if len(files) == 1:
+        return f"{files[0]}{relation} is not there or cannot be read"
+    return f"{files[0]} and {len(files) - 1} more{relation} are not there or cannot be read"
+
+
+def _h5_source_there(h5: h5py.File, folder: Path, name: str, dataset: str) -> bool:
+    if name == ".":
+        return dataset in h5
+    # As HDF5 looks for it: from the file's folder, else a full path's file
+    # beside it, and any other from the current folder.
+    others = folder / Path(name).name if Path(name).is_absolute() else Path(name)
+    for path in (folder / name, others):
+        try:
+            with h5py.File(path, "r") as source:
+                return dataset in source
+        except (OSError, KeyError, RuntimeError):
+            continue
+    return False
+
+
 def _read_h5_image_data(
     ds: h5py.Dataset,
     dtype,
     complex_component: str | None = None,
+    count: int | None = None,
 ) -> tuple[np.ndarray, str | None]:
-    """Read an HDF5 dataset as an array of ``dtype``.
+    """Read an HDF5 dataset, or the first ``count`` entries of its first
+    axis, as an array of ``dtype``.
 
     Complex values stay complex, in the complex type of ``dtype`` (complex64
     for float32), unless ``complex_component`` asks for one real part. HDF5
@@ -106,14 +184,17 @@ def _read_h5_image_data(
     component = complex_component if is_complex else None
     if is_complex and component is None:
         dtype = complex_data.complex_dtype(dtype)
-    if ondemand.wants_on_demand(ds.shape, dtype):
-        return _read_h5_on_demand(ds, dtype, component), component
+    whole = count is None or count == ds.shape[0]
+    shape = ds.shape if whole else (count, *ds.shape[1:])
+    if ondemand.wants_on_demand(shape, dtype):
+        return _read_h5_on_demand(ds, shape, dtype, component), component
+    values = ds if whole and component is None else ds[: shape[0]]
     if component is not None:
-        return np.asarray(_complex_to_real(ds[()], component), dtype=dtype), component
-    return np.asarray(ds, dtype=dtype), None
+        return np.asarray(_complex_to_real(values, component), dtype=dtype), component
+    return np.asarray(values, dtype=dtype), None
 
 
-def _read_h5_on_demand(ds: h5py.Dataset, dtype, component: str | None) -> np.ndarray:
+def _read_h5_on_demand(ds: h5py.Dataset, shape, dtype, component: str | None) -> np.ndarray:
     """A large 4D dataset, read chunk by chunk into a private temporary
     file that is memory-mapped instead of held in memory.
 
@@ -128,7 +209,7 @@ def _read_h5_on_demand(ds: h5py.Dataset, dtype, component: str | None) -> np.nda
             values = _complex_to_real(values, component)
         return np.asarray(values, dtype=dtype)
 
-    return ondemand.fill_temporary(ds.shape, read_chunk, dtype=dtype)
+    return ondemand.fill_temporary(shape, read_chunk, dtype=dtype)
 
 
 def _decode_h5_value(value: Any) -> Any:
@@ -324,17 +405,39 @@ def _h5_axis_info_from_import_profile(
     return axis_info
 
 
+def reading_error(path: str | Path, exc: Exception) -> str:
+    """Why a file could not be read, with its name: it can be one of many."""
+    # (str() of a KeyError, as HDF5's are, puts quotes around it.)
+    reason = str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
+    name, reason = Path(path).name, reason or type(exc).__name__
+    if isinstance(exc, OSError):  # in plainer words than HDF5's
+        for words, meaning in {
+            "unable to lock file": "another program is writing it",
+            "already open for write": "another program is writing it, or stopped without closing it",
+            "truncated file": "the file is cut off",
+            "file signature not found": "it is not an HDF5 file, or it is damaged",
+        }.items():
+            if words in reason:
+                reason = meaning
+    return reason if reason.startswith(name) else f"{name}: {reason}"
+
+
+# In a dataset's metadata: what its file lacks ("run.tif: 32 of 40 images are
+# in the file (it is cut off)"). Of the file, not of the dataset's history: a
+# file athina exports later is whole.
+IMPORT_NOTE_KEY = "import_note"
+
+
 def import_remarks(stacks) -> str:
     """What the status bar says of loaded stacks that miss something: axes
     whose values an import profile could not give ("; z axis numbered:
-    /entry/mono not found"), images of a TIFF file that are not alike."""
+    /entry/mono not found"), images of a TIFF file that are not alike, what
+    is missing in the file (IMPORT_NOTE_KEY)."""
     records = [
         record
         for stack in stacks
-        for record in (
-            stack.data_array.attrs,
-            *stack.data_array.attrs.get("source_metadata", ()),  # of each file
-        )
+        for attrs in [getattr(stack, "data_array", stack).attrs]  # (or a spectrum)
+        for record in (attrs, *attrs.get("source_metadata", ()))  # of each file
     ]
     problems = dict.fromkeys(
         f"; {axis} axis numbered: {info['problem']}"
@@ -346,6 +449,10 @@ def import_remarks(stacks) -> str:
     left_out = sum(record.get("tiff_images_left_out", 0) for record in records)
     if left_out:
         remarks.append(f"; {left_out} image(s) of another size, type or series left out")
+    notes = list(dict.fromkeys(record[IMPORT_NOTE_KEY] for record in records if IMPORT_NOTE_KEY in record))
+    remarks += [f"; {note}" for note in notes[:2]]
+    if len(notes) > 2:
+        remarks.append(f"; the same in {len(notes) - 2} more file(s)")
     return "".join(remarks)
 
 
@@ -665,10 +772,11 @@ def _build_xarray_from_numpy(
     return xr.DataArray(arr, dims=dims, coords=coord_map, attrs=attrs, name=name)
 
 
-def _visit_h5_items(h5: h5py.File, visitor) -> None:
+def _visit_h5_items(h5: h5py.File, visitor, missing: list[str] | None = None) -> None:
     """``h5.visititems(visitor)``, then the groups and datasets that only
     links lead to: the images of a beamline's master file are in files of
-    their own. Each object once, by its path in this file."""
+    their own. Each object once, by its path in this file. The files that
+    are not there, or cannot be read, are added to ``missing``."""
     files: dict[str, str] = {}  # the same file, however its links spell it
     seen: set[tuple[str, int]] = set()
 
@@ -698,9 +806,12 @@ def _visit_h5_items(h5: h5py.File, visitor) -> None:
         for path in groups:
             group = h5[path or "/"]
             for name in group:
-                if isinstance(group.get(name, getlink=True), h5py.HardLink):
+                link = group.get(name, getlink=True)
+                if isinstance(link, h5py.HardLink):
                     continue
                 obj = group.get(name)
+                if obj is None and isinstance(link, h5py.ExternalLink) and missing is not None:
+                    missing.append(link.filename)
                 if take(f"{path}{name}", obj) and isinstance(obj, h5py.Group):
                     visit(f"{path}{name}/")
 
@@ -708,15 +819,16 @@ def _visit_h5_items(h5: h5py.File, visitor) -> None:
     visit("")
 
 
-def list_h5_image_datasets(path: str | Path) -> List[str]:
-    """List numeric two- to four-dimensional HDF5 datasets."""
+def list_h5_image_datasets(path: str | Path, missing: list[str] | None = None) -> List[str]:
+    """List numeric two- to four-dimensional HDF5 datasets; ``missing``: see
+    :func:`_visit_h5_items`."""
     path = Path(path)
     dataset_paths: List[str] = []
     with h5py.File(path, "r") as h5:
         def visitor(name, obj):
             if _is_numeric_image_dataset(obj):
                 dataset_paths.append(f"/{name}")
-        _visit_h5_items(h5, visitor)
+        _visit_h5_items(h5, visitor, missing)
     return dataset_paths
 
 
@@ -780,12 +892,13 @@ def choose_h5_dataset(path: str | Path) -> str:
 def _read_h5_metadata_template(
     path: Path,
     dataset_path: str,
+    shape: tuple[int, ...],
     import_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """The metadata of a dataset loaded with ``shape``."""
     with h5py.File(path, "r") as h5:
         ds = h5[dataset_path]
         parent = ds.parent if isinstance(ds.parent, h5py.Group) else h5
-        shape = (1, *ds.shape) if ds.ndim == 2 else tuple(ds.shape)
         axis_info = _h5_axis_info(h5, dataset_path, shape, import_profile)
         mapped_metadata = _h5_metadata_from_import_profile(h5, import_profile)
         return {
@@ -837,17 +950,23 @@ def load_stack_from_h5(
         or (_normalize_h5_path(dataset_path) if dataset_path else choose_h5_dataset(path))
     )
     with h5py.File(path, "r") as h5:
+        link = h5.get(chosen_dataset, getlink=True)
+        if isinstance(link, h5py.ExternalLink) and h5.get(chosen_dataset) is None:
+            raise ValueError(f"{chosen_dataset}: {_not_there([link.filename])}.")
         if chosen_dataset not in h5:
             raise ValueError(
                 f"Requested HDF5 dataset not found: {chosen_dataset}. "
                 "Expected TVIPS data at /root/entry/instrument/tvips/data."
             )
         ds = h5[chosen_dataset]
-        data, component = _read_h5_image_data(ds, dtype, complex_component)
+        count, note = _h5_images_there(ds)
+        data, component = _read_h5_image_data(ds, dtype, complex_component, count)
         arr = _normalize_image_array(data)
         axis_info = _h5_axis_info(h5, chosen_dataset, arr.shape, import_profile)
         coords = _build_coords_from_axis_info(arr.shape, axis_info)
-    metadata = _read_h5_metadata_template(path, chosen_dataset, import_profile)
+    metadata = _read_h5_metadata_template(path, chosen_dataset, arr.shape, import_profile)
+    if note:
+        metadata[IMPORT_NOTE_KEY] = f"{path.name}: {note}"
     stack_name = f"{path.name}:{chosen_dataset}"
     if component is not None:
         metadata["complex_component"] = component
@@ -896,24 +1015,45 @@ def load_h5_dataset_stacks(
     return [load_stack_from_h5(path, dataset_path=dataset_path, dtype=dtype)]
 
 
-def load_all_stacks_from_h5(path: str | Path, dtype=np.float32) -> list[ImageStack]:
+def load_all_stacks_from_h5(
+    path: str | Path, dtype=np.float32, *, unread: list[str] | None = None
+) -> list[ImageStack]:
     """Load every compatible numeric image dataset from an HDF5 file.
 
     Complex datasets, such as PtyPy object and probe arrays, stay complex.
+    One that cannot be read, in a damaged file, is an error; with a list
+    ``unread`` it is added there ("file:/path (reason)"), if others load.
     """
     path = Path(path)
     if softimax_ptycho.is_softimax_ptycho_file(path):
         # Its image datasets are placeholders (eiger_integrals is left NaN)
         # and position tables; the frames give the transmission map.
         return [load_ptycho_transmission_map(path, dtype=dtype)]
-    dataset_paths = list_h5_image_datasets(path)
+    missing: list[str] = []
+    dataset_paths = list_h5_image_datasets(path, missing)
+    links = _not_there(missing, ", to which it links,") if missing else ""
     if not dataset_paths:
         raise ValueError(
-            "No numeric 2D, 3D or 4D image datasets were found in this HDF5 file."
+            "No numeric 2D, 3D or 4D image datasets were found in this HDF5 file"
+            + (f": {links}." if links else ".")
         )
     stacks: list[ImageStack] = []
-    for dataset_path in dataset_paths:
-        stacks.extend(load_h5_dataset_stacks(path, dataset_path, dtype=dtype))
+    failed: list[str] = []
+    for index, dataset_path in enumerate(dataset_paths, start=1):
+        try:
+            stacks.extend(load_h5_dataset_stacks(path, dataset_path, dtype=dtype))
+        except Exception as exc:
+            nothing_left = index == len(dataset_paths) and not stacks
+            if unread is None or isinstance(exc, MemoryError) or nothing_left:
+                raise
+            failed.append(f"{path.name}:{dataset_path} ({exc})")
+    if unread is not None:
+        unread.extend(failed)
+    if links:
+        attrs = stacks[0].data_array.attrs
+        attrs[IMPORT_NOTE_KEY] = "; ".join(
+            filter(None, [attrs.get(IMPORT_NOTE_KEY), f"{path.name}: {links}"])
+        )
     return stacks
 
 
@@ -971,6 +1111,9 @@ def load_stack_from_npy(path: str | Path, dtype=np.float32) -> ImageStack:
     Large 4D arrays are read on demand (see :mod:`pyathina.ondemand`).
     """
     path = Path(path)
+    with open(path, "rb") as handle:
+        if handle.read(6) != b"\x93NUMPY":  # (np.load speaks of pickled objects)
+            raise ValueError(f"{path.name} is not a NumPy array file (.npy), or it is damaged.")
     data = _read_npy_chunks_on_demand(path, dtype)
     if data is None:
         data = np.load(path)
@@ -988,15 +1131,26 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
     """
     path = Path(path)
     with tifffile.TiffFile(path) as tiff:
-        series = tiff.series[0]
-        dtype = _loaded_dtype(series.dtype, dtype)
-        axes = str(getattr(series, "axes", "") or "").upper()
+        cut = _cut_off_tiff(path, tiff)
         photometric = str(getattr(tiff.pages[0].photometric, "name", ""))
-        layout = _tiff_chunk_layout(series.shape, axes)
+        if cut is None:
+            series = tiff.series[0]
+            keyframe, shape, stored = series.keyframe, series.shape, series.dtype
+            axes = str(getattr(series, "axes", "") or "").upper()
+            alike = _tiff_series_alike(tiff)
+            left_out = sum(len(one.pages) for one in tiff.series) - sum(
+                len(one.pages) for one in alike
+            )
+        else:
+            keyframe = tiff.pages[0]
+            raw, axes, left_out = cut.values, cut.axes, cut.left_out
+            shape, stored = raw.shape, raw.dtype
+        dtype = _loaded_dtype(stored, dtype)
+        layout = _tiff_chunk_layout(shape, axes)
         chunked, frames_first = layout if layout is not None else (None, True)
-        alike = _tiff_series_alike(tiff)
         if (
-            chunked is not None
+            cut is None
+            and chunked is not None
             and frames_first
             and ondemand.wants_on_demand(chunked, dtype)
         ):
@@ -1015,13 +1169,14 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
             )
             color_metadata = {}
         else:
-            raw = _tiff_values(path, alike)
-            if len(alike) > 1:
-                axes = f"I{series.keyframe.axes}".upper()
+            if cut is None:
+                raw = _tiff_values(path, alike)
+                if len(alike) > 1:
+                    axes = f"I{keyframe.axes}".upper()
             if chunked is not None and not frames_first:
                 raw = raw.transpose(1, 0, 2, 3)  # slices first in the file
             elif chunked is None:
-                raw, axes = _without_other_samples(raw, axes, series.keyframe)
+                raw, axes = _without_other_samples(raw, axes, keyframe)
             data, color_metadata = _normalize_tiff_image_array(
                 raw, "" if chunked is not None else axes, photometric
             )
@@ -1044,7 +1199,7 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                 if not layout[1]:
                     data = np.asarray(data).transpose(1, 0, 2, 3)
             data = np.asarray(data, dtype=dtype)
-            own_shape = _own_4d_export(tiff)
+            own_shape = _own_4d_export(tiff) if cut is None else None
             if own_shape is not None and data.ndim < 4:
                 # athina's own 4D export with one chunk, or one layer in each
                 # chunk: the TIFF series drops an axis of length one.
@@ -1052,10 +1207,9 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                     data = data.reshape(own_shape)
                 elif data.ndim == 3:  # written before the shape was (1.42.2)
                     data = data[:, np.newaxis]
-        left_out = sum(len(one.pages) for one in tiff.series) - sum(
-            len(one.pages) for one in alike
-        )
         own = _own_export(tiff)
+        if own is not None and cut is not None:
+            own = _own_export_cut_off(own, np.shape(data))
     metadata = {
         "user_metadata": {},
         # athina's own export: the dataset's metadata (units, note, drawing)
@@ -1063,6 +1217,7 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
         "source_format": "tiff",
         **color_metadata,
         **({"tiff_images_left_out": left_out} if left_out else {}),
+        **({IMPORT_NOTE_KEY: cut.note} if cut is not None else {}),
     }
     data_array = _build_xarray_from_numpy(data, name="intensity", metadata=metadata)
     if own is not None:
@@ -1080,8 +1235,32 @@ def _own_export(tiff) -> dict | None:
     except Exception:  # no such description
         return None
     if isinstance(said, dict) and bool(said.get("pyathina_tiff_export")):
+        if isinstance(said.get("attrs"), dict):
+            # What the file it was loaded from lacked: this one is whole.
+            for key in (IMPORT_NOTE_KEY, "tiff_images_left_out"):
+                said["attrs"].pop(key, None)
         return said
     return None
+
+
+def _own_export_cut_off(said: dict, shape: tuple[int, ...]) -> dict:
+    """athina's export of which only the first layers (chunks, of 4D data)
+    are in the file, with the coordinates and the metadata of those."""
+    axis = "t" if len(shape) == 4 else "z"
+    try:
+        entry = said["coordinates"][axis]
+        n_images = len(entry["values"])
+        first = {**entry, "values": entry["values"][: shape[0]]}
+    except (KeyError, TypeError):
+        return said
+    said = {**said, "coordinates": {**said["coordinates"], axis: first}}
+    if axis == "z" and isinstance(said.get("attrs"), dict):
+        from pyathina.image_operations import rearrange_layers  # (it loads cv2)
+
+        said["attrs"] = rearrange_layers(
+            said["attrs"], list(range(shape[0])), n_images=n_images
+        )
+    return said
 
 
 def _own_export_frame(said: dict) -> tuple[int, int] | None:
@@ -1136,6 +1315,139 @@ def _own_export_coords(said: dict, sizes: dict[str, int]) -> dict[str, xr.DataAr
             values, dims=(axis,), attrs=dict(attrs) if isinstance(attrs, dict) else {}
         )
     return coords
+
+
+class _CutOffTiff(NamedTuple):
+    """What there is of a TIFF file that ends too early."""
+
+    values: np.ndarray
+    axes: str
+    left_out: int  # images of another size or type
+    note: str
+
+
+def _cut_off_tiff(path: Path, tiff) -> _CutOffTiff | None:
+    """The whole images of a TIFF file that ends too early: a copy that
+    stopped, a disk that was full, a file still being written. None for a
+    whole file. (tifffile gives the first image alone, as if it were all
+    there is, or an error.)"""
+    size = tiff.filehandle.size
+    count, missing = _tiff_page_chain(tiff)
+    if not count:
+        raise ValueError("the file is cut off, or damaged, before its first image")
+    first = tiff.pages[0]
+    lead, letters = _tiff_axes_described(tiff, first)
+    described = math.prod(lead)
+
+    def whole(page) -> bool:
+        return bool(page.dataoffsets) and all(
+            offset + length <= size
+            for offset, length in zip(page.dataoffsets, page.databytecounts)
+        )
+
+    # Stacks as ImageJ and tifffile write them: all images in a row, and the
+    # headers of the other pages, if they have any, behind the last one.
+    in_a_row = 0
+    if described > count and first.dataoffsets and first.is_contiguous:
+        start = first.dataoffsets[0]
+        if not missing or missing >= start + described * first.nbytes:
+            in_a_row = min(described, max(0, size - start) // first.nbytes)
+    if not missing and (
+        in_a_row == described or in_a_row <= count and whole(tiff.pages[count - 1])
+    ):
+        return None
+
+    left_out = 0
+    if in_a_row and (missing or in_a_row > count):
+        values = np.fromfile(
+            path,
+            dtype=first.dtype.newbyteorder(tiff.byteorder),
+            count=in_a_row * math.prod(first.shape),
+            offset=start,
+        ).reshape(in_a_row, *first.shape)
+    else:
+        pages = [page for page in map(tiff.pages.__getitem__, range(count)) if whole(page)]
+        kind = (first.shape, first.axes, first.dtype)
+        alike = [page for page in pages if (page.shape, page.axes, page.dtype) == kind]
+        if not alike:
+            raise ValueError("the file is cut off before the end of its first image")
+        values, left_out = _tiff_page_values(path, alike), len(pages) - len(alike)
+    there = len(values)
+    note = (
+        f"{there} of {described} images are in the file (it is cut off)"
+        if there < described
+        else f"the file is cut off after {there} image(s)"
+    )
+    axes = f"I{first.axes}"
+    if len(lead) == 2 and there >= lead[1]:  # the whole time frames
+        frames = there // lead[1]
+        if there % lead[1]:
+            note += f"; the first {frames * lead[1]} are loaded"
+        values = values[: frames * lead[1]].reshape(frames, lead[1], *first.shape)
+        axes = f"{letters}{first.axes}"
+    return _CutOffTiff(values, axes.upper(), left_out, f"{path.name}: {note}")
+
+
+def _tiff_page_chain(tiff) -> tuple[int, int]:
+    """How many page headers of a TIFF file are whole, and where the last of
+    them says that the next one is: 0 at the end of a whole file, else a
+    place without a header, mostly behind the end of the file."""
+    form, handle = tiff.tiff, tiff.filehandle
+    handle.seek(8 if form.version == 43 else 4)  # (43: BigTIFF)
+    (place,) = struct.unpack(form.offsetformat, handle.read(form.offsetsize))
+    seen: set[int] = set()
+    while place and place not in seen:  # (a circle ends for tifffile too)
+        handle.seek(place)
+        head = handle.read(form.tagnosize)
+        tags = struct.unpack(form.tagnoformat, head)[0] if len(head) == form.tagnosize else 0
+        length = tags * form.tagsize
+        rest = handle.read(length + form.offsetsize) if 0 < tags <= 4096 else b""
+        if len(rest) < max(1, length):
+            return len(seen), place
+        seen.add(place)
+        if len(rest) < length + form.offsetsize:  # cut off within that word
+            return len(seen), place + form.tagnosize + length
+        (place,) = struct.unpack(form.offsetformat, rest[length:])
+    return len(seen), 0
+
+
+def _tiff_axes_described(tiff, first) -> tuple[tuple[int, ...], str]:
+    """The axes above the single image that the file's own description
+    (ImageJ's or tifffile's) gives, longer than one: ((5, 8), "TZ")."""
+    ndim = len(first.shape)
+    try:
+        if tiff.is_imagej:
+            said = tiff.imagej_metadata or {}
+            sizes = [said.get("frames", 1), said.get("slices", 1)]
+            if ndim == 2:  # (else the channels are the image's colors)
+                sizes.append(said.get("channels", 1))
+            letters = "TZC"
+            if max(sizes) < 2 or str(said.get("order", "czt")).lower() not in {"czt", "default"}:
+                sizes, letters = [max(math.prod(sizes), said.get("images", 1))], "I"
+        else:
+            said = json.loads(first.description)
+            shape = said["shape"]
+            sizes, letters = shape[:-ndim], str(said.get("axes") or "")
+            if tuple(shape[-ndim:]) != tuple(first.shape):
+                return (), ""
+            if len(letters) != len(shape):
+                letters = "I" * len(sizes)
+        lead = [(int(n), axis) for n, axis in zip(sizes, letters) if int(n) > 1]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return (), ""  # no such description
+    return tuple(n for n, _axis in lead), "".join(axis for _n, axis in lead)
+
+
+def _tiff_page_values(path: Path, pages: list) -> np.ndarray:
+    """The images of single pages (tifffile's); as _tiff_values, with Pillow
+    for compressions tifffile needs another package for."""
+    try:
+        return np.stack([np.asarray(page.asarray()) for page in pages])
+    except ValueError as error:
+        values = _pillow_tiff_pages(path, pages) if "imagecodecs" in str(error) else None
+        if values is None:
+            raise
+        return values
 
 
 def _tiff_series_alike(tiff) -> list:
@@ -1673,27 +1985,48 @@ def load_stack_from_stxm_hdr(path: str | Path, dtype=np.float32) -> ImageStack:
     x and y are the header's PAxis and QAxis points (Sample X and Sample Y
     in µm for an image; the row of an image is its QAxis point); the
     layers are the images recorded, at the header's energies. A stack that
-    was stopped has fewer layers than energies. The counts are as recorded.
+    was stopped has fewer layers than energies. The newest image of a scan
+    that still runs is left out until it is whole; what is missing is said
+    (IMPORT_NOTE_KEY). The counts are as recorded.
     """
     path = Path(path)
     scan = stxm_hdr.read_stxm_header(path)
     files = scan.image_files()
     expected = (scan.y_axis.values.size, scan.x_axis.values.size)
-    images = []
-    for file_path in files:
-        image = stxm_hdr.read_xim(file_path)
-        if image.shape != expected:
-            raise ValueError(
-                f"{file_path.name} is {image.shape[0]} × {image.shape[1]}; "
-                f"{path.name} says {expected[0]} × {expected[1]}."
-            )
-        images.append(image)
-    data = np.stack(images).astype(dtype, copy=False)
+    ended = {number for number, file in files.items() if stxm_hdr.ends_with_a_line(file)}
+    images: dict[int, np.ndarray] = {}
+    lacking = []
+    for number, file_path in files.items():
+        try:
+            image = stxm_hdr.read_xim(file_path)
+            if image.shape != expected:
+                raise ValueError(
+                    f"{file_path.name} is {image.shape[0]} × {image.shape[1]}; "
+                    f"{path.name} says {expected[0]} × {expected[1]}."
+                )
+            if ended and number not in ended:  # as the others are, it is not
+                raise ValueError(f"{file_path.name} is cut off within its last number.")
+        except ValueError:
+            if number != max(files) or not images:
+                raise
+            # The newest image, of a scan or a copy that still runs.
+            lacking.append(f"{file_path.name} is not whole yet")
+            break
+        images[number] = image
+    if len(files) == 1 and not ended:
+        lacking.append("its last line has no end, it may be cut off")
+    numbers = list(images)
+    missing = sorted(set(range(numbers[-1])) - set(numbers))
+    if missing:
+        more = f" and {len(missing) - 1} more are" if len(missing) > 1 else " is"
+        name = f"{path.stem}_a{missing[0]:03d}{stxm_hdr.STXM_IMAGE_SUFFIX}"
+        lacking.insert(0, f"{name}{more} not there")
+    data = np.stack(list(images.values())).astype(dtype, copy=False)
     definition = scan.header["ScanDefinition"]
     stack_axis = definition.get("StackAxis") or {}
     energy_label = str(stack_axis.get("Name", "Energy") or "Energy")
     energy_units = str(stack_axis.get("Unit", "eV") or "eV")
-    energies = scan.energies[: len(images)]
+    energies = scan.energies[numbers]
     axis_info = {
         "z": {"values": energies, "label": energy_label, "units": energy_units},
         "y": {
@@ -1710,11 +2043,11 @@ def load_stack_from_stxm_hdr(path: str | Path, dtype=np.float32) -> ImageStack:
     coords = _build_coords_from_axis_info(data.shape, axis_info)
     channel = scan.channels[0] if scan.channels else {}
     image_info = [
-        info for info in scan.image_info if int(info.get("index", -1)) < len(images)
+        info for info in scan.image_info if int(info.get("index", -1)) in images
     ]
     metadata = {
         "source_format": "stxm_control",
-        "source_files": [str(path), *(str(file_path) for file_path in files)],
+        "source_files": [str(path), *(str(files[number]) for number in numbers)],
         "stxm_scan_type": scan.scan_type,
         "stxm_channel": str(channel.get("Name", "")),
         "stxm_channel_units": str(channel.get("Unit", "")),
@@ -1726,6 +2059,11 @@ def load_stack_from_stxm_hdr(path: str | Path, dtype=np.float32) -> ImageStack:
         "stxm_header": scan.header,
         "user_metadata": {},
     }
+    if lacking:
+        metadata[IMPORT_NOTE_KEY] = (
+            f"{path.name}: {len(images)} of {scan.energies.size} images are loaded: "
+            + ", ".join(lacking)
+        )
     data_array = _build_xarray_from_numpy(
         data,
         name="intensity",
@@ -1774,6 +2112,11 @@ def load_ptycho_transmission_map(path: str | Path, dtype=np.float32) -> ImageSta
         ),
         "user_metadata": {},
     }
+    if scan.frames_unwritten:
+        metadata[IMPORT_NOTE_KEY] = (
+            f"{path.name}: {scan.counts.size - scan.frames_unwritten} of {scan.counts.size} "
+            "frames are in the file (the others were never written)"
+        )
     data_array = _build_xarray_from_numpy(
         data,
         name="transmission",
@@ -1920,14 +2263,27 @@ def load_stacks_from_files(
         for path in ordered_paths:
             if _file_holds_4d(path, h5_import_profile):
                 refuse_4d(path)
-    stacks = [
-        load_stack_auto(path, dtype=dtype, import_profile=h5_import_profile)
-        for path in ordered_paths
-    ]
+    stacks = []
+    for path in ordered_paths:
+        try:
+            stacks.append(
+                load_stack_auto(path, dtype=dtype, import_profile=h5_import_profile)
+            )
+        except Exception as exc:
+            if isinstance(exc, MemoryError):
+                raise
+            raise ValueError(reading_error(path, exc)) from exc
     if len(stacks) > 1:
         for path, stack in zip(ordered_paths, stacks):
             if stack.is_4d:
                 refuse_4d(path)
+            attrs = stack.data_array.attrs
+            if attrs.get("source_format") == "tiff" and IMPORT_NOTE_KEY in attrs:
+                # Every image after the missing ones would move up.
+                raise ValueError(
+                    f"{attrs[IMPORT_NOTE_KEY]}. It cannot be joined with other "
+                    "files into one stack. Open it on its own."
+                )
     if not any(stack.data.size for stack in stacks):
         raise ValueError(f"No image in {ordered_paths[0].name}.")
     if len(stacks) == 1:

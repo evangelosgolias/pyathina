@@ -14,9 +14,11 @@ start it is offered for recovery.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import platform
 import shutil
 import threading
 import time
@@ -25,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import QObject, QStandardPaths, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QStandardPaths, QSysInfo, QTimer, pyqtSignal
 
 from pyathina.experiment import dataset_nbytes
 from pyathina.file_checks import is_folder
@@ -73,6 +75,13 @@ def _sidecar(h5_path: Path) -> Path:
     return h5_path.with_suffix(".json")
 
 
+def _machine() -> str:
+    """This computer, by the system's own number for it: its name changes
+    with the network on a Mac."""
+    number = bytes(QSysInfo.machineUniqueId()) or platform.node().encode()
+    return hashlib.sha256(number).hexdigest()[:16]
+
+
 def _process_started(pid: int | None = None) -> float | None:
     """Start time of a process (None: this one), or None if unknown."""
     try:
@@ -115,7 +124,10 @@ def find_recoverable() -> list[dict]:
     Newest first. Files of another athina that is still running are
     skipped. Each entry: ``path`` (recovery .h5), ``project_path`` (the
     experiment it belongs to, or None if never saved), ``project_seen`` (the
-    version of it that session last saw), ``name`` and ``saved_utc``.
+    version of it that session last saw), ``name``, ``saved_utc``, ``newer``
+    (when the experiment itself was saved after that, else None) and
+    ``computer`` (another one that made the copy, of two with one home
+    folder: whether athina still runs there is not known).
     """
     directory = autosave_directory()
     if not is_folder(directory):
@@ -128,7 +140,8 @@ def find_recoverable() -> list[dict]:
         except (OSError, ValueError):
             info = {}
         started = info.get("process_started")
-        if _process_alive(
+        elsewhere = info.get("machine", _machine()) != _machine()
+        if not elsewhere and _process_alive(
             int(info.get("pid", 0) or 0),
             float(started) if isinstance(started, (int, float)) else None,
         ):
@@ -138,6 +151,14 @@ def find_recoverable() -> list[dict]:
         except OSError:
             continue  # removed meanwhile (another athina discarded it)
         project = info.get("project_path") or None
+        newer = None
+        try:
+            made = datetime.fromisoformat(str(info.get("saved_utc"))).timestamp()
+            saved = Path(project).stat().st_mtime if project else made
+            if saved > made + 1.0:  # (the note has whole seconds)
+                newer = datetime.fromtimestamp(saved)
+        except (OSError, ValueError):
+            pass  # no such file (now), or no date
         entries.append(
             {
                 "path": h5_path,
@@ -145,6 +166,8 @@ def find_recoverable() -> list[dict]:
                 "project_seen": info.get("project_seen"),
                 "name": str(info.get("name") or (Path(project).name if project else "Untitled experiment")),
                 "saved_utc": str(info.get("saved_utc", "")),
+                "newer": newer,
+                "computer": str(info.get("computer") or "?") if elsewhere else "",
                 "mtime": mtime,
             }
         )
@@ -401,6 +424,8 @@ class AutosaveManager(QObject):
             "pid": os.getpid(),
             "process_started": self._started,
             "session": self._session,
+            "machine": _machine(),
+            "computer": platform.node(),  # its name, to show
         }
 
     def adopt(self, h5_path: Path) -> None:

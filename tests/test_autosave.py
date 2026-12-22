@@ -7,6 +7,7 @@ import threading
 import time
 import types
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,7 +22,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.app import MainWindow
-from pyathina.autosave import autosave_directory, find_recoverable
+from pyathina.autosave import _machine, autosave_directory, find_recoverable
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.project_io import load_experiment_hdf5
@@ -168,6 +169,48 @@ class AutosaveTests(MainWindowTestCase):
         info = json.loads(fresh.autosave.recovery_path().with_suffix(".json").read_text())
         self.assertEqual((info["pid"], info["name"]), (os.getpid(), "lost.h5"))
         self.assertNotIn(str(crashed), [str(p) for p in fresh._recent_experiment_paths])
+
+    def _question(self) -> tuple[str, str]:
+        """What the offer says, and its default button."""
+        asked = []
+
+        def read(box) -> int:
+            asked.append((box.text(), box.defaultButton().text()))
+            return 0
+
+        with patch.object(QMessageBox, "exec", read), choose("Later")[1]:
+            self.assertFalse(self.window.offer_autosave_recovery())
+        (question,) = asked
+        return question
+
+    def test_an_experiment_saved_after_its_copy_is_newer(self) -> None:
+        # Put off with Later, and the experiment saved since, here or on
+        # another computer: Recover and Save replaced it by the older copy.
+        original = Path(self.dir.name) / "work" / "lost.h5"
+        original.parent.mkdir()
+        original.write_bytes(b"")
+        self._leftover(str(original))  # a copy of 2026-11-28 10:00 UTC
+        for hours, newer in ((-1, False), (30, True)):
+            saved = datetime(2026, 11, 28, 10, tzinfo=timezone.utc) + timedelta(hours=hours)
+            os.utime(original, (saved.timestamp(),) * 2)
+            text, default = self._question()
+            when = saved.astimezone().strftime("%Y-%m-%d %H:%M")
+            self.assertEqual(f"lost.h5 itself was saved after that, on {when}" in text, newer)
+            self.assertEqual(default, "Later" if newer else "Recover")
+
+    def test_a_copy_made_on_another_computer(self) -> None:
+        # Two computers with one home folder: whether athina still runs on
+        # the other can not be seen here.
+        crashed = self._leftover(None)
+        self.assertNotIn("computer", self._question()[0])
+        note = crashed.with_suffix(".json")
+        info = json.loads(note.read_text())
+        self.assertEqual(self.autosave._owner()["machine"], _machine())
+        info.update(self.autosave._owner(), machine="another", computer="beamline-7")
+        note.write_text(json.dumps(info))
+        text, default = self._question()
+        self.assertIn("made on the computer beamline-7", text)
+        self.assertEqual(default, "Later")
 
     def test_startup_offer_discard_and_later(self) -> None:
         crashed = self._leftover(None)

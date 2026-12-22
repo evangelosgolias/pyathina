@@ -52,6 +52,7 @@ from pyathina.io import (
     load_stack_auto,
     load_stacks_from_files,
     prefer_data_files,
+    reading_error,
     stack_name_from_pattern,
     with_files_read_along,
 )
@@ -402,10 +403,12 @@ class LoadingMixin:
     def _load_files_separately(
         self, files: list[Path], folder_id: str | None = None
     ) -> list[str]:
-        # Text files that hold no spectrum (notes beside the data, say), and
-        # files without an image, are named in the status bar; the other
-        # files load all the same.
+        # Text files that hold no spectrum (notes beside the data, say),
+        # files without an image, and those that cannot be read (one still
+        # being written, say) are named in the status bar; the other files
+        # load all the same.
         not_imported: list[str] = []
+        failures: list[str] = []
         # athina experiments are browsed, and their datasets dragged from
         # there: read as plain HDF5 files, they give each dataset twice and
         # without its axes and name.
@@ -419,15 +422,16 @@ class LoadingMixin:
             browsing = "Browsing athina experiment(s) " + ", ".join(
                 path.name for path in experiments[:3]
             ) + ": drag datasets from there"
-        try:
-            profile = self._active_hdf5_import_profile()
-            loaded_items: list[tuple[str, ImageStack | xr.DataArray]] = []
-            for path in files:
-                if path in experiments:
-                    continue
+        profile = self._active_hdf5_import_profile()
+        loaded_items: list[tuple[str, ImageStack | xr.DataArray]] = []
+        for path in files:
+            if path in experiments:
+                continue
+            try:
                 if self._is_hdf5_path(path) and profile is None:
                     loaded_items.extend(
-                        ("stack", stack) for stack in load_all_stacks_from_h5(path)
+                        ("stack", stack)
+                        for stack in load_all_stacks_from_h5(path, unread=not_imported)
                     )
                 elif self._is_igor_binary_wave_path(path):
                     loaded_items.append(("ibw", load_ibw(path)))
@@ -451,14 +455,9 @@ class LoadingMixin:
                             ),
                         )
                     )
-        except Exception as exc:
-            logger.exception("Load failed")
-            QMessageBox.critical(
-                self,
-                "Load error",
-                str(exc),
-            )
-            return []
+            except Exception as exc:
+                logger.exception("Load failed")
+                failures.append(reading_error(path, exc))
         not_imported += [
             f"no image in {data.name}"
             for _kind, data in loaded_items
@@ -467,6 +466,13 @@ class LoadingMixin:
         loaded_items = [
             (kind, data) for kind, data in loaded_items if not self._holds_no_image(data)
         ]
+        not_imported = failures + not_imported
+        if failures and (loaded_items or browsing):
+            self._notify_not_imported(failures)
+        elif failures:
+            more = f"\n… and {len(not_imported) - 10} more" if len(not_imported) > 10 else ""
+            QMessageBox.critical(self, "Load error", "\n".join(not_imported[:10]) + more)
+            return []
         if not loaded_items:
             if browsing:
                 self.statusBar().showMessage(browsing)
@@ -514,15 +520,18 @@ class LoadingMixin:
                 f"; {sum(left_out.values())} other block(s) of numbers left out "
                 "(each file's longest was read)"
             )
-        message += import_remarks(
-            data for _kind, data in loaded_items if isinstance(data, ImageStack)
-        )
+        message += import_remarks(data for _kind, data in loaded_items)
         if not_imported:
             message += "; not imported: " + "; ".join(not_imported[:2])
         if browsing:
             message += f". {browsing}"
         self.statusBar().showMessage(message)
         return added
+
+    def _notify_not_imported(self, failures: list[str]) -> None:
+        """Files that could not be read, while others were loaded."""
+        more = f" and {len(failures) - 3} more" if len(failures) > 3 else ""
+        self.notify("Not imported: " + "; ".join(failures[:3]) + more, 12000)
 
     # --------------------------------- files dropped on the Data Browser
     def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt API)
@@ -1035,8 +1044,14 @@ class LoadingMixin:
         try:
             imported = []
             empty = []
+            unread: list[str] = []
             for file_path in files:
-                stacks = load_all_stacks_from_h5(file_path)
+                try:
+                    stacks = load_all_stacks_from_h5(file_path, unread=unread)
+                except Exception as exc:
+                    logger.exception("Full HDF5 import failed")
+                    unread.append(reading_error(file_path, exc))
+                    continue
                 for stack in stacks:
                     if self._holds_no_image(stack):
                         empty.append(stack.name)
@@ -1048,6 +1063,8 @@ class LoadingMixin:
                         else file_path.name
                     )
                     imported.append(stack)
+            if unread and not imported and not empty:
+                raise ValueError("\n".join(unread[:10]))
         except Exception as exc:
             logger.exception("Full HDF5 import failed")
             QMessageBox.critical(self, "Full HDF5 import", str(exc))
@@ -1058,9 +1075,13 @@ class LoadingMixin:
             last_item_id = item.item_id
         self._mark_experiment_dirty("full_hdf5_import")
         self._refresh_browser(select_id=last_item_id)
+        if unread:
+            self._notify_not_imported(unread)
         self.statusBar().showMessage(
             f"Added {len(imported)} dataset(s) from {len(files)} HDF5 file(s)"
             + (f"; no image in {', '.join(empty[:2])}" if empty else "")
+            + import_remarks(imported)
+            + (f"; not imported: {'; '.join(unread[:2])}" if unread else "")
         )
 
     def _load_dat_folder(self, folder, folder_id: str | None = None) -> None:
@@ -1081,6 +1102,7 @@ class LoadingMixin:
         item_id = self.add_stack_to_experiment(stack, self._drop_folder(folder_id))
         self.statusBar().showMessage(
             f"Added {stack.name} ({stack.n_images} frame(s))"
+            + import_remarks([stack])
         )
         return item_id
 

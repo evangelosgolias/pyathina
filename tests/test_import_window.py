@@ -30,6 +30,7 @@ from pyathina.experiment import (
     Experiment,
 )
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+from pyathina.io import load_stacks_from_files, reading_error
 from pyathina.models import ImageStack
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.settings import app_settings
@@ -1328,6 +1329,65 @@ class ImportWindowTests(MainWindowTestCase):
             root = browser.tree.topLevelItem(0)
             self.assertEqual(root.text(0), "root")
             self.assertEqual(root.child(0).text(0), "browsed")
+
+    def test_one_file_that_cannot_be_read_is_named_and_the_others_load(self) -> None:
+        # One of the files of a run is still being written: nothing loaded,
+        # and the message did not say which it was.
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "PyQt6.QtWidgets.QMessageBox.critical"
+        ) as error:
+            paths = [Path(directory) / f"run_{number}.npy" for number in range(4)]
+            for number, path in enumerate(paths):
+                np.save(path, np.full((20, 30), number, dtype=np.float32))
+            paths[2].write_bytes(paths[2].read_bytes()[:1000])
+            self.window.load_workspace_paths([str(path) for path in paths])
+            self.assertEqual(
+                [item.name for item in self.window.experiment.items()],
+                ["run_0.npy", "run_1.npy", "run_3.npy"],
+            )
+            said = self.window.statusBar().currentMessage()
+            self.assertIn("Added 3 dataset(s) separately; not imported: run_2.npy: ", said)
+            error.assert_not_called()
+
+            # One stack is made of all of them, or not at all.
+            self.window.load_workspace_stack_paths([str(path) for path in paths])
+            self.assertEqual(len(self.window.experiment), 3)
+            self.assertRegex(error.call_args.args[2], "^run_2.npy: ")
+
+            other = Path(directory) / "other.npy"
+            other.write_bytes(b"no array")
+            self.window.load_workspace_paths([str(other), str(paths[2])])
+            first, second = error.call_args.args[2].splitlines()
+            self.assertEqual(first, "other.npy is not a NumPy array file (.npy), or it is damaged.")
+            self.assertRegex(second, "^run_2.npy: ")
+
+    def test_an_hdf5_file_without_a_readable_root_is_named(self) -> None:
+        # Whether it is an experiment was asked first, and the error of that
+        # was an "Unexpected error".
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scan.nxs"
+            with h5py.File(path, "w", libver="latest") as h5:
+                h5["image"] = np.ones((4, 5))
+            content = bytearray(path.read_bytes())
+            content[content.find(b"OHDR") + 20] ^= 1
+            path.write_bytes(content)
+            with patch("PyQt6.QtWidgets.QMessageBox.critical") as error:
+                self.window.load_workspace_paths([str(path)])
+            self.assertRegex(error.call_args.args[2], "^scan.nxs: ")
+
+    def test_a_scan_that_still_runs_is_named_in_plain_words(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scan.h5"
+            with h5py.File(path, "w", libver="latest") as running:
+                running["image"] = np.ones((4, 5))
+                running.flush()
+                locked = OSError("Unable to synchronously open file (unable to lock file, errno = 35)")
+                self.assertEqual(
+                    reading_error(path, locked), "scan.h5: another program is writing it"
+                )
+            path.write_bytes(path.read_bytes()[:-50])
+            with self.assertRaisesRegex(ValueError, "^scan.h5: the file is cut off$"):
+                load_stacks_from_files([path])
 
     def test_a_scan_without_an_image_is_named_and_the_others_load(self) -> None:
         # It came in as a dataset that no window could show.

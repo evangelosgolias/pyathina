@@ -38,6 +38,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina.formatting import MINUS_SIGNS, PLUS_SIGNS, number_forms, plain_digits
+from pyathina.io import IMPORT_NOTE_KEY
 
 # The dataset's record of where it came from (as igor_io's "source_format").
 SOURCE_FORMAT_KEY = "source_format"
@@ -76,6 +77,10 @@ class TextSpectra:
     other_blocks: int = 0
     # x is the point number (a file of one column).
     x_is_index: bool = False
+    # The file ends within its last line of numbers: a program that still
+    # writes it, or a copy that stopped, may have cut the last number short.
+    # (Some programs leave out the last line end.)
+    last_line_open: bool = False
 
 
 def _is_comment(line: str) -> bool:
@@ -280,9 +285,8 @@ def find_columns(lines: list[str]) -> Columns | None:
     return chosen
 
 
-def read_lines(path: Path) -> list[str]:
-    """The lines of a text file. ValueError when it cannot be read or is no
-    text."""
+def _read_text(path: Path) -> str:
+    """A text file's text. ValueError when it cannot be read or is no text."""
     try:
         raw = path.read_bytes()
     except OSError as exc:
@@ -300,14 +304,21 @@ def read_lines(path: Path) -> list[str]:
             text = raw.decode("cp1252", errors="replace")
     if "\x00" in text[:4096]:
         raise ValueError(f"{path.name} is not a text file.")
-    return text.splitlines()
+    return text
+
+
+def read_lines(path: Path) -> list[str]:
+    """The lines of a text file. ValueError when it cannot be read or is no
+    text."""
+    return _read_text(path).splitlines()
 
 
 def read_text_spectra(path: str | Path) -> TextSpectra:
     """The spectra of a text file (see the module). ValueError when it holds
     no two rows of numbers."""
     path = Path(path)
-    lines = read_lines(path)
+    text = _read_text(path)
+    lines = text.splitlines()
     found = find_columns(lines)
     if found is None:
         raise ValueError(
@@ -346,6 +357,10 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         ]
         x_is_index = False
     # Rows without an x are no points of a spectrum.
+    last = next(line for line in reversed(lines) if line.strip())
+    last_line_open = not text.endswith(("\n", "\r")) and (
+        _number(_fields(last, separator)[0], decimal_comma) is not None
+    )
     keep = np.isfinite(x)
     if not keep.all():
         x = x[keep]
@@ -362,6 +377,7 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         decimal_comma=decimal_comma,
         other_blocks=len(blocks) - 1,
         x_is_index=x_is_index,
+        last_line_open=last_line_open,
     )
 
 
@@ -407,6 +423,8 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
             "long_name": name,
             "units": units,
         }
+        if spectra.last_line_open:
+            attrs[IMPORT_NOTE_KEY] = f"{path.name}: the last line has no end, it may be cut off"
         arrays.append(
             xr.DataArray(
                 np.asarray(values, dtype=np.float64),

@@ -15,6 +15,7 @@ from pyathina.browser_items import IMPORTABLE_SUFFIXES
 from pyathina.igor_io import load_browsable_experiment
 from pyathina.io import (
     MATCHABLE_IMAGE_SUFFIXES,
+    import_remarks,
     list_folder_stack_files,
     load_all_stacks_from_h5,
     load_dat_folder,
@@ -186,6 +187,58 @@ class StxmScanTests(unittest.TestCase):
         self.assertEqual(attrs["stxm_energies_planned"], 4)
         self.assertEqual(len(attrs["stxm_image_info"]), 2)
 
+    def test_a_missing_image_does_not_hide_the_later_ones(self) -> None:
+        # A cloud drive brings the files in any order: the images behind a
+        # missing one were left out without a word.
+        with TemporaryDirectory() as tmp:
+            header = self._stopped_stack(Path(tmp))
+            write_xim(Path(tmp) / "Max_261024008_a003.xim", np.full((3, 4), 400))
+            stack = load_stack_auto(header)
+        np.testing.assert_array_equal(stack.data[:, 0, 0], [100.0, 200.0, 400.0])
+        np.testing.assert_array_equal(stack.z_coords, [842.0, 842.583, 843.749])
+        self.assertEqual(
+            import_remarks([stack]),
+            "; Max_261024008.hdr: 3 of 4 images are loaded: Max_261024008_a002.xim is not there",
+        )
+
+    def test_the_newest_image_waits_until_it_is_whole(self) -> None:
+        whole = b"5000\t5001\t5002\t5003\t\r\n" * 3
+        for rest in (whole[:32], whole[:44], whole[:-5], b""):
+            with self.subTest(rest=rest), TemporaryDirectory() as tmp:
+                header = self._stopped_stack(Path(tmp))
+                newest = Path(tmp) / "Max_261024008_a002.xim"
+                newest.write_bytes(whole)
+                self.assertEqual(load_stack_auto(header).n_images, 3)
+                newest.write_bytes(rest)
+                stack = load_stack_auto(header)
+                np.testing.assert_array_equal(stack.data[:, 0, 0], [100.0, 200.0])
+                self.assertEqual(
+                    import_remarks([stack]),
+                    "; Max_261024008.hdr: 2 of 4 images are loaded: "
+                    "Max_261024008_a002.xim is not whole yet",
+                )
+                # Not the newest: an error, which names it.
+                newest.write_bytes(whole)
+                other = Path(tmp) / "Max_261024008_a001.xim"
+                other.write_bytes(whole[:32])
+                with self.assertRaisesRegex(ValueError, "^Max_261024008_a001.xim: its rows"):
+                    load_stack_auto(header)
+                other.write_bytes(whole[:-5])
+                with self.assertRaisesRegex(ValueError, "^Max_261024008_a001.xim is cut off"):
+                    load_stack_auto(header)
+
+    def test_a_single_image_cut_off_in_its_last_number(self) -> None:
+        with TemporaryDirectory() as tmp:
+            header = Path(tmp) / "scan.hdr"
+            write_stxm_header(header, x=self.x, y=self.y, energies=[700.0])
+            image = Path(tmp) / "scan_a.xim"
+            write_xim(image, np.full((3, 4), 1234))
+            self.assertEqual(import_remarks([load_stack_auto(header)]), "")
+            image.write_bytes(image.read_bytes()[:-5])  # 12, tab and line end gone
+            stack = load_stack_auto(header)
+            self.assertEqual(stack.data[0, -1, -1], 12)
+            self.assertIn("its last line has no end", import_remarks([stack]))
+
     def test_scan_folder_loads_as_the_scan(self) -> None:
         with TemporaryDirectory() as tmp:
             folder = Path(tmp) / "Max_261024008"
@@ -293,6 +346,27 @@ class SoftimaxPtychographyTests(unittest.TestCase):
             stack.data_array.attrs["ptycho_point_counts"], self.counts
         )
 
+    def test_frames_that_were_never_written_are_no_points(self) -> None:
+        # Stopped after two of the three rows: 8 of the 11 frames. The others
+        # were taken for zero counts.
+        with TemporaryDirectory() as tmp:
+            main = self._write_scan(Path(tmp))
+            with h5py.File(main.with_name("ptycho_000043_eiger.hdf5"), "a") as handle:
+                frames = handle["entry/instrument/eiger/data"][:8]
+                del handle["entry/instrument/eiger/data"]
+                handle.create_dataset(
+                    "entry/instrument/eiger/data", (11, 4, 5), "u4", chunks=(1, 4, 5)
+                )[:8] = frames
+            stack = load_stack_auto(main)
+        # A 0.3 × 0.1 rectangle of 8 points; the counts are linear in it.
+        step = np.sqrt(0.03 / 8)
+        np.testing.assert_allclose(stack.x_coords, self.x0 + step * np.arange(5))
+        np.testing.assert_allclose(stack.y_coords, self.y0 + step * np.arange(2))
+        gx, gy = np.meshgrid(stack.x_coords, stack.y_coords)
+        expected = 1000 + 200 * (gx - self.x0) / self.d + 30 * (gy - self.y0) / self.d
+        np.testing.assert_allclose(stack.data[0], expected, rtol=1e-6)
+        self.assertIn("8 of 11 frames are in the file", import_remarks([stack]))
+
     def test_a_dataset_asked_for_by_path_opens_as_itself(self) -> None:
         with TemporaryDirectory() as tmp:
             main = self._write_scan(Path(tmp))
@@ -317,6 +391,18 @@ class SoftimaxPtychographyTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             main = self._write_scan(Path(tmp), with_frames=False)
             with self.assertRaisesRegex(ValueError, "ptycho_000043_eiger.hdf5"):
+                load_all_stacks_from_h5(main)
+
+    def test_a_detector_file_that_cannot_be_read_is_not_missing(self) -> None:
+        # "Which is not beside it", said of a file that is there.
+        with TemporaryDirectory() as tmp:
+            main = self._write_scan(Path(tmp))
+            eiger = main.with_name("ptycho_000043_eiger.hdf5")
+            eiger.write_bytes(eiger.read_bytes()[:-100])
+            with self.assertRaisesRegex(ValueError, "eiger.hdf5, which cannot be read: it is not whole"):
+                load_all_stacks_from_h5(main)
+            eiger.unlink()
+            with self.assertRaisesRegex(ValueError, "eiger.hdf5, which is not beside it"):
                 load_all_stacks_from_h5(main)
 
     def test_other_nxstxm_files_are_not_taken_for_ptychography(self) -> None:

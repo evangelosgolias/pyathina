@@ -15,6 +15,7 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
+import h5py
 import numpy as np
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtTest import QTest
@@ -427,6 +428,87 @@ class ExperimentFileTests(MainWindowTestCase):
         self.assertIsNotNone(self.window.experiment.get(item_id))
         self.assertIsNone(self.window.experiment.get(unsaved_id))
         self.assertFalse(self.window._experiment_has_unsaved_changes())
+
+    def _damage(self, path: Path, name: str, part: str = "current") -> None:
+        """A few bytes of the values of one dataset, as a bad disk leaves them."""
+        with h5py.File(path, "r") as h5:
+            group = next(g for g in h5["datasets"].values() if g.attrs["name"] == name)
+            place = group[f"{part}/data"].id.get_chunk_info(0).byte_offset
+        content = bytearray(path.read_bytes())
+        content[place + 20 : place + 60] = bytes(40)
+        path.write_bytes(content)
+
+    def test_what_can_be_read_of_a_damaged_experiment_opens(self) -> None:
+        # One damaged dataset, and none of the others could be had.
+        errors = patch("PyQt6.QtWidgets.QMessageBox.critical")
+        error = errors.start()
+        self.addCleanup(errors.stop)
+        noise = np.random.default_rng(0).normal(size=(3, 2, 20, 30)).astype(np.float32)
+        for name, data in zip("ABC", noise):
+            item_id = self.window.add_stack_to_experiment(ImageStack(data, name=name))
+            self.window.display_experiment_item(item_id)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "work.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self._damage(path, "B")
+            damaged = path.read_bytes()
+
+            # Revert: what is open holds more than that file.
+            with patch(
+                "PyQt6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Ok
+            ):
+                self.assertFalse(self.window.revert_experiment_changes())
+            error.assert_called_once()
+            self.assertEqual(len(self.window.experiment), 3)
+
+            with patch("PyQt6.QtWidgets.QMessageBox.warning") as told:
+                self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+            self.assertIn("Could not be read:\nroot/B: ", told.call_args.args[2])
+            items = self.window.experiment.items()
+            self.assertEqual([item.name for item in items], ["A", "C"])
+            np.testing.assert_array_equal(items[1].stack.data, noise[2])
+            self.assertEqual(len(self.window.stack_display_windows), 2)
+            # No Save may replace the damaged file by the rest of it.
+            self.assertIsNone(self.window.project_path)
+            self.assertTrue(self.window._experiment_has_unsaved_changes())
+            error.reset_mock()
+            with patch(
+                "PyQt6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(path), "")
+            ):
+                self.assertFalse(self.window.save_experiment())
+            error.assert_called_once()
+            self.assertEqual(path.read_bytes(), damaged)
+            self.assertTrue(self.window.save_experiment_file(path.with_name("rest.h5")))
+            with patch("PyQt6.QtWidgets.QMessageBox.warning") as told:
+                self.assertTrue(
+                    self.window.open_experiment_file(
+                        path.with_name("rest.h5"), confirm_unsaved=False
+                    )
+                )
+            told.assert_not_called()
+
+            self.window.browse_experiment_paths([path])
+            self.assertIn("1 could not be read: root/B", self.window.statusBar().currentMessage())
+            (browser,) = self.window.experiment_browser_windows
+            self.assertEqual(len(browser.tree.experiment), 2)
+            browser.close()
+
+    def test_a_damaged_original_leaves_its_dataset(self) -> None:
+        noise = np.random.default_rng(0).normal(size=(2, 1, 20, 30)).astype(np.float32)
+        experiment = Experiment()
+        item = experiment.add_stack(ImageStack(noise[0], name="A"))
+        item.original_stack = ImageStack(noise[1], name="A")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "work.h5"
+            save_experiment_hdf5(experiment, path)
+            self._damage(path, "A", "original")
+            with self.assertRaises(OSError):  # not without a word
+                load_experiment_hdf5(path)
+            unread = []
+            (opened,) = load_experiment_hdf5(path, unread=unread).items()
+        np.testing.assert_array_equal(opened.stack.data, noise[0])
+        np.testing.assert_array_equal(opened.original_stack.data, noise[0])
+        self.assertEqual([entry["path"] for entry in unread], ["root/A (its original)"])
 
     def test_create_new_experiment_resets_project_and_display_state(
         self,

@@ -11,6 +11,7 @@ tool reads.
 from __future__ import annotations
 
 import itertools
+import math
 import os
 import zlib
 from collections import deque
@@ -182,6 +183,39 @@ def _parallel_filters(dataset: h5py.Dataset) -> list[int] | None:
     except (AttributeError, RuntimeError):
         return None
     return filters
+
+
+def unwritten_images(dataset: h5py.Dataset) -> np.ndarray | None:
+    """Which images of a stack (the axes before the last two) were never
+    written: a scan that was stopped, or still runs, in a file that has the
+    room for all its images. They read as the fill value, mostly zero, and
+    no error tells it. None when all were, or when it can not be told."""
+    images = dataset.shape[:-2]
+    try:
+        if dataset.is_virtual or not dataset.size:
+            return None
+        if dataset.chunks is None:  # in one piece, made at the first write
+            written = dataset.id.get_storage_size() > 0
+            return None if written else np.ones(images, dtype=bool)
+        steps = dataset.chunks[: len(images)]
+        grid = [-(-size // step) for size, step in zip(dataset.shape, dataset.chunks)]
+        if dataset.id.get_num_chunks() >= math.prod(grid):
+            return None
+        missing = np.ones(grid[: len(images)], dtype=bool)
+
+        def stored(info) -> None:
+            missing[tuple(at // step for at, step in zip(info.chunk_offset, steps))] = False
+
+        if hasattr(dataset.id, "chunk_iter"):
+            dataset.id.chunk_iter(stored)
+        else:
+            for index in range(dataset.id.get_num_chunks()):
+                stored(dataset.id.get_chunk_info(index))
+    except (AttributeError, RuntimeError):
+        return None  # an older h5py, or a file that does not say
+    for axis, (size, step) in enumerate(zip(images, steps)):
+        missing = np.repeat(missing, step, axis=axis).take(np.arange(size), axis=axis)
+    return missing if missing.any() else None
 
 
 def _inflate(blob: bytes, mask: int, filters: list[int], dtype: np.dtype) -> np.ndarray:

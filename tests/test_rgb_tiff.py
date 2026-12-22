@@ -8,15 +8,18 @@ import numpy as np
 import tifffile
 from PIL import Image
 
+from pyathina.experiment import Experiment
 from pyathina.image_operations import rgb_stack_to_grayscale
 from pyathina.io import (
     _pillow_tiff_pages,
     import_remarks,
     load_stack_from_tiff,
+    load_stacks_from_files,
     rgb_to_grayscale,
     save_stack_tiff,
 )
 from pyathina.models import ImageStack
+from pyathina.tiff_export import export_image_item_tiff
 
 
 class RgbTiffTests(unittest.TestCase):
@@ -102,6 +105,102 @@ class RgbTiffTests(unittest.TestCase):
             np.testing.assert_allclose(
                 stack.data[:, 0, 0], np.arange(4) * 10 * 0.7152, rtol=1e-6
             )
+
+    def test_the_whole_images_of_a_cut_off_file(self) -> None:
+        # The first image alone came in, as if it were all there is.
+        images = np.random.default_rng(0).integers(0, 60000, (6, 20, 30), dtype=np.uint16)
+
+        def one_by_one(path) -> None:
+            with tifffile.TiffWriter(path) as tiff:
+                for image in images:
+                    tiff.write(image, contiguous=False)
+
+        def lzw(path) -> None:
+            pages = [Image.fromarray(image) for image in images]
+            pages[0].save(path, save_all=True, append_images=pages[1:], compression="tiff_lzw")
+
+        writers = {
+            "ImageJ": lambda path: tifffile.imwrite(path, images, imagej=True),
+            "ImageJ, big-endian": lambda path: tifffile.imwrite(
+                path, images, imagej=True, byteorder=">"
+            ),
+            "tifffile": lambda path: tifffile.imwrite(path, images, photometric="minisblack"),
+            "Deflate": lambda path: tifffile.imwrite(
+                path, images, photometric="minisblack", compression="zlib"
+            ),
+            "one by one": one_by_one,
+            "LZW": lzw,
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "run.tif"
+            for name, write in writers.items():
+                write(path)
+                self.assertEqual(import_remarks([load_stack_from_tiff(path)]), "")
+                with tifffile.TiffFile(path) as tiff:
+                    first = tiff.pages[0]
+                    if name.startswith("ImageJ") or name == "tifffile":  # in a row
+                        place = first.dataoffsets[0] + 4 * 20 * 30 * 2
+                    else:
+                        place = tiff.pages[4].dataoffsets[0]
+                path.write_bytes(path.read_bytes()[: place + 100])  # a bit of image 5
+                with self.subTest(name):
+                    stack = load_stack_from_tiff(path)
+                    np.testing.assert_array_equal(stack.data, images[:4])
+                    said = (
+                        "the file is cut off after 4 image(s)"
+                        if name in {"one by one", "LZW"}  # which do not say how many
+                        else "4 of 6 images are in the file (it is cut off)"
+                    )
+                    self.assertEqual(import_remarks([stack]), f"; run.tif: {said}")
+
+            # The images after the missing ones would move up in a stack.
+            whole = Path(directory) / "whole.tif"
+            tifffile.imwrite(whole, images[0])
+            with self.assertRaisesRegex(ValueError, "^run.tif: .*Open it on its own"):
+                load_stacks_from_files([path, whole])
+
+            path.write_bytes(path.read_bytes()[: first.dataoffsets[0] + 5])
+            with self.assertRaisesRegex(ValueError, "cut off"):
+                load_stack_from_tiff(path)
+
+    def test_the_whole_time_frames_of_a_cut_off_file(self) -> None:
+        images = np.arange(3 * 4 * 20 * 30, dtype=np.float32).reshape(3, 4, 20, 30)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "movie.tif"
+            tifffile.imwrite(path, images, imagej=True, metadata={"axes": "TZYX"})
+            with tifffile.TiffFile(path) as tiff:
+                start = tiff.pages[0].dataoffsets[0]
+            whole = path.read_bytes()
+            path.write_bytes(whole[: start + 9 * 20 * 30 * 4 + 7])
+            stack = load_stack_from_tiff(path)
+            np.testing.assert_array_equal(stack.data, images[:2])
+            self.assertEqual(
+                import_remarks([stack]),
+                "; movie.tif: 9 of 12 images are in the file (it is cut off); the first 8 are loaded",
+            )
+            path.write_bytes(whole[: start + 3 * 20 * 30 * 4])  # not one time frame
+            np.testing.assert_array_equal(load_stack_from_tiff(path).data, images[0, :3])
+
+    def test_a_cut_off_export_of_athina_keeps_its_energies(self) -> None:
+        images = np.arange(5 * 20 * 30, dtype=np.float32).reshape(5, 20, 30)
+        stack = ImageStack(images, name="scan")
+        stack.data_array.coords["z"] = ("z", [700.0, 701.0, 703.0, 706.0, 710.0], {"units": "eV"})
+        item = Experiment().add_stack(stack)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "scan.tif"
+            export_image_item_tiff(item, path)
+            with tifffile.TiffFile(path) as tiff:
+                start = tiff.pages[0].dataoffsets[0]
+            path.write_bytes(path.read_bytes()[: start + 3 * 20 * 30 * 4 + 9])
+            cut = load_stack_from_tiff(path)
+            np.testing.assert_array_equal(cut.data, images[:3])
+            np.testing.assert_array_equal(cut.z_coords, [700.0, 701.0, 703.0])
+            self.assertEqual(cut.axis_units("z"), "eV")
+            # Exported in its turn, it is a whole file.
+            export_image_item_tiff(Experiment().add_stack(cut), path)
+            again = load_stack_from_tiff(path)
+            np.testing.assert_array_equal(again.data, images[:3])
+            self.assertEqual(import_remarks([again]), "")
 
     def test_imagej_channels_are_layers(self) -> None:
         # Three or four were mixed into one gray image, the fourth dropped.

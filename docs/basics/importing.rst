@@ -27,8 +27,11 @@ Bring files from disk into your experiment.
    character; a pattern without them matches names that contain it, and
    case does not matter. **Subfolders** searches the folders below too. The
    stack is named after the pattern (``*-0042-*`` gives ``w0042``).
-4. **Load** — every selected file becomes its own dataset.
-5. **Load as stack** — compatible files become the layers of one stack.
+4. **Load** — every selected file becomes its own dataset. One that cannot be
+   read (still being written, say) is named in the status bar, and the others
+   load.
+5. **Load as stack** — compatible files become the layers of one stack, or
+   none does: a file that cannot be read is named.
 6. **Browse…** — select an experiment file (an athina or HDF5 file,
    NeXus ``.nxs``, PtyPy ``.ptyr``, or Igor's ``.ibw``, ``.h5xp`` and
    ``.pxp``) to open it in a separate browser, then drag datasets or folders

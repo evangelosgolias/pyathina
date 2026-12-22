@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 import tifffile
 
 from pyathina import complex_data
 from pyathina.experiment import ExperimentItem
+from pyathina.project_io import _keep_permissions
 
 
 TIFF_EXPORT_VERSION = 1
@@ -37,6 +42,29 @@ def _metadata_value(value: Any) -> Any:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     return repr(value)
+
+
+@contextmanager
+def replaced_when_whole(destination: Path) -> Iterator[Path]:
+    """A file to write beside ``destination``, which takes its place when it
+    is whole. When that fails (a full disk), the export that was there stays;
+    written straight over, it was lost."""
+    target = Path(os.path.realpath(destination))  # of a link, the file it leads to
+    if target.exists() and not os.access(target.parent, os.W_OK):
+        yield target  # a file may be made in no other way there
+        return
+    # With its endings: tifffile writes another kind of file for .ome.tif.
+    beside = target.with_name(f".{uuid4().hex[:8]}{''.join(target.suffixes[-2:])}")
+    try:
+        yield beside
+        _keep_permissions(target, beside)
+        os.replace(beside, target)
+    except BaseException:
+        try:
+            beside.unlink(missing_ok=True)
+        except OSError:
+            pass  # its disk is gone: the error that is raised says so
+        raise
 
 
 def export_image_item_tiff(
@@ -108,12 +136,13 @@ def export_image_item_tiff(
             for axis in stack.axes
         },
     }
-    tifffile.imwrite(
-        destination,
-        data,
-        photometric="minisblack",
-        metadata=metadata,
-        resolution=(int(dpi), int(dpi)),
-        resolutionunit="INCH",
-    )
+    with replaced_when_whole(destination) as beside:
+        tifffile.imwrite(
+            beside,
+            data,
+            photometric="minisblack",
+            metadata=metadata,
+            resolution=(int(dpi), int(dpi)),
+            resolutionunit="INCH",
+        )
     return destination
