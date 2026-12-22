@@ -40,7 +40,6 @@ from pyathina.app_subject_menus import SubjectMenusMixin
 from pyathina.app_menu_arrangement import MenuArrangementMixin
 from pyathina.app_lateral_size import LateralSizeMixin
 from pyathina.app_repeat_processing import RepeatProcessingMixin
-from pyathina.repeat_processing import history as operation_history
 from pyathina.formatting import axis_unit
 from pyathina.region_operations import (
     format_region_statistics,
@@ -70,7 +69,6 @@ from pyathina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
     Experiment,
     ExperimentItem,
-    format_size,
     operation_names,
     VALUES_ONLY_OPERATIONS,
 )
@@ -287,6 +285,7 @@ from pyathina.app_export import ExportMixin
 from pyathina.app_data_browser import DataBrowserMixin
 from pyathina.app_notes import NotesMixin
 from pyathina.app_scaling import ScalingMixin
+from pyathina.app_backups import BackupsMixin
 
 
 IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY = "display/image_window_defaults"
@@ -385,6 +384,7 @@ class MainWindow(
     DataBrowserMixin,
     NotesMixin,
     ScalingMixin,
+    BackupsMixin,
     QMainWindow,
 ):
     """Compact experiment controller for independent image windows."""
@@ -1548,176 +1548,6 @@ class MainWindow(
         return (
             self._display_key_for_window(self._active_stack_display_window)
             in self._linked_views
-        )
-
-    def _create_backup(self, item_id: str) -> ExperimentItem:
-        """The ``_undo`` backup of a dataset, with the drawing of each of its
-        windows that draws apart (by display id): the backup's data keep
-        only the image's own, and Restore gives both back when the pixels
-        moved since."""
-        backup = self.experiment.create_backup(item_id)
-        self._backup_window_state[backup.item_id] = {
-            "drawings": {
-                self._display_key_for_window(window): window.drawing_records()
-                for window in self._stack_displays_for_item(item_id)
-                if window.own_drawing is not None
-            }
-        }
-        return backup
-
-    def _keep_view_for_restore(self, item: ExperimentItem) -> None:
-        """Remove chunks and Swap z ↔ t show the same image at another chunk
-        and layer: Restore from backup shows the chunk and layers shown
-        before the first of them since the backup."""
-        backup = self.experiment.backup_for(item.item_id)
-        if backup is None:
-            return
-        self._backup_window_state.setdefault(backup.item_id, {}).setdefault(
-            "view",
-            (
-                item.current_chunk,
-                {
-                    self._display_key_for_window(window): window.current_index
-                    for window in self._stack_displays_for_item(item.item_id)
-                },
-            ),
-        )
-
-    def backup_experiment_item(self, item_id: str) -> None:
-        item = self.experiment.get(item_id)
-        if item is None:
-            return
-        if self._alignment_running and item_id == self._alignment_target_id:
-            QMessageBox.information(
-                self,
-                "Alignment running",
-                "Wait for drift correction to finish before backing up this data.",
-            )
-            return
-        try:
-            backup = self._create_backup(item.item_id)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Cannot create backup", str(exc))
-            return
-        self._refresh_browser(select_id=backup.item_id)
-        if self.active_window_id == item.item_id:
-            _item, display = self._target_for_id(item.item_id)
-            self.processing.set_active_target(
-                item,
-                display.current_index if display is not None else None,
-                backup_available=True,
-            )
-        self.statusBar().showMessage(
-            f"Backed up {item.name} as {backup.name}."
-        )
-
-    def restore_experiment_backup(self, item_id: str) -> None:
-        selected = self.experiment.get(item_id)
-        if selected is None:
-            return
-        if selected.kind == "backup":
-            source = self.experiment.source_for_backup(selected.item_id)
-            backup = selected
-        else:
-            source = selected
-            backup = self.experiment.backup_for(selected.item_id)
-        if source is None or backup is None:
-            QMessageBox.warning(
-                self,
-                "No backup",
-                "No matching exact-name _undo backup exists.",
-            )
-            return
-        if self._alignment_running and source.item_id == self._alignment_target_id:
-            QMessageBox.information(
-                self,
-                "Alignment running",
-                "Wait for drift correction to finish before restoring this data.",
-            )
-            return
-        # Set scaling since the backup, and nothing else that moved pixels:
-        # what is placed on the image goes back to the old axes, as the
-        # console's Undo of SetScale does.
-        before = source.full_stack
-        then = operation_names(backup.full_stack)
-        now = operation_names(before)
-        rescaled_only = now[: len(then)] == then and set(now[len(then) :]) <= (
-            VALUES_ONLY_OPERATIONS | {"set_dataset_scaling"}
-        )
-        try:
-            source, backup = self.experiment.restore_from_backup(
-                selected.item_id
-            )
-        except ValueError as exc:
-            QMessageBox.warning(self, "Cannot restore backup", str(exc))
-            return
-        change = image_axes_change(before, source.full_stack) if rescaled_only else None
-        kept = self._backup_window_state.pop(backup.item_id, {})
-        drawing_kept = getattr(self.experiment, "restored_drawing_kept", True)
-        if not drawing_kept:
-            # The image's own drawing is the backup's; a window that draws
-            # apart kept what was drawn on the moved pixels.
-            self._drawing_lost_its_place(source.item_id, None)
-        # Every window of the backup, which is gone: a second one stayed open.
-        self._close_tool_windows_for_item(backup.item_id)
-        for backup_window in self._stack_displays_for_item(backup.item_id):
-            backup_window.close()
-        if "view" in kept and source.is_4d:
-            # The chunk and layers shown before Remove chunks or Swap z ↔ t
-            # moved them to keep the image on screen.
-            chunk, layers = kept["view"]
-            if chunk < source.full_stack.n_chunks:
-                source.chunk_index = chunk
-            for window in self._stack_displays_for_item(source.item_id):
-                layer = layers.get(self._display_key_for_window(window))
-                if layer is not None and layer < source.stack.n_images:
-                    window.current_index = layer
-        if change is not None and change[1] is not None:
-            old_xy, new_xy = change
-            stack = source.full_stack
-            self._rescale_saved_geometry(
-                source.item_id,
-                old_xy,
-                new_xy,
-                {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-            )
-            self._windows_to_new_axes(source, old_xy, new_xy)
-        else:
-            self._show_stack_in_windows(source)
-        if not drawing_kept:
-            # A window that drew apart at the backup gets its drawing of
-            # then back, as the image does (on the backup's axes already).
-            drawings = kept.get("drawings", {})
-            for window in self._stack_displays_for_item(source.item_id):
-                records = drawings.get(self._display_key_for_window(window))
-                if records is not None and window.own_drawing is not None:
-                    window.use_own_drawing(records)
-        for display in self._stack_displays_for_item(source.item_id):
-            display.set_frame(display.current_index)
-            # Locked levels stay, as after the operation it undoes.
-            display._update_visible_contrast()
-            display.viewer.show_crosshair(False, reset_position=False)
-            display.viewer.set_anchor_marker(None)
-            display.viewer.set_linear_reference(None)
-        _item, display = self._target_for_id(source.item_id)
-        self._manual_drift_states.pop(source.item_id, None)
-        self._refresh_browser(select_id=source.item_id)
-        if self.active_window_id == source.item_id and display is not None:
-            self.processing.set_active_target(
-                source,
-                display.current_index,
-                backup_available=False,
-            )
-            # "Undo rotation" stayed on the button, which then turned again.
-            self.processing.set_metadata_rotation_applied(False)
-            self._sync_manual_drift_controls(source, display)
-        else:
-            self._sync_processing_target()
-        self.processing.progress_align.setValue(0)
-        self.processing.progress_align.setFormat("Restored")
-        self._mark_experiment_dirty("restore_backup")
-        self.statusBar().showMessage(
-            f"Restored {source.name} from {backup.name} and deleted the backup."
         )
 
     def make_stack_from_selected(self, item_ids: list[str]) -> None:
@@ -4257,42 +4087,6 @@ class MainWindow(
             )
         return sources
 
-    def _ensure_processing_backup(
-        self,
-        item: ExperimentItem,
-        display: StackDisplayWindow,
-    ) -> bool:
-        if item.item_id in self._interactive_xmcd_items:
-            self.processing.set_active_target(
-                item,
-                display.current_index,
-                interactive_preview=True,
-            )
-            return True
-        backup = self.experiment.backup_for(item.item_id)
-        if backup is None:
-            try:
-                self._create_backup(item.item_id)
-            except ValueError as exc:
-                QMessageBox.warning(
-                    self,
-                    "Cannot create processing backup",
-                    str(exc),
-                )
-                return False
-            self._refresh_browser(select_id=item.item_id)
-        self.processing.set_active_target(
-            item,
-            display.current_index,
-            backup_available=True,
-        )
-        return True
-
-    def _backup_note(self, item: ExperimentItem) -> str:
-        """The end of a message about processing ``item`` in place: an
-        interactive window's preview has no backup."""
-        return "; backup retained" if self.experiment.backup_for(item.item_id) else ""
-
     # ------------------------------------------------------------ 4D chunks
     def _per_chunk(
         self,
@@ -6498,21 +6292,6 @@ class MainWindow(
         if self._alignment_running:
             self.processing.set_alignment_running(True)
 
-    def _metadata_rotation_can_undo(self, item: ExperimentItem) -> bool:
-        """Whether restoring the backup undoes Rotate by FoVRot and nothing
-        else: the backup, from before the first change, has all the steps of
-        the dataset but the rotation, its last one."""
-        backup = self.experiment.backup_for(item.item_id)
-        if item.stack is None or backup is None:
-            return False
-        steps = operation_history(item.stack)
-        if not steps or steps[-1].get("operation") != "rotate_image_from_metadata":
-            return False
-        # As text: a NaN or an array in a record is not equal to its copy.
-        return json.dumps(steps[:-1], default=str) == json.dumps(
-            operation_history(backup.stack), default=str
-        )
-
     def _set_active_window(
         self,
         item_id: str,
@@ -8433,35 +8212,6 @@ class MainWindow(
         )
         return saved
 
-    @staticmethod
-    def _backup_size_text(backup: ExperimentItem) -> str:
-        # From shape and type: a backup read on demand stays on disk.
-        stack = backup.full_stack
-        return format_size(int(stack.data_array.nbytes)) if stack else "0 B"
-
-    def _update_remove_backup_action(self, action, item_id: str) -> None:
-        backup = self.experiment.backup_for(item_id)
-        if backup is None:
-            action.setText("Remove backup")
-            action.setEnabled(False)
-            return
-        action.setText(
-            f"Remove backup ({backup.name}, {self._backup_size_text(backup)})"
-        )
-        action.setEnabled(True)
-
-    def remove_backup_of(self, item_id: str) -> None:
-        """Remove a dataset's backup (its _undo copy); the dataset and its
-        windows stay. Like Igor athina's Delete backup wave, it does not ask."""
-        backup = self.experiment.backup_for(item_id)
-        if backup is None:
-            self.statusBar().showMessage("This dataset has no backup.")
-            return
-        size = self._backup_size_text(backup)
-        name = backup.name
-        self._remove_items_now([backup])
-        self.statusBar().showMessage(f"Removed backup {name} ({size}).")
-
     def _region_target(self, item_id: str, window=None):
         """The dataset and its image window: ``window``, the one whose menu
         asks, else the active one when it shows the dataset, or its first."""
@@ -9267,13 +9017,6 @@ class MainWindow(
             fit_roi_physical=pending.get("fit_roi_physical"),
             fit_roi_pixel=pending.get("fit_roi_pixel"),
         )
-
-    def restore_original_stack(self) -> None:
-        context = self._active_context(complex_ok=True)
-        if context is None:
-            return
-        item, _ = context
-        self.restore_experiment_backup(item.item_id)
 
     def closeEvent(self, event) -> None:
         if self._saving or self._chunk_runs:  # behind its own dialog
