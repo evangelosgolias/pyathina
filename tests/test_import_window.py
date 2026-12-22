@@ -546,7 +546,7 @@ class ImportWindowTests(MainWindowTestCase):
             return True
 
         for target, fake in (
-            ("pyathina.app.online_only_files", online_only),
+            ("pyathina.app_loading.online_only_files", online_only),
             ("pyathina.cloud_files.download_files", held_download),
         ):
             patcher = patch(target, side_effect=fake)
@@ -761,7 +761,7 @@ class ImportWindowTests(MainWindowTestCase):
                 release.wait(5)
                 return search(*args, **kwargs)
 
-            with patch("pyathina.app.find_files_matching", side_effect=held_search):
+            with patch("pyathina.app_loading.find_files_matching", side_effect=held_search):
                 self.assertIsNone(
                     self.window.load_pattern_stack_from_root(
                         "*-0042-*", include_subfolders=True
