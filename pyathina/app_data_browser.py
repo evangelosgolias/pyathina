@@ -524,6 +524,7 @@ class DataBrowserMixin:
             for item in items
             for viewer in self._saved_profile_viewers_for_item(item.item_id)
         ]
+        self._remove_added_curves(selected_ids)  # at once: each time makes a new legend
         for item in items:
             self._transient_auto_delete_pending.discard(item.item_id)
             self._close_tool_windows_for_item(item.item_id)
@@ -541,6 +542,7 @@ class DataBrowserMixin:
         for source_id in affected_profile_sources:
             self._refresh_saved_profiles_for_source(source_id)
         self._refresh_browser()
+        self._free_memory_timer.start()
         self._mark_experiment_dirty("remove_items")
         self.statusBar().showMessage(
             f"Removed {len(items)} dataset(s) from the experiment."
@@ -578,21 +580,22 @@ class DataBrowserMixin:
             if isinstance(window, DataEditorWindow):
                 window.discard_changes()  # the dataset is being removed
             window.close()
-        self._remove_added_curves(item_id)
+        self._remove_added_curves({str(item_id)})
 
-    def _remove_added_curves(self, item_id: str) -> None:
-        """Curves of a dataset being removed, added to other graphs, go."""
+    def _remove_added_curves(self, item_ids: set[str]) -> None:
+        """Curves of datasets being removed, added to other graphs, go."""
         for window in QApplication.topLevelWidgets():
             entries = getattr(window, "_dropped_profiles", None)
             if not entries:
                 continue
             indices = [
                 index for index, entry in enumerate(entries)
-                if entry.get("item_id") == str(item_id)
+                if entry.get("item_id") in item_ids
             ]
             for index in reversed(indices):
-                window.remove_dropped_profile(index)
+                window.remove_dropped_profile(index, legend=False)
             if indices:
+                window.refresh_added_curves()
                 self._refresh_1d_operations_target(window)
 
     # ---------------------------------------- File > Clean Up Experiment
@@ -752,6 +755,7 @@ class DataBrowserMixin:
         removed_folders, removed_items = self.experiment.remove_folder(
             folder.folder_id
         )
+        self._remove_added_curves({item.item_id for item in removed_items})  # at once, as above
         affected_profile_sources = {
             str(source.get("item_id", ""))
             for item in removed_items
@@ -777,6 +781,7 @@ class DataBrowserMixin:
         for source_id in affected_profile_sources:
             self._refresh_saved_profiles_for_source(source_id)
         self._refresh_browser(select_id=self.experiment.current_folder_id)
+        self._free_memory_timer.start()
         self._mark_experiment_dirty("remove_folder")
         self.statusBar().showMessage(
             f"Removed {len(removed_folders)} folder(s) and {len(removed_items)} dataset(s)."

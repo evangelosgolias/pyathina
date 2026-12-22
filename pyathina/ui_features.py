@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
     QProgressDialog,
     QProxyStyle,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStyle,
     QStyleOptionSpinBox,
@@ -890,13 +891,21 @@ class TaskCenterWindow(QMainWindow):
         self.setWindowTitle("Background tasks")
         self.resize(480, 280)
         self._rows: dict[str, tuple[QLabel, QProgressBar]] = {}
+        self._running: set[str] = set()
         panel = QWidget()
         self.layout = QVBoxLayout(panel)
         self.empty_label = QLabel("No background tasks have run yet.")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.layout.addWidget(self.empty_label)
         self.layout.addStretch()
-        self.setCentralWidget(panel)
+        # Scrolled: after twenty tasks the window was taller than the screen,
+        # with the running one below its edge.
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidget(panel)
+        self.setCentralWidget(self.scroll)
 
     def update_task(
         self,
@@ -907,16 +916,19 @@ class TaskCenterWindow(QMainWindow):
         *,
         state: str = "running",
     ) -> None:
+        begins = task_id not in self._rows or (state == "running" and task_id not in self._running)
         if task_id not in self._rows:
             self.empty_label.hide()
-            title = plain_label()
             progress = QProgressBar()
             progress.setRange(0, 100)
-            insert_at = max(0, self.layout.count() - 1)
-            self.layout.insertWidget(insert_at, title)
-            self.layout.insertWidget(insert_at + 1, progress)
-            self._rows[task_id] = (title, progress)
+            self._rows[task_id] = (plain_label(), progress)
         title, progress = self._rows[task_id]
+        if begins:  # on top, also what has a row and starts again (drift correction)
+            for place, widget in enumerate((title, progress)):
+                self.layout.removeWidget(widget)
+                self.layout.insertWidget(place, widget)
+                widget.show()  # counted in the width below at once
+        (self._running.add if state == "running" else self._running.discard)(task_id)
         percent = int(round(100 * done / total)) if total else 0
         progress.setValue(max(0, min(100, percent)))
         progress.setFormat(
@@ -927,6 +939,11 @@ class TaskCenterWindow(QMainWindow):
             }.get(state, f"{done}/{total} (%p%)")
         )
         title.setText(f"{label} · {state}")
+        # As wide as its longest line needs, beside the scroll bar.
+        self.scroll.setMinimumWidth(
+            self.scroll.widget().minimumSizeHint().width()
+            + self.scroll.verticalScrollBar().sizeHint().width()
+        )
 
 
 class ToastLabel(QLabel):

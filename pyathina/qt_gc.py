@@ -15,6 +15,11 @@ and 16 in worker threads.
 the GUI thread instead, with the same thresholds, as pyqtgraph's
 ``GarbageCollector`` does. The timer fires from the event loop, outside any
 Qt operation.
+
+The timer reaches what has lived for a while only after more than a hundred
+young collections. A closed image window is held by references to itself, and
+its stack with it: the main window asks for one full collection, with
+:func:`collect_all`, a moment after image windows closed.
 """
 
 from __future__ import annotations
@@ -22,7 +27,8 @@ from __future__ import annotations
 import gc
 
 from PyQt6 import sip
-from PyQt6.QtCore import QCoreApplication, QObject, QTimer
+from PyQt6.QtCore import QCoreApplication, QObject, Qt, QThread, QTimer
+from PyQt6.QtGui import QGuiApplication
 
 INTERVAL_MS = 1000
 
@@ -68,3 +74,17 @@ def install(interval_ms: int = INTERVAL_MS) -> bool:
 
 def installed() -> bool:
     return _collector is not None and not sip.isdeleted(_collector)
+
+
+def collect_all() -> bool:
+    """Collect every generation now; for a timer in the GUI thread. False,
+    with nothing done, while something is under way: an event loop inside
+    another one (a dialog, a menu, a dragged dataset) or a mouse button held
+    down (a drag on an image or a graph)."""
+    if (
+        QThread.currentThread().loopLevel() > 1
+        or QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton
+    ):
+        return False
+    gc.collect()
+    return True

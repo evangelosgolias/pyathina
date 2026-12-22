@@ -497,11 +497,14 @@ class ProfileGraphMixin(OwnTitle):
 
     def add_dropped_profile(
         self, item_id: str, name: str, x, y, *,
-        unit: str | None = None, calibrated: bool = False, label: str = "",
+        unit: str | None = None, calibrated: bool = False, label: str = "", legend: bool = True,
     ) -> None:
         """Another curve on this graph. Its x values are in ``unit`` (None:
         in the graph's own) and are drawn, and used in w1/w2, as the graph's
-        axis counts them. ``label``: the name of its x axis."""
+        axis counts them. ``label``: the name of its x axis. ``legend``
+        False: others follow, and the caller calls
+        :meth:`refresh_added_curves` after the last one (400 curves took two
+        minutes with a new legend after each)."""
         place = {
             "given_x": np.asarray(x, dtype=np.float64), "unit": unit, "calibrated": calibrated, "label": label,
         }
@@ -545,6 +548,11 @@ class ProfileGraphMixin(OwnTitle):
         self._profile_graph_apply_target_style(
             f"dropped:{len(self._dropped_profiles) - 1}"
         )
+        if legend:
+            self.refresh_added_curves()
+
+    def refresh_added_curves(self) -> None:
+        """The legend and the lists of curves, after some came or went."""
         self._refresh_profile_legend()
         self._profile_graph_update_extra_labels()
 
@@ -567,13 +575,13 @@ class ProfileGraphMixin(OwnTitle):
         self._refresh_profile_legend()
         self._profile_graph_update_extra_labels()
 
-    def remove_dropped_profile(self, index: int) -> None:
+    def remove_dropped_profile(self, index: int, *, legend: bool = True) -> None:
         if not 0 <= int(index) < len(self._dropped_profiles):
             return
         entry = self._dropped_profiles.pop(int(index))
         self.plot_widget.removeItem(entry["curve"])
-        self._refresh_profile_legend()
-        self._profile_graph_update_extra_labels()
+        if legend:  # as in add_dropped_profile
+            self.refresh_added_curves()
 
     def clear_dropped_profiles(self) -> None:
         for entry in self._dropped_profiles:

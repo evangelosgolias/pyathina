@@ -48,7 +48,8 @@ Both modes
   worked out in double precision, so nothing wraps around. ``np`` (numpy) and
   ``w1.xr`` (the xarray data) work in both modes.
 * **Undo** reverts the last command line that changed, created, renamed,
-  moved or killed waves or data folders (up to 10 lines back).
+  moved or killed waves or data folders (up to 10 lines back; fewer when the
+  waves of before them take more than a quarter of the computer's memory).
 * **History.** Every stored wave records the command text and its source
   waves in its provenance.
 

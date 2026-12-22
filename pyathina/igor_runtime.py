@@ -444,6 +444,8 @@ class IgorRuntime:
                 return IgorError(f"{type(error).__name__}: {error}")
             finally:
                 self._reads.clear()
+                # They held the waves of the last line, also once removed.
+                self._names, self._templates = {}, []
             self._print_warnings()
         return None
 

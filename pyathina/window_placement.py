@@ -211,6 +211,14 @@ class _KeepOnScreenAfterShow(QObject):
             self.deleteLater()
 
 
+def fit_on_screen(window: QWidget) -> None:
+    """Once shown, ``window`` is no larger than its screen has room for, and
+    all of it on the screen; one that fits stays as it is."""
+    screen = window.screen() or QApplication.primaryScreen()
+    if screen is not None:
+        _KeepOnScreenAfterShow(window, screen.availableGeometry())
+
+
 # ------------------------------------------------------------- remembered
 
 

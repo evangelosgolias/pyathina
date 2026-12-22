@@ -601,6 +601,7 @@ def suggest_alignment_rois(
     roi_count: int = 5,
     max_candidates: int = 32,
     sample_count: int = 7,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[list[ROI], dict]:
     """Choose textured, stable ROIs for automatic drift correction.
 
@@ -614,11 +615,19 @@ def suggest_alignment_rois(
     dark ground drifts with the sample, and stays the better choice.)
     """
     measured: dict[ROI, dict] = {}
+    tried = 0
+
+    def trying() -> None:
+        # Two rounds at most take time; the second is for a round field.
+        nonlocal tried
+        if progress_callback is not None:
+            progress_callback(min(tried, 2 * max_candidates), 2 * max_candidates)
+        tried += 1
 
     def choose(count: int, avoid: np.ndarray | None = None) -> tuple[list[ROI], dict]:
         return _choose_alignment_rois(
             stack, reference_index, roi_size, count, max_candidates,
-            sample_count, avoid=avoid, measured=measured,
+            sample_count, avoid=avoid, measured=measured, trying=trying,
         )
 
     rois, details = choose(roi_count)
@@ -644,10 +653,12 @@ def _choose_alignment_rois(
     *,
     avoid: np.ndarray | None,
     measured: dict[ROI, dict],
+    trying: Callable[[], None] = lambda: None,
 ) -> tuple[list[ROI], dict]:
     """The best ROIs by texture, features and stability, of those without a
     pixel of ``avoid``. ``measured`` keeps what each measures in the sample
-    layers, {layer: (shift, score)}, for a second choice and to compare."""
+    layers, {layer: (shift, score)}, for a second choice and to compare.
+    ``trying`` is called before each is measured."""
     n_images = _validate_alignment_inputs(stack, reference_index)
     arr = np.asarray(stack)
     ny, nx = int(arr.shape[1]), int(arr.shape[2])
@@ -703,6 +714,7 @@ def _choose_alignment_rois(
 
     best_candidate: dict | None = None
     for candidate in top_candidates:
+        trying()
         roi = candidate["roi"]
         x, y, w, h = roi
         feature_count = _corner_count(reference[y:y + h, x:x + w])

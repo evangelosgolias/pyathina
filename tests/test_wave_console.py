@@ -352,6 +352,39 @@ class UndoOwnStepsTests(_ConsoleCase):
         self.run_lines("Undo")
         self.assertEqual([i.name for i in self.experiment.items() if i.name in ("a", "big")], ["a"])
 
+    def test_a_loop_keeps_one_copy_of_each_wave(self) -> None:
+        # One per pass: a loop of 100 over a stack of 1 GB kept 100 GB.
+        console = WaveConsole(self.session, mode="python")
+        stream = StringIO()
+        with redirect_stdout(stream), redirect_stderr(stream):
+            for line in ("for k in range(5):", "    w1 += 1", "    fresh = np.ones(4) * k", ""):
+                console.push(line)
+            [step] = console._undo_stack
+            self.assertEqual([entry[0] for entry in step], ["replace", "add"])
+            self.assertEqual(self.first(), [5.0, 17.0])
+            console.push("Undo()")
+        self.assertIn("Undid: w1", stream.getvalue())
+        self.assertEqual(self.first(), [0.0, 12.0])
+        self.assertNotIn("fresh", [item.name for item in self.experiment.items()])
+
+    def test_the_steps_are_limited_by_their_memory(self) -> None:
+        # Ten lines kept ten copies, whatever the size of the wave.
+        console = WaveConsole(self.session, mode="igor")
+        one = self.w1.stack.data.nbytes  # a wave as large after every line
+        stream = StringIO()
+        with redirect_stdout(stream), redirect_stderr(stream):
+            for memory, kept in ((4 * 3 * one, 3), (4 * one - 1, 1), (None, 10)):  # a quarter of it
+                with self.subTest(memory=memory), mock.patch("pyathina.wave_console.physical_memory", return_value=memory):
+                    console.forget_undo()
+                    for _line in range(12):
+                        console.push("w1[0][0][0] += 1")
+                    self.assertEqual(len(console._undo_stack), kept)
+                    before = self.first()[0]
+                    for _step in range(kept + 1):
+                        console.push("Undo")
+                    self.assertEqual(self.first()[0], before - kept)
+        self.assertIn("Nothing to undo", stream.getvalue())
+
     def test_a_folder_made_in_python_is_a_step(self) -> None:
         console = WaveConsole(self.session, mode="python")
         stream = StringIO()

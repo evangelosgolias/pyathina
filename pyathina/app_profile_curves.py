@@ -123,9 +123,11 @@ class ProfileCurvesMixin:
                 x,
                 self._profile_values(item),
                 **x_unit,
+                legend=False,
             )
             added.append(item.name)
         if added:
+            window.refresh_added_curves()
             window.autoscale()
             self._refresh_1d_operations_target(window)
             self.statusBar().showMessage(

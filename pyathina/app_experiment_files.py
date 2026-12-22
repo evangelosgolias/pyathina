@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEventLoop
+from PyQt6.QtCore import QEventLoop, Qt
 from PyQt6.QtWidgets import QApplication, QColorDialog, QFileDialog, QMessageBox
 
 from pyathina import file_formats
@@ -1162,8 +1162,19 @@ class ExperimentFilesMixin:
             if kind in own_code:
                 own_code[kind]()
                 continue
-            for window in windows_of(getattr(self, kind)):
-                window.close()
+            windows = windows_of(getattr(self, kind))
+            if kind == "xps_profile_window":
+                # Also one drawn on an Interactive XMC(L)D preview, which no
+                # image window took along.
+                windows = self._iter_xps_profile_windows()
+                self.xps_profile_windows.clear()
+            for window in windows:
+                closed = window.close()
+                if closed and not window.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose):
+                    # Forgotten below and not shown again: a console, the
+                    # notebooks and the profile windows stayed, hidden, one
+                    # set for every experiment, until athina quit.
+                    window.deleteLater()
             if kind not in STAY_LISTED:
                 forget_windows(self, kind)
         self._set_1d_operations_target(None)

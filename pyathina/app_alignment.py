@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina import ondemand
 from pyathina.analysis import source_metadata
+from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.experiment import (
     ExperimentItem,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
@@ -60,6 +61,10 @@ SAVED_DRIFT_CORRECTIONS_VERSION = 2
 ALIGNMENT_SETTINGS_KEY = "alignment/options"
 ALIGNMENT_EXPERIMENT_METADATA_KEY = "pyathina_alignment_options"
 logger = logging.getLogger(__name__)
+
+
+class _SearchCancelled(Exception):
+    """Cancel during the search for drift ROIs; nothing was changed."""
 
 
 def repaired_saved_drift_transforms(
@@ -1449,7 +1454,7 @@ class AlignmentMixin:
             )
             QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
             try:
-                auto_rois, auto_roi_details = suggest_alignment_rois(
+                auto_rois, auto_roi_details = self._search_alignment_rois(
                     # Complex data: their magnitude, as the drift itself.
                     np.abs(item.stack.data)
                     if np.iscomplexobj(item.stack.data)
@@ -1457,6 +1462,9 @@ class AlignmentMixin:
                     reference_index=reference_index,
                     roi_count=auto_roi_count,
                 )
+            except _SearchCancelled:
+                self.statusBar().showMessage(f"Drift correction of {item.name} cancelled.")
+                return
             except ValueError as exc:
                 QMessageBox.warning(
                     self,
@@ -1613,6 +1621,27 @@ class AlignmentMixin:
             f"{self._alignment_method_note}"
         )
         return True
+
+    def _search_alignment_rois(self, data, **options) -> tuple[list, dict]:
+        """:func:`suggest_alignment_rois` in a worker thread, behind a
+        progress dialog with Cancel: athina stood still during it, 7 s for
+        images of 1024 x 1024 and 26 s for 2048 x 2048."""
+        dialog = WorkProgressDialog("Searching automatic drift ROIs…", 100, self)
+        dialog.setWindowTitle("Drift correction")
+        self._chunk_runs += 1  # autosave and closing athina wait, as for All chunks
+        try:
+            return run_with_progress(
+                lambda progress: suggest_alignment_rois(
+                    data,
+                    progress_callback=lambda done, total: progress(100 * done // total, 100),
+                    **options,
+                ),
+                dialog,
+                lambda _done, _total: _SearchCancelled(),
+            )
+        finally:
+            self._chunk_runs -= 1
+            dialog.finish()
 
     def _start_alignment_worker(self, data, options: dict) -> None:
         self._alignment_worker = AlignmentWorker(stack=data, **options)

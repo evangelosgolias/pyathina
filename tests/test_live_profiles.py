@@ -19,6 +19,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
+from PyQt6 import sip
 from PyQt6.QtCore import QPointF, QRect, QRectF, Qt
 from PyQt6.QtGui import QImage, QPainter, QTransform
 from PyQt6.QtTest import QTest
@@ -1282,7 +1283,9 @@ class LiveProfileTests(MainWindowTestCase):
         display.close()
         self.app.processEvents()
 
-        self.assertFalse(profile_window.isVisible())
+        # Closed with its image, and deleted.
+        self.assertTrue(sip.isdeleted(profile_window) or not profile_window.isVisible())
+        self.assertNotIn(item_id, self.window.xps_profile_windows)
         self.assertNotIn(item_id, self.window.stack_display_windows)
         self.assertFalse(
             get_analysis_metadata(saved[0])["annotation"]["shown"]

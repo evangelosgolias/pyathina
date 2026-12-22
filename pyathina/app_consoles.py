@@ -107,6 +107,7 @@ class ConsolesMixin:
         dialogs run their commands in its Igor console."""
         if self.python_console_window is None:
             self.python_console_window = PythonConsoleWindow(self.script_session, self)
+            self.python_console_window.around_line = self.one_browser_refresh
         return self.python_console_window
 
     def _waves_context(self) -> WavesContext:
@@ -190,13 +191,8 @@ class ConsolesMixin:
 
     # ------------------------------------ the console window and Jupyter
     def show_python_console(self) -> None:
-        if self.python_console_window is None:
-            self.python_console_window = PythonConsoleWindow(
-                self.script_session,
-                self,
-            )
         show_remembered(
-            self.python_console_window,
+            self._console_window(),
             "python_console",
             self,
             activate=True,

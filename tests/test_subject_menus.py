@@ -116,11 +116,13 @@ class SubjectMenuTests(MainWindowTestCase):
         for menu in self.window.subject_menus.values():
             self.assertIs(menu.parent(), self.window)
             self.assertEqual(menu.styleSheet(), "")
-        # The Browser keeps its size; the row sits right under the menu
-        # bar, as wide as the window.
+        # The Browser keeps its size (as high as the screen has room for); the
+        # row sits right under the menu bar, as wide as the window.
         self.window.show()
         self.app.processEvents()
-        self.assertEqual((self.window.width(), self.window.height()), (580, 820))
+        frame = self.window.frameGeometry().height() - self.window.height()
+        room = self.window.screen().availableGeometry().height() - frame
+        self.assertEqual((self.window.width(), self.window.height()), (580, min(820, room)))
         top = row.mapTo(self.window, QPoint(0, 0))
         self.assertEqual((top.x(), top.y()), (0, bar.geometry().bottom() + 1))
         self.assertEqual(row.width(), self.window.width())

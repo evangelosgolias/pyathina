@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import atexit
 import sys
-from contextlib import redirect_stderr, redirect_stdout, suppress
+from contextlib import nullcontext, redirect_stderr, redirect_stdout, suppress
 from io import StringIO
 from pathlib import Path
 from threading import Event, Thread
@@ -257,6 +257,9 @@ class PythonConsoleWindow(QMainWindow):
         self._width_before_guide: int | None = None
 
         self.console = WaveConsole(session)
+        # What the main window does once per line, after it (it made the Data
+        # Browser anew for every wave of a loop).
+        self.around_line = nullcontext
         self.history: list[str] = []
         self.history_index = 0
         self.btn_run.clicked.connect(self.execute_current)
@@ -358,7 +361,7 @@ class PythonConsoleWindow(QMainWindow):
         self.output.appendPlainText(f"{self.prompt_label.text()} {source}")
         self.input.clear()
         stream = StringIO()
-        with redirect_stdout(stream), redirect_stderr(stream):
+        with self.around_line(), redirect_stdout(stream), redirect_stderr(stream):
             more = self.console.push(source)
         captured = stream.getvalue().rstrip()
         if captured:
@@ -377,7 +380,7 @@ class PythonConsoleWindow(QMainWindow):
         self.history_index = len(self.history)
         self.output.appendPlainText(f"• {text}")
         stream = StringIO()
-        with redirect_stdout(stream), redirect_stderr(stream):
+        with self.around_line(), redirect_stdout(stream), redirect_stderr(stream):
             self.console.run_igor_line(text)
         captured = stream.getvalue().rstrip()
         if captured:

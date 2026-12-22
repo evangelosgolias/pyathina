@@ -37,7 +37,7 @@ import numpy as np
 import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
-from pyathina.experiment import USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem
+from pyathina.experiment import USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem, dataset_nbytes
 from pyathina.formatting import composed
 from pyathina.image_operations import (
     apply_image_filter,
@@ -51,14 +51,34 @@ from pyathina.image_operations import (
     rotate_axes,
     select_stack_layers,
 )
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, physical_memory
+from pyathina.ondemand import is_on_demand
 from pyathina.scripting import PyAthinaSession
 
 UNDO_DEPTH = 10
+# Each step keeps the waves of before the line: ten lines on a stack of 1 GB
+# took 10 GB. Together they take at most this part of the computer's memory,
+# 4 GB of 16: ten steps of a stack up to 400 MB (100 images of 1024 x 1024).
+UNDO_MEMORY = 0.25
 CONSOLE_OPERATION = "console"
 _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 
 MODES = ("python", "igor")
+
+
+def _step_nbytes(step: list[tuple]) -> int:
+    """Memory of the data an undo step keeps: replaced waves and removed
+    datasets (data read on demand stay in their file)."""
+    size = 0
+    for entry in step:
+        if entry[0] == "replace":
+            values = np.asarray(entry[2].data)
+            size += 0 if is_on_demand(values) else values.nbytes
+        elif entry[0] in ("remove", "folder_remove"):
+            for item in [entry[1]] if entry[0] == "remove" else entry[2]:
+                on_demand = item.full_stack is not None and is_on_demand(item.full_stack.data)
+                size += 0 if on_demand else dataset_nbytes(item)
+    return size
 
 
 # ------------------------------------------------------------------ waves
@@ -461,6 +481,7 @@ class WaveConsole(code.InteractiveConsole):
         self._cache: dict[str, Wave] = {}
         self._accessed: list[str] = []
         self._transaction: list[tuple] = []
+        self._running = False  # a command, which has its own undo step only at its end
         self._undo_stack: list[list[tuple]] = []
         # What each wave looked like when the console last left it, and how
         # often something else changed it in between: Undo puts back only
@@ -559,6 +580,7 @@ class WaveConsole(code.InteractiveConsole):
         self._cache.clear()
         self._accessed = []
         self._transaction = []
+        self._running = True
         try:
             yield
         except Exception:
@@ -570,10 +592,23 @@ class WaveConsole(code.InteractiveConsole):
                 self.showtraceback()
             if self._transaction:
                 self._undo_stack.append(self._transaction)
-                del self._undo_stack[:-UNDO_DEPTH]
+                self._limit_undo()
                 self._remember_waves(self._transaction)
             self._transaction = []
             self._cache.clear()
+            self._running = False
+
+    def _limit_undo(self) -> None:
+        """The newest steps, as many as UNDO_DEPTH and UNDO_MEMORY allow; the
+        last one always stays."""
+        most = UNDO_MEMORY * (physical_memory() or 2**41)
+        kept = size = 0
+        for step in reversed(self._undo_stack[-UNDO_DEPTH:]):
+            size += _step_nbytes(step)
+            if kept and size > most:
+                break
+            kept += 1
+        del self._undo_stack[:-kept]
 
     # --------------------------------------------------------------- lookup
     @property
@@ -700,10 +735,13 @@ class WaveConsole(code.InteractiveConsole):
                 if item is not None:
                     self._known[item.item_id] = item.change_signature()
 
+    def _changed_by_this_line(self, item: ExperimentItem) -> bool:
+        return any(entry[0] in ("replace", "add") and entry[1] == item.item_id for entry in self._transaction)
+
     def _changed_elsewhere(self, item: ExperimentItem) -> bool:
         """Something other than the console changed the wave since the
         console last left it."""
-        if any(entry[0] in ("replace", "add") and entry[1] == item.item_id for entry in self._transaction):
+        if self._changed_by_this_line(item):
             return False  # this command line's own change (w=2; w+=1)
         known = self._known.get(item.item_id)
         return known is not None and item.change_signature() != known
@@ -716,8 +754,27 @@ class WaveConsole(code.InteractiveConsole):
         self._generation.clear()
         self._cache.clear()
 
+    def forget_removed(self) -> None:
+        """Drop what the steps hold of datasets removed outside the console
+        (in the Data Browser): Undo cannot bring them back, and their copies
+        stayed in memory. What KillWaves or KillDataFolder removed comes back
+        with Undo, and the steps before it are then of use again."""
+        if self._running or not self._undo_stack:
+            return  # (a line at work: its own removals have no step yet)
+        there = {item.item_id for item in self.experiment.items()}
+        for step in reversed(self._undo_stack):
+            for entry in step:
+                if entry[0] in ("remove", "folder_remove"):
+                    there.update(item.item_id for item in ([entry[1]] if entry[0] == "remove" else entry[2]))
+            step[:] = [
+                entry for entry in step
+                if entry[0] not in ("replace", "add", "note", "rename", "move") or entry[1] in there
+            ]
+        self._undo_stack[:] = [step for step in self._undo_stack if step]
+
     def _replace(self, item: ExperimentItem, data) -> None:
         previous = item.full_stack if item.full_stack is not None else item.profile
+        first = not self._changed_by_this_line(item)
         if self._changed_elsewhere(item):
             # The steps before this one are of a wave that no longer is.
             self._generation[item.item_id] = self._generation.get(item.item_id, 0) + 1
@@ -729,7 +786,8 @@ class WaveConsole(code.InteractiveConsole):
             operation=CONSOLE_OPERATION,
             parameters=self._parameters(),
         )
-        self._transaction.append(("replace", item.item_id, previous, self._generation.get(item.item_id, 0)))
+        if first:  # Undo takes back the whole line: a loop kept a copy per pass
+            self._transaction.append(("replace", item.item_id, previous, self._generation.get(item.item_id, 0)))
         self._cache.pop(item.item_id, None)
 
     def _add(self, data, name: str) -> ExperimentItem:

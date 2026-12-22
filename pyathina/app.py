@@ -131,6 +131,7 @@ from pyathina.plot_defaults import set_plot_defaults
 from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
 from pyathina.theme import apply_appearance
 from pyathina.window_placement import (
+    fit_on_screen,
     install_dialog_placement,
     place_beside,
     show_remembered,
@@ -272,6 +273,8 @@ class MainWindow(
         configure_plot_theme()
         self.setWindowTitle("athina Data Browser[*]")
         self.resize(580, 820)
+        # On a laptop's screen the status bar was below the edge.
+        fit_on_screen(self)
 
         self.settings = app_settings()
         # Preferences > Plots: what new graphs start with.
@@ -473,6 +476,12 @@ class MainWindow(
         # By backup id: what Restore from backup gives back that the backup's
         # data do not hold (see app_backups.py).
         self._backup_window_state: dict[str, dict] = {}
+        # A moment after images closed or datasets were removed, once for
+        # many (see _free_memory).
+        self._free_memory_timer = QTimer(self)
+        self._free_memory_timer.setSingleShot(True)
+        self._free_memory_timer.setInterval(300)
+        self._free_memory_timer.timeout.connect(self._free_memory)
 
     def _init_tasks(self) -> None:
         """Recent experiments, the background tasks (Task Center,
@@ -1657,6 +1666,7 @@ class MainWindow(
         window: StackDisplayWindow,
     ) -> None:
         """Unregister one display without affecting sibling instances."""
+        self._free_memory_timer.start()
         palette = self.drawing_palette
         if palette is not None and palette.layer is window.viewer.drawing_layer:
             palette.set_layer(None)  # until another image window is active
@@ -1727,6 +1737,9 @@ class MainWindow(
                 self.xps_profile_window = None
                 remaining = self._iter_xps_profile_windows()
                 self.xps_profile_window = remaining[0] if remaining else None
+            # Not shown again, whatever hid it: another image has its own.
+            self._clear_1d_operations_target_if(xps_window)
+            xps_window.deleteLater()
         self._unlink_view(item_id)
         item = self.experiment.get(item_id)
         auto_delete_pending = (
@@ -1781,6 +1794,15 @@ class MainWindow(
             self.active_window_id = None
             self.processing.set_active_target(None, None)
             self._refresh_browser()
+
+    def _free_memory(self) -> None:
+        """Closed image windows kept their stacks in memory, removed or of an
+        experiment closed since, until the garbage collector came to them:
+        after many minutes of work, and never while athina was idle. (So do
+        lines of the Igor console the waves they changed.) Not during a
+        save, a dialog or a drag, but a moment after it."""
+        if self._saving or not qt_gc.collect_all():
+            self._free_memory_timer.start()
 
     @staticmethod
     def _is_transient_generated_name(name: str) -> bool:
@@ -2035,6 +2057,8 @@ class MainWindow(
         for overview in list(self.saved_profile_overview_windows.values()):
             overview.refresh_names()
         self._check_kept_curves()
+        if self.python_console_window is not None:
+            self.python_console_window.console.forget_removed()
 
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()
