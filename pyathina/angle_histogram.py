@@ -948,7 +948,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         )
         if units == shown or units not in DEGREE_UNITS | RADIAN_UNITS:
             return self.unit
-        return guess_angle_unit([], units)
+        named = guess_angle_unit([], units)
+        if shown in DEGREE_UNITS | RADIAN_UNITS and guess_angle_unit([], shown) == named:
+            return self.unit  # "°" and "deg" are one unit
+        return named
 
     def count(self, image, window, layer: int, unit: str | None = None) -> AngleHistogram:
         """The histogram of one layer's image, counted as the window says

@@ -238,6 +238,24 @@ class FitTests(unittest.TestCase):
                 self.assertFalse(metal.position.fixed or metal.fwhm_g.fixed or oxide.height.fixed)
                 self.assertTrue(metal.splitting.fixed and metal.ratio.fixed)
 
+    def test_a_right_fit_that_takes_long_is_kept(self) -> None:
+        # The fit from the model's own heights finds both lines, in some 900
+        # steps. Cut at 400 it was worse than the one from the data's heights,
+        # which says converged with the shoulder in the wrong place.
+        x = np.linspace(80.0, 95.0, 201)
+        y = 25.0 * (0.2 + pf.gaussian(x, 85.0, 1.0, 0.9) + pf.gaussian(x, 86.12, 0.09, 0.9))
+        model = pf.FitModel(background="linear")
+        model.offset.value = 0.2
+        for position, height, width in ((85.21, 1.24, 1.05), (85.89, 0.106, 0.84)):
+            model.components.append(pf.Component(
+                shape="gaussian", position=pf.Parameter(position), height=pf.Parameter(height),
+                fwhm_g=pf.Parameter(width),
+            ))
+        result = pf.fit_spectrum(model, x, y)
+        self.assertGreaterEqual(result.r_squared, pf.fit_model(model, x, y).r_squared - 1e-9)
+        positions = [component.position.value for component in result.model.components]
+        np.testing.assert_allclose(positions, [85.0, 86.12], atol=0.01)
+
     def test_a_model_of_the_data_s_intensity_is_fitted_as_it_is(self) -> None:
         for scale in (0.6, 1.0, 1.9):
             x, y, model = self._two_states(scale)

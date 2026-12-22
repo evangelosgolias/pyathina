@@ -515,6 +515,10 @@ class WindowTests(MainWindowTestCase):
         # 32 rad = 1833.46° = 10 × 180° + 33.46°.
         histogram.cmb_unit.setCurrentIndex(histogram.cmb_unit.findData("radians"))
         self.assertEqual(bins(), [32.5, 32.5, 32.5])
+        # Also when they write the unit in another way.
+        # 40 rad = 2291.83° = 12 × 180° + 131.83°.
+        ids[0] = add("sign", 40.0, "°")
+        self.assertEqual(bins(), [132.5, 32.5, 32.5])
 
     def test_save_as_profile_and_csv(self) -> None:
         histogram = self.open_histogram()

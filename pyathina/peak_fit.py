@@ -709,16 +709,16 @@ def fit_spectrum(model: FitModel, x, y) -> FitResult:
     times too low, a line went to where there is none. Where the data and
     the model differ clearly in height, the fit is made once more from the
     heights of the data, and kept only if it is the better one."""
-    # A line gone astray can wander for seconds: cut short, unless the fit
-    # is the one to keep.
-    first = fit_model(model, x, y, max_evaluations=400)
+    # In full, though a line gone astray can wander for seconds: one cut short
+    # was on its way to the right place, and a worse fit was kept instead.
+    first = fit_model(model, x, y)
     start = _at_the_height_of_the_data(model, x, y)
     if start is not None:
         again = fit_model(start, x, y)
         # (A difference smaller than the noise makes is none.)
         if 1.0 - again.r_squared < 0.999 * (1.0 - first.r_squared) - 1e-12:
             return again
-    return first if first.success else fit_model(model, x, y)
+    return first
 
 
 def _at_the_height_of_the_data(model: FitModel, x, y) -> FitModel | None:
