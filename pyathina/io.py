@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import struct
+from collections.abc import Callable
 from typing import Any, Dict, List
 
 import h5py
@@ -1530,14 +1531,19 @@ def _hidden(path: Path) -> bool:
     return path.name.startswith(".")
 
 
-def _text_dat(path: Path) -> bool:
-    """A ``.dat`` file of text spectra (no Elmitec image header): no layer."""
+def _text_dat(path: Path, unread: Callable[[Path], bool] | None = None) -> bool:
+    """A ``.dat`` file of text spectra (no Elmitec image header): no layer.
+
+    A file for which ``unread`` is true, by default one that a cloud drive
+    keeps online only, is not read, which would download it: it counts as an
+    image (the loader reads it once local)."""
     if path.suffix.casefold() != ".dat":
         return False
-    from pyathina.cloud_files import is_online_only
+    if unread is None:
+        from pyathina.cloud_files import is_online_only as unread
 
-    if is_online_only(path):
-        return False  # not read here: that would download it (the loader reads it once local)
+    if unread(path):
+        return False
     try:
         with path.open("rb") as handle:
             head = handle.read(512)
@@ -1549,8 +1555,19 @@ def _text_dat(path: Path) -> bool:
     return b"\n" in head and any(chr(byte).isdigit() for byte in head)
 
 
-def list_dat_files_in_folder(path: str | Path) -> list[Path]:
-    """Return naturally sorted DAT files (Elmitec images) from a folder."""
+def _stxm_header(path: Path, unread: Callable[[Path], bool] | None = None) -> bool:
+    """The ``.hdr`` header of an STXM scan; one for which ``unread`` is true
+    is not read, and counts as one."""
+    if path.suffix.casefold() != stxm_hdr.STXM_HEADER_SUFFIX:
+        return False
+    return (unread is not None and unread(path)) or stxm_hdr.is_stxm_header(path)
+
+
+def list_dat_files_in_folder(
+    path: str | Path, *, unread: Callable[[Path], bool] | None = None
+) -> list[Path]:
+    """Return naturally sorted DAT files (Elmitec images) from a folder; one
+    for which ``unread`` is true is not read, and counts as an image."""
     folder = Path(path)
     if not folder.is_dir():
         raise ValueError(f"Not a folder: {folder}")
@@ -1560,7 +1577,7 @@ def list_dat_files_in_folder(path: str | Path) -> list[Path]:
         if child.is_file()
         and not _hidden(child)
         and child.suffix.casefold() == ".dat"
-        and not _text_dat(child)
+        and not _text_dat(child, unread)
     ]
     files.sort(key=_natural_path_key)
     if not files:
@@ -1568,14 +1585,20 @@ def list_dat_files_in_folder(path: str | Path) -> list[Path]:
     return files
 
 
-def list_folder_stack_files(path: str | Path) -> list[Path]:
+def list_folder_stack_files(
+    path: str | Path, *, unread: Callable[[Path], bool] | None = None
+) -> list[Path]:
     """The files a folder loads from: its DAT files, else the STXM
-    headers (``.hdr``) in it, naturally sorted."""
+    headers (``.hdr``) in it, naturally sorted.
+
+    A file for which ``unread`` is true is not read to see what it is, and
+    counts in: one that a cloud drive keeps online only would be downloaded
+    meanwhile. List the folder again when it is on this computer."""
     folder = Path(path)
     if not folder.is_dir():
         raise ValueError(f"Not a folder: {folder}")
     try:
-        return list_dat_files_in_folder(folder)
+        return list_dat_files_in_folder(folder, unread=unread)
     except ValueError:
         pass
     headers = sorted(
@@ -1584,8 +1607,7 @@ def list_folder_stack_files(path: str | Path) -> list[Path]:
             for child in folder.iterdir()
             if child.is_file()
             and not _hidden(child)
-            and child.suffix.casefold() == stxm_hdr.STXM_HEADER_SUFFIX
-            and stxm_hdr.is_stxm_header(child)
+            and _stxm_header(child, unread)
         ),
         key=_natural_path_key,
     )
@@ -1950,11 +1972,14 @@ def load_stacks_from_files(
     )
 
 
-def load_dat_folder(path: str | Path, dtype=np.float32) -> ImageStack:
+def load_dat_folder(
+    path: str | Path, dtype=np.float32, *, files: list[Path] | None = None
+) -> ImageStack:
     """Load every DAT file in a folder as one traceable stack; a folder of
-    an STXM scan (its ``.hdr`` and ``.xim`` files) loads that scan."""
+    an STXM scan (its ``.hdr`` and ``.xim`` files) loads that scan.
+    ``files``: only these of its files, listed before."""
     folder = Path(path)
-    files = list_folder_stack_files(folder)
+    files = list_folder_stack_files(folder) if files is None else list(files)
     if files[0].suffix.casefold() == stxm_hdr.STXM_HEADER_SUFFIX:
         return load_stacks_from_files(files, dtype=dtype)
     stack = load_stacks_from_files(

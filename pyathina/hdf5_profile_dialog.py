@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import h5py
@@ -53,6 +54,9 @@ class HDF5ImportProfileDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        # Called before a chosen sample file is read; the main window
+        # downloads one that a cloud drive keeps online only. False: not read.
+        self.make_local: Callable[[Path], bool] = lambda path: True
         self.h5_path = Path(h5_path) if h5_path else None
         self.settings = app_settings()
         self._profiles = self._load_profiles()
@@ -553,7 +557,7 @@ class HDF5ImportProfileDialog(QDialog):
             start,
             file_formats.hdf5_dialog_filter(),
         )
-        if path:
+        if path and self.make_local(Path(path)):
             self.load_sample_file(path)
 
     def load_sample_file(self, path: str | Path, *, guess: bool = True) -> None:

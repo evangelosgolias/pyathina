@@ -1209,7 +1209,7 @@ class ImportWindowTests(MainWindowTestCase):
             later.write_bytes(b"")
             earlier.write_bytes(b"")
 
-            expanded = self.window._expand_loader_paths([folder])
+            expanded = self.window._files_to_load([folder]).paths()
 
             self.assertEqual(
                 [path.name for path in expanded],

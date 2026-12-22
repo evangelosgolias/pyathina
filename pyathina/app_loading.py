@@ -7,6 +7,7 @@ only. MainWindow takes these methods from :class:`LoadingMixin`.
 from __future__ import annotations
 
 import logging
+from functools import partial
 from pathlib import Path
 
 import xarray as xr
@@ -39,6 +40,8 @@ from pyathina.igor_io import ibw_is_profile, load_ibw
 from pyathina.io import (
     HDF5_FILE_EXTENSIONS,
     MATCHABLE_IMAGE_SUFFIXES,
+    _stxm_header,
+    _text_dat,
     find_files_matching,
     import_remarks,
     list_folder_stack_files,
@@ -58,6 +61,56 @@ from pyathina.workers import BackgroundCall
 
 # The main window's log, not one of this file's own.
 logger = logging.getLogger("pyathina.app")
+
+
+class _FilesToLoad:
+    """The files one load reads, while some of them are being downloaded.
+
+    What a file holds can decide whether it loads (a ``.dat`` file of text
+    does not, nor a ``.hdr`` that is no STXM scan), and one that a cloud drive
+    keeps online only is not read to see it, which would download it while
+    athina waits: it counts in until it is here, and is sorted out then.
+
+    ``sources``, for each chosen file or folder, ID or pattern: its files, a
+    function that says whether one of them loads, and one that lists the
+    source anew, for when none of them does: then others load (the scans in a
+    folder whose ``.dat`` files are text, the pictures beside such files).
+    Both functions are told, by a function, which files not to read yet."""
+
+    def __init__(self, sources) -> None:
+        self._sources = [(loads, list_anew) for _files, loads, list_anew in sources]
+        self._listed = [self._with_needed(files) for files, _loads, _anew in sources]
+        self._downloaded: set[Path] = set()
+
+    @staticmethod
+    def _with_needed(files) -> dict[Path, list[Path]]:
+        """Each file with all that is read for it (the images of a scan), as
+        of now. What arrives during a download is not waited for: a folder
+        being filled, or a scan being measured, would never load."""
+        return {path: with_files_read_along([path]) for path in files}
+
+    def _unread(self, path: Path) -> bool:
+        return path not in self._downloaded and is_online_only(path)
+
+    def to_download(self) -> list[Path]:
+        """Those that are online only. Each is downloaded once: a drive may
+        go on calling it that."""
+        needed = (
+            path for listed in self._listed for files in listed.values() for path in files
+        )
+        return [path for path in online_only_files(needed) if path not in self._downloaded]
+
+    def look_again(self, downloaded: list[Path]) -> None:
+        """Sort the files out, now that ``downloaded`` are here."""
+        self._downloaded.update(downloaded)
+        for index, (loads, list_anew) in enumerate(self._sources):
+            self._listed[index] = {
+                path: needed for path, needed in self._listed[index].items()
+                if loads(path, self._unread)
+            } or self._with_needed(list_anew(self._unread))
+
+    def paths(self) -> list[Path]:
+        return [path for listed in self._listed for path in listed]
 
 
 class LoadingMixin:
@@ -95,6 +148,11 @@ class LoadingMixin:
 
     def set_hdf_import_profile_dialog(self) -> None:
         dialog = HDF5ImportProfileDialog(parent=self)
+        dialog.make_local = lambda path: bool(
+            self._download_with_dialog(
+                with_files_read_along([path]), "Open sample HDF5 file", dialog
+            )
+        )
         dialog.exec()
 
     # ------------------------------------------- files kept in the cloud
@@ -126,13 +184,22 @@ class LoadingMixin:
         if not pending:
             action()
             return True
+        self._download(pending, action, same_experiment=same_experiment)
+        return False
+
+    def _download(
+        self, pending: list[Path], action, *, same_experiment: bool = True
+    ) -> None:
+        """Download online-only files in the background, then run ``action``
+        (see :meth:`_when_local`)."""
         experiment = self.experiment
         label, size = self._download_text(pending)
         self._download_count += 1
         task_id = f"download_{self._download_count}"
         total = len(pending)
         self.task_center.update_task(task_id, label, 0, total)
-        self.statusBar().showMessage(f"{label} ({size})…")
+        message = f"{label} ({size})…"
+        self.statusBar().showMessage(message)
 
         def progress(done: int, count: int, _name: str) -> None:
             self.task_center.update_task(task_id, label, done, count)
@@ -145,6 +212,8 @@ class LoadingMixin:
             if job in self._downloads:
                 self._downloads.remove(job)
             job.deleteLater()
+            if self.statusBar().currentMessage() == message:
+                self.statusBar().clearMessage()
             if error == "cancelled":
                 self.task_center.update_task(
                     task_id, label, 0, total, state="cancelled"
@@ -183,18 +252,37 @@ class LoadingMixin:
         )
         self._downloads.append(job)
         job.start()
-        return False
 
-    def _download_with_dialog(self, paths, title: str) -> bool | None:
+    def _load_when_local(self, files: _FilesToLoad, load, failed) -> None:
+        """``load(paths)`` once the files are on this computer; those that
+        are online only are downloaded first, in the background.
+        ``failed(error)`` when they cannot be listed again after that."""
+        pending = files.to_download()
+        if not pending:
+            load(files.paths())
+            return
+
+        def downloaded() -> None:
+            try:
+                files.look_again(pending)
+            except Exception as exc:
+                failed(exc)
+                return
+            self._load_when_local(files, load, failed)
+
+        self._download(pending, downloaded)
+
+    def _download_with_dialog(self, paths, title: str, parent=None) -> bool | None:
         """Download online-only files before work that has to finish now
-        (opening an experiment): a progress window with Cancel while athina
-        keeps drawing. True when every file is local, None when cancelled,
-        False when the download failed."""
+        (opening an experiment): a progress window with Cancel, over
+        ``parent`` (the main window), while athina keeps drawing. True when
+        every file is local, None when cancelled, False when the download
+        failed."""
         pending = online_only_files(paths)
         if not pending:
             return True
         label, size = self._download_text(pending)
-        dialog = QProgressDialog(f"{label} ({size})…", "Cancel", 0, 0, self)
+        dialog = QProgressDialog(f"{label} ({size})…", "Cancel", 0, 0, parent or self)
         dialog.setWindowTitle(title)
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
         dialog.setMinimumDuration(0)
@@ -221,7 +309,7 @@ class LoadingMixin:
             return None
         if state["error"]:
             QMessageBox.critical(
-                self,
+                parent or self,
                 "Download error",
                 f"Could not download from {cloud_name(pending[0])}:\n"
                 f"{state['error']}",
@@ -237,17 +325,64 @@ class LoadingMixin:
         into the current folder, or the one it was dropped on.
 
         Online-only files are downloaded first, in the background
-        (:meth:`_when_local`)."""
-        try:
-            files = self._expand_loader_paths(paths)
-        except Exception as exc:
-            logger.exception("Load failed")
-            QMessageBox.critical(self, "Load error", str(exc))
-            return
-
-        self._when_local(
-            files, lambda: self._load_files_separately(files, folder_id)
+        (:meth:`_load_when_local`)."""
+        self._load_paths(
+            paths,
+            lambda files: self._load_files_separately(self._none_twice(files), folder_id),
         )
+
+    def _load_paths(self, paths, load) -> None:
+        """``load(files)`` with the files that ``paths``, files and folders,
+        load from, once they are on this computer."""
+
+        def failed(error: Exception) -> None:
+            logger.error("Load failed", exc_info=error)
+            QMessageBox.critical(self, "Load error", str(error))
+
+        try:
+            files = self._files_to_load(paths)
+        except Exception as exc:
+            failed(exc)
+            return
+        self._load_when_local(files, load, failed)
+
+    @staticmethod
+    def _none_twice(files: list[Path]) -> list[Path]:
+        """``files`` without those that are one file, as a file chosen along
+        with its folder is."""
+        once: dict[str, Path] = {}
+        for path in files:
+            once.setdefault(str(path.resolve()), path)
+        return list(once.values())
+
+    @staticmethod
+    def _files_of(path: Path, unread) -> list[Path]:
+        """What a chosen file or folder loads from."""
+        if path.is_dir():
+            return list_folder_stack_files(path, unread=unread)
+        if path.is_file():
+            return [path]
+        raise ValueError(f"Selected path does not exist: {path}")
+
+    def _files_to_load(self, paths) -> _FilesToLoad:
+        chosen = [Path(path) for path in paths]
+        if not chosen:
+            raise ValueError("No image files were selected.")
+
+        def of_a_folder(path: Path, unread) -> bool:
+            return path.is_file() and (
+                _stxm_header(path, unread)
+                if path.suffix.casefold() != ".dat" else not _text_dat(path, unread)
+            )
+
+        return _FilesToLoad([
+            (
+                self._files_of(path, is_online_only),
+                of_a_folder if path.is_dir() else lambda file, _unread: file.is_file(),
+                partial(self._files_of, path),
+            )
+            for path in chosen
+        ])
 
     def _drop_folder(self, folder_id: str | None) -> str | None:
         """The folder files were dropped on; None, for the current one, when
@@ -430,19 +565,25 @@ class LoadingMixin:
             )
         if not supported:
             return
-        if (
-            len(supported) == 1
-            and supported[0].is_file()
-            and is_experiment_file(supported[0])
-        ):
-            choice = self._choose_drop_action(
-                ["Open this experiment", "Browse its datasets…"], position
-            )
-            if choice == "Open this experiment":
-                self.open_experiment_file(supported[0])
-            elif choice == "Browse its datasets…":
-                self.browse_experiment_paths([str(supported[0])])
-            return
+        if len(supported) == 1 and supported[0].is_file():
+            path = supported[0]
+            # Only the file itself tells an athina experiment from data, and
+            # what to do with one is asked here. So a file that may be one
+            # is downloaded now, in a window with Cancel, as Open does: a
+            # question that came by itself later would take the keys typed
+            # somewhere else.
+            may_be_one = path.suffix.casefold() in file_formats.ATHINA_EXPERIMENT.extensions
+            if may_be_one and not self._download_with_dialog([path], "Import"):
+                return
+            if (may_be_one or not is_online_only(path)) and is_experiment_file(path):
+                choice = self._choose_drop_action(
+                    ["Open this experiment", "Browse its datasets…"], position
+                )
+                if choice == "Open this experiment":
+                    self.open_experiment_file(path)
+                elif choice == "Browse its datasets…":
+                    self.browse_experiment_paths([str(path)])
+                return
         browse = [p for p in supported if p.suffix.casefold() in BROWSE_ONLY_SUFFIXES]
         load = [p for p in supported if p not in browse]
         if browse:
@@ -488,15 +629,10 @@ class LoadingMixin:
         if len(selected) == 1 and selected[0].is_dir():
             self._load_dat_folder(selected[0], folder_id)
             return
-        try:
-            files = self._expand_loader_paths(paths)
-        except Exception as exc:
-            logger.exception("Load failed")
-            QMessageBox.critical(self, "Load error", str(exc))
-            return
-        # Told by their contents: read once local (a read of an online-only
-        # file downloads it on the GUI thread).
-        self._when_local(files, lambda: self._load_stack_files(files, folder_id))
+        self._load_paths(
+            paths,
+            lambda files: self._load_stack_files(self._none_twice(files), folder_id),
+        )
 
     def _load_stack_files(self, files: list[Path], folder_id: str | None) -> None:
         # Spectra are no layers: each becomes a dataset of its own, and the
@@ -541,27 +677,30 @@ class LoadingMixin:
             )
             return
         marker = f"-{identifier}-"
-        matches = prefer_data_files(
-            path
-            for path in root.iterdir()
-            if (
-                path.is_file()
-                and not path.name.startswith(".")  # a Mac's "._" files
-                and marker in path.name
-                and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
-                # Not read while online only (it would download now).
-                and (is_online_only(path) or not self._is_text_spectrum_path(path))
+
+        def matching(unread) -> list[Path]:
+            return prefer_data_files(
+                path
+                for path in root.iterdir()
+                if (
+                    path.is_file()
+                    and not path.name.startswith(".")  # a Mac's "._" files
+                    and marker in path.name
+                    and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
+                    # Not read while online only (it would download now).
+                    and (unread(path) or not self._is_text_spectrum_path(path))
+                )
             )
-        )
-        if not matches:
-            QMessageBox.information(
-                self,
-                "Load ID to stack",
-                f"No supported files matching *-{identifier}-* were found "
-                f"directly in {root}.",
-            )
-            return
-        def load() -> None:
+
+        def load(matches: list[Path]) -> None:
+            if not matches:
+                QMessageBox.information(
+                    self,
+                    "Load ID to stack",
+                    f"No supported files matching *-{identifier}-* were found "
+                    f"directly in {root}.",
+                )
+                return
             try:
                 stack = load_stacks_from_files(
                     matches,
@@ -569,8 +708,7 @@ class LoadingMixin:
                     h5_import_profile=self._active_hdf5_import_profile(),
                 )
             except Exception as exc:
-                logger.exception("Load ID to stack failed")
-                QMessageBox.critical(self, "Load ID to stack", str(exc))
+                failed(exc)
                 return
             stack.data_array.attrs["load_id"] = identifier
             stack.data_array.attrs["load_id_pattern"] = f"*-{identifier}-*"
@@ -582,7 +720,18 @@ class LoadingMixin:
                 + import_remarks([stack])
             )
 
-        self._when_local(matches, load)
+        def failed(error: Exception) -> None:
+            logger.error("Load ID to stack failed", exc_info=error)
+            QMessageBox.critical(self, "Load ID to stack", str(error))
+
+        def loads(path: Path, unread) -> bool:
+            return path.is_file() and (
+                unread(path) or not self._is_text_spectrum_path(path)
+            )
+
+        self._load_when_local(
+            _FilesToLoad([(matching(is_online_only), loads, matching)]), load, failed
+        )
 
     def show_pattern_loader(self) -> None:
         """Open the Import window at its "Load files by name" pattern."""
@@ -613,19 +762,27 @@ class LoadingMixin:
                 self, title, "The current loader root directory is not available."
             )
             return None
+        return self._find_and_load_matching(pattern, root, include_subfolders)
+
+    def _find_and_load_matching(
+        self, pattern: str, root: Path, include_subfolders: bool, *, again: bool = False
+    ) -> str | None:
+        """``again``: a second time, since the files found first were all text."""
         if include_subfolders:
-            self._search_matching_files_in_background(pattern, root)
+            self._search_matching_files_in_background(pattern, root, again=again)
             return None
         try:
             matches = find_files_matching(root, pattern, include_subfolders=False)
         except ValueError as exc:
-            QMessageBox.warning(self, title, str(exc))
+            QMessageBox.warning(self, "Load files matching a pattern", str(exc))
             return None
         return self._load_matching_files(
-            pattern, root, matches, include_subfolders=False
+            pattern, root, matches, include_subfolders=False, again=again
         )
 
-    def _search_matching_files_in_background(self, pattern: str, root: Path) -> None:
+    def _search_matching_files_in_background(
+        self, pattern: str, root: Path, *, again: bool = False
+    ) -> None:
         """Load matching with Subfolders: walking every folder below the
         root can take long (a cloud drive lists folders over the network),
         so the search runs on a thread, with athina usable; then the files
@@ -670,7 +827,7 @@ class LoadingMixin:
                 return
             self.task_center.update_task(task_id, label, 1, 1, state="finished")
             self._load_matching_files(
-                pattern, root, matches, include_subfolders=True
+                pattern, root, matches, include_subfolders=True, again=again
             )
 
         job = BackgroundCall(
@@ -688,23 +845,38 @@ class LoadingMixin:
         matches: list[Path],
         *,
         include_subfolders: bool,
+        again: bool = False,
     ) -> str | None:
         title = "Load files matching a pattern"
         where = "in and below" if include_subfolders else "directly in"
-        if not matches:
-            QMessageBox.information(
-                self,
-                title,
-                f"No image files matching {pattern} were found {where} {root}.",
-            )
-            return None
         added: list[str] = []
 
-        def load() -> None:
+        def loads(path: Path, unread) -> bool:
+            return path.is_file() and not _text_dat(path, unread)
+
+        def failed(error: Exception) -> None:
+            logger.error("Load files matching a pattern failed", exc_info=error)
+            QMessageBox.critical(self, title, str(error))
+
+        def load(files: list[Path]) -> None:
+            if matches and not files and not again:
+                # All text, which showed only now: search again, for pictures
+                # that gave way to them.
+                self._find_and_load_matching(
+                    pattern, root, include_subfolders, again=True
+                )
+                return
+            if not files:
+                QMessageBox.information(
+                    self,
+                    title,
+                    f"No image files matching {pattern} were found {where} {root}.",
+                )
+                return
             QApplication.setOverrideCursor(wait_cursor())
             try:
                 stack = load_stacks_from_files(
-                    matches,
+                    files,
                     name=stack_name_from_pattern(pattern, root.name),
                     # As Load as stack: the profile says which dataset of an
                     # HDF5 file is the image (each file's largest was taken).
@@ -712,8 +884,7 @@ class LoadingMixin:
                 )
             except Exception as exc:
                 QApplication.restoreOverrideCursor()
-                logger.exception("Load files matching a pattern failed")
-                QMessageBox.critical(self, title, str(exc))
+                failed(exc)
                 return
             QApplication.restoreOverrideCursor()
             stack.data_array.attrs["load_pattern"] = pattern
@@ -725,35 +896,16 @@ class LoadingMixin:
             item = self.experiment.get(item_id)
             name = item.name if item is not None else stack.name
             self.statusBar().showMessage(
-                f"Added {name} from {len(matches)} file(s) matching {pattern}"
+                f"Added {name} from {len(files)} file(s) matching {pattern}"
                 + import_remarks([stack])
             )
             added.append(item_id)
 
         # Online-only files download first: then None is returned now.
-        self._when_local(matches, load)
+        self._load_when_local(
+            _FilesToLoad([(matches, loads, lambda _unread: [])]), load, failed
+        )
         return added[0] if added else None
-
-    @staticmethod
-    def _expand_loader_paths(paths: list[str | Path]) -> list[Path]:
-        files: list[Path] = []
-        seen: set[str] = set()
-        for value in paths:
-            path = Path(value)
-            if path.is_dir():
-                candidates = list_folder_stack_files(path)
-            elif path.is_file():
-                candidates = [path]
-            else:
-                raise ValueError(f"Selected path does not exist: {path}")
-            for candidate in candidates:
-                key = str(candidate.resolve())
-                if key not in seen:
-                    seen.add(key)
-                    files.append(candidate)
-        if not files:
-            raise ValueError("No image files were selected.")
-        return files
 
     @staticmethod
     def _holds_no_image(data) -> bool:
@@ -903,15 +1055,15 @@ class LoadingMixin:
 
     def _load_dat_folder(self, folder, folder_id: str | None = None) -> None:
         """Load a folder's DAT files as one stack once they are local."""
-        try:
-            files = list_folder_stack_files(Path(folder))
-        except Exception:
-            files = []  # the load reports what is wrong
-        self._when_local(files, lambda: self._load_dat_folder_now(folder, folder_id))
+        self._load_paths(
+            [folder], lambda files: self._load_dat_folder_now(folder, files, folder_id)
+        )
 
-    def _load_dat_folder_now(self, folder, folder_id: str | None = None) -> str | None:
+    def _load_dat_folder_now(
+        self, folder, files: list[Path], folder_id: str | None = None
+    ) -> str | None:
         try:
-            stack = load_dat_folder(folder)
+            stack = load_dat_folder(folder, files=files)
         except Exception as exc:
             logger.exception("Load failed")
             QMessageBox.critical(self, "Load error", str(exc))

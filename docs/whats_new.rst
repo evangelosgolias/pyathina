@@ -7,6 +7,31 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+Files that a cloud drive such as OneDrive keeps online only are downloaded in
+the background before athina reads them. Some were read too early, or not
+looked at again when they had arrived:
+
+* A single file dropped on the Data Browser froze athina until it was
+  downloaded. It is fetched in the background now, as two or more files
+  already were. A file that may be an athina experiment (.h5, .hdf5) shows
+  the progress and **Cancel**, as **Open** does, then asks as before whether
+  to open the experiment or browse its datasets.
+* A folder of STXM scans froze athina in the same way while it read the
+  headers, and so did the sample file of the HDF5 import profile, which now
+  shows the progress and **Cancel** too.
+* What loaded could depend on where the files were: a text file (.dat) among
+  the images stopped **Load ID...** and **Load files by name** with an
+  error, and a folder of STXM scans with such a file beside them gave the
+  text file only, without a word about the scans. A load now looks into the
+  files again when they have arrived, and gives what it would give if they
+  had been on the computer.
+
 1.42.13 — 22 December 2026
 --------------------------
 
