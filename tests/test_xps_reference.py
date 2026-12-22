@@ -21,7 +21,17 @@ class XPSReferenceTests(unittest.TestCase):
         # relative to the vacuum level.
         solid = {("O", "1s"): (531.0, 543.1), ("O", "2s"): (23.0, 41.6)}
 
-        self.assertEqual(set(CORE_LEVEL_OVERRIDES), set(expected) | set(solid))
+        # The booklet's gas elements (vacuum level) get values of solids from
+        # sources with measurements; each lies 6–19 eV below the gas value.
+        gas = {key for key in CORE_LEVEL_OVERRIDES if key[0] in {"N", "F", "Ne", "Ar", "Kr", "Xe"}}
+        self.assertEqual(set(CORE_LEVEL_OVERRIDES), set(expected) | set(solid) | gas)
+        self.assertIn(("N", "1s"), gas)
+        for key in gas:
+            override = CORE_LEVEL_OVERRIDES[key]
+            self.assertIn(override.source_key, {"thermo_xps", "nist_srd20", "xpsdatabase"})
+            self.assertIn(override.source_key, REFERENCE_SOURCES)
+            self.assertTrue(6.0 <= override.supersedes_ev - override.value_ev <= 19.0, key)
+            self.assertIn("vacuum level", override.note)
         for key, (value, replaced) in solid.items():
             override = CORE_LEVEL_OVERRIDES[key]
             self.assertEqual(override.source_key, "ath_xdb")

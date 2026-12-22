@@ -7,6 +7,26 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Fixed
+~~~~~
+
+* **XPS lines of the gas elements** were the X-ray Data Booklet's values of
+  the gases, against the vacuum level: N 1s 409.9 eV (nitrides and organic
+  nitrogen 396.5–400), F 1s 696.7 (fluorides 684–689), and the rare gases
+  seen implanted in solids (Ar 2p3/2 248.4 for 241.8 after sputter
+  cleaning; Kr, Xe, Ne). Add line, Calibrate and the photoemission database
+  use values of solids, each with its source (manual: Photoemission database).
+* **Doublet splittings of + Element…** were differences of the booklet's
+  rounded energies, fixed in the fit, up to 0.45 eV off: Si 2p 0.40 for
+  0.61 eV, Ag 3d 5.7 for 6.0, Cl 2p 2.0 for 1.6, Au 4f 3.6 for 3.67, Cr 2p
+  9.7 for 9.25. Measured splittings (Thermo Fisher and NIST, agreeing) are
+  used for 61 doublets; Ga, Ge, As and Se 3d are doublets now. The 2p
+  levels of Sc to Cu, Ce 3d and Ir 4f, whose splitting changes with the
+  chemical state, start at the metal's value and are fitted.
+
 1.42.10 — 22 December 2026
 --------------------------
 

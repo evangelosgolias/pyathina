@@ -1563,7 +1563,10 @@ class PeakFitWindow(OwnTitle, QMainWindow):
             direction = -1.0 if self.axis_mode() == "kinetic" else 1.0
             component.doublet = True
             component.partner = line["partner"]
-            component.splitting = pf.Parameter(direction * float(line["splitting"]), True)
+            # Free where it depends on the chemical state (3d metals' 2p).
+            component.splitting = pf.Parameter(
+                direction * float(line["splitting"]), bool(line.get("splitting_fixed", True))
+            )
             component.ratio = pf.Parameter(float(line["ratio"]), True)
         self._rebuild_cards()
         self._model_edited()

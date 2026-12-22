@@ -33,9 +33,11 @@ Work through it in this order:
    above the model, with its height and width from there: press it once per
    peak you see. **+ Element…** adds a core level from the XPS table at its
    binding energy, as a doublet for p, d and f levels (Fe 2p3/2 and 2p1/2:
-   13.1 eV apart, 1:2). Check the table's values against your reference:
-   chemical shifts move the lines, and splittings differ by a few tenths of an
-   eV between tables.
+   13.1 eV apart, 1:2). The splitting **ΔE** is a measured one where known
+   (see :doc:`xps_reference`) and fixed; for the 2p levels of Sc to Cu, Ce 3d
+   and Ir 4f, whose splitting changes with the chemical state, it starts at
+   the metal's value and is fitted. Check the positions against your
+   reference: chemical shifts move the lines.
 4. Set what is known and fix it: type a value and tick **Fix**. Typical:
    the doublet's **ΔE** and **Ratio**, or a position from a reference.
 5. Press **Run fit** (⌘↩). The free values change, each with its error

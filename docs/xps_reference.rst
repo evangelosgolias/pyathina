@@ -84,8 +84,7 @@ entries are intentionally overridden by :mod:`pyathina.xps_reference`. O 1s
 and O 2s keep the ATH values ``531.0`` and ``23.0 eV``: the X-ray Data
 Booklet's ``543.1`` and ``41.6 eV`` are those of O\ :sub:`2` gas, relative to the
 vacuum level, while athina's binding energies are those of solids, relative
-to the Fermi level. (N 1s, F 1s and Cl 2p of the booklet are also gas-phase
-values; they have no ATH value to fall back on.)
+to the Fermi level.
 
 .. list-table::
    :header-rows: 1
@@ -105,6 +104,71 @@ values; they have no ATH value to fall back on.)
      - ``0.7 eV``
      - ``10.7 eV``
      - ``+10.0 eV``
+
+Gas elements
+------------
+
+The X-ray Data Booklet gives the energies of N\ :sub:`2`, O\ :sub:`2`,
+F\ :sub:`2` and the rare gases relative to the vacuum level, 7–11 eV above
+the Fermi-level binding energies of solids that athina uses (N 1s 409.9 eV,
+where nitrides and organic nitrogen lie at 396.5–400 eV). These lines have
+values of solids instead, each with its source in :mod:`pyathina.xps_reference`:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Line
+     - Gas (booklet)
+     - Used
+     - Source
+   * - N 1s, N 2s
+     - 409.9, 37.3 eV
+     - 399.0, 19.0 eV
+     - Thermo Fisher XPS table; xpsdatabase.com
+   * - F 1s
+     - 696.7 eV
+     - 686.0 eV
+     - Thermo Fisher XPS table (metal fluorides 684–685.5, organic 688–689)
+   * - Ne 1s
+     - 870.2 eV
+     - 862.3 eV
+     - NIST SRD 20, implanted Ne (median of four)
+   * - Ar 2p3/2, 2p1/2, 2s
+     - 248.4, 250.6, 326.3 eV
+     - 241.8, 243.9, 319.6 eV
+     - NIST SRD 20, Ar implanted in graphite (Crist 1992)
+   * - Kr 3d5/2, 3d3/2, 3p3/2, 3p1/2
+     - 93.8, 95.0, 214.4, 222.2 eV
+     - 86.85, 88.05, 207.4, 215.2 eV
+     - xpsdatabase.com; NIST SRD 20 (Kr in Cu and Ag); 3p1/2 moved with 3p3/2
+   * - Xe 3p, 3d, 4s, 4d
+     - 940.6/1002.1, 676.4/689.0, 213.2, 67.5/69.5 eV
+     - 934/995, 669.5/682.1, 206, 61.4/63.3 eV
+     - xpsdatabase.com (Xe in graphite); NIST SRD 20 (Xe in Ag)
+
+Rare gases are seen in solids implanted (argon from sputter cleaning); their
+energies depend on the host by about 1 eV. Their other levels (Ne 2s/2p,
+Ar 1s/3s/3p, Kr 4s/4p, Xe 4p/5s/5p and the deep levels) are still the gas
+values: no measured value of a solid was found. Cl 2p (200 eV) is already a
+solid's value. H 1s and He 1s are not seen in XPS.
+
+Spin–orbit splittings
+---------------------
+
+**+ Element…** in Peak fitting adds a doublet whose splitting is a measured
+one where known: from Thermo Fisher's XPS element pages and the doublet
+separations of NIST SRD 20, which agree within 0.05 eV (the middle of the
+two where they differ by up to 0.1 eV). The differences of the booklet's
+rounded energies were up to 0.45 eV off (Si 2p 0.40 for 0.61 eV, Ag 3d 5.7
+for 6.0, Cl 2p 2.0 for 1.6, Cr 2p 9.7 for 9.25). Ga 3d (0.45), Ge 3d (0.58),
+As 3d (0.69) and Se 3d (0.85), which the booklet gives as one energy, are
+doublets. The splitting is fixed, except where it changes with the chemical
+state: the 2p levels of Sc to Cu (Ti 6.1 eV metal, 5.7 in TiO\ :sub:`2`; Ni
+17.25 metal, 18.0 in NiO), Ce 3d (18.6 eV, oxides) and Ir 4f (2.95 eV; the
+sources differ by 0.3 eV), which start at the value given and are fitted.
+Other doublets keep the booklet's difference, fixed. The booklet's own Na 2p
+and Co 3p components are in the wrong order (by 0.16 and 1.0 eV); they are
+shown as given.
 
 Auger data
 ----------

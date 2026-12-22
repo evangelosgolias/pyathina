@@ -1111,9 +1111,24 @@ def element_line(symbol: str, orbital: str) -> dict:
     letter = orbital[-1]
     ratio = ORBITAL_RATIOS.get(letter)
     if ratio is not None:
+        from pyathina.xps_reference import spin_orbit_splitting
+
         l_number = {"p": 1, "d": 2, "f": 3}[letter]
         high_j = f"{orbital}{2 * l_number + 1}/2"
         low_j = f"{orbital}{2 * l_number - 1}/2"
+        # A measured splitting where known (the table's rounded energies were
+        # up to 0.45 eV off); fixed unless it depends on the chemical state.
+        measured = spin_orbit_splitting(symbol, orbital)
+        if measured is not None:
+            return {
+                "name": f"{symbol} {high_j}",
+                "position": lines.get(high_j, float(np.mean(list(lines.values())))),
+                "doublet": True,
+                "partner": f"{symbol} {low_j}",
+                "splitting": float(measured.value_ev),
+                "splitting_fixed": bool(measured.fixed),
+                "ratio": ratio,
+            }
         if high_j in lines and low_j in lines:
             splitting = abs(lines[low_j] - lines[high_j])
             if splitting >= 0.05:
@@ -1123,6 +1138,7 @@ def element_line(symbol: str, orbital: str) -> dict:
                     "doublet": True,
                     "partner": f"{symbol} {low_j}",
                     "splitting": splitting,
+                    "splitting_fixed": True,
                     "ratio": ratio,
                 }
     position = float(np.mean(list(lines.values())))
