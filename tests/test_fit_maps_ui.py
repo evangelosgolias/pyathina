@@ -158,6 +158,10 @@ class DialogTests(unittest.TestCase):
         dialog.spin_window.setValue(0.3)
         self.assertEqual(dialog.spin_window.suffix(), " eV")
         self.assertAlmostEqual(dialog.options().position_window, 0.0003)
+        dialog = self.dialog([StackChoice("a", "s", (40, 12, 16))], unit="meV")
+        dialog.chk_positions.setChecked(True)
+        dialog.spin_window.setValue(0.3)
+        self.assertAlmostEqual(dialog.options().position_window, 300.0)
         self.assertTrue(describe_model(two_peaks(), unit="keV").endswith("fit range 5–20 keV."))
 
     def test_words(self) -> None:

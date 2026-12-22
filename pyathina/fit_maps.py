@@ -13,13 +13,14 @@ once by linear least squares: fast, and the same as fitting each pixel (a
 pixel whose heights cross the fit's bounds is solved again within them). A
 background that comes from the data (Shirley or Tougaard of the data, the
 edge steps through points) is made for each pixel from its own spectrum.
-Otherwise each pixel is fitted on its own (:func:`peak_fit.fit_model`),
+Otherwise each pixel is fitted on its own (:func:`peak_fit.fit_spectrum`),
 positions within a window around the window's fit.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Callable
 
 import numpy as np
@@ -350,6 +351,12 @@ def _pixel_fits(
     chosen = np.flatnonzero(kept)
     window = float(options.position_window) if options.positions else None
     moving = bool(options.positions or options.widths)
+    fit = pf.fit_model
+    if moving:
+        # Ten times brighter than the window's spectrum, a pixel's widths
+        # and positions went astray. The fit from its own heights must be
+        # clearly the better one: of two poor fits neither places a line.
+        fit = partial(pf.fit_spectrum, better=0.25)
     for count, pixel in enumerate(chosen):
         if cancelled is not None and cancelled():
             raise InterruptedError("Fit maps cancelled.")
@@ -357,7 +364,7 @@ def _pixel_fits(
         # from all of it; the fit itself keeps to the fit range.
         y = flat[:, pixel].astype(np.float64)
         try:
-            result = pf.fit_model(template, x, y, max_evaluations=400, position_window=window)
+            result = fit(template, x, y, max_evaluations=400, position_window=window)
         except (ValueError, np.linalg.LinAlgError):
             failed += 1
             continue

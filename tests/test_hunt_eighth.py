@@ -48,6 +48,12 @@ class ElementLineOnAKeVAxisTests(_Qt):
 class CalibrateOnAKeVAxisTests(_Qt):
     def test_the_dialog_works_in_ev_and_the_axis_moves_in_kev(self) -> None:
         # +707.394 eV was added to 0.706 keV (Process ▾ > Calibrate energy…).
+        self.calibrate("keV", 1000.0)
+
+    def test_an_axis_in_mev(self) -> None:
+        self.calibrate("meV", 0.001)
+
+    def calibrate(self, unit: str, per_unit: float) -> None:
         from unittest import mock
 
         import xarray as xr
@@ -61,11 +67,11 @@ class CalibrateOnAKeVAxisTests(_Qt):
         window._suppress_close_save_prompt = True
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
-        energies = np.linspace(0.695, 0.725, 301)
-        spectrum = 1 + 5 * np.exp(-0.5 * ((energies - 0.7061) / 0.0006) ** 2)
+        energies = np.linspace(695.0, 725.0, 301) / per_unit
+        spectrum = 1 + 5 * np.exp(-0.5 * ((energies * per_unit - 706.1) / 0.6) ** 2)
         data = np.broadcast_to(spectrum[:, None, None], (energies.size, 4, 5)).astype(np.float32)
         array = xr.DataArray(data, dims=("z", "y", "x"), coords={"z": energies, "y": np.arange(4.0), "x": np.arange(5.0)})
-        array.coords["z"].attrs.update(long_name="Photon energy", units="keV")
+        array.coords["z"].attrs.update(long_name="Photon energy", units=unit)
         item_id = window.add_stack_to_experiment(ImageStack.from_xarray(array, name="Fe_L3"))
         window.display_experiment_item(item_id)
         display = window.stack_display_windows[item_id]
@@ -87,9 +93,26 @@ class CalibrateOnAKeVAxisTests(_Qt):
             window.open_profile_calibration(window.z_profile_window)
         self.assertAlmostEqual(seen["shift"], 2.0, delta=0.02)  # eV
         z = window.experiment.get(item_id).stack.z_coords
-        np.testing.assert_allclose(z - energies, seen["shift"] / 1000.0, atol=1e-9)
+        np.testing.assert_allclose((z - energies) * per_unit, seen["shift"], atol=1e-6)
         note = window.experiment.get(item_id).stack.data_array.attrs["pyathina_energy_calibration"][-1]
-        self.assertAlmostEqual(note["shift_axis"], seen["shift"] / 1000.0)
+        self.assertAlmostEqual(note["shift_axis"], seen["shift"] / per_unit)
+
+
+class EnergyUnitTests(unittest.TestCase):
+    def test_ev_in_one_unit(self) -> None:
+        from pyathina.energy_calibration import ev_per_unit
+        from pyathina.models import ev_in, unit_scale
+
+        for unit, value in (
+            ("eV", 1.0), ("keV", 1000.0), ("KeV", 1000.0), (" meV ", 0.001), ("mev", 0.001),
+            ("MeV", 1.0e6), ("nm", None), ("", None),
+        ):
+            self.assertEqual(ev_in(unit), value, unit)
+            self.assertEqual(ev_per_unit(f"Energy ({unit})"), value or 1.0, unit)
+        self.assertEqual(ev_per_unit("Energy"), 1.0)
+        self.assertEqual((unit_scale("keV", "eV"), unit_scale("eV", "keV")), (1000.0, 0.001))
+        self.assertAlmostEqual(unit_scale("eV", "meV"), 1000.0)
+        self.assertEqual((unit_scale("nm", "eV"), unit_scale("nm", "nm")), (None, 1.0))
 
 
 class StackSelectedImagesUnitsTests(unittest.TestCase):
@@ -161,15 +184,20 @@ class CalibrateEveryOpenFitInMixedUnitsTests(_Qt):
         kev = PeakFitWindow(x_kev, np.ones_like(x_kev), source_name="keV", x_label="Photon energy (keV)")
         ev = PeakFitWindow(x_ev, np.ones_like(x_ev), source_name="eV", x_label="Photon energy (eV)")
         self.addCleanup(dispose, kev)
+        x_mev = x_ev * 1000.0
+        mev = PeakFitWindow(x_mev, np.ones_like(x_mev), source_name="meV", x_label="Photon energy (meV)")
         self.addCleanup(dispose, ev)
-        window.peak_fit_windows[:] = [kev, ev]
+        self.addCleanup(dispose, mev)
+        window.peak_fit_windows[:] = [kev, ev, mev]
         self.addCleanup(window.peak_fit_windows.clear)
         window.apply_calibration(kev, Calibration(2.0, "typed", 709.0, "", 707.0, "open_fits", False))
         self.assertAlmostEqual(kev.energy_shift(), 0.002)
         self.assertAlmostEqual(ev.energy_shift(), 2.0)
+        self.assertAlmostEqual(mev.energy_shift(), 2000.0)
         window.apply_calibration(ev, Calibration(-1.0, "typed", 708.0, "", 709.0, "open_fits", False))
         self.assertAlmostEqual(kev.energy_shift(), 0.001)
         self.assertAlmostEqual(ev.energy_shift(), 1.0)
+        self.assertAlmostEqual(mev.energy_shift(), 1000.0)
 
 
 if __name__ == "__main__":

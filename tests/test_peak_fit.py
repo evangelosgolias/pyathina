@@ -1088,6 +1088,7 @@ class PeakFitWindowTests(unittest.TestCase):
         for unit, per_unit, words in (
             ("eV", 1.0, ("O 1s is at 531 eV", "at 710.8 eV")),
             ("keV", 1000.0, ("O 1s is at 0.531 keV", "at 0.7108 keV")),
+            ("meV", 0.001, ("O 1s is at 531000 meV", "at 710800 meV")),
         ):
             with self.subTest(unit=unit):
                 window = PeakFitWindow(
@@ -1121,6 +1122,7 @@ class PeakFitWindowTests(unittest.TestCase):
             ("Kinetic energy (eV)", 1.0, -1.0),
             ("Kinetic energy (keV)", 1000.0, -0.001),
             ("Binding energy (keV)", 1000.0, 0.001),
+            ("Binding energy (meV)", 0.001, 1000.0),
         ):
             with self.subTest(label=label):
                 window = PeakFitWindow(x / per_unit, y, source_name="Au4f", x_label=label)

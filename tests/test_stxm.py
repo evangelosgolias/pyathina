@@ -98,6 +98,9 @@ class FunctionTests(unittest.TestCase):
         np.testing.assert_array_equal(
             match_i0_spectrum(values, ENERGY[::-1] / 1000.0, "keV", stack), values[::-1]
         )
+        np.testing.assert_array_equal(
+            match_i0_spectrum(values, ENERGY[::-1] * 1000.0, "meV", stack), values[::-1]
+        )
         with self.assertRaisesRegex(ValueError, "from 0.705 to 0.725 keV, the stack from 700 to 720 eV"):
             match_i0_spectrum(values, ENERGY / 1000.0 + 0.005, "keV", stack)
         # Without energies in the same unit the values go in order.

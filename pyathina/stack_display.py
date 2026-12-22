@@ -528,12 +528,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.viewer.hist.sigLevelsChanged.connect(
             self._update_histogram_level_fields
         )
-        self.edit_hist_low.editingFinished.connect(
-            self._apply_histogram_level_fields
-        )
-        self.edit_hist_high.editingFinished.connect(
-            self._apply_histogram_level_fields
-        )
+        self.edit_hist_low.editingFinished.connect(self._histogram_fields_left)
+        self.edit_hist_high.editingFinished.connect(self._histogram_fields_left)
         self.viewer.set_layer_wheel_callback(
             lambda step: self.set_frame(self.current_index + step),
             enabled=lambda: self.stack.n_images > 1,
@@ -2393,6 +2389,12 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             self.edit_hist_high.setCursorPosition(0)
         finally:
             self._syncing_histogram_fields = False
+
+    def _histogram_fields_left(self) -> None:
+        # Also when only left: levels that were not typed keep the digits
+        # the fields do not show.
+        if self.edit_hist_low.isModified() or self.edit_hist_high.isModified():
+            self._apply_histogram_level_fields()
 
     def _apply_histogram_level_fields(self) -> None:
         if self._syncing_histogram_fields:

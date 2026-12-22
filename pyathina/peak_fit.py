@@ -703,20 +703,25 @@ def fit_model(
     )
 
 
-def fit_spectrum(model: FitModel, x, y) -> FitResult:
+def fit_spectrum(
+    model: FitModel, x, y, *, better: float = 0.999,
+    max_evaluations: int = 4000, position_window: float | None = None,
+) -> FitResult:
     """:func:`fit_model`, also for a model made on a spectrum of another
-    intensity (a template, the model of a set): started from heights four
-    times too low, a line went to where there is none. Where the data and
-    the model differ clearly in height, the fit is made once more from the
-    heights of the data, and kept only if it is the better one."""
+    intensity (a template, the model of a set or of a map's pixels): started
+    from heights four times too low, a line went to where there is none.
+    Where the data and the model differ clearly in height, the fit is made
+    once more from the heights of the data, and kept only if its sum of
+    squares is below ``better`` times the first one's."""
     # In full, though a line gone astray can wander for seconds: one cut short
     # was on its way to the right place, and a worse fit was kept instead.
-    first = fit_model(model, x, y)
+    limits = {"max_evaluations": max_evaluations, "position_window": position_window}
+    first = fit_model(model, x, y, **limits)
     start = _at_the_height_of_the_data(model, x, y)
     if start is not None:
-        again = fit_model(start, x, y)
-        # (A difference smaller than the noise makes is none.)
-        if 1.0 - again.r_squared < 0.999 * (1.0 - first.r_squared) - 1e-12:
+        again = fit_model(start, x, y, **limits)
+        # (0.999: a difference smaller than the noise makes is none.)
+        if 1.0 - again.r_squared < better * (1.0 - first.r_squared) - 1e-12:
             return again
     return first
 

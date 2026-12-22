@@ -56,6 +56,8 @@ Every stack tool works on 4D data:
 * With **All chunks** on, it runs on every chunk, with a progress window that
   can cancel. Filters, background removal, flattening, thresholds, edges,
   normalising, binning, resampling, XMCD and drift correction all do so.
+  **Extract to folder** makes an image of each layer you name of every chunk
+  (``<name>_t001_extract_4``).
   Drift correction corrects one chunk after the other; **Apply saved** and
   manual drift move the layers of every chunk alike.
 * A second dataset (the reference of **Normalise by image** or **by stack**,

@@ -498,7 +498,8 @@ Headless alignment
    ``--method`` is ``correlation``, ``phase_correlation``,
    ``image_registration`` or ``feature_registration``. ``--auto-roi`` lets
    athina choose several regions rich in features and combine their shifts
-   (with ``correlation`` or ``phase_correlation`` only; the registrations and
-   ``--allow-rotation``, ``--allow-scale``, ``--allow-skew`` take one region);
+   (with ``correlation`` or ``phase_correlation`` only; the registrations take
+   one region); ``--allow-rotation``, ``--allow-scale`` and ``--allow-skew`` go
+   with a registration;
    ``--roi X Y W H`` gives one region, in pixels. ``--help`` lists every
    option.

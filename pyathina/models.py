@@ -87,24 +87,32 @@ def _class_border(values: np.ndarray, start: float) -> float:
     return float(0.5 * (values[~above].max() + values[above].min()))
 
 
-_EV_PER_UNIT = {"ev": 1.0, "kev": 1000.0}
+_EV_PER_UNIT = {"mev": 0.001, "ev": 1.0, "kev": 1000.0}
+
+
+def ev_in(unit: str) -> float | None:
+    """eV in one ``unit`` of energy: 0.001 for meV, 1000 for keV; None for
+    what is none. The capitals count only in MeV, which is not meV."""
+    unit = str(unit or "").strip()
+    if unit.startswith("M") and unit.casefold() == "mev":
+        return 1.0e6
+    return _EV_PER_UNIT.get(unit.casefold())
 
 
 def unit_scale(units: str, wanted: str) -> float | None:
     """What a number in ``units`` is multiplied by to be in ``wanted``: 1 in
-    one unit, 1000 or 0.001 between keV and eV; None for other units."""
+    one unit, 1000 from keV to eV, as :func:`ev_in` has them; None for
+    other units."""
     units, wanted = str(units or "").strip(), str(wanted or "").strip()
     if units == wanted:
         return 1.0
-    try:
-        return _EV_PER_UNIT[units.casefold()] / _EV_PER_UNIT[wanted.casefold()]
-    except KeyError:
-        return None
+    given, asked = ev_in(units), ev_in(wanted)
+    return None if given is None or asked is None else given / asked
 
 
 def scanned_oppositely(values, units: str, other_values, other_units: str) -> bool:
     """Whether two z axes are one quantity scanned in opposite directions
-    (energies up, then down): one unit (eV and keV are converted), ranges
+    (energies up, then down): one unit (meV, eV, keV are converted), ranges
     that overlap, as many layers, and each running strictly one way. Layers
     that only have numbers do not tell: someone who turned such a stack
     (Flip stack) did so to match the other one."""

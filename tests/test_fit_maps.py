@@ -143,6 +143,26 @@ class FitMapTests(unittest.TestCase):
         self.assertAlmostEqual(positions[2], 10.3, places=3)  # held at the window's edge
         np.testing.assert_allclose(maps.maps["C2 position"][0, :2], [13.9, 14.05], atol=0.03)
 
+    def test_a_pixel_many_times_brighter_than_the_window_s_spectrum(self) -> None:
+        # Started 30 times too low, the line went to the edge of its window
+        # and its area to 0; no pixel was counted as failed.
+        model = two_peaks("linear")
+        del model.components[1]
+        model.components[0].position.value = 7.0
+        factors = np.array([0.1, 1.0, 30.0, 100.0])
+        clean = stack_of(model, [
+            {"heights": (100.0 * f,), "offset": 20.0 * f, "slope": 0.5 * f, "shifts": (0.1,)} for f in factors
+        ], noise=0.0)
+        stack = clean + np.random.default_rng(3).normal(size=clean.shape) * np.ptp(clean, axis=0) * 0.005
+        options = fm.FitMapOptions(positions=True, widths=True, leave_out=0.0)
+        maps = fm.fit_maps(model, X, stack, options)
+        np.testing.assert_allclose(maps.maps["C1 position"][0], 7.1, atol=0.02)
+        # A Gaussian's area: height x FWHM x 1.0645.
+        np.testing.assert_allclose(maps.maps["C1 area"][0] / factors, 100.0 * 1.3 * 1.0645, rtol=0.03)
+        # The pixel as bright as the window's spectrum: that fit, bit for bit.
+        fit = pf.fit_model(fm.pixel_template(model, options), X, stack[:, 0, 1], position_window=0.3)
+        self.assertEqual(maps.maps["C1 position"][0, 1], fit.model.components[0].position.value)
+
     def test_dark_pixels_are_left_out(self) -> None:
         model = two_peaks("linear")
         stack = stack_of(model, [{"heights": (100, 60)}, {}, {}], noise=0.0)

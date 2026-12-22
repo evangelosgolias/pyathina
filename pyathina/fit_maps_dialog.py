@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import fit_maps as fm
 from pyathina import peak_fit as pf
+from pyathina.models import ev_in
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
 from pyathina.ui_features import wrap_without_widening
@@ -113,7 +114,7 @@ class FitMapsDialog(QDialog):
         eV and given to the fit in that unit."""
         super().__init__(parent)
         self._unit = str(unit or "eV")
-        self._ev_per_unit = 1000.0 if self._unit.strip().casefold() == "kev" else 1.0
+        self._ev_per_unit = ev_in(self._unit) or 1.0
         self.setWindowTitle("Fit maps")
         self.setMinimumWidth(500)
         self._model = model

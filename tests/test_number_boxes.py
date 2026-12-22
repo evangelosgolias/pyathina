@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QDoubleSpinBox,
     QInputDialog,
+    QLineEdit,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -152,6 +153,71 @@ class BoxTests(_Case):
                 box.interpretText()
                 self.assertEqual(box.value(), 12000.0)
 
+    def test_a_number_the_box_cannot_take_is_refused_whole(self) -> None:
+        # 3,5 and 3.5 were 35 in a whole-number box; 2e9 was 2 where 1000 is
+        # the limit, and 1.25e2 was 1.25 in a box of three decimals.
+        pressed = []
+        self.button.clicked.connect(lambda: pressed.append(True))
+        cases = [(self.plain, "1.25e2", 125.0), (self.plain, "2,5E-1", 0.25), (self.plain, "2e-5", 2e-5)]
+        cases += [(self.compact, "1.25e2", 125.0), (self.whole, "35", 35)]
+        cases += [(box, text, None) for box in (self.plain, self.compact) for text in ("2e9", "2e")]
+        cases += [(self.whole, text, None) for text in ("3,5", "3.5", "2e1", "2e-5", "1,234")]
+        for tracking in (False, True):
+            for box, text, value in cases:
+                with self.subTest(box=type(box).__name__, text=text, tracking=tracking):
+                    box.setRange(0, 1000)
+                    box.setKeyboardTracking(tracking)
+                    box.setValue(7)
+                    self.type_into(box, text)
+                    self.assertEqual(box.text(), text.replace(",", "."))
+                    pressed.clear()
+                    QTest.mouseClick(self.button, LEFT)  # not with another number
+                    self.assertEqual((box.value(), len(pressed)), (7, 0) if value is None else (value, 1))
+                    QTest.mouseClick(self.button, LEFT)
+                    self.assertEqual((box.value(), pressed[-1]), (7 if value is None else value, True))
+
+    def test_return_and_leaving_refuse_too(self) -> None:
+        returned = []
+        self.whole.editingFinished.connect(lambda: returned.append(self.whole.value()))
+        self.whole.setValue(7)
+        self.type_into(self.whole, "3.5")
+        QTest.keyClick(self.whole, Qt.Key.Key_Return)
+        self.assertEqual((self.whole.text(), returned), ("7", []))
+        QTest.keyClicks(self.whole, "8")  # in place of the 7
+        QTest.keyClick(self.whole, Qt.Key.Key_Return)
+        self.assertEqual(returned, [8])
+        self.type_into(self.whole, "9,5")
+        self.plain.setFocus()
+        self.assertEqual(self.whole.text(), "8")
+
+    def test_cancel_is_pressed_whatever_was_typed(self) -> None:
+        pressed = []
+        self.button.setText("Cancel")
+        self.button.clicked.connect(lambda: pressed.append(True))
+        self.type_into(self.whole, "3.5")
+        QTest.mouseClick(self.button, LEFT)
+        self.assertEqual(pressed, [True])
+
+    def test_pasted_numbers_with_the_thousands_apart(self) -> None:
+        # 1,234.5 was refused in the threshold boxes (1.42.12 took it).
+        threshold = ExactDoubleSpinBox(6)
+        self.window.layout().addWidget(threshold)
+        threshold.show()
+        for box in (self.plain, self.compact, threshold):
+            box.setRange(-1e7, 1e7)
+            for text, value in (
+                ("1,234.5", 1234.5), ("1.234,5", 1234.5), ("-1,234,567.25", -1234567.25),
+                ("1.234.567,25", 1234567.25), ("1,234", 1.234), ("0,125", 0.125),
+            ):
+                with self.subTest(box=type(box).__name__, text=text):
+                    box.setValue(0.0)
+                    box.setFocus()
+                    QApplication.clipboard().setText(text)
+                    box.selectAll()
+                    box.findChild(QLineEdit).paste()
+                    box.interpretText()
+                    self.assertEqual(box.value(), value)
+
     def test_every_box_uses_the_point(self) -> None:
         # Whatever the computer's number format: where that has a decimal
         # comma, 3.67 became 367.
@@ -188,7 +254,7 @@ class QtMadeBoxTests(_Case):
     def test_a_comma_and_no_error(self) -> None:
         errors = []
         with patch.object(sys, "excepthook", lambda *error: errors.append(error[1])):
-            for text, value in (("3,67", 3.67), ("3.67", 3.67), ("0,5", 0.5), ("1,234,5", 1.2345), ("12", 12.0), ("5e-1", 0.5)):
+            for text, value in (("3,67", 3.67), ("3.67", 3.67), ("0,5", 0.5), ("1,234,5", 1.2345), ("12", 12.0), ("5e-1", 0.5), ("2e-12", 2e-12)):
                 with self.subTest(text=text):
                     self.assertEqual(
                         self.typed(lambda: drawing.ask_scale_bar_length(None, 1.0, "µm"), text), value
@@ -196,6 +262,11 @@ class QtMadeBoxTests(_Case):
             self.assertEqual(
                 self.typed(lambda: QInputDialog.getInt(None, "N", "N:", 7, 1, 99), "12"), (12, True)
             )
+            self.assertIsNone(self.typed(lambda: drawing.ask_scale_bar_length(None, 1.0, "µm"), "-7"))
+            for text in ("3,5", "3.5"):  # Return leaves the dialog open
+                self.assertEqual(
+                    self.typed(lambda: QInputDialog.getInt(None, "N", "N:", 7, 1, 99), text), (7, False)
+                )
         self.assertEqual(errors, [])
 
 

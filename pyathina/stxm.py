@@ -78,7 +78,7 @@ def broadcast_i0(i0, shape) -> np.ndarray:
 
 def match_i0_spectrum(values, energies, units: str, stack: ImageStack) -> np.ndarray:
     """An I₀ spectrum in the order of the stack's layers. When the spectrum
-    and the stack both give energies in one unit (eV and keV are converted),
+    and the stack both give energies in one unit (meV, eV, keV are converted),
     they must agree (a spectrum running the other way is reversed); otherwise
     the values are taken in order. ValueError when the energies differ."""
     values = np.asarray(values, dtype=np.float64).ravel()

@@ -231,11 +231,12 @@ class BaselineTests(unittest.TestCase):
         np.testing.assert_array_equal(window._nodes, nodes)
 
     def test_the_l23_steps_start_in_the_unit_of_the_axis(self) -> None:
-        # 13 and 0.6 were keV on an axis in keV: no step in sight.
+        # 13 and 0.6 were keV on an axis in keV, and meV on one in meV: no
+        # step in sight.
         x = np.linspace(695.0, 740.0, 226)
         y = 1.0 + 1.0 / (1.0 + np.exp(-(x - 707.03) / 0.5))
         lines = []
-        for unit, per_unit in (("eV", 1.0), ("keV", 1000.0)):
+        for unit, per_unit in (("eV", 1.0), ("keV", 1000.0), ("meV", 0.001)):
             window = BaselineSubtractionWindow(
                 x / per_unit, y, source_name="Fe", x_label=f"Photon energy ({unit})"
             )
@@ -246,6 +247,7 @@ class BaselineTests(unittest.TestCase):
             self.assertAlmostEqual(window.spin_manual_xas_width.value(), 0.6 / per_unit)
             lines.append(window._baseline)
         np.testing.assert_allclose(lines[1], lines[0], rtol=1e-6)
+        np.testing.assert_allclose(lines[2], lines[0], rtol=1e-6)
 
 
 class FitAllTests(unittest.TestCase):
@@ -323,7 +325,7 @@ class KeVTests(unittest.TestCase):
         # C = 1643 was taken as keV²: another background, without a word.
         x, y, line = self.spectrum()
         found = {}
-        for unit, per_unit in (("eV", 1.0), ("keV", 1000.0)):
+        for unit, per_unit in (("eV", 1.0), ("keV", 1000.0), ("meV", 0.001)):
             window = XPSBackgroundSubtractionWindow(
                 x / per_unit, y, source_name="s", x_label=f"Binding energy ({unit})"
             )
@@ -338,6 +340,7 @@ class KeVTests(unittest.TestCase):
             low, high = window._details["bounds"]  # on the axis itself
             self.assertAlmostEqual(high, x[-1] / per_unit)
         np.testing.assert_allclose(found["keV"], found["eV"], rtol=1e-9)
+        np.testing.assert_allclose(found["meV"], found["eV"], rtol=1e-9)
 
     def test_tougaard_of_the_data_in_a_fit_in_kev(self) -> None:
         x, y, line = self.spectrum()
@@ -362,11 +365,12 @@ class KeVTests(unittest.TestCase):
 
 
 class QuantifyUnitTests(MainWindowTestCase):
-    def test_areas_from_kev_and_ev_spectra_add_up(self) -> None:
-        # C 1s on an axis in keV beside O 1s in eV: C came to 0.1 %.
+    def test_areas_from_kev_ev_and_mev_spectra_add_up(self) -> None:
+        # C 1s on an axis in keV beside O 1s in eV: C came to 0.1 %. In meV
+        # N 1s counted 1000 times.
         def fit(name: str, position: float, height: float, per_unit: float) -> PeakFitWindow:
             x = np.arange(position - 8.0, position + 8.0, 0.1)
-            unit = "keV" if per_unit > 1.0 else "eV"
+            unit = {1000.0: "keV", 1.0: "eV", 0.001: "meV"}[per_unit]
             item = self.window.experiment.add_profile(
                 xr.DataArray(
                     pf.gaussian(x, position, height, 1.5), dims=("E",),
@@ -391,13 +395,15 @@ class QuantifyUnitTests(MainWindowTestCase):
                     areas[population.name] = population.area
             return areas
 
-        windows = [fit("C 1s", 284.0, 1000.0, 1000.0), fit("O 1s", 531.0, 2000.0, 1.0)]
+        windows = [fit("C 1s", 284.0, 1000.0, 1000.0), fit("O 1s", 531.0, 2000.0, 1.0),
+                   fit("N 1s", 400.0, 500.0, 0.001)]
         unit_area = 1.5 * np.sqrt(np.pi / (4.0 * np.log(2.0)))  # a Gaussian of FWHM 1.5 eV
         for saved in ("open", "saved", "saved before the unit was"):
             with self.subTest(saved):
                 found = amounts()
                 self.assertAlmostEqual(found["C 1s"], 1000.0 * unit_area, delta=2.0)
                 self.assertAlmostEqual(found["O 1s"], 2000.0 * unit_area, delta=2.0)
+                self.assertAlmostEqual(found["N 1s"], 500.0 * unit_area, delta=2.0)
             if saved == "open":
                 for window in windows:
                     window.btn_save.click()
@@ -406,7 +412,7 @@ class QuantifyUnitTests(MainWindowTestCase):
                     record for item in self.window.experiment.items()
                     if (record := saved_fit_record(item)) is not None
                 ]
-                self.assertEqual(len(records), 2)
+                self.assertEqual(len(records), 3)
             else:
                 for record in records:
                     record["model"].pop("ev_per_unit", None)

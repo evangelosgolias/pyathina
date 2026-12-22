@@ -46,6 +46,7 @@ from pyathina import xas_edges as xe
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.edge_steps_editor import ROWS, EdgeStepsEditor, label_options, point_handle
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.models import ev_in
 from pyathina.plot_defaults import show_grid
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
 from pyathina.settings import app_settings
@@ -1618,9 +1619,9 @@ class SumRulesWindow(QMainWindow):
         return rows
 
     def _ev_per_unit(self) -> float:
-        """eV in one unit of the energy axis: 1000 in keV (the edges of the
-        guess and the stability shift are in eV), else 1."""
-        return 1000.0 if self._x_unit().strip().casefold() == "kev" else 1.0
+        """eV in one unit of the energy axis: 1000 in keV, 0.001 in meV (the
+        edges of the guess and the stability shift are in eV)."""
+        return ev_in(self._x_unit()) or 1.0
 
     def _x_unit(self) -> str:
         label = self._x_label

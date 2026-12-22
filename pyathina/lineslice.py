@@ -277,12 +277,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self._update_histogram_level_fields
         )
         self.btn_hist.toggled.connect(self._set_histogram_field_visibility)
-        self.edit_hist_low.editingFinished.connect(
-            self._apply_histogram_level_fields
-        )
-        self.edit_hist_high.editingFinished.connect(
-            self._apply_histogram_level_fields
-        )
+        self.edit_hist_low.editingFinished.connect(self._histogram_fields_left)
+        self.edit_hist_high.editingFinished.connect(self._histogram_fields_left)
         self._histogram_shortcut = QShortcut(QKeySequence("R"), self)
         self._histogram_shortcut.setContext(
             Qt.ShortcutContext.WindowShortcut
@@ -997,6 +993,12 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self.edit_hist_high.setCursorPosition(0)
         finally:
             self._syncing_histogram_fields = False
+
+    def _histogram_fields_left(self) -> None:
+        # Also when only left: levels that were not typed keep the digits
+        # the fields do not show.
+        if self.edit_hist_low.isModified() or self.edit_hist_high.isModified():
+            self._apply_histogram_level_fields()
 
     def _apply_histogram_level_fields(self) -> None:
         if self._syncing_histogram_fields:

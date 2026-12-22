@@ -8676,9 +8676,20 @@ class MainWindow(
         )
         if not accepted:
             return
+        every = item.is_4d and item.all_chunks
+        images: dict[int, list[ImageStack]] = {}  # of each chunk (0: the one shown)
+
+        def extract(stack: ImageStack) -> ImageStack:
+            chunk = stack.chunk_info.index if every else 0
+            images[chunk] = [
+                select_stack_layers(stack, [index], source_name=item.name) for index in indices
+            ]
+            return images[chunk][0]  # only ``images`` is wanted
+
         try:
             indices = parse_layer_selection(value, item.stack.n_images)
             labels = layer_labels(item.stack, source_name=item.name)
+            self._per_chunk(item, extract)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot extract images", str(exc))
             return
@@ -8691,40 +8702,36 @@ class MainWindow(
             parent_id=item.parent_id,
         )
         saved_items = []
-        for index in indices:
-            try:
-                result = select_stack_layers(
-                    item.stack,
-                    [index],
-                    source_name=item.name,
-                )
-            except ValueError as exc:
-                QMessageBox.warning(self, "Cannot extract images", str(exc))
-                return
-            self._record_image_operation(
-                result,
-                item,
-                "extract_image_to_folder",
-                function_name="select_stack_layers",
-                source_layers=[index],
-                source_layer_names=[labels[index]],
-                extract_folder=folder.name,
-            )
-            result.name = f"{item.name}_extract_{index}"
-            saved_items.append(
-                self.experiment.add_stack(
+        width = max(3, len(str(max(images))))  # as Split to folder names chunks
+        for chunk in sorted(images):
+            for index, result in zip(indices, images[chunk]):
+                self._record_image_operation(
                     result,
-                    name=result.name,
-                    kind="extracted image",
-                    derived=True,
-                    parent_id=folder.folder_id,
+                    item,
+                    "extract_image_to_folder",
+                    function_name="select_stack_layers",
+                    source_layers=[index],
+                    source_layer_names=[labels[index]],
+                    extract_folder=folder.name,
+                    **({"chunks": [chunk]} if every else {}),
                 )
-            )
+                of_chunk = f"_t{chunk:0{width}d}" if every else ""
+                result.name = f"{item.name}{of_chunk}_extract_{index}"
+                saved_items.append(
+                    self.experiment.add_stack(
+                        result,
+                        name=result.name,
+                        kind="extracted image",
+                        derived=True,
+                        parent_id=folder.folder_id,
+                    )
+                )
         select_id = saved_items[0].item_id if saved_items else folder.folder_id
         self._refresh_browser(select_id=select_id)
         self._mark_experiment_dirty("extract_images_to_folder")
         self.statusBar().showMessage(
-            f"Extracted {len(saved_items)} layer(s) to {folder.name}."
+            f"Extracted {len(indices)} layer(s) "
+            f"{f'of each of {len(images)} chunks ' if every else ''}to {folder.name}."
         )
 
     def partition_active_stack(self) -> None:

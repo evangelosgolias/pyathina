@@ -28,7 +28,7 @@ import numpy as np
 from scipy.special import erfc
 
 from pyathina import peak_fit as pf
-from pyathina.models import fit_unit
+from pyathina.models import ev_in, fit_unit
 
 # Lines often used to calibrate (their energies come from the XPS table).
 REFERENCE_LINES = (("Au", "4f7/2"), ("Ag", "3d5/2"), ("Cu", "2p3/2"), ("C", "1s"))
@@ -62,10 +62,10 @@ def energy_axis_kind(label: str) -> str | None:
 
 def ev_per_unit(label: str) -> float:
     """eV in one unit of an energy axis named ``label`` ("Photon energy
-    (keV)"): 1000 in keV, else 1."""
+    (keV)"): 1000 in keV, 0.001 in meV, 1 where it names no unit of energy."""
     text = str(label or "")
     unit = text[text.rfind("(") + 1 : -1].strip() if "(" in text and text.endswith(")") else ""
-    return 1000.0 if unit.casefold() == "kev" else 1.0
+    return ev_in(unit) or 1.0
 
 
 def reference_energy(element: str, line: str) -> float | None:

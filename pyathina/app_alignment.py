@@ -1363,6 +1363,13 @@ class AlignmentMixin:
                 # The whole image was used instead, without saying so.
                 QMessageBox.warning(self, "Drift correction", "The ROI does not overlap the image.")
                 return
+            if width == 1 or height == 1:  # as in normalize_alignment_roi
+                QMessageBox.warning(
+                    self, "Drift correction",
+                    f"The ROI covers only one {'column' if width == 1 else 'row'} of pixels of the image: "
+                    "draw a larger one.",
+                )
+                return
         manual_state = self._manual_drift_state(item.item_id)
         if manual_state["enabled"]:
             self.set_manual_drift_enabled(False)

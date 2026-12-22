@@ -205,6 +205,19 @@ class DriftRoiOffTheImageTests(MainWindowTestCase):
             with self.subTest(roi=roi):
                 self.assertEqual(self.align(*roi), (["The ROI does not overlap the image."], None))
 
+    def test_a_roi_of_one_row_or_column_is_refused(self) -> None:
+        # Also what is left of one that lies mostly off the image (40 x 40).
+        for roi, what in (
+            ((10.0, 11.6, 20.0, 0.8), "row"), ((4.6, 5.0, 0.8, 20.0), "column"), ((38.6, 5.0, 30.0, 20.0), "column"),
+        ):
+            with self.subTest(roi=roi):
+                messages, used = self.align(*roi)
+                self.assertEqual(
+                    messages, [f"The ROI covers only one {what} of pixels of the image: draw a larger one."]
+                )
+                self.assertIsNone(used)
+        self.assertEqual(self.align(4.6, 11.6, 1.8, 1.8), ([], (5, 12, 2, 2)))
+
     def test_a_roi_partly_off_the_image_is_what_lies_on_it(self) -> None:
         # Pixels are 1 wide around 0, 1, …: -10.5 to 19.5 holds 0 to 19.
         self.assertEqual(self.align(-10.5, 4.5, 30.0, 25.0), ([], (0, 5, 20, 25)))

@@ -326,7 +326,8 @@ and the level come from the name of the component ("Fe 2p3/2", "O 1s
    The area of the line inside the fit range (a doublet: both lines; a line
    whose position lies outside the range is left out, here and in σ; of a
    doublet named by its subshell, "Fe 2p", the line is 2p3/2 and the
-   partner 2p1/2). On an axis in keV it is given in eV, as the others.
+   partner 2p1/2). On an axis in keV or meV it is given in eV, as
+   the others.
 ``σ``
    The cross section, from athina's XPS table (:doc:`xps_reference`):
    **Yeh–Lindau (photon energy)**, the photoionisation cross sections at the

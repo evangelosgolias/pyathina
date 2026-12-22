@@ -1399,6 +1399,7 @@ class ImageWindowTests(MainWindowTestCase):
 
         display.edit_hist_low.setText("2.5")
         display.edit_hist_high.setText("18")
+        display.edit_hist_high.setModified(True)  # as typed
         display.edit_hist_low.editingFinished.emit()
         np.testing.assert_allclose(display.viewer.hist.getLevels(), [2.5, 18])
         self.assertFalse(display.chk_lock_levels.isChecked())
@@ -1490,6 +1491,11 @@ class ImageWindowTests(MainWindowTestCase):
                 self.assertEqual(enter(high, "abc"), ((-1.5, 20.5), "-1.5", "20.5"))
                 self.assertEqual(enter(low, "60"), ((-1.5, 20.5), "60", "20.5"))
                 self.assertEqual(enter(high, ""), ((-1.5, 20.5), "60", "20.5"))
+                # Left with nothing typed: the levels keep all their digits.
+                levels.setLevels(0.123456789, 9.87654321)
+                for edit in (low, high):
+                    QTest.keyClick(edit, Qt.Key.Key_Return)
+                self.assertEqual(tuple(levels.getLevels()), (0.123456789, 9.87654321))
                 # New levels by any other way show in both fields.
                 levels.setLevels(1.0, 9.0)
                 self.assertEqual((low.text(), high.text()), ("1", "9"))
@@ -1514,6 +1520,7 @@ class ImageWindowTests(MainWindowTestCase):
         self.assertFalse(display.chk_lock_levels.isChecked())
         display.edit_hist_low.setText("-90")
         display.edit_hist_high.setText("90")
+        display.edit_hist_high.setModified(True)  # as typed
         display.edit_hist_low.editingFinished.emit()
         np.testing.assert_allclose(display.viewer.hist.getLevels(), [-90, 90])
 

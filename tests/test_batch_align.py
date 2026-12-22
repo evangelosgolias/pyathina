@@ -82,6 +82,21 @@ class BatchAlignTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn(model, said.splitlines()[-1])
 
+    def test_a_method_that_only_shifts_refuses_the_rest(self) -> None:
+        # The stack was only shifted, without a word about the rotation.
+        with patch.object(batch_align, "load_stack_auto") as load:
+            for method in ("correlation", "phase_correlation"):
+                for options in (("--allow-rotation",), ("--allow-scale", "--allow-skew")):
+                    for one_roi in ((), ("--auto-roi", "--auto-roi-count", "1")):
+                        code, said = self.run_main("out.npy", "--method", method, *options, *one_roi)
+                        self.assertEqual(code, 2)
+                        self.assertIn(
+                            f"--method {method} only shifts the layers, and cannot use {', '.join(options)};", said
+                        )
+        load.assert_not_called()
+        code, said = self.run_main("out.npy", "--method", "feature_registration", "--allow-rotation")
+        self.assertEqual(code, 0)
+
     def test_the_method_when_none_is_given(self) -> None:
         source, target = str(self.folder / "in.npy"), str(self.folder / "out.npy")
         for options, model in (((), "translation"), (("--auto-roi", "--auto-roi-size", "24"), "multi_roi_correlation")):

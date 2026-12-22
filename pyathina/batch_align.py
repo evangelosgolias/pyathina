@@ -98,9 +98,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=7,
         help="Number of stack layers sampled while validating automatic ROIs",
     )
-    parser.add_argument("--allow-rotation", action="store_true", help="Allow rotation in ECC mode")
-    parser.add_argument("--allow-scale", action="store_true", help="Allow scale in ECC mode")
-    parser.add_argument("--allow-skew", action="store_true", help="Allow skew in ECC mode")
+    parser.add_argument("--allow-rotation", action="store_true", help="Allow rotation (registration methods)")
+    parser.add_argument("--allow-scale", action="store_true", help="Allow scale (registration methods)")
+    parser.add_argument("--allow-skew", action="store_true", help="Allow skew (registration methods)")
     parser.add_argument(
         "--mode",
         choices=("nearest", "constant", "reflect", "mirror", "wrap"),
@@ -136,11 +136,9 @@ def main(argv: list[str] | None = None) -> int:
         if path and not Path(path).parent.is_dir():
             parser.error(f"there is no folder {Path(path).parent} to save {Path(path).name} in")
 
+    unused = [f"--allow-{name}" for name in ("rotation", "scale", "skew") if getattr(args, f"allow_{name}")]
     if args.auto_roi and args.auto_roi_count > 1:
         # Several ROIs are combined into shifts: these were left out silently.
-        unused = [
-            f"--allow-{name}" for name in ("rotation", "scale", "skew") if getattr(args, f"allow_{name}")
-        ]
         if args.method in {ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE}:
             unused.insert(0, f"--method {args.method}")
         if unused:
@@ -148,6 +146,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"--auto-roi with several ROIs only shifts the layers, and cannot use "
                 f"{', '.join(unused)}; --auto-roi-count 1 can"
             )
+    elif unused and args.method in {ALIGNMENT_METHOD_CORRELATION, ALIGNMENT_METHOD_PHASE}:
+        parser.error(
+            f"--method {args.method} only shifts the layers, and cannot use {', '.join(unused)}; "
+            f"{ALIGNMENT_METHOD_ECC} and {ALIGNMENT_METHOD_FEATURE} can"
+        )
 
     dtype = np.dtype(args.dtype)
     stack = load_stack_auto(args.input_path, dataset_path=args.dataset_path, dtype=dtype)

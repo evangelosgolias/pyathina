@@ -49,7 +49,7 @@ without sample; ``I₀ from`` says where it comes from:
    A spectrum with one value per energy (a saved 1D profile, such as the
    Z-profile of an empty area of another stack), an image of the target's
    size, or a stack of its shape. When the spectrum and the stack both give
-   energies in one unit (eV and keV are converted), they must agree: a
+   energies in one unit (meV, eV and keV are converted), they must agree: a
    spectrum recorded the other way round is reversed, one at other energies
    is refused. A stack recorded the other way round is reversed too.
 

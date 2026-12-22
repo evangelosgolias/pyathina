@@ -768,14 +768,20 @@ class SumRulesInKeVTests(unittest.TestCase):
         return window, rules, ids
 
     def test_the_element_the_moments_and_the_stability_line(self) -> None:
+        self.compare_with_ev(1000.0, "keV")
+
+    def test_in_mev_too(self) -> None:
+        self.compare_with_ev(0.001, "meV")
+
+    def compare_with_ev(self, scale: float, unit: str) -> None:
         _w, in_ev, _ids = self.window_for(1.0, "eV")
-        _w, in_kev, _ids = self.window_for(1000.0, "keV")
+        _w, in_kev, _ids = self.window_for(scale, unit)
         self.assertEqual((in_kev.settings.edge, in_kev.settings.element), (in_ev.settings.edge, in_ev.settings.element))
         self.assertEqual(in_kev.settings.holes, in_ev.settings.holes)
         for key, value in in_ev.result.moments.items():
             self.assertAlmostEqual(in_kev.result.moments[key], value, places=6, msg=key)
         self.assertIsNotNone(in_kev.stable)
-        self.assertAlmostEqual(in_kev.stable["shift"] * 1000.0, in_ev.stable["shift"], places=9)
+        self.assertAlmostEqual(in_kev.stable["shift"] * scale, in_ev.stable["shift"], places=9)
 
     def test_moment_maps_are_in_the_energy_unit_of_the_stacks(self) -> None:
         from unittest.mock import patch

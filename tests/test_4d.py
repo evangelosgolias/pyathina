@@ -761,6 +761,41 @@ class AppTests(MainWindowTestCase):
                 record = saved.full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
                 self.assertEqual(record["chunks"], "all" if all_chunks else [1])
 
+    def test_extract_to_folder_takes_the_chunk_shown_or_every_chunk(self) -> None:
+        # All chunks on gave the chunk shown only.
+        self.window.set_item_chunk(self.item_id, 1)
+
+        def extract() -> list:
+            known = {item.item_id for item in self.window.experiment.items()}
+            self.window._set_active_window(self.item_id)
+            with patch("pyathina.app.QInputDialog.getText", return_value=("2,0", True)):
+                self.window.extract_active_images_to_folder()
+            return [item for item in self.window.experiment.items() if item.item_id not in known]
+
+        count = self.item.full_stack.n_chunks
+        for all_chunks, expected in (
+            (False, {"hs_extract_2": (1, 2), "hs_extract_0": (1, 0)}),
+            (True, {f"hs_t{chunk:03d}_extract_{layer}": (chunk, layer) for chunk in range(count) for layer in (2, 0)}),
+        ):
+            with self.subTest(all_chunks=all_chunks):
+                self.item.all_chunks = all_chunks
+                made = extract()
+                self.assertEqual([item.name for item in made], list(expected))
+                for item, (chunk, layer) in zip(made, expected.values()):
+                    np.testing.assert_array_equal(item.full_stack.data, hyper()[chunk, layer : layer + 1])
+                    np.testing.assert_array_equal(item.stack.z_coords, self.item.stack.z_coords[layer : layer + 1])
+                    record = item.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+                    self.assertEqual((record["chunks"], record["source_layers"]), ([chunk], [layer]))
+        folders = [folder.name for folder in self.window.experiment.folders()]
+        stopped = ChunkRunCancelled("Cancelled after 1 of 3 chunks; hs is unchanged.")
+        with (
+            patch.object(self.window, "_map_chunks_with_progress", side_effect=stopped),
+            patch.object(QMessageBox, "warning") as warning,
+        ):
+            self.assertEqual(extract(), [])
+        self.assertEqual(warning.call_args.args[2], str(stopped))
+        self.assertEqual([folder.name for folder in self.window.experiment.folders()], folders)
+
     def _add(self, values, name, chunk=0, all_chunks=False):
         item = self.window.experiment.get(
             self.window.add_stack_to_experiment(ImageStack(np.asarray(values, dtype=float), name=name))
