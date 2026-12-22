@@ -295,6 +295,25 @@ class DrawingsFollowTests(MainWindowTestCase):
                 self.restore(item_id)
                 self.assertEqual((texts(first), texts(second)), (["one"], ["two"]))
 
+    def test_restore_gives_the_drawing_back_to_a_window_that_took_the_first_ones_place(self) -> None:
+        # The first window closed after the backup: the second took its key
+        # (its display id became the dataset's) and Restore deleted its text.
+        item_id, first, second = self.shown(image(layers=4), second=True)
+        second.viewer.drawing_layer.add_record(
+            {"kind": "text", "pin": "image", "points": [[105.0, 55.0]], "text": "two"}
+        )
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.centre_active_histogram()
+        first.close()
+        QApplication.processEvents()
+        self.assertIs(self.window.stack_display_windows[item_id], second)
+        self.window._set_active_window(item_id, second)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.flip_active_stack()
+        self.restore(item_id)
+        texts = [record["text"] for record in second.viewer.drawing_layer.records() if record["kind"] == "text"]
+        self.assertEqual(texts, ["two"])
+
     def test_a_second_windows_marks_go_with_their_layers(self) -> None:
         item_id, first, second = self.shown(image(layers=4), second=True)
         for window in (first, second):

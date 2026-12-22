@@ -269,6 +269,8 @@ class LiveProfilesMixin:
                 # The area on the image, put back at Open so that the
                 # profile follows its dataset again.
                 "selection_geometry": z_window.selection_geometry(),
+                # The window it is on (a second window of the image, perhaps).
+                "source_display_id": str(getattr(z_window, "_source_display_id", "") or ""),
             }
         line_window = self.line_profile_window
         if (
@@ -347,7 +349,10 @@ class LiveProfilesMixin:
         geometry = state.get("selection_geometry") if isinstance(state, dict) else None
         if isinstance(geometry, dict):
             source = (state.get("analysis_metadata") or {}).get("source") or {}
-            display = self.stack_display_windows.get(str(source.get("item_id", "")))
+            source_id = str(source.get("item_id", ""))
+            display = self._stack_display_for_key(str(state.get("source_display_id") or ""))
+            if display is None or str(display.item_id) != source_id:
+                display = self.stack_display_windows.get(source_id)
             if display is not None:
                 display.viewer.set_selection_geometry(geometry)
         if isinstance(state, dict):
@@ -597,6 +602,8 @@ class LiveProfilesMixin:
             assignments.pop(key, None)
             if window.isVisible():
                 window.close()
+            # Closed, also when a space hid it: the layout keeps it no more.
+            setattr(window, "_hidden_by_spaces_view", False)
             window.set_own_title("")  # also when Spaces hides the window
             setattr(window, "_source_display_item_id", "")
             setattr(window, "_source_display_id", "")

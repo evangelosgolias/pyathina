@@ -780,6 +780,29 @@ class LiveProfileTests(MainWindowTestCase):
         np.testing.assert_allclose(z_profile._y, [6.0, 26.0, 46.0])
         np.testing.assert_allclose(line._y, [6.0, 26.0, 46.0])
 
+    def test_reopened_z_profile_area_goes_back_on_its_own_window(self) -> None:
+        """The area of a z-profile made on a second window of the image went
+        onto the first window after Open."""
+        data = 10.0 * np.arange(3.0)[:, None, None] + np.ones((3, 8, 1)) * np.arange(9.0)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="S"))
+        self.window.display_experiment_item(item_id)
+        self.window.display_experiment_item(item_id)
+        first = self.window.stack_display_windows[item_id]
+        (second,) = [d for d in self.window._stack_displays_for_item(item_id) if d is not first]
+        self.window._set_active_window(item_id, second)
+        area = {"type": "rectangle", "bounds": [1.6, 1.6, 2.8, 2.8]}
+        second.viewer.set_selection_geometry(area)
+        self.window.plot_z_profile(source_display=second)
+        second_id = second.display_id
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "second.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+        first = self.window.stack_display_windows[item_id]
+        second = self.window.additional_stack_display_windows[second_id]
+        self.assertEqual(second.viewer.selection_geometry(), area)
+        self.assertIsNone(first.viewer.selection_geometry())
+
     def test_curves_dropped_on_a_saved_profile_come_back_after_open(self) -> None:
         def make(name: str, values: list[float]) -> str:
             profile = xr.DataArray(

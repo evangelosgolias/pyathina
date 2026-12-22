@@ -564,6 +564,30 @@ class WorkplaceSpacesTests(MainWindowTestCase):
         self.assertTrue(line.isVisible())
         np.testing.assert_allclose(z_profile._y, [3.0, 13.0, 23.0])
 
+    def test_a_profile_of_a_removed_dataset_in_a_hidden_space_stays_closed(self) -> None:
+        # Its window was hidden by the space when its dataset went: the
+        # layout kept it, and it came back after Open, showing the old values.
+        state = self._two_spaces(active=0)
+        self.window.show_workplace_spaces()
+        data = 10.0 * np.arange(3.0)[:, None, None] + np.ones((3, 8, 1)) * np.arange(9.0)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="A"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id)
+        display.show_roi(True)
+        display.viewer.set_roi(1.6, 1.6, 2.8, 2.8)
+        self.window.plot_z_profile()
+        self.assertTrue(self._wait_until(lambda: "live_profile:z" in state["assignments"]))
+        state["active_index"] = 1
+        self.window._apply_workplace_space_visibility()
+        self.assertFalse(self.window.z_profile_window.isVisible())
+        self.assertIn("z_profile", self.window._live_profile_layout_state())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.remove_experiment_items([item_id])
+        QTest.qWait(10)
+        self.assertIsNone(self.window.experiment.get(item_id))
+        self.assertNotIn("z_profile", self.window._live_profile_layout_state())
+
     def test_opening_spaces_keeps_visible_windows_without_a_space(self) -> None:
         item_id = self._space_image("legacy")
         state = self.window._workplace_spaces_state()

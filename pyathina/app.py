@@ -10614,6 +10614,16 @@ class MainWindow(
                 arrow_dialog = self._arrow_map_dialogs.pop(replacement_id, None)
                 if arrow_dialog is not None:
                     self._arrow_map_dialogs[item_id] = arrow_dialog
+                # What Restore gives back to the window, under its new key.
+                for kept in self._backup_window_state.values():
+                    drawings = kept.get("drawings", {})
+                    drawings.pop(item_id, None)
+                    if replacement_id in drawings:
+                        drawings[item_id] = drawings.pop(replacement_id)
+                    layers = kept.get("view", (None, {}))[1]
+                    layers.pop(item_id, None)
+                    if replacement_id in layers:
+                        layers[item_id] = layers.pop(replacement_id)
         if self._active_stack_display_window is window:
             self._active_stack_display_window = None
         if self._stack_displays_for_item(item_id):
