@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEventLoop
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QColorDialog, QFileDialog, QMessageBox
 
 from pyathina import file_formats
 from pyathina.app_alignment import ALIGNMENT_EXPERIMENT_METADATA_KEY
@@ -999,6 +999,15 @@ class ExperimentFilesMixin:
         another experiment replaces it or athina quits: the kinds that
         TOOL_WINDOWS marks, in its order, and forget them."""
         self._close_data_editors(ask=False)
+        # The color dialog of a histogram's handle stands alone (pyqtgraph):
+        # athina went on running with nothing else.
+        for dialog in QApplication.topLevelWidgets():
+            if (
+                isinstance(dialog, QColorDialog)
+                and dialog.isVisible()
+                and dialog.parentWidget() is None
+            ):
+                dialog.reject()
         self._clear_all_linked_views()
         own_code = {
             "stack_display_windows": self._close_stack_display_windows,

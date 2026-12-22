@@ -13,6 +13,18 @@ Next release
 Fixed
 ~~~~~
 
+Quitting athina with ⌘Q, from the Dock or by logging out:
+
+* With the Operations Panel open, ⌘Q often only hid the panel and athina
+  stayed open. One ⌘Q is enough now.
+* Windows could close before athina asked whether to save. After **Cancel**
+  image windows were gone; after **Save** the experiment could lack image
+  windows, the drawing of a second window of an image, or a transient stack.
+  A running PCA was cancelled. athina now asks first, with everything still
+  open.
+* When the main window was closed while the color dialog of a histogram was
+  open, athina went on running with that dialog alone.
+
 Files that a cloud drive such as OneDrive keeps online only are downloaded in
 the background before athina reads them. Some were read too early, or not
 looked at again when they had arrived:

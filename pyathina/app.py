@@ -87,10 +87,10 @@ import uuid
 import weakref
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6 import sip
 from PyQt6.QtGui import QAction, QKeySequence
-from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
 
 from pyathina.app_subject_menus import SubjectMenusMixin
 from pyathina.app_menu_arrangement import MenuArrangementMixin
@@ -330,6 +330,7 @@ class MainWindow(
         the timer of the unsaved-changes marker."""
         self.experiment = Experiment()
         self._suppress_close_save_prompt = False
+        self._in_close_event = False
         self._saved_experiment_fingerprint = ""
         self._saved_experiment_light_fingerprint = ""
         self._new_experiment_fingerprint: str | None = None
@@ -1239,7 +1240,8 @@ class MainWindow(
             # An object being torn down (e.g. a native QWindow) can still
             # deliver events through the application-wide filter.
             return False
-        if event.type() == QEvent.Type.KeyPress:
+        kind = event.type()
+        if kind == QEvent.Type.KeyPress:
             line_slice = getattr(self, "line_slice_window", None)
             if line_slice is not None and line_slice.isVisible():
                 try:
@@ -1255,7 +1257,7 @@ class MainWindow(
                 return True
             if self._handle_command_shortcut(watched, event):
                 return True
-        elif event.type() == QEvent.Type.WindowActivate:
+        elif kind == QEvent.Type.WindowActivate:
             self._maybe_set_1d_operations_target(watched)
             if isinstance(watched, OwnTitle):  # for Window Title…
                 self._last_titled_window = weakref.ref(watched)
@@ -1264,23 +1266,26 @@ class MainWindow(
                 if key is not None and key not in SPACE_UTILITY_WINDOW_KEYS:
                     self._spaces_last_window = watched
                     self.spaces_panel.set_top_window(watched.windowTitle())
-        elif event.type() == QEvent.Type.Show and watched is not self.spaces_panel:
+        elif kind == QEvent.Type.Show and watched is not self.spaces_panel:
             if getattr(watched, "_hidden_by_spaces_view", False):
                 # On screen again, whoever showed it: closed now, it is
                 # closed by the user and a view must not bring it back.
                 watched._hidden_by_spaces_view = False
             defer_call(watched, lambda target=watched: self._register_space_window(target), 0)
             self._mark_window_layout_dirty(watched)
-        elif event.type() == QEvent.Type.Hide:
+        elif kind == QEvent.Type.Hide:
             self._mark_window_layout_dirty(watched)
             if self._space_key_for_window(watched) is not None:
                 self._schedule_spaces_orphan_update()
-        elif event.type() in {
+        elif kind in {
             QEvent.Type.Move,
             QEvent.Type.Resize,
             QEvent.Type.WindowStateChange,
         }:
             self._mark_window_layout_dirty(watched)
+        elif kind == QEvent.Type.Quit and not self._close_to_quit():
+            event.ignore()
+            return True
         try:
             return super().eventFilter(watched, event)
         except RuntimeError:  # the watched object was deleted meanwhile
@@ -2102,7 +2107,56 @@ class MainWindow(
         )
         self._sync_alignment_reference_to_frame(item.item_id, index)
 
+    def _close_to_quit(self) -> bool:
+        """Close this window because athina is asked to quit (⌘Q, the Dock,
+        a log-out); False: athina stays open.
+
+        Qt asks every window to close, in an order that changes from run to
+        run, until one refuses. Image windows could go before this one asked
+        whether to save, and the experiment was saved without them, their
+        drawings and the transient stacks that go with a window; a PCA was
+        cancelled; an operation panel, which only hides, ended the quitting.
+        So this window is asked before all others: it asks with everything
+        still open, and closes the rest itself."""
+        if self._in_close_event:
+            return False
+        if not self._is_blocked():
+            return self.close()
+        # Its close button does nothing then. macOS holds a quit back by
+        # itself while a question or a progress window is open, but not for a
+        # message with OK only or the Open window: that one closes first.
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, QFileDialog) or (
+            isinstance(dialog, QMessageBox) and len(dialog.buttons()) == 1
+        ):
+            dialog.close()
+            QTimer.singleShot(0, QApplication.quit)
+        return False
+
+    def _is_blocked(self) -> bool:
+        """Whether an open dialog blocks this window, by Qt's rule: one of
+        the whole program does, one of a single window when it belongs to
+        this one (the color dialog of a histogram belongs to none)."""
+        for dialog in QApplication.topLevelWidgets():
+            if not dialog.isModal() or not dialog.isVisible():
+                continue
+            if dialog.windowModality() == Qt.WindowModality.ApplicationModal:
+                return True
+            owner = dialog.parentWidget()
+            while owner is not None and owner is not self:
+                owner = owner.parentWidget()
+            if owner is self:
+                return True
+        return False
+
     def closeEvent(self, event) -> None:
+        self._in_close_event = True
+        try:
+            self._answer_close(event)
+        finally:
+            self._in_close_event = False
+
+    def _answer_close(self, event) -> None:
         if self._saving or self._chunk_runs:  # behind its own dialog
             event.ignore()
             return
