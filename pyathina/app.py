@@ -158,6 +158,7 @@ from pyathina.app_xmcd import XMCDMixin
 from pyathina.app_stxm import STXMMixin
 from pyathina.app_data_editor import DataEditorMixin
 from pyathina.app_consoles import ConsolesMixin
+from pyathina.app_xps_profiles import XPSProfilesMixin
 logger = logging.getLogger(__name__)
 
 
@@ -213,6 +214,7 @@ class MainWindow(
     STXMMixin,
     DataEditorMixin,
     ConsolesMixin,
+    XPSProfilesMixin,
     QMainWindow,
 ):
     """Compact experiment controller for independent image windows."""
