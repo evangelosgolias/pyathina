@@ -1165,7 +1165,8 @@ class ProfileOperationsBar(QWidget):
         plot_widget: pg.PlotWidget | None,
         data_provider: Callable[[], tuple[np.ndarray, np.ndarray, list]] | None,
     ) -> None:
-        self.cancel_region_operation()
+        if not self._region_stays(plot_widget, data_provider):
+            self.cancel_region_operation()
         self.plot_widget = plot_widget
         self.data_provider = data_provider
         self._install_trace_calcs(plot_widget)
@@ -1181,6 +1182,16 @@ class ProfileOperationsBar(QWidget):
         self.set_extra_profile_labels(
             [label for label, _profile_x, _profile_y in extra_profiles]
         )
+
+    def _region_stays(self, plot_widget, data_provider) -> bool:
+        """Whether the region being set is one on this graph, and still has
+        points in it: a live curve is drawn again with every layer."""
+        if self._region is None or data_provider is None or plot_widget is not self._region_plot_widget:
+            return False
+        log_x = log_axes(plot_widget.getPlotItem())[0]
+        low, high = sorted(from_view(value, log_x) for value in self._region.getRegion())
+        x = np.asarray(data_provider()[0], dtype=np.float64)
+        return bool(np.any((x >= low) & (x <= high)))
 
     def _profile_data(self):
         if self.data_provider is None:
@@ -1276,13 +1287,16 @@ class ProfileOperationsBar(QWidget):
             extra_profiles,
             start=2,
         ):
+            wanted = re.search(rf"\bw{index}\b", dialog.expression())
             if unlike_units[index - 2] is not None:
-                if re.search(rf"\bw{index}\b", dialog.expression()):
+                if wanted:
                     self._refuse_unlike(f"w{index}", label, unlike_units[index - 2])
                     return
                 continue
             finite = np.isfinite(profile_x) & np.isfinite(profile_y)
             if np.count_nonzero(finite) < 2:
+                if not wanted:
+                    continue  # w1 / 2 needs no other curve
                 QMessageBox.warning(
                     self,
                     f"Cannot use w{index}",

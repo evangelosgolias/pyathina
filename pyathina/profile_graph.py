@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QApplication, QMenu
 from pyathina.energy_calibration import unlike_energies
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
-from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after
+from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after, log_axes
 from pyathina.plain_text import html_text
 from pyathina.plot_defaults import plot_defaults
 from pyathina.profile_operations import on_same_points, profile_curve_color
@@ -169,7 +169,9 @@ class ProfileGraphMixin(OwnTitle):
         # A complex profile shown as Real + imaginary draws two curves.
         imaginary = getattr(self, "curve_imaginary", None)
         if imaginary is not None and imaginary.isVisible():
-            _x, values = imaginary.getData()
+            # The values: getData() gives the points drawn, their log10 on a
+            # log axis.
+            _x, values = imaginary.getOriginalDataset()
             if values is not None:
                 columns.append((f"{labels[1]} (imaginary)", np.asarray(values) * scales[1]))
         for name, other_x, other_y, *unlike in extra:
@@ -433,6 +435,14 @@ class ProfileGraphMixin(OwnTitle):
             "curve": curve,
             "unlike": unlike,
         }
+
+    def _comparison_log_mode_changed(self) -> None:
+        """Log axes went on or off. pyqtgraph tells only the graph's own
+        curves; Compare's, in a view of its own beside them, was drawn at its
+        values on axes that read them as powers of ten."""
+        self.comparison_curve.setLogMode(*log_axes(self.plot_widget.getPlotItem()))
+        if self._profile_graph_comparison_entry() is not None:
+            self.autoscale()
 
     def _first_added_number(self) -> int:
         """The w of the first added curve, as in the legend and in formulas:

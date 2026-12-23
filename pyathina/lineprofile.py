@@ -101,6 +101,18 @@ def _watch_log_mode(window) -> None:
         plot.addItem(watcher, ignoreBounds=True)
 
 
+def scale_still_holds(x, before) -> bool:
+    """Whether a scale set from two cursors on the x values ``before`` is one
+    for ``x`` too: the same points as far apart (moved together, perhaps, by an
+    energy calibration). How far another number of points was apart is not
+    known: it is taken to hold."""
+    x, before = np.asarray(x, dtype=np.float64), np.asarray(before, dtype=np.float64)
+    if x.size != before.size:
+        return True
+    step, step_before = (np.nansum(np.abs(np.diff(values))) for values in (x, before))
+    return bool(np.isclose(step, step_before, rtol=1e-4, atol=0.0))
+
+
 # Decimals of the fields for known distances, whatever their unit: with six, a
 # signal of 1e-9 became 1e-6, the smallest value there.
 DISTANCE_DECIMALS = 30
@@ -459,6 +471,9 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             connect="finite",
         )
         self.comparison_view.addItem(self.comparison_curve)
+        self._comparison_log_watcher = LogModeWatcher(
+            self.plot_widget.getPlotItem(), self._comparison_log_mode_changed
+        )
         self._profile_graph_apply_target_style("comparison")
         self.comparison_view.hide()
         self.plot_widget.getAxis("right").setLabel("Comparison")
@@ -940,7 +955,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
 
     def _refresh_measurement_outputs(self) -> None:
         """Redraw measurement overlays once after calibration state changes."""
-        self._redraw_measurement()
+        if not self.btn_measure_avg.isChecked():  # Spacing hides the cursors
+            self._redraw_measurement()
         self._redraw_marked_measurements()
         self._redraw_scale_annotation()
         self._redraw_average_measurements()

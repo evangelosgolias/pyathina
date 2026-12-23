@@ -39,8 +39,8 @@ from pyathina.analysis import (
 from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import shared_value_attrs
 from pyathina.lineprofile import LineProfileWindow
-from pyathina.lineslice import LineSliceWindow
-from pyathina.models import format_axis_value
+from pyathina.lineslice import LineSliceWindow, rows_are_values
+from pyathina.models import ImageStack, format_axis_value
 from pyathina.processing import (
     line_slice_from_stack,
 )
@@ -68,7 +68,10 @@ def _shows_already(window, name: str, values, x_values, record: dict) -> bool:
     and athina wanted to save the experiment after a click."""
 
     def content(metadata) -> str:
-        return json.dumps(_json_value({**(metadata or {}), "created_utc": None}), sort_keys=True)
+        metadata = {**(metadata or {}), "created_utc": None}
+        # Set scale's is the window's own, not of what its image measures.
+        parameters = {**(metadata.get("parameters") or {}), "display_z_scale": None}
+        return json.dumps(_json_value({**metadata, "parameters": parameters}), sort_keys=True)
 
     return (
         window._stack_name == name
@@ -291,6 +294,9 @@ class LiveProfilesMixin:
         if isinstance(state, dict):
             window = self._ensure_z_profile_window()
             parameters = (state.get("analysis_metadata") or {}).get("parameters") or {}
+            # Or its image, coming to the front, made a sum the mean that the
+            # panel starts with.
+            self._set_zprofile_statistic(parameters.get("statistic"))
             window.set_profile(
                 state.get("y", []),
                 state.get("raw_x", state.get("x", [])),
@@ -576,10 +582,7 @@ class LiveProfilesMixin:
             if other is None or other is window:
                 continue
             try:
-                still_open = bool(
-                    other.isVisible()
-                    or getattr(other, "_hidden_by_workplace_space", False)
-                )
+                still_open = self._keep_in_layout(other)
             except RuntimeError:  # deleted
                 continue
             if still_open and self._display_for_profile_window(other) is display:
@@ -883,6 +886,10 @@ class LiveProfilesMixin:
         geometry = self._preset_place(geometry_in_units, params["geometry"], params, display)
         if geometry is None:
             return
+        item, _window = self._target_for_id(display.item_id)
+        if not area_mask(geometry, item.stack.x_coords, item.stack.y_coords).any():
+            self.notify(f"Saved parameters not restored on {item.name}: their area is off this image.")
+            return
         display.viewer.set_selection_geometry(geometry)
         index = self.processing.cmb_zprofile_stat.findData(
             params.get("statistic", "mean")
@@ -989,6 +996,25 @@ class LiveProfilesMixin:
         stepped), and those of other images stay. The Z and the plane profile
         mark the layer; the others are of it. All are of the part of complex
         data that the window shows (Show as)."""
+        self._profiles_follow_layer = True
+        try:
+            self._step_live_profiles(item_id)
+        finally:
+            self._profiles_follow_layer = False
+        item = self.experiment.get(item_id)
+        if item is not None and item.stack is not None and np.iscomplexobj(item.stack.data):
+            # Compared with a real image's profile, it is of the part shown too.
+            self._refresh_profile_comparisons({item_id})
+
+    def _profile_drawn(self, window) -> None:
+        """The 1D tools take the curve just drawn; one that only followed the
+        layer does not take the place of the curve they are on."""
+        if self._profiles_follow_layer and self._one_d_operations_target is not None:
+            self._refresh_1d_operations_target(window)
+        else:
+            self._set_1d_operations_target(window)
+
+    def _step_live_profiles(self, item_id: str) -> None:
         for window in (
             self.z_profile_window,
             self.line_slice_window,
@@ -1012,7 +1038,7 @@ class LiveProfilesMixin:
             if window is self.z_profile_window:
                 window.set_current_frame(index, raw_value=display.stack.z_value(index))
             elif window is self.line_slice_window:
-                window.set_current_value(display.stack.z_value(index))
+                window.set_current_value(self._plane_row(display.stack, index))
             elif window is self.t_profile_window:
                 self.plot_t_profile(**quietly)
             elif window is self.line_profile_window:
@@ -1154,9 +1180,10 @@ class LiveProfilesMixin:
             },
         )
         name = self._part_name(item, display)
-        if follower is None or not _shows_already(
+        shown = follower is not None and _shows_already(
             follower, name, profile, item.stack.z_coords, metadata
-        ):
+        )
+        if not shown:
             profile_window.set_profile(
                 profile,
                 item.stack.z_coords,
@@ -1175,8 +1202,14 @@ class LiveProfilesMixin:
             raw_value=item.stack.z_value(display.current_index),
         )
         profile_window._selection_geometry = geometry
+        # First: Compare takes the part of complex data that this image shows
+        # (it took that of the image the window was on before).
+        self._link_graph_window(profile_window, display)
         self.update_z_profile_comparison()
-        self._set_1d_operations_target(profile_window)
+        if not shown or self._one_d_operations_target is None:
+            # (Shown already, at a click on its image: the 1D tools stay on
+            # the curve they are on.)
+            self._profile_drawn(profile_window)
         if bring_to_front:
             self._show_graph_linked_window(profile_window, display)
         else:
@@ -1397,6 +1430,11 @@ class LiveProfilesMixin:
         )
 
     @staticmethod
+    def _plane_row(stack: ImageStack, index: int) -> float:
+        """Where layer ``index`` is on the vertical axis of the plane profile."""
+        return stack.z_value(index) if rows_are_values(stack.z_coords) else float(index)
+
+    @staticmethod
     def _distance_axis_attrs(item: ExperimentItem, start_xy=None, end_xy=None) -> dict:
         return {"long_name": "distance", "units": item.stack.distance_units(start_xy, end_xy)}
 
@@ -1520,8 +1558,9 @@ class LiveProfilesMixin:
             source_name=display._source_name or display.usual_title,
             analysis_metadata=metadata,
         )
+        self._link_graph_window(profile_window, display)  # first, as for the z profile
         self.update_line_profile_comparison()
-        self._set_1d_operations_target(profile_window)
+        self._profile_drawn(profile_window)
         refocus_source = bool(display._line_draw_mode) or bool(
             display._line_drag_active
         )
@@ -1661,8 +1700,9 @@ class LiveProfilesMixin:
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
         )
+        self._link_graph_window(profile_window, display)  # first, as for the z profile
         self.update_line_profile_comparison()
-        self._set_1d_operations_target(profile_window)
+        self._profile_drawn(profile_window)
         self._show_graph_linked_window(
             profile_window,
             display,
@@ -1692,7 +1732,8 @@ class LiveProfilesMixin:
             item, display = context
         else:
             display = source_display
-            item = self.experiment.get(str(getattr(display, "item_id", "")))
+            item_id = str(getattr(display, "item_id", ""))
+            item = self.experiment.get(item_id) or self._interactive_xmcd_items.get(item_id)
             if item is None or item.stack is None:
                 if show_errors:
                     QMessageBox.information(
@@ -1743,6 +1784,12 @@ class LiveProfilesMixin:
             if show_errors:
                 QMessageBox.critical(self, "Z-slice error", str(exc))
             return
+        z_axis, z_label = item.stack.z_coords, item.stack.axis_label("z")
+        z_attrs, by_layer = dict(item.stack.data_array.coords["z"].attrs), {}
+        if not rows_are_values(z_axis):
+            by_layer = {"layer_values": z_axis.tolist(), "layer_values_label": z_label}
+            z_axis, z_label = np.arange(z_axis.size, dtype=np.float64), "layer (index)"
+            z_attrs = {"long_name": "layer", "units": "index"}
         slice_window = self._ensure_line_slice_window()
         preserve_geometry = not bring_to_front and slice_window.isVisible()
         previous_geometry = (
@@ -1772,29 +1819,31 @@ class LiveProfilesMixin:
             },
             result={
                 "x_label": item.stack.distance_label(start_xy, end_xy),
-                "y_label": item.stack.axis_label("z"),
+                "y_label": z_label,
                 "distance_axis_attrs": self._distance_axis_attrs(item, start_xy, end_xy),
-                "z_axis_attrs": dict(
-                    item.stack.data_array.coords["z"].attrs
-                ),
+                "z_axis_attrs": z_attrs,
+                **by_layer,
                 **({"value_attrs": unit} if (unit := shared_value_attrs([values])[0]) else {}),
             },
         )
         slice_window.set_slice(
             distance,
-            item.stack.z_coords,
+            z_axis,
             slice_image,
             stack_name=self._part_name(item, display),
             line_points=(start_xy, end_xy),
             profile_width=width,
             x_label=item.stack.distance_label(start_xy, end_xy),
-            y_label=item.stack.axis_label("z"),
+            y_label=z_label,
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
         )
-        slice_window.set_current_value(
-            item.stack.z_value(display.current_index)
-        )
+        slice_window.set_current_value(self._plane_row(item.stack, display.current_index))
+        if by_layer and bring_to_front:
+            self.notify(
+                f"The {by_layer['layer_values_label']} values of {item.name} do not rise or fall "
+                "throughout: the rows of its plane profile are its layers."
+            )
         self._show_graph_linked_window(
             slice_window,
             display,
@@ -2030,19 +2079,21 @@ class LiveProfilesMixin:
             },
         )
         window = self._ensure_t_profile_window()
-        window.set_profile(
-            values,
-            full.t_coords,
-            roi_phys,
-            self._part_name(item, display),
-            x_label=full.axis_label("t"),
-            y_label=y_label,
-            title=f"{y_label} vs t (layer {layer}, {layer_text})",
-            statistic_text=statistic,
-            export_column_name=export_name,
-            source_name=item.original_stack.name,
-            analysis_metadata=metadata,
-        )
+        name = self._part_name(item, display)
+        if follower is None or not _shows_already(follower, name, values, full.t_coords, metadata):
+            window.set_profile(
+                values,
+                full.t_coords,
+                roi_phys,
+                name,
+                x_label=full.axis_label("t"),
+                y_label=y_label,
+                title=f"{y_label} vs t (layer {layer}, {layer_text})",
+                statistic_text=statistic,
+                export_column_name=export_name,
+                source_name=item.original_stack.name,
+                analysis_metadata=metadata,
+            )
         window.set_current_frame(item.current_chunk, raw_value=full.t_value(item.current_chunk))
         window._selection_geometry = geometry
         if bring_to_front:
@@ -2119,6 +2170,7 @@ class LiveProfilesMixin:
         self.xps_profile_window: XPSProfileWindow | None = None
         self.xps_profile_windows: dict[str, XPSProfileWindow] = {}
         self.line_slice_window: LineSliceWindow | None = None
+        self._profiles_follow_layer = False  # while they do (_profile_drawn)
         self._last_measurement_surface = "image"
         # The image's report window the plane profile's Measure is shown in.
         self._plane_measurement_report = None

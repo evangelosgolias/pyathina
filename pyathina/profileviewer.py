@@ -15,7 +15,7 @@ from pyathina import complex_data
 
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
-from pyathina.lineprofile import LineProfileWindow
+from pyathina.lineprofile import LineProfileWindow, scale_still_holds
 from pyathina.plain_text import html_text, plain_label
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profile_operations import ProfileDropPlotWidget
@@ -89,11 +89,9 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(8, 8, 8, 8)
 
-        self.info_label = plain_label(
-            f"Saved {profile_type} | Source: {source_name} | "
-            f"Points: {self._y.size}"
-            + (" | complex" if self._complex is not None else "")
-        )
+        self._info_text = f"Saved {profile_type} | Source: {source_name} | "
+        self.info_label = plain_label("")
+        self._update_info()
         self.info_label.setWordWrap(True)
         self.chk_show_source = ToolButton(
             "On image", "source", checkable=True,
@@ -241,6 +239,12 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._draw_imaginary()
         self._refresh_profile_legend()
 
+    def _update_info(self) -> None:
+        self.info_label.setText(
+            f"{self._info_text}Points: {self._y.size}"
+            + (" | complex" if self._complex is not None else "")
+        )
+
     # ------------------------------------------------------- complex data
     def _take_values(self, y) -> np.ndarray:
         """Keep complex values aside; the real values the curve draws."""
@@ -325,13 +329,19 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         return self._x_unit
 
     def set_profile(self, x, y, *, x_label: str | None = None, x_unit: str | None = None) -> None:
-        self._x = np.asarray(x, dtype=np.float64).copy()
+        before, self._x = self._x, np.asarray(x, dtype=np.float64).copy()
+        if self._scale_kind is not None and (
+            x_unit not in (None, self._x_unit) or not scale_still_holds(self._x, before)
+        ):
+            self.reset_scale()  # Measure's was set on the axis of before
         if x_label is not None:
             self.plot_widget.setLabel("bottom", str(x_label))
         if x_unit is not None:
             self._x_unit = str(x_unit)
             self._place_added_curves()
         self._y = self._take_values(y)
+        self._update_info()
+        self._update_window_title()
         self.cmb_curve_view.setVisible(self._complex is not None)
         self.curve.setData(self._x, self._y)
         self._draw_imaginary()

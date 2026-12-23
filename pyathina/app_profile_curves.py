@@ -573,7 +573,7 @@ class ProfileCurvesMixin:
             )
             return
         window.set_comparison_profile(
-            energy,
+            on_same_points(energy, window._x),
             sample.profile,
             label=self._signal_label(window, comparison, frame_index),
         )

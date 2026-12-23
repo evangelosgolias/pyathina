@@ -62,7 +62,7 @@ class ProfileResultsMixin:
         operation_details = deepcopy(dict(details))
         if (
             "w2" in operation_details.get("variables", [])
-            and window.comparison_enabled()
+            and window._profile_graph_comparison_entry() is not None  # else w2 is an added curve
         ):
             operation_details["comparison_path"] = window.comparison_path()
         parameters["profile_operation"] = operation_details

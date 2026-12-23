@@ -63,6 +63,16 @@ from pyathina.qt_signals import signals_blocked
 LOGGER = logging.getLogger(__name__)
 
 
+def rows_are_values(z_axis) -> bool:
+    """Whether the rows of a plane profile can stand at the layers' values: an
+    axis that rises or falls (two layers in a row may share a value). One that
+    turns back, as a field run up and down, can be no axis of an image: it
+    reached from its first to its last value only, and a loop that closes had
+    no height at all, as layers that all have one value."""
+    steps = np.diff(np.asarray(z_axis, dtype=np.float64))
+    return steps.size == 0 or bool(np.any(steps != 0.0) and (np.all(steps >= 0.0) or np.all(steps <= 0.0)))
+
+
 class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     hidden = pyqtSignal()
     activated = pyqtSignal()
@@ -797,8 +807,10 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     def set_slice(self, distance_axis, z_axis, slice_image, stack_name, line_points, profile_width, x_label="distance", y_label="z", width_text=None, source_name=None, analysis_metadata=None) -> None:
         if scale_basis(analysis_metadata, x_label, y_label) != scale_basis(
             self._analysis_metadata, self._x_label, self._y_label
-        ):
+        ) and self._measurement_scale != 1.0:
             self._measurement_scale = 1.0  # Set scale… was for another stack
+            if self.distance_measurement_active():
+                self.refresh_distance_measurement()  # the report still had it
         self._distance = np.asarray(distance_axis, dtype=np.float64)
         self._z_values = np.asarray(z_axis, dtype=np.float64)
         self._slice_image = np.asarray(slice_image, dtype=np.float64)

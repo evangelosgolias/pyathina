@@ -129,7 +129,9 @@ principles:
    two cursors, the splitting of a doublet, say, and sets ``EPP`` from it: the
    energies change with it, ``STV`` stays at the middle of Low KE and High KE.
    In a z-profile, ``Scale`` asks for the known Δx and Δy between the
-   cursors, and the plotted axes stay as they are.
+   cursors, and the plotted axes stay as they are. A scale holds for the axis
+   it was set on: where the numbers of that axis are changed (``Set scale``,
+   Set dataset scaling of a saved profile), it is let go.
 5. Turn on ``Reciprocal`` when you need reciprocal distances.
 6. Press ``Mark Δ`` to mark the X distance on the plot. Hold Shift while
    pressing the button to mark the Y distance.

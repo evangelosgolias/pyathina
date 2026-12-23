@@ -32,7 +32,7 @@ from pyathina.profile_operations import (
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.models import is_uneven
 from pyathina.profile_graph import ProfileGraphMixin
-from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow
+from pyathina.lineprofile import DISTANCE_DECIMALS, LineProfileWindow, scale_still_holds
 from pyathina.plain_text import html_text, plain_label
 from pyathina.qt_signals import signals_blocked
 
@@ -401,6 +401,9 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             connect="finite",
         )
         self.comparison_view.addItem(self.comparison_curve)
+        self._comparison_log_watcher = LogModeWatcher(
+            self.plot_widget.getPlotItem(), self._comparison_log_mode_changed
+        )
         self._profile_graph_apply_target_style("comparison")
         self.comparison_view.hide()
         self.plot_widget.getAxis("right").setLabel("Comparison")
@@ -659,7 +662,9 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._analysis_metadata = metadata
 
     def _apply_z_display_scale(self, *, autoscale: bool = True) -> None:
-        self._x = self._x_values_from_scale()
+        before, self._x = self._x, self._x_values_from_scale()
+        if self._scale_kind is not None and not scale_still_holds(self._x, before):
+            self.reset_scale()  # Measure's was set on the numbers of before
         self._comparison_x = self._comparison_on_scale()
         self._refresh_curve()
         self._update_z_scale_note()
@@ -881,6 +886,16 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             and raw_x.size == self._raw_x.size
             else None
         )
+        if (
+            previous_scale is not None
+            and np.array_equal(raw_x, self._raw_x[::-1])
+            and not np.array_equal(raw_x, self._raw_x)
+        ):
+            # Flip stack: each layer keeps its value on the scale (the curve
+            # was mirrored on it).
+            previous_scale.update(
+                start=previous_scale["end"], step=-previous_scale["step"], end=previous_scale["start"]
+            )
         self._raw_x = raw_x
         self._y = np.asarray(profile, dtype=np.float64)
         self._stack_name = str(stack_name)

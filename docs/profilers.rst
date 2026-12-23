@@ -124,7 +124,9 @@ profiles together as an image. Horizontal position is distance along the line,
 vertical position is Z, and color represents sampled intensity. Width controls
 averaging across the strip, as for a line profile. Use this to see whether an edge
 moves or its intensity changes through a scan. **Save** keeps the slice
-as a dataset in the Data Browser.
+as a dataset in the Data Browser. Where the Z values turn back, as a field run up
+and down, they can be no axis of an image: the vertical position is the number of
+the layer then, and the record of a saved slice keeps the values.
 
 How XPS calibration works
 --------------------------

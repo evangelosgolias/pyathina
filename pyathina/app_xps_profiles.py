@@ -255,6 +255,11 @@ class XPSProfilesMixin:
         if context is None:
             return
         item, display = context
+        if self.experiment.get(item.item_id) is None:
+            # Interactive XMC(L)D: the window opened and never drew anything
+            # (the menu's command is greyed there, the panel's button not).
+            self.notify("The interactive window shows a preview: save its result, then use the dataset saved.")
+            return
         window = self._ensure_xps_profile_window(item.item_id)
         window.set_layer_count(item.stack.n_images)
         window.set_current_layer(
@@ -311,8 +316,11 @@ class XPSProfilesMixin:
             # was closed must not clear the markers of the image in front.
             display = self._active_stack_display_window
         if display is not None:
-            display.viewer.clear_xps_scale_overlay()
-            display.viewer.hide_xps_trace_marker()
+            # In every window of the image: the line may have been drawn in
+            # one and then in another, and each got the scale's marks.
+            for shown in (display, *self._stack_displays_for_item(display.item_id)):
+                shown.viewer.clear_xps_scale_overlay()
+                shown.viewer.hide_xps_trace_marker()
         self._clear_line_profile_overlay(profile_window)
 
     def _set_xps_profile_source_frame(
@@ -450,6 +458,9 @@ class XPSProfilesMixin:
         display = display or self._xps_trace_display(window)
         if display is None:
             return
+        for other in self._stack_displays_for_item(display.item_id):
+            if other is not display:  # the line was in that window before
+                other.viewer.hide_xps_trace_marker()
         if not window.trace_enabled() or not display.viewer.has_line_profile_roi():
             display.viewer.hide_xps_trace_marker()
             return
@@ -920,8 +931,8 @@ class XPSProfilesMixin:
         item: ExperimentItem,
         params: dict,
     ) -> tuple[str, str]:
-        """The id of the new profile, and a word on its energy per pixel and
-        its width."""
+        """The id of the new profile, and a word on its energy per pixel, its
+        width and its energy scale, where they are not the saved ones."""
         assert item.stack is not None
         scale_points = params["scale"]
         start_xy, end_xy, low_ke_xy, high_ke_xy, *sides = (
@@ -990,6 +1001,11 @@ class XPSProfilesMixin:
         )
         if rejected:
             scale = replace(scale, mode="KE")
+            kinetic = (
+                "on the kinetic energy scale, since binding energies would go "
+                f"below {XPS_MIN_BINDING_ENERGY_EV:g} eV"
+            )
+            note = f"{note}; {kinetic}" if note else kinetic
         metadata = self._xps_profile_metadata(
             item,
             0,
@@ -1225,6 +1241,10 @@ class XPSProfilesMixin:
         if item is None or item.stack is None:
             return
         window.set_layer_count(item.stack.n_images)
+        if window.spin_layer.value() != display.current_index:
+            # A second window of the image shows another layer, which has a
+            # start voltage of its own.
+            self._xps_energies_follow_layer(window, item, display.current_index)
         window.set_current_layer(
             display.current_index,
             raw_value=item.stack.z_value(display.current_index),
@@ -1290,9 +1310,12 @@ class XPSProfilesMixin:
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
         )
+        # Of the window it was measured in, a second one of the image perhaps:
+        # it went back to the layer of the one it was opened from.
+        self._link_graph_window(window, display)
         self._refresh_xps_trace_marker(display, window)
         self.update_xps_profile_comparison(window)
-        self._set_1d_operations_target(window)
+        self._profile_drawn(window)
         if bring_to_front:
             self._show_graph_linked_window(window, display)
         elif not window.isVisible():
