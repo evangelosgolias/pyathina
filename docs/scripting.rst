@@ -12,7 +12,8 @@ you can use by name, and assignments are stored in the experiment.
 The switch at the top of the window chooses how the line is read:
 
 **Python** (the default)
-   Real Python syntax, with waves available by name.
+   Real Python with the waves available by name: in IPython where it is
+   installed (:ref:`ipython-console`), else on a plain command line.
 
 **Igor Pro emulation**
    Igor Pro's command line: wave assignments with ``p q r`` and ``x y z``,
@@ -21,6 +22,18 @@ The switch at the top of the window chooses how the line is read:
 
 The choice is remembered. Waves, variables and the command history stay when
 you switch.
+
+**Tab** completes what you began, in both modes: as far as all suggestions
+agree, then each further Tab puts the next one there, in a circle. **Shift+Tab**
+goes back, **Esc** gives back what you typed, and any other key goes on from the
+suggestion that stands there. It knows the waves, data folders (``cd("ra``,
+``root:raw:w``), commands, functions and variables, in Python also what belongs
+to a wave or a module (``w1.me``, ``np.lin``).
+
+The text above the console **helps with the command you are typing**: what it
+takes, and what it does (``Smooth(``, ``np.percentile(``, ``Make/``), also while
+you go through suggestions; for a wave its size, type and axes. While no command
+is typed it says what the console is for.
 
 The **?** button at the top right (or **F1**) opens the guide to the current
 mode as a panel beside the command line; the window widens to make room. Its
@@ -82,6 +95,64 @@ start with ``#``.
    W("root:other:name")            # any wave by name or path
    Undo()
    Commands()                      # the command list
+
+A wave has the methods of a numpy array (``w1.reshape(3, -1)``, ``w1.ravel()``,
+``w1.sort()``), and functions of numpy, scipy or scikit-image take it as one
+(``threshold_otsu(w1)``). What differs from an array: 8- and 16-bit counts are
+worked out in double precision, and ``isinstance(w1, np.ndarray)`` is False:
+where a function insists, give it ``np.asarray(w1)``.
+
+.. _ipython-console:
+
+IPython
+~~~~~~~
+
+With IPython the Python mode is IPython's own console, inside athina::
+
+   pip install "pyathina[ipython]"
+
+Without it, the Python mode is the plain command line described above. The
+:ref:`standalone app <standalone-app>` brings IPython along from version 1.60.0
+on; an app downloaded before, which has updated itself since, has the plain
+command line until you download the app again.
+
+.. code-block:: text
+
+   In [1]: xmcd = (cp - cm) / (cp + cm)      # datasets by name, a new dataset
+   In [2]: xmcd.mean(axis=(1, 2))
+   In [3]: !mkdir results                    # commands of the shell
+   In [4]: %cd results
+   In [5]: %timeit np.fft.fft2(cp[0])        # IPython's commands
+   In [6]: import matplotlib.pyplot as plt
+      ...: plt.plot(xmcd.xr.z, xmcd.mean(axis=(1, 2)));   # over its z axis, here in the console
+   In [7]: Smooth?                           # what it is
+   In [8]: Undo()                            # takes back the last cell that changed data
+
+**Enter** at the end of what you typed runs it, **Ctrl+Enter** (Control on a Mac
+too) goes on in a new line, and **Shift+Enter** runs all lines wherever the
+cursor is.
+
+Everything of IPython is there: several lines in a cell, ``In`` and ``Out``,
+``_``, ``%run``, ``%history``, ``await``. What is athina's:
+
+* **Names.** Every array you give a name becomes a dataset in the current data
+  folder, also in a script run with ``%run``; names that begin with ``_`` stay
+  variables (``_tmp = np.asarray(w1)`` is a plain numpy array). A script that uses
+  your datasets or athina's commands by name needs ``%run -i script.py``. A cell
+  or a script is one step for ``Undo()``.
+* **Two kinds of folders.** ``ls()``, ``cd("raw")`` and ``pwd()`` are about the
+  data folders of the experiment, ``%ls``, ``%cd``, ``%pwd`` and ``!ls`` about the
+  disk. ``mkdir raw`` makes a folder on the disk, ``NewDataFolder("raw")`` one in
+  the experiment.
+* **A dataset's name is never a command.** ``cp - cm`` subtracts two images; the
+  commands that copy, move or remove files need their ``!`` or ``%`` (``!cp a b``).
+* **A shell command gets no keyboard.** One that takes longer runs beside a window
+  with **Cancel**, which ends it with all it started. ``input()`` cannot be
+  answered.
+* A long calculation in Python itself stops athina until it is done.
+* ``Out`` keeps no results larger than 32 MB, but for the last (``_``).
+* ``exit`` closes the console, not athina. Your own IPython profile is not read;
+  the console keeps a history of its own (↑, ``%history -g``).
 
 Igor Pro emulation
 ~~~~~~~~~~~~~~~~~~
@@ -477,6 +548,13 @@ Jupyter kernel
    Jupyter kernel** ends it, after the command it is running, if any; it can be
    started again. athina asks before quitting while a cell is running, and
    before another experiment opens: the cell goes on with that one.
+
+   The datasets of the current data folder and the console's commands are there
+   by name (``w1.mean()``, ``Smooth(w1, 5)``, ``ls()``), each wave as a copy.
+   What a notebook assigns or changes (``w1[0] = 0``) stays its own:
+   ``session.add(b, name="b")`` makes a dataset of it. The commands work on
+   the experiment, as in the console: ``KillWaves(w1)`` removes the dataset, and
+   ``Undo()`` in the notebook brings it back.
 
 Command-line interface
    Creates, imports, lists, inspects, and processes file-backed experiments

@@ -150,7 +150,7 @@ class PythonConsoleTests(_ConsoleCase):
         self.assertIn("NameError", self.run_lines("I"))
         self.assertIn("I-  (as I__2) ", self.run_lines("ls()"))
         self.run_lines("Undo()")
-        self.assertEqual(self.console._find_wave("I").item_id, first.item_id)
+        self.assertEqual(self.console.find_wave("I").item_id, first.item_id)
         # A renamed one leaves its alias to nobody.
         self.experiment.rename_item(first.item_id, "sum")
         self.experiment.add_stack(ImageStack(np.zeros((1, 2, 2)), name="I*"))
@@ -160,9 +160,9 @@ class PythonConsoleTests(_ConsoleCase):
         self.assertIn("I*  (as I__3) ", listed)
         # Another wave called as the alias is that name's; also in ls.
         self.experiment.rename_item(first.item_id, "I__2")
-        self.assertEqual(self.console._find_wave("I__2").item_id, first.item_id)
+        self.assertEqual(self.console.find_wave("I__2").item_id, first.item_id)
         self.assertIn("I-  (as I__4) ", self.run_lines("ls()"))
-        self.assertEqual(self.console._find_wave("I__4").item_id, second.item_id)
+        self.assertEqual(self.console.find_wave("I__4").item_id, second.item_id)
         # A name of its own comes before a number: "I  _5" keeps I__5.
         self.experiment.add_stack(ImageStack(np.zeros((1, 2, 2)), name="I/"))
         self.experiment.add_stack(ImageStack(np.zeros((1, 2, 2)), name="I  _5"))

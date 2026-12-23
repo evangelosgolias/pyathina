@@ -23,8 +23,9 @@ attributes that code signing refuses, and would upload the whole app.
 
 1. A build environment with Briefcase (``<work>/venv``).
 2. A wheel of athina from this repository (``<work>/wheel``). Its
-   requirements come at the versions in ``constraints.txt``: those athina's
-   tests run with (``pin_requirements.py`` writes it).
+   requirements, and IPython for its console, come at the versions in
+   ``constraints.txt``: those athina's tests run with (``pin_requirements.py``
+   writes it).
 3. ``briefcase create``, ``build`` and ``package`` in ``<work>/project`` (a
    copy of this folder's Briefcase project): the app in
    ``<work>/project/build/athina/…`` and what to hand out in
@@ -110,6 +111,14 @@ def linux_requires(vendor_base: str = "debian") -> list[str]:
     app = settings["tool"]["briefcase"]["app"]["athina"]
     system = app.get("linux", {}).get("system", {})
     return list(system.get(vendor_base, {}).get("system_runtime_requires", []))
+
+
+def console_requirements() -> list[str]:
+    """What the console in IPython needs: athina's extra ``ipython``."""
+    import tomllib
+
+    with open(ROOT / "pyproject.toml", "rb") as file:
+        return tomllib.load(file)["project"]["optional-dependencies"]["ipython"]
 
 
 def check_linux_python() -> None:
@@ -255,8 +264,9 @@ def main() -> int:
     overrides = [
         "-C", f"version={json.dumps(version)}",
         # The wheel as a path (Briefcase's Linux build copies local files
-        # into the package's build folder before installing them).
-        "-C", f"requires={toml_list(str(wheel), PIP)}",
+        # into the package's build folder before installing them); so the
+        # extra by the names of its packages, not as wheel[ipython].
+        "-C", f"requires={toml_list(str(wheel), PIP, *console_requirements())}",
         "-C", "requirement_installer_args=" + toml_list(
             "--constraint", str(project / "constraints.txt"), "--only-binary", ":all:",
         ),

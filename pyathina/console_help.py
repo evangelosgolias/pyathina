@@ -57,7 +57,8 @@ _IGOR_RULES = (
     Section(
         "Quick start",
         "Igor Pro's command line: one line, commands separated by ;, "
-        "// starts a comment. Names ignore case. Undo reverts a command line.",
+        "// starts a comment. Names ignore case. Undo reverts a command line. "
+        "Tab completes a name, and again goes through the suggestions.",
         rules=(
             Rule("Make/O/N=(100,100) img = x + 10*y", "a new wave; the right side runs for every point"),
             Rule("img[0][] = q", "row 0, every column: p q r are the point's row, column, layer"),
@@ -302,7 +303,7 @@ _IGOR_OPERATIONS = (
         entries=(
             Entry("Undo", "Undo", "revert the last command line (up to 10)"),
             Entry("ls", "ls", "waves and folders here, with sizes and aliases"),
-            Entry("Commands", "Commands", "print this list"),
+            Entry("Commands", "Commands", "print every command with what it takes"),
             Entry("Bin", "Bin wave, x [, y, z]", "bin by integer factors (y defaults to x)"),
             Entry("Crop", "Crop wave, x, y, width, height", "keep a rectangle (pixels)"),
             Entry("Average", "Average wave", "the mean of all layers"),
@@ -419,7 +420,8 @@ _PYTHON_SECTIONS = (
     Section(
         "Quick start",
         "Real Python. Datasets in the current data folder are variables; "
-        "assigning to them changes the experiment. # starts a comment.",
+        "assigning to them changes the experiment. # starts a comment. Tab "
+        "completes a name, and again goes through the suggestions.",
         rules=(
             Rule("xmcd = (cp - cm) / (cp + cm)", "a new wave from waves in the current folder"),
             Rule("w1 *= 2", "changes w1 (Undo() reverts)"),
@@ -427,6 +429,20 @@ _PYTHON_SECTIONS = (
             Rule("w2 = Smooth(w1, 5)", "commands return a new wave"),
             Rule("W('source [bin]')", "a name that is not Python (or its alias source_bin)"),
             Rule("_tmp = w1 * 0", "names starting with _ are not stored"),
+        ),
+        runnable=True,
+    ),
+    Section(
+        "IPython",
+        "Where IPython is installed (pip install \"pyathina[ipython]\"). % and ! "
+        "are about the disk; ls(), cd(\"raw\") and pwd() are about data folders.",
+        rules=(
+            Rule("!mkdir results", "a command of the shell"),
+            Rule("files = !ls *.h5", "what it prints, as a list"),
+            Rule("%cd ~/data", "the folder on the disk that ! and open() work in"),
+            Rule("%run -i script.py", "a script: its arrays become datasets (-i: it knows yours by name)"),
+            Rule("%timeit np.sin(w1)", "how long a line takes"),
+            Rule("Smooth?", "what it is"),
         ),
         runnable=True,
     ),
@@ -467,7 +483,7 @@ _PYTHON_SECTIONS = (
             Entry("pwd", "pwd()", "the same as GetDataFolder()"),
             Entry("NewDataFolder", 'NewDataFolder("name")', "a new folder in the current folder"),
             Entry("Undo", "Undo()", "revert the last command (up to 10)"),
-            Entry("Commands", "Commands()", "print this list"),
+            Entry("Commands", "Commands()", "print every command with what it takes"),
             Entry("Print", "Print(…)", "print values"),
         ),
     ),

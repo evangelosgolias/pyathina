@@ -45,6 +45,12 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+# The Python mode of the console in the real IPython.
+ipython = [
+    "ipython>=8.18",
+    "ipykernel>=6.29",
+    "qtconsole>=5.5",
+]
 jupyter = [
     "ipykernel",
     "jupyter-client",

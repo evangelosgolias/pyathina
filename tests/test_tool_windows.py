@@ -37,6 +37,11 @@ class FakeWindow(QWidget):
         self.close_count += 1
         return super().close()
 
+    def shut_down(self) -> None:  # the console's: IPython's threads
+        pass
+
+    close_series = close_set_results = shut_down  # the angle histogram's, the sum rules'
+
 
 def _window_attributes(window) -> list[str]:
     return sorted(
@@ -195,7 +200,6 @@ class ToolWindowTests(MainWindowTestCase):
             open_window()
         windows = [
             *main._tool_windows_for_item(item_id),
-            *main.fft_filter_windows,
             main.metadata_windows[item_id],
         ]
         self.assertEqual(len(windows), 7)

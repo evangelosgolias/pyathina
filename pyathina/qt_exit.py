@@ -24,9 +24,11 @@ import atexit
 import gc
 import weakref
 
+from PyQt6 import sip
 from PyQt6.QtCore import QCoreApplication, QObject
 
 _filters: weakref.WeakSet[QObject] = weakref.WeakSet()
+_widgets: weakref.WeakSet[QObject] = weakref.WeakSet()
 _registered = False
 
 
@@ -45,6 +47,15 @@ def install_application_event_filter(
     _filters.add(handler)
     register_shutdown()
     return True
+
+
+def delete_before_exit(widget: QObject) -> None:
+    """Delete ``widget``, if it is still there, before PyQt's clean-up: one of
+    another package that filters events in Python (IPython's console: "Bus
+    error" as Python ended with it open). ``shut_down``, if it has one, is
+    called first."""
+    _widgets.add(widget)
+    register_shutdown()
 
 
 def register_shutdown() -> None:
@@ -67,4 +78,12 @@ def shutdown() -> None:
             except RuntimeError:  # its C++ object is already gone
                 pass
     _filters.clear()
+    for widget in list(_widgets):
+        try:
+            if not sip.isdeleted(widget):
+                getattr(widget, "shut_down", lambda: None)()
+                sip.delete(widget)
+        except Exception:  # the others still end in order
+            pass
+    _widgets.clear()
     gc.collect()

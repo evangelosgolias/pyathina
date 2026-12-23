@@ -7,7 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import inspect
 from pathlib import Path
-from threading import RLock
+from threading import RLock, get_ident
 from typing import Any
 
 import numpy as np
@@ -265,6 +265,9 @@ class PyAthinaSession:
         self.complex_view_requested: (
             Callable[[ExperimentItem | None, str, str], int] | None
         ) = None
+        # By thread, while a command of a console runs there: the datasets
+        # add() has made since, which its Undo() takes back.
+        self.made: dict[int, list[str]] = {}
         self._lock = RLock()
         # Backups removed with their dataset, to come back with it.
         self._removed_backups: dict[str, ExperimentItem] = {}
@@ -381,6 +384,7 @@ class PyAthinaSession:
                     kind=kind,
                     parent_id=parent_id,
                 )
+                self.made.get(get_ident(), []).append(item.item_id)
                 self._notify_changed(item)
                 return item
             stack = self._as_stack(data, name=name)
@@ -397,6 +401,7 @@ class PyAthinaSession:
                 kind=kind,
                 parent_id=parent_id,
             )
+        self.made.get(get_ident(), []).append(item.item_id)
         self._notify_changed(item)
         return item
 

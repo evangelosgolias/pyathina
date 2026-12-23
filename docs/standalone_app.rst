@@ -12,7 +12,8 @@ Install the app
 ---------------
 
 The app comes with the versions of athina's requirements (Qt, NumPy, SciPy…)
-that athina's tests ran with. It shares its preferences, recent files and
+that athina's tests ran with, and with IPython for the console
+(:ref:`ipython-console`). It shares its preferences, recent files and
 autosave copies with athina installed with pip.
 
 Download it from `athina's newest release on GitHub

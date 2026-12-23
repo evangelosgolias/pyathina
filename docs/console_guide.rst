@@ -15,7 +15,7 @@ Python
 Quick start
 ~~~~~~~~~~~
 
-Real Python. Datasets in the current data folder are variables; assigning to them changes the experiment. # starts a comment.
+Real Python. Datasets in the current data folder are variables; assigning to them changes the experiment. # starts a comment. Tab completes a name, and again goes through the suggestions.
 
 .. list-table::
    :widths: 45 55
@@ -32,6 +32,27 @@ Real Python. Datasets in the current data folder are variables; assigning to the
      - a name that is not Python (or its alias source\_bin)
    * - ``_tmp = w1 * 0``
      - names starting with \_ are not stored
+
+IPython
+~~~~~~~
+
+Where IPython is installed (pip install "pyathina[ipython]"). % and ! are about the disk; ls(), cd("raw") and pwd() are about data folders.
+
+.. list-table::
+   :widths: 45 55
+
+   * - ``!mkdir results``
+     - a command of the shell
+   * - ``files = !ls *.h5``
+     - what it prints, as a list
+   * - ``%cd ~/data``
+     - the folder on the disk that ! and open() work in
+   * - ``%run -i script.py``
+     - a script: its arrays become datasets (-i: it knows yours by name)
+   * - ``%timeit np.sin(w1)``
+     - how long a line takes
+   * - ``Smooth?``
+     - what it is
 
 Wave commands
 ~~~~~~~~~~~~~
@@ -97,7 +118,7 @@ Waves and folders
    * - ``Undo()``
      - revert the last command (up to 10)
    * - ``Commands()``
-     - print this list
+     - print every command with what it takes
    * - ``Print(…)``
      - print values
 
@@ -139,7 +160,7 @@ Igor Pro emulation
 Quick start
 ~~~~~~~~~~~
 
-Igor Pro's command line: one line, commands separated by ;, // starts a comment. Names ignore case. Undo reverts a command line.
+Igor Pro's command line: one line, commands separated by ;, // starts a comment. Names ignore case. Undo reverts a command line. Tab completes a name, and again goes through the suggestions.
 
 .. list-table::
    :widths: 45 55
@@ -448,7 +469,7 @@ Command syntax changes the wave; call syntax makes a new one: Bin w1, 2 or w2 = 
    * - ``ls``
      - waves and folders here, with sizes and aliases
    * - ``Commands``
-     - print this list
+     - print every command with what it takes
    * - ``Bin wave, x [, y, z]``
      - bin by integer factors (y defaults to x)
    * - ``Crop wave, x, y, width, height``

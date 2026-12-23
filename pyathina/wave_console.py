@@ -25,12 +25,14 @@ from __future__ import annotations
 import builtins
 import code
 import functools
+import io
 import keyword
 import re
 import sys
 from collections.abc import Callable, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
+from threading import get_ident
 from typing import Any
 
 import numpy as np
@@ -197,6 +199,16 @@ _SELECTIONS = {"isel", "sel", "sortby", "head", "tail", "thin", "drop_isel", "dr
 _LAYER_NUMBER = "pyathina_layer_number"
 
 
+def _same_values(one: np.ndarray, other: np.ndarray) -> bool:
+    """Whether two arrays of one shape are equal, NaN where NaN is. Bit by bit
+    first: most waves of a line were only read, and of 500 MB that takes a
+    tenth of the time."""
+    bits = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}.get(one.dtype.itemsize)
+    if one.dtype == other.dtype and bits is not None and np.array_equal(one.view(bits), other.view(bits)):
+        return True
+    return bool(np.array_equal(one, other, equal_nan=True))
+
+
 def _same_axes_and_attributes(stored: xr.DataArray, changed: xr.DataArray) -> bool:
     """Whether ``changed`` has the axes, coordinates and attributes of
     ``stored`` (axes or units set through w.xr were dropped)."""
@@ -236,6 +248,34 @@ def _wrap(value, name: str = ""):
     if isinstance(value, np.ndarray) and value.ndim == 0:
         return value.item()
     return value
+
+
+class _Count(int):
+    """The least or largest count of an image: Python's whole number, exact
+    however large (as numpy's, max() ** 5 of 16-bit counts wrapped around),
+    with what scikit-image asks of numpy's (``image.max().astype(float)``)."""
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(np.int64(self), name)
+
+
+def _axis_numbers(axis) -> bool:
+    """Whether ``axis`` is numpy's: a number, or numbers. (Axes have names.)"""
+    axes = axis if isinstance(axis, tuple) else (axis,)
+    return bool(axes) and all(isinstance(one, (int, np.integer)) for one in axes)
+
+
+# xarray's methods that take the axis first, as numpy's of the same name.
+_BY_AXIS = {"var", "prod", "any", "all", "squeeze"}
+# Methods of numpy's arrays that would change the values behind a wave's back.
+_NOT_FOR_WAVES = {"resize", "setfield", "setflags"}
+
+
+@functools.cache
+def _public(kind: type) -> tuple[str, ...]:
+    return tuple(name for name in dir(kind) if not name.startswith("_"))
 
 
 class Wave(NDArrayOperatorsMixin):
@@ -374,7 +414,8 @@ class Wave(NDArrayOperatorsMixin):
         if wave is not None:
             wave._follow()
             if not np.may_share_memory(self._da.values, wave._da.values):
-                part = wave[self._part[1]]
+                taken = self._part[1]
+                part = taken(wave) if callable(taken) else wave[taken]
                 self._da, self._layers, self._widths = part._da, part._layers, part._widths
 
     def _change(self, result: np.ndarray) -> None:
@@ -386,13 +427,27 @@ class Wave(NDArrayOperatorsMixin):
             self._set_values(result)
             self._part = None
             return
+        self._make_room(result.dtype)
+        self._da.values[...] = result
+
+    def _make_room(self, dtype) -> None:
+        """The wave these are part of can be written to, and takes values of
+        ``dtype``: whole numbers become double."""
+        wave = self._whole()
         if not wave._da.values.flags.writeable:
             wave._da = wave._da.copy(deep=True)
-        dtype = wave._da.dtype
-        if np.issubdtype(dtype, np.integer) and np.result_type(dtype, result.dtype) != dtype:
+        own = wave._da.dtype
+        if np.issubdtype(own, np.integer) and np.result_type(own, dtype) != own:
             wave._da = wave._da.astype(np.float64)
         self._follow()
-        self._da.values[...] = result
+
+    def _seen(self, part, again):
+        """``part``, what a method (``again``) made of this wave: where numpy
+        gives a view (reshape, ravel, swapaxes) a change of it in place is one
+        of this wave, also of whole numbers, which become double."""
+        if isinstance(part, Wave) and np.may_share_memory(part._da.values, self._da.values):
+            part._part = (self, again, self._values)
+        return part
 
     def _set_values(self, values) -> None:
         self._values = object()
@@ -495,6 +550,10 @@ class Wave(NDArrayOperatorsMixin):
 
     def __setitem__(self, key, value) -> None:
         value = _unwrap(value)
+        if self._part and callable(self._part[1]) and self._taken_from() is not None:
+            self._make_room(np.asarray(value).dtype)
+            self._da.values[_index(key, self._da.shape)] = value
+            return
         if self._part and (
             not self._da.values.flags.writeable
             or (
@@ -535,7 +594,27 @@ class Wave(NDArrayOperatorsMixin):
     def _reduce(self, operation, dim=None, *, axis=None, dtype=None, out=None, keepdims=False, **kwargs):
         if keepdims:
             kwargs["keepdims"] = True
-        return self._result_of(getattr(self._da, operation)(dim=dim, axis=axis, **kwargs))
+        if axis is None and _axis_numbers(dim):
+            dim, axis = None, dim  # w.mean(0), as in numpy
+        some = {key: _unwrap(kwargs.pop(key)) for key in ("where", "initial") if key in kwargs}
+        found = getattr(self._da, operation)(dim=dim, axis=axis, **kwargs)
+        if some:  # numpy's own; NaN counts for nothing here too
+            if dim is not None:
+                axis = self._da.get_axis_num(dim)
+            function = getattr(np, f"nan{operation}" if self._da.dtype.kind in "fc" else operation)
+            found = found.copy(data=function(self._da.values, axis=axis, **kwargs, **some))
+        if out is not None:  # (it stayed as it was, without a word)
+            found, taker = np.asarray(found), np.asarray(out)
+            whole = found.dtype.kind in "iub" and taker.dtype.kind in "iu"
+            if taker.shape != found.shape or not (
+                isinstance(out, Wave) or whole or np.can_cast(found.dtype, taker.dtype, "same_kind")
+            ):  # numpy refuses these: it was repeated, or cut to whole numbers
+                raise ValueError(
+                    f"out= is {taker.dtype} of the size {taker.shape}: the result is {found.dtype} of the size {found.shape}"
+                )
+            out[...] = found
+            return out
+        return self._result_of(found)
 
     def _result_of(self, value):
         """_wrap of what xarray made of this wave."""
@@ -551,24 +630,140 @@ class Wave(NDArrayOperatorsMixin):
         return self._reduce("sum", dim, **kwargs)
 
     def min(self, dim=None, **kwargs):
-        return self._reduce("min", dim, **kwargs)
+        return self._count(self._reduce("min", dim, **kwargs))
 
     def max(self, dim=None, **kwargs):
-        return self._reduce("max", dim, **kwargs)
+        return self._count(self._reduce("max", dim, **kwargs))
+
+    @staticmethod
+    def _count(value):
+        """The least and the largest count of an image (see _Count)."""
+        return _Count(value) if type(value) is int and abs(value) < 2**63 else value
 
     def std(self, dim=None, **kwargs):
         return self._reduce("std", dim, **kwargs)
 
     def median(self, dim=None, **kwargs):
+        """The median of all points, or along an axis (by its name, or axis=0)."""
         return self._reduce("median", dim, **kwargs)
+
+    # what xarray does in another way than numpy --------------------------------
+    def argmax(self, axis=None, **kwargs):
+        return self._as_numpy("argmax", axis, **kwargs)
+
+    def argmin(self, axis=None, **kwargs):
+        return self._as_numpy("argmin", axis, **kwargs)
+
+    def argsort(self, axis=-1, **kwargs):
+        return self._as_numpy("argsort", axis, **kwargs)
+
+    def cumsum(self, axis=None, **kwargs):
+        return self._as_numpy("cumsum", axis, **kwargs)
+
+    def cumprod(self, axis=None, **kwargs):
+        return self._as_numpy("cumprod", axis, **kwargs)
+
+    def _as_numpy(self, name: str, axis, **kwargs):
+        """numpy's method: xarray adds up along every axis where numpy counts
+        through all points in a row, and warns of its argmax. By the name of an
+        axis (``cumsum("z")``, ``dim="z"``) it is xarray's."""
+        if isinstance(axis, str) or "dim" in kwargs:
+            dim = kwargs.pop("dim", axis)
+            return self._result_of(getattr(self._da, name)(dim, **kwargs))
+        if isinstance(axis, tuple):  # along several axes, which numpy cannot
+            return self._result_of(getattr(self._da, name)(axis=axis, **kwargs))
+        values = self._da.values
+        if name in ("cumsum", "cumprod") and values.dtype.kind in "iub" and "dtype" not in kwargs:
+            values = values.astype(np.float64)  # as all arithmetic of waves
+        # NaN (the border a drift correction leaves) counts for nothing, as in
+        # max() and sum(): numpy's argmax gave the place of the first NaN.
+        skipping = name != "argsort" and values.dtype.kind in "fc" and bool(np.isnan(values).any())
+        method = functools.partial(getattr(np, f"nan{name}"), values) if skipping else getattr(values, name)
+        result = method(axis=axis, **{key: value for key, value in kwargs.items() if value is not None})
+        if np.ndim(result) == 0:
+            return result.item() if hasattr(result, "item") else result
+        if name.startswith("arg") and axis is not None and np.shape(result) != self.shape:
+            return self._along(result, axis)  # the layer of the maximum: an image with this one's scale
+        return self._like([self], result)
+
+    def _along(self, result: np.ndarray, axis: int) -> "Wave":
+        """``result`` of a method along ``axis``, on the other axes."""
+        place = axis % self.ndim
+        others = self._da.isel({self._da.dims[place]: 0 if result.ndim < self.ndim else slice(0, 1)}, drop=True)
+        return self._result_of(others.copy(deep=False, data=result))
+
+    def dot(self, other, **kwargs):
+        if isinstance(other, xr.DataArray):  # by the names of the axes: xarray's
+            return self._result_of(self._da.dot(other, **kwargs))
+        return _wrap(np.dot(self._da.values, np.asarray(_unwrap(other)), **kwargs))
+
+    def transpose(self, *axes, **kwargs):
+        """Axes by number, as in numpy, or by name."""
+        if len(axes) == 1 and (axes[0] is None or isinstance(axes[0], (tuple, list))):
+            axes = tuple(axes[0] or ())
+        if axes and all(isinstance(axis, (int, np.integer)) for axis in axes):
+            axes = tuple(self._da.dims[axis] for axis in axes)
+        turned = self._result_of(self._da.transpose(*axes, **kwargs))
+        return self._seen(turned, lambda wave: wave.transpose(*axes, **kwargs))
+
+    @property
+    def T(self):  # noqa: N802 (numpy's name)
+        return self.transpose()
+
+    def swapaxes(self, axis1, axis2):
+        order = list(range(self.ndim))
+        order[axis1], order[axis2] = order[axis2], order[axis1]
+        return self.transpose(order)
+
+    # in place: the wave itself changes, a part (w[0].sort()) in its wave
+    def sort(self, axis=-1, **kwargs) -> None:
+        self[...] = np.sort(self._da.values, axis=axis, **kwargs)
+
+    def partition(self, kth, axis=-1, **kwargs) -> None:
+        self[...] = np.partition(self._da.values, kth, axis=axis, **kwargs)
+
+    def fill(self, value) -> None:
+        self[...] = value
+
+    def put(self, indices, values, mode="raise") -> None:
+        changed = np.array(self._da.values, dtype=np.result_type(self.dtype, np.asarray(_unwrap(values))))
+        changed.put(_unwrap(indices), _unwrap(values), mode=mode)
+        self[...] = changed
+
+    def _of_numpy(self, name: str):
+        """What numpy's arrays have and xarray's do not (reshape, flatten,
+        take…): numpy's own. An array it gives is a wave without axes, since
+        its points may be at other places, and counts in double as any wave."""
+        attribute = getattr(self._da.values, name)
+        if not callable(attribute):
+            return attribute
+
+        def call(*args, **kwargs):
+            result = attribute(*_unwrap(args), **{key: _unwrap(value) for key, value in kwargs.items()})
+            if isinstance(result, np.ndarray) and result.ndim and result.dtype.kind in "biufc":
+                return self._seen(Wave(xr.DataArray(result)), lambda wave: getattr(wave, name)(*args, **kwargs))
+            return result
+
+        call.__doc__ = getattr(attribute, "__doc__", None)
+        return call
+
+    def __dir__(self):
+        return sorted({*super().__dir__(), *_public(np.ndarray), *_public(xr.DataArray)} - _NOT_FOR_WAVES)
 
     def __getattr__(self, name: str):
         if name.startswith("_"):
             raise AttributeError(name)
-        attribute = getattr(self._da, name)
+        try:
+            attribute = getattr(self._da, name)
+        except AttributeError:
+            if name in _NOT_FOR_WAVES or not hasattr(np.ndarray, name):
+                raise AttributeError(f"a wave has no {name!r}") from None
+            return self._of_numpy(name)
         if callable(attribute):
 
             def call(*args, **kwargs):
+                if name in _BY_AXIS and len(args) == 1 and _axis_numbers(args[0]):
+                    args, kwargs = (), {"axis": args[0], **kwargs}  # w.any(0), as in numpy
                 if name in _SELECTIONS and "z" in self._da.dims:
                     return self._selected(name, *_unwrap(args), **kwargs)
                 return self._result_of(attribute(*_unwrap(args), **kwargs))
@@ -661,15 +856,80 @@ class WaveNamespace(dict):
             return
         super().__setitem__(key, value)
 
+    def update(self, *args, **kwargs) -> None:
+        """Arrays are stored as if typed (IPython's %run gives the names of a
+        script like this); the rest are variables, whatever a wave is called."""
+        for key, value in dict(*args, **kwargs).items():
+            if isinstance(value, (Wave, np.ndarray, xr.DataArray)):
+                self[key] = value
+            else:
+                super().__setitem__(key, value)
+
     def __delitem__(self, key) -> None:
         if dict.__contains__(self, key):
             super().__delitem__(key)
             return
-        if self._console._find_wave(key) is not None:
+        if self._console.find_wave(key) is not None:
             # Printed: Python would make "name 'w' is not defined" of any error.
             self._console.write(f"'{key}' is a wave; use KillWaves({key}) to remove it.\n")
             return
         raise KeyError(key)
+
+
+class WavesByName(dict):
+    """The names of a notebook (athina's Jupyter kernel): the datasets of the
+    current data folder, a copy of each, and the console's commands are there
+    by name, but what the notebook assigns stays its own. (``session.add``
+    makes a dataset.)"""
+
+    def __init__(self, console: "WaveConsole") -> None:
+        super().__init__()
+        self._console = console
+        self._read: dict[str, tuple[Wave, xr.DataArray]] = {}  # in this cell, and what it was then
+
+    def __missing__(self, key):
+        # A dataset "Sum" or the command Print is not sum() or print(), and
+        # the search for one took longer than the function itself.
+        value = _NOT_FOUND if not isinstance(key, str) or hasattr(builtins, key) else self._console._lookup(key)
+        if value is _NOT_FOUND:
+            raise KeyError(key)
+        if isinstance(value, Wave) and self._read.get(key, (None,))[0] is not value:
+            self._read[key] = value, self._console.as_read(value)
+        return value
+
+    def end_cell(self) -> None:
+        """A wave the cell changed in place (``w1[0] = 0``) is the notebook's
+        own from now on, as one it assigned: the next cell read the dataset
+        anew, and the change was gone without a word."""
+        read, self._read = self._read, {}
+        for name, (wave, before) in read.items():
+            if name in self:
+                continue
+            values = np.asarray(before.values)
+            same = np.may_share_memory(wave.values, values) or (
+                wave.shape == values.shape and _same_values(values, wave.values)
+            )
+            if not same or not _same_axes_and_attributes(before, wave._da):
+                dict.__setitem__(self, name, wave)
+        self._console.end_cell()
+
+
+class _Told:
+    """``ls`` and ``pwd`` tell what they are asked also without parentheses,
+    as in a shell (Python showed ``<function WaveList at 0x…>``)."""
+
+    def __init__(self, function) -> None:
+        functools.update_wrapper(self, function)
+        self._function = function
+
+    def __call__(self):
+        return self._function()
+
+    def __repr__(self) -> str:
+        said = io.StringIO()
+        with redirect_stdout(said):
+            answer = self._function()
+        return said.getvalue().rstrip() if answer is None else str(answer)
 
 
 _NOT_FOUND = object()
@@ -702,8 +962,10 @@ class WaveConsole(code.InteractiveConsole):
         self.mode = "python"
         self._igor = None  # IgorRuntime, made when first needed
         self._cache: dict[str, Wave] = {}
+        self._read_from: dict[str, xr.DataArray] = {}  # what those of _cache are copies of
         self._accessed: list[str] = []
         self._transaction: list[tuple] = []
+        self._cells_of = session.experiment  # (of a notebook, see end_cell)
         self._running = False  # a command, which has its own undo step only at its end
         self._undo_stack: list[list[tuple]] = []
         # What each wave looked like when the console last left it, and how
@@ -722,17 +984,26 @@ class WaveConsole(code.InteractiveConsole):
         dict.__setitem__(namespace, "__builtins__", builtins)
         dict.__setitem__(namespace, "__name__", "__console__")
         super().__init__(namespace)
+        self._extra = dict(extra or {})
+        self.install_names()
+        self.set_mode(mode)
+
+    def install_names(self) -> None:
+        """The commands and what else is there from the start."""
         self._install_helpers()
         for key, value in {
-            "session": session,
-            "data": session.datasets,
+            "session": self.session,
+            "data": self.session.datasets,
             "np": np,
             "xr": xr,
             "Wave": Wave,
-            **(extra or {}),
+            **self._extra,
         }.items():
-            dict.__setitem__(namespace, key, value)
-        self.set_mode(mode)
+            dict.__setitem__(self.locals, key, value)
+
+    def command_names(self) -> list[str]:
+        """The names :meth:`install_names` gives."""
+        return [*self._helper_names, "session", "data", "np", "xr", "Wave", "help", "input", *self._extra]
 
     # ----------------------------------------------------------------- modes
     def set_mode(self, mode: str) -> None:
@@ -771,6 +1042,39 @@ class WaveConsole(code.InteractiveConsole):
         with self._command():
             self.igor.execute_line(line)
 
+    def forget_read(self) -> None:
+        """The next time a wave is read, it is as it is then."""
+        self._cache.clear()
+        self._read_from.clear()
+        self._accessed = []
+
+    def line_done(self) -> None:
+        """A line of a command of several lines is done (a statement of a
+        cell): what it changed is stored, and the next one reads the waves
+        anew, as when they are typed one after the other. (``w1[0] = 0`` and
+        then ``session.save()`` saved w1 as it was; ``_bg = w1[0]`` and then
+        ``_bg /= 2`` changed w1.)"""
+        if not self._running:
+            return
+        self._commit_changed_waves()
+        for wave in self._cache.values():
+            wave._done = True
+        self.forget_read()
+
+    @contextmanager
+    def command(self, text: str):
+        """A command that runs elsewhere (a cell of IPython) with the names of
+        this console: what it changes is stored as it ends, one undo step."""
+        self._command_text = text
+        failed = None
+        with self._command(), xr.set_options(keep_attrs=True):
+            try:
+                yield
+            except Exception as exc:  # not of the user's cell: IPython shows those
+                failed = exc
+        if failed is not None:
+            raise failed
+
     def runsource(self, source, filename="<console>", symbol="single"):
         # History and provenance keep the line as typed.
         self._command_text = source
@@ -803,6 +1107,7 @@ class WaveConsole(code.InteractiveConsole):
         self._cache.clear()
         self._accessed = []
         self._transaction = []
+        self.session.made[get_ident()] = []
         self._running = True
         try:
             yield
@@ -813,15 +1118,46 @@ class WaveConsole(code.InteractiveConsole):
                 self._commit_changed_waves()
             except Exception:
                 self.showtraceback()
-            if self._transaction:
-                self._undo_stack.append(self._transaction)
-                self._limit_undo()
-                self._remember_waves(self._transaction)
-            self._transaction = []
+            finally:  # (athina does not end while a command runs)
+                self._running = False
+            self._end_step()
+            self.session.made.pop(get_ident(), None)
             for wave in self._cache.values():
                 wave._done = True
             self._cache.clear()
-            self._running = False
+            self._read_from.clear()
+
+    def _end_step(self) -> None:
+        """What was changed until now is one step for Undo."""
+        self._record_made()
+        if self._transaction:
+            self._undo_stack.append(self._transaction)
+            self._limit_undo()
+            self._remember_waves(self._transaction)
+        self._transaction = []
+
+    def _record_made(self) -> None:
+        """What session.add and session.apply have made belongs to the step
+        too: Undo() took back the command before them instead."""
+        made = self.session.made.get(get_ident())
+        if made:
+            known = {entry[1] for entry in self._transaction if entry[0] == "add"}
+            self._transaction += [
+                ("add", item_id) for item_id in made
+                if item_id not in known and self.experiment.get(item_id) is not None
+            ]
+            made.clear()
+
+    def end_cell(self) -> None:
+        """A cell of a notebook, whose commands act at once, has ended: they
+        are one step for its Undo(), and waves are read anew. (Undo said
+        "Nothing to undo", and what KillWaves removed stayed in memory.)"""
+        if self._cells_of is not self.experiment:  # another one was opened
+            self._cells_of, self._transaction = self.experiment, []
+            self.forget_undo()
+        self._end_step()
+        self.session.made[get_ident()] = []
+        self.forget_read()
 
     def _limit_undo(self) -> None:
         """The newest steps, as many as UNDO_DEPTH and UNDO_MEMORY allow; the
@@ -843,7 +1179,7 @@ class WaveConsole(code.InteractiveConsole):
     def _current_folder_id(self) -> str:
         return self.experiment.current_folder_id
 
-    def _find_wave(self, name: str, folder_id: str | None = None) -> ExperimentItem | None:
+    def find_wave(self, name: str, folder_id: str | None = None) -> ExperimentItem | None:
         folder = folder_id or self._current_folder_id()
         key = composed(name).casefold()
         items = self.experiment.items(folder)
@@ -898,6 +1234,7 @@ class WaveConsole(code.InteractiveConsole):
         if cached is not None:
             return cached
         data = item.full_stack.data_array if item.full_stack is not None else item.profile
+        self._read_from[item.item_id] = data
         if np.asarray(data.values).flags.writeable:
             data = data.copy(deep=True)
         else:
@@ -911,8 +1248,15 @@ class WaveConsole(code.InteractiveConsole):
             self._accessed.append(item.item_id)
         return wave
 
+    def as_read(self, wave: Wave) -> xr.DataArray:
+        """What ``wave`` was as it was read. (athina has other values by now
+        when it changed the dataset meanwhile, in its own thread.)"""
+        data = self._read_from[wave.item_id].copy(deep=False)
+        data.attrs = deepcopy(dict(data.attrs))
+        return data
+
     def _lookup(self, key: str):
-        item = self._find_wave(key)
+        item = self.find_wave(key)
         if item is not None:
             return self._wave_for(item)
         helper = self._helpers.get(str(key).casefold())
@@ -933,7 +1277,7 @@ class WaveConsole(code.InteractiveConsole):
         """Store ``key = value`` as a wave when it is one; else ``False``."""
         if key.startswith("_"):
             return False
-        item = self._find_wave(key)
+        item = self.find_wave(key)
         data = _storable(value)
         if item is not None:
             if data is None and isinstance(value, (int, float, np.number)) and not isinstance(value, bool):
@@ -1044,7 +1388,7 @@ class WaveConsole(code.InteractiveConsole):
         data = _storable(value)
         if data is None:
             raise TypeError("Only array data can be stored as a wave.")
-        existing = self._find_wave(name)
+        existing = self.find_wave(name)
         if existing is not None and existing.name.casefold() == str(name).casefold():
             self._replace(existing, data)
             item = existing
@@ -1059,8 +1403,8 @@ class WaveConsole(code.InteractiveConsole):
             if item is None:
                 continue
             stored = item.full_stack.data_array if item.full_stack is not None else item.profile
-            if stored.shape == wave.shape and np.array_equal(
-                np.asarray(stored.values), wave.values, equal_nan=True
+            if stored.shape == wave.shape and _same_values(
+                np.asarray(stored.values), wave.values
             ) and _same_axes_and_attributes(stored, wave._da):
                 continue
             self._replace(item, wave._da.copy(deep=True))
@@ -1078,7 +1422,7 @@ class WaveConsole(code.InteractiveConsole):
             )
         if isinstance(wave, ExperimentItem):
             return wave
-        item = self._find_wave(str(wave))
+        item = self.find_wave(str(wave))
         if item is not None:
             return item
         return self.session.resolve(self._path_to_reference(str(wave)))
@@ -1099,7 +1443,7 @@ class WaveConsole(code.InteractiveConsole):
     def _result(self, stack: ImageStack, wave: Wave) -> Wave:
         return Wave(stack.data_array, name=wave.name)
 
-    def _resolve_folder(self, path) -> ExperimentFolder:
+    def resolve_folder(self, path) -> ExperimentFolder:
         text = str(path).strip()
         experiment = self.experiment
         if text in ("", ":", "."):
@@ -1163,6 +1507,8 @@ class WaveConsole(code.InteractiveConsole):
 
         def Bin(wave, x=2, y=None, z=1):
             """Bin(w, x=2, y=x, z=1): bin by integer factors."""
+            if isinstance(wave, (int, np.integer)):
+                return builtins.bin(wave)  # Python's own: names ignore case
             stack = bin_stack(
                 console._stack_of(wave),
                 (int(z), int(x if y is None else y), int(x)),
@@ -1255,8 +1601,11 @@ class WaveConsole(code.InteractiveConsole):
             console.session.rename(item, str(name))
             console._transaction.append(("rename", item.item_id, old))
 
-        def Display(*waves):
+        def Display(*waves, **options):
             """Display(w1, ...): open a viewer for each wave."""
+            shown = getattr(builtins, "display", None)  # IPython's, for figures and the like
+            if shown is not None and (options or not all(isinstance(wave, (Wave, str, ExperimentItem)) for wave in waves_args(waves))):
+                return shown(*waves, **options)
             for wave in waves_args(waves):
                 console.session.display(console._item_of(wave))
 
@@ -1265,7 +1614,7 @@ class WaveConsole(code.InteractiveConsole):
             if isinstance(name, Wave):
                 return name
             text = str(name)
-            item = console._find_wave(text)  # a name may have : or / in it
+            item = console.find_wave(text)  # a name may have : or / in it
             if item is None and (":" in text or "/" in text):
                 # Folder and name split at each separator in turn: the name
                 # may hold ":" or "/" itself (scan.h5:/entry/data).
@@ -1276,10 +1625,10 @@ class WaveConsole(code.InteractiveConsole):
                     if not leaf:
                         continue
                     try:
-                        folder = console._resolve_folder(folder_text)
+                        folder = console.resolve_folder(folder_text)
                     except (KeyError, ValueError):
                         continue
-                    item = console._find_wave(leaf, folder.folder_id)
+                    item = console.find_wave(leaf, folder.folder_id)
                     if item is not None:
                         break
             if item is None:
@@ -1301,7 +1650,7 @@ class WaveConsole(code.InteractiveConsole):
 
         def SetDataFolder(path):
             """SetDataFolder("root:sub") / cd sub / cd ..: change the current folder."""
-            folder = console._resolve_folder(path)
+            folder = console.resolve_folder(path)
             console.experiment.set_current_folder(folder.folder_id)
             console.session._notify_changed(None)
             print(console.experiment.folder_path(folder.folder_id))
@@ -1320,6 +1669,12 @@ class WaveConsole(code.InteractiveConsole):
         def Undo():
             """Undo(): revert the last command that changed waves."""
             console._cache.clear()
+            console._record_made()
+            if console._transaction:  # of the lines above it in the same cell
+                begun, console._transaction = console._transaction, []
+                console._remember_waves(begun)
+                console._undo(begun)
+                return
             if not console._undo_stack:
                 print("Nothing to undo.")
                 return
@@ -1354,9 +1709,9 @@ class WaveConsole(code.InteractiveConsole):
             """numpnts(w): number of points."""
             return int(np.size(np.asarray(wave)))
 
-        def Print(*values):
+        def Print(*values, **options):
             """Print(...) / print x: print values."""
-            print(*values)
+            print(*values, **options)
 
         def per_chunk(transform):
             """4D waves: the transform runs on every chunk; the chunks are
@@ -1385,19 +1740,29 @@ class WaveConsole(code.InteractiveConsole):
                 SelectLayers, RemoveLayers, RotateAxes, Edges,
             )
         ]
+        def between(action):
+            """What changes the experiment itself is done between two actions
+            of the user (a notebook runs in a thread of its own)."""
+
+            @functools.wraps(action)
+            def run(*args, **kwargs):
+                return console.session.between_actions(lambda: action(*args, **kwargs))
+
+            return run
+
         actions = [
-            Duplicate, Make, KillWaves, Rename, Display, WaveList,
-            SetDataFolder, GetDataFolder, NewDataFolder, Undo, Commands, Print,
+            Duplicate, Make, between(KillWaves), between(Rename), Display, WaveList,
+            between(SetDataFolder), GetDataFolder, between(NewDataFolder), between(Undo), Commands, Print,
         ]
         others = [W, mean, WaveMax, WaveMin, numpnts]
         for function in [*transforms, *actions, *others]:
             self._helpers[function.__name__.casefold()] = function
             self._helper_names.add(function.__name__)
             dict.__setitem__(self.locals, function.__name__, function)
-        for short, function in (("cd", SetDataFolder), ("ls", WaveList), ("pwd", GetDataFolder)):
+        for short, function in (("cd", self._helpers["setdatafolder"]), ("ls", WaveList), ("pwd", GetDataFolder)):
             self._helpers[short] = function
             self._helper_names.add(short)
-            dict.__setitem__(self.locals, short, function)
+            dict.__setitem__(self.locals, short, function if short == "cd" else _Told(function))
 
         # Python's help() and input() read the terminal athina was started
         # from: the console froze until something was typed there.

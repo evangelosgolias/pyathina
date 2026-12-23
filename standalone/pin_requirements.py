@@ -1,4 +1,5 @@
-"""Write constraints.txt: athina's requirements, and theirs, at the versions
+"""Write constraints.txt: athina's requirements (with those of its console in
+IPython, the extra ``ipython``), and theirs, at the versions
 installed in the Python that runs this script (the one athina's tests run
 in), so that the standalone app comes with what was tested.
 
@@ -47,7 +48,8 @@ def closure(requirements: list[str]) -> dict[str, str]:
 
 def main() -> int:
     with open(ROOT / "pyproject.toml", "rb") as file:
-        pins = closure(tomllib.load(file)["project"]["dependencies"])
+        project = tomllib.load(file)["project"]
+    pins = closure(project["dependencies"] + project["optional-dependencies"]["ipython"])
     lines = [
         "# The versions of athina's requirements the standalone app comes with:",
         "# those athina's tests ran with. Written by pin_requirements.py.",

@@ -396,3 +396,55 @@ class ScriptingTests(unittest.TestCase):
                 self.assertTrue(controller.stop())
         self.assertEqual([item.name for item in experiment.items()], ["img", "first", "second"])
         self.assertEqual((sys.stdout, sys.excepthook), own)
+
+    @unittest.skipUnless(JupyterKernelController.available(), "needs ipykernel")
+    def test_a_notebook_has_the_datasets_by_name(self) -> None:
+        from jupyter_client import BlockingKernelClient
+
+        experiment = Experiment()
+        values = np.arange(24.0).reshape(2, 3, 4)
+        w1 = experiment.add_stack(ImageStack(values.copy(), name="w1"))
+        controller = JupyterKernelController(PyAthinaSession(experiment))
+        self.addCleanup(controller.stop)
+        folders = ("JUPYTER_RUNTIME_DIR", "JUPYTER_CONFIG_DIR", "JUPYTER_DATA_DIR", "IPYTHONDIR")
+
+        def cell(code: str) -> str:
+            said = []
+
+            def hear(message) -> None:
+                content = message["content"]
+                if message["msg_type"] == "stream":
+                    said.append(content["text"].strip())
+                elif message["msg_type"] == "execute_result":
+                    said.append(content["data"]["text/plain"])
+                elif message["msg_type"] == "error":
+                    said.append(content["ename"])
+
+            client.execute_interactive(code, timeout=20, output_hook=hear, stop_on_error=False)
+            return " ".join(said)
+
+        with (
+            tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory,
+            patch.dict(os.environ, {folder: directory for folder in folders}),
+        ):
+            client = BlockingKernelClient(connection_file=str(controller.start()))
+            client.load_connection_file()
+            client.start_channels()
+            try:
+                client.wait_for_ready(timeout=20)
+                self.assertEqual(cell("w1.shape"), "(2, 3, 4)")
+                self.assertEqual(cell("b = w1 * 2; float(b.max())"), "46.0")  # the notebook's own
+                self.assertEqual(cell("w1[0] = -1; float(w1.min())"), "-1.0")  # its copy
+                self.assertEqual(cell("float(w1.min())"), "-1.0")  # in the next cell too
+                self.assertEqual(cell("w2"), "NameError")
+                self.assertEqual([item.name for item in experiment.items()], ["w1"])
+                np.testing.assert_array_equal(w1.stack.data, values)
+                self.assertEqual(cell("session.add(b, name='b').name"), "'b'")
+                self.assertIn("w1", cell("ls()"))  # not the disk's ls
+                experiment.add_stack(ImageStack(np.ones((1, 2, 2)), name="w2"))
+                self.assertEqual(cell("w2.shape"), "(1, 2, 2)")  # one that came later
+            finally:
+                client.stop_channels()
+            self.assertTrue(controller.stop())
+        self.assertEqual([item.name for item in experiment.items()], ["w1", "b", "w2"])
+        np.testing.assert_array_equal(experiment.items()[1].stack.data, values * 2)
