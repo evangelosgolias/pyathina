@@ -34,7 +34,7 @@ from pyathina.analysis import (
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
 from pyathina.formatting import in_units, name_part, no_unit
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, unit_scale
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
 from pyathina.spectrum_sets import SpectrumSet, area_geometry, area_source_id, find_sets
 from pyathina.sum_rules_window import SumRulesWindow
@@ -334,6 +334,7 @@ class SumRulesMixin:
                 )
         curves = []
         labels = []
+        units = []
         record = {}
         for variable, item in zip(("w1", "w2"), items):
             if self._sum_rule_stack(item):
@@ -343,6 +344,7 @@ class SumRulesMixin:
                 values = self._layer_means(item.stack.along(stacks[0].stack).data, mask)
                 x = np.asarray(item.stack.z_coords, dtype=np.float64)
                 labels.append(item.stack.axis_label("z"))
+                units.append(item.stack.axis_units("z"))
             else:
                 profile = item.profile
                 axis = profile.dims[0]
@@ -353,7 +355,9 @@ class SumRulesMixin:
                 )
                 values = self._profile_values(item)
                 labels.append(self._profile_axis_label(profile))
-            curves.append((x, values))
+                units.append(self._profile_x_unit(profile))
+            # One in keV beside one in eV: w2 at the energies of w1.
+            curves.append((x * (unit_scale(units[-1], units[0]) or 1.0), values))
             record[variable] = {
                 "item_id": item.item_id,
                 "name": item.name,
@@ -425,7 +429,9 @@ class SumRulesMixin:
                     "the areas of a set need aligned stacks of one size."
                 )
         units, image = geometry.get("axis_units") or {}, self.experiment.get(area_source_id(area))
-        grid = _pixels_in_units(owner.stack, units)
+        # Drawn on w2: its own pixels, which are those of w1, whatever scale w1
+        # was given since.
+        grid = None if any(image is other for other in stacks[1:]) else _pixels_in_units(owner.stack, units)
         if grid is None and self._sum_rule_stack(image) and tuple(image.stack.data.shape[1:]) == shape:
             # Drawn on an image with another scale (µm, and w1 in pixels): the
             # same pixels, not the same numbers, which are another place.
@@ -504,7 +510,9 @@ class SumRulesMixin:
         label = f"Moment maps of {first.name} / {second.name}"
         experiment = self.experiment
         x1 = np.asarray(first.stack.z_coords, dtype=np.float64)
-        x2 = np.asarray(second.stack.z_coords, dtype=np.float64)
+        x2 = np.asarray(second.stack.z_coords, dtype=np.float64) * (
+            unit_scale(second.stack.axis_units("z"), first.stack.axis_units("z")) or 1.0
+        )
         same = x1.shape == x2.shape and np.allclose(x1, x2, rtol=0.0, atol=1e-9)
         # Pixel by position (w2 stored with an axis the other way was paired
         # with its mirrored pixels).
@@ -567,10 +575,15 @@ class SumRulesMixin:
                 return
             self.task_center.update_task(task_id, label, 1, 1, state="finished")
             kept = int(np.count_nonzero(maps.kept))
+            empty = "".join(
+                f"; left out: layer{'s' if len(layers) > 1 else ''} {', '.join(map(str, layers[:5]))}"
+                f"{' …' if len(layers) > 5 else ''} of {item.name} (no values)"
+                for item, layers in zip((first, second), maps.empty_layers) if layers
+            )
             self.statusBar().showMessage(
                 f"Saved {len(options.maps)} moment maps in "
                 f"{self.experiment.folder_path(folder.folder_id)} "
-                f"({kept} of {maps.kept.size} pixels kept)"
+                f"({kept} of {maps.kept.size} pixels kept){empty}"
             )
 
         job = BackgroundCall(work, on_done=done, parent=self)

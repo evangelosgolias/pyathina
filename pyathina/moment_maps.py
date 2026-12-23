@@ -68,6 +68,8 @@ class MomentMaps:
     binning: int
     split: float
     leave_out: float
+    # The layers of w1 and of w2 without any value, which were left out.
+    empty_layers: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
 
     def get(self, key: str) -> np.ndarray:
         return getattr(self, key)
@@ -96,6 +98,14 @@ def bin_stack(stack, binning: int) -> np.ndarray:
             blocks = data[layer, : rows_b * b, : columns_b * b].reshape(rows_b, b, columns_b, b)
             binned[layer] = np.nanmean(blocks, axis=(1, 3), dtype=np.float64)
     return binned
+
+
+def _layers_filled(stack: np.ndarray) -> np.ndarray:
+    """Whether each layer has a value anywhere (its middle pixel mostly tells)."""
+    row, column = stack.shape[1] // 2, stack.shape[2] // 2
+    return np.array(
+        [bool(np.isfinite(layer[row, column]) or np.isfinite(layer).any()) for layer in stack], dtype=bool
+    )
 
 
 def _interpolation(x, at: float) -> np.ndarray:
@@ -173,9 +183,19 @@ def pixel_moments(
         raise ValueError("w1 needs one energy per layer.")
     if len(settings.steps.edges) != 2:
         raise ValueError("The sum rules need two edges (L₃ and L₂, or M₅ and M₄).")
+    if x2 is None and second.shape[0] != x.size:
+        raise ValueError("w1 and w2 must have the same energies.")
+    # An image without any value (I₀ was 0 there) is left out, as the sum
+    # rules leave its point out of the spectrum of an area: used, it left
+    # every pixel of the maps empty.
+    filled1, filled2 = _layers_filled(first), _layers_filled(second)
+    empty = tuple(tuple(int(layer) for layer in np.flatnonzero(~filled)) for filled in (filled1, filled2))
+    if x2 is None:
+        filled1 &= filled2
     # The layers are not copied: ``layers1`` and ``layers2`` say which layer
     # of each stack every energy (ascending) comes from.
     layers1 = np.argsort(x, kind="stable")
+    layers1 = layers1[filled1[layers1]]
     x = x[layers1]
     repeated = np.flatnonzero(np.diff(x) <= 0)
     if repeated.size and x.size >= 8 and np.all(np.isfinite(x)):
@@ -194,7 +214,10 @@ def pixel_moments(
         if second.shape[0] != x2.size:
             raise ValueError("w2 needs one energy per layer.")
         layers2 = np.argsort(x2, kind="stable")
+        layers2 = layers2[filled2[layers2]]
         x2 = x2[layers2]
+        if x2.size < 2:
+            raise ValueError("w2 has too few points.")
         if x2.size != x.size or not np.allclose(x2, x, rtol=0.0, atol=1e-9):
             # The energies of w1 that w2 covers (as sum_rules.common_grid).
             overlap = (x >= x2[0] - 1e-9) & (x <= x2[-1] + 1e-9)
@@ -202,8 +225,6 @@ def pixel_moments(
             if x.size < 8:
                 raise ValueError("w1 and w2 have too few energies in common.")
             resample = _resampling(x2, x)
-    elif second.shape[0] != x.size:
-        raise ValueError("w1 and w2 must have the same energies.")
     steps = xe.ordered(settings.steps, 0.0)
     if steps.points() != settings.steps.points():
         raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
@@ -320,6 +341,7 @@ def pixel_moments(
         binning=max(int(binning), 1),
         split=split,
         leave_out=float(leave_out),
+        empty_layers=empty,
     )
 
 
@@ -333,5 +355,9 @@ def maps_record(maps: MomentMaps, settings: sr.SumRuleSettings, sources: dict) -
         "leave_out": float(maps.leave_out),
         "kept_pixels": int(np.count_nonzero(maps.kept)),
         "pixels": int(maps.kept.size),
+        **(
+            {"layers_without_values": {"w1": list(maps.empty_layers[0]), "w2": list(maps.empty_layers[1])}}
+            if any(maps.empty_layers) else {}
+        ),
         **{key: str(value) for key, value in sources.items()},
     }
