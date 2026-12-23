@@ -16,9 +16,11 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.image_operations import average_stack, bin_stack
 from pyathina.models import ImageStack
+from pyathina.xas_edges import edge_lines, guess_edges
 from pyathina.xpsprofile import start_voltage_from_metadata
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
@@ -90,6 +92,38 @@ class NewImportProfileTests(MainWindowTestCase):
         dialog.profile_name.setText("Another")
         dialog.profile_combo.setCurrentIndex(0)
         self.assertEqual(dialog.profile_name.text(), "Another")
+
+
+class SpectrumStartsTests(MainWindowTestCase):
+    def test_nitrogen_k_is_not_taken_for_scandium(self) -> None:
+        energy = np.linspace(390.0, 420.0, 301)
+        nitrogen = (
+            1 / (1 + np.exp(-(energy - 401.0) / 0.4))
+            + 1.5 * np.exp(-((energy - 400.0) / 0.5) ** 2)
+            + 0.6 * np.exp(-((energy - 406.0) / 2.0) ** 2)
+        )
+        self.assertEqual(guess_edges(energy, nitrogen).edge_set, "k")
+        # Titanium beside it keeps its two edges.
+        first, splitting = edge_lines("Ti", "l23")
+        titanium = sum(np.exp(-((np.linspace(445.0, 480.0, 351) - e) / 0.8) ** 2) for e in (first, first + splitting))
+        self.assertEqual(guess_edges(np.linspace(445.0, 480.0, 351), titanium).edge_set, "l23")
+
+    def test_a_peak_shaped_baseline_is_found_from_where_its_nodes_start(self) -> None:
+        x = np.linspace(700.0, 730.0, 151)
+        noise = np.random.default_rng(3).normal(0.0, 3.0, x.size)
+        shapes = {
+            "gauss": 100 + 300 * np.exp(-(((x - 714) / 6) ** 2)),
+            "lor": 100 + 300 / (1 + ((x - 714) / 4) ** 2),
+        }
+        for kind, truth in shapes.items():
+            for sign in (1, -1):  # a hill, and a hollow
+                with self.subTest(kind=kind, sign=sign):
+                    window = BaselineSubtractionWindow(x, sign * truth + noise, source_name="c")
+                    self.addCleanup(dispose, window)
+                    window.mode_tabs.setCurrentIndex(1)  # Manual
+                    window.cmb_manual_type.setCurrentText(kind)
+                    window._fit_manual_baseline()  # Fit, no node moved
+                    self.assertLess(np.sqrt(np.mean((window._baseline - sign * truth) ** 2)), 1.5)
 
 
 if __name__ == "__main__":

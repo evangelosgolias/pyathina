@@ -135,8 +135,8 @@ the XMCD sum rules (:doc:`how_to_sum_rules`).
    them.
 ``Edges``
    **L₃, L₂ (2 : 1)**, **M₅, M₄ (3 : 2)** or **One edge (K)**, guessed from
-   the energies at which the spectrum rises (N K lies on the edges of Sc and
-   is taken for them: choose **One edge (K)**); **Step**, **Width** and the
+   the energies at which the spectrum rises (the L edges of Sc lie on N K and
+   are taken for it: choose **L₃, L₂ (2 : 1)**); **Step**, **Width** and the
    height ratio shape the steps.
 ``Normalize: edge step = 1``
    With edge steps: 0 at the pre-edge point and 1 at the post-edge point, so

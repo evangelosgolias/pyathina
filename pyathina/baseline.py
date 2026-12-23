@@ -1434,6 +1434,10 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
             node_x = np.array([low, edge_x, high], dtype=np.float64)
         elif count == 1:
             node_x = np.array([float(xs[xs.size // 2])])
+        elif fit_type in {"gauss", "lor"}:
+            # The second node is the top (or the bottom) that Fit starts from:
+            # at the other end it had no height there, and Fit went nowhere.
+            node_x = np.array([xs[0], xs[int(np.argmax(np.abs(ys - ys[0])))]], dtype=np.float64)
         else:
             node_x = np.linspace(float(xs[0]), float(xs[-1]), count)
         node_y = np.interp(node_x, xs, ys)

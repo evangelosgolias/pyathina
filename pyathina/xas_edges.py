@@ -42,10 +42,11 @@ EDGE_SETS = {
 }
 _SIGMA_PER_FWHM = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
 # The core level of the two edges, and the elements whose L₂,₃ or M₄,₅ edges
-# show two white lines in the soft x-ray range (for guessing the edges).
+# show two white lines in the soft x-ray range (for guessing the edges). Not
+# Sc: its edges lie on that of N K, which is far commoner.
 EDGE_ORBITALS = {"l23": "2p", "m45": "3d"}
 GUESS_ELEMENTS = {
-    "l23": ("Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn"),
+    "l23": ("Ca", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn"),
     "m45": ("Ba", "La", "Ce", "Pr", "Nd", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb"),
 }
 
