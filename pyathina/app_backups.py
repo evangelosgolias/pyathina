@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.experiment import VALUES_ONLY_OPERATIONS, ExperimentItem, format_size, operation_names
+from pyathina.experiment import ExperimentItem, format_size, operation_names, pixels_stayed
 from pyathina.repeat_processing import history as operation_history
-from pyathina.scripting import image_axes_change
 from pyathina.stack_display import StackDisplayWindow
 
 
@@ -104,15 +104,11 @@ class BackupsMixin:
                 "Wait for drift correction to finish before restoring this data.",
             )
             return
-        # Set scaling since the backup, and nothing else that moved pixels:
-        # what is placed on the image goes back to the old axes, as the
-        # console's Undo of SetScale does.
+        # Set scaling since the backup, or SetScale in the console, and
+        # nothing else that moved pixels: what is placed on the image goes
+        # back to the old axes, as the console's Undo of SetScale does.
         before = source.full_stack
-        then = operation_names(backup.full_stack)
-        now = operation_names(before)
-        rescaled_only = now[: len(then)] == then and set(now[len(then) :]) <= (
-            VALUES_ONLY_OPERATIONS | {"set_dataset_scaling"}
-        )
+        rescaled_only = pixels_stayed(before, backup.full_stack, rescaled=True)
         try:
             source, backup = self.experiment.restore_from_backup(
                 selected.item_id
@@ -120,7 +116,10 @@ class BackupsMixin:
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot restore backup", str(exc))
             return
-        change = image_axes_change(before, source.full_stack) if rescaled_only else None
+        # (An axis given the other way round is no Reverse here, whatever
+        # became of the values.)
+        axes = [self._stack_xy_values(stack) for stack in (before, source.full_stack)] if rescaled_only else ()
+        change = tuple(axes) if any(not np.array_equal(old, new) for old, new in zip(*axes)) else None
         kept = self._backup_window_state.pop(backup.item_id, {})
         drawing_kept = getattr(self.experiment, "restored_drawing_kept", True)
         if not drawing_kept:
@@ -142,7 +141,7 @@ class BackupsMixin:
                 layer = layers.get(self._display_key_for_window(window))
                 if layer is not None and layer < source.stack.n_images:
                     window.current_index = layer
-        if change is not None and change[1] is not None:
+        if change is not None:
             old_xy, new_xy = change
             stack = source.full_stack
             self._rescale_saved_geometry(

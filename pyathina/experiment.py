@@ -13,6 +13,7 @@ from uuid import uuid4
 import numpy as np
 import xarray as xr
 
+from pyathina.console_lines import command_of, points_stay
 from pyathina.formatting import composed, same_unit, storable
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import ImageStack
@@ -49,14 +50,30 @@ VALUES_ONLY_OPERATIONS = frozenset({
 _OPERATIONS_KEY = "pyathina_image_operations"  # as in pyathina.image_operations
 
 
-def operation_names(stack: ImageStack) -> list[str]:
-    """The names of the operations recorded on ``stack``, oldest first."""
+def _recorded_operations(stack: ImageStack) -> list[dict]:
     records = stack.data_array.attrs.get(_OPERATIONS_KEY, [])
     records = [records] if isinstance(records, dict) else records
     return [
-        str(record.get("operation", "")) if isinstance(record, dict) else ""
+        record if isinstance(record, dict) else {}
         for record in (records if isinstance(records, list) else [])
     ]
+
+
+def operation_names(stack: ImageStack) -> list[str]:
+    """The names of the operations recorded on ``stack``, oldest first."""
+    return [str(record.get("operation", "")) for record in _recorded_operations(stack)]
+
+
+def pixels_stayed(present: ImageStack, restored: ImageStack, *, rescaled: bool = False) -> bool:
+    """Whether what was done to ``present`` since its backup ``restored``
+    left every pixel and layer where it is; with ``rescaled``, on other axes
+    perhaps (Set dataset scaling, SetScale in the console)."""
+    now, then = operation_names(present), operation_names(restored)
+    return now[: len(then)] == then and all(
+        points_stay(command_of(record), rescaled=rescaled) if name == "console"
+        else name in VALUES_ONLY_OPERATIONS or (rescaled and name == "set_dataset_scaling")
+        for name, record in zip(now[len(then) :], _recorded_operations(present)[len(then) :])
+    )
 
 
 def keep_what_is_drawn(present: ImageStack, restored: ImageStack) -> bool:
@@ -75,9 +92,7 @@ def keep_what_is_drawn(present: ImageStack, restored: ImageStack) -> bool:
             equal_nan=True,
         ):
             return False
-
-    now, then = operation_names(present), operation_names(restored)
-    if now[: len(then)] != then or not set(now[len(then) :]) <= VALUES_ONLY_OPERATIONS:
+    if not pixels_stayed(present, restored):
         return False
     for key in (DRAWING_METADATA_KEY, MEASUREMENT_METADATA_KEY):
         if key in present.data_array.attrs:

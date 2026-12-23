@@ -45,6 +45,7 @@ from pyathina.image_operations import (
     bin_stack,
     crop_stack_to_roi,
     detect_image_edges,
+    energy_per_pixel_to_new_pixels,
     rearrange_layers,
     remove_stack_layers,
     resample_stack,
@@ -159,25 +160,36 @@ def _numpy_index(key) -> bool:
     return taken[-1] - taken[0] >= len(taken) and any(place not in taken for place in range(lists[0]))
 
 
-def _layers_taken(data: xr.DataArray, key) -> list[int] | None:
-    """The layers that ``data[key]`` takes, by their numbers; None: all of
+def _numbers_taken(data: xr.DataArray, key, axis: str) -> np.ndarray | None:
+    """What ``data[key]`` takes along an axis, by its numbers; None: all of
     them as they are, or not to be told."""
-    if "z" not in data.dims:
+    if axis not in data.dims:
         return None
     entries = list(key) if isinstance(key, tuple) else [key]
     for place, entry in enumerate(entries):
         if entry is Ellipsis:
             entries[place : place + 1] = [slice(None)] * (data.ndim - len(entries) + 1)
             break
-    axis = data.dims.index("z")
-    if axis >= len(entries):
+    place = data.dims.index(axis)
+    if place >= len(entries) or isinstance(entries[place], slice) and entries[place] == slice(None):
         return None
-    numbers = np.arange(data.sizes["z"])
+    numbers = np.arange(data.sizes[axis])
     try:
-        taken = np.atleast_1d(numbers[entries[axis]])
+        taken = np.atleast_1d(numbers[entries[place]])
     except (IndexError, TypeError, ValueError):
         return None
-    return None if np.array_equal(taken, numbers) else taken.tolist()
+    return None if np.array_equal(taken, numbers) else taken
+
+
+def _pixels_apart(data: xr.DataArray, key) -> tuple[float, float]:
+    """How many pixels of ``data`` two neighbours in ``data[key]`` are apart
+    along x and y: 2 and 2 for w[:, ::2, ::2]."""
+    apart = []
+    for axis in ("x", "y"):
+        taken = _numbers_taken(data, key, axis)
+        steps = np.unique(np.abs(np.diff(taken))) if taken is not None and taken.ndim == 1 else ()
+        apart.append(float(steps[0]) if len(steps) == 1 and steps[0] else 1.0)
+    return apart[0], apart[1]
 
 
 # xarray's own ways to take or order layers, by energy too: w.sel(z=slice(705, 710)).
@@ -261,6 +273,9 @@ class Wave(NDArrayOperatorsMixin):
         # follows when they are asked for or stored (_own); a copy of them
         # for every w[i] would slow a loop down.
         self._layers: tuple[list[int], int] | None = None
+        # How many of its pixels one here stands for, along x and y (2 and 2
+        # of w[:, ::2, ::2]): the energy per pixel follows in the same way.
+        self._widths: tuple[float, float] = (1.0, 1.0)
 
     # numpy protocol -------------------------------------------------------
     def __array__(self, dtype=None, copy=None):
@@ -322,17 +337,21 @@ class Wave(NDArrayOperatorsMixin):
                     template._da.copy(deep=False, data=result),
                     name=template.name,
                 )
-                wave._layers = template._layers
+                wave._layers, wave._widths = template._layers, template._widths
                 return wave
         return Wave(xr.DataArray(result))
 
     def _own(self) -> xr.DataArray:
-        """The data, a part's with the metadata of its own layers."""
+        """The data, a part's with the metadata of its own layers and pixels."""
         if self._layers is not None:
             layers, count = self._layers
             self._layers = None
             self._da = self._da.copy(deep=False)
             self._da.attrs = rearrange_layers(self._da.attrs, layers, n_images=count)
+        if self._widths != (1.0, 1.0):
+            widths, self._widths = self._widths, (1.0, 1.0)
+            self._da = self._da.copy(deep=False)
+            self._da.attrs = energy_per_pixel_to_new_pixels(self._da.attrs, *widths)
         return self._da
 
     def _taken_from(self) -> "Wave | None":
@@ -356,7 +375,7 @@ class Wave(NDArrayOperatorsMixin):
             wave._follow()
             if not np.may_share_memory(self._da.values, wave._da.values):
                 part = wave[self._part[1]]
-                self._da, self._layers = part._da, part._layers
+                self._da, self._layers, self._widths = part._da, part._layers, part._widths
 
     def _change(self, result: np.ndarray) -> None:
         """In-place arithmetic. That on a part changes the wave it was taken
@@ -439,9 +458,11 @@ class Wave(NDArrayOperatorsMixin):
             shared = np.may_share_memory(part._da.values, self._da.values)
             part._part = (self if shared else None, key, self._values)
             part._layers = self._layers
-            layers = _layers_taken(self._da, key)
+            layers = _numbers_taken(self._da, key, "z")
             if layers is not None:
-                part._take_layers(self, layers)
+                part._take_layers(self, layers.tolist())
+            apart = _pixels_apart(self._da, key)
+            part._widths = self._widths[0] * apart[0], self._widths[1] * apart[1]
         return part
 
     def _take_layers(self, wave: "Wave", layers: list[int]) -> None:
@@ -520,7 +541,7 @@ class Wave(NDArrayOperatorsMixin):
         """_wrap of what xarray made of this wave."""
         result = _wrap(value, self.name)
         if isinstance(result, Wave):
-            result._layers = self._layers
+            result._layers, result._widths = self._layers, self._widths
         return result
 
     def mean(self, dim=None, **kwargs):

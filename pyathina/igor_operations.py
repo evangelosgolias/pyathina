@@ -25,6 +25,7 @@ from pyathina.image_operations import (
     _join_recorded_values,
     _recorded_values,
     keep_shared_layer_values,
+    energy_per_pixel_to_new_pixels,
     rearrange_layers,
 )
 from pyathina.igor_runtime import (
@@ -2466,7 +2467,7 @@ def op_matrixtranspose(runtime, cursor, name) -> None:
             data, Dims(data).name(new_dim), dims.coords(old_dim), dims.units(old_dim), dims.scaling(old_dim)[1]
         )
     data = _with_layer_value(data, wave.xr)
-    data.attrs = dict(wave.xr.attrs)
+    data.attrs = energy_per_pixel_to_new_pixels(dict(wave.xr.attrs), axes=("y", "x"))
     dest_node = flags.name_node("DEST")
     if dest_node is not None:
         folder, dest_name = cursor.target(dest_node)

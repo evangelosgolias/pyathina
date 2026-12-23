@@ -33,7 +33,17 @@ _FUNCTION = re.compile(
     r"|median_filter|uniform_filter)\("
 )
 _METHOD = re.compile(r"\.(?:mean|median|sum|std|min|max|clip|astype|copy|where|fillna)\(")
+_STARTS = re.compile(r"^(?:fastop|matrixop|multithread)(?: ?/ ?\w+)* ")
 _ASSIGNMENT = re.compile(r"(\w+)((?:\[[^\[\]]*\])*) ?([-+*/]?)=(?!=) ?(.+)")
+# Operations that leave every point of a wave in its place, and those that
+# only give a wave other axes.
+_POINTS_STAY = re.compile(
+    r"(?:(?:edges|imagefilter|imagestats|matrixfilter|note|print|smooth|wavestats)\b(?! ?\()"
+    r"|setscale(?:/[ip])? ?d\b).*"
+)
+_RESCALES = re.compile(r"(?:copyscales|setscale)\b(?! ?\().*")
+_REARRANGES = re.compile(r"\b(?:average|bin|crop|duplicate|removelayers|resample|reverse|selectlayers)\(")
+_LOOP = re.compile(r"for ([\w, ]+) in [^:]+:")
 
 
 # What a script can call by name (PyAthinaSession.apply): athina's own
@@ -71,8 +81,32 @@ def moves_nothing(line: str, *, layers: bool = False) -> bool:
     return bool(statements) and all(_is_plain(part.strip(), layers) for part in statements)
 
 
+def points_stay(line: str, *, rescaled: bool = False) -> bool:
+    """Whether every pixel and layer is where it was before a console line,
+    which changed values, their unit or the note at most; with ``rescaled``,
+    whether it gave them other axes (SetScale) at most."""
+    text = str(line).casefold()
+    loop = _LOOP.search(text)
+    for name in re.findall(r"\w+", loop[1]) if loop else ():  # for _layer in w: _layer -= 1
+        text = re.sub(rf"\b{name}\b", "part", text)
+    statements = [_LOOP.sub("", re.sub(r"\s+", " ", part)).strip() for part in re.split(r"[;\n]", text)]
+    return any(statements) and all(_points_stay(part, rescaled) for part in statements if part)
+
+
+def _points_stay(text: str, rescaled: bool) -> bool:
+    text = _STARTS.sub("", text)
+    assigned = _ASSIGNMENT.fullmatch(text)
+    if assigned is None:
+        spelled = re.sub(r" ?([/=,]) ?", r"\1", text)
+        return bool(_POINTS_STAY.fullmatch(spelled) or rescaled and _RESCALES.fullmatch(spelled))
+    value = assigned[4]
+    if _REARRANGES.search(value) or not _is_plain_value(value):
+        return False
+    return "[" not in value or _is_plain(text, True)
+
+
 def _is_plain(text: str, layers: bool) -> bool:
-    text = re.sub(r"^(?:fastop|matrixop|multithread)(?: ?/ ?\w+)* ", "", text)
+    text = _STARTS.sub("", text)
     assigned = _ASSIGNMENT.fullmatch(text)
     if assigned is None:
         spelled = re.sub(r" ?([/=,]) ?", r"\1", text)
