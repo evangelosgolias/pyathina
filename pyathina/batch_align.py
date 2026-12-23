@@ -134,11 +134,21 @@ def main(argv: list[str] | None = None) -> int:
     # Before the run: it can take hours, and was lost over the name.
     if Path(args.output_path).suffix.lower() not in {".tif", ".tiff", ".npy"}:
         parser.error("the output path must end with .tif, .tiff or .npy")
-    for path in (args.output_path, args.save_shifts, args.save_transforms, args.save_auto_roi):
-        if path and not is_folder(Path(path).parent):
+    for name in ("save_shifts", "save_transforms"):
+        path = getattr(args, name)
+        if path and not path.endswith(".npy"):
+            # As np.save names it: "--save-shifts scan" went over the input scan.npy.
+            setattr(args, name, f"{path}.npy")
+    outputs = [
+        path for path in (args.output_path, args.save_shifts, args.save_transforms, args.save_auto_roi) if path
+    ]
+    for index, path in enumerate(outputs):
+        if not is_folder(Path(path).parent):
             parser.error(f"there is no folder {Path(path).parent} to save {Path(path).name} in")
-        if path and is_source_file(Path(path), {whole_path(args.input_path)}):
+        if is_source_file(Path(path), {whole_path(args.input_path)}):
             parser.error(f"{path} is the input, which stays as it is: give another name")
+        if whole_path(path) in map(whole_path, outputs[:index]):
+            parser.error(f"{path} is given for two results: give each its own name")
 
     unused = [f"--allow-{name}" for name in ("rotation", "scale", "skew") if getattr(args, f"allow_{name}")]
     if args.auto_roi and args.auto_roi_count > 1:
@@ -179,7 +189,8 @@ def main(argv: list[str] | None = None) -> int:
     auto_roi_details = None
     if args.auto_roi:
         rois, auto_roi_details = suggest_alignment_rois(
-            stack.data,
+            # Complex data: their magnitude, as the drift itself.
+            np.abs(stack.data) if np.iscomplexobj(stack.data) else stack.data,
             reference_index=int(args.reference_index),
             roi_size=args.auto_roi_size,
             roi_count=int(args.auto_roi_count),

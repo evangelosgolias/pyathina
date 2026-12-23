@@ -50,7 +50,7 @@ DEFAULT_PHOTON_ENERGY = 1486.6  # eV: Al Kα, until another is typed
 FIT, LINE, AREA, SIGMA, FACTOR, AMOUNT, PERCENT = range(7)
 HEADERS = ("Fit", "Line", "Area", "σ", "÷ I₀", "Area / σ", "At %")
 HINT = (
-    "Lines of one element add up (a doublet's two lines, chemical states). "
+    "Lines of one element add up (chemical states; a doublet is one line). "
     "Double-click σ or ÷ I₀ to type your own; ÷ I₀ divides by the photon "
     "flux or dwell time of that spectrum. Untick a line to leave it out."
 )
@@ -101,9 +101,11 @@ class QuantifyWindow(QMainWindow):
         self.resize(760, 480)
         self._fits_source = fits
         self.fits: list[FitEntry] = []
-        # Typed values: σ per (fit, line), ÷ I₀ per fit; lines left out. A
-        # line is its component's uid: two lines can have one name.
-        self._sigmas: dict[tuple[str, str], float] = {}
+        # Typed values: σ per (fit, line), of the cross sections they were
+        # typed for (0.04 Mb is no factor of the Al Kα table, where C 1s is
+        # 1); ÷ I₀ per fit; lines left out. A line is its component's uid: two
+        # lines can have one name.
+        self._typed_sigmas: dict[str, dict[tuple[str, str], float]] = {source: {} for source in qn.SOURCES}
         self._factors: dict[str, float] = {}
         self._left_out: set[tuple[str, str]] = set()
         self._row_keys: list[tuple[str, str]] = []
@@ -211,6 +213,11 @@ class QuantifyWindow(QMainWindow):
     def photon_energy(self) -> float:
         return float(self.spin_hv.value())
 
+    @property
+    def _sigmas(self) -> dict[tuple[str, str], float]:
+        """The σ typed for the cross sections chosen, in their unit."""
+        return self._typed_sigmas[self.source()]
+
     def set_source(self, source: str) -> None:
         self.cmb_source.setCurrentIndex(max(self.cmb_source.findData(source), 0))
 
@@ -234,7 +241,7 @@ class QuantifyWindow(QMainWindow):
 
     def set_sigma(self, fit_key: str, line: str, sigma: float | None) -> None:
         """Type σ for a line (its component's uid; None: the table's
-        again)."""
+        again), in the unit of the cross sections chosen."""
         if sigma is None:
             self._sigmas.pop((fit_key, line), None)
         else:
@@ -274,15 +281,17 @@ class QuantifyWindow(QMainWindow):
                 self._copy_typed(before[entry.fit_id], entry.key)
         self.fits = fits
         keys = {entry.key for entry in fits}
-        self._sigmas = {key: value for key, value in self._sigmas.items() if key[0] in keys}
+        self._typed_sigmas = {
+            source: {key: value for key, value in typed.items() if key[0] in keys}
+            for source, typed in self._typed_sigmas.items()
+        }
         self._factors = {key: value for key, value in self._factors.items() if key in keys}
         self._left_out = {key for key in self._left_out if key[0] in keys}
         self.recompute()
 
     def _copy_typed(self, old: str, new: str) -> None:
-        self._sigmas.update(
-            {(new, line): value for (key, line), value in self._sigmas.items() if key == old}
-        )
+        for typed in self._typed_sigmas.values():
+            typed.update({(new, line): value for (key, line), value in typed.items() if key == old})
         self._left_out |= {(new, line) for key, line in self._left_out if key == old}
         if old in self._factors:
             self._factors[new] = self._factors[old]

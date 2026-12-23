@@ -16,7 +16,8 @@ photon energy, work function, displayed energy range, and whether core levels,
 Auger peaks, and photoionisation cross sections are shown. The line table uses
 compact numeric formatting, so integer-valued energies are shown without
 artificial trailing zeroes. Auger rows are shaded light gray to separate them
-from core-level rows.
+from core-level rows. The sensitivity factors (``RSF``) are for Al Kα: a line
+that Al Kα cannot excite has none.
 
 Cross-section plot
 ------------------

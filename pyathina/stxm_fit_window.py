@@ -12,6 +12,7 @@ all), which runs in the background and saves the maps in a new folder.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -437,6 +438,10 @@ class ReferenceFitWindow(QMainWindow):
                 continue
             with signals_blocked(spin):
                 value = spin.value()
+                # In other units now (a new energy scale): 704 eV became the
+                # last energy of a stack in keV, and nothing was left to fit.
+                with suppress(ValueError):
+                    value = float(in_stack_units([value], spin.suffix(), units, "")[0])
                 spin.setDecimals(energy_decimals(units))
                 spin.setSingleStep(0.0005 if is_kev(units) else 0.5)
                 spin.setRange(low, high)
@@ -838,9 +843,10 @@ class ReferenceFitWindow(QMainWindow):
             self.chk_offset.setChecked(bool(record.get("offset", False)))
         span = record.get("energy_range")
         if isinstance(span, (list, tuple)) and len(span) == 2:
-            with signals_blocked(self.spin_low), signals_blocked(self.spin_high):
-                self.spin_low.setValue(float(span[0]))
-                self.spin_high.setValue(float(span[1]))
+            with signals_blocked(self.spin_low), signals_blocked(self.spin_high), suppress(ValueError):
+                low, high = in_stack_units(span, record.get("z_units"), self.stack_units(), "The fit")
+                self.spin_low.setValue(float(low))
+                self.spin_high.setValue(float(high))
         self._update_maps_text()  # the offset may have changed
         self.schedule_try()
         return len(rows)

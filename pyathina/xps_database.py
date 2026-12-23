@@ -101,6 +101,14 @@ class XPSElement:
         return len(self.core_lines) + len(self.auger_lines)
 
 
+def _sensitivity(factor) -> float | None:
+    """A sensitivity factor of LG4X's table. It writes 0.0001 for a line that
+    Al Kα cannot excite, which is none: with hard X-rays Quantify divided a Si
+    1s area by it, and found 99.99 % silicon."""
+    factor = float(factor)
+    return None if factor == 0.0001 else factor
+
+
 def _source_label(source_key: str) -> str:
     source = REFERENCE_SOURCES.get(source_key)
     return source.label if source is not None else source_key
@@ -143,7 +151,7 @@ def load_xps_elements() -> tuple[XPSElement, ...]:
                     kind="core",
                     binding_energy_ev=float(resolved) if resolved is not None else None,
                     kinetic_energy_ev=None,
-                    relative_sensitivity=float(rsf),
+                    relative_sensitivity=_sensitivity(rsf),
                     source_key=source_key,
                     note=note,
                 )
@@ -188,7 +196,7 @@ def load_xps_elements() -> tuple[XPSElement, ...]:
                 for line in measured:
                     auger_lines.append(
                         _measured_auger_line(
-                            symbol, line, float(rsf) if line is nearest else None, core_energies
+                            symbol, line, _sensitivity(rsf) if line is nearest else None, core_energies
                         )
                     )
                 continue
@@ -199,7 +207,7 @@ def load_xps_elements() -> tuple[XPSElement, ...]:
                     kind="auger",
                     binding_energy_ev=None,
                     kinetic_energy_ev=float(ke),
-                    relative_sensitivity=float(rsf),
+                    relative_sensitivity=_sensitivity(rsf),
                     source_key=LG4X_SOURCE_KEY,
                     note=(
                         "Electron-beam AES energy (derivative spectrum, vacuum level; "

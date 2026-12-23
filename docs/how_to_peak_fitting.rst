@@ -376,13 +376,15 @@ and the level come from the name of the component ("Fe 2p3/2", "O 1s
    The amount of atoms, and its share of all the lines counted.
 
 The line under the table adds up the lines of each element (its chemical
-states, a doublet's two lines). Double-click **σ** or **÷ I₀** to type your
-own (it shows in bold; clear it to go back to the table's), and untick a
-line to leave it out, for instance when an element was measured at two
-core levels, or when one level is in several fits (two samples, or a
-spectrum fitted in a second window): a line under the table points out
-both. A line without σ (a satellite, a component named "Peak 1") is
-not counted until you type one. **Copy table** and **Export…** give the
-table and the totals. The transmission of the analyser and the mean free
-path of the electrons are not included: type a σ that includes them when
+states). Double-click **σ** or **÷ I₀** to type your own (it shows in bold;
+clear it to go back to the table's; a σ typed in Mb counts with Yeh–Lindau
+only, one relative to C 1s with the Al Kα table), and untick a line to leave
+it out, for instance when an element was measured at two core levels, when the
+two lines of a doublet were fitted as a component each (Fe 2p3/2 and Fe 2p1/2:
+either gives all the atoms), or when one level is in several fits (two
+samples, or a spectrum fitted in a second window): a line under the table
+points out all three. A line without σ (a satellite, a component named
+"Peak 1") is not counted until you type one. **Copy table** and **Export…**
+give the table and the totals. The transmission of the analyser and the mean
+free path of the electrons are not included: type a σ that includes them when
 they matter.

@@ -19,6 +19,8 @@ def _parameter(value: str) -> tuple[str, Any]:
         raise argparse.ArgumentTypeError(
             "Parameters must use name=value syntax."
         )
+    # As Python writes them too: "False" was a text, and counted as true.
+    raw = {"True": "true", "False": "false", "None": "null"}.get(raw.strip(), raw)
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:

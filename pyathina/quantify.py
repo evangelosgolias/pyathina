@@ -179,6 +179,11 @@ def _doublet_levels(line: str) -> tuple[str, str] | None:
     return _subshell(line) + j, _subshell(line) + (lower if j == upper else upper)
 
 
+def _single_lines(line: str) -> tuple[str, ...]:
+    """The lines a name stands for: both of a doublet for "2p"."""
+    return (_doublet_levels(line) or (line,)) if len(line) == 2 else (line,)
+
+
 def atomic_percent(
     populations: list[Population], *, source: str = "yeh_lindau", photon_energy: float | None = None
 ) -> Quantification:
@@ -221,6 +226,24 @@ def atomic_percent(
             warnings.append(
                 f"{element} is counted from {len(levels)} core levels ({', '.join(sorted(levels))}): "
                 "leave all but one out."
+            )
+    # The two lines of a doublet, fitted as a component each: either gives all
+    # the atoms, and together they counted them twice (Fe2O3: 57 % Fe, not 40).
+    # Not with a σ typed for them, which may be the whole level's.
+    levels_seen: dict[tuple[str, str, str], list[frozenset[str]]] = {}
+    for row in counted:
+        population = row.population
+        if population.element and population.lines and population.sigma is None:
+            level = (population.element, _subshell(population.lines[0]), population.fit or population.source)
+            levels_seen.setdefault(level, []).append(
+                frozenset(line for name in population.lines for line in _single_lines(name))
+            )
+    for (element, level, _fit), covered in levels_seen.items():
+        if any(not first & second for first in covered for second in covered):
+            lines = ", ".join(sorted(frozenset().union(*covered), reverse=True))
+            warnings.append(
+                f"{element} {level} is counted twice, once from each of its lines ({lines}): "
+                "leave one of the two lines out."
             )
     # One level in several fits (two samples, a spectrum fitted anew) counts as
     # often: its element came out twice as large as it is.

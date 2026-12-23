@@ -9,10 +9,12 @@ from __future__ import annotations
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina import complex_data
+from pyathina.analysis import source_metadata
 from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.chunks import ChunkRunCancelled
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import ExperimentItem
+from pyathina.image_frame import image_frame_record
 from pyathina.models import ImageStack
 from pyathina.repeat_processing import check_target, history, run_step, steps_of
 from pyathina.repeat_processing_dialog import DEFAULT_SUFFIX, TITLE, RepeatProcessingDialog
@@ -121,10 +123,14 @@ class RepeatProcessingMixin:
                 stack = target.full_stack
                 try:
                     check_target(stack, [step.record for step in chosen])
+                    origin = source_metadata(
+                        target, data_browser_path=self.experiment.item_path(target.item_id)
+                    )
                     for place, step in enumerate(chosen):
                         done = number * len(chosen) + place
                         # The record is the step's there (its sizes, layers,
-                        # FoVRot), not the source's.
+                        # FoVRot, how the images lay before it), not the source's.
+                        before = image_frame_record(stack)
                         stack, details = run_step(
                             stack, step.record, after_chunk=lambda *_chunks: progress(done, total)
                         )
@@ -133,6 +139,7 @@ class RepeatProcessingMixin:
                             target,
                             str(step.record.get("operation", "")),
                             function_name=str(step.record.get("function", "")),
+                            source_record={**origin, **before},
                             **details,
                             repeated_from={"dataset": source.name, "step": step.index + 1},
                         )

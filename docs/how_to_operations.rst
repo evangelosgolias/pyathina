@@ -288,7 +288,8 @@ Drift correction
 
 ``Reference frame``
    Chooses the layer used as the drift reference. It follows the displayed
-   layer until the user changes it manually.
+   layer until the user changes it manually; that layer then stays, also after
+   a run or **Restore**, until another image is the target.
 
 ``Phase upsample``
    Controls sub-pixel precision for phase-correlation alignment.
@@ -343,7 +344,9 @@ Drift correction
    where they agree on a larger drift than those on its edge.
 
 ``Apply saved``
-   Applies drift corrections already stored in the selected dataset metadata.
+   Applies the drift corrections stored with the dataset selected in the Data
+   Browser to the stack in front, a partner that drifted alike. The dataset
+   they were made on has them already, and is left as it is.
    Layers are paired by their number (layer 0 takes the correction of layer
    0), not by their energy; the status bar says so when the two stacks were
    scanned in opposite directions.
@@ -367,14 +370,18 @@ Manual drift correction
    Shifts the current layer so the current cursor position matches the anchor.
 
 ``Cascade``
-   Applies manual shifts cumulatively through neighboring layers.
+   Shifts the current layer and every layer after it, all by the shift that
+   brings the cursor onto the anchor in the current one.
 
 ``Click + advance``
    Click a feature to drift the current layer to the anchor, then automatically
    advance one layer.
 
 ``Linear drift``
-   Applies a linear drift model between reference positions.
+   For a feature that drifts evenly: place the cursor on it and press the
+   button in a first layer, then again in a last one. The layers between are
+   shifted in proportion to their number, so that it stays where it was in the
+   first; the other layers stay as they are.
 
 ``Save ref`` and ``Show ref``
    Save and display a reusable global reference marker.

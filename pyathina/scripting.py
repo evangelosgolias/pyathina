@@ -19,6 +19,7 @@ from pyathina.file_checks import whole_path
 from pyathina.formatting import composed
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
+    SAVED_DRIFT_METADATA_KEY,
     append_operation_name,
     apply_image_filter,
     average_stack,
@@ -404,6 +405,10 @@ class PyAthinaSession:
                 parameters=parameters,
             )
         )
+        # As a menu command's new image: text, shapes and marks belong to the
+        # image they were drawn on (a mark on layer 3 stayed on layer 3 of
+        # layers binned in pairs).
+        keep_drawing_keys(result.data_array.attrs)
         output_name = name or f"{source_item.name} [{operation}]"
         return self.add(
             result,
@@ -466,6 +471,7 @@ class PyAthinaSession:
                     parameters=parameters or {},
                     replaced=item,
                 )
+                self._drift_follows(item, stack)
                 self._drawing_follows(item, stack)
                 # The whole dataset, whatever its chunks: not one chunk.
                 self.experiment.update_stack(
@@ -473,6 +479,27 @@ class PyAthinaSession:
                 )
         self._notify_changed(item)
         return item
+
+    def _drift_follows(self, item: ExperimentItem, stack: ImageStack) -> None:
+        """Saved drift corrections are shifts in rows and columns. Where
+        these were turned round or moved with their values (Reverse), the
+        corrections go, as with Rotate image: Apply saved moved a partner
+        stack the other way by them, twice the drift."""
+        before, attrs = item.full_stack, stack.data_array.attrs
+        keys = ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY)
+        if before is None or not any(key in attrs for key in keys):
+            return
+        moved = item.item_id in self.pixels_moved
+        if not moved and before.data.shape == stack.data.shape:
+            axes = [
+                [np.asarray(one.data_array.coords[axis].values) for one in (before, stack)] for axis in ("x", "y")
+            ]
+            turned = any(old.size > 1 and np.array_equal(old[::-1], new) for old, new in axes)
+            # (Rescaled only, the values stay in their rows.)
+            moved = turned and not np.array_equal(before.data, stack.data, equal_nan=True)
+        if moved:
+            for key in keys:
+                attrs.pop(key, None)
 
     def _drawing_follows(self, item: ExperimentItem, stack: ImageStack) -> None:
         """``stack`` replaces the image of ``item``. With other x and y
