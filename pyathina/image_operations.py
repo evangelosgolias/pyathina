@@ -27,7 +27,7 @@ from pyathina.formatting import same_unit
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
 from pyathina.console_lines import step_moves_nothing
-from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory
+from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory, runs_one_way
 from pyathina.resampling import nearest_fill, resample_with_gaps
 
 
@@ -234,6 +234,14 @@ def _ratio_stack(stack: ImageStack, ratio: np.ndarray) -> ImageStack:
     map of angles divided by one was still taken for a map of angles."""
     result = _stack_with_replaced_data(stack, ratio)
     result.data_array.attrs.update(long_name="normalised intensity", units="")
+    return result
+
+
+def _without_unit(result: ImageStack) -> ImageStack:
+    """``result``, whose values are not in the unit of its source any more. A
+    mask or the edges of a map of angles kept "rad": athina took circular
+    means of them (Binning, Average, a wide line profile)."""
+    result.data_array.attrs["units"] = ""
     return result
 
 
@@ -499,7 +507,9 @@ def rotate_axes(
     stack: ImageStack,
     permutation: str,
 ) -> ImageStack:
-    """Assign original axes to new X, Y, Z axes in the requested order."""
+    """Assign original axes to new X, Y, Z axes in the requested order. A z
+    axis that turns back (a field run up and down) can be no axis of an image
+    (models.runs_one_way): the layers are counted along the new x or y."""
     order = str(permutation).strip().upper()
     if order not in AXIS_PERMUTATIONS:
         raise ValueError(
@@ -516,14 +526,14 @@ def rotate_axes(
         for output_axis in ("z", "y", "x")
     )
     data = np.asarray(da.transpose(*source_dims).data)
-    coords = {
-        output_axis: xr.DataArray(
-            np.asarray(da.coords[source_axis].values, dtype=np.float64),
-            dims=(output_axis,),
-            attrs=dict(da.coords[source_axis].attrs),
-        )
-        for output_axis, source_axis in source_for_output.items()
-    }
+    coords = {}
+    for output_axis, source_axis in source_for_output.items():
+        values = np.asarray(da.coords[source_axis].values, dtype=np.float64)
+        axis_attrs = dict(da.coords[source_axis].attrs)
+        if output_axis != "z" and source_axis == "z" and not runs_one_way(values):
+            values = np.arange(values.size, dtype=np.float64)
+            axis_attrs = {"units": "index", "long_name": "layer"}
+        coords[output_axis] = xr.DataArray(values, dims=(output_axis,), attrs=axis_attrs)
     attrs = deepcopy(dict(da.attrs))
     if source_for_output["z"] != "z":
         for key in LAYER_METADATA_KEYS:
@@ -828,9 +838,10 @@ def _turn_color_wheels(
 
 def _rotation_grid(
     stack: ImageStack, angle: float
-) -> tuple[float, float, float, float, tuple[int, int]]:
-    """How :func:`rotate_stack` turns: the cosine and sine of its sampling
-    matrix, the steps of x and y, and the (rows, columns) of the result."""
+) -> tuple[np.ndarray, float, float, tuple[int, int]]:
+    """How :func:`rotate_stack` turns: its sampling matrix (from the rows and
+    columns of the result to those of the image), the steps of x and y, and
+    the (rows, columns) of the result."""
     x_step = _linear_axis_step(stack.x_coords, "x")
     y_step = _linear_axis_step(stack.y_coords, "y")
     ny, nx = stack.shape2d
@@ -855,6 +866,16 @@ def _rotation_grid(
         cosine, sine = float(np.sign(cosine)), 0.0
     elif abs(cosine) < 1e-12:
         cosine, sine = 0.0, float(np.sign(sine))
+    # An axis in pixels (or without a unit) is taken by its numbers.
+    units = [unit for unit in map(stack.axis_units, "xy") if not same_unit(unit, "px")]
+    if sine and len(units) == 2 and not same_unit(*units):
+        # The lengths along x and y are mixed: a quarter turn of a band map
+        # gave 8 columns of 201, with its energies on the axis in deg.
+        raise ValueError(
+            f"x is in {units[0]} and y in {units[1]}: an image with such axes can only be "
+            "flipped or turned by 180°. Rotate Axes exchanges x and y; for other angles give "
+            "both one unit first, with Set Dataset Scaling."
+        )
     if cosine and sine and ny != nx and 1 in (ny, nx):
         raise ValueError(
             "An image of one row or one column can only be turned by 90°, 180° or 270°: "
@@ -869,15 +890,35 @@ def _rotation_grid(
     output_height = (
         abs(sine) * source_width + abs(cosine) * source_height
     )
-    output_nx = max(
-        1,
-        int(np.ceil(output_width / x_spacing - 1e-12)) + 1,
+    # The steps of the result from its first pixel to its last.
+    columns, rows = output_width / x_spacing, output_height / y_spacing
+    matrix = np.array(
+        [
+            [cosine, -sine * x_spacing / y_spacing],
+            [sine * y_spacing / x_spacing, cosine],
+        ],
+        dtype=np.float64,
     )
-    output_ny = max(
-        1,
-        int(np.ceil(output_height / y_spacing - 1e-12)) + 1,
+    if not (cosine and sine):
+        # A quarter turn takes pixels to pixels. The steps of x and y are
+        # known to the rounding of their coordinates only (as in
+        # _linear_axis_step): of two alike, one was longer in the tenth digit
+        # (stage positions, single precision), the result got one more row or
+        # column, and each of its pixels was the mean of two.
+        whole = np.rint((columns, rows))
+        if abs(columns - whole[0]) <= 0.02:
+            columns = float(whole[0])
+            if sine and columns:
+                matrix[0, 1] = -sine * (ny - 1) / columns
+        if abs(rows - whole[1]) <= 0.02:
+            rows = float(whole[1])
+            if sine and rows:
+                matrix[1, 0] = sine * (nx - 1) / rows
+    shape = (
+        max(1, int(np.ceil(rows - 1e-12)) + 1),
+        max(1, int(np.ceil(columns - 1e-12)) + 1),
     )
-    return cosine, sine, x_step, y_step, (output_ny, output_nx)
+    return matrix, x_step, y_step, shape
 
 
 def rotated_shape(stack: ImageStack, angle: float) -> tuple[int, int]:
@@ -929,7 +970,7 @@ def rotate_stack(
     assert da is not None
     x_values = np.asarray(da.coords["x"].values, dtype=np.float64)
     y_values = np.asarray(da.coords["y"].values, dtype=np.float64)
-    cosine, sine, x_step, y_step, (output_ny, output_nx) = _rotation_grid(stack, angle)
+    matrix, x_step, y_step, (output_ny, output_nx) = _rotation_grid(stack, angle)
     x_spacing = abs(x_step)
     y_spacing = abs(y_step)
     ny, nx = stack.shape2d
@@ -944,13 +985,6 @@ def rotate_stack(
             "alike first, with Resample or Set dataset scaling."
         )
 
-    matrix = np.array(
-        [
-            [cosine, -sine * x_spacing / y_spacing],
-            [sine * y_spacing / x_spacing, cosine],
-        ],
-        dtype=np.float64,
-    )
     source_center = np.array(
         [(ny - 1) / 2.0, (nx - 1) / 2.0],
         dtype=np.float64,
@@ -1237,6 +1271,8 @@ def fft_magnitude_stack(stack: ImageStack, *, source_name: str) -> ImageStack:
     for key in _IMAGE_SPACE_METADATA_KEYS:
         attrs.pop(key, None)
     attrs["signal_name"] = "FFT magnitude"
+    if is_angle_map(stack):
+        attrs["units"] = ""  # sums of angles are no angles (_without_unit)
     attrs["fft"] = {
         "source": str(source_name),
         "output": "magnitude |F|, unnormalised",
@@ -1902,7 +1938,10 @@ def detect_image_edges(
                 ).astype(np.float64)
         edges[~finite] = np.nan
         data[index] = edges
-    return _stack_with_replaced_data(stack, data)
+    result = _stack_with_replaced_data(stack, data)
+    if len(indices) == stack.n_images and (method_key == "canny" or is_angle_map(stack)):
+        return _without_unit(result)  # 0 or 255; the steps between angles are no angles
+    return result
 
 
 def _otsu_threshold(values: np.ndarray, *, dark: bool = False) -> float:
@@ -1974,7 +2013,10 @@ def threshold_image_stack(
             thresholded = np.where(foreground, 0.0, image)
             thresholded[~finite] = np.nan
         data[index] = thresholded
-    return _stack_with_replaced_data(stack, data)
+    result = _stack_with_replaced_data(stack, data)
+    if output_key == "binary" and (apply_all_layers or stack.n_images == 1):
+        return _without_unit(result)  # 0 or 1
+    return result
 
 
 def insert_stack_data(
@@ -2446,8 +2488,8 @@ def resample_stack(
     # As the console refuses a wave (check_wave_size): a digit too many would
     # freeze the computer, and unsaved work with it.
     size, memory = 8.0 * float(np.prod(target, dtype=np.float64)), physical_memory()
-    # A spline over gaps (below) works with two more arrays of that size.
-    gaps = method_key == "cubic" and not np.isfinite(stack.data).all()
+    # Interpolating over gaps (below) works with two more arrays of that size.
+    gaps = method_key != "nearest" and not np.isfinite(stack.data).all()
     if memory is not None and size > memory / (4 if gaps else 2):
         raise ValueError(
             f"The result would take {size / 2**30:.3g} GB; this computer has "
@@ -2511,22 +2553,25 @@ def resample_stack(
 
     resampled = np.asarray(stack.data, dtype=np.float64).copy()
     invalid = ~np.isfinite(resampled)
-    if method_key == "cubic" and invalid.any():
+    if method_key != "nearest" and invalid.any():
         # A spline cannot take values that are not finite (it stopped with
-        # "Array must not contain infs or nans"): they are filled from
-        # their nearest neighbours in the layer, and what they and the
-        # values next to them reach comes out NaN.
+        # "Array must not contain infs or nans"), and linear interpolation
+        # gave NaN on a pixel beside one that counts 0 times there: they are
+        # filled from their nearest neighbours in the layer, and what they
+        # (of a spline also the values next to them) reach comes out NaN.
         filled = np.stack(
             [nearest_fill(layer, gaps) for layer, gaps in zip(resampled, invalid)]
         )
-        changed = {index for index, _values, _new_values in changes}
-        reach = ndimage.binary_dilation(
-            invalid,
-            structure=np.ones(
-                tuple(3 if index in changed else 1 for index in range(3)), dtype=bool
-            ),
-        )
-        resampled = np.asarray(interpolated(filled, "cubic"), dtype=np.float64)
+        reach = invalid
+        if method_key == "cubic":
+            changed = {index for index, _values, _new_values in changes}
+            reach = ndimage.binary_dilation(
+                invalid,
+                structure=np.ones(
+                    tuple(3 if index in changed else 1 for index in range(3)), dtype=bool
+                ),
+            )
+        resampled = np.asarray(interpolated(filled, method_key), dtype=np.float64)
         resampled[interpolated(reach.astype(np.float64), "linear") > 1e-9] = np.nan
     else:
         resampled = interpolated(resampled, method_key)
@@ -2878,10 +2923,14 @@ def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list
         if entry is None:
             return [{"value": None, "units": ""}] * stack.n_images
         fields = _layer_fields(entry, stack.n_images)
-        if "per_frame" in fields:
-            return [frame if isinstance(frame, dict) else {"value": frame} for frame in entry["per_frame"]]
+        if "per_frame" in fields and all(isinstance(frame, dict) for frame in entry["per_frame"]):
+            return list(entry["per_frame"])
+        if "value" in fields:  # also of layers binned until 1.51: their frames are lists
+            units = entry.get("units", "")
+            units = units if _one_a_layer(units, stack.n_images) else [units] * stack.n_images
+            return [{"value": value, "units": unit} for value, unit in zip(entry["value"], units)]
         if fields:
-            return [{"value": value, "units": entry.get("units", "")} for value in entry["value"]]
+            return [{"value": frame} for frame in entry["per_frame"]]
         return [entry] * stack.n_images
 
     for keys, entry in _recorded_values(attrs).items():
@@ -3044,6 +3093,11 @@ def _aggregate_values(values: list[Any]) -> Any:
         return float(np.mean(np.asarray(values, dtype=np.float64)))
     if values and all(_same_metadata(value, values[0]) for value in values[1:]):
         return deepcopy(values[0])
+    if values and all(isinstance(value, dict) and "value" in value for value in values) and all(
+        value.get("units") == values[0].get("units") for value in values[1:]
+    ):
+        # The entries of the frames of a DAT file: one entry, as they had.
+        return {**deepcopy(values[0]), "value": _aggregate_values([value["value"] for value in values])}
     return deepcopy(values)
 
 

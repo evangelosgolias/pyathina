@@ -120,7 +120,9 @@ chunks**.
 **t–z map**
    The mean (or sum) of the selected region for every layer and chunk, as one
    image: x is z (energy), y is t (``<name>_tz``). NaN pixels are left out as
-   in the t profile.
+   in the t profile. Where t turns back (a field run up and down again), it
+   cannot be the axis of an image: y then counts the chunks, the status bar
+   says so, and the values of t stay in the history. The same goes for z.
 
 **Combine stacks → 4D**
    Joins the stacks selected in the Data Browser, as **Combine into 4D…**

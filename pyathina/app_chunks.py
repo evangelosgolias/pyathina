@@ -15,6 +15,7 @@ from pyathina.cursors import wait_cursor
 from pyathina.experiment import ExperimentItem
 from pyathina.image_frame import image_frame_record
 from pyathina.image_operations import circular_mean_record, unlike_values
+from pyathina.models import runs_one_way
 from pyathina.operation_dialogs import CombineChunksDialog
 from pyathina.source_files import remember_raw_files
 
@@ -302,7 +303,16 @@ class ChunksMixin:
             result, name=f"{self._part_name(item, display)}_tz", kind="t-z map"
         )
         self.display_experiment_item(saved.item_id)
-        self.statusBar().showMessage(f"t–z map of {item.name} as {saved.name}.")
+        # An axis that turns back cannot be the image's (see tz_map).
+        numbered = "".join(
+            f"; {axis_label} turns back, so {side} counts the {what}"
+            for axis_label, coords, side, what in (
+                (item.full_stack.axis_label("t"), item.full_stack.t_coords, "y", "chunks"),
+                (item.full_stack.axis_label("z"), item.full_stack.z_coords, "x", "layers"),
+            )
+            if not runs_one_way(coords)
+        )
+        self.statusBar().showMessage(f"t–z map of {item.name} as {saved.name}{numbered}.")
 
     def combine_stacks_to_4d(self, item_ids) -> None:
         """Data Browser ▸ Combine into 4D… / 4D data processing ▸ Combine

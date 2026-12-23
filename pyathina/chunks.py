@@ -26,7 +26,7 @@ from pyathina.image_operations import (
     mean_direction,
     unlike_values,
 )
-from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value
+from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value, runs_one_way
 
 
 class ChunkRunCancelled(ValueError):
@@ -374,20 +374,33 @@ def tz_map(
     part=None,
 ) -> ImageStack:
     """Mean (or sum) inside a region for every layer and chunk, as one
-    image: x is the layer axis z, y the chunk axis t. Complex values: of
-    ``part`` (complex_data.ShownPart)."""
+    image: x is the layer axis z, y the chunk axis t. An axis that turns back
+    (a field run up and down) counts the layers or chunks, and the record
+    keeps its values. Complex values: of ``part`` (complex_data.ShownPart)."""
     _require_4d(stack)
     image = _region_by_chunk(stack, mask, None, statistic, part)  # (t, z)
     da = stack.data_array
-    z_coord = da.coords["z"]
-    t_coord = da.coords["t"]
+    numbered = {}
+
+    def axis_of_image(axis: str, dim: str, numbers: str) -> xr.DataArray:
+        coord = da.coords[axis]
+        values = np.asarray(coord.values, dtype=np.float64).copy()
+        attrs = dict(coord.attrs)
+        if not runs_one_way(values):
+            numbered[f"{axis}_values"] = values.tolist()
+            numbered[f"{axis}_units"] = str(attrs.get("units", ""))
+            values = np.arange(values.size, dtype=np.float64)
+            attrs = {"units": "index", "long_name": numbers}
+        return xr.DataArray(values, dims=(dim,), attrs=attrs)
+
+    y_coord, x_coord = axis_of_image("t", "y", "chunk"), axis_of_image("z", "x", "layer")
     data_array = xr.DataArray(
         image[np.newaxis].astype(np.float32),
         dims=AXES_3D,
         coords={
             "z": xr.DataArray(np.array([0.0]), dims=("z",), attrs={"units": "index", "long_name": "layer"}),
-            "y": xr.DataArray(np.asarray(t_coord.values, dtype=np.float64).copy(), dims=("y",), attrs=dict(t_coord.attrs)),
-            "x": xr.DataArray(np.asarray(z_coord.values, dtype=np.float64).copy(), dims=("x",), attrs=dict(z_coord.attrs)),
+            "y": y_coord,
+            "x": x_coord,
         },
         attrs={
             "signal_name": f"{statistic} in region",
@@ -397,6 +410,7 @@ def tz_map(
                     "statistic": str(statistic),
                     "pixel_count": int(np.count_nonzero(mask)),
                     "source": stack.name,
+                    **numbered,
                 }
             ],
         },

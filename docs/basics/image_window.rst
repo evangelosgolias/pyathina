@@ -399,7 +399,8 @@ How the tools treat complex data:
   Calculate (with ``real``, ``imag``, ``conj`` and ``phase``; ``minimum``,
   ``maximum`` and the comparisons ``<``, ``<=``, ``>``, ``>=`` take real
   values), crops (Partition region, Save current
-  view), extracting, inserting and removing layers, the 4D chunk tools, and
+  view), extracting, inserting and removing layers, Unpack to source (a real
+  source given complex layers becomes complex), the 4D chunk tools, and
   the average, Gaussian and unsharp filters. Interpolation and filtering
   work on the real and imaginary parts, never on the magnitude and phase,
   as the phase wraps around.
@@ -422,8 +423,8 @@ How the tools treat complex data:
   intensities (the transmitted intensity of a ptychography object is its
   magnitude squared, \|z\|², which Extract makes), Spectral PCA, Robust PCA,
   FFT filtering, RGB composite, the domain polar plot, Fit XMLD map, the
-  sum rules, XPS profiles from saved settings, the STXM reference fit, RGB
-  conversions and Unpack to source.
+  sum rules, XPS profiles from saved settings, the STXM reference fit and RGB
+  conversions.
 
 athina never drops an imaginary part without telling you: a tool that would
 stops with an error.

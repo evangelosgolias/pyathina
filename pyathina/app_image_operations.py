@@ -55,7 +55,7 @@ from pyathina.image_operations import (
     rotate_image_from_metadata,
     threshold_image_stack,
 )
-from pyathina.models import ImageStack, ev_in, scanned_oppositely
+from pyathina.models import ImageStack, ev_in, is_uneven, runs_one_way, scanned_oppositely
 from pyathina.operation_dialogs import (
     BackgroundRemovalDialog,
     BinningDialog,
@@ -120,6 +120,15 @@ class ImageOperationsMixin:
         if region is not None:
             details["roi"] = rectangular_roi_metadata(item, region, region_pixel)
             result.data_array.attrs.setdefault("fft", {})["region"] = list(region)
+        # The transform goes by the rows and columns: a period is a frequency
+        # only where they are evenly spaced.
+        x0, y0, width, height = region_pixel or (0, 0, *item.stack.shape2d[::-1])
+        steps = {"x": item.stack.x_coords[x0:x0 + width], "y": item.stack.y_coords[y0:y0 + height]}
+        uneven = [
+            axis for axis, coords in steps.items() if is_uneven(coords) or not runs_one_way(coords)
+        ]
+        if uneven:
+            details["mean_step_of_uneven_axes"] = uneven
         self._record_image_operation(
             result,
             item,
@@ -134,7 +143,14 @@ class ImageOperationsMixin:
             kind="FFT",
         )
         self.display_experiment_item(saved.item_id)
-        self.statusBar().showMessage(f"FFT of {item.name} as {saved.name}.")
+        note = (
+            f"; the steps of {' and '.join(uneven)} are uneven: "
+            f"{' and '.join(f'k{axis}' for axis in uneven)} by their mean "
+            "(Resampling to another size first makes them even)"
+            if uneven
+            else ""
+        )
+        self.statusBar().showMessage(f"FFT of {item.name} as {saved.name}{note}.")
 
     def average_and_delete_active_stack(self) -> None:
         context = self._active_context(complex_ok=True)
@@ -439,6 +455,12 @@ class ImageOperationsMixin:
             }
             for axis in ("x", "y", "z")
         }
+        # Such a z is counted along the new x or y (image_operations.rotate_axes);
+        # the backup and the record keep its values.
+        turned_back = permutation[2] != "Z" and not runs_one_way(item.stack.z_coords)
+        z_label = item.stack.axis_label("z")
+        if turned_back:
+            source_axis_metadata["z"]["values"] = item.stack.z_coords.tolist()
         archived_layer_metadata = {
             key: item.stack.data_array.attrs[key]
             for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS)
@@ -471,11 +493,18 @@ class ImageOperationsMixin:
             source_axes=source_axis_metadata,
             archived_source_layer_metadata=archived_layer_metadata,
         )
+        if turned_back and not self._ensure_processing_backup(item, display):
+            return
         # The drawing stays as it is: no backup is made here that would keep
         # it, and the same rotation again puts it back on its features.
         self._replace_active_processed_stack(item, display, result)
+        counted = (
+            f"; {z_label} turns back, so {'xy'[permutation.index('Z')]} counts the layers{self._backup_note(item)}"
+            if turned_back
+            else ""
+        )
         self.statusBar().showMessage(
-            f"Rotated axes of {item.name} to {permutation}."
+            f"Rotated axes of {item.name} to {permutation}{counted}."
         )
 
     def rotate_active_image_from_metadata(self) -> None:
@@ -956,6 +985,8 @@ class ImageOperationsMixin:
             result,
             name=f"{item.name}_norm_stack",
             kind="normalised image stack",
+            # As after Normalise by image.
+            select_id=reference.item_id,
         )
         self.statusBar().showMessage(
             f"Normalised {item.name} by {reference.name} ({used}) as "

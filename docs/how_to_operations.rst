@@ -444,7 +444,10 @@ Processing operations
 
 ``Rotate axes``
    Permutes the X, Y, and Z axes while preserving coordinate metadata. In 4D
-   data those of every chunk.
+   data those of every chunk. A Z that turns back (a field run up and down
+   again, energies in no order) cannot be the axis of an image: the new X or Y
+   counts the layers then, the status bar says so, and a backup keeps the
+   values.
 
 ``Binning``
    Reduces image size by averaging neighboring pixels or layers. A map of
@@ -480,7 +483,8 @@ Processing operations
 
 ``Normalise by stack``
    Divides the active stack by the stack selected in the Data Browser, as a
-   new dataset ``<name>_norm_stack`` (Igor athina's "Stack with stack"). A
+   new dataset ``<name>_norm_stack`` (Igor athina's "Stack with stack"). The
+   reference stays selected for the next stack. A
    prompt asks which reference layers to use: leave it empty to divide layer
    by layer (both stacks need the same number of layers), enter ``N`` to
    divide every layer by reference layer N, or ``N1-N2`` to divide by the
@@ -516,7 +520,17 @@ Processing operations
    Opens the interactive two-image calculation window.
 
 ``Background``
-   Removes a fitted or drawn background from the active image or stack.
+   Subtracts a fitted background from the active image or stack. **Polynomial
+   surface** fits one surface of the given order in x and y. The other three
+   fit a polynomial of that order to every line of pixels by itself and
+   subtract it from that line: every row (**Mean profile along X**), every
+   column (**Mean profile along Y**), or every line of pixels parallel to one
+   you draw (**Profile sampled from drawn line**). That takes away stripes and
+   slopes which change from line to line, and with them the mean of each
+   line, so rows (columns, lines) that differ in brightness come out alike;
+   to keep such differences take the surface. **Use rectangular ROI** fits the
+   pixels in the rectangle only; the background is taken off the whole image
+   all the same.
 
 ``Flatten``
    Corrects smooth background variation to flatten the image, as Igor
@@ -568,8 +582,11 @@ Processing operations
    image, only the marked region is transformed, cropped to even sizes as
    ``Partition region`` does; the marquee stays. As Igor athina's FFT, the
    magnitude is not normalised; values that are not finite count as the
-   layer's mean. For 4D data: the chunk shown, or every chunk with **All
-   chunks**.
+   layer's mean. An axis whose steps are uneven (energies with finer steps at
+   an edge) counts with its mean step, and the status bar says so: its
+   frequencies are right only after **Resampling** to another size, which
+   makes the steps even. For 4D data: the chunk shown, or every chunk with
+   **All chunks**.
 
 ``Rotate image…``
    Rotates the image or stack by any angle, as Igor athina's "Image
@@ -581,7 +598,9 @@ Processing operations
    image grows to hold the rotated corners, pixels outside the source are
    NaN, and the pixel size and the image centre stay. A map of angles (units
    degrees or radians) takes the nearest pixel's angle instead of an
-   interpolated one, as ``Rotate (meta)`` does. For 4D data, Save copy
+   interpolated one, as ``Rotate (meta)`` does. An image whose x and y are in
+   different units (a band map's deg and eV) can only be flipped or turned by
+   180°: ``Rotate axes`` exchanges its axes. For 4D data, Save copy
    rotates the chunk shown (or every chunk with **All chunks**); Overwrite
    rotates every chunk.
 

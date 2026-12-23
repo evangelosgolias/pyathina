@@ -14,7 +14,7 @@ from pyathina.experiment import (
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     ExperimentItem,
 )
-from pyathina.formatting import composed
+from pyathina.formatting import composed, same_unit
 from pyathina.image_frame import common_frame, frame_record, image_frame_record, settled_frame
 from pyathina.image_operations import (
     insert_stack_data,
@@ -293,6 +293,12 @@ class StackEditingMixin:
                 name=whole.name,
                 source_path=whole.source_path,
             )
+            # The layers bring their unit along: of a stack that was normalised
+            # they are ratios, and stood in the sources as A.
+            unit = stack_item.stack.data_array.attrs.get("units")
+            if unit is not None and not same_unit(unit, whole.data_array.attrs.get("units", "")):
+                every = len(layer_assignments) == whole.n_chunks * whole.n_images
+                result.data_array.attrs["units"] = unit if every else ""
             chunks = sorted({place[0] for _layer, place in layer_assignments}) if whole.is_4d else []
             # The layers written lie as the stack did; with others left, all
             # must lie alike to be known.

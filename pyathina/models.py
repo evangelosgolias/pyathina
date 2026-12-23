@@ -171,6 +171,15 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
     return np.concatenate([[first], mids, [last]]).astype(np.float64)
 
 
+def runs_one_way(coords: np.ndarray) -> bool:
+    """Whether an axis only rises or only falls (two layers at one energy
+    may follow each other). One that turns back, as a field run up and down
+    again, can be no axis of an image: its rows were drawn between its first
+    and last values, far from their own."""
+    steps = np.diff(np.asarray(coords, dtype=np.float64))
+    return bool(np.all(steps >= 0.0) or np.all(steps <= 0.0))
+
+
 def is_uneven(coords: np.ndarray) -> bool:
     """Whether an axis runs one way in uneven steps, as energies with finer
     steps at an edge do: a point lies more than a fiftieth of a step from its

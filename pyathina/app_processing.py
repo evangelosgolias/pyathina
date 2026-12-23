@@ -66,7 +66,14 @@ class ProcessingMixin:
         first = None
         if not every:
             result = operation(item.stack)
-            if not in_place or result.data.shape == item.stack.data.shape:
+            if not in_place:
+                return result
+            if result.data.shape == item.stack.data.shape:
+                unit = item.stack.data_array.attrs.get("units")
+                if unit:
+                    # A mask of this chunk has none, but the others keep
+                    # their values, and all chunks share one unit.
+                    result.data_array.attrs["units"] = unit
                 return result
             first = result
         result = self._map_chunks_with_progress(
