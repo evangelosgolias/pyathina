@@ -7,6 +7,43 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.61.0 — 23 December 2026
+-------------------------
+
+New
+~~~
+
+* **ls, ll, cd, pwd, mkdir, rmdir, mv, cp and rm in the console** work on the data
+  folders and datasets of the experiment, typed as in a shell: ``mkdir raw``,
+  ``mv w1 raw``, ``cd raw``, ``rm tmp*``. ``Undo()`` takes back what they change, and
+  nothing is written over. Tab completes the folders, and the text above the
+  console helps. With ``!`` or ``%`` in front a command is about the disk
+  (:ref:`console-folders`).
+* In IPython the prompt shows the data folder you are in: ``root:raw In [3]:``.
+* **Deleting files on the disk asks first.** When ``!rm``, or an ``rm`` in a
+  ``%%bash`` cell, is about to delete something, it waits, and athina shows which
+  files and folders. You can move them to the Trash instead. Your home folder and
+  whole disks are refused (:ref:`ipython-console`).
+
+Changed
+~~~~~~~
+
+* In the IPython console ``mkdir raw``, ``ls``, ``cd raw`` and ``pwd`` were about the
+  disk. They are about the experiment now; for the disk there are ``!mkdir raw``,
+  ``!ls``, ``%cd raw`` and ``%pwd``.
+
+Fixed
+~~~~~
+
+* A dataset renamed in the console (``Rename()``, ``Rename`` and ``MoveWave`` in the
+  Igor Pro emulation) kept its old name on the image a saved profile was taken
+  from, and in the title of **Edit data**.
+* In the IPython console **Tab** found nothing in a line that begins with a dataset
+  called ``cp``, such as ``cp - np.me``.
+* A command of the shell inside an ``except:`` block printed its output twice.
+* ``Undo()`` stopped halfway when another dataset had taken a name meanwhile. It
+  goes on, gives the dataset a number, and says so.
+
 1.60.0 — 23 December 2026
 -------------------------
 
