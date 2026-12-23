@@ -27,7 +27,14 @@ from pyathina.formatting import same_unit, unit_inverted
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
 from pyathina.console_lines import step_moves_nothing
-from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory, runs_one_way
+from pyathina.models import (
+    ImageStack,
+    is_flat,
+    otsu_border,
+    physical_memory,
+    recorded_ev_in,
+    runs_one_way,
+)
 from pyathina.resampling import nearest_fill, resample_with_gaps
 
 
@@ -3008,7 +3015,7 @@ def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list
         ) and not _layer_fields(entry, len(order)):  # a position (x, y, z) of three images is one of each
             continue
         frames = [frame for stack, values in zip(stacks, known) for frame in of_layers(stack, values.get(keys))]
-        frames = [deepcopy(frames[index]) for index in order]
+        frames = _in_one_unit([deepcopy(frames[index]) for index in order])
         units = [str(frame.get("units", "") or "") for frame in frames]
         named = {unit for unit, frame in zip(units, frames) if frame.get("value") is not None}
         _group_of(attrs, keys)[keys[-1]] = {
@@ -3016,6 +3023,26 @@ def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list
             "units": named.pop() if len(named) == 1 else units,
             **({"per_frame": frames} if "per_frame" in entry else {}),
         }
+
+
+def _in_one_unit(frames: list[dict]) -> list[dict]:
+    """Numbers recorded in units of energy or voltage that differ (one image in
+    eV, the next in keV), in the unit of the first: a list of units was left
+    behind when layers were removed or turned round (700 eV, then 700 keV), and
+    their means had none. Others stay as they are."""
+    known = [frame for frame in frames if frame.get("value") is not None]
+    sizes = [recorded_ev_in(frame.get("units")) for frame in known]
+    if not known or None in sizes or not all(
+        isinstance(frame["value"], (int, float, np.number)) and not isinstance(frame["value"], (bool, np.bool_))
+        for frame in known
+    ):
+        return frames
+    first = known[0].get("units")
+    return [
+        frame if frame.get("value") is None or frame.get("units") == first
+        else {**frame, "value": float(frame["value"]) * recorded_ev_in(frame["units"]) / sizes[0], "units": first}
+        for frame in frames
+    ]
 
 
 def joined_recorded_values(stacks: Sequence[ImageStack]) -> dict[str, Any]:
@@ -3067,7 +3094,10 @@ def subset_layer_metadata(
             result[key] = [deepcopy(value[index]) for index in indices]
 
     for entry in _recorded_entries(result):
-        for field in _layer_fields(entry, n_images):
+        fields = _layer_fields(entry, n_images)
+        if fields and _one_a_layer(entry.get("units"), n_images):
+            fields.append("units")  # images in different units
+        for field in fields:
             entry[field] = [deepcopy(entry[field][index]) for index in indices]
 
     marks = attrs.get(MEASUREMENT_METADATA_KEY)

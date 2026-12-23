@@ -101,6 +101,15 @@ def ev_in(unit: str) -> float | None:
     return _EV_PER_UNIT.get(unit.casefold())
 
 
+def recorded_ev_in(units) -> float | None:
+    """eV in one unit of a recorded energy, voltage (of a start voltage: kV,
+    mV) or energy per pixel; None for what is none."""
+    unit = str(units or "").split("/")[0].strip()
+    if unit.endswith("V") and not unit.endswith("eV"):
+        unit = f"{unit[:-1]}eV"
+    return ev_in(unit)
+
+
 def unit_scale(units: str, wanted: str) -> float | None:
     """What a number in ``units`` is multiplied by to be in ``wanted``: 1 in
     one unit, 1000 from keV to eV, as :func:`ev_in` has them; None for

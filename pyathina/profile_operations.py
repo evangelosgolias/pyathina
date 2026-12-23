@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyathina.energy_calibration import energy_axis_kind
+from pyathina.energy_calibration import energy_axis_kind, without_accents
 from pyathina.formatting import axis_unit, typed_list, unlike_units_text
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.info_cursor import from_view, log_axes, to_view
@@ -1345,7 +1345,10 @@ class ProfileOperationsBar(QWidget):
         if self.plot_widget is None:
             return False
         label = self.plot_widget.getPlotItem().getAxis("bottom").labelText
-        return ev_in(axis_unit(label)) is not None or energy_axis_kind(label) is not None
+        return (
+            ev_in(axis_unit(label)) is not None or energy_axis_kind(label) is not None
+            or re.search("energ|ενεργ", without_accents(label)) is not None  # imported without its unit
+        )
 
     def _show_formula_dialog(
         self,

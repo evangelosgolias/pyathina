@@ -633,7 +633,7 @@ def _canonical_frame_metadata(
             continue
         # A module "HV", in kV or without a unit, is the high voltage.
         units = str(entry.get("units") or "")
-        if ev_in(units) or not units and "HV" not in metadata["leem_parameters"]:
+        if ev_in(units) or not units and (name != "hv" or "HV" not in metadata["leem_parameters"]):
             canonical[name] = {"units": "", **entry}
     return canonical
 

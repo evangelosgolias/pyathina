@@ -28,7 +28,7 @@ from pyathina.analysis import (
 from pyathina.drawing import coordinate_map
 from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY, ExperimentItem
 from pyathina.image_operations import recorded_layer_values
-from pyathina.models import ev_in
+from pyathina.models import ev_in, recorded_ev_in
 from pyathina.profile_sampling import (
     sample_xps_profile_from_points,
     sample_xps_profile_from_surface,
@@ -76,7 +76,7 @@ class XPSProfilesMixin:
         z_coord = item.stack.data_array.coords.get("z")
         label = str(z_coord.attrs.get("long_name", "")).casefold() if z_coord is not None else ""
         if label in {"start voltage", "stv", "stv(v)"}:
-            return item.stack.z_value(frame_index)
+            return item.stack.z_value(frame_index) * (recorded_ev_in(z_coord.attrs.get("units")) or 1.0)
         return start_voltage_from_metadata(
             dict(item.stack.data_array.attrs), (int(frame_index), item.stack.n_images)
         )

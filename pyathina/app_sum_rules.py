@@ -68,15 +68,16 @@ def _pixels_in_units(stack: ImageStack, units: dict) -> list | None:
 
 
 def _still_drawn_there(stack: ImageStack, geometry: dict, units: dict) -> bool:
-    """Whether an area has the pixels on ``stack`` that its record names (or as
-    many of them, but for a rectangle): the stack has the scale it had then."""
+    """Whether an area has the pixels on ``stack`` that its record names: the
+    stack has the scale it had then. False where the record names none (areas
+    other than rectangles, saved until 1.51.1): as many pixels are no proof, a
+    stack moved by some micrometres has as many of them elsewhere."""
     grid = _pixels_in_units(stack, units)
     if grid is None:
         return False
-    mask = area_mask(geometry, *grid)
-    if "pixel" in geometry:
-        return mask_pixel_bounds(mask) == tuple(int(value) for value in geometry["pixel"])
-    return int(np.count_nonzero(mask)) == geometry.get("pixel_count")
+    return "pixel" in geometry and mask_pixel_bounds(area_mask(geometry, *grid)) == tuple(
+        int(value) for value in geometry["pixel"]
+    )
 
 
 class SumRulesMixin:

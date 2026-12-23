@@ -168,6 +168,20 @@ def _positive(value) -> float | None:
     return number if np.isfinite(number) and number > 0 else None
 
 
+def _layer_of(parameters, stack) -> int | None:
+    """The layer of ``stack`` a profile of one image was taken from, None for
+    another profile: the one at its place on the z axis, which goes with it
+    when layers are removed or turned round; by its number where none is there
+    (energies calibrated since)."""
+    layer = parameters.get("frame_index") if isinstance(parameters, dict) else None
+    if not isinstance(layer, int):
+        return None
+    there = np.flatnonzero(np.asarray(stack.z_coords) == parameters.get("frame_value"))
+    if there.size and layer not in there:
+        layer = int(there[0])
+    return layer if 0 <= layer < stack.n_images else None
+
+
 def _lines_in_ev(lines, per_unit: float) -> list[tuple[str, float, float | None]]:
     """(name, position, error) of lines on an axis in another unit, in eV."""
     return [
@@ -251,8 +265,11 @@ class PeakFitMixin:
         window.dataset_id, window.dataset_note = self._profile_target_dataset(target)
         # A Z profile's energies, one for each layer of its stack, as the
         # window shows them (with its Z scale): Fit maps fits on these.
+        # With the stack's own z axis then: its layers can be turned round since.
+        source = self.experiment.get(str(window.dataset_id or ""))
+        z = source.stack.z_coords.copy() if source is not None and source.stack is not None else None
         window.layer_energies = (
-            (window.dataset_id, x.copy()) if isinstance(target, ZProfileWindow) else None
+            (window.dataset_id, x.copy(), z) if isinstance(target, ZProfileWindow) else None
         )
         window.follow_dataset_axis(self._dataset_axis_shift)
         window.watch_dataset(
@@ -384,9 +401,8 @@ class PeakFitMixin:
             item_id = source.get("item_id") if isinstance(source, dict) else None
             item = self.experiment.get(str(item_id)) if item_id else None
             if item is not None and item.stack is not None:
-                parameters = metadata.get("parameters")
-                layer = parameters.get("frame_index") if isinstance(parameters, dict) else None
-                if isinstance(layer, int) and 0 <= layer < item.stack.n_images:
+                layer = _layer_of(metadata.get("parameters"), item.stack)
+                if layer is not None:
                     # A profile of one image: that image's, not the first one's.
                     value = _positive(self._xps_photon_energy(item, layer))
                 else:
@@ -948,7 +964,9 @@ class PeakFitMixin:
             and taken[0] == window.dataset_id == item.item_id
             and taken[1].size == item.stack.n_images
         ):
-            return taken[1]
+            before, z = taken[2], item.stack.z_coords
+            turned = before is not None and np.array_equal(before[::-1], z) and not np.array_equal(before, z)
+            return taken[1][::-1] if turned else taken[1]
         return None
 
     def _fit_map_energies(self, window: PeakFitWindow, item: ExperimentItem) -> np.ndarray:

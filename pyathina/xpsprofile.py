@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.image_operations import ENERGY_PER_PIXEL_METADATA_NAMES
-from pyathina.models import ev_in
+from pyathina.models import recorded_ev_in
 from pyathina.theme import button_style
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
@@ -143,10 +143,7 @@ def xps_axis_label(mode: str) -> str:
 def _ev_in_recorded(units: Any) -> float:
     """eV in one unit of a recorded energy, voltage or energy per pixel: a
     photon energy of 1.2 keV was shown as 1.2 eV."""
-    unit = str(units or "").split("/")[0].strip()
-    if unit.endswith("V") and not unit.endswith("eV"):
-        unit = f"{unit[:-1]}eV"  # kV and mV, of a start voltage
-    return ev_in(unit) or 1.0
+    return recorded_ev_in(units) or 1.0
 
 
 def _of_layer(values, layer: tuple[int, int], *, of_file: bool = False) -> Any:

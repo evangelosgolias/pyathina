@@ -467,6 +467,7 @@ class RegionsMixin:
             **geometry,
             "coordinate_space": "physical",
             "pixel_count": int(np.count_nonzero(mask)),
+            **({"pixel": bounds} if (bounds := mask_pixel_bounds(mask)) else {}),
             "axis_units": {
                 "x": item.stack.axis_units("x"),
                 "y": item.stack.axis_units("y"),
