@@ -1404,6 +1404,13 @@ class WaveConsole(code.InteractiveConsole):
         session = self.session
         kept: list[str] = []  # changed by a menu or window since: left alone
         changed = {entry[1] for entry in transaction if entry[0] == "replace"}
+        # Notes typed since the line, which stay: looked at before a Note of
+        # the line itself is taken back.
+        typed = {
+            entry[1] for entry in transaction
+            if entry[0] == "replace" and (item := self.experiment.get(entry[1])) is not None
+            and item.metadata.get(USER_NOTE_METADATA_KEY) != entry[4]
+        }
 
         def back(item: ExperimentItem) -> None:
             """Killed by the line that changed it before: it is as the
@@ -1421,12 +1428,12 @@ class WaveConsole(code.InteractiveConsole):
                         kept.append(item.name)
                     continue
             if kind == "replace":
-                _, item_id, previous, _generation, written = entry
+                _, item_id, previous, *_ = entry
                 item = self.experiment.get(item_id)
                 if item is None:
                     continue
                 note = item.metadata.get(USER_NOTE_METADATA_KEY)
-                if note == written:  # not typed since: the one before the line
+                if item_id not in typed:  # the one before the line
                     before = previous.data_array if isinstance(previous, ImageStack) else previous
                     note = before.attrs.get(USER_NOTE_METADATA_KEY)
                 if isinstance(previous, ImageStack):

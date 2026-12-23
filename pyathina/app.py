@@ -1575,6 +1575,7 @@ class MainWindow(
             window.viewer.hist.sigLevelsChanged,
             window.viewer.hist.gradient.sigGradientChanged,
             window.chk_lock_levels.toggled,
+            window.chk_tight_area.toggled,
         ):
             changed.connect(self._window_view_changed)
         window.roi_changed.connect(self._on_display_roi_changed)

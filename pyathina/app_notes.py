@@ -28,6 +28,7 @@ class NotesMixin:
             dialog = MetadataDialog(item, self)
             dialog.closed.connect(self._on_metadata_closed)
             dialog.note_saved.connect(self.save_dataset_note)
+            dialog.note_edit.textChanged.connect(self._window_view_changed)
             self.metadata_windows[item.item_id] = dialog
         else:
             dialog.update_item(item)
@@ -94,6 +95,7 @@ class NotesMixin:
             )
             dialog.closed.connect(self._on_folder_note_closed)
             dialog.note_saved.connect(self.save_folder_note)
+            dialog.note_edit.textChanged.connect(self._window_view_changed)
             self.folder_note_windows[folder.folder_id] = dialog
         dialog.show()
         dialog.raise_()

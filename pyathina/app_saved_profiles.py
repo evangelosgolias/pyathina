@@ -371,6 +371,8 @@ class SavedProfilesMixin:
         window.operation_target_changed.connect(
             lambda target=window: self._refresh_1d_operations_target(target)
         )
+        for changed in (window.spin_layer.valueChanged, window.tabs.currentChanged):
+            changed.connect(self._window_view_changed)  # both are saved
         self.saved_profile_overview_windows[source_id] = window
         place_beside(window, self._placement_anchor())
         window.show()

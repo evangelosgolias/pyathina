@@ -22,7 +22,7 @@ import weakref
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt, QUrl
 from PyQt6.QtGui import QAction, QDesktopServices
-from PyQt6.QtWidgets import QApplication, QDialog, QMainWindow, QMenu, QWidget
+from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QWidget
 
 from pyathina.lineslice import LineSliceWindow
 from pyathina.profile_graph import ProfileGraphMixin
@@ -201,7 +201,7 @@ class WindowMenusMixin:
     def _init_menu_context(self) -> None:
         self._front_before = None  # the window in front last, but this one (a weakref)
         self._menu_bar_for = None  # the same, once the menu bar was clicked
-        self._browser_used = True  # since it came to the front
+        self._browser_used = True  # since that window was in front
 
     def _follow_front_window(self, watched, kind) -> None:
         """Where the menu bar is part of the Data Browser (Windows, Linux), a
@@ -212,24 +212,30 @@ class WindowMenusMixin:
         front (:meth:`_front_window`), until something else in the Data Browser
         is used."""
         if kind == QEvent.Type.WindowActivate:
-            if watched is self:
-                self._browser_used = False
-            elif isinstance(watched, QMainWindow):
+            # (The Data Browser comes to the front again after a dialog and
+            # after another program: its list is what was used last then.)
+            if (
+                watched is not self
+                and watched.isWindow()  # (its widgets are told, too)
+                and watched.windowType() not in _NOT_WINDOWS
+                and not watched.isModal()
+            ):
                 self._front_before, self._menu_bar_for = weakref.ref(watched), None
+                self._browser_used = False
         elif watched.window() is not self:
             return  # (the keys in an open menu, too)
         elif watched is not self.menuBar() and watched is not self.subject_menu_bar:
             self._browser_used, self._menu_bar_for = True, None
-        elif kind == QEvent.Type.MouseButtonPress:
-            # The click may come before the Data Browser is in front.
-            if not self._browser_used or QApplication.activeWindow() is not self:
-                self._menu_bar_for = self._front_before
+        elif kind == QEvent.Type.MouseButtonPress and not self._browser_used:
+            self._menu_bar_for = self._front_before
 
     def _window_before_menu_bar(self) -> QWidget | None:
         """The window that was in front when the Data Browser's own menu bar
         was clicked; None when the Data Browser itself was."""
         window = self._menu_bar_for() if self._menu_bar_for is not None else None
-        return window if window is not None and not sip.isdeleted(window) and window.isVisible() else None
+        if window is None or sip.isdeleted(window) or not window.isVisible() or window.isMinimized():
+            return None
+        return window
 
     def _add_command_entries(
         self, menu: QMenu, entries

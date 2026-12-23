@@ -37,6 +37,17 @@ def _block_digest(block: np.ndarray) -> bytes:
     return hashlib.sha256(block).digest()
 
 
+def _curve_digest(values: list):
+    """The numbers of an open profile in short: written out as text, those of
+    a plane profile of 600 layers took half a second at every look."""
+    array = np.array(values)
+    if array.dtype.kind not in "fiu":
+        return values
+    if array.dtype.kind == "f":
+        array[np.isnan(array)] = np.nan  # one NaN is as good as another
+    return f"{array.dtype} {array.shape} {hashlib.sha256(array).hexdigest()}"
+
+
 def _seen_range(ends) -> list[float]:
     """The range of a graph's axis as far as one can see it, to a millionth of
     its length: put back, it differs in the last digits."""
@@ -103,6 +114,9 @@ class UnsavedChangesMixin:
             record = dict(profile.get("analysis_metadata") or {})
             record.pop("created_utc", None)
             profile["analysis_metadata"] = record
+            for key, value in profile.items():
+                if isinstance(value, list) and len(value) > 8:
+                    profile[key] = _curve_digest(value)
         for window in (
             *state["windows"].values(), *state["more_windows"],
             *state["profile_windows"].values(), *live_profiles.values(),
