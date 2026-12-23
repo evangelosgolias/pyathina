@@ -48,7 +48,7 @@ The mouse
    * - Shift-click outside the ROI
      - Remove it (any shape).
    * - Option-drag (or middle-drag)
-     - Pan.
+     - Pan. Started on a line or a polygon, Option-drag turns that instead.
    * - Scroll / Shift-scroll
      - Change layer / zoom.
    * - ← / → (⇧ for 10)
