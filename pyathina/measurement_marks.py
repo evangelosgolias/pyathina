@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from pyathina.formatting import no_unit, same_unit
+from pyathina.formatting import no_unit, same_unit, unit_inverted
 
 MEASUREMENT_METADATA_KEY = "pyathina_measurements"
 MARK_KINDS = ("distance", "angle")
@@ -86,6 +86,11 @@ def scaled_units(units: str, scale_factor: float) -> str:
     """The units of a distance times the factor of Set scale…: with one,
     athina does not know them (100 px set to 5 are 5 of something else)."""
     return units if scale_factor == 1.0 else ""
+
+
+def reciprocal_units(units: str) -> str:
+    """The units of one over a distance: µm⁻¹ of µm, and Å of 1/Å."""
+    return unit_inverted(units) or (f"{units}⁻¹" if units else "")
 
 
 def mark_values(points, scale_factor: float = 1.0, two_pi: bool = False) -> dict:
@@ -150,7 +155,7 @@ def value_text(kind: str, values: dict, space: str, units: str) -> str:
         return "undefined" if angle is None else f"{float(angle):.6g}°"
     reciprocal = space == "reciprocal"
     value = values["reciprocal_distance" if reciprocal else "scaled_distance"]
-    unit = units + "⁻¹" if reciprocal and units else units
+    unit = reciprocal_units(units) if reciprocal else units
     return format_number(value) + (f" {unit}" if unit else "")
 
 

@@ -591,8 +591,8 @@ Processing operations
    The magnitude of the 2D Fourier transform of the image, or of every
    layer of a stack, as a new dataset ``<name>_fft`` that opens in its own
    window. Zero frequency is in the centre and the axes are spatial
-   frequencies kx and ky in 1/(the x and y units), so the distance of a
-   peak from the centre is one over its period. With a marquee on the
+   frequencies kx and ky in 1/(the x and y units) (in Å for a pattern in
+   1/Å), so the distance of a peak from the centre is one over its period. With a marquee on the
    image, only the marked region is transformed, cropped to even sizes as
    ``Partition region`` does; the marquee stays. As Igor athina's FFT, the
    magnitude is not normalised; values that are not finite count as the
@@ -745,7 +745,8 @@ Explore
    unit.
 
 ``Reciprocal space``
-   Reports measurement values in reciprocal coordinates.
+   Reports measurement values in reciprocal coordinates: 1/distance, in nm⁻¹
+   on an image in nm, and in nm on a diffraction pattern or FFT in 1/nm.
 
 ``Adjust inverse scale by 2π``
    Applies the common reciprocal-space ``2π`` scaling factor.

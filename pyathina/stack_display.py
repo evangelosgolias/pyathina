@@ -71,6 +71,7 @@ from pyathina.measurement_marks import (
     mark_units,
     mark_values,
     now_utc,
+    reciprocal_units,
     scaled_units,
 )
 from pyathina.models import ImageStack
@@ -1522,7 +1523,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             f"  Δy = {self._measurement_number(values['raw_dy'])}{suffix}",
         ]
         if self._measurement_reciprocal:
-            inverse_unit = f"{scaled_suffix}⁻¹" if scaled_unit else ""
+            inverse_unit = f" {reciprocal_units(scaled_unit)}" if scaled_unit else ""
             prefix = "2π/" if self._measurement_two_pi else "1/"
             lines.extend(
                 [
@@ -1583,8 +1584,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             else values["scaled_distance"]
         )
         unit = scaled_units(self._measurement_units(), self._measurement_scale)
-        if self._measurement_reciprocal and unit:
-            unit += "⁻¹"
+        if self._measurement_reciprocal:
+            unit = reciprocal_units(unit)
         return (
             f"{prefix} = {self._measurement_number(value)}"
             + (f" {unit}" if unit else "")

@@ -23,7 +23,7 @@ from pyathina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
 )
-from pyathina.formatting import same_unit
+from pyathina.formatting import same_unit, unit_inverted
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
 from pyathina.console_lines import step_moves_nothing
@@ -1255,11 +1255,11 @@ def frequency_axis(values, size: int) -> np.ndarray:
 
 def frequency_units(values, units: str, axis: str) -> str:
     """The unit of the frequencies of ``frequency_axis``: 1/(the axis
-    units). An axis without units is per pixel only when its step is 1;
+    units), Å for an axis in 1/Å. An axis without units is per pixel only when its step is 1;
     a scaled one (Igor's SetScale with no unit) is per its own unit."""
     units = str(units or "").strip()
     if units:
-        return f"1/{units}"
+        return unit_inverted(units) or f"1/{units}"
     if np.isclose(abs(signed_axis_step(values)), 1.0, rtol=1e-9, atol=0.0):
         return "1/px"
     return f"1/({axis} unit)"

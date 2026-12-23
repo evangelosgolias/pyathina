@@ -1145,9 +1145,12 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         energy); ValueError when it cannot be fitted."""
         if self.axis_mode() == "xas":
             raise ValueError("The Fermi edge needs an XPS spectrum.")
+        binding: bool | None = self.axis_mode() == "binding"
+        if binding and ec.energy_axis_kind(self._x_label) is None:
+            binding = None  # only guessed, from "Energy (eV)": the data say it
         return ec.fermi_edge(
             self._x, self._y_raw,
-            binding_energy=self.axis_mode() == "binding",
+            binding_energy=binding,
             fit_range=self.range_region.getRegion(),
         )
 

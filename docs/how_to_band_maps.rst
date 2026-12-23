@@ -68,7 +68,8 @@ have its window in front).
 
 1. **Energy axis**: which axis holds the energy, and what kind it is: the
    kinetic energy, a binding energy counted positive below the Fermi level, or
-   E − E_F. For the last two give the **Photon energy** and the **Work
+   E − E_F. The name of the axis chooses it where it says so; else it is the
+   kind chosen last. For the last two give the **Photon energy** and the **Work
    function**: ``Ekin = hν − φ − E_B`` or ``hν − φ + (E − E_F)``.
 2. **Angle**: the axis of the angle along the analyser's slit, and the angle of
    **normal emission** on it.

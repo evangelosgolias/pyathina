@@ -5,6 +5,7 @@ the formula needs. The conversion is :mod:`pyathina.k_conversion`'s."""
 from __future__ import annotations
 
 import json
+import re
 
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -18,6 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyathina.energy_calibration import energy_axis_kind
 from pyathina.image_operations import ANGLE_UNITS
 from pyathina.k_conversion import ENERGY_KINDS, KSettings, k_extent
 from pyathina.models import ImageStack
@@ -34,6 +36,18 @@ def _axis_text(stack: ImageStack, axis: str) -> str:
     place = {"x": "x", "y": "y", "z": "layers"}[axis]
     described = f"{name} ({unit})" if name and unit else name or (f"({unit})" if unit else "")
     return f"{place}: {described}" if described else place
+
+
+_FROM_FERMI_LEVEL = re.compile(r"\bE(?:nergy)?\s*[-\u2212\u2013]\s*E_?\{?[Ff]")
+
+
+def named_energy_kind(name: str) -> str | None:
+    """The kind of energies (a key of ENERGY_KINDS) that the name of an axis
+    says it has: "Kinetic energy", "Binding energy" or "E − E_F"."""
+    if _FROM_FERMI_LEVEL.search(str(name)):
+        return "fermi"
+    kind = energy_axis_kind(name)
+    return kind if kind in ENERGY_KINDS else None
 
 
 def _number(value: float, suffix: str, low: float, high: float, decimals: int = 2) -> QDoubleSpinBox:
@@ -133,6 +147,9 @@ class KConversionDialog(QDialog):
 
         self._guess_axes()
         self._restore()
+        self._kind_by_name()
+        # Before the others: they show what the new choices read.
+        self.cmb_energy.currentIndexChanged.connect(lambda _index: self._kind_by_name())
         for box in (self.cmb_energy, self.cmb_angle, self.cmb_second_axis, self.cmb_kind, self.cmb_second):
             box.currentIndexChanged.connect(lambda _index: self._changed())
         for box in (self.spin_photon, self.spin_work, self.spin_zero, self.spin_second_zero):
@@ -152,6 +169,15 @@ class KConversionDialog(QDialog):
         if len(self.axes) == 3:
             rest = next(axis for axis in self.axes if axis not in (energy, self.cmb_angle.currentData()))
             self.cmb_second_axis.setCurrentIndex(self.cmb_second_axis.findData(rest))
+
+    def _kind_by_name(self) -> None:
+        """The kind of energies the name of the energy axis says, over the
+        one chosen last: after a map in binding energies, one against E − E_F
+        was read as binding energies too, 2·|E − E_F| off in Ekin."""
+        axis = str(self.cmb_energy.currentData())
+        kind = named_energy_kind(str(self.stack.data_array.coords[axis].attrs.get("long_name", "") or ""))
+        if kind is not None:
+            self.cmb_kind.setCurrentIndex(self.cmb_kind.findData(kind))
 
     def settings(self) -> KSettings:
         choice = self.cmb_second.currentData()

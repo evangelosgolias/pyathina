@@ -107,6 +107,18 @@ def keep_drawing_keys(attrs: dict) -> None:
         attrs.pop(DRAWING_METADATA_KEY, None)
 
 
+def forget_scale_bars(attrs: dict) -> None:
+    """Take the scale bars out of the drawing in ``attrs``: the image's x
+    axis measures something else now, and their length is in its old unit (a
+    bar of 5° was drawn as one of 5 1/Å, longer than the whole k map)."""
+    attrs.pop("pyathina_scale_bar", None)  # as versions before 1.11 kept it
+    records = attrs.get(DRAWING_METADATA_KEY)
+    if isinstance(records, (list, tuple)):
+        attrs[DRAWING_METADATA_KEY] = [
+            record for record in records if not (isinstance(record, dict) and record.get("kind") == "scalebar")
+        ]
+
+
 def with_new_ids(value, new_ids: dict[str, str]):
     """Metadata of imported datasets with the ids these have in this
     experiment: every reference to one of them (the image a profile was

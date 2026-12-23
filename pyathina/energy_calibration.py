@@ -206,8 +206,10 @@ def _step(x, position: float, sigma: float, *, binding_energy: bool) -> np.ndarr
     return 0.5 * erfc(sign * (x - position) / (math.sqrt(2.0) * max(sigma, 1e-9)))
 
 
-def fermi_edge(x, y, *, binding_energy: bool = True, fit_range=None) -> FermiEdge:
-    """Fit the Fermi edge of a metal in the data (within ``fit_range``)."""
+def fermi_edge(x, y, *, binding_energy: bool | None = True, fit_range=None) -> FermiEdge:
+    """Fit the Fermi edge of a metal in the data (within ``fit_range``).
+    ``binding_energy`` None, for an axis whose name does not say which
+    energies it has: the end with more intensity is the occupied side."""
     from scipy.optimize import least_squares  # here: loading scipy takes ~0.5 s
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
@@ -220,6 +222,10 @@ def fermi_edge(x, y, *, binding_energy: bool = True, fit_range=None) -> FermiEdg
     xs, ys = xs[order], ys[order]
     if xs.size < 8:
         raise ValueError("The Fermi edge needs at least eight points.")
+    tenth = max(xs.size // 10, 2)
+    low_side, high_side = float(np.mean(ys[:tenth])), float(np.mean(ys[-tenth:]))
+    if binding_energy is None:
+        binding_energy = high_side > low_side
     kernel = np.ones(5) / 5.0
     smooth = np.convolve(np.pad(ys, 2, mode="edge"), kernel, mode="valid")
     slope = np.gradient(smooth, xs)
@@ -227,8 +233,6 @@ def fermi_edge(x, y, *, binding_energy: bool = True, fit_range=None) -> FermiEdg
     edge = float(xs[steepest])
     span = float(xs[-1] - xs[0])
     step = float(np.median(np.diff(xs)))
-    tenth = max(xs.size // 10, 2)
-    low_side, high_side = float(np.mean(ys[:tenth])), float(np.mean(ys[-tenth:]))
     occupied, empty = (high_side, low_side) if binding_energy else (low_side, high_side)
     start = np.array([edge, max(3.0 * step, span / 50.0), occupied - empty, 0.0, empty])
 

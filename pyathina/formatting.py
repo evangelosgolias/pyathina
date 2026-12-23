@@ -168,6 +168,17 @@ def no_unit(unit: str) -> bool:
     return str(unit or "").strip().casefold() in {"", "index"}
 
 
+_INVERSE_UNIT = re.compile(r"1\s*/\s*(?:\(([^()]+)\)|([^()/]+))|([^()/^⁻\s]+)\s*(?:⁻¹|\^\s*\(?[-−]1\)?)")
+
+
+def unit_inverted(unit: str) -> str:
+    """The unit that ``unit`` is one over: Å of 1/Å, Å⁻¹ and Å^-1; "" for a
+    unit that is not written as an inverse. One over a distance in 1/Å is a
+    length in Å: it was called 1/1/Å, and 1/Å⁻¹ on an image."""
+    match = _INVERSE_UNIT.fullmatch(str(unit or "").strip())
+    return next(part for part in match.groups() if part).strip() if match else ""
+
+
 def same_unit(unit: str, other: str) -> bool:
     """Two spellings of one unit (the two characters µ, um; deg and °). An
     axis without a unit is in pixels."""

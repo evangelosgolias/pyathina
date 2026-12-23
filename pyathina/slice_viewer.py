@@ -994,16 +994,20 @@ class SliceViewerWindow(QMainWindow):
                 view.plot.setLabel(view.side, axis_label(stack, cut.up))
         self._orient()
         other_data = before is not self.dataset
-        same_axes = other_data and all(
-            np.array_equal(getattr(drawn_before, f"{axis}_coords"), getattr(stack, f"{axis}_coords"))
-            for axis in "xyz"
-        )
+        changed = {
+            axis for axis in "xyz"
+            if other_data
+            and not np.array_equal(getattr(drawn_before, f"{axis}_coords"), getattr(stack, f"{axis}_coords"))
+        }
+        same_axes = other_data and not changed
         self._line = self._area = self._line_vectors = None  # of the data before
-        if other_data and not same_axes:
+        for kind, view in (("line", self.line_view), ("area", self.area_view)):
             # Drawn on the axes before (Change Scaling, a crop): at those
-            # numbers the line would lie somewhere else, or nowhere.
-            self.remove_drawn("line")
-            self.remove_drawn("area")
+            # numbers the line would lie somewhere else, or nowhere. Energies
+            # calibrated, or layers taken out, leave a path through kx and ky
+            # where it is: it went with the names typed for its points.
+            if changed and (view is None or changed & {view.cut.across, view.cut.up}):
+                self.remove_drawn(kind)
         self._show_slices()
         if not same_axes:
             self.show_everything()

@@ -193,8 +193,10 @@ energy:
    Ag 3d5/2, Cu 2p3/2 and C 1s) at the table's binding energy; type the
    value your lab uses over it. **Fermi edge** fits the edge in the data of
    the fit range (a step broadened by a Gaussian on a sloping density of
-   states) and puts it at 0 eV. On a kinetic-energy axis, type the energy
-   the line should have.
+   states) and puts it at 0 eV. Where the name of the axis does not say which
+   energies it has (``Energy (eV)``, ``E − E_F (eV)``), the end of that range
+   with more intensity is the occupied side. On a kinetic-energy axis, type
+   the energy the line should have.
 ``Line in the fit``
    The fitted line that should sit there (run the fit first).
 ``Shift``

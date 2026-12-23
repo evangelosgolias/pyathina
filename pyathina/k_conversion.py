@@ -43,6 +43,7 @@ import xarray as xr
 from scipy import ndimage
 
 from pyathina import complex_data
+from pyathina.experiment import forget_scale_bars
 from pyathina.image_operations import LAYER_METADATA_KEYS, RADIAN_UNITS, forget_layer_values
 from pyathina.models import ImageStack
 from pyathina.resampling import _GAP_WEIGHT
@@ -281,6 +282,8 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
         new_coords[settings.second_axis] = xr.DataArray(k2, dims=(settings.second_axis,), attrs=_k_attrs(second_name))
 
     attrs = deepcopy(dict(da.attrs))
+    if "x" in (settings.angle_axis, settings.second_axis):
+        forget_scale_bars(attrs)
     if "z" in (settings.angle_axis, settings.second_axis):
         # The layers are planes of k now, each mixed from several of the
         # source's: the names and metadata of those are not theirs.
