@@ -143,10 +143,12 @@ def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
                 # (In a dataset that can grow, without an end: such a
                 # selection has no bounds, and asking for them was an error.)
                 images = []
-                for size, start, stride, count, block in zip(missing.shape, *space.get_regular_hyperslab()):
+                for size, start, *selected in zip(missing.shape, *space.get_regular_hyperslab()):
+                    # (Without an end is a count, or one block, of 2^64 - 1.)
+                    stride, count, block = (min(number, size) for number in selected)
                     stride = max(stride, block)  # (of one block it is just 1)
                     behind = np.arange(start, size) - start
-                    images.append(start + behind[(behind % stride < block) & (behind // stride < min(count, size))])
+                    images.append(start + behind[(behind % stride < block) & (behind // stride < count)])
             else:
                 low, high = space.get_select_bounds()
                 images = [np.arange(a, b + 1) for a, b in zip(low, high)][: missing.ndim]
@@ -383,6 +385,15 @@ def _h5_import_profile_data_path(import_profile: dict[str, Any] | None) -> str |
 METADATA_VALUES_MAX = 100_000
 
 
+def _h5_node(h5: h5py.File, path: str):
+    """What lies at ``path``; None when nothing does (a link that leads
+    round in a circle is an error of its own in HDF5)."""
+    try:
+        return h5.get(path)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def h5_is_list(node) -> bool:
     """Whether an HDF5 dataset holds its values one after the other (a row
     or a column too)."""
@@ -409,7 +420,7 @@ def _h5_axis_info_from_import_profile(
             continue
         path = str(mapping.get("path", "")).strip()
         if path:
-            node = h5.get(path)
+            node = _h5_node(h5, path)
             # (Images put there by mistake are not read: as lists of numbers
             # they take twenty times their memory.)
             no_list = isinstance(node, h5py.Dataset) and not h5_is_list(node)
@@ -512,7 +523,7 @@ def _h5_metadata_from_import_profile(
             continue
         label = str(mapping.get("label", "")).strip() or Path(path).name or f"metadata_{index + 1}"
         units = str(mapping.get("units", "")).strip()
-        node = h5.get(path)
+        node = _h5_node(h5, path)
         if isinstance(node, h5py.Dataset) and (node.size or 0) > METADATA_VALUES_MAX:
             continue  # images, put there by mistake (as the preview says)
         value = _read_optional_h5_value(h5, path)

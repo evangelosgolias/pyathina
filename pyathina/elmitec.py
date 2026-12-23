@@ -285,13 +285,14 @@ def _decode_numeric_status(value: float) -> tuple[float | None, str | None]:
 def _parse_fov(text: str) -> tuple[float | None, str]:
     normalized = text.replace("\xb5", "u").replace("\u03bc", "u")
     # The name of a preset, typed by hand: with a decimal comma too ("2,5 um"
-    # was 5 µm). "1,000 nm" is not certain: the axes stay in pixels.
+    # was 5 µm), but not one without a digit before it: "LEEM,10um" is 10 µm.
+    # "1,000 nm" is not certain: the axes stay in pixels.
     match = re.search(
-        r"([-+]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(um|nm|mm)\b",
+        r"([-+]?(?:\d+(?:[.,]\d*)?|\.\d+))\s*(um|nm|mm)\b",
         normalized,
         flags=re.IGNORECASE,
     )
-    if match is None or re.search(r",\d{3}$", match.group(1)):
+    if match is None or re.search(r"[1-9]\d*,\d{3}$", match.group(1)):
         return None, ""
     return float(match.group(1).replace(",", ".")), match.group(2).lower()
 

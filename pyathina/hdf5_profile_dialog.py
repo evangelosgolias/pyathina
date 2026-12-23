@@ -228,6 +228,8 @@ class HDF5ImportProfileDialog(QDialog):
             active_index = self.profile_combo.findText(active_profile)
             if active_index >= 0:
                 self.profile_combo.setCurrentIndex(active_index)
+        # What the form held when it had no name yet: more is a new profile.
+        self._without_name = self._contents()
         self._update_preview()
 
     @classmethod
@@ -279,15 +281,34 @@ class HDF5ImportProfileDialog(QDialog):
                     }
                 )
         return {
-            "name": self.profile_name.text().strip()
-            or (self.h5_path.stem if self.h5_path is not None else "HDF5 profile"),
+            "name": self.profile_name.text().strip() or self._free_name(),
             "data_path": self.data_path.text().strip(),
             "axes": axes,
             "metadata": metadata,
         }
 
+    def _free_name(self) -> str:
+        """The name of a profile that is given none: not one of those stored,
+        which it would replace."""
+        base = self.h5_path.stem if self.h5_path is not None else "HDF5 profile"
+        taken = {str(profile.get("name", "")).strip() for profile in self._profiles}
+        name, number = base, 1
+        while name in taken:
+            number += 1
+            name = f"{base} {number}"
+        return name
+
+    def _contents(self) -> dict[str, object]:
+        """The form without its name."""
+        return {key: value for key, value in self.profile().items() if key != "name"}
+
     def accept(self) -> None:
-        if self.profile_name.text().strip() and not self._save_current_profile():
+        # (Without a name too, when something was typed since New profile: it
+        # was gone. Not a profile just deleted, which is still in the form.)
+        if (
+            (self.profile_name.text().strip() or self._contents() != self._without_name)
+            and not self._save_current_profile()
+        ):
             return  # stays open, for another name
         super().accept()
 
@@ -341,6 +362,7 @@ class HDF5ImportProfileDialog(QDialog):
         ]
         self._profiles.append(profile)
         self._write_profiles()
+        self.profile_name.setText(name)  # (it may have had none)
         self._rebuild_profile_combo(name)
         self._update_preview()
         return True
@@ -421,6 +443,7 @@ class HDF5ImportProfileDialog(QDialog):
         # OK saves the form under the name in it: the deleted profile again.
         if self.profile_name.text().strip() == name:
             self.profile_name.clear()
+            self._without_name = self._contents()
 
     def _apply_selected_profile(self, index: int) -> None:
         profile = self.profile_combo.itemData(index)
@@ -429,6 +452,7 @@ class HDF5ImportProfileDialog(QDialog):
             # the profile shown before, which Save and OK would replace.
             if self.profile_combo.findText(self.profile_name.text().strip()) > 0:
                 self.profile_name.clear()
+                self._without_name = self._contents()
             return
         self._apply_profile(profile)
 

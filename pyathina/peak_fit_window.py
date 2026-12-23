@@ -1026,12 +1026,14 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         return bool(self._redo)
 
     def undo(self) -> None:
+        self._take_names()  # the last change: Undo takes this one back
         if not self._undo:
             return
         self._redo.append(self._state())
         self._step_to(self._undo.pop())
 
     def redo(self) -> None:
+        self._take_names()  # (it was taken in the middle of Redo)
         if not self._redo:
             return
         self._undo.append(self._state())

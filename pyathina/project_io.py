@@ -747,6 +747,7 @@ def load_experiment_hdf5(
         metadata=metadata,
         notebooks=notebooks,
     )
-    if unread:
-        experiment.release_lone_backups()
+    # Of a dataset that could not be read, or one that athina until 1.51
+    # copied here without it.
+    experiment.release_lone_backups()
     return experiment

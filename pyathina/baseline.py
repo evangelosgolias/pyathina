@@ -1437,7 +1437,12 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         elif fit_type in {"gauss", "lor"}:
             # The second node is the top (or the bottom) that Fit starts from:
             # at the other end it had no height there, and Fit went nowhere.
-            node_x = np.array([xs[0], xs[int(np.argmax(np.abs(ys - ys[0])))]], dtype=np.float64)
+            # Of the points that are fitted: not a peak that is masked.
+            fitted = self._fit_mask()[finite][order]
+            if np.count_nonzero(fitted) < 2:
+                fitted[:] = True
+            xf, yf = xs[fitted], ys[fitted]
+            node_x = np.array([xf[0], xf[int(np.argmax(np.abs(yf - yf[0])))]], dtype=np.float64)
         else:
             node_x = np.linspace(float(xs[0]), float(xs[-1]), count)
         node_y = np.interp(node_x, xs, ys)
@@ -1727,6 +1732,8 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
     def _fit_manual_baseline(self) -> None:
         self._clear_manual_fit()
         fit_type = str(self.cmb_manual_type.currentText())
+        if fit_type in {"gauss", "lor"} and not self._nodes_by_hand:
+            self._reset_manual_nodes()  # the range or a mask may be another since
         nodes = _unique_sorted_nodes(self._nodes)
         fit_mask = self._fit_mask()
         x_fit = self._x[fit_mask]
@@ -1922,8 +1929,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         self._nodes[index, :] = [
             from_view(position.x(), self._log[0]), from_view(position.y(), self._log[1])
         ]
-        if self._current_mode() == "nodes":  # not the one to three of Manual
-            self._nodes_by_hand = True
+        self._nodes_by_hand = True
         self._added_nodes = [
             tuple(self._nodes[index]) if node == before else node for node in self._added_nodes
         ]

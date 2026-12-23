@@ -455,7 +455,14 @@ def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
     smooth = _smooth(ys)
     peak = float(xs[int(np.argmax(smooth))])
     low, high = float(xs[0]) - tolerance, float(xs[-1]) + tolerance
-    rises = _rises(xs, smooth)
+    # Not the rise after a single bad point, nor those of the first 3 eV,
+    # where a scan can start at 0 or still settle: larger than the white line
+    # of a thin film, each of them made one K edge of it.
+    beside = np.pad(ys, 1, mode="edge")
+    steady = _smooth(np.median([beside[:-2], ys, beside[2:]], axis=0))
+    begun = xs >= xs[0] + 3.0
+    rises = np.zeros(xs.size)
+    rises[begun] = _rises(xs[begun], steady[begun])
     best = None
     for edge_set, symbols in GUESS_ELEMENTS.items():
         for symbol in symbols:
@@ -467,9 +474,13 @@ def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
                 continue
             # Up to 8 eV above: an oxide's white line lies up to some 7 eV
             # above the metal's level. (Without a line there: O K from 510 eV
-            # on was taken for V, and F K up to 720 eV for Fe.)
-            near = [(xs >= edge - 3.0) & (xs <= edge + 8.0) for edge in (first, first + splitting)]
-            if np.max(rises, where=near[0] | near[1], initial=0.0) < 0.2 * np.max(rises):
+            # on was taken for V, and F K up to 720 eV for Fe.) The M₅ lines
+            # lie below the level: Gd's at 1186 eV, not 1189.6, and Yb's at
+            # 1520.5, not 1528.
+            below = 8.0 if edge_set == "m45" else 3.0
+            near = (xs >= first - below) & (xs <= first + 8.0)
+            near |= (xs >= first + splitting - 3.0) & (xs <= first + splitting + 8.0)
+            if np.max(rises, where=near, initial=0.0) < 0.2 * np.max(rises):
                 continue
             most = FIRST_LINE_AT_MOST.get(symbol)
             if most is not None:

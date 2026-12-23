@@ -130,9 +130,9 @@ the XMCD sum rules (:doc:`how_to_sum_rules`).
    **Average**); the edge points are the centres of the steps, best on the
    inflection points of the rises: **Find inflection points** puts them
    there. Drag the points on the graph or type them: points put by hand
-   stay when the fit range changes, the pre- and post-edge points also
-   outside it. The steps stay fixed in the fit: the peaks are fitted on
-   them.
+   stay when the fit range changes, also outside it (a range on the
+   pre-edge peaks, say). The steps stay fixed in the fit: the peaks are
+   fitted on them.
 ``Edges``
    **L₃, L₂ (2 : 1)**, **M₅, M₄ (3 : 2)** or **One edge (K)**, guessed from
    the energies at which the spectrum rises (the L edges of Sc lie on N K and

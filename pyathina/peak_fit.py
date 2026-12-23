@@ -978,11 +978,11 @@ def initialize_edge_steps(
 ) -> None:
     """The points of the edge-steps background: kept (their levels taken
     from the data) while they lie in the fit range, else found in it (the
-    edges on the inflection points); those put by hand are kept while one
-    of their edges lies in it (the levels are those of all the data, inside
-    the range or not). ``edge_set`` finds them again for that set ("l23",
-    "m45" or "k"). Without it the edges are guessed the first time, and when
-    none of them lies in the range, from the energies there
+    edges on the inflection points); those put by hand are kept while they
+    lie in the data (the levels are those of all the data, inside the range
+    or not). ``edge_set`` finds them again for that set ("l23", "m45" or
+    "k"). Without it the edges are guessed the first time, and when none of
+    them lies there, from the energies in the range
     (:func:`xas_edges.guess_edges`: two white lines of an element, else one
     edge). ValueError when nothing can be found. ``ev_per_unit``: eV in one
     unit of ``x`` (1000 in keV), as the edges of the guess are in eV."""
@@ -992,9 +992,10 @@ def initialize_edge_steps(
     if edge_set is None and current is not None and xs.size:
         points = current.points()
         low, high = float(xs.min()), float(xs.max())
-        guessing = not any(low <= edge <= high for edge in points[1:-1])
-        if current.by_hand and not guessing:
+        if current.by_hand:
+            # (Also with the range before the edges, on the pre-edge peaks.)
             low, high = float(np.nanmin(x)), float(np.nanmax(x))
+        guessing = not any(low <= edge <= high for edge in points[1:-1])
         if low <= points[0] and points[-1] <= high:
             xe.update_levels(current, x, y)
             return
