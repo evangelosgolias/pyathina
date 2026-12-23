@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication
 
 from pyathina.energy_calibration import energy_axis_kind
 from pyathina.lineprofile import LineProfileWindow
+from pyathina.lineslice import LineSliceWindow
 from pyathina.panel_windows import IndividualProcessingWindow
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
@@ -185,6 +186,7 @@ class OperationsWindowsMixin:
                 )
 
         window.process_menu.aboutToShow.connect(about_to_show)
+        self._watch_graph_zoom(window)
 
     def _is_xps_curve(self, target) -> bool:
         """An XPS spectrum: from an XPS profile, or on an electron-energy
@@ -516,13 +518,22 @@ class OperationsWindowsMixin:
         if activate and raise_window:
             window.activateWindow()
 
-    @staticmethod
-    def _link_graph_window(window, display) -> None:
+    def _link_graph_window(self, window, display) -> None:
         """Note which image window a profile window shows a profile of."""
+        self._watch_graph_zoom(window)
         window._source_display_item_id = str(display.item_id)
         window._source_display_id = str(
             getattr(display, "display_id", display.item_id)
         )
+
+    def _watch_graph_zoom(self, window) -> None:
+        """A graph's zoom is saved with it: the title bar shows that it
+        changed, as it does for an image (quitting asked to save, unmarked)."""
+        if getattr(window, "_zoom_is_watched", False):
+            return
+        window._zoom_is_watched = True
+        plot = window.plot if isinstance(window, LineSliceWindow) else window.plot_widget.plotItem
+        plot.vb.sigRangeChanged.connect(self._window_view_changed)
 
     def _show_processing_panel_sidecar(
         self,

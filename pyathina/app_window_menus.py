@@ -16,12 +16,13 @@ MainWindow takes these methods from :class:`WindowMenusMixin`.
 
 from __future__ import annotations
 
+import sys
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import QEvent, Qt, QUrl
 from PyQt6.QtGui import QAction, QDesktopServices
-from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QWidget
+from PyQt6.QtWidgets import QApplication, QDialog, QMainWindow, QMenu, QWidget
 
 from pyathina.lineslice import LineSliceWindow
 from pyathina.profile_graph import ProfileGraphMixin
@@ -65,6 +66,17 @@ HELP_MENU = (
 APPLICATION_MENU_COMMANDS = frozenset({"check_updates"})
 # The command palette is not a command of its own: its key is fixed.
 COMMAND_PALETTE_KEY = "Ctrl+K"
+
+# What tells which window a menu's entry is meant for (_follow_front_window).
+MENU_CONTEXT_EVENTS = frozenset(
+    {
+        QEvent.Type.WindowActivate,
+        QEvent.Type.MouseButtonPress,
+        QEvent.Type.NonClientAreaMouseButtonPress,  # its title bar
+        QEvent.Type.KeyPress,
+        QEvent.Type.ShortcutOverride,
+    }
+)
 
 # Windows the Window menu leaves out: menus, tooltips and the like.
 _NOT_WINDOWS = frozenset(
@@ -164,6 +176,60 @@ class WindowMenusMixin:
             lambda: self._refresh_menu_commands(self._help_menu_entries)
         )
         self._refresh_window_and_help_menus()
+        self._menu_keys_from_every_window()
+
+    def _menu_keys_from_every_window(self) -> None:
+        """Save, Open, the Command Palette… by their keys, whichever window is
+        in front. The Mac's menu bar is there for every window; on Windows and
+        Linux it is the Data Browser's, and Ctrl+S with an image in front saved
+        nothing (nor did Ctrl+K do anything with the Utilities menu hidden)."""
+        if sys.platform == "darwin" and self.menuBar().isNativeMenuBar():
+            return
+        for action in (
+            self.action_new_experiment,
+            self.action_open_experiment,
+            self.action_save_experiment,
+            self.action_save_experiment_as,
+            self.action_show_import,
+            self.action_preferences,
+            self.action_command_palette,
+        ):
+            action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+            self.addAction(action)
+
+    # ----------------------------------------- the window an entry is for
+    def _init_menu_context(self) -> None:
+        self._front_before = None  # the window in front last, but this one (a weakref)
+        self._menu_bar_for = None  # the same, once the menu bar was clicked
+        self._browser_used = True  # since it came to the front
+
+    def _follow_front_window(self, watched, kind) -> None:
+        """Where the menu bar is part of the Data Browser (Windows, Linux), a
+        click on it brings the Data Browser to the front, and its entries were
+        for that: with an image in front, View > Slice Viewer and the Analysis
+        tools opened the dataset selected in the list, Undo took back a move,
+        and Info Cursor was greyed out. They are for the window that was in
+        front (:meth:`_front_window`), until something else in the Data Browser
+        is used."""
+        if kind == QEvent.Type.WindowActivate:
+            if watched is self:
+                self._browser_used = False
+            elif isinstance(watched, QMainWindow):
+                self._front_before, self._menu_bar_for = weakref.ref(watched), None
+        elif watched.window() is not self:
+            return  # (the keys in an open menu, too)
+        elif watched is not self.menuBar() and watched is not self.subject_menu_bar:
+            self._browser_used, self._menu_bar_for = True, None
+        elif kind == QEvent.Type.MouseButtonPress:
+            # The click may come before the Data Browser is in front.
+            if not self._browser_used or QApplication.activeWindow() is not self:
+                self._menu_bar_for = self._front_before
+
+    def _window_before_menu_bar(self) -> QWidget | None:
+        """The window that was in front when the Data Browser's own menu bar
+        was clicked; None when the Data Browser itself was."""
+        window = self._menu_bar_for() if self._menu_bar_for is not None else None
+        return window if window is not None and not sip.isdeleted(window) and window.isVisible() else None
 
     def _add_command_entries(
         self, menu: QMenu, entries
@@ -375,7 +441,7 @@ class WindowMenusMixin:
         window.set_own_title(title)
         if window.own_title == before:
             return
-        self._mark_window_layout_dirty(window)
+        self._mark_experiment_layout_dirty("layout:window title")
         # What names the window, beside the Window menu.
         self._refresh_1d_operations_target(window)
         self._retarget_drawing_palette()

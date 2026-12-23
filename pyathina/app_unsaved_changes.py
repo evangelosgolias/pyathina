@@ -8,31 +8,114 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from concurrent.futures import Future, ThreadPoolExecutor
 
 import numpy as np
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina.app_alignment import ALIGNMENT_EXPERIMENT_METADATA_KEY
 from pyathina.app_layout import CURRENT_WORKSPACE_LAYOUT_METADATA_KEY
-from pyathina.app_spaces import SPACE_UTILITY_WINDOW_KEYS, WORKPLACE_SPACES_METADATA_KEY
+from pyathina.app_spaces import WORKPLACE_SPACES_METADATA_KEY
+from pyathina.profileoverview import SavedProfilesOverviewWindow
+from pyathina.profileviewer import SavedProfileWindow
 from pyathina.project_io import _json_value
+from pyathina.stack_display import StackDisplayWindow
 
 FINGERPRINT_BLOCK_BYTES = 32 * 1024 * 1024
 FINGERPRINT_WORKERS = max(1, min(8, os.cpu_count() or 1))
+# Of the window layout saved, what is no change: which image is in front (a
+# click on another one is nothing to save) and a list that nothing reads.
+LAYOUT_WITHOUT_CHANGES = ("active_item_id", "space_window_keys")
+# After Open, until the windows put back are where they stay.
+WINDOWS_SETTLE_MS = 500
 
 
 def _block_digest(block: np.ndarray) -> bytes:
     return hashlib.sha256(block).digest()
 
 
+def _seen_range(ends) -> list[float]:
+    """The range of a graph's axis as far as one can see it, to a millionth of
+    its length: put back, it differs in the last digits."""
+    low, high = (float(end) for end in ends)
+    length = float(f"{abs(high - low):.9g}")
+    if not 0.0 < length < math.inf:
+        return [low, high]
+    digits = 6 - math.floor(math.log10(length))
+    return [round(low, digits), round(high, digits)]
+
+
 class UnsavedChangesMixin:
     """Whether the experiment has unsaved changes."""
 
+    def _init_windows_settle(self) -> None:
+        self._windows_put_back = False  # those of an experiment being opened
+        self._saved_settling_fingerprint = ""
+        self._windows_settle_timer = QTimer(self)
+        self._windows_settle_timer.setSingleShot(True)
+        self._windows_settle_timer.setInterval(WINDOWS_SETTLE_MS)
+        self._windows_settle_timer.timeout.connect(self._windows_have_settled)
+
     def _mark_window_layout_dirty(self, window) -> None:
-        key = self._space_key_for_window(window)
-        if key is not None and key not in SPACE_UTILITY_WINDOW_KEYS:
-            self._mark_experiment_layout_dirty("layout_window_event")
+        """A window was shown, hidden, moved or resized, by the user, by athina
+        or by the system: look whether the layout is another one, once it has
+        come to rest (not again and again while it is dragged)."""
+        # (An image or a saved graph that closed has left the lists already.)
+        if not self.isWindowModified() and (
+            isinstance(window, (StackDisplayWindow, SavedProfileWindow, SavedProfilesOverviewWindow))
+            or self._space_key_for_window(window) is not None
+        ):
+            self._modified_timer.start()
+
+    def _windows_have_settled(self) -> None:
+        """A moment after Open: the windows put back have moved onto the screen
+        and got their frames, which is no change of the user's (the experiment
+        just opened was marked as changed, and athina asked to save it).
+        Anything else that differs by now is one."""
+        if (
+            not (self._experiment_dirty or self._experiment_data_dirty or self._experiment_layout_dirty)
+            and self._settling_fingerprint() == self._saved_settling_fingerprint
+        ):
+            self._saved_experiment_light_fingerprint = self._experiment_light_fingerprint()
+        self._update_modified_marker()
+
+    def _settling_fingerprint(self) -> str:
+        """The light one, without the windows' places."""
+        return self._digest_experiment(include_arrays=False, pool=None, places=False)
+
+    def _layout_to_compare(self, places: bool) -> dict:
+        """The windows as they would be saved, without what is no change;
+        ``places`` False: also without where they are, how large, and what
+        follows from that (the part in view, its contrast; an open profile,
+        which is measured anew as its image comes to the front)."""
+        state = self._current_workspace_layout_state()
+        for key in LAYOUT_WITHOUT_CHANGES:
+            state.pop(key, None)
+        live_profiles = state["live_profiles"]
+        if not places:
+            live_profiles = state["live_profiles"] = {name: {} for name in live_profiles}
+        for profile in live_profiles.values():
+            # An open profile is measured anew when its image comes to
+            # the front: the time of that is nothing to save.
+            record = dict(profile.get("analysis_metadata") or {})
+            record.pop("created_utc", None)
+            profile["analysis_metadata"] = record
+        for window in (
+            *state["windows"].values(), *state["more_windows"],
+            *state["profile_windows"].values(), *live_profiles.values(),
+            *state["profile_overviews"].values(),
+            *state["individual_processing_panels"].values(),
+        ):
+            if not places:
+                for key in ("geometry", "view_range"):
+                    window.pop(key, None)
+                window.get("display_state", {}).pop("levels", None)
+            elif "view_range" in window:
+                window["view_range"] = [_seen_range(ends) for ends in window["view_range"]]
+        return state
 
     @staticmethod
     def _fingerprint_array(
@@ -71,13 +154,14 @@ class UnsavedChangesMixin:
                 parts.append(_block_digest(block))
 
     def _experiment_fingerprint(self, *, include_arrays: bool = True) -> str:
-        """Return a deterministic digest of all persistable experiment data."""
+        """Return a deterministic digest of all persistable experiment data:
+        with the arrays, or with the windows' layout in their place."""
         if not include_arrays:
             return self._digest_experiment(include_arrays=False, pool=None)
         with ThreadPoolExecutor(
             FINGERPRINT_WORKERS, thread_name_prefix="pyathina-hash"
         ) as pool:
-            return self._digest_experiment(include_arrays=True, pool=pool)
+            return self._digest_experiment(include_arrays=True, pool=pool, layout=False)
 
     def _digest_experiment(
         self,
@@ -85,6 +169,7 @@ class UnsavedChangesMixin:
         include_arrays: bool,
         pool: ThreadPoolExecutor | None,
         layout: bool = True,
+        places: bool = True,
     ) -> str:
         # Bytes, or futures of array block digests, in a fixed order.
         parts: list = []
@@ -100,16 +185,14 @@ class UnsavedChangesMixin:
 
         metadata = dict(self.experiment.metadata)
         if layout:
-            state = self._current_workspace_layout_state()
-            for profile in state["live_profiles"].values():
-                # An open profile is measured anew when its image comes to
-                # the front: the time of that is nothing to save.
-                record = dict(profile["analysis_metadata"] or {})
-                record.pop("created_utc", None)
-                profile["analysis_metadata"] = record
-            metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = state
+            metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = self._layout_to_compare(places)
+            # As every save writes them. An experiment of a script or an older
+            # athina has none, or not all: a save given up, and each autosave,
+            # put them in, and athina asked to save on quitting.
+            metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = self._alignment_settings_payload()
         else:
             metadata.pop(CURRENT_WORKSPACE_LAYOUT_METADATA_KEY, None)
+            metadata.pop(ALIGNMENT_EXPERIMENT_METADATA_KEY, None)
             # Of the spaces only their names: not which window is in which.
             spaces = metadata.pop(WORKPLACE_SPACES_METADATA_KEY, None) or {}
             add_json(spaces.get("spaces") or [{"name": "Main"}])
@@ -278,6 +361,8 @@ class UnsavedChangesMixin:
     def _update_modified_marker(self) -> None:
         """Show whether the experiment has unsaved changes (cheap: flags,
         else a comparison without the data values)."""
+        if self._windows_settle_timer.isActive():
+            return  # looked at when it ends
         saved = getattr(self, "_saved_experiment_light_fingerprint", None)
         modified = not self._nothing_to_save() and bool(
             self._experiment_dirty
@@ -293,6 +378,10 @@ class UnsavedChangesMixin:
         self._saved_experiment_light_fingerprint = (
             self._experiment_light_fingerprint()
         )
+        if self._windows_put_back:
+            self._windows_put_back = False
+            self._saved_settling_fingerprint = self._settling_fingerprint()
+            self._windows_settle_timer.start()
         self._new_experiment_fingerprint = self._empty_experiment_fingerprint()
         self._experiment_dirty = False
         self._experiment_data_dirty = False

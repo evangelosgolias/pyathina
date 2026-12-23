@@ -45,7 +45,6 @@ COMMAND_SHORTCUTS_SETTINGS_KEY = "commands/shortcuts"
 # Commands that replace or rewrite the active dataset's data.
 DATA_EDIT_COMMANDS = frozenset(
     {
-        "scaling",
         "rotate",
         "bin",
         "resample",
@@ -54,7 +53,6 @@ DATA_EDIT_COMMANDS = frozenset(
         "threshold",
         "edges",
         "second_derivative",
-        "fft_filter",
         "unpack_to_sources",
         "restore_drift_backup",
     }
@@ -203,6 +201,17 @@ class CommandsMixin:
         )
         has_selection = lambda: self.workspace.selected_item_id() is not None
 
+        def can_edit_selected(*, image: bool = False) -> bool:
+            """For what changes the dataset selected in the Data Browser,
+            whichever image is active."""
+            item = self.experiment.get(self.workspace.selected_item_id() or "")
+            return (
+                item is not None
+                and item.kind != "backup"
+                and (item.is_image or not image)
+                and not (self._alignment_running and item.item_id == self._alignment_target_id)
+            )
+
         def has_active_stack() -> bool:  # as the panel's Average stack
             context = self._active_context(show_message=False, complex_ok=True)
             return context is not None and context[0].stack.n_images > 1
@@ -219,7 +228,9 @@ class CommandsMixin:
         # Data Browser shortcuts act only while the browser has focus, so
         # keys such as Return, Space and Delete keep their usual meaning
         # everywhere else.
-        browser_focus = lambda: self.workspace.data_tree_has_focus()
+        browser_focus = lambda: (
+            self._window_before_menu_bar() is None and self.workspace.data_tree_has_focus()
+        )
         browser_active = lambda: self.workspace.data_browser_is_active()
         commands = [
             UserCommand(
@@ -255,7 +266,7 @@ class CommandsMixin:
                 "Set dataset scaling",
                 lambda: self.workspace._emit_scaling_selected(),
                 "Data",
-                has_selection,
+                can_edit_selected,
             ),
             UserCommand(
                 "average",
@@ -679,7 +690,7 @@ class CommandsMixin:
                 "FFT filtering (interactive)",
                 self.open_fft_filter,
                 "Image processing",
-                has_selection,
+                lambda: can_edit_selected(image=True),
             ),
             UserCommand(
                 "rotate_image",
@@ -907,8 +918,8 @@ class CommandsMixin:
     def show_command_palette(self) -> None:
         # Where the user was: the palette takes the focus while it is open,
         # but which commands apply, and to what, depends on it.
-        front = QApplication.activeWindow()
-        focus = QApplication.focusWidget()
+        front = self._front_window()
+        focus = self._focused_widget()
         dialog = CommandPaletteDialog(
             list(self._commands.values()),
             self._favorite_commands,

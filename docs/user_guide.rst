@@ -44,7 +44,9 @@ Entries show their key and act on the front image window (Analysis > Spectra
 on the front graph); an entry that does not apply is greyed out (the 4D
 entries need a 4D stack, Domain Polar Plot two images, Saved Profiles a saved
 profile of the front image, XMCD Sum Rules two spectra of eight energies or
-more).
+more). On Windows and Linux a click on the menu bar brings the Data Browser to
+the front: its entries are for the window that was in front before, or for the
+Data Browser's selection once you clicked in the Data Browser itself.
 
 On Windows and Linux you can arrange the menus. Right-click a menu's title
 to move it left or right, to the other row, or to hide it (**Show Hidden

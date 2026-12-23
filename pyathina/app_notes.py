@@ -197,16 +197,21 @@ class NotesMixin:
         for notebook_id, window in list(self.notebook_windows.items()):
             title, text = window.editor_values()
             notebook = self.experiment.get_notebook(notebook_id)
-            if (
-                notebook is not None
-                and (notebook.title != title or notebook.text != text)
-            ):
+            if notebook is None:
+                continue
+            # As it is kept: without spaces at its ends, with a number when
+            # another notebook has it. (The title as typed was another one at
+            # every autosave, and the experiment saved counted as changed.)
+            kept = self.experiment._unique_notebook_title(title, exclude_id=notebook_id)
+            if notebook.title != kept or notebook.text != text:
                 self.experiment.update_notebook(
                     notebook_id,
                     title=title,
                     text=text,
                 )
                 self._mark_experiment_dirty("commit_open_notebook")
+            if notebook.title != title and not window.title_edit.hasFocus():
+                window.update_notebook(notebook)  # not while it is typed
 
     def _typed_notes(self) -> list[tuple]:
         """Dataset and folder notes typed in their windows and not saved

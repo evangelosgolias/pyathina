@@ -187,6 +187,7 @@ class _KeepOnScreenAfterShow(QObject):
         super().__init__(window)
         self.window = window
         self.available = QRect(available)
+        self.stopped = False
         window.installEventFilter(self)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
@@ -197,8 +198,13 @@ class _KeepOnScreenAfterShow(QObject):
             QTimer.singleShot(0, self._nudge)
         return False
 
+    def stop(self) -> None:
+        self.stopped = True
+        self.window.removeEventFilter(self)
+        self.deleteLater()
+
     def _nudge(self, final: bool = True) -> None:
-        if not _alive(self.window):
+        if self.stopped or not _alive(self.window):
             return
         frame = self.window.frameGeometry()
         target = _clamped(frame, self.available)
@@ -209,6 +215,14 @@ class _KeepOnScreenAfterShow(QObject):
             self.window.move(target.topLeft())
         if final:
             self.deleteLater()
+
+
+def stays_where_it_is_put(window: QWidget) -> None:
+    """``window`` gets a place of its own now, as an experiment kept it: the
+    nudge due after :func:`place_beside` moved it onto the screen of the Data
+    Browser, from another monitor too."""
+    for keeper in window.findChildren(_KeepOnScreenAfterShow):
+        keeper.stop()
 
 
 def fit_on_screen(window: QWidget) -> None:

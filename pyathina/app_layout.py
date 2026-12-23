@@ -10,6 +10,7 @@ from PyQt6.QtCore import QByteArray, QTimer
 from PyQt6.QtWidgets import QApplication
 
 from pyathina.stack_display import StackDisplayWindow
+from pyathina.window_placement import stays_where_it_is_put
 from pyathina.window_titles import title_state
 from pyathina.workspace_layout import WorkspaceLayoutController
 
@@ -166,6 +167,7 @@ class WindowLayoutMixin:
         )
         if not isinstance(layout, dict):
             return
+        self._windows_put_back = True
         self._restore_stack_display_layouts(layout)
         self._restore_saved_profile_layouts(layout)
         self._restore_live_profile_layouts(layout.get("live_profiles", {}))
@@ -228,6 +230,7 @@ class WindowLayoutMixin:
     def _restore_geometry_text(self, window, value) -> None:
         text = str(value or "")
         if text:
+            stays_where_it_is_put(window)
             window.restoreGeometry(QByteArray.fromHex(text.encode()))
         self._place_window_on_available_screen(window)
 

@@ -90,7 +90,7 @@ import numpy as np
 from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6 import sip
 from PyQt6.QtGui import QAction, QKeySequence
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox
 
 from pyathina.app_subject_menus import SubjectMenusMixin
 from pyathina.app_menu_arrangement import MenuArrangementMixin
@@ -123,7 +123,7 @@ from pyathina.app_slice_viewer import SliceViewerMixin
 from pyathina.app_stxm_fit import STXMFitMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_updates import UpdatesMixin
-from pyathina.app_window_menus import WindowMenusMixin
+from pyathina.app_window_menus import MENU_CONTEXT_EVENTS, WindowMenusMixin
 from pyathina.app_xmld import XMLDFitMixin
 from pyathina.ui_features import defer_call
 from pyathina.settings import app_settings
@@ -365,6 +365,7 @@ class MainWindow(
         self._modified_timer.setSingleShot(True)
         self._modified_timer.setInterval(300)
         self._modified_timer.timeout.connect(self._update_modified_marker)
+        self._init_windows_settle()
         self.project_path: Path | None = None
         # The version of each experiment file last read or saved here.
         self._versions_seen: dict[Path, FileVersion] = {}
@@ -471,6 +472,7 @@ class MainWindow(
         self._linked_views: dict[str, str] = {}
         # The image window or graph that was in front last (a weakref).
         self._last_titled_window = None
+        self._init_menu_context()
         self._syncing_linked_view = False
         self._syncing_linked_frame = False
         self._windows_get_new_stack = False
@@ -673,7 +675,8 @@ class MainWindow(
         self.edit_menu.addSeparator()
         self.action_preferences = self.edit_menu.addAction("Preferences...")
         self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
-        self.action_preferences.setShortcut(QKeySequence.StandardKey.Preferences)
+        # (Qt's own standard key is ⌘, on the Mac and none elsewhere.)
+        self.action_preferences.setShortcut(QKeySequence("Ctrl+,"))
         self.action_preferences.triggered.connect(self.show_preferences)
 
     def _create_utilities_menu(self) -> None:
@@ -1268,6 +1271,8 @@ class MainWindow(
             # deliver events through the application-wide filter.
             return False
         kind = event.type()
+        if kind in MENU_CONTEXT_EVENTS and watched.isWidgetType():
+            self._follow_front_window(watched, kind)
         if kind == QEvent.Type.KeyPress:
             line_slice = getattr(self, "line_slice_window", None)
             if line_slice is not None and line_slice.isVisible():
@@ -1439,12 +1444,16 @@ class MainWindow(
 
     def _front_window(self):
         """The active window; for a command palette command, the one that
-        was active before the palette opened."""
+        was active before the palette opened; for an entry of the Data
+        Browser's own menu bar, the one before the click on the bar."""
         if self._command_context is not None:
             front = self._command_context[0]
             if front is None or not sip.isdeleted(front):
                 return front
-        return QApplication.activeWindow()
+        front = QApplication.activeWindow()
+        if front is None or front is self or isinstance(front, QMenu):
+            return self._window_before_menu_bar() or front
+        return front
 
     def _focused_widget(self):
         """Like :meth:`_front_window`, for the keyboard focus."""
@@ -1452,6 +1461,9 @@ class MainWindow(
             focus = self._command_context[1]
             if focus is None or not sip.isdeleted(focus):
                 return focus
+        front = self._front_window()
+        if front is not None and front is not QApplication.activeWindow():
+            return front.focusWidget()
         return QApplication.focusWidget()
 
     def _on_datasets_changed(self, item_ids: list) -> None:
@@ -1562,6 +1574,7 @@ class MainWindow(
             window.viewer.plot.vb.sigRangeChanged,
             window.viewer.hist.sigLevelsChanged,
             window.viewer.hist.gradient.sigGradientChanged,
+            window.chk_lock_levels.toggled,
         ):
             changed.connect(self._window_view_changed)
         window.roi_changed.connect(self._on_display_roi_changed)
@@ -1727,7 +1740,11 @@ class MainWindow(
             self._active_stack_display_window = None
         if self._stack_displays_for_item(item_id):
             if self.active_window_id == item_id:
-                replacement = self.stack_display_windows.get(item_id)
+                # The one in front stays active when another one, in the
+                # background, was closed.
+                replacement = (
+                    self._active_stack_display_window or self.stack_display_windows.get(item_id)
+                )
                 if replacement is not None:
                     self._set_active_window(item_id, replacement)
             # A profile measured in the closed one goes on with the others:
@@ -1944,8 +1961,9 @@ class MainWindow(
             self.processing.chk_line_roi.setChecked(
                 window.viewer.has_line_profile_roi()
             )
-        if item.item_id not in self._interactive_xmcd_items:
-            self._update_browser_active_item(item_id)
+        # (None in the Data Browser while an interactive window's preview is
+        # active: the image active before stayed marked there.)
+        self._update_browser_active_item(item_id)
         if not already:
             # (A new window tells of itself again as it comes to the front:
             # that wiped out what its tool had to say.)
@@ -2173,6 +2191,13 @@ class MainWindow(
         self._live_profiles_follow_layer(str(item_id))
         if item_id != self.active_window_id:
             return
+        active = self._active_stack_display_window
+        if (
+            active is not None
+            and source_display_id is not None
+            and source_display_id != self._display_key_for_window(active)
+        ):
+            return  # a second window behind it: the wheel turns that one too
         self.processing.set_stxm_frame(index)
         item, _ = self._target_for_id(item_id)
         if item is None:
