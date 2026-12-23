@@ -74,6 +74,40 @@ class AppendToTwoStacksTests(MainWindowTestCase):
         self.assertEqual(sorted(window.experiment.get(two).stack.data[:, 0, 0].tolist()), [2, 2, 2, 9])
 
 
+class PanelAndTitleTests(MainWindowTestCase):
+    def test_shown_takes_the_layer_of_the_window_in_front_beside_a_typed_reference(self) -> None:
+        window = self.window
+        item_id = window.add_stack_to_experiment(layers(range(9), "scan"))
+        for _ in range(2):  # two windows of one stack
+            window.display_experiment_item(item_id)
+        first, second = [display for _key, display in window._all_stack_display_entries()]
+        window._set_active_window(item_id, first)
+        first.set_frame(3)
+        window.processing.spin_reference.setValue(5)
+        window._set_active_window(item_id, second)
+        second.set_frame(7)
+        window._set_active_window(item_id, first)
+        first.set_frame(2)
+        window._set_active_window(item_id, second)
+        window.processing.btn_stxm_on_shown.click()
+        self.assertEqual((second.current_index, window.processing.spin_stxm_on.value()), (7, 7))  # it put 2
+
+    def test_a_drift_setting_changed_shows_in_the_title_bar(self) -> None:
+        window = self.window
+        window.add_stack_to_experiment(layers(range(3), "scan"))
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertTrue(window.save_experiment_file(Path(folder) / "exp.h5"))
+            window._modified_timer.stop()
+            window._update_modified_marker()
+            self.assertFalse(window.isWindowModified())
+            window.processing.spin_upsample.setValue(window.processing.spin_upsample.value() + 7)
+            window._save_alignment_settings()
+            self.assertTrue(window._modified_timer.isActive())
+            window._modified_timer.stop()
+            window._update_modified_marker()
+            self.assertTrue(window.isWindowModified())  # quitting asked, without the mark
+
+
 class NewImportProfileTests(MainWindowTestCase):
     def test_a_new_profile_does_not_take_the_place_of_the_one_before(self) -> None:
         dialog = HDF5ImportProfileDialog()

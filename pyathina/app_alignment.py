@@ -439,6 +439,7 @@ class AlignmentMixin:
         )
         self.settings.sync()
         self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = payload
+        self._schedule_modified_marker()  # quitting asks about it
 
     def _active_item_is_aligning(self) -> bool:
         if not self._alignment_running:

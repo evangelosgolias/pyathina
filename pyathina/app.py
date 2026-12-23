@@ -1869,6 +1869,9 @@ class MainWindow(
             ),
             roi_available=window.viewer.has_roi(),
         )
+        # (With a drift reference typed the layer above is None: Shown put
+        # that of the image's other window.)
+        self.processing.set_stxm_frame(window.current_index)
         self._sync_measurement_panel()
         self.processing.set_metadata_rotation_applied(
             metadata_rotation_applied
@@ -1936,6 +1939,9 @@ class MainWindow(
             ),
             roi_available=window.viewer.has_roi(),
         )
+        # (With a drift reference typed the layer above is None: Shown put
+        # that of the image's other window.)
+        self.processing.set_stxm_frame(window.current_index)
         self._sync_measurement_panel()
         self.processing.set_metadata_rotation_applied(
             self._metadata_rotation_can_undo(item)
