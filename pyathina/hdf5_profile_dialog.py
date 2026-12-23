@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.hdf5_profile_guess import guess_import_profile
-from pyathina.io import _h5_axis_info_from_import_profile
+from pyathina.io import METADATA_VALUES_MAX, _h5_axis_info_from_import_profile, h5_is_list
 from pyathina.models import AXES_4D
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
@@ -43,12 +43,6 @@ from pyathina.theme import set_button_role
 from pyathina.qt_signals import signals_blocked
 
 LOGGER = logging.getLogger(__name__)
-
-
-def _is_list(node) -> bool:
-    """Whether an HDF5 dataset holds its values one after the other (a row
-    or a column too)."""
-    return isinstance(node, h5py.Dataset) and sum(size != 1 for size in node.shape or ()) <= 1
 
 
 class HDF5ImportProfileDialog(QDialog):
@@ -86,6 +80,8 @@ class HDF5ImportProfileDialog(QDialog):
             if name:
                 self.profile_combo.addItem(name, profile)
         self.profile_combo.currentIndexChanged.connect(self._apply_selected_profile)
+        # Chosen again, it brings back what a guess or typing changed.
+        self.profile_combo.activated.connect(self._apply_selected_profile)
         self.active_label = plain_label()
         self._update_active_label()
 
@@ -740,7 +736,7 @@ class HDF5ImportProfileDialog(QDialog):
                 # as large as an image, is not read for this.)
                 lists = {
                     axis: fields for axis, fields in axes.items()
-                    if isinstance(fields, dict) and _is_list(h5.get(str(fields.get("path", "")) or "/"))
+                    if isinstance(fields, dict) and h5_is_list(h5.get(str(fields.get("path", "")) or "/"))
                 }
                 taken = (
                     _h5_axis_info_from_import_profile(h5, shape, {"axes": lists}) or {}
@@ -768,7 +764,7 @@ class HDF5ImportProfileDialog(QDialog):
                             f"{axis} axis: {path} holds {count} values, the data "
                             f"{along} along {axis}: it is numbered instead"
                         )
-                    elif along is not None and not _is_list(node):
+                    elif along is not None and not h5_is_list(node):
                         lines.append(
                             f"{axis} axis: {path} holds {' × '.join(map(str, node.shape))} values, "
                             f"not a list of {along}: it is numbered instead"
@@ -786,6 +782,10 @@ class HDF5ImportProfileDialog(QDialog):
                     path = str(mapping.get("path", ""))
                     label = str(mapping.get("label", "")) or Path(path).name
                     if path in h5 and isinstance(h5[path], h5py.Dataset):
+                        count = h5[path].size or 0
+                        if count > METADATA_VALUES_MAX:  # (nor is it read here)
+                            lines.append(f"{label}: {count} values are too many for metadata: left out")
+                            continue
                         value = h5[path][()]
                         if isinstance(value, bytes):
                             value = value.decode("utf-8", errors="replace")

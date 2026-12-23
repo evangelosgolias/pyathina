@@ -18,6 +18,7 @@ from pyathina import complex_data, ondemand
 from pyathina.experiment import Experiment
 from pyathina.io import (
     IMPORT_NOTE_KEY,
+    files_linked_to,
     import_remarks,
     load_all_stacks_from_h5,
     load_h5_dataset_stacks,
@@ -111,6 +112,7 @@ def load_hdf5_dataset_experiment(path: str | Path) -> Experiment:
     """Create a browsable experiment from numeric HDF5 image datasets."""
     source = Path(path).expanduser()
     experiment = Experiment()
+    missing: list[str] = []
     if is_softimax_ptycho_file(source):
         # As Load: its transmission map, not the gigabytes of detector
         # frames that a link leads to.
@@ -123,16 +125,20 @@ def load_hdf5_dataset_experiment(path: str | Path) -> Experiment:
                 experiment,
                 experiment.root_folder_id,
                 source,
+                missing,
             )
+    links = files_linked_to(missing)
     if not experiment.items():
         unread = unread_datasets_text(experiment.metadata.get(UNREAD_DATASETS_KEY, []))
+        why = "; ".join(filter(None, [links, unread]))
         raise ValueError(
             "No numeric 2D or 3D image datasets were found in this HDF5 file"
-            + (f" ({unread})." if unread else ".")
+            + (f" ({why})." if why else ".")
         )
-    remarks = import_remarks(item.full_stack for item in experiment.items())
-    if remarks:  # what the file lacks
-        experiment.metadata[IMPORT_NOTE_KEY] = remarks.removeprefix("; ")
+    remarks = import_remarks(item.full_stack for item in experiment.items()).removeprefix("; ")
+    note = "; ".join(filter(None, [links and f"{source.name}: {links}", remarks]))
+    if note:  # what the file lacks
+        experiment.metadata[IMPORT_NOTE_KEY] = note
     return experiment
 
 
@@ -150,12 +156,19 @@ def _import_hdf5_dataset_group(
     experiment: Experiment,
     parent_id: str,
     source: Path,
+    missing: list[str],
     path: str = "",
     above: tuple[h5py.Group, ...] = (),
 ) -> int:
+    """The images in ``group``, with its groups as folders; how many. Files
+    it links to that are not there are added to ``missing``."""
     imported = 0
     above = (*above, group)
     for name, obj in group.items():
+        if obj is None:
+            link = group.get(name, getlink=True)
+            if isinstance(link, h5py.ExternalLink):
+                missing.append(link.filename)
         if isinstance(obj, h5py.Group):
             if obj in above:  # a link back up
                 continue
@@ -167,6 +180,7 @@ def _import_hdf5_dataset_group(
                 experiment,
                 folder.folder_id,
                 source,
+                missing,
                 f"{path}/{name}",
                 above,
             )
@@ -982,10 +996,11 @@ def _check_wave_size(head: bytes, size: int) -> None:
         # The sizes of formula, note, units, labels and text from byte 8 on.
         header, type_at, points_at, parts = _WAVE5_HEADER_BYTES, 80, 76, (8, 12)
     elif version in (1, 2, 3):
-        # The sizes of note, picture and (3) formula from byte 6 on.
+        # The sizes of note and (3) formula from byte 6 on. (Not that of a
+        # picture behind them, which says nothing: "Ignore on read".)
         type_at = {1: 8, 2: 16, 3: 20}[version]
         header, points_at = type_at + 110, type_at + 42
-        parts = (6, {1: 0, 2: 2, 3: 3}[version])
+        parts = (6, {1: 0, 2: 1, 3: 2}[version])
     else:
         return  # igor2 says that it does not know it
     fits = size >= header

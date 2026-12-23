@@ -683,6 +683,7 @@ class ExperimentFilesMixin:
             added_ids.append(item.item_id)
             item_map[source_item.item_id] = item.item_id
 
+        backups = []
         for item_id in added_ids:
             item = self.experiment.get(item_id)
             for array in (
@@ -695,14 +696,22 @@ class ExperimentFilesMixin:
             if item.kind == "backup" and isinstance(backup, dict):
                 source_id = str(backup.get("source_item_id", ""))
                 if source_id in added_ids:
-                    # Restore finds a backup by its source's name, which may
-                    # be another now.
-                    item.name = self.experiment._unique_name(
-                        f"{self.experiment.get(source_id).name}{BACKUP_SUFFIX}",
-                        parent_id=item.parent_id,
-                        exclude_id=item.item_id,
-                    )
-                    item.full_stack.name = item.original_stack.name = item.name
+                    backups.append((item, self.experiment.get(source_id)))
+                    # Its name can be the one another backup gets below (scan
+                    # and scan_0, copied to where a scan is, are scan_0 and
+                    # scan_0_0): that one was given a number, and Restore did
+                    # not find it.
+                    item.name = item.item_id
+        for item, source in backups:
+            # Restore finds a backup by its source's name, which may be
+            # another now.
+            item.name = self.experiment._unique_name(
+                f"{source.name}{BACKUP_SUFFIX}",
+                parent_id=item.parent_id,
+                exclude_id=item.item_id,
+            )
+            item.full_stack.name = item.original_stack.name = item.name
+        self.experiment.release_lone_backups(added_ids)
         if added_ids or folder_map:
             self._mark_experiment_dirty("imported_experiment_nodes")
         return added_ids

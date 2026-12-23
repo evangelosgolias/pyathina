@@ -94,7 +94,8 @@ class CleanupExperimentDialog(QDialog):
             row = QTreeWidgetItem(
                 [
                     entry["name"],
-                    entry["path"].rsplit("/", 1)[0] if "/" in entry["path"] else "",
+                    # (Not up to the last slash: "scan.h5:/entry/data" is a name.)
+                    entry["path"].removesuffix(entry["name"]).removesuffix("/"),
                     f"{entry['size_mb']:.1f}",
                     entry["shape"],
                     "yes" if entry["displayed"] else "",

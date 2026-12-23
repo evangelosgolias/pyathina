@@ -102,7 +102,8 @@ A damaged file
 
 When some datasets of an experiment cannot be read (a bad disk, a copy that
 went wrong), **File > Open Experiment…** opens the others and lists what is
-missing. They are open as a new experiment: **Save** asks for a name, and does
-not write over the damaged file.
+missing. The datasets of a folder that cannot be read are in one called
+*unread folder*. They are open as a new experiment: **Save** asks for a name,
+and does not write over the damaged file.
 
 See also: :doc:`data_browser` · :doc:`../getting_started`

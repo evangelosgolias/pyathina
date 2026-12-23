@@ -1097,6 +1097,21 @@ class Experiment:
             return None
         return source
 
+    def release_lone_backups(self, item_ids: Iterable[str] | None = None) -> None:
+        """Make a dataset of its own of each backup (of all, or of
+        ``item_ids``) whose dataset is not here: it was not copied along from
+        another experiment, or could not be read. A backup can be neither
+        renamed, copied nor processed, and this one not restored either."""
+        for item_id in list(self._items) if item_ids is None else item_ids:
+            backup = self.get(item_id)
+            if backup is None or backup.kind != "backup" or self.source_for_backup(item_id) is not None:
+                continue
+            record = backup.metadata.get(BACKUP_METADATA_KEY)
+            backup.kind = str(record.get("source_kind", "loaded")) if isinstance(record, dict) else "loaded"
+            for stack in (backup.full_stack, backup.original_stack):
+                if stack is not None:
+                    stack.data_array.attrs.pop(BACKUP_METADATA_KEY, None)
+
     def create_backup(self, item_id: str) -> ExperimentItem:
         source = self._items[str(item_id)]
         if not source.is_image or source.kind == "backup":

@@ -25,7 +25,8 @@ Bring files from disk into your experiment.
    matching** (or Return): the image files in the root folder whose names
    match become one stack, sorted by file name. ``*`` is any text, ``?`` one
    character; a pattern without them matches names that contain it, and
-   case does not matter. **Subfolders** searches the folders below too. The
+   case does not matter. **Subfolders** searches the folders below too. An
+   athina experiment whose name matches is left out: it is no image. The
    stack is named after the pattern (``*-0042-*`` gives ``w0042``).
 4. **Load** — every selected file becomes its own dataset. One that cannot be
    read (still being written, say) is named in the status bar, and the others

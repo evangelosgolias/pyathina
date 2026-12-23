@@ -43,6 +43,7 @@ from pyathina.igor_io import ibw_is_profile, load_ibw
 from pyathina.io import (
     HDF5_FILE_EXTENSIONS,
     MATCHABLE_IMAGE_SUFFIXES,
+    _athina_experiment,
     _stxm_header,
     _text_dat,
     find_files_matching,
@@ -116,6 +117,15 @@ class _FilesToLoad:
 
     def paths(self) -> list[Path]:
         return [path for listed in self._listed for path in listed]
+
+
+def _some_of(reasons: list[str], shown: int) -> str:
+    """The first ``shown`` of the files that were not imported, each with its
+    reason, and how many more there are."""
+    said = [reason.removesuffix(".") for reason in reasons[:shown]]
+    if len(reasons) > shown:
+        said.append(f"and {len(reasons) - shown} more")
+    return "; ".join(said)
 
 
 class LoadingMixin:
@@ -499,7 +509,7 @@ class LoadingMixin:
             if browsing:
                 self.statusBar().showMessage(browsing)
             if not_imported:
-                self.notify("Not imported: " + "; ".join(not_imported[:2]), 8000)
+                self.notify("Not imported: " + _some_of(not_imported, 2), 8000)
             return []
 
         added: list[str] = []
@@ -543,7 +553,7 @@ class LoadingMixin:
             )
         message += import_remarks(data for _kind, data in loaded_items)
         if not_imported:
-            message += "; not imported: " + "; ".join(not_imported[:2])
+            message += "; not imported: " + _some_of(not_imported, 2)
         if browsing:
             message += f". {browsing}"
         self.statusBar().showMessage(message)
@@ -551,8 +561,7 @@ class LoadingMixin:
 
     def _notify_not_imported(self, failures: list[str]) -> None:
         """Files that could not be read, while others were loaded."""
-        more = f" and {len(failures) - 3} more" if len(failures) > 3 else ""
-        self.notify("Not imported: " + "; ".join(failures[:3]) + more, 12000)
+        self.notify("Not imported: " + _some_of(failures, 3), 12000)
 
     # --------------------------------- files dropped on the Data Browser
     def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt API)
@@ -729,6 +738,7 @@ class LoadingMixin:
                     and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
                     # Not read while online only (it would download now).
                     and (unread(path) or not self._is_text_spectrum_path(path))
+                    and not _athina_experiment(path, unread)
                 )
             )
 
@@ -765,8 +775,10 @@ class LoadingMixin:
             QMessageBox.critical(self, "Load ID to stack", str(error))
 
         def loads(path: Path, unread) -> bool:
-            return path.is_file() and (
-                unread(path) or not self._is_text_spectrum_path(path)
+            return (
+                path.is_file()
+                and (unread(path) or not self._is_text_spectrum_path(path))
+                and not _athina_experiment(path, unread)
             )
 
         self._load_when_local(
@@ -894,7 +906,11 @@ class LoadingMixin:
         added: list[str] = []
 
         def loads(path: Path, unread) -> bool:
-            return path.is_file() and not _text_dat(path, unread)
+            return (
+                path.is_file()
+                and not _text_dat(path, unread)
+                and not _athina_experiment(path, unread)
+            )
 
         def failed(error: Exception) -> None:
             logger.error("Load files matching a pattern failed", exc_info=error)
@@ -1105,7 +1121,7 @@ class LoadingMixin:
             f"Added {len(imported)} dataset(s) from {len(files)} HDF5 file(s)"
             + (f"; no image in {', '.join(empty[:2])}" if empty else "")
             + import_remarks(imported)
-            + (f"; not imported: {'; '.join(unread[:2])}" if unread else "")
+            + (f"; not imported: {_some_of(unread, 2)}" if unread else "")
         )
 
     def _load_dat_folder(self, folder, folder_id: str | None = None) -> None:

@@ -43,6 +43,9 @@ Good to know
   stopped leaves them, the first are taken. When the path is not in the file,
   or gives fewer values, the layers are numbered (units ``index``) and the
   status bar says so.
+* **Metadata** are numbers, texts and lists. A dataset of more than 100,000
+  values (the images, put into the table by a double-click in the file's
+  structure) is left out, and the **Preview** says so.
 * Profiles live in athina's preferences, so they work in every experiment.
 
 See also: :doc:`importing` · :doc:`../file_formats`

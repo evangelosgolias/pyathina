@@ -118,10 +118,9 @@ def _h5_images_there(ds: h5py.Dataset) -> tuple[int, str]:
     if ds.is_virtual:
         missing, files = _h5_sources_missing(ds)
         if files:
-            return int(ds.shape[0]), (
-                f"{int(missing.sum())} of {total} images are {filled}, whole or in part: "
-                f"{_not_there(files)}"
-            )
+            # (None, when a dataset that can grow ends before theirs.)
+            lacking = f"{int(missing.sum())} of {total} images are {filled}, whole or in part: "
+            return int(ds.shape[0]), f"{lacking if missing.any() else ''}{_not_there(files)}"
     return int(ds.shape[0]), ""
 
 
@@ -139,15 +138,18 @@ def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
             found[place] = _h5_source_there(ds.file, folder, *place)
         if not found[place]:
             space = source.vspace
-            low, high = space.get_select_bounds()
-            images = [np.arange(a, b + 1) for a, b in zip(low, high)][: missing.ndim]
             if space.get_select_type() == h5py.h5s.SEL_HYPERSLABS and space.is_regular_hyperslab():
-                # (Every 4th image, say, of a detector that writes four files.)
-                images = [
-                    index[(index - start) % stride < block]
-                    for index, start, stride, _count, block
-                    in zip(images, *space.get_regular_hyperslab())
-                ]
+                # Every 4th image, say, of a detector that writes four files.
+                # (In a dataset that can grow, without an end: such a
+                # selection has no bounds, and asking for them was an error.)
+                images = []
+                for size, start, stride, count, block in zip(missing.shape, *space.get_regular_hyperslab()):
+                    stride = max(stride, block)  # (of one block it is just 1)
+                    behind = np.arange(start, size) - start
+                    images.append(start + behind[(behind % stride < block) & (behind // stride < min(count, size))])
+            else:
+                low, high = space.get_select_bounds()
+                images = [np.arange(a, b + 1) for a, b in zip(low, high)][: missing.ndim]
             missing[np.ix_(*images)] = True
     return missing, [name for (name, _dataset), there in found.items() if not there]
 
@@ -158,6 +160,12 @@ def _not_there(files: list[str], relation: str = "") -> str:
     if len(files) == 1:
         return f"{files[0]}{relation} is not there or cannot be read"
     return f"{files[0]} and {len(files) - 1} more{relation} are not there or cannot be read"
+
+
+def files_linked_to(missing: list[str]) -> str:
+    """What to say of the files an HDF5 file links to that are ``missing``
+    (_visit_h5_items); "" of none."""
+    return _not_there(missing, ", to which it links,") if missing else ""
 
 
 def _h5_source_there(h5: h5py.File, folder: Path, name: str, dataset: str) -> bool:
@@ -371,6 +379,16 @@ def _h5_import_profile_data_path(import_profile: dict[str, Any] | None) -> str |
     return _normalize_h5_path(value) if value else None
 
 
+# More values than this are data, not metadata.
+METADATA_VALUES_MAX = 100_000
+
+
+def h5_is_list(node) -> bool:
+    """Whether an HDF5 dataset holds its values one after the other (a row
+    or a column too)."""
+    return isinstance(node, h5py.Dataset) and sum(size != 1 for size in node.shape or ()) <= 1
+
+
 def _h5_axis_info_from_import_profile(
     h5: h5py.File,
     shape: tuple[int, int, int],
@@ -391,7 +409,11 @@ def _h5_axis_info_from_import_profile(
             continue
         path = str(mapping.get("path", "")).strip()
         if path:
-            value = _read_optional_h5_value(h5, path)
+            node = h5.get(path)
+            # (Images put there by mistake are not read: as lists of numbers
+            # they take twenty times their memory.)
+            no_list = isinstance(node, h5py.Dataset) and not h5_is_list(node)
+            value = None if no_list else _read_optional_h5_value(h5, path)
             # A column of values is read as a list; of more values than
             # layers, as a stopped scan leaves them, the first are theirs.
             values = _as_float_1d_array(None if value is None else np.squeeze(value))
@@ -400,7 +422,7 @@ def _h5_axis_info_from_import_profile(
                 # Numbered, and not called eV: the label and the units are
                 # those of the values.
                 axis_info[axis]["problem"] = (
-                    f"{path} not found" if value is None
+                    f"{path} not found" if value is None and not no_list
                     else f"{path} does not give {size} values"
                 )
                 continue
@@ -484,6 +506,9 @@ def _h5_metadata_from_import_profile(
             continue
         label = str(mapping.get("label", "")).strip() or Path(path).name or f"metadata_{index + 1}"
         units = str(mapping.get("units", "")).strip()
+        node = h5.get(path)
+        if isinstance(node, h5py.Dataset) and (node.size or 0) > METADATA_VALUES_MAX:
+            continue  # images, put there by mistake (as the preview says)
         value = _read_optional_h5_value(h5, path)
         if value is None:
             continue
@@ -854,8 +879,10 @@ def _normalize_h5_path(path: str) -> str:
 # this file (_PREFERRED_H5_DATASET_PATHS). For now, athina will first try:
 #   /root/entry/instrument/tvips/data
 # and only if that is absent will it revert to automatic dataset discovery.
-def choose_h5_dataset(path: str | Path) -> str:
-    """Choose the preferred or largest compatible HDF5 image dataset."""
+def choose_h5_dataset(path: str | Path, missing: list[str] | None = None) -> str:
+    """Choose the preferred or largest compatible HDF5 image dataset;
+    ``missing``: see :func:`_visit_h5_items`."""
+    missing = [] if missing is None else missing
     path = Path(path)
     with h5py.File(path, "r") as h5:
         for preferred in _PREFERRED_H5_DATASET_PATHS:
@@ -869,7 +896,7 @@ def choose_h5_dataset(path: str | Path) -> str:
             if _is_numeric_image_dataset(obj):
                 candidates.append(f"/{name}")
 
-        _visit_h5_items(h5, visitor)
+        _visit_h5_items(h5, visitor, missing)
 
         if is_ptypy_h5(h5):
             # A PtyPy reconstruction's sample image is the object, even when
@@ -879,10 +906,11 @@ def choose_h5_dataset(path: str | Path) -> str:
                 return objects[0]
 
         if not candidates:
+            links = files_linked_to(missing)
             raise ValueError(
                 "No numeric 2D, 3D or 4D image datasets were found in this "
-                "HDF5 file. Expected TVIPS data at "
-                "/root/entry/instrument/tvips/data."
+                f"HDF5 file{f' ({links})' if links else ''}. Expected TVIPS "
+                "data at /root/entry/instrument/tvips/data."
             )
         if len(candidates) == 1:
             return candidates[0]
@@ -954,9 +982,10 @@ def load_stack_from_h5(
         # A raw SoftiMAX ptychography scan opens as its transmission map;
         # a dataset asked for by path still opens as itself.
         return load_ptycho_transmission_map(path, dtype=dtype)
+    missing: list[str] = []
     chosen_dataset = (
         _h5_import_profile_data_path(import_profile)
-        or (_normalize_h5_path(dataset_path) if dataset_path else choose_h5_dataset(path))
+        or (_normalize_h5_path(dataset_path) if dataset_path else choose_h5_dataset(path, missing))
     )
     with h5py.File(path, "r") as h5:
         link = h5.get(chosen_dataset, getlink=True)
@@ -968,6 +997,15 @@ def load_stack_from_h5(
                 "Expected TVIPS data at /root/entry/instrument/tvips/data."
             )
         ds = h5[chosen_dataset]
+        if not isinstance(ds, h5py.Dataset):
+            raise ValueError(
+                f"{chosen_dataset} is a group, not a dataset: give the path of the images in it."
+            )
+        if ds.shape is None or ds.ndim not in {2, 3, 4} or ds.dtype.kind not in "biufc":
+            raise ValueError(
+                f"{chosen_dataset} holds no images (shape {ds.shape}, {ds.dtype}): "
+                "a 2D, 3D or 4D dataset of numbers is expected."
+            )
         count, note = _h5_images_there(ds)
         planned = int(ds.shape[0])
         data, component = _read_h5_image_data(ds, dtype, complex_component, count)
@@ -981,6 +1019,8 @@ def load_stack_from_h5(
         from pyathina.image_operations import rearrange_layers  # (it loads cv2)
 
         metadata = rearrange_layers(metadata, list(range(count)), n_images=planned)
+    # (A larger one could be in a file that is not there.)
+    note = "; ".join(filter(None, [note, files_linked_to(missing)]))
     if note:
         metadata[IMPORT_NOTE_KEY] = f"{path.name}: {note}"
     if count < planned:
@@ -1049,7 +1089,7 @@ def load_all_stacks_from_h5(
         return [load_ptycho_transmission_map(path, dtype=dtype)]
     missing: list[str] = []
     dataset_paths = list_h5_image_datasets(path, missing)
-    links = _not_there(missing, ", to which it links,") if missing else ""
+    links = files_linked_to(missing)
     if not dataset_paths:
         raise ValueError(
             "No numeric 2D, 3D or 4D image datasets were found in this HDF5 file"
@@ -1843,6 +1883,7 @@ def find_files_matching(
         and path.suffix.casefold() in suffixes
         and regex.fullmatch(composed(path.name).casefold())
         and not _text_dat(path)
+        and not _athina_experiment(path)
     ]
 
     def order(path: Path) -> tuple[Any, ...]:
@@ -1912,6 +1953,19 @@ def _text_dat(path: Path, unread: Callable[[Path], bool] | None = None) -> bool:
         return False  # empty, an Elmitec image, or binary: not text
     # Lines of numbers: a spectrum (anything else the image reader judges).
     return b"\n" in head and any(chr(byte).isdigit() for byte in head)
+
+
+def _athina_experiment(path: Path, unread: Callable[[Path], bool] | None = None) -> bool:
+    """An athina experiment, named after the run whose files it stands beside:
+    no layer. (Its largest dataset, the result, became the last layers of the
+    raw data's stack.) ``unread``: as for :func:`_text_dat`."""
+    if path.suffix.casefold() not in file_formats.ATHINA_EXPERIMENT.extensions:
+        return False
+    if unread is None:
+        from pyathina.cloud_files import is_online_only as unread
+    from pyathina.project_io import is_experiment_file
+
+    return not unread(path) and is_experiment_file(path)
 
 
 def _stxm_header(path: Path, unread: Callable[[Path], bool] | None = None) -> bool:

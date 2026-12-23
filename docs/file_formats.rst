@@ -149,7 +149,8 @@ several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
 * The **separator** is a tab, a semicolon, a comma or spaces: the one that
   reads the most rows. A **decimal comma** (``1,5``) is read too, in a
   comma-separated file when it is in quotes. An empty cell is NaN; a row
-  without x is left out. The numbers keep the file's order.
+  without x is left out, and so are first and last columns without any value
+  (a sheet whose column A is empty). The numbers keep the file's order.
 * **Thousands** may be apart, as spreadsheets show them: ``1 600``,
   ``1.600,5`` or, in quotes, ``"1,600.5"``. Whether ``1.600`` is 1600 or 1.6
   follows from the other numbers of its column: with ``889`` or ``1.234,5``
@@ -186,7 +187,7 @@ become gray when they load: Rec. 709 luminance (0.2126 R + 0.7152 G +
 0.0722 B), with transparency ignored. The dataset's metadata says so
 (``source_color_mode``, such as ``RGB`` or ``palette``, and
 ``color_conversion``). A gray picture saved in color, with equal channels,
-keeps its values exactly and has no such metadata.
+keeps its values exactly; a PNG, JPEG or GIF one has no such metadata.
 
 Igor axis conversion
 --------------------

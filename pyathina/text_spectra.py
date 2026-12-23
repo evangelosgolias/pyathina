@@ -49,10 +49,11 @@ _COMMENT_PREFIXES = ("#", "%", "!", "//")
 # Separators, most specific first; None: runs of spaces or tabs.
 _SEPARATOR_NAMES = {"\t": "tab", ";": "semicolon", ",": "comma", None: "spaces"}
 # Units after a slash, only these: "I/I0" is a ratio, not I in units of I0.
-_SLASH_UNITS = {
+# (Casefolded, as the text they are compared with: that makes a Greek μ of µ.)
+_SLASH_UNITS = {unit.casefold() for unit in (
     "ev", "kev", "mev", "nm", "µm", "um", "mm", "m", "s", "ms", "µs", "us",
     "k", "deg", "°", "rad", "a.u.", "arb.u.", "au", "counts", "cps", "%",
-}
+)}
 # A number with a decimal comma: digits, a comma, digits (1,5 or ,5).
 _DECIMAL_COMMA = re.compile(r"^[+-]?\d*,\d+(?:[eEdD][+-]?\d+)?$")
 # The sign that tells two columns apart (µ+ and µ−, I (+) and I (-)), in words.
@@ -335,24 +336,31 @@ def _split_name(text: str) -> tuple[str, str]:
     return text, ""
 
 
-def _column_names(line: str, separator: str | None, count: int) -> list[str] | None:
-    """A name for each of ``count`` columns from the line above the numbers."""
-    text = line.strip()
+def _column_names(line: str, separator: str | None, width: int, first: int, end: int) -> list[str] | None:
+    """A name for each of the columns ``first`` to ``end`` of a table
+    ``width`` columns wide, whose others are empty, from the line above the
+    numbers."""
+    text, whole = line.strip(), line
     for prefix in _COMMENT_PREFIXES:
         if text.startswith(prefix):
-            text = text[len(prefix):].strip()
+            text = whole = text[len(prefix):]
+            text = text.strip()
             break
     if not text:
         return None
     tries = []
+    if end - first < width:  # the empty columns may be named too
+        every = _fields(whole, separator)
+        if len(every) == width:
+            tries.append(every[first:end])
     if separator is not None:
         tries.append(_fields(text, separator))
-    if not tries or len(tries[0]) == len(text.split(separator)):  # none in quotes
+    if not tries or len(tries[-1]) == len(text.split(separator)):  # none in quotes
         tries.append(re.split(r"\t|\s{2,}", text))  # names with spaces in them
         tries.append(text.split())
     for names in tries:
         names = [name for name in names if name != ""]
-        if len(names) == count and all(_number(name, False) is None for name in names):
+        if len(names) == end - first and all(_number(name, False) is None for name in names):
             return names
     return None
 
@@ -430,14 +438,17 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
     separator, decimal_comma, _cells_read, blocks, said = found
     block = max(blocks, key=lambda candidate: len(candidate.rows))
     table = np.asarray(block.rows, dtype=np.float64)
-    # A separator at the end of every line: a last column with no values.
-    while table.shape[1] > 1 and np.isnan(table[:, -1]).all():
-        table = table[:, :-1]
+    # Without the columns that hold no value: a last one, of a separator at
+    # the end of every line, and first ones, of a sheet whose column A is
+    # empty. (Such a first one was taken for x: no spectrum.)
+    filled = np.flatnonzero(~np.isnan(table).all(axis=0))
+    first, end = int(filled[0]), int(filled[-1]) + 1
     header = [line.rstrip() for line in lines[: block.start] if line.strip()]
-    count = table.shape[1]
+    count = end - first
     names = None
     if header:
-        names = _column_names(header[-1], separator, count)
+        names = _column_names(header[-1], separator, table.shape[1], first, end)
+    table = table[:, first:end]
     if count == 1:
         x = np.arange(len(table), dtype=np.float64)
         x_name, x_units = "point", ""

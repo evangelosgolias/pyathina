@@ -90,10 +90,11 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, list):
         return [_json_value(item) for item in value]
     if isinstance(value, dict):
-        if all(isinstance(key, str) for key in value):
+        if all(isinstance(key, str) for key in value) and "__type__" not in value:
             return {key: _json_value(item) for key, item in value.items()}
         # Keys that are not text (numbers, as a domain segmentation's
-        # labels): kept with their type, as JSON objects take text only.
+        # labels): kept with their type, as JSON objects take text only. And
+        # a key (an attribute of an HDF5 file) like the one used here.
         return {
             "__type__": "dict",
             "items": [[_json_value(key), _json_value(item)] for key, item in value.items()],
@@ -602,6 +603,41 @@ def _read_item(item_id: str, group: h5py.Group) -> tuple[ExperimentItem, Excepti
     ), problem
 
 
+def _read_folder(folder_id: str, group: h5py.Group) -> ExperimentFolder:
+    note = _attr_text(group.attrs.get("note", ""))
+    return ExperimentFolder(
+        folder_id=folder_id,
+        name=_attr_text(group.attrs["name"]),
+        parent_id=_attr_text(group.attrs.get("parent_id", "")) or None,
+        # Blank text is no note, as Experiment.set_folder_note.
+        note=note if note.strip() else "",
+    )
+
+
+def _stand_in_folders(
+    folders: list[ExperimentFolder],
+    items: list[ExperimentItem],
+    unread: list[dict[str, str]],
+) -> None:
+    """In a damaged experiment: a folder in the place of each that cannot be
+    read, for the datasets and folders in it. (Without one, nothing of the
+    experiment opened.)"""
+    known = {ROOT_FOLDER_ID, *(folder.folder_id for folder in folders)}
+    names = {folder.name.casefold() for folder in folders if folder.parent_id == ROOT_FOLDER_ID}
+    for record in (*folders, *items):
+        if record.parent_id is None or record.parent_id in known:
+            continue
+        name, number = "unread folder", 0
+        while name in names:
+            number += 1
+            name = f"unread folder_{number}"
+        names.add(name)
+        known.add(record.parent_id)
+        folders.append(ExperimentFolder(record.parent_id, name, ROOT_FOLDER_ID))
+        if not any(entry["path"] in ("a folder", "the folders") for entry in unread):
+            unread.append({"path": f"the folder of {record.name}", "reason": "it is not in the file"})
+
+
 def _read_notebook(notebook_id: str, group: h5py.Group) -> ExperimentNotebook:
     text = group["text"][()]
     if isinstance(text, bytes):
@@ -643,19 +679,18 @@ def load_experiment_hdf5(
             )
 
         folders = []
-        for folder_id, group in h5["folders"].items():
-            parent_id = _attr_text(group.attrs.get("parent_id", "")) or None
-            note = _attr_text(group.attrs.get("note", ""))
-            folders.append(
-                ExperimentFolder(
-                    folder_id=str(folder_id),
-                    name=_attr_text(group.attrs["name"]),
-                    parent_id=parent_id,
-                    # Blank text is no note, as Experiment.set_folder_note.
-                    note=note if note.strip() else "",
-                )
-            )
-        if not any(folder.folder_id == ROOT_FOLDER_ID for folder in folders):
+        try:
+            folders_group = h5["folders"]
+            folder_ids = list(folders_group)
+        except Exception as exc:  # noqa: BLE001 - noted, or raised again
+            failed("the folders", exc)
+            folder_ids = []
+        for folder_id in folder_ids:
+            try:
+                folders.append(_read_folder(str(folder_id), folders_group[folder_id]))
+            except Exception as exc:  # noqa: BLE001 - noted, or raised again
+                failed("a folder", exc)
+        if not unread and not any(folder.folder_id == ROOT_FOLDER_ID for folder in folders):
             raise ValueError("The athina experiment has no root folder.")
 
         parents = {folder.folder_id: folder for folder in folders}
@@ -687,6 +722,8 @@ def load_experiment_hdf5(
                 failed(f"{item_path(item_id)} (its original)", problem)
         if error is not None and not items:
             raise error
+        if unread is not None:
+            _stand_in_folders(folders, items, unread)
         current_folder_id = _attr_text(
             h5.attrs.get("current_folder_id", ROOT_FOLDER_ID)
         )
@@ -703,10 +740,13 @@ def load_experiment_hdf5(
                     notebooks.append(_read_notebook(str(notebook_id), group))
                 except Exception as exc:  # noqa: BLE001 - noted, or raised again
                     failed("a notebook", exc)
-    return Experiment.from_records(
+    experiment = Experiment.from_records(
         folders,
         items,
         current_folder_id=current_folder_id,
         metadata=metadata,
         notebooks=notebooks,
     )
+    if unread:
+        experiment.release_lone_backups()
+    return experiment
