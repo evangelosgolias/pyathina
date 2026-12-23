@@ -9,6 +9,7 @@ from __future__ import annotations
 from PyQt6.QtCore import QByteArray, QTimer
 from PyQt6.QtWidgets import QApplication
 
+from pyathina.info_cursor import shown_values
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.window_placement import stays_where_it_is_put
 from pyathina.window_titles import title_state
@@ -61,9 +62,8 @@ class WindowLayoutMixin:
                 "profile_display_id": str(profile_id),
                 "geometry": self._geometry_text(window),
                 **title_state(window),
-                "view_range": self._view_range_state(
-                    window.plot_widget.plotItem.vb.viewRange()
-                ),
+                # (Log axes are not kept, so neither is a range of log10.)
+                "view_range": self._view_range_state(shown_values(window.plot_widget.plotItem)),
                 # Complex curves: what the window shows of them.
                 **({"curve_view": window.curve_view} if window.is_complex else {}),
                 # Saved profiles dropped onto its graph, as more curves.

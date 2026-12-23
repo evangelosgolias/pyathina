@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.graph_dialogs import without_frame
 from pyathina.qt_exit import install_application_event_filter
 from pyathina.ui_features import say_in_window
 
@@ -139,7 +140,7 @@ def render_view(view: pg.GraphicsView, *, scale: float | None = None) -> QImage:
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         # (Whole pixels: of 1.3, some of the grid's lines were 1 wide, some 2.)
         width_on_axes = max(1, round(scale / on_screen)) / scale
-        with scaled_axis_lines(axes, width_on_axes), long_curves_in_segments(view):
+        with scaled_axis_lines(axes, width_on_axes), long_curves_in_segments(view), without_frame(view.scene()):
             view.render(painter, QRectF(0, 0, width, height), view.rect())
     finally:
         painter.end()

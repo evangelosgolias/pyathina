@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QGraphicsSimpleT
 
 from pyathina.figure_clipboard import FigurePainter
 from pyathina.file_checks import can_make, is_there, whole_path
+from pyathina.graph_dialogs import without_frame
 from pyathina.models import even_grid
 
 POINTS_PER_INCH = 72.0
@@ -387,12 +388,13 @@ def _paint(viewer, painter: QPainter, layout: FigureLayout) -> None:
         drawing.set_decorations_visible(False)  # no selection handles
     _export_mode(viewer, True, painter)
     try:
-        viewer.scene().render(
-            painter,
-            target,
-            layout.source,
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-        )
+        with without_frame(viewer.scene()):
+            viewer.scene().render(
+                painter,
+                target,
+                layout.source,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+            )
     finally:
         _export_mode(viewer, False)
         if drawing is not None:

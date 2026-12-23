@@ -113,7 +113,7 @@ from pyathina.image_rotation import ImageRotationWindow
 from pyathina.pca_background import PCABackgroundWindow
 from pyathina.figure_clipboard import install_figure_copy_shortcut
 from pyathina.qt_exit import install_application_event_filter
-from pyathina import complex_data, number_boxes, plain_text, qt_gc
+from pyathina import complex_data, graph_dialogs, number_boxes, plain_text, qt_gc
 from pyathina.app_arrow_map import ArrowMapMixin
 from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
@@ -284,6 +284,7 @@ class MainWindow(
         install_dialog_placement()
         number_boxes.install()
         plain_text.install()
+        graph_dialogs.install()
         self._init_experiment_state()
         self._init_scripting()
         self._init_window_registries()

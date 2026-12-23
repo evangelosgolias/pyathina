@@ -71,6 +71,7 @@ from pyathina.edge_steps_editor import (
 )
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.info_cursor import from_view, log_axes
 from pyathina.kept_curve import KeepsItsCurve
 from pyathina.formatting import axis_unit
 from pyathina.models import ev_in
@@ -2598,7 +2599,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
     def _mouse_moved(self, position) -> None:
         if not self.plot.sceneBoundingRect().contains(position):
             return
-        x = float(self.plot.getViewBox().mapSceneToView(position).x())
+        x = from_view(self.plot.getViewBox().mapSceneToView(position).x(), log_axes(self.plot.getPlotItem())[0])
         parts = [f"x {x:.6g}", f"data {_fmt(np.interp(x, self._x, self._y))}"]
         evaluation = getattr(self, "_evaluation", None)
         if evaluation is not None and evaluation.x.size >= 2:
