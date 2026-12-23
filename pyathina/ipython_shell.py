@@ -490,9 +490,11 @@ class OnWaves:
         self.input_transformers_cleanup.extend([_PASTED, self._folder_commands])
         console.folder_commands.prompt_tells = True
         self.user_ns_hidden.update({name: dict.get(console.locals, name) for name in console.command_names()})
+        scripts = None
+        with suppress(KeyError):  # (no .get: since IPython 9.15 this loads it)
+            scripts = self.magics_manager.registry["ScriptMagics"]
         for name in ("bash", "sh", "zsh"):
             self.register_magic_function(self._script(name), "cell", name)
-        scripts = self.magics_manager.registry.get("ScriptMagics")
         if scripts is not None:  # %%script bash, and %%cmd on Windows
             self._own_script = scripts.shebang
 
