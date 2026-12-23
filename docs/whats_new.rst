@@ -7,6 +7,152 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.51.2 — 23 December 2026
+-------------------------
+
+Changed
+~~~~~~~
+
+* **Warp** in the interactive XMC(L)D: **Reference** is in the warp window
+  now. The window remembers where you set the reference of each w1 and starts
+  there, **Restore** in it starts afresh, and **Apply Warping** keeps the warp
+  shown in the preview; closed without it, w2 stays as it was. (Opening Warp
+  again took an earlier warp away.)
+
+Fixed
+~~~~~
+
+Found by working whole experiments through, from files with a known answer to
+the figure, and by calculating numbers that no test had checked. Each fix was
+reviewed by someone who had not written it, and the corrections were reviewed
+again.
+
+XPS, peak fitting and baselines:
+
+* In an XPS profile of files loaded as one stack (**Load as stack**, **Load
+  files by name**, **Load ID…**, a folder), STV and hv were those of the last
+  file for every layer. Each layer has those of its own file now, also in
+  stacks of experiments saved before, and keeps them when layers are removed,
+  extracted, averaged or binned. Recorded energies in keV are converted.
+* Over a stack scanned in photon energy, the hv of an XPS profile follows the
+  layer shown, as STV does.
+* The photon energy recorded in a DAT file is kept: XPS profiles open with it,
+  layer by layer, and Quantify takes its cross sections there.
+* Peak fitting and Quantify take the photon energy recorded for the image a
+  profile was taken from; in a stack over photon energies it was that of the
+  first image.
+* Calibrate energy finds the Fermi edge on an axis that is only called "Energy
+  (eV)" or "E − E_F (eV)": it looked for the edge the wrong way round there,
+  and took the flank of a band for it.
+* In a set, a spectrum on kinetic energies among others on binding energies is
+  on its own axis, and Fit all with this model leaves it out and says so.
+* Fit maps no longer offers a stack on binding energies for a fit on kinetic
+  energies, nor the other way round.
+* Fit maps fits the right energies when the stack was flipped while its fit
+  window was open.
+* The line under an XPS profile gives the places of its line in the unit of
+  the image (it said eV).
+* Baseline > Manual: gauss, lor, sin and sigmoid are drawn and fitted right on
+  axes in m or s (a line profile of a few µm in m).
+
+Dichroism and magnetism:
+
+* Find inflection points, Find points of the sum rules and E0 of the XAS
+  normalization are right for unevenly spaced energies, such as those read
+  back from the beamline: the edge was found up to 1 eV beside its place.
+* Sum rules of a set of areas drawn on w2: after w1 was given another scale
+  than w2, the areas were averaged at another place.
+* Moment maps of stacks with an energy that has no values (I₀ was 0 there,
+  say) came out empty in every pixel; that energy is left out now, as in the
+  sum rules of an area, and the status bar says so.
+* XMCD sum rules and moment maps take one helicity in eV and the other in keV
+  (or meV); they said that the two overlap on fewer than eight energies.
+* On an XMLD angle map that the fit's constraints keep in another range than
+  −90° to 90° (0° to 180°, say), a new color wheel starts with that range. It
+  started with −90 and 90, and gave the directions beyond a wrong color.
+* The wedges of the angle histogram have the color that their angle has on the
+  image, whatever the levels. Without a color wheel, and with other levels
+  than exactly one period, most wedges of an XMLD angle map had the color of
+  another angle; the counts were right.
+* The arrow map draws the arrows of an XMLD fit made with the constraint K1 <=
+  0. Its amplitudes are negative, and every arrow was left out.
+* With a fit function of your own whose K2 is not the light's angle, Fit XMLD
+  Map no longer promises that the color wheel and the arrows start turned; it
+  says where 0° of the lab is on the image. So do the wheel's dialog and the
+  arrow map when athina cannot tell what K2 is.
+* The color wheel's dialog and the arrow map also warn on a phase map of an
+  XMLD fit whose weak pixels were masked (Calculate…), or on a stack of such
+  maps, that its values need not be directions.
+
+Field loops:
+
+* Hysteresis loops: a formula of two loops, such as ``(w1 - w2)/(w1 + w2)``,
+  mixed their two branches when the fields were read back and differed a
+  little, and Loess smoothed a loop into one line without hysteresis. Loops
+  over the same fields are now taken point by point, and the branches stay
+  apart; a loop over other fields is refused.
+* In the z profile of a field loop, dragging the dashed line only showed the
+  layers of the first half, and jumped between the two halves when the fields
+  were read back. It follows the loop now; so it does in t profiles.
+
+Band maps, reciprocal space and the Slice viewer:
+
+* Second Derivative and Curvature on an axis with uneven steps (energies finer
+  at an edge or near the Fermi level) no longer draw false lines where the
+  steps change.
+* Convert Angles to k takes the kind of energies from the name of the energy
+  axis (Kinetic energy, Binding energy, E − E_F) instead of the one used last,
+  which read a map as binding energies that had none.
+* Convert Angles to k: in a scan over the photon energy the axis called
+  "Photon energy" (or hv) is no longer taken for the electrons' energies.
+* A scale bar drawn on a map against angles no longer comes along to its k
+  map, where 5° became 5 1/Å, a bar longer than the map.
+* One over a distance in 1/Å is named in Å: Measure's Reciprocal space, its
+  marks, and the axes of the FFT of a pattern in 1/Å, which read "4 1/Å⁻¹" and
+  "1/1/Å".
+* A path or area drawn in the Slice viewer, and the names of its points, stay
+  when only the stack's energies change (Calibrate energy, a new scale of the
+  layers, layers removed).
+
+Images, stacks and particles:
+
+* **Copy** and **Export** of an image window left empty bands beside an image
+  with **1:1** and **Tight** on: their message opened a status bar in the
+  window, which took its height from the image. It floats over the window now,
+  in profile and other graph windows too.
+* Particle analysis with a rolling ball found many false particles beside the
+  empty edges of a drift-corrected or turned image, or beside dead pixels,
+  when the light was uneven.
+* Particle analysis cut round particles into pieces on images whose pixels are
+  not square (another step along x than along y).
+* Turning or resampling a map of particles, domains or overlap classes mixed
+  their numbers at the edges; each pixel keeps a number of the map now.
+* Make stack keeps the values recorded for each image (exposure, start
+  voltage, photon energy), as Append to stack does.
+* The manual says that drift correction repeats the edge pixels in the border
+  it moves in, and that this border is to be cropped before one measures or
+  fits there; it had said that it stays empty.
+
+STXM:
+
+* In the Reference fit, a saved OD spectrum of a thin film (an OD below 0.1)
+  added From Data Browser is an OD spectrum, as From ROI; it was taken for the
+  OD of 1 nm of the material, and its map said a thickness in nm.
+
+Backups, saved graphs and the console:
+
+* A saved graph opens on the image it was saved with, also when layers or
+  chunks were removed, inserted or flipped since; it kept only the layer's
+  number, and showed an image of another energy.
+* Restore from backup after work in the console: what was drawn on the image
+  since the backup stays when the console only changed values (w \*= 2), as
+  after a filter, and areas, lines and open profiles go back to their pixels
+  after SetScale; they stayed on the new scale, off the image.
+* Python console: an image made of every second pixel (``img[:, ::2, ::2]``)
+  has twice the energy per pixel in its metadata, as after Binning; its XPS
+  profile had its lines half as far apart. MatrixTranspose exchanges the
+  energies per pixel of x and y.
+
 1.51.1 — 23 December 2026
 -------------------------
 
