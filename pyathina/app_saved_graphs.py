@@ -47,22 +47,66 @@ def _whole_number(value, default: int) -> int:
         return default
 
 
+def _saved_axis(values) -> list | dict | None:
+    """An axis for the record of a graph: the first and last value and the
+    size, or every value of an axis of uneven steps (energies with finer
+    steps at an edge); None when it has a value that is no number."""
+    values = np.asarray(values, dtype=np.float64)
+    if not values.size or not np.isfinite(values).all():
+        return None
+    even = np.linspace(values[0], values[-1], values.size)
+    step = abs(even[1] - even[0]) if values.size > 1 else 0.0
+    if np.all(np.abs(values - even) <= 1e-3 * step):
+        return [float(values[0]), float(values[-1]), int(values.size)]
+    return {"values": values.tolist()}
+
+
+def _axis_values(saved) -> np.ndarray:
+    """The values :func:`_saved_axis` kept."""
+    if isinstance(saved, dict):
+        return np.asarray(saved["values"], dtype=np.float64)
+    first, last, size = saved
+    return np.linspace(float(first), float(last), int(size))
+
+
 def _saved_axes(stack: ImageStack) -> dict:
-    """An image's x and y axes for the record of a graph: the first and last
-    value and the size, or every value of an axis of uneven steps (energies
-    with finer steps at an edge)."""
-    axes = {}
-    for axis in ("x", "y"):
-        values = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
-        if not np.isfinite(values).all():
-            continue
-        even = np.linspace(values[0], values[-1], values.size)
-        step = abs(even[1] - even[0]) if values.size > 1 else 0.0
-        if np.all(np.abs(values - even) <= 1e-3 * step):
-            axes[axis] = [float(values[0]), float(values[-1]), int(values.size)]
-        else:
-            axes[axis] = {"values": values.tolist()}
-    return axes
+    """An image's x and y axes for the record of a graph."""
+    axes = {axis: _saved_axis(stack.data_array.coords[axis].values) for axis in ("x", "y")}
+    return {axis: saved for axis, saved in axes.items() if saved is not None}
+
+
+def _saved_numbering(stack: ImageStack, axis: str) -> dict:
+    """The z values of a stack's layers (or the t values of its chunks) and
+    their unit: by these a graph finds its layer when some were taken out."""
+    return {"axis": _saved_axis(stack.data_array.coords[axis].values), "unit": stack.axis_units(axis)}
+
+
+def _place_now(saved, stack: ImageStack, axis: str, number: int) -> tuple[int, bool]:
+    """Where the layer (or chunk) that was ``number`` when a graph was saved
+    is now, and whether it is there still (else: the nearest one): by its z
+    (t) value when layers were removed, inserted, reversed or averaged since.
+    Its number as it was when they only have other values (calibrated), or
+    when it cannot be told: another quantity, or a graph of athina 1.51 or
+    earlier."""
+    try:
+        then, unit = _axis_values(saved["axis"]), str(saved["unit"])
+    except (KeyError, TypeError, ValueError):
+        return number, True
+    now = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
+    if unit != stack.axis_units(axis) or not 0 <= number < then.size or not np.isfinite(now).all():
+        return number, True
+    slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
+    if then.size == now.size and not np.all(np.abs(np.sort(now) - np.sort(then)) <= slack):
+        return number, True
+    value = then[number]
+    same = np.flatnonzero(np.abs(now - value) <= slack)
+    if not same.size:
+        return int(np.argmin(np.abs(now - value))), False
+    # Energies measured twice: the first, second… of that value.
+    order = int(np.count_nonzero(np.abs(then[:number] - value) <= slack))
+    if then.size == now.size and np.all(np.abs(now[::-1] - then) <= slack):
+        order = int(np.count_nonzero(np.abs(then - value) <= slack)) - 1 - order  # reversed
+    return int(same[min(max(order, 0), same.size - 1)]), True
 
 
 def _axes_changed_since(record: dict, stack: ImageStack):
@@ -78,13 +122,7 @@ def _axes_changed_since(record: dict, stack: ImageStack):
     for axis in ("x", "y"):
         now = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
         try:
-            if axis not in saved:
-                then = now
-            elif isinstance(saved[axis], dict):
-                then = np.asarray(saved[axis]["values"], dtype=np.float64)
-            else:
-                first, last, size = saved[axis]
-                then = np.linspace(float(first), float(last), int(size))
+            then = _axis_values(saved[axis]) if axis in saved else now
         except (KeyError, TypeError, ValueError):
             return None
         if then.shape != now.shape or not (np.isfinite(then).all() and np.isfinite(now).all()):
@@ -269,12 +307,15 @@ class SavedGraphsMixin:
             # What the view and the drawing are in, should the dataset be
             # calibrated later.
             "axes": _saved_axes(item.stack),
+            # Its layer, should others be removed or inserted.
+            "layers": _saved_numbering(item.stack, "z"),
             # The window's drawing: the image's, or the window's own when it
             # draws apart (the saved profiles keep their marks).
             "drawing": window.drawing_records(),
         }
         if item.is_4d:
             record["chunk"] = int(item.current_chunk)
+            record["chunks"] = _saved_numbering(item.full_stack, "t")
         try:
             # A name in use: the dialog asked before replacing that graph.
             graphs.add_graph(self.experiment.metadata, record, replace=True)
@@ -311,6 +352,7 @@ class SavedGraphsMixin:
             existing for existing in normalize_records(record.get("drawing"))
             if existing.get("kind") != PROFILE_KIND
         ]
+        record, drawing, gone = self._graph_on_layers_now(record, drawing, item)
         change = _axes_changed_since(record, item.stack)
         if change is not None:
             record, drawing = self._graph_on_new_axes(record, drawing, item.stack, *change)
@@ -344,8 +386,37 @@ class SavedGraphsMixin:
                 if existing.get("kind") == PROFILE_KIND
             ]
             layer.replace_records(marks + drawing)
-        self.notify(f"Recreated {name}.")
+        self.notify(f"Recreated {name}.{gone}")
         return window
+
+    @staticmethod
+    def _graph_on_layers_now(record: dict, drawing: list[dict], item) -> tuple[dict, list[dict], str]:
+        """The record and the drawing of a saved graph with its layer, its
+        chunk and the layers of its marks numbered as they are now, and what
+        to say when the layer (chunk) it showed is gone: a graph saved at
+        708 eV showed 710.5 eV after five layers before it were removed."""
+        gone, stack = "", item.stack
+        layers, chunks = record.get("layers"), record.get("chunks")
+        number, there = _place_now(layers, stack, "z", _whole_number(record.get("layer"), -1))
+        if not there:
+            gone += f" Its layer is no longer in {item.name}: the nearest one is shown."
+        record = {**record, "layer": max(number, 0)}
+        if item.is_4d and "chunk" in record:
+            number, there = _place_now(chunks, item.full_stack, "t", _whole_number(record["chunk"], -1))
+            if not there:
+                gone += f" Its chunk is no longer in {item.name}: the nearest one is shown."
+            if number >= 0:
+                record["chunk"] = number
+        kept = []
+        for existing in drawing:
+            layer = _whole_number(existing.get("layer"), -1)
+            if layer >= 0:
+                layer, there = _place_now(layers, stack, "z", layer)
+                if not there:
+                    continue  # the mark went with its layer
+                existing = {**existing, "layer": layer}
+            kept.append(existing)
+        return record, kept, gone
 
     @staticmethod
     def _graph_on_new_axes(record: dict, drawing: list[dict], stack: ImageStack, old_xy, new_xy):
