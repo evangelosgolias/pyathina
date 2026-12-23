@@ -928,7 +928,14 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             mask = keep if mask is None else mask & keep
         return mask
 
-    def _wedge_colors(self, histogram: AngleHistogram) -> np.ndarray | None:
+    def _wedge_colors(
+        self, histogram: AngleHistogram, shown: AngleHistogram | None = None
+    ) -> np.ndarray | None:
+        """The colors of a histogram's wedges. ``shown``: the histogram of the
+        window's image, when the other is of another dataset: a direction has
+        the color it has on that image (it may go from -90 to 90, the other
+        dataset from 0 to 180), and that of its own angle where the image has
+        no such angle."""
         window = self.target
         if window is None:
             return None
@@ -941,16 +948,25 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             # show its colors.
             and (item.record.get("unit") == "image" or self.unit != "radians")
         ]
-        lowest, highest = histogram.lowest, histogram.highest
+        first = shown if shown is not None and shown.total else histogram
         wheel = (float(wheels[-1]["first"]), float(wheels[-1]["last"])) if wheels else None
-        if wheel is not None and (lowest < wheel[0] - 1e-3 or highest > wheel[1] + 1e-3):
+        if wheel is not None and (first.lowest < wheel[0] - 1e-3 or first.highest > wheel[1] + 1e-3):
             wheel = None  # not this map's: -90 to 90 on a map from 0 to 180
         repeats = 360 // histogram.period
         directions = (np.arange(histogram.bins * repeats) + 0.5) * histogram.bin_width
-        return direction_colors(
-            directions, viewer.hist, unit=self.unit, wheel_range=wheel,
-            value_range=(lowest, highest) if histogram.total else None, period=histogram.period,
-        )
+
+        def colors(of: AngleHistogram) -> np.ndarray:
+            return direction_colors(
+                directions, viewer.hist, unit=self.unit, wheel_range=wheel,
+                value_range=(of.lowest, of.highest) if of.total else None, period=histogram.period,
+            )
+
+        if first is histogram or wheel is not None:
+            return colors(first)
+        half = 0.5 * histogram.period
+        there = map_values(directions, first.lowest, first.highest, histogram.period) - directions
+        on_image = np.abs(np.mod(there + half, 2.0 * half) - half) <= 0.5 * histogram.bin_width + 1e-6
+        return np.where(on_image[:, np.newaxis], colors(first), colors(histogram))
 
     def _dataset_unit(self, item) -> str:
         """The unit of ``item``'s angles: the one its units name, else the
@@ -1187,17 +1203,19 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 entries.append(
                     (name, self.count(image, window, 0, self._dataset_unit(item)))
                 )
+            shown = self.count(window.viewer.current_image, window, int(window.current_index))
         except LookupError as exc:
             QMessageBox.information(self, "Angle histogram series", str(exc))
             return
         self._open_series(
             entries,
             "Angles per dataset" + (" (4D datasets left out)" if left_out else ""),
+            shown,
         )
 
-    def _open_series(self, entries, title: str) -> None:
+    def _open_series(self, entries, title: str, shown: AngleHistogram | None = None) -> None:
         # Each rose its own: one map can go from -90 to 90, the next to 180.
-        colors = [self._wedge_colors(histogram) for _name, histogram in entries]
+        colors = [self._wedge_colors(histogram, shown) for _name, histogram in entries]
         series = AngleSeriesWindow(
             entries,
             colors=colors,

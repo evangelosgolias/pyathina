@@ -858,17 +858,19 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
 
     def _wheel_range(self) -> tuple[float, float]:
         """The first and last value a new color wheel starts with: -90 and
-        90, but 0 and 180 on the map of an XMLD fit whose constraints kept K2
-        there (the wheel had no color of such a map for the directions above
-        90°)."""
+        90, but on the map of an XMLD fit whose constraints kept K2 in another
+        half turn that one, as 0 to 180 (the wheel had no color of such a map
+        for the directions above 90°)."""
         from pyathina.xmld_angle import k2_period
 
         if is_xmld_k2_map(self.stack) and k2_period(self.stack) == 180:
-            values = np.asarray(self.stack.data)
-            low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
-            slack = 1e-3  # π in single precision is above π
-            if low >= -slack and 90.0 + slack < high / self._wheel_degree() <= 180.0 + slack:
-                return 0.0, 180.0
+            values, degree = np.asarray(self.stack.data), self._wheel_degree()
+            low = np.fmin.reduce(values, axis=None) / degree
+            high = np.fmax.reduce(values, axis=None) / degree
+            for first in (-90.0, 0.0, -45.0, 45.0, 90.0, -180.0, -135.0):
+                # (π in single precision is above π)
+                if first - 0.05 <= low and high <= first + 180.05:
+                    return first, first + 180.0
         return -90.0, 90.0
 
     def _wheel_note(self) -> str:

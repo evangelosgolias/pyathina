@@ -15,7 +15,13 @@ import xarray as xr
 
 from pyathina import __version__
 from pyathina.analysis import hide_copied_mark, stored_analysis_metadata
-from pyathina.experiment import BACKUP_SUFFIX, Experiment, ExperimentItem, keep_drawing_keys
+from pyathina.experiment import (
+    BACKUP_SUFFIX,
+    DRAWING_METADATA_KEY,
+    Experiment,
+    ExperimentItem,
+    keep_drawing_keys,
+)
 from pyathina.file_checks import whole_path
 from pyathina.formatting import composed
 from pyathina.image_operations import (
@@ -33,6 +39,7 @@ from pyathina.image_operations import (
     rotate_axes,
     select_stack_layers,
 )
+from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.source_files import is_source_file, source_data_paths
@@ -170,6 +177,16 @@ def _keep_calibration(item: ExperimentItem, data):
     ):
         return current.copy(deep=True, data=values[np.newaxis].copy())
     return data
+
+
+def _steps(attrs: Mapping[str, Any]) -> list[tuple]:
+    """What tells the steps of a dataset's history from those of another."""
+    records = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+    records = [records] if isinstance(records, dict) else records
+    return [
+        (record.get("operation"), record.get("created_utc")) if isinstance(record, dict) else ()
+        for record in (records if isinstance(records, list) else [])
+    ]
 
 
 def image_axes_change(before: ImageStack | None, after: ImageStack | None):
@@ -762,6 +779,15 @@ class PyAthinaSession:
             before, stack.data, equal_nan=before.dtype.kind in "fc"
         )
         record["reversed_axes"] = turned if stayed else []
+        # w = other in Python takes the other image's drawing along, and its
+        # history; Restore from backup must not take that for what was drawn
+        # on this one.
+        if replaced is not None and replaced.full_stack is not None:
+            attrs, own = stack.data_array.attrs, replaced.full_stack.data_array.attrs
+            record["drawing_kept"] = _steps(attrs)[:-1] == _steps(own) and all(
+                # (as text: a NaN is not equal to itself)
+                str(attrs.get(key)) == str(own.get(key)) for key in (DRAWING_METADATA_KEY, MEASUREMENT_METADATA_KEY)
+            )
 
     def _provenance_attrs(
         self,

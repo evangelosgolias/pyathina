@@ -245,8 +245,8 @@ athina 1.50 or before put on such a map had wrong colors: open it with
 **Edit color wheel…** and press **OK** to get the right ones. For
 ``-90`` to ``90`` (an axis, where θ and θ + 180° are the same) every color
 appears twice, on opposite sides; for ``0`` to ``360`` it appears once. A new
-wheel starts with ``-90`` and ``90``, and with ``0`` and ``180`` on the map of
-an XMLD fit whose constraints kept K2 there. Use
+wheel starts with ``-90`` and ``90``, and on the map of an XMLD fit whose
+constraints kept K2 in another half turn with that one, ``0`` and ``180`` say. Use
 a cyclic colormap such as ``twilight_shifted``. The wheel follows the
 colormap and the histogram levels and keeps its size when you zoom. Drag a
 corner to resize it (it stays round); double-click it, or **Edit color
@@ -333,8 +333,8 @@ windows already open stay as they are. The graph follows its dataset when
 the dataset is renamed, and when it is calibrated (**Set dataset scaling**):
 the zoom and the drawing stay on the same pixels. When layers or chunks were
 removed, inserted or put in another order since, it shows the image it was saved
-with (by its energy, or what the layers have; athina says when that image is
-gone and shows the nearest). A graph whose dataset was removed stays in the
+with (by the image's name, or by its energy or what the layers have; athina
+says when that image is gone and shows the nearest). A graph whose dataset was removed stays in the
 list, greyed out, until you delete it with **Profiles > Saved Graphs > Delete**,
 which asks first.
 

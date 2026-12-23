@@ -164,7 +164,8 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
 ``Series``
    One rose per layer, labelled with its z value (1.6 nm, 5 nm, …), or one
    per dataset selected in the Data Browser (4D datasets left out): side by
-   side, on one scale, in a column, a row or a grid. A dataset whose units
+   side, on one scale, in a column, a row or a grid. An axis has the color it
+   has on the window's image, on every rose. A dataset whose units
    are degrees or radians is read in them, any other in the window's
    **Angles in**. **Save data…** there
    writes them all to one CSV.
@@ -233,7 +234,8 @@ wall or in noise.
 ``Weight``
    Pixels count by the value of this map, the XMLD amplitude say, so weak,
    noisy pixels count less. A missing or negative weight counts 0; of an XMLD
-   amplitude the size counts (K1 is negative with the constraint ``K1 <= 0``).
+   amplitude that is nowhere above 0 the size counts (the constraint
+   ``K1 <= 0`` gives one).
 
 ``Length``
    ``By uniformity`` (a wall gets a short arrow), ``Fixed``, or ``By

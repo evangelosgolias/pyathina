@@ -537,10 +537,11 @@ class ArrowMapMixin:
                 source.stack.along(window.stack).data[self._arrow_map_layer(source, window)],
                 dtype=np.float64,
             )
-            if source.stack.data_array.attrs.get("quantity") == "XMLD amplitude":
-                # Its size counts: with the constraint K1 <= 0 it is negative
-                # everywhere, and no arrow was drawn.
-                weight = np.abs(weight)
+            if source.stack.data_array.attrs.get("quantity") == "XMLD amplitude" and not (weight > 0).any():
+                # The constraint K1 <= 0: its size counts, or no arrow was
+                # drawn. Not where K1 has both signs: K2 is 90° off then where
+                # it is negative, and those pixels stay left out.
+                weight = -weight
         return block_field(
             degrees,
             period=settings.period,

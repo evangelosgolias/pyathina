@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -19,6 +20,7 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu, QMessageBox
 
 from pyathina import saved_graphs as graphs
+from pyathina.console_lines import command_of, points_stay
 from pyathina.drawing import (
     PROFILE_KIND,
     coordinate_map,
@@ -27,7 +29,9 @@ from pyathina.drawing import (
     saved_records,
     with_drawing,
 )
+from pyathina.image_operations import layer_images, layers_known
 from pyathina.measurement_marks import mark_units
+from pyathina.repeat_processing import history
 from pyathina.ui_features import add_menu_entry
 from pyathina.window_titles import restore_title, title_state
 
@@ -81,10 +85,46 @@ def _saved_numbering(stack: ImageStack, axis: str) -> dict:
     return {"axis": _saved_axis(stack.data_array.coords[axis].values), "unit": stack.axis_units(axis)}
 
 
+def _place_by_name(names, stack: ImageStack, number: int) -> int | None:
+    """Where the layer that was ``number`` when the layers' images had these
+    ``names`` is now (-1: gone): athina's commands take the names along with
+    the layers, and name those of a stack without at the first change of them.
+    None when the names do not tell (after a console line that can have moved
+    the layers, say)."""
+    if not isinstance(names, list) or not 0 <= number < len(names) or not layers_known(stack.data_array.attrs):
+        return None
+    now, wanted = [name for name, _path in layer_images(stack, source_name="")], names[number]
+    if names.count(wanted) == 1 == now.count(wanted):
+        return now.index(wanted)
+    if len(now) == len(names) and now[0] in ("", "[0]"):
+        # Still without: no command took a layer out, added or turned them
+        # over; a console line (Reverse/DIM=2) can have, and names none.
+        lines = [command_of(step) for step in history(stack) if step.get("operation") == "console"]
+        return number if all(points_stay(line, rescaled=True) for line in lines) else None
+    return -1 if wanted not in now and set(names) & set(now) else None
+
+
+def _place_in_run(then: np.ndarray, now: np.ndarray, number: int, slack: float) -> int | None:
+    """Where layer (or chunk) ``number`` is now when some of those that shared
+    its value are gone (a field loop whose first images were removed): by the
+    run it stood in, which the others kept, or kept backwards. None when it is
+    one of those that are gone."""
+    kinds = [int(np.argmax(np.abs(then - value) <= slack)) for value in then]
+    left = [kinds[at[0]] if (at := np.flatnonzero(np.abs(then - value) <= slack)).size else -1 for value in now]
+    runs = [SequenceMatcher(None, kinds, order, autojunk=False).get_matching_blocks() for order in (left, left[::-1])]
+    backwards = sum(run.size for run in runs[1]) > sum(run.size for run in runs[0])
+    for run in runs[backwards]:
+        if run.a <= number < run.a + run.size:
+            place = run.b + number - run.a
+            return now.size - 1 - place if backwards else place
+    return None
+
+
 def _place_now(saved, stack: ImageStack, axis: str, number: int) -> tuple[int, bool]:
     """Where the layer (or chunk) that was ``number`` when a graph was saved
-    is now, and whether it is there still (else: the nearest one): by its z
-    (t) value when layers were removed, inserted, reversed or averaged since.
+    is now, and whether it is there still (else: the nearest one): by the name
+    of its image, or else by its z (t) value when layers were removed,
+    inserted, reversed or averaged since.
     Its number as it was when they only have other values (calibrated), or
     when it cannot be told: another quantity, or a graph of athina 1.51 or
     earlier."""
@@ -92,21 +132,31 @@ def _place_now(saved, stack: ImageStack, axis: str, number: int) -> tuple[int, b
         then, unit = _axis_values(saved["axis"]), str(saved["unit"])
     except (KeyError, TypeError, ValueError):
         return number, True
+    named = _place_by_name(saved.get("names"), stack, number)
+    if named is not None and named >= 0:
+        return named, True
     now = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
     if unit != stack.axis_units(axis) or not 0 <= number < then.size or not np.isfinite(now).all():
         return number, True
     slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
-    if then.size == now.size and not np.all(np.abs(np.sort(now) - np.sort(then)) <= slack):
+    if named is None and then.size == now.size and (
+        # (As they were: a field loop there and back reads the same backwards.)
+        np.all(np.abs(now - then) <= slack) or not np.all(np.abs(np.sort(now) - np.sort(then)) <= slack)
+    ):
         return number, True
     value = then[number]
     same = np.flatnonzero(np.abs(now - value) <= slack)
-    if not same.size:
+    if named is not None or not same.size:
         return int(np.argmin(np.abs(now - value))), False
+    alike = np.flatnonzero(np.abs(then - value) <= slack)
+    if alike.size != same.size:
+        place = _place_in_run(then, now, number, slack)
+        return (int(same[0]), same.size > alike.size) if place is None else (place, True)
     # Energies measured twice: the first, second… of that value.
-    order = int(np.count_nonzero(np.abs(then[:number] - value) <= slack))
+    order = int(np.count_nonzero(alike < number))
     if then.size == now.size and np.all(np.abs(now[::-1] - then) <= slack):
-        order = int(np.count_nonzero(np.abs(then - value) <= slack)) - 1 - order  # reversed
-    return int(same[min(max(order, 0), same.size - 1)]), True
+        order = alike.size - 1 - order  # reversed
+    return int(same[order]), True
 
 
 def _axes_changed_since(record: dict, stack: ImageStack):
@@ -308,7 +358,10 @@ class SavedGraphsMixin:
             # calibrated later.
             "axes": _saved_axes(item.stack),
             # Its layer, should others be removed or inserted.
-            "layers": _saved_numbering(item.stack, "z"),
+            "layers": {
+                **_saved_numbering(item.stack, "z"),
+                "names": [image for image, _path in layer_images(item.stack, source_name=item.name)],
+            },
             # The window's drawing: the image's, or the window's own when it
             # draws apart (the saved profiles keep their marks).
             "drawing": window.drawing_records(),

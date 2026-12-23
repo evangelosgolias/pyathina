@@ -300,8 +300,8 @@ class WedgeColorTests(MainWindowTestCase):
             for direction in (value, value + 180.0):
                 np.testing.assert_allclose(self.wedge(colors, direction)[:3], drawn, atol=3, err_msg=str(direction))
 
-    def test_each_rose_of_a_series_has_its_own(self) -> None:
-        # -57.5 on the one map, 122.5 on the other, are one axis.
+    def test_one_axis_has_one_color_on_the_roses_of_a_series(self) -> None:
+        # -57.5 on the one map, 122.5 on the other, the window's, are one axis.
         first, second, levels = (-57.5, 12.5), (12.5, 122.5), (-150.0, 160.0)
         ids = [self.shown(values, levels).item_id for values in (first, second)]
         rose = self.rose(self.window.stack_display_windows[ids[1]])
@@ -309,8 +309,8 @@ class WedgeColorTests(MainWindowTestCase):
             rose.show_dataset_series()
         series = rose.series_windows[-1]
         self.addCleanup(series.close)
-        for colors, values in zip(series._colors, (first, second)):
-            self.check(colors, values, levels)
+        for colors in series._colors:
+            self.check(colors, second, levels)
 
 
 if __name__ == "__main__":

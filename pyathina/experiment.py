@@ -94,6 +94,9 @@ def keep_what_is_drawn(present: ImageStack, restored: ImageStack) -> bool:
             return False
     if not pixels_stayed(present, restored):
         return False
+    since = _recorded_operations(present)[len(operation_names(restored)) :]
+    if any(record["operation"] == "console" and not record.get("drawing_kept") for record in since):
+        return False  # w = other in Python: what is drawn is the other image's
     for key in (DRAWING_METADATA_KEY, MEASUREMENT_METADATA_KEY):
         if key in present.data_array.attrs:
             restored.data_array.attrs[key] = deepcopy(present.data_array.attrs[key])
