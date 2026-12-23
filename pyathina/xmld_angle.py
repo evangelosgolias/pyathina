@@ -139,7 +139,18 @@ def k2_note(fit_function: str, constraints: str = DEFAULT_XMLD_CONSTRAINTS) -> s
     at = _largest_at(fit_function, constraints)
     if at is None:
         return "Keep K1 >= 0: with K1 of either sign, K2 is not one angle."
+    if abs(at[0]) == 0.5 and _range_of_k2(fit_function, constraints) < 2.0 * np.pi - 1e-6:
+        # Within the usual -pi/2 to pi/2 it finds half of the waves only: the
+        # other pixels end at a limit. (Short: a second line can be cut off.)
+        return f"Signal largest at {_angle_text(*at)}: K2 needs -pi to pi here."
     return f"K2 is not the light's angle here: the signal is largest at {_angle_text(*at)}."
+
+
+def _range_of_k2(fit_function: str, constraints: str) -> float:
+    """How far K2 may go, in radians."""
+    _model, names = compile_fit_function(fit_function)
+    lower, upper = parse_constraints(constraints, names)
+    return float(upper[2] - lower[2])
 
 
 def _angle_text(c: float, d: float) -> str:

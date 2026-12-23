@@ -806,7 +806,10 @@ Magnetism and ferroelectric tools
    The default model is ``K0 + K1*cos(2*(x - K2))`` with ``K1 >= 0`` and
    ``-pi/2 < K2 <= pi/2`` (the signal has a 180 degree period): K2 is the
    angle of the largest signal. **Map the angle of the** > **Smallest
-   signal** writes ``K0 - K1*cos(2*(x - K2))``. These, and every model that
+   signal** writes ``K0 - K1*cos(2*(x - K2))``. In a model with K2 beside 2x,
+   such as ``K0 + K1*cos(2*x + K2)``, K2 goes round once in 360 degrees: write
+   ``K2 > -pi`` and ``K2 <= pi`` there (the dialog reminds you), or half of the
+   angles are not found. These, and every model that
    is K0 plus K1 times a sine wave of 2x with its phase set by K2, however
    written, such as ``K0 + K1*sin(2*(x + K2))``, ``K0 + K1*cos(2*x + K2)``,
    ``K0 + K1*sin(x + K2)^2`` (``sin(u)^2 = 1/2 - cos(2u)/2``) or

@@ -213,7 +213,11 @@ class FormulaTests(unittest.TestCase):
         self.assertEqual(
             k2_note(SINE), "K2 is not the light's angle here: the signal is largest at 45° − K2."
         )
-        self.assertIn("largest at K2/2.", k2_note("K0 + K1*cos(2*x - K2)"))
+        # K2 beside 2x goes round once in 360 degrees: the usual limits leave
+        # half of the waves out, whose pixels ended at a limit without a word.
+        whole = "K1 >= 0\nK2 > -pi\nK2 <= pi"
+        self.assertIn("largest at K2/2.", k2_note("K0 + K1*cos(2*x - K2)", whole))
+        self.assertEqual(k2_note("K0 + K1*cos(2*x + K2)"), "Signal largest at −K2/2: K2 needs -pi to pi here.")
         self.assertIn("Keep K1 >= 0", k2_note(LARGEST, "K2 > -pi/2"))
         self.assertEqual(k2_note("K0 +"), "What K2 means is up to this formula.")
 
