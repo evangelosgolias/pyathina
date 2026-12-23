@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.special import erf
 
-from pyathina.models import is_flat
+from pyathina.models import is_flat, is_uneven
 
 STEP_SHAPES = ("arctan", "erf")
 STEP_SHAPE_LABELS = {"arctan": "Arctan", "erf": "Erf"}
@@ -250,6 +250,25 @@ def _smooth(values: np.ndarray) -> np.ndarray:
     return out
 
 
+def smoothed_slope(xs, ys, passes: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """(energies, slopes) of a spectrum (sorted, each energy once) smoothed
+    by ``passes`` three-point means (:func:`_smooth`). The mean of three
+    points lies at the mean of their energies. With steps that differ
+    (energies as read back, finer steps at an edge) a straight line had
+    slopes that jumped, and the steepest place was up to 1 eV off."""
+    ys = np.asarray(ys, dtype=np.float64)
+    energies = np.asarray(xs, dtype=np.float64)
+    uneven = is_uneven(energies)
+    for _ in range(passes):
+        if ys.size < 3:
+            break
+        ys = np.convolve(np.pad(ys, 1, mode="edge"), np.ones(3) / 3.0, mode="valid")
+        if uneven:  # (beyond the ends as if the steps went on)
+            wider = np.pad(energies, 1, mode="reflect", reflect_type="odd")
+            energies = np.convolve(wider, np.ones(3) / 3.0, mode="valid")
+    return energies, np.gradient(ys, energies)
+
+
 def inflection_point(x, y, low: float, high: float) -> float:
     """Where the (smoothed) spectrum rises fastest between ``low`` and
     ``high``: the inflection point of a rising edge, refined between the
@@ -257,20 +276,19 @@ def inflection_point(x, y, low: float, high: float) -> float:
     xs, ys = _sorted(x, y)
     if xs.size < 3:
         raise ValueError("Too few points to find an edge.")
-    slope = np.gradient(_smooth(ys), xs)
+    at, slope = smoothed_slope(xs, ys)
     inside = (xs >= min(low, high)) & (xs <= max(low, high))
     if not np.any(inside):
         raise ValueError("No data between the points to find the edge in.")
     candidates = np.where(inside, slope, -np.inf)
     index = int(np.argmax(candidates))
     if 0 < index < xs.size - 1 and inside[index - 1] and inside[index + 1]:
-        y0, y1, y2 = slope[index - 1 : index + 2]
-        curvature = y0 - 2.0 * y1 + y2
-        if curvature < 0:
-            shift = 0.5 * (y0 - y2) / curvature
-            if abs(shift) <= 1.0:
-                gap = 0.5 * (xs[index + 1] - xs[index - 1])
-                return float(xs[index] + shift * gap)
+        # The top of the parabola through three points, for steps of any size.
+        before, after = at[index] - at[index - 1], at[index + 1] - at[index]
+        rise, fall = slope[index] - slope[index - 1], slope[index] - slope[index + 1]
+        bend = rise * after + fall * before
+        if bend > 0:
+            return float(at[index] + 0.5 * (rise * after**2 - fall * before**2) / bend)
     return float(xs[index])
 
 

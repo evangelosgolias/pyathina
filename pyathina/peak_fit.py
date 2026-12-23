@@ -1097,7 +1097,7 @@ def suggest_component(model: FitModel, x, y, *, shape: str = "voigt") -> Compone
         rise = ys - _baseline(model, xs, ys, fixed) if model.components else ys
         # (Each energy once: the slope at one that is there twice is infinite.)
         energies, rises = xe._sorted(xs, rise)
-        position = float(energies[int(np.argmax(np.gradient(smooth3(rises), energies)))])
+        position = float(energies[int(np.argmax(xe.smoothed_slope(energies, rises, 1)[1]))])
         count = max(1, xs.size // 10)
         height = _edge_mean(ys, count, start=False) - _edge_mean(ys, count, start=True)
         if model.components:
@@ -1232,8 +1232,7 @@ def edge_position(x, y, low: float | None = None, high: float | None = None) -> 
     xs, ys = xe._sorted(x[keep], y[keep])  # an energy that is there twice: once
     if xs.size < 3:
         raise ValueError("Too few points to find the edge.")
-    slope = np.gradient(smooth3(ys), xs)
-    return float(xs[int(np.argmax(slope))])
+    return float(xs[int(np.argmax(xe.smoothed_slope(xs, ys, 1)[1]))])
 
 
 def _line_through(x, y, region: tuple[float, float]) -> np.ndarray:

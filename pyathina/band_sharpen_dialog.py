@@ -252,7 +252,7 @@ class SharpenDialog(QDialog):
                 values,
                 settings["method"],
                 tuple(place[axis] for axis in axes),
-                coords=tuple(getattr(self.stack, f"{axis}_coords") for axis in axes) if len(axes) == 1 else (),
+                coords=tuple(getattr(self.stack, f"{axis}_coords") for axis in axes),
                 width=settings["width"], times=settings["times"], factor=settings["factor"], negate=settings["negate"],
                 c0=c0,
             )

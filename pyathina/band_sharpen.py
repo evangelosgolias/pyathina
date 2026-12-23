@@ -17,12 +17,14 @@ Methods (``f`` is the data after the smoothing asked for):
   is the 1D curvature times ``C0^1.5`` (the paper's 2D curvature with equal
   weights for the two axes, up to a constant factor).
 
-The two-axis methods take their derivatives **per pixel**: an energy and a
-momentum have no common unit, and per pixel both axes weigh alike. The
-one-axis methods use the axis' coordinates, also when they are uneven.
+The two-axis methods take their derivatives **per pixel** (on an uneven axis
+per mean step): an energy and a momentum have no common unit, and per pixel
+both axes weigh alike. The one-axis methods use the axis' coordinates, also
+when they are uneven.
 
 Smoothing is a box of ``width`` pixels run ``times`` times along the
-method's axes (its ends repeat the edge value). A pixel without a value
+method's axes (its ends repeat the edge value); on an uneven axis it follows
+the derivatives (:func:`smoothed_derivative`). A pixel without a value
 leaves its neighbourhood without one: nothing is made up.
 """
 
@@ -34,7 +36,7 @@ import numpy as np
 import xarray as xr
 from scipy import ndimage
 
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, is_uneven
 
 METHODS = {
     "second": ("Second derivative", 1),
@@ -99,6 +101,29 @@ def second_derivative(values: np.ndarray, axis: int, coords: np.ndarray | None =
     return np.moveaxis(result, -1, axis)
 
 
+def smoothed_derivative(
+    derivative, values: np.ndarray, axes: tuple[int, ...], axis: int, coords, width: int, times: int
+) -> np.ndarray:
+    """``derivative`` (the first or the second) along ``axis`` of ``values``
+    smoothed along ``axes``. On an uneven axis the derivative is taken first
+    and then smoothed (with even steps that is the same): the mean of a box
+    lies beside its pixel where the steps change, and a slope had false lines
+    there, higher than the bands."""
+    if coords is not None and is_uneven(coords):
+        return box_smooth(derivative(np.asarray(values, dtype=np.float64), axis, coords), axes, width, times)
+    return derivative(box_smooth(values, axes, width, times), axis, coords)
+
+
+def _in_mean_steps(coords) -> np.ndarray | None:
+    """The places of an uneven axis' pixels, counted in its mean step, for
+    derivatives per pixel; None on an even axis, where a pixel is a step, and
+    on one that holds a value twice."""
+    places = np.zeros(0) if coords is None else np.asarray(coords, dtype=np.float64)
+    if not is_uneven(places) or np.any(np.diff(places) == 0.0):
+        return None
+    return (places - places[0]) / np.mean(np.diff(places))
+
+
 def _flat_layers_kept(c0):
     """A layer that does not change has no curvature (0, as its derivatives
     are): any C₀ gives that; only when every layer is flat there is nothing
@@ -121,8 +146,8 @@ def sharpen_array(
     c0: float | None = None,
 ) -> np.ndarray:
     """``method`` of ``values`` along ``axes`` (one axis, or two for the 2D
-    methods; ``coords`` are those axes' coordinates for the one-axis
-    methods). ``negate`` gives −result: bands bright. ``c0``, if given, is
+    methods; ``coords`` are those axes' coordinates, which the 2D methods
+    count in mean steps when they are uneven). ``negate`` gives −result: bands bright. ``c0``, if given, is
     the curvature's C₀ instead of the one of ``values`` (a preview of one
     plane takes that of its dataset)."""
     if method not in METHODS:
@@ -142,11 +167,10 @@ def sharpen_array(
                 f"The axis has {along[at]:g} twice (points {at} and {at + 1}): a derivative needs a step "
                 "between them. Remove one of the two first."
             )
-    smooth = box_smooth(values, axes, width, times)
     # C₀ of each layer, when the method works within the layers (a stack of
     # band maps): over the whole stack a dim layer was scaled by the bright
     # one, and its curvature came out as a plain second derivative.
-    per_layer = smooth.ndim == 3 and 0 not in axes
+    per_layer = np.ndim(values) == 3 and 0 not in axes
     over = (1, 2) if per_layer else None
 
     def largest_of(squares):
@@ -155,11 +179,11 @@ def sharpen_array(
     if method in ("second", "curvature"):
         axis = axes[0]
         along = coords[0] if coords else None
-        second = second_derivative(smooth, axis, along)
+        second = smoothed_derivative(second_derivative, values, axes, axis, along, width, times)
         if method == "second":
             result = second
         else:
-            first = first_derivative(smooth, axis, along)
+            first = smoothed_derivative(first_derivative, values, axes, axis, along, width, times)
             if c0 is None:
                 c0 = _flat_layers_kept(float(factor) * largest_of(first**2))
             if not np.all(c0 > 0.0):
@@ -167,12 +191,18 @@ def sharpen_array(
             result = second / (c0 + first**2) ** 1.5
     else:
         a, b = axes
-        fa, fb = first_derivative(smooth, a), first_derivative(smooth, b)
-        faa, fbb = second_derivative(smooth, a), second_derivative(smooth, b)
+        along_a, along_b = (_in_mean_steps(places) for places in coords) if coords else (None, None)
+        uneven = along_a is not None or along_b is not None
+        # (Smoothed after the derivatives on uneven axes: smoothed_derivative.)
+        smooth = np.asarray(values, dtype=np.float64) if uneven else box_smooth(values, axes, width, times)
+        fa, fb = first_derivative(smooth, a, along_a), first_derivative(smooth, b, along_b)
+        faa, fbb = second_derivative(smooth, a, along_a), second_derivative(smooth, b, along_b)
+        fab = first_derivative(fa, b, along_b)
+        if uneven:
+            fa, fb, faa, fbb, fab = (box_smooth(part, axes, width, times) for part in (fa, fb, faa, fbb, fab))
         if method == "laplacian":
             result = faa + fbb
         else:
-            fab = first_derivative(fa, b)
             if c0 is None:
                 c0 = _flat_layers_kept(float(factor) * largest_of(fa**2 + fb**2))
             if not np.all(c0 > 0.0):
@@ -197,7 +227,7 @@ def sharpen_stack(
     """``method`` along the stack's ``axes`` ("x", "y", "z"), as a stack with
     the same axes. Its values are no longer in the data's units (nor
     angles), so the units go."""
-    coords = tuple(getattr(stack, f"{axis}_coords") for axis in axes) if len(axes) == 1 else ()
+    coords = tuple(getattr(stack, f"{axis}_coords") for axis in axes)
     data = sharpen_array(
         np.asarray(stack.data),
         method,
@@ -226,14 +256,20 @@ def largest_squared_slope(
     preview of one plane needs it to show the lines the result has."""
     dimensions = tuple(_DIMENSION[axis] for axis in axes)
     values = np.asarray(stack.data)
-    smooth = box_smooth(np.abs(values) if np.iscomplexobj(values) else values, dimensions, width, times)
+    values = np.abs(values) if np.iscomplexobj(values) else values
     if len(axes) == 1:
         # An axis with a value twice gives Inf here, quietly: sharpen_array
         # then refuses it in words.
         with np.errstate(divide="ignore", invalid="ignore"):
-            squares = first_derivative(smooth, dimensions[0], getattr(stack, f"{axes[0]}_coords")) ** 2
+            along = getattr(stack, f"{axes[0]}_coords")
+            squares = smoothed_derivative(first_derivative, values, dimensions, dimensions[0], along, width, times) ** 2
     else:
-        squares = first_derivative(smooth, dimensions[0]) ** 2 + first_derivative(smooth, dimensions[1]) ** 2
+        squares = sum(
+            smoothed_derivative(
+                first_derivative, values, dimensions, dimension, _in_mean_steps(getattr(stack, f"{axis}_coords")), width, times
+            ) ** 2
+            for axis, dimension in zip(axes, dimensions)
+        )
     return float(np.nanmax(squares, initial=0.0))
 
 

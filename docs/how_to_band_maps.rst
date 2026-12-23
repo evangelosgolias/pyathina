@@ -43,7 +43,8 @@ Good to know
 * The one-axis methods use the axis' own units, also on an uneven axis: the
   second derivative along an energy in eV is per eV². An axis that holds one
   value twice has no step there and is refused. The two-axis methods take
-  derivatives per pixel, so that an energy and a momentum weigh alike.
+  derivatives per pixel (on an uneven axis per mean step), so that an energy
+  and a momentum weigh alike.
 * The curvature is that of P. Zhang et al., *Rev. Sci. Instrum.* **82**, 043712
   (2011); the 2D form here gives both axes the same weight. ``C₀`` is taken
   over each layer; for a method along the layers it is taken over the whole
