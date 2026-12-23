@@ -7,6 +7,716 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Changed
+~~~~~~~
+
+* Lines in copied graphs and images are as wide as in the window. On ordinary
+  screens they came out 2 to 4 times too thin; on a Retina screen up to 2
+  times, and not at all in large windows.
+* Python console: arithmetic in place on a part of a dataset (``b = w[0]; b /=
+  b.max()``) changes the dataset, as in numpy, and a dataset of ones and zeros
+  that is as long as the axis it stands for picks points, as a condition does.
+* Rotate image turns an image whose x and y have different units (a band map
+  in deg and eV) by 180° only; **Rotate Axes** exchanges x and y.
+* After **Append** and **Insert** nothing stays selected in the Data Browser.
+
+Fixed
+~~~~~
+
+An eleventh search for bugs. Every line of the program was read, and random
+users worked with it for a night beside a judge that knows what each window
+must show. More than 200 faults were proved by running them and corrected; the
+corrections were then reviewed by others than those who had written them, and
+what these found is corrected too.
+
+Images and stacks:
+
+* Turning an image by 90° could blur it by half a pixel and add an empty row
+  or column, when its x and y start at large values (stage positions of STXM
+  images) or were read in single precision. The pixels are now only moved.
+* A mask (Threshold), the edges and the FFT of a map of angles, such as a
+  phase in radians, are no longer taken for angles themselves: binning or
+  averaging them gave circular means, so a quarter of ones came out as 0.233.
+  They have no unit now, and neither has a mask of other data.
+* The t–z map of 4D data whose t runs up and down again (a field loop, say)
+  squeezed all chunks between the first and the last value of t, each beside a
+  value that is not its own. Its y axis now counts the chunks there, the
+  status bar says so, and the history keeps the values of t.
+* Images appended to or inserted in a stack of a DAT file that was binned
+  along z changed the recorded values of its layers: the start voltage and
+  photon energy, used by XPS profiles, became those of the first image in each
+  bin instead of the mean.
+* The manual now says what the methods of Background do: all but Polynomial
+  surface fit every row, column or drawn line by itself, which also takes away
+  differences between the rows.
+* Resampling with linear interpolation gave no value on pixels beside an empty
+  one (NaN), though they had one of their own, so gaps grew. Only what an
+  empty pixel reaches is empty now.
+* FFT of an image whose x or y steps are uneven, such as energies with finer
+  steps at an edge, now says in the status bar that its frequencies go by the
+  mean step, so that they are not taken for exact; Resampling to another size
+  first makes the steps even.
+* Rotate image on an image whose x and y are in different units, such as a
+  band map in deg and eV, gave a sheared or almost empty image with energies
+  on the axis in deg. It now turns such an image only by 180° (and flips it),
+  and names Rotate Axes for exchanging x and y.
+* Unpack to source from a stack that was normalised left the images their old
+  unit, so ratios were read as amperes. The images now get the unit of the
+  layers written into them.
+* After Normalise by stack the reference stays selected in the Data Browser,
+  as after Normalise by image and by line: the next stack was divided by the
+  result of the one before.
+* Rotate Axes on a stack whose z turns back (a field run up and down, energies
+  in no order) put the layers beside values that are not their own. The new x
+  or y now counts the layers, the status bar says so, and a backup keeps the
+  values.
+* Binning along z took the mean of the FoVRot of images turned differently
+  (60° of 179.9°, -179.9° and 180°), and Rotate by FoVRot turned by it; it
+  says now that they differ.
+* Rotate image by 90° or 270° also moves whole pixels where the positions in
+  the file have few digits.
+* An image over energies that go back by a meV, as values read back from the
+  instrument do, was drawn with even steps.
+* Average stack: an XPS profile of the average took the start voltage of the
+  first layer; it is the mean now, as with Binning.
+* Append and Insert images: a second stack given images in a row got the whole
+  first stack; nothing stays selected in the Data Browser after them now.
+* Plane profiles, Rotate axes and the Slice viewer lost rows where an energy
+  was measured twice or more (circular plus and minus): all are drawn now, one
+  after the other.
+
+Dichroism and magnetism:
+
+* XMCD sum rules on energies in keV: Find points and Find inflection points
+  use the element's distance between L3 and L2 (it was taken in eV), so a line
+  before L3 is no longer taken for L3, with moments far off.
+* XMCD sum rules: when w1 and w2 change to spectra in another energy unit (eV,
+  then keV), the points, the split, the step width and Average go over to it.
+  Before, spectra in keV gave no result after spectra in eV, and the other way
+  round the edge steps came out a thousand times too narrow.
+* XMCD sum rules: Yb starts with the one 4f hole of Yb³⁺. It started with the
+  full shell of Yb²⁺, n_h = 0, which gave moments of 0.
+* Interactive XMC(L)D: after Image > Rotate Axes on the result, Align and Show
+  sum show w1, w2 and their sum on their own axes again. They were squeezed on
+  the turned ones, and Apply shift moved w2 by a wrong amount.
+* Interactive image calculation: unticking Second operation, or Restore, no
+  longer hides w2 while Align is on.
+* Interactive XMC(L)D and image calculation: with Lock ticked, the result has
+  its contrast back after Align. It kept that of w1 and was black.
+* Inspect XMLD Fit: after Set Dataset Scaling on the map, or on a copy of it,
+  the window shows the fit of the pixel under cursor A again (it looked
+  micrometres up as pixels and showed another one). It closes when its image
+  is turned: the place under the cursor would be another one.
+* XMLD angle maps that were not turned by FoVRot (the default of Fit XMLD
+  Map): a new color wheel and new arrows start at −FoVRot also after a filter
+  on the map, after averaging, shifting or adding layers, and on a stack made
+  of such maps. They started at 0, so the directions they showed were off by
+  FoVRot. If you added a wheel or arrows to a smoothed or stacked angle map
+  yourself, check that Colorwheel rotation and Offset are −FoVRot.
+* XMCD sum rules, sets of areas: areas saved on an image with a scale in µm
+  average their own pixels of w1 and w2 also when these are in pixels. They
+  averaged another place.
+* Arrow map, Save as datasets…: block angles saved from a stack of XMLD angle
+  maps, or from 4D data, are known as such: new arrows on them start with a
+  period of 180° and the offset of the map. They started with 360° and 0.
+* Fit XMLD map with constraints of your own (K1 <= 0 with a range of K2, or
+  limits on K0): pixels whose best wave the constraints exclude now get the
+  best one they allow. A few were left with a constant, or with a worse wave.
+* Interactive image calculation: a formula whose values are complex (w1 +
+  1j\*w2) says so, and that abs, real, imag or phase of them can be shown. It
+  drew nothing, and Stats counted the real part only.
+* XMC(L)D Combinations of a long series says when the result would not fit in
+  the computer's memory, instead of filling it until the computer stands
+  still.
+* XMCD sum rules: with Swap w1 and w2 ticked the heading names the two spectra
+  the other way round, as the XMCD shown is calculated.
+* XMCD sum rules, the angle histogram and Inspect XMLD Fit name a dataset that
+  is renamed or moved while they are open by its new name, also in the table,
+  the CSV file and what they save.
+* Fit XMLD map of 4D data: the History of the maps, and of the flipped or
+  turned stack, says which chunk was fitted. Inspect XMLD Fit works also while
+  another chunk is shown; it said that the source had changed.
+* Interactive XMC(L)D and image calculation: the History of a saved result
+  says which chunk of 4D data w1 and w2 were.
+* Arrow map on the ``_xmld_phase`` map of a function you typed in the form K0
+  + K1\*cos(2\*x + K2): the period starts at 360°, the one its K2 has, instead
+  of 180°.
+* Calculate and the interactive image calculation: a mask such as where(w2 >
+  0.1, w1, nan) keeps the unit of w1. A masked XMLD angle map stays a map of
+  axes: circular means, and a new color wheel and new arrows at −FoVRot where
+  the image was not turned. They started at 0.
+* XMCD sum rules: the box of an edge point shows where the point is, also
+  after a number beyond its limit was typed twice.
+* Pair labels of pairwise XMC(L)D named other pairs after layers were removed,
+  extracted or turned round.
+* Binning, averages and filters of an XMLD phase map fitted with K2 added to
+  2x took plain means: -170° and 170° gave 0° instead of 180°.
+* Fit XMLD map: with a typed function such as K0 + K1\*cos(2\*x + K2) the
+  dialog says that K2 needs -pi to pi; the usual limits find only half of the
+  angles.
+
+Peak fitting, baselines and backgrounds:
+
+* **Baseline**, **Spline through nodes** (as the window opens) and **hull
+  spline**: before the first and after the last node the baseline could run
+  far away from a noisy curve, by many times its height where the two
+  outermost nodes lay close together. It goes on straight there now.
+* **Baseline**, **Nodes**: dragging the range of **Fit and subtract selected x
+  range** left the automatic nodes in the range before, so the baseline was
+  still that of the whole curve. They are placed in the new range now, as they
+  are when a mask moves (nodes changed by hand stay).
+* **Peak fitting**, sets of spectra: choosing another set that also has the
+  spectrum shown went back to the spectrum the window was opened on. It starts
+  at the one shown now.
+* **Peak fitting**, **Templates**: a **Linear** background came out shifted on
+  a spectrum that starts at another energy than the one the template was made
+  on, and with **Offset** and **Slope** fixed the fit was wrong. The line
+  keeps its place now.
+* **Peak fitting**: a component's name typed just before **Save fit**, **Run
+  fit**, **Copy table**, **Export** or **Fit maps** was pressed was not used
+  (the curves were saved as "C1"). A new name also keeps the fit with its
+  errors now, and **Quantify** and the results of a set take it at once;
+  before, the fit had to be run again.
+* **Baseline**: a look at the **Auto** or **Manual** tab threw away the nodes
+  put by hand on the **Nodes** tab (from **Manual** one node came back), and a
+  look at another tab the line dragged on **Manual**. Each tab keeps its nodes
+  now.
+* **Peak fitting**, normalized XAS: dragging the pre- or post-edge region
+  replaced an **Offset** or **Slope** that was typed and fixed. Fixed values
+  stay.
+* **Peak fitting**: dragging the handle of a line whose position and height
+  are fixed no longer drops the fit, and a point of the edge steps dragged or
+  typed beyond its limit goes back to where it is used.
+* **Baseline**, **Auto**: **poly** with an **Order** above 16 was not the best
+  polynomial of that order and differed from **Chebyshev**, by up to a tenth
+  of the curve's height. Both give the same baseline now.
+* **Peak fitting** and the sum rules: a K edge whose scan also covers the
+  edges of a metal (O K from 510 eV on, F K up to 720 eV, C K up to 350 eV)
+  was opened with that metal's two edge steps. It gets **One edge (K)** now.
+* **Peak fitting**, **Edge steps (points)**: points typed or dragged were
+  silently replaced when the fit range was put around the white lines and then
+  the first peak was added, **Normalize** ticked or the background changed;
+  the areas came out up to some 5 % off. They stay now.
+* **Background**, **Tougaard** on a binding-energy axis: the text said that it
+  integrates to lower kinetic energies. It is higher kinetic (lower binding)
+  energies; the background itself was right.
+* **Peak fitting**, **Edge steps (points)**: a typed height ratio of the steps
+  went back to 2 : 1 (3 : 2) when the points were looked for again in a new
+  fit range. It stays now, as the width does.
+* **1D Data Processing**, **Set**: choosing a set opened its first spectrum
+  and took that as the target, though the profile in front was one of the set.
+  It starts at that profile now.
+* Peak fitting, edge steps: points typed or dragged stay where they are when
+  the fit range is put on the pre-edge peaks; they were found anew there.
+* Peak fitting: Undo pressed while a component's name was being typed took
+  back the change before it, and nothing could be redone; it takes back the
+  name now.
+* Peak fitting: an N K spectrum was given the two edge steps of scandium; it
+  starts with one edge now.
+* Baseline, Manual: Fit of a gauss or lor baseline found nothing unless a node
+  was moved first; the second node starts on the top of the curve now.
+
+Profiles:
+
+* Copy values (⇧⌘C) of a complex profile shown as Real + imaginary copied the
+  logarithm of the imaginary part while the graph's y-axis was logarithmic. It
+  copies the values now.
+* A Z profile on a scale set by hand (Set scale) was drawn, and saved, the
+  wrong way round after Flip Stack. Each layer keeps its value on the scale
+  now.
+* A scale set with the cursors (Measure > Scale) of a z profile or a saved
+  profile is let go when its x-axis is rescaled. It was multiplied onto the
+  new numbers, so a distance of 1 µm could read 0.05.
+* The line above a saved profile's graph follows its data: it kept the number
+  of points of when the window was opened.
+* A click on the image no longer undoes the zoom of its t profile, nor that of
+  a z profile whose scale was set by hand.
+* With Spacing on, Scale in a line profile no longer brings the two Measure
+  cursors back among the spacing lines.
+* The line on an image goes with its last profile window again also after the
+  Spaces panel had hidden that window once.
+* With Measure on over a plane profile, the report no longer keeps distances
+  in the scale of the stack before when the plane profile of another one is
+  drawn.
+* Expression… on a profile no longer refuses a calculation with w1 alone
+  because another curve on the graph has no values.
+* The record of a calculated curve no longer names Compare's dataset as its w2
+  when Compare had no curve and w2 was another one.
+* With Compare on, the first profile of another image could be compared with
+  the wrong part of complex data (a phase with a magnitude), and had no second
+  curve after a line on a plane profile.
+* An XPS profile measured in a second window of an image, on another layer,
+  had that layer's spectrum on the energies of the first window's layer (its
+  start voltage and photon energy). It takes those of the layer measured, and
+  follows the window its line is in.
+* Compare with a complex dataset draws the part its window shows at once when
+  Show as is changed there.
+* The first or last point of a calculation with Compare's curve (w1 / w2) in
+  an XPS profile was often empty at low energies, by a rounding of the
+  energies. It has its value now.
+* Presets > Restore saved parameters of a z profile says when the saved area
+  is off the image; it said "Restored", while the graph stayed that of another
+  image.
+* On a logarithmic axis (right click > Plot Options > Transforms) the second
+  curve of Compare is drawn where the axes read its values. With Log X it
+  stretched the graph to 10¹⁰⁰, with Log Y the right axis was wrong.
+* An open z profile of the summed intensity came back as the mean when the
+  experiment was opened again. It comes back as it was saved.
+* The plane profile of a stack whose z values turn back (a field run up and
+  down) was empty or had its rows at wrong values. Its vertical axis is the
+  number of the layer then; the record of a saved one keeps the values.
+* 1D Data Processing stays on the curve in front when you step through the
+  layers or click the image: it went to another open profile, and took away
+  the region being set for Region mean or Region max.
+* XPS profiles from saved settings names the profiles it had to put on the
+  kinetic energy scale; they came without a word among those on binding
+  energy. An XPS profile hidden by the Spaces panel while the layer changed
+  comes back with that layer's start voltage.
+* The plane profile of an Interactive XMC(L)D result follows its line and the
+  result; it stayed, and was saved, as it was first drawn.
+* Plot XPS profile on an Interactive XMC(L)D window says to save the result
+  first; it opened a window that stayed empty.
+* Closing an XPS profile removes its Low KE / High KE guides and the
+  Dispersion dot from every window of the image; with two windows they stayed
+  in one.
+* An open line profile goes on following its image when Line Profile is chosen
+  on another one and no line is drawn there yet; before, it kept old values,
+  and Save stored them. A line that was only hidden comes back with its own
+  profile.
+* 1D data processing lets go of a profile hidden by a space when its image is
+  closed or removed.
+* A profile that was hidden by a space while its image was changed shows, and
+  saves, the right values after the experiment is saved and opened again.
+* 1D data processing names the image of an XPS profile window also before its
+  line is drawn.
+* Restoring the saved parameters of a line or XPS profile takes an open plane
+  profile of the image along to the restored line.
+* The graph of a profile shows the whole curve also when its values are more
+  than a million times larger than those of the profile before it.
+* The Saved profiles window keeps the histogram of a plane profile open, with
+  the contrast and colors set in it, when another profile is saved.
+* After Restore from Backup an open Z profile shows, and saves, the values of
+  the restored image also when a window of the backup was open and the image
+  had been turned or resized.
+* The Scale of Measure on a line or plane profile is let go when Set dataset
+  scaling, the console or Restore from backup gives its image other pixel
+  sizes: distances were off by their ratio.
+
+Slice viewer, particles, band maps, composites and Edit data:
+
+* Particle analysis with Separate touching particles (the default) left out
+  whole particles that lie near a larger one, the more the larger the
+  Watershed peak distance. Every particle found is kept now, and cut only
+  where it is narrow.
+* Particle analysis, Save map: the map of one layer of a stack names the image
+  it was made of, keeps that image's FoV rotation only, and its particle
+  numbers no longer carry the unit of the image.
+* Edit data follows its dataset when that is binned, cropped or loses layers
+  too: the table went on showing the old numbers, also when Edit data... was
+  chosen again.
+* RGB composite… on a saved composite shows it as it was made also when one of
+  its maps was processed since (it could be all black); on a class map the
+  window names a map that gives other classes by now.
+* RGB composite: the Layer box follows a stack that loses or gets layers while
+  the window is open (it named a layer that was not the one shown).
+* Overlap classes: Otsu's threshold follows a map whose values became very
+  small while the window is open (it was rounded to 0, and every pixel counted
+  as present).
+* The Slice viewer of a stack whose z values turn back (a field run up and
+  down) or are all alike drew its layers at wrong heights, or not at all. Its
+  two upper views count the layers then; the boxes, the curves and saved
+  profiles have the values, and of two layers at the value typed the nearer
+  one is taken.
+* Convert Angles to k gave no value at normal emission (k = 0) when the point
+  beside it had none, though it was measured; gaps grow no more than the
+  interpolation reaches now.
+* Convert Angles to k could leave the last measured point of the k axis empty,
+  by rounding.
+* Edit data showed positions in its row and column titles with four digits
+  only, so energies in steps of 0.05 eV read 778, 778, 778.1, 778.1. They show
+  as many digits as tell them apart.
+* A slice saved from the Slice viewer across x or y of a stack whose z values
+  turn back or are all alike has the numbers of the layers along y, as the
+  view shows it; its history keeps the values.
+* Particle analysis, Adaptive local: the record of the map has the block size
+  used, which is smaller than the one typed on a small image.
+* Particle analysis on an uneven x or y axis gave a wrong centre (2.9 for a
+  particle from 1.1 to 18 with fine steps in its first half) and a wrong
+  eccentricity; each pixel counts with its own place and size now.
+* Particle analysis, FFT filtering and Robust PCA background draw an image
+  with an uneven x or y axis with each pixel at its place, and a click selects
+  the particle under it.
+* FFT filtering of an image with uneven steps along x or y says at the axis of
+  the transform that its frequencies go by the mean step.
+* The RGB composite draws maps with an uneven x or y axis with each pixel at
+  its place.
+* Particle analysis with Dark particles and a rolling-ball radius left the
+  uneven background in and dug at the particles instead; it now takes away the
+  background above them, as it does under bright ones.
+* Spectral PCA, Load I0 spectrum…: a text file with the stack's own energies
+  was refused when these differ in the fifth digit after the point, as
+  single-precision energies do.
+* Particle analysis with a rolling-ball radius: changing the threshold from
+  Otsu to Manual starts from the level Otsu used; it started from that of the
+  image with its background, and found nothing.
+* Slice viewer, Draw path and Draw area: a drag that began on a cut line, such
+  as from where the cuts cross, moved the cut and drew nothing; it draws now.
+* Particle analysis on an image whose x and y have different units named the
+  equivalent diameter in the unit of x.
+
+Drift correction, scripts, Quantify and STXM:
+
+* The headless alignment (python -m pyathina.batch_align) no longer writes
+  over its own input: --save-shifts or --save-transforms with the input's name
+  without .npy replaced the data by the table of shifts. Two results with the
+  same name are refused.
+* On the command line, --param apply_all_layers=False (as Python writes it)
+  means false: it counted as true, and the filter meant for one layer went
+  over all of them.
+* Quantify says when an element is counted twice because the two lines of its
+  doublet (Fe 2p3/2 and Fe 2p1/2) were fitted as two components: leave one of
+  them out, or fit them as a doublet. Fe2O3 came out with 57 % Fe instead of
+  40 %.
+* Images made with session.apply (scripts, notebooks, the command line) no
+  longer carry the text, shapes and distance marks of the image they were made
+  from, which stood on the wrong layer or place; scale bars and color wheels
+  stay, as with the menu commands.
+* STXM reference fit: the range of energies chosen is converted when the
+  stack's energies change from eV to keV or back, also when a map's fit is
+  brought back; it collapsed to the last energy, and nothing could be fitted.
+* Images rotated and processed further by Repeat Processing remember the
+  rotation: without a FoVRot in their metadata they counted as unrotated, and
+  the Arrow map did not warn that its map and its image are turned
+  differently.
+* The headless alignment's --auto-roi looks at the magnitude of complex
+  images, as Auto drift does; it looked at their real part.
+* Levels that Al Kα cannot excite (Si 1s, Au 3d) have no sensitivity factor
+  any more in the Photoemission database and in Quantify's Al Kα table: a
+  placeholder of the source, 0.0001, was used as one, and gave such an element
+  99.99 %.
+* Quantify: a σ typed in Mb counts with the Yeh–Lindau cross sections only,
+  and one typed relative to C 1s with the Al Kα table only. It was kept as it
+  was when the other table was chosen, in the wrong unit.
+* The history of Apply saved names the interpolation really used for
+  corrections that turn, scale or skew layers: linear, whatever Preferences
+  say.
+* Manual drift: the anchor and the start of Linear drift stay on their pixels
+  when the axes are rescaled (µm to nm) before the correction is applied; the
+  layer was moved out of the picture. Linear drift no longer ends in an error
+  when the layer it started on was removed meanwhile.
+* The Reference frame of drift correction follows the layer shown also after a
+  stack with more layers was in front, and a frame chosen by hand stays after
+  a run, Restore or any other change; the next run took the layer shown
+  instead.
+* Apply saved, pressed on the stack that was just drift corrected (its button
+  lights up then), no longer moves the layers by the same shifts again; it
+  says that the stack has these corrections already.
+* Reversing the rows or columns of a drift corrected stack in the console
+  drops its saved drift corrections, as Rotate image does: Apply saved moved a
+  partner stack the wrong way by them.
+* Reference fit takes the ROI of a stack also when another window of the same
+  stack is in front.
+* Drift correction, 4D data: Apply saved, pressed after Drift with the same
+  chunk shown or with All chunks, moved that chunk by its corrections a second
+  time.
+* STXM reference fit: the fit of the ROI follows when another chunk of 4D data
+  is shown; it stayed that of the chunk before.
+* STXM element map: with two windows of one stack, Shown could take the layer
+  of the other window.
+
+Figures, copies and exports:
+
+* Export graphics as SVG of a zoomed image: text, shapes and the arrows of an
+  arrow map that reach beyond the part in view no longer lie over the axes and
+  the page.
+* A graph copied with Cmd+C or a Copy button has its curves, grid and axis
+  lines as wide as in the window; they came out 2 to 4 times too thin. In PNG,
+  TIFF and JPEG figures the arrows of an arrow map keep their line width at
+  any resolution, as in PDF; at 600 dpi they were hairlines.
+* Export graphics with the histogram: its numbers take the text size chosen,
+  as the axes' do, and its axis is drawn 1 pt wide instead of as a hairline.
+* A stack of images one column wide, exported as TIFF, is one image a layer
+  for other programs too; it was a single image with a row for each layer.
+* Export graphics of a window with empty space beside the image (1:1 on): a
+  scale bar, color wheel or label pinned to the window stays at its place over
+  the image; it moved towards the middle.
+* A saved graph of an image whose energies are in uneven steps follows a later
+  Set scaling; it came back beside the image and asked about a changed
+  drawing.
+* An arrow map in an SVG figure shows its arrows in every program; macOS's own
+  SVG reader filled the whole image with their color.
+* The record of where a Slice viewer profile was taken stays right after Set
+  scaling of its stack: the energies of a line or area were changed with y.
+* A CSV or text export that cannot be finished, on a full disk for example,
+  leaves the earlier file of that name as it was; it was cut off.
+* Style > Fill to zero shows under a curve of the default color in the dark
+  appearance; it was black on black.
+* PDF and SVG figures of maps with few rows (energies, angles) stay sharp in
+  Preview along that axis too; the rows were smeared into each other. Those of
+  images with an uneven axis no longer take gigabytes of memory.
+* A scale bar or color wheel moved with the arrow keys, or pinned to the
+  window after a pan, stays in view when you zoom in, as after dragging it.
+* The histogram in an SVG figure looks as in the window in every program.
+* The axis numbers and labels of an SVG figure made on the Mac have a font
+  like the window's in browsers and on other systems; they came out in Times.
+* After Export graphics the image window looks exactly as before; its y axis
+  could stay wider and the image smaller when the figure had longer numbers.
+* An arrow map in an exported figure looks as in the window at any size and
+  resolution: in small PDF and SVG figures its lines were so wide that they
+  hid the arrowheads.
+* A PDF figure with the histogram has its color bar on a Mac too; there a
+  hatched box stood in its place.
+* An SVG figure of an image with an uneven axis (energies with finer steps at
+  an edge) shows the whole image also in programs that read it with macOS's
+  own means.
+* Copy of an image window, a plane profile, the Slice viewer and a polar plot:
+  lines are as wide as in the window; they were 2 to 4 times too thin.
+
+Files and experiments:
+
+* A backup (``_undo``) copied alone from another experiment, or whose dataset
+  in a damaged experiment cannot be read, is an ordinary dataset now; it could
+  only be looked at, not renamed, copied or processed.
+* Columns of a text file named with µm or µs after a slash (``x/µm``) come
+  with that unit; it was taken as a part of the name.
+* Text files whose first column is empty (a sheet that begins in column B,
+  lines that begin with a tab) load; they were refused with "fewer than two
+  points". Beside a channel that is empty throughout, the other columns keep
+  their names and units.
+* An experiment opens again when a dataset came from an HDF5 file with an
+  attribute called ``__type__``.
+* Waves of old Igor versions with something in a field that Igor says to
+  ignore open again; 1.51.0 called them cut off.
+* Browse…, and a load with an HDF5 import profile without a data path, say
+  when a file that the HDF5 file links to is not there; so far only Load did.
+* Datasets called like scan and scan_0, copied with their backups from another
+  experiment to where there is a scan already, keep them; the first one could
+  not be restored any more.
+* An experiment in which the record of a folder is damaged opens in part too:
+  all its datasets are there, those of that folder in one called *unread
+  folder*. It did not open at all.
+* Elmitec DAT images whose field of view is written with a decimal comma
+  (``2,5 µm``) get the right scale; it was read as 5 µm.
+* **Load files by name** and **Load ID…** leave out an athina experiment whose
+  name matches (``Fe-0042-result.h5`` beside the images of run 0042): its
+  largest dataset was added to the stack as further layers.
+* A virtual HDF5 dataset that can still grow loads again when one of its raw
+  files is not there; 1.51.0 stopped with an error.
+* **Clean Up Experiment…** shows the right folder of datasets with a slash in
+  their name, as all from HDF5 files have; a part of the name stood in the
+  Folder column.
+* When more than two files could not be imported, the status bar says how many
+  more there are.
+* In **HDF5 Import Profile…**, choosing the same **Preset** again brings its
+  paths back after a file was opened to look at.
+* In an HDF5 import profile, images put into the metadata table by a
+  double-click are left out, and the preview says so; loading with such a
+  profile took minutes and all memory.
+* When the data path of an HDF5 import profile names a group, a text or a
+  list, the message says so instead of "'Group' object has no attribute
+  'ndim'".
+* A backup that an earlier version copied from another experiment without its
+  dataset, and saved, is an ordinary dataset when the file is opened.
+* HDF5 import profile: New profile kept the name of the profile before it, and
+  saving replaced that one without a question.
+* HDF5 import profile: an image whose x or y positions are missing in part (a
+  stopped scan) opened as an empty window or not at all; that axis is numbered
+  now, and the status bar says so.
+
+Console:
+
+* In the Igor console, MatrixFilter avg (and ImageFilter avg) on an image with
+  a NaN or INF pixel changes only the pixels around it; everything to the
+  right of it and below it became NaN.
+* In the Python console, reading a dataset with two lists of numbers, as in
+  stack[0, ys, xs] or stack[np.nonzero(stack > 5)], gives those points, as in
+  numpy; it gave every row of the one list with every column of the other, so
+  that a mean of chosen pixels was wrong.
+* In the Igor console, MatrixTranspose, FFT and IFFT keep an image's z value
+  (its photon energy); it became 0 without a unit.
+* Layers taken out of a stack in the console (stack[5], stack[1:], stack[::-1]
+  in Python, part = stack[][][5] in Igor) take their own start voltages,
+  photon energies, saved drift and marks along; they kept those of the whole
+  stack, so that an XPS profile read the start voltage of the first layer.
+* Images joined with Data > Concatenate… keep the values recorded with each of
+  them, such as its start voltage; every layer had those of the first image,
+  so that XPS profiles of the others were shifted.
+* In the Python console, arithmetic in place on a layer taken from a stack,
+  such as for ``_layer`` in w1: ``_layer`` -= ``_layer``.mean(), changes the
+  stack, as with numpy; it changed nothing and said nothing.
+* In the Python console, arithmetic with pixels picked by a condition from an
+  8- or 16-bit dataset, such as counts[counts > 100] \*= 2, no longer wraps
+  around (300 became 44).
+* In the Python console, arithmetic on a part such as stack[0, 0:3, [0, 1, 4]]
+  \*= 2 (a layer, a range of rows, a list of columns) works on the right
+  pixels; it exchanged some of them or failed.
+* In the Igor console, FindLevel, FindLevels and FindPeak on an image with a
+  scaled x axis give the place in x, as WaveStats does; they gave the point
+  number, although /R=(x1,x2) is read in x.
+* FFT in the Igor console prints a note when an axis has uneven steps: it
+  takes them all as the first, so that the frequencies are not those of the
+  data.
+* In the Igor console, a dimension cut to one point (Duplicate/R=[3,3],
+  Redimension/N=1, DeletePoints) keeps its step: DimDelta gives it, and points
+  added later follow with it; it became 1.
+* In the Igor console, counts[bins] += 1 counts a point that the index wave
+  lists several times as often as it is listed; it counted it once.
+* Print of a part of a wave in the Igor console (Print w[10,12], Print
+  stack[][3][2]) names the points, column and layer it shows; it numbered them
+  from 0.
+* A Python function used in the Igor console works on a copy when it changes
+  the dataset it is given; it changed the dataset itself, and Undo could not
+  bring it back.
+* In the Python console, a mask made on one line (mask = stack > 100) picks
+  its pixels on the next one (stack[mask] = 0); it cleared the first two
+  layers of the stack instead, without a word.
+* In the console, pixels masked with numpy (np.ma.masked_where(stack > 8,
+  stack)) are stored as NaN; they came back with their old values.
+* The console's Undo no longer leaves the note of the wave that Duplicate/O
+  copied, and a note typed since stays.
+* The console's Undo of SetScale takes the places of an image's saved profiles
+  back also when no window of the image is open.
+* In the Python console, layers taken by their energy (stack.sel(z=708,
+  method="nearest"), .isel, .sortby) keep the start voltage, photon energy,
+  source file and saved drift of each layer; they had those of the whole
+  stack.
+
+Image window, Operations panel and Data Browser:
+
+* The rectangle that Use ROI puts on an image can be resized by its corners
+  also where the x or y axis runs from high to low.
+* A polygon drawn around the whole image takes all of it: it missed one or two
+  of the outer rows and columns, which ones depended on the axes. On an image
+  of one row or one column, Shift-drag draws a rectangle.
+* An image window zoomed to a part that is then cropped away shows the whole
+  new image instead of nothing.
+* After Set Scaling…, Previous view (Command-Z) goes back to the same part of
+  the image as before it, and a marquee stays on its pixels.
+* A line or a polygon ROI that was turned (Option-drag) stays where it is on
+  the image when the image is scaled (Set Scaling…, SetScale); it jumped
+  elsewhere, and its open profile with it.
+* Combine as complex… sets "Phase in degrees" also for a phase whose units are
+  written "degree" (as in NeXus files) or "Degrees"; it offered radians.
+* After Clear in ROI Draw, Plot line profile (L) lets you draw a new line: the
+  cleared one came back, with an empty profile window, and none could be
+  drawn.
+* Z-profile in the menu of the rectangle ROI is of the rectangle also when a
+  circle, ellipse, polygon or point is on the image too (Use ROI and Auto
+  drift add the rectangle to them): it was of the other area.
+* Scaling an image on which the Circle or Ellipse tool was only clicked, not
+  dragged, showed "float division by zero" again and again.
+* Robust PCA shows a layer with an infinite pixel (from a division by zero)
+  with the levels of its other pixels: for data from files, which are in
+  single precision, it was black.
+* After a command given with ⇧ or ⌘ (⇧⌘M Make stack, ⇧F FFT) only its result
+  is selected in the Data Browser. The images it came from stayed selected
+  too, so that Remove (⌘⌫) offered to remove them with it.
+* A dataset ⌘-clicked off in the Data Browser stays off: Display, Rename, Show
+  metadata, Set dataset scaling and the preview took it all the same, and it
+  was selected again as soon as an image window closed.
+* Datasets dragged from the Data Browser onto a tool stay selected. The folder
+  they passed over was selected in their place, and the next command was about
+  that folder.
+* Edge detection no longer refuses OK for a matrix size or a threshold typed
+  for another method, in a box that is greyed.
+* The I₀ dataset picked in the STXM tab shows its new name after a renaming,
+  and "(pick a dataset)" once it is removed or another experiment is open.
+* File > Clean Up Experiment shows the whole shape of 4D datasets, with their
+  chunks, as the Data Browser does; it showed that of one chunk.
+* The operations panel is no longer left greyed when a drift correction ends
+  while an Interactive XMCD window is in front, and renaming a dataset during
+  its drift correction no longer switches the panel on again.
+* The Target line of 1D data processing shows the new name when the saved
+  profile it works on is renamed.
+* The pre-edge and on-edge layers in the STXM tab stay as they were when a
+  stack's window comes to the front again; On-edge took the layer shown by
+  itself (Shown does that).
+* The tooltips of Auto drift and Rotate (meta) explain what the buttons do;
+  with an image in front they only repeated the name.
+* In Browse experiment, Copy to Current Folder is greyed while the filter
+  hides everything selected; it was live and did nothing.
+* The Preview of a dataset without points says so; it showed the picture of
+  the dataset selected before.
+* Set dataset scaling refuses the same start and end for the x or y axis of an
+  image, or the axis of a curve: all points came to lie on one place, and the
+  image was drawn without width.
+* "From" in the STXM tab stays as you pick it for a stack. After another
+  window had been in front it went back to athina's guess, and an element map
+  of optical densities made elsewhere was calculated as if they were
+  intensities.
+* In the command palette (⌘K), Enter runs the first listed command that
+  applies. It did nothing when a greyed one stood above it.
+* Circular plus and minus read back a few meV apart: the value under the mouse
+  in the Slice viewer and in plane profiles was that of the other layer nearly
+  everywhere.
+* On images with an energy measured twice or more (circular plus and minus),
+  the status bar, cursor A, the Point tool, polygons, ellipses and clicks in
+  the Slice viewer take the row drawn at that place; they took the first of
+  the pair.
+
+Windows, menus and unsaved changes:
+
+* On Windows and Linux, Ctrl+S (Save), Ctrl+Shift+S, Ctrl+O, Ctrl+N,
+  Ctrl+Shift+I and Ctrl+K now work from every window, as on the Mac; with an
+  image or a graph in front they did nothing. Ctrl+, opens the Preferences
+  there too.
+* With the Utilities menu hidden (Windows, Linux), Ctrl+K opens the Command
+  Palette again.
+* Image > FFT Filtering… and Set dataset scaling in the Command Palette are
+  available whenever a dataset they work on is selected in the Data Browser;
+  they were greyed out until an image window was open.
+* With autosave on and a notebook open whose title ends in a space (or is
+  another notebook's, or empty), athina marked the saved experiment as changed
+  at every autosave. The notebook's window now shows the title that is kept.
+* Right after File > Open Experiment… the title bar could show unsaved
+  changes, and quitting asked to save an experiment that was only looked at.
+  Windows that take their places on the screen no longer count as changes, nor
+  does a window moved and put back.
+* athina asked to save the experiment after nothing but a click on another
+  image window. It no longer does.
+* An experiment made by a script or by an older athina counted as changed
+  after an autosave, or after a save that was cancelled. It no longer does.
+* The mark of unsaved changes in the title bar now also comes on after zooming
+  a graph, after Lock in an image window and when the Operations Panel is
+  shown or closed: quitting asked to save these without the mark.
+* With an Interactive XMC(L)D window in front, the Data Browser no longer
+  marks another image as the active one.
+* With three windows of one image open, closing one in the background made
+  another one than the front window the active one: Save Layer, profiles and
+  the other tools took its layer and areas.
+* File > Open Experiment… moved the image windows that had been on a second
+  monitor onto the screen of the Data Browser. They open where they were now.
+* Closing one of several image windows, or a saved profile's window, now also
+  shows as an unsaved change in the title bar, as quitting asks about it.
+* With two windows of one stack open, turning the wheel over the one behind
+  changed the drift correction's Reference layer and what Shown takes in the
+  STXM panel. Both now follow the window in front.
+* On Windows and Linux the menus worked as if the Data Browser were in front,
+  as a click on its menu bar brings it there: with another image in front,
+  View > Slice Viewer, Particle Analysis and the PCA tools opened the dataset
+  selected in the list, Edit > Undo took back the last move in the Data
+  Browser, and Info Cursor was greyed out. They now work on the window that
+  was in front.
+* The marks of saved profiles on an image, and the Saved profiles window,
+  follow the console and its Undo at once; a result made of a saved profile no
+  longer marks the image a second time. An object drawn after that can be
+  undone again.
+* An open metadata window follows what is drawn or marked on its image.
+* An image window in a Linked view no longer changes its layer when the other
+  image is processed.
+* The Angle histogram window names a renamed image by its new name at once.
+* The number on the Orphans button of the Spaces panel follows when a dataset
+  with a hidden window is removed.
+* The Drawing Tools are greyed when there is no image to draw on (none open,
+  or a protected backup in front).
+* After Open the image that was active is the active one again also when its
+  first window belongs to a space that is not shown.
+* A typed note, Tight and the layer and tab of the Saved profiles window show
+  as unsaved changes in the title bar.
+
 1.51.0 — 23 December 2026
 -------------------------
 
