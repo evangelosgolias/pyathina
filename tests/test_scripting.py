@@ -413,7 +413,7 @@ class ScriptingTests(unittest.TestCase):
 
             def hear(message) -> None:
                 content = message["content"]
-                if message["msg_type"] == "stream":
+                if message["msg_type"] == "stream" and content["name"] == "stdout":  # (zmq warns on Windows)
                     said.append(content["text"].strip())
                 elif message["msg_type"] == "execute_result":
                     said.append(content["data"]["text/plain"])

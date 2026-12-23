@@ -4,6 +4,7 @@ and the text above it helps with the command being typed."""
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -113,6 +114,23 @@ class CommandLineTests(unittest.TestCase):
             self.assertIn("mean", console_suggestions.python(console, "w1.")[1])
             self.assertEqual(console_hints.python(console, "w1")[0], "w1  3 × 20 × 30  uint8")
 
+    def test_files_on_windows(self) -> None:
+        """A \\ stands between folders, and a path with a space goes in quotes:
+        Tab found no file at all there."""
+        with tempfile.TemporaryDirectory() as folder, patch.object(console_suggestions, "WINDOWS", True):
+            for name in ("my data", "My.txt", ".hidden"):
+                (Path(folder) / name).mkdir()
+            (Path(folder) / "my data" / "a b.txt").write_text("", encoding="utf-8")
+            here = f"{folder}{os.sep}"
+            start, names = console_suggestions.shell(f"!dir {here}my")
+            self.assertEqual((start, sorted(names)), (5, sorted([f'"{here}my data{os.sep}', f"{here}My.txt{os.sep}"])))
+            inside = f'"{here}my data{os.sep}'
+            self.assertEqual(console_suggestions.shell(f"!dir {inside}a"), (5, [f'{inside}a b.txt"']))
+            line = f'!copy {inside}a b.txt" {here}m'
+            self.assertEqual(console_suggestions.shell(line)[0], len(line) - len(f"{here}m"))
+            self.assertEqual(len(console_suggestions.shell(line)[1]), 2)
+
+    @unittest.skipIf(sys.platform == "win32", "the way of a Unix shell")
     def test_files_after_an_exclamation_mark(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             for name in ("my data", "my.txt", ".hidden"):

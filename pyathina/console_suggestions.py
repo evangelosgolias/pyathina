@@ -11,11 +11,13 @@ import functools
 import keyword
 import os
 import re
+import sys
 from contextlib import suppress
 
 import numpy as np
 import xarray as xr
 
+WINDOWS = sys.platform == "win32"
 _WORD = re.compile(r"[^\W\d][\w.]*$")
 # A name of data in quotes: W("raw/w, cd("ra
 _DATA = re.compile(r"\b(W|cd|SetDataFolder)\(\s*([\"'])([^\"']*)$")
@@ -90,15 +92,20 @@ def shell(line: str) -> tuple[int, list[str]] | None:
     if found is None:
         return None
     words = line[found.end() :]
-    typed = re.search(r"(?:\\.|[^\s\\'\"|;&<>])*$", words)[0]
+    if WINDOWS:
+        typed = words[words.rindex('"') :] if words.count('"') % 2 else re.search(r'[^\s"|&<>]*$', words)[0]
+    else:
+        typed = re.search(r"(?:\\.|[^\s\\'\"|;&<>])*$", words)[0]
     first = not re.sub(r".*[|;&]", "", words[: len(words) - len(typed)]).strip()
-    if first and not re.search(r"[/~.]", typed):
+    if first and not re.search(r'[/\\~."]' if WINDOWS else r"[/~.]", typed):
         return len(line) - len(typed), [name for name in _programs(os.environ.get("PATH", "")) if name.startswith(typed)]
     return len(line) - len(typed), files(typed)
 
 
 def files(typed: str) -> list[str]:
     """The files whose path goes on from ``typed``; folders end with a /."""
+    if WINDOWS:
+        return _files_on_windows(typed)
     folder, slash, begun = re.sub(r"\\(.)", r"\1", typed).rpartition("/")
     try:
         with os.scandir(os.path.expanduser(folder + slash) or ".") as entries:
@@ -112,12 +119,39 @@ def files(typed: str) -> list[str]:
     ]
 
 
+def _files_on_windows(typed: str) -> list[str]:
+    """There a \\ stands between folders, large and small letters are the same,
+    and a path with a space goes in quotes, open after a folder to go on."""
+    path = typed.lstrip('"')
+    begun = re.split(r"[/\\]", path)[-1]
+    before = path[: len(path) - len(begun)]
+    mark = "/" if "/" in before and "\\" not in before else "\\"
+    try:
+        with os.scandir(os.path.expanduser(before) or ".") as entries:
+            there = sorted((entry.name, entry.is_dir()) for entry in entries)
+    except OSError:
+        return []
+    found = []
+    for name, is_folder in there:
+        if not name.casefold().startswith(begun.casefold()) or (name.startswith(".") and not begun.startswith(".")):
+            continue
+        whole = before + name + (mark if is_folder else "")
+        if typed.startswith('"') or re.search(r"[\s&()^;,=]", whole):
+            whole = f'"{whole}' + ("" if is_folder else '"')
+        found.append(whole)
+    return found
+
+
 @functools.lru_cache(maxsize=2)
 def _programs(path: str) -> tuple[str, ...]:
     found = set()
+    endings = tuple(os.environ.get("PATHEXT", "").casefold().split(";")) if WINDOWS else ("",)  # (.exe, .bat…)
     for folder in filter(None, path.split(os.pathsep)):
         with suppress(OSError):
-            found.update(entry.name for entry in os.scandir(folder) if entry.is_file() and os.access(entry.path, os.X_OK))
+            found.update(
+                entry.name for entry in os.scandir(folder)
+                if entry.name.casefold().endswith(endings) and entry.is_file() and os.access(entry.path, os.X_OK)
+            )
     return tuple(sorted(found, key=str.casefold))
 
 
