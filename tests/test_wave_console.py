@@ -2463,7 +2463,7 @@ class IgorEmulationTests(_ConsoleCase):
         self.console.set_mode("python")
         self.run_lines("y = 5", "text = 'x'", "power = 2 ^ 3")
         self.assertEqual([self.console.locals[n] for n in ("y", "text", "power")], [5, "x", 1])
-        self.assertIn("SyntaxError", self.run_lines("ls .."))
+        self.assertIn("SyntaxError", self.run_lines("Make/O w"))
         self.console.set_mode("igor")
         self.run_lines("w = x + 10*y", 'Variable shared = 7; String note1 = "hi"')
         self.assertEqual(self.wave("w")[0, 2, 0], 20)

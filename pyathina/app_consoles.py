@@ -55,6 +55,9 @@ class ConsolesMixin:
             if metadata is not None:  # a saved profile: its image forgets it
                 self._refresh_profile_overview_for_metadata(metadata)
         elif item is not None:
+            if item.item_id in self.script_session.renamed:
+                self.script_session.renamed.discard(item.item_id)
+                self._show_new_name(item)
             self._script_image_to_new_axes(item, change)
         self._refresh_browser(
             select_id=item.item_id if item is not None and not removed else None

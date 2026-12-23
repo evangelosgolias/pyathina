@@ -2115,6 +2115,7 @@ class MainWindow(
         self._schedule_spaces_orphan_update()  # one removed was hidden, perhaps
         if self.python_console_window is not None:
             self.python_console_window.console.forget_removed()
+            self.python_console_window.follow_folder()
 
     def _refresh_browser_preview(self) -> None:
         self.workspace._update_preview()

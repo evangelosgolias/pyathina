@@ -14,7 +14,7 @@ import types
 
 import numpy as np
 
-from pyathina import console_help
+from pyathina import console_help, console_suggestions, folder_commands
 from pyathina.console_suggestions import stand_in
 
 _WORD = re.compile(r"[^\W\d][\w.]*$")
@@ -34,11 +34,19 @@ def python(console, before: str, *, magic=None) -> Hint | None:
     if magic is None and (_SHELL.match(line) or _MAGIC.match(line)):
         return _NEEDS_IPYTHON
     if _SHELL.match(line):
-        return "! command", "A command of the shell, such as !ls or !mkdir raw. files = !ls keeps what it prints; Cancel ends one that takes long."
+        return "! command", "A command of the shell, such as !ls or !mkdir raw. files = !ls keeps what it prints; Cancel ends one that takes long; one that deletes files asks first."
     found = _MAGIC.match(line)
     if found is not None:
         text = magic(found[2], found[1] == "%%")
         return _magic_hint(found[1] + found[2], text) if text else None
+    line = console_suggestions.last_of(line)  # cd raw; rm w
+    # (As it will go on: "cp - " is a subtraction, "cp w1 " is not.)
+    command = line.strip() if line.strip() in folder_commands.COMMANDS and not console.is_taken(line.strip()) else (
+        folder_commands.command_in(f"{line}x", console.is_taken)
+    )
+    if command is not None:
+        syntax, text = folder_commands.COMMANDS[command.split()[0]]
+        return syntax, text if magic is not None else text.partition(" On the disk:")[0]
     word = _WORD.search(before)
     named = _thing(console, word[0]) if word is not None and not before[: word.start()].endswith(".") else None
     if named is not None and callable(named):

@@ -250,6 +250,8 @@ class PyAthinaSession:
         # For the GUI: the x and y values an image had before replace() gave
         # it others (what its windows hold must move with the pixels).
         self.axes_before: dict[str, tuple] = {}  # see image_axes_change
+        # For the GUI too: datasets (their ids) with a name it does not show yet.
+        self.renamed: set[str] = set()
         # Images whose next replace() moves the pixels under the same axes
         # (rows or columns flipped): nothing can tell from the axes.
         self.pixels_moved: set[str] = set()
@@ -595,8 +597,11 @@ class PyAthinaSession:
     def restore(self, item: ExperimentItem) -> ExperimentItem:
         """Put back a dataset removed with :meth:`remove`, with its backup."""
         with self._lock:
+            before = item.name
             if self.experiment.get(item.item_id) is None:
                 self.experiment.insert_item(item)
+            if item.name != before:  # with a number: another one took its name
+                self.renamed.add(item.item_id)
             backup = self._removed_backups.pop(item.item_id, None)
             if backup is not None and self.experiment.get(backup.item_id) is None:
                 # Restore finds a backup by its source's name, which is
@@ -610,8 +615,12 @@ class PyAthinaSession:
 
     def rename(self, reference: str | ExperimentItem, name: str) -> ExperimentItem:
         with self._lock:
-            item = self.experiment.rename_item(self.resolve(reference).item_id, name)
+            item = self.resolve(reference)
+            before = item.name
+            item = self.experiment.rename_item(item.item_id, name)
             backup = self.experiment.backup_for(item.item_id)
+        if item.name != before:
+            self.renamed.update(one.item_id for one in (item, backup) if one is not None)
         if backup is not None:
             self._notify_changed(backup)  # renamed along
         self._notify_changed(item)

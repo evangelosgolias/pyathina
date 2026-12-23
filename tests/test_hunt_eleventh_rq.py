@@ -83,7 +83,7 @@ class PaneTests(_Console):
                 return x
 
         table = Table()
-        console = SimpleNamespace(locals={"table": table}, find_wave=lambda _name: None)
+        console = SimpleNamespace(locals={"table": table}, find_wave=lambda _name: None, is_taken=lambda _name: False)
         self.assertEqual(console_hints.python(console, "table("), ("table(x)", "What it does."))
         kept = weakref.ref(table)
         console.locals.clear()

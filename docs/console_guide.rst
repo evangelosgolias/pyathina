@@ -33,10 +33,37 @@ Real Python. Datasets in the current data folder are variables; assigning to the
    * - ``_tmp = w1 * 0``
      - names starting with \_ are not stored
 
+Data folders, as in a shell
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the experiment: names or paths (raw, .., raw/w1, root:raw), a name with a space in quotes, \* for many. Undo() takes back what they change. A line that is Python stays Python: cp - cm. For the disk, in IPython, ! goes in front: !ls, !mkdir raw; to go to a folder there: %cd ~/data.
+
+.. list-table::
+   :widths: 45 55
+
+   * - ``ls [-l] [name …]``
+     - the data folders and datasets here, in a folder (ls raw) or with a pattern (ls w\*)
+   * - ``ll [name …]``
+     - as ls, with type, points and memory
+   * - ``cd folder``
+     - go to a data folder: cd raw, cd .., cd root:raw, cd - (the one before), cd (root)
+   * - ``pwd``
+     - the data folder you are in
+   * - ``mkdir [-p] name …``
+     - new data folders (-p: raw/2026 with raw)
+   * - ``rmdir folder …``
+     - remove data folders that are empty
+   * - ``rm [-r] name …``
+     - remove datasets, with -r data folders and all in them; Undo() brings them back
+   * - ``mv name … folder  or  mv name newname``
+     - move datasets and data folders, or give one another name
+   * - ``cp [-r] name … folder  or  cp name newname``
+     - copy datasets, with -r data folders
+
 IPython
 ~~~~~~~
 
-Where IPython is installed (pip install "pyathina[ipython]"). % and ! are about the disk; ls(), cd("raw") and pwd() are about data folders.
+Where IPython is installed (pip install "pyathina[ipython]"). ! and % are about the disk. A command that deletes files there asks first.
 
 .. list-table::
    :widths: 45 55

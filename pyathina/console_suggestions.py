@@ -17,6 +17,8 @@ from contextlib import suppress
 import numpy as np
 import xarray as xr
 
+from pyathina import folder_commands
+
 WINDOWS = sys.platform == "win32"
 _WORD = re.compile(r"[^\W\d][\w.]*$")
 # A name of data in quotes: W("raw/w, cd("ra
@@ -24,6 +26,7 @@ _DATA = re.compile(r"\b(W|cd|SetDataFolder)\(\s*([\"'])([^\"']*)$")
 _IGOR_FOLDER = re.compile(r"(?:^|;)\s*(?:cd|SetDataFolder)\s+([^;]*)$", re.IGNORECASE)
 _IGOR_PATH = re.compile(r"(?:root)?(?::(?:'[^']*'|[^:;,()\[\]\s'\"]*))+$", re.IGNORECASE)
 _SIMPLE = re.compile(r"[A-Za-z_]\w*\Z")
+_FOLDER_COMMAND = re.compile(rf"\s*({'|'.join(folder_commands.COMMANDS)})\s+(.*)$")
 
 
 def begun_with(typed: str, names, *, any_case: bool = False) -> list[str]:
@@ -63,6 +66,46 @@ def data_path(console, before: str) -> tuple[int, list[str]] | None:
     if found is None:
         return None
     return _in_folder(console, before, found[3], waves=found[1] == "W")
+
+
+def last_of(line: str) -> str:
+    """Of a line that begins with cd, ls and the like, what comes after its last ;."""
+    found = re.match(r"\s*([a-z]+)\b", line)
+    return folder_commands.last_part(line) if found is not None and found[1] in folder_commands.COMMANDS else line
+
+
+def folder_command(console, line: str) -> tuple[int, list[str]] | None:
+    """After cd, ls, rm and the like: data folders, and where the command takes
+    them datasets, by their path. None on another line."""
+    found = _FOLDER_COMMAND.match(line)
+    if found is None or folder_commands.command_in(f"{line}x", console.is_taken) is None:
+        return None
+    typed = re.search(r"(?:\\.|'[^']*'|\"[^\"]*\"|[^\s'\"\\])*(?:'[^']*|\"[^\"]*)?$", found[2])[0]
+    if typed.startswith("-"):
+        return len(line), []
+    path = re.sub(r"\\(.)|['\"]", lambda one: one[1] or "", typed)
+    # (Names read from HDF5 have / and : in them: the first place counts where a name goes on so.)
+    for cut in (0, *(one.end() for one in re.finditer(r"[/:]", path))):
+        try:
+            folder = console.resolve_folder(path[:cut] or ".")
+        except KeyError:
+            continue
+        begun = path[cut:].casefold()
+        names = [f"{folder_commands.as_word(one.name)}:" for one in console.experiment.folders(folder.folder_id) if one.name.casefold().startswith(begun)]
+        if found[1] not in ("cd", "mkdir", "rmdir"):
+            names += [folder_commands.as_word(one.name) for one in console.experiment.items(folder.folder_id) if one.name.casefold().startswith(begun)]
+        if names:
+            before = "".join(folder_commands.as_word(one) if one not in ("", "/", ":", ".", "..") else one for one in re.split(r"([/:])", path[:cut]))
+            return len(line) - len(typed), [f"{before}{name}" for name in names]
+    return len(line), []
+
+
+def folder_command_names(console, line: str) -> list[str]:
+    """The commands that go on from the only word of ``line``."""
+    typed = line.lstrip()
+    if not re.fullmatch(r"[a-z]+", typed):
+        return []
+    return [name for name in folder_commands.COMMANDS if name.startswith(typed) and not console.is_taken(name)]
 
 
 def _in_folder(console, before: str, path: str, *, waves: bool, quote: str = "") -> tuple[int, list[str]]:
@@ -161,6 +204,10 @@ def python(console, before: str) -> tuple[int, list[str]]:
     inside = data_path(console, before)
     if inside is not None:
         return inside
+    last = last_of(before)
+    inside = folder_command(console, last)
+    if inside is not None:
+        return len(before) - len(last) + inside[0], inside[1]
     found = _WORD.search(before)
     if found is None or before[: found.start()].endswith((".", "'", '"')):
         return len(before), []
@@ -169,7 +216,10 @@ def python(console, before: str) -> tuple[int, list[str]]:
         names = _names_of(console, head)
     else:
         variables = [name for name in dict.keys(console.locals) if isinstance(name, str)]
-        names = [*wave_names(console), *sorted(variables, key=str.casefold), *keyword.kwlist, *dir(builtins)]
+        names = [
+            *wave_names(console), *folder_command_names(console, last),
+            *sorted(variables, key=str.casefold), *keyword.kwlist, *dir(builtins),
+        ]
     if not last.startswith("_"):
         names = [name for name in names if not name.startswith("_")]
     return len(before) - len(last), begun_with(last, names)

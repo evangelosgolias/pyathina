@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -51,8 +52,8 @@ _INTROS = {
     "w1. Undo() reverts the last command; ? shows every command.",
     "ipython": "IPython on your data: datasets in the current data folder are "
     "available by name and changes are saved: w3 = w1 - w2 creates w3, w1 *= 2 "
-    "changes w1. Tab completes, !ls and %cd are for the disk, ls() and cd(\"raw\") "
-    "for data folders. Undo() reverts the last cell; ? shows every command.",
+    "changes w1. ls, cd raw, mkdir and rm are for data folders, with ! or % for "
+    "the disk (!ls, %cd ~/data). Undo() reverts the last cell; ? shows every command.",
     "igor": "Igor Pro command line: wave assignments with p q r and x y z, "
     "w[row][column][layer], 'liberal name', $\"name\", // comments, ; between "
     "commands, operations with flags. Undo reverts; ? shows every command.",
@@ -60,7 +61,7 @@ _INTROS = {
 _GREETINGS = {
     "python": "athina console · Python\n"
     "Examples:\n"
-    "  ls()                          waves in the current folder\n"
+    "  ls    mkdir raw    cd raw     data folders of the experiment\n"
     "  xmcd = (cp - cm) / (cp + cm)\n"
     "  w2 = Smooth(w1, 5)\n"
     "  Display(w2)\n"
@@ -263,6 +264,7 @@ class PythonConsoleWindow(QMainWindow):
         row = QHBoxLayout()
         self.prompt_label = QLabel(">>>")
         self.console = WaveConsole(session)
+        self.console.folder_commands.ask = self._ask_to_remove
         self.input = CommandLine(self._suggest)
         self.input.textChanged.connect(lambda _text: self._hint_timer.start())
         self.input.cursorPositionChanged.connect(lambda _old, _new: self._hint_timer.start())
@@ -376,6 +378,7 @@ class PythonConsoleWindow(QMainWindow):
             self._start_ipython()
         page = self.ipython if self._wants_ipython() and self.ipython is not None else self.pages.widget(0)
         self.pages.setCurrentWidget(page)
+        self.follow_folder()
         python = self.console.mode == "python"
         self.intro.set_general(_INTROS["ipython" if page is self.ipython else self.console.mode])
         self._show_hint()
@@ -406,6 +409,19 @@ class PythonConsoleWindow(QMainWindow):
         self.ipython.exit_requested.connect(lambda _pane: self.close())
         self.ipython.typed.connect(self._hint_timer.start)
         self.pages.addWidget(self.ipython)
+
+    def follow_folder(self) -> None:
+        """Another data folder is the current one: the prompt says which."""
+        self.console.folder_commands.notice()
+        if self.ipython is not None:
+            self.ipython.follow_folder()
+
+    def _ask_to_remove(self, text: str) -> bool:
+        """rm of much at once in the experiment (folder_commands)."""
+        buttons = QMessageBox.StandardButton
+        return QMessageBox.question(
+            self, "athina console", text, buttons.Yes | buttons.Cancel, buttons.Cancel
+        ) == buttons.Yes
 
     def shut_down(self) -> None:
         """athina ends: end IPython's threads."""

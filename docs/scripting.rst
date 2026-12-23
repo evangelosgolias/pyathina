@@ -102,6 +102,43 @@ A wave has the methods of a numpy array (``w1.reshape(3, -1)``, ``w1.ravel()``,
 worked out in double precision, and ``isinstance(w1, np.ndarray)`` is False:
 where a function insists, give it ``np.asarray(w1)``.
 
+.. _console-folders:
+
+Data folders, as in a shell
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In the Python mode ``ls``, ``ll``, ``cd``, ``pwd``, ``mkdir``, ``rmdir``, ``mv``,
+``cp`` and ``rm``, typed as in a shell, work on the data folders and datasets of
+the experiment:
+
+.. code-block:: text
+
+   mkdir raw                 # a data folder in the experiment
+   mv w1 w2 raw              # two datasets into it
+   cd raw
+   ll                        # what is in it, with type, points and memory
+   cp -r root:raw root:kept  # a copy of the folder with all that is in it
+   rm tmp*                   # several datasets: asks first
+   Undo()                    # and brings them back
+
+* A path goes down with ``/`` or ``:`` (``raw/2026``, ``root:raw:2026``) and up
+  with ``..``. A name with a space goes in quotes (``cd "my data"``). ``*``, ``?``
+  and ``[ab]`` stand for several names. **Tab** completes them.
+* ``mv`` and ``cp`` write over nothing: they stop where the name is taken.
+* ``rm -r`` on a folder with datasets in it, and ``rm`` with a pattern that finds
+  several, ask first; ``rm -rf`` does not. ``Undo()`` takes back what these
+  commands change; you stay in the folder you went to with ``cd``.
+* ``cp -r`` copies a folder with its note and all datasets in it, without their
+  backups.
+* They can stand among lines of Python, also in a loop, with a variable in
+  braces: ``mkdir run{k:02d}``. A command that cannot be done stops the cell
+  there.
+* What is Python stays Python: ``cp - cm`` subtracts two images, and where a
+  dataset or variable is called ``cp``, its name alone shows it. ``ls()``,
+  ``cd("raw")`` and ``pwd()`` do the same as ``ls``, ``cd raw`` and ``pwd``.
+
+:doc:`console_guide` lists them all.
+
 .. _ipython-console:
 
 IPython
@@ -118,15 +155,17 @@ command line until you download the app again.
 
 .. code-block:: text
 
-   In [1]: xmcd = (cp - cm) / (cp + cm)      # datasets by name, a new dataset
-   In [2]: xmcd.mean(axis=(1, 2))
-   In [3]: !mkdir results                    # commands of the shell
-   In [4]: %cd results
-   In [5]: %timeit np.fft.fft2(cp[0])        # IPython's commands
-   In [6]: import matplotlib.pyplot as plt
-      ...: plt.plot(xmcd.xr.z, xmcd.mean(axis=(1, 2)));   # over its z axis, here in the console
-   In [7]: Smooth?                           # what it is
-   In [8]: Undo()                            # takes back the last cell that changed data
+   root In [1]: xmcd = (cp - cm) / (cp + cm)      # datasets by name, a new dataset
+   root In [2]: xmcd.mean(axis=(1, 2))
+   root In [3]: %timeit np.fft.fft2(cp[0])        # IPython's commands
+   root In [4]: import matplotlib.pyplot as plt
+           ...: plt.plot(xmcd.xr.z, xmcd.mean(axis=(1, 2)));   # over its z axis, here in the console
+   root In [5]: Smooth?                           # what it is
+   root In [6]: Undo()                            # takes back the last cell that changed data
+   root In [7]: mkdir raw                         # a data folder in the experiment
+   root In [8]: cd raw
+   root:raw In [9]: !mkdir results                # with ! or %: a folder on the disk
+   root:raw In [10]: %cd results
 
 **Enter** at the end of what you typed runs it, **Ctrl+Enter** (Control on a Mac
 too) goes on in a new line, and **Shift+Enter** runs all lines wherever the
@@ -140,12 +179,27 @@ Everything of IPython is there: several lines in a cell, ``In`` and ``Out``,
   variables (``_tmp = np.asarray(w1)`` is a plain numpy array). A script that uses
   your datasets or athina's commands by name needs ``%run -i script.py``. A cell
   or a script is one step for ``Undo()``.
-* **Two kinds of folders.** ``ls()``, ``cd("raw")`` and ``pwd()`` are about the
-  data folders of the experiment, ``%ls``, ``%cd``, ``%pwd`` and ``!ls`` about the
-  disk. ``mkdir raw`` makes a folder on the disk, ``NewDataFolder("raw")`` one in
-  the experiment.
-* **A dataset's name is never a command.** ``cp - cm`` subtracts two images; the
-  commands that copy, move or remove files need their ``!`` or ``%`` (``!cp a b``).
+* **Two kinds of folders.** ``ls``, ``cd raw`` and ``mkdir raw`` are about the
+  data folders of the experiment (:ref:`console-folders`), and the prompt shows
+  the one you are in. With ``!`` or ``%`` in front a command is about the disk:
+  ``!ls``, ``!mkdir raw``, ``!cp a.txt b.txt``. There ``%cd ~/data`` goes to a
+  folder, and ``%pwd`` tells which it is.
+* **Deleting files asks first.** Nothing brings back what ``rm`` deletes on the
+  disk, not even ``Undo()``. So when ``!rm``, ``%rm`` or an ``rm`` in a ``%%bash``
+  cell is about to delete something, also behind a ``cd`` or in a loop, the command
+  waits, and athina shows the files and folders, with the number of files in them.
+  **Cancel** ends the command there. **Move to Trash** does that instead, and the
+  command goes on. Your home folder, a whole disk and the folders around them are
+  refused.
+
+  Which files ``find -delete``, ``xargs rm``, ``sudo rm``, ``git clean`` and
+  ``rsync --delete`` take, athina cannot tell: it shows the command and asks before
+  it starts. On Windows it always asks before the start, and shows the files where
+  ``del`` or ``rd /s`` names them.
+
+  athina does not see what a *script* deletes (``!sh tidy.sh``), or Python itself
+  (``shutil.rmtree``, ``os.remove``), and which files ``mv``, ``cp`` and ``>`` write
+  over. There it does not ask.
 * **A shell command gets no keyboard.** One that takes longer runs beside a window
   with **Cancel**, which ends it with all it started. ``input()`` cannot be
   answered.
@@ -554,7 +608,9 @@ Jupyter kernel
    What a notebook assigns or changes (``w1[0] = 0``) stays its own:
    ``session.add(b, name="b")`` makes a dataset of it. The commands work on
    the experiment, as in the console: ``KillWaves(w1)`` removes the dataset, and
-   ``Undo()`` in the notebook brings it back.
+   ``Undo()`` in the notebook brings it back. Without brackets ``ls``, ``cd raw``
+   and ``mkdir raw`` are Jupyter's own in a notebook, about the disk, and deleting
+   files there does not ask.
 
 Command-line interface
    Creates, imports, lists, inspects, and processes file-backed experiments

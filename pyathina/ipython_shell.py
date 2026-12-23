@@ -34,6 +34,7 @@ import gc
 import inspect
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -46,20 +47,22 @@ from types import SimpleNamespace
 import numpy as np
 from ipykernel.inprocess.ipkernel import InProcessInteractiveShell, InProcessKernel
 from ipykernel.zmqshell import ZMQInteractiveShell
+from IPython.core.inputtransformer2 import PromptStripper
 from IPython.core.interactiveshell import InteractiveShell
 from IPython.core.prefilter import AutoMagicChecker
 from IPython.core.profiledir import ProfileDir
 from IPython.core.pylabtools import activate_matplotlib
 from IPython.utils.text import LSString, SList
-from PyQt6.QtCore import QEvent, QPoint, QStandardPaths, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QFile, QPoint, QStandardPaths, Qt, pyqtSignal
 from PyQt6.QtGui import QFontDatabase, QKeySequence, QTextCursor
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QCheckBox, QMessageBox
 from qtconsole.inprocess import QtInProcessKernelClient, QtInProcessKernelManager, QtInProcessRichJupyterWidget
 from traitlets import default
 from traitlets.config import Config
 
-from pyathina import console_hints, console_suggestions
+from pyathina import console_hints, console_suggestions, disk_deletion, folder_commands
 from pyathina.background_run import WorkProgressDialog, run_with_progress
+from pyathina.plain_text import html_text
 from pyathina.qt_exit import delete_before_exit
 from pyathina.settings import SETTINGS_FILE_ENV
 from pyathina.tab_circle import SILENT_KEYS, TabCircle
@@ -68,21 +71,28 @@ from pyathina.theme import is_dark, tokens
 # Results that Out keeps for good; of larger ones (a stack) only the last.
 KEPT_RESULT_BYTES = 32 * 1024**2
 _LEAVES_THE_LINE = {QEvent.Type.FocusOut, QEvent.Type.Hide, QEvent.Type.MouseButtonPress}
+FOLDER_LETTERS = 32  # of the data folder, in the prompt
+# Pasted with the prompt before it, from the manual say (IPython knows its own).
+_PASTED = PromptStripper(
+    prompt_re=re.compile(r"^(?:root\b.*? In \[\d+\]: |\s*\.{3,}: ?)"), initial_re=re.compile(r"^root\b.*? In \[\d+\]: ")
+)
 _INLINE = "module://matplotlib_inline.backend_inline"
 _BANNER = (
     "athina console · IPython {version}\n"
     "Datasets of the current data folder are here by name, and an array you name\n"
     "becomes a dataset. Undo() takes back the last cell.\n"
-    "  ls()                          datasets here (cd(\"raw\"), pwd(): data folders)\n"
+    "  ls     mkdir raw    cd raw       data folders of the experiment\n"
+    "  !ls    !mkdir raw   %cd ~/data   folders on the disk\n"
     "  xmcd = (cp - cm) / (cp + cm)\n"
     "  w2 = Smooth(w1, 5); Display(w2)\n"
-    "  !ls    %cd ~/data    %timeit w1.mean()    w1?    Tab completes\n"
+    "  %timeit w1.mean()    w1?    Tab completes\n"
 )
 _STYLE = """
 QPlainTextEdit, QTextEdit {{ background-color: {plot_bg}; color: {text}; border: none;
     selection-background-color: {accent}; selection-color: white; }}
 .error {{ color: {danger}; }}
 .in-prompt {{ color: {accent}; }}
+.folder-prompt {{ color: {muted}; }}
 .in-prompt-number {{ font-weight: bold; }}
 .out-prompt {{ color: {danger}; }}
 .out-prompt-number {{ font-weight: bold; }}
@@ -101,53 +111,240 @@ def ipython_directory() -> Path:
 
 
 # ------------------------------------------------------------ shell commands
-def run_command(command, parent=None, *, text: str | None = None) -> tuple[int, str]:
+def run_command(command, parent=None, *, text: str | None = None, asks: _Asks | None = None) -> tuple[int, str]:
     """Run ``command`` (a line for the shell, or a list) and give its exit code
     and what it printed. It gets ``text`` to read and then the end, never the
     keyboard. While it takes longer than a moment, a window with Cancel is
-    open: Cancel ends it, and raises KeyboardInterrupt."""
-    pieces: list[bytes] = []
-    options: dict = {"start_new_session": True}
-    if sys.platform == "win32":
-        options = {"creationflags": subprocess.CREATE_NO_WINDOW}
-    environment = {**os.environ, "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb"}
-    environment.pop("MPLBACKEND", None)  # this console's, see _plots_here
-
-    def work(progress) -> int:
-        process = subprocess.Popen(
-            command, shell=isinstance(command, str), env=environment, **options,
-            stdin=subprocess.DEVNULL if text is None else subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
-        reader = threading.Thread(target=lambda: pieces.extend(iter(lambda: process.stdout.read1(65536), b"")), daemon=True)
-        reader.start()
-        if text is not None:
-            threading.Thread(target=_give, args=(process.stdin, text), daemon=True).start()
-        try:
-            while process.poll() is None:
-                progress(0, 0)
-                time.sleep(0.02)
-        except BaseException:
-            _end(process)
-            raise
-        finally:
-            reader.join(1.0)  # (a program it left behind may hold its output open)
-            if not reader.is_alive():
-                process.stdout.close()
-        return process.returncode
-
+    open: Cancel ends it, and raises KeyboardInterrupt. Before it deletes files
+    it asks (disk_deletion): NotDeleted when they stay, and the command ends.
+    ``asks``: the questions of the cell it stands in."""
     shown = command if isinstance(command, str) else " ".join(command)
+    script = shown if text is None else text
+    asks = asks or _Asks(parent)
+    asks.begin(script)
+    shell = "cmd" if disk_deletion.WINDOWS and text is None else "sh"
+    if ask_before_it_starts(script, shell, asks, guarded=not disk_deletion.WINDOWS):
+        return 0, asks.moved()
+    guard = disk_deletion.Guard() if disk_deletion.Guard.needed(script) else None
+    running = _Running(command, text, guard, asks.without_a_question)
     shown = shown if len(shown) <= 60 else f"{shown[:57]}…"
     dialog = WorkProgressDialog(f"Running {shown}", 0, parent)
     dialog.setWindowTitle("athina console")
+    ended = False
     try:
-        code = run_with_progress(work, dialog, lambda _done, _total: KeyboardInterrupt(f"cancelled: {shown}"))
+        while True:
+            result = run_with_progress(running.go_on, dialog, lambda _done, _total: KeyboardInterrupt(f"cancelled: {shown}"))
+            if not isinstance(result, disk_deletion.Deletion):
+                break
+            dialog.hide()
+            guard.answer(asks(result))
+        ended = True
+    except BaseException:
+        running.end()
+        raise
     finally:
         dialog.finish()
-        output = _decoded(b"".join(pieces))
-        if sys.exc_info()[0] is not None and output:
+        output = running.output() + asks.moved()
+        if guard is not None:
+            guard.close()
+        if not ended and output:
             print(output, end="")  # what it said until then
-    return code, output
+    return result, output
+
+
+class _Running:
+    """A command of the shell that runs beside athina, and what it writes.
+    ``guard`` (disk_deletion.Guard, or None) lets it ask before it deletes;
+    ``settled`` gives the answer where nobody has to be asked."""
+
+    def __init__(self, command, text: str | None, guard, settled) -> None:
+        self._environment = {**os.environ, "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb"}
+        self._environment.pop("MPLBACKEND", None)  # this console's, see _plots_here
+        if guard is not None:
+            self._environment.update(guard.environment)
+            if text is None:
+                command = guard.in_front(command) + command
+            else:
+                text = guard.in_front(command) + text
+        self._command, self._text, self._guard, self._settled = command, text, guard, settled
+        self._process: subprocess.Popen | None = None
+        self._reader: threading.Thread | None = None
+        self._pieces: list[bytes] = []
+
+    def go_on(self, progress) -> int | disk_deletion.Deletion:
+        """Until it has ended, which gives its exit code, or has a question."""
+        if self._process is None:
+            self._start()
+        while self._process.poll() is None:
+            progress(0, 0)
+            if self._guard is None:
+                time.sleep(0.02)
+                continue
+            asked = self._guard.question(0.02)
+            if asked is not None:
+                answer = self._settled(asked)
+                if not answer:
+                    return asked
+                self._guard.answer(answer)
+        return self._process.returncode
+
+    def _start(self) -> None:
+        options: dict = {"start_new_session": True}
+        if sys.platform == "win32":
+            options = {"creationflags": subprocess.CREATE_NO_WINDOW}
+        self._process = process = subprocess.Popen(
+            self._command, shell=isinstance(self._command, str), env=self._environment, **options,
+            stdin=subprocess.DEVNULL if self._text is None else subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        self._reader = threading.Thread(
+            target=lambda: self._pieces.extend(iter(lambda: process.stdout.read1(65536), b"")), daemon=True
+        )
+        self._reader.start()
+        if self._text is not None:
+            threading.Thread(target=_give, args=(process.stdin, self._text), daemon=True).start()
+
+    def end(self) -> None:
+        """End it, with all that it started."""
+        if self._process is not None:
+            _end(self._process, None if self._guard is None else self._guard.close)
+
+    def output(self) -> str:
+        if self._reader is not None:
+            self._reader.join(1.0)  # (a program it left behind may hold its output open)
+            if not self._reader.is_alive():
+                self._process.stdout.close()
+        said = _decoded(b"".join(self._pieces))
+        # (A shell's error message shows the line, which the functions stand in.)
+        return said if self._guard is None else said.replace(self._guard.functions, "")
+
+
+class _Asks:
+    """The questions before the commands of a cell delete files: nothing brings
+    them back."""
+
+    def __init__(self, parent) -> None:
+        self._parent = parent
+        self._number = 0  # of questions until now
+        self._always = ""  # the answer for all further ones, once it was given for all
+        self._run_all = False
+        self._moved: list[Path] = []
+        self._alone = True
+
+    def begin(self, script: str) -> None:
+        """The next command of the cell."""
+        self._moved = []
+        # Whether the command does nothing else.
+        self._alone = re.fullmatch(r"\s*@?\w+\s[^;&|\n()`]*", script.rstrip()) is not None
+
+    def may_run(self, lines: list[str]) -> bool:
+        """Of a command that cannot ask on its way."""
+        if not self._run_all:
+            self._number += 1
+            may, self._run_all = ask_to_run(lines, self._parent, again=self._number > 1)
+            return may
+        return True
+
+    def without_a_question(self, found: disk_deletion.Deletion) -> str:
+        """The answer where nobody has to be asked, else ""."""
+        if not found.paths:
+            return "delete"  # nothing of it is there, or it is a folder without -r: rm says so
+        refused = disk_deletion.refusal(found)
+        if refused:
+            raise disk_deletion.NotDeleted(self._ended(refused))
+        if not self._always or (self._always == "trash" and not found.trash):
+            return ""
+        return self._done(found, self._always)
+
+    def __call__(self, found: disk_deletion.Deletion) -> str:
+        """Ask, and move them to the Trash if that is the answer."""
+        self._number += 1
+        answer, for_all = ask_to_delete(found, self._parent, again=self._number > 1)
+        if not answer:
+            raise disk_deletion.NotDeleted(
+                "Nothing was deleted." if self._alone else self._ended(f"Not deleted: {disk_deletion.named(found.paths)}.")
+            )
+        if for_all:
+            self._always = answer
+        return self._done(found, answer)
+
+    def _done(self, found: disk_deletion.Deletion, answer: str) -> str:
+        if answer == "trash":
+            for path in found.paths:
+                if os.path.lexists(path) and QFile.moveToTrash(str(path))[0]:  # (one may be in another)
+                    self._moved.append(path)
+            stay = [path for path in found.paths if os.path.lexists(path)]
+            if stay:
+                raise disk_deletion.NotDeleted(
+                    self._ended(f"Could not be moved to the Trash, and still there: {disk_deletion.named(stay)}.")
+                )
+        return answer
+
+    def _ended(self, text: str) -> str:
+        return text if self._alone else f"{text} The command was ended there."
+
+    def moved(self) -> str:
+        """What to say of the Trash."""
+        return f"Moved to the Trash: {disk_deletion.named(self._moved)}\n" if self._moved else ""
+
+
+def ask_before_it_starts(script: str, shell: str, asks: _Asks, *, guarded: bool) -> bool:
+    """For what cannot ask on its way (disk_deletion.unseen). True: it is done
+    already, by the Trash. NotDeleted: it is not to run."""
+    found = disk_deletion.windows_deletion(script) if shell == "cmd" else None
+    if found is not None:
+        return bool(found.paths) and (asks.without_a_question(found) or asks(found)) == "trash"
+    lines = disk_deletion.unseen(script, shell=shell, guarded=guarded)
+    if lines and not asks.may_run(lines):
+        raise disk_deletion.NotDeleted("The command was not run.")
+    return False
+
+
+def ask_to_delete(found: disk_deletion.Deletion, parent, *, again: bool = False) -> tuple[str, bool]:
+    """The question: "delete", "trash" or "" (Cancel, and Esc). ``again``: the
+    cell asked before, so one answer can be for all that follow."""
+    box = QMessageBox(QMessageBox.Icon.Warning, "athina console", "Delete this from your disk for good?", parent=parent)
+    command = found.words[0] if len(found.words) == 1 else shlex.join(found.words)
+    box.setInformativeText(
+        f"{disk_deletion.described(found.paths)}\n\n"
+        f"The command: {command if len(command) <= 300 else command[:299] + '…'}\nUndo() does not bring files back."
+    )
+    same = _same_for_all(box, "The same for all other files of this cell") if again else None
+    cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+    trash = box.addButton("Move to Trash", QMessageBox.ButtonRole.AcceptRole) if found.trash else None
+    delete = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    clicked = box.clickedButton()
+    answer = "delete" if clicked is delete else "trash" if trash is not None and clicked is trash else ""
+    return answer, bool(answer) and same is not None and same.isChecked()
+
+
+def _same_for_all(box: QMessageBox, text: str) -> QCheckBox:
+    tick = QCheckBox(text)
+    box.setCheckBox(tick)
+    return tick
+
+
+def ask_to_run(lines: list[str], parent, *, again: bool = False) -> tuple[bool, bool]:
+    """The question where athina cannot tell which files a command deletes, and
+    whether the answer is for the others of the cell too (``again``)."""
+    box = QMessageBox(QMessageBox.Icon.Warning, "athina console", "Run a command that deletes files?", parent=parent)
+    shown = [line if len(line) <= 160 else f"{line[:159]}…" for line in lines[:6]]
+    if len(lines) > 6:
+        shown.append(f"and {len(lines) - 6} more lines")
+    box.setInformativeText(
+        "\n".join(shown) + "\n\nathina cannot tell before which files it deletes. Undo() does not bring them back."
+    )
+    same = _same_for_all(box, "Run all others of this cell too") if again else None
+    cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+    run = box.addButton("Run", QMessageBox.ButtonRole.DestructiveRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    may = box.clickedButton() is run
+    return may, may and same is not None and same.isChecked()
 
 
 def _decoded(output: bytes) -> str:
@@ -166,8 +363,9 @@ def _give(stream, text: str) -> None:
         stream.close()
 
 
-def _end(process: subprocess.Popen) -> None:
-    """End a command with all that it started."""
+def _end(process: subprocess.Popen, once_told=None) -> None:
+    """End a command with all that it started. ``once_told`` is called when it
+    knows, before it is waited for."""
     if sys.platform == "win32":
         subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(process.pid)], check=False,
@@ -177,6 +375,8 @@ def _end(process: subprocess.Popen) -> None:
     for how in (signal.SIGTERM, signal.SIGKILL):
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, how)
+        if once_told is not None:
+            once_told()
         with suppress(subprocess.TimeoutExpired):
             process.wait(1.0)
             return
@@ -215,10 +415,11 @@ class WaveNames(dict):
 
 
 class _Automagic(AutoMagicChecker):
-    """``mkdir raw`` without the % is taken for ``%mkdir raw``, but a dataset's
-    name never for a command, and those that write over or remove files need
-    their % or !: ``cp - cm`` copied a file where athina's users subtract two
-    images. (``every``: those too, as an existing notebook has them.)"""
+    """IPython takes ``timeit x`` without the % for ``%timeit x``, but a
+    dataset's name never for a command, and those about the disk need their %
+    or !: ``mkdir raw`` is about the experiment (folder_commands), and ``cp - cm``
+    copied a file where athina's users subtract two images. (``every``: those
+    too, as an existing notebook has them.)"""
 
     def __init__(self, console, *, every: bool = False, **settings) -> None:
         super().__init__(**settings)
@@ -235,7 +436,10 @@ class _Automagic(AutoMagicChecker):
 
 
 _DATA_FOLDERS = {"cd", "ls", "pwd"}
-_WITH_PERCENT = {"cp", "mv", "rm", "rmdir", "cat", "ln", "ldir", "system", "sx", "sc", "run", "load", "save", "edit"}
+_WITH_PERCENT = {
+    *folder_commands.COMMANDS, "cat", "less", "more", "man", "ln", "ldir", "lf", "lk", "lx",
+    "system", "sx", "sc", "run", "load", "save", "edit",
+}
 
 
 def know_the_waves(shell, console, variables: dict | None = None) -> None:
@@ -263,6 +467,7 @@ class OnWaves:
     _on_one_line: list[bool] = []  # whether another statement follows on its line
     _plots_chosen = False
     _timed = False  # a cell with %%time
+    _asks: _Asks | None = None  # the questions of this cell, before files are deleted
 
     # ................................................ athina's process stays
     def init_ipython_dir(self, _ipython_dir) -> None:
@@ -282,20 +487,50 @@ class OnWaves:
         """Work on the names of ``console``."""
         self.console = console
         know_the_waves(self, console)
+        self.input_transformers_cleanup.extend([_PASTED, self._folder_commands])
+        console.folder_commands.prompt_tells = True
         self.user_ns_hidden.update({name: dict.get(console.locals, name) for name in console.command_names()})
         for name in ("bash", "sh", "zsh"):
             self.register_magic_function(self._script(name), "cell", name)
+        scripts = self.magics_manager.registry.get("ScriptMagics")
+        if scripts is not None:  # %%script bash, and %%cmd on Windows
+            self._own_script = scripts.shebang
+
+            @functools.wraps(scripts.shebang)
+            def script(line, cell):
+                return self._any_script(line, cell)
+
+            scripts.shebang = script
+            self.register_magic_function(script, "cell", "script")
+
+    def _folder_commands(self, lines: list[str]) -> list[str]:
+        """``mkdir raw``, ``cd raw`` ... in a cell: about the experiment."""
+        if self.console is None:
+            return lines
+        return folder_commands.translated("".join(lines), self.console.is_taken).splitlines(keepends=True)
 
     def suggest(self, before: str) -> tuple[int, list[str]]:
         """What Tab can complete before the cursor: IPython's own suggestions
         (names, % commands, files in quotes), data in the quotes of W("…") and
         cd("…"), and after ! programs and files."""
         line = before.rpartition("\n")[2]
+        if self.console is None:
+            return len(before), []
+        line = console_suggestions.last_of(line)
         others = len(before) - len(line)
-        found = console_suggestions.data_path(self.console, line) or console_suggestions.shell(line)
+        found = (
+            console_suggestions.data_path(self.console, line)
+            or console_suggestions.folder_command(self.console, line)
+            or console_suggestions.shell(line)
+        )
         if found is None:
-            typed, names = self.complete(None, line, len(line))
+            # (IPython takes cp - np.me for its command cp, with files after it.)
+            first = re.match(r"\s*([^\W\d]\w*)\s", line)
+            is_name = first and (first[1] in folder_commands.COMMANDS or self.console.is_taken(first[1]))
+            whole = f"_={line.lstrip()}" if is_name else line
+            typed, names = self.complete(None, whole, len(whole))
             start = len(line) - len(typed)
+            names = [*console_suggestions.folder_command_names(self.console, line), *names]
             if names and all(name.startswith(".") for name in names) and typed.startswith("."):
                 start, names = start + 1, [name[1:] for name in names]  # w1.me: mean, not .mean
             plain = [name for name in names if not name.startswith("%")]
@@ -370,6 +605,7 @@ class OnWaves:
     def _as_command(self, cell: str):
         """One cell, one command of athina's console: one step for Undo."""
         self._inside = True
+        self._asks = _Asks(self.window)
         self._timed = _is_timed(cell)
         here = "" not in sys.path
         if here:
@@ -385,6 +621,7 @@ class OnWaves:
                 with suppress(ValueError):
                     sys.path.remove("")
             self._inside = self._timed = False
+            self._asks = None  # "the same for all" is for this cell
             self._forget_large_results()
 
     def _forget_large_results(self) -> None:
@@ -435,7 +672,7 @@ class OnWaves:
     def _output(self, command, text: str | None = None) -> tuple[int, str]:
         if isinstance(command, str) and command.rstrip().endswith("&"):
             raise OSError("A command cannot run in the background here: leave out the &.")
-        return run_command(command, self.window, text=text)
+        return run_command(command, self.window, text=text, asks=self._asks)
 
     def _script(self, name: str):
         def run(line: str, cell: str) -> None:
@@ -446,7 +683,20 @@ class OnWaves:
         run.__doc__ = f"Run the cell with {name}."
         return run
 
+    def _any_script(self, line: str, cell: str):
+        """IPython's %%script, which asks too before a shell deletes files."""
+        shell = disk_deletion.shell_of(line)
+        if shell is not None:
+            asks = self._asks or _Asks(self.window)
+            asks.begin(cell)
+            if ask_before_it_starts(cell, shell, asks, guarded=False):
+                print(asks.moved(), end="")
+                return None
+        return self._own_script(line, cell)
+
     def hint(self, before: str) -> tuple[str, str] | None:
+        if self.console is None:
+            return None
         return console_hints.python(self.console, before, magic=self._magic_text)
 
     def _magic_text(self, name: str, is_cell: bool) -> str | None:
@@ -625,6 +875,11 @@ class IPythonPane(QtInProcessRichJupyterWidget):
         self.custom_interrupt = self.custom_restart = True
         self.custom_interrupt_requested.connect(self._interrupt)
         self._shown_colors = None
+        self._shown_folder = ""
+        with suppress(AttributeError):  # by this it knows a line that is typed, to color it, and to copy it without the prompt
+            self._highlighter._ipy_prompt_re = re.compile(
+                rf"^({re.escape(self.other_output_prefix)})?((?:root\b.*? )?[ \t]*In \[\d+\]: |[ \t]*\ \ \ \.\.\.+: )"
+            )
         self.font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         settings = Config()
         settings.HistoryManager.hist_file = (
@@ -663,7 +918,7 @@ class IPythonPane(QtInProcessRichJupyterWidget):
         self._shown_colors = colors
         self.set_default_style("linux" if is_dark() else "lightbg")
         self.style_sheet = _STYLE.format(
-            plot_bg=colors.plot_bg, text=colors.text, accent=colors.accent, danger=colors.danger
+            plot_bg=colors.plot_bg, text=colors.text, accent=colors.accent, danger=colors.danger, muted=colors.muted
         )
         with suppress(Exception):  # (the names differ between versions)
             self.shell.colors = "linux" if is_dark() else "lightbg"
@@ -677,6 +932,27 @@ class IPythonPane(QtInProcessRichJupyterWidget):
         if event.type() in _LEAVES_THE_LINE and hasattr(self, "tab"):
             self.tab.end()  # (the list stayed on the screen, also when the console was closed)
         return super().eventFilter(watched, event)
+
+    # .............................................................. prompt
+    def _make_in_prompt(self, number, *args, **kwargs) -> str:
+        """``root:raw In [3]:``, with the data folder one is in."""
+        prompt = super()._make_in_prompt(number, *args, **kwargs)
+        console = getattr(getattr(self, "shell", None), "console", None)
+        if console is None:
+            return prompt
+        self._shown_folder = where = console.folder_commands.text()
+        where = where if len(where) <= FOLDER_LETTERS else f"root:…{where[6 - FOLDER_LETTERS :]}"
+        return f'<span class="folder-prompt">{html_text(where)}</span> {prompt}'
+
+    def follow_folder(self) -> None:
+        """The data folder was changed elsewhere: in the Data Browser, or in
+        the Igor mode."""
+        last = self._previous_prompt_obj
+        if last is None or self._executing or "\n" in self.input_buffer or self.shell.console is None:
+            return  # (the next prompt tells)
+        if self._shown_folder != self.shell.console.folder_commands.text():
+            self._update_prompt(last.number)
+            self._control.document().clearUndoRedoStacks()  # Undo is for what is typed, not for this
 
     def hint(self) -> tuple[str, str] | None:
         """What the command being typed takes and does (console_hints)."""
@@ -754,6 +1030,8 @@ class _Stop:
             shell.history_manager.end_session()
         with suppress(Exception):
             shell.history_manager.save_thread.stop()
+        with suppress(Exception):
+            shell.history_manager.db.close()  # (IPython 8 leaves it open)
         # Python's end kept every closed console for these, with all its arrays.
         for ends in (
             lambda: shell.atexit_operations, lambda: shell.history_manager.save_thread.stop,
@@ -778,8 +1056,12 @@ class _Stop:
                 sys.__dict__.pop(name, None)
         with suppress(Exception):
             _let_tasks_end(manager.kernel.iopub_thread.io_loop.asyncio_loop)
+        socket = manager.kernel._underlying_iopub_socket
         with suppress(Exception):
             manager.shutdown_kernel()
+        with suppress(Exception):  # (left open, Python tells of it some time later, in the middle of something else)
+            if "context" in socket._trait_values:
+                socket.context.destroy(linger=0)
 
 
 def _let_go(stream) -> None:

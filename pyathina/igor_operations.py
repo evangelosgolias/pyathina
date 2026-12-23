@@ -371,7 +371,7 @@ def op_rename(runtime, cursor, name) -> None:
             raise IgorError(f"Rename: '{new_name}' already exists")
         runtime.check_wave_name(item.parent_id, new_name)
         old = item.name
-        runtime.session.rename(item, new_name)
+        runtime.console.rename(item, new_name)
         runtime.console._transaction.append(("rename", item.item_id, old))
         return
     if kind[0] == "var":
@@ -404,7 +404,7 @@ def op_movewave(runtime, cursor, name) -> None:
     if folder != item.parent_id:
         experiment.move_item(item.item_id, folder)
     if new_name != item.name:
-        runtime.session.rename(item, new_name)  # tells the backup's windows too
+        runtime.console.rename(item, new_name)  # tells the backup's windows too
     runtime.console._transaction.append(("move", item.item_id, old_parent, old_name))
     runtime.session._notify_changed(item)
 
@@ -3300,11 +3300,7 @@ def op_killdatafolder(runtime, cursor, name) -> None:
     else:
         killed = [folder]
     for folder_id in killed:
-        current = experiment.current_folder_id
-        folders, removed_items = experiment.remove_folder(folder_id)
-        runtime.console._transaction.append(("folder_remove", folders, removed_items, current))
-        for item in removed_items:
-            runtime.session._notify_changed(item)  # its windows close, as after KillWaves
+        runtime.console.remove_folder(folder_id)
     dict.__setitem__(runtime.variables, "V_flag", 0.0)
     runtime.session._notify_changed(None)
 

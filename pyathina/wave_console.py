@@ -34,12 +34,14 @@ from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 from threading import get_ident
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
-from pyathina.experiment import USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem, dataset_nbytes
+from pyathina.experiment import ROOT_FOLDER_ID, USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem, dataset_nbytes
+from pyathina.folder_commands import CALL, FolderCommandError, FolderCommands, translated
 from pyathina.formatting import composed
 from pyathina.image_operations import (
     apply_image_filter,
@@ -961,6 +963,8 @@ class WaveConsole(code.InteractiveConsole):
         self.session = session
         self.mode = "python"
         self._igor = None  # IgorRuntime, made when first needed
+        self.folder_commands = FolderCommands(self)  # cd raw, mkdir test1 ...
+        self._short_words: dict[str, object] = {}  # ls, cd and pwd as functions
         self._cache: dict[str, Wave] = {}
         self._read_from: dict[str, xr.DataArray] = {}  # what those of _cache are copies of
         self._accessed: list[str] = []
@@ -974,6 +978,8 @@ class WaveConsole(code.InteractiveConsole):
         self._known: dict[str, object] = {}
         self._generation: dict[str, int] = {}
         self._command_text = ""
+        self._typed: str | None = None  # what runs now, as it was typed
+        self._typed_lines: list[str] = []
         # By folder, dataset (item id) and name: what else it is called here.
         self._short_names: dict[tuple[str, str, str], str] = {}
         self._helpers: dict[str, Callable] = {}
@@ -987,6 +993,83 @@ class WaveConsole(code.InteractiveConsole):
         self._extra = dict(extra or {})
         self.install_names()
         self.set_mode(mode)
+
+    def is_taken(self, name: str) -> bool:
+        """Whether a dataset or a variable of the user's has this name. (ls, cd
+        and pwd are functions of the console's own.)"""
+        value = dict.get(self.locals, name, _NOT_FOUND)
+        if value is _NOT_FOUND:
+            return self.find_wave(name) is not None
+        return not self.is_own_word(name, value)
+
+    def is_own_word(self, name: str, value) -> bool:
+        """Whether ``value`` is ls, cd or pwd as the console made it."""
+        return self._short_words.get(name, _NOT_FOUND) is value
+
+    def store_changes(self, item_ids: Iterable[str]) -> None:
+        """Store what this command has changed in place until now (``w1[0] = 0``)
+        of these datasets; it goes on with the same waves."""
+        waves = self._cache
+        self._cache = {item_id: waves[item_id] for item_id in item_ids if item_id in waves}
+        try:
+            self._commit_changed_waves()
+        finally:
+            self._cache = waves
+
+    def rename(self, item: ExperimentItem, name: str) -> None:
+        """Give a dataset another name. The mark of a saved profile takes it
+        too, in its attributes: the wave that this command goes on with gets
+        them (it brought the old mark back as it was stored)."""
+        held = self._cache.get(item.item_id) if self._running else None
+        if held is not None:
+            self.store_changes([item.item_id])
+        self.session.rename(item, name)
+        if held is not None:
+            now = item.full_stack.data_array if item.full_stack is not None else item.profile
+            held._da.attrs = deepcopy(dict(now.attrs))
+            held.name = item.name
+
+    def put_folder(self, folder_id: str, parent_id: str, name: str) -> str:
+        """Move a data folder and name it, in one step. The name it has now:
+        with a number, when another one is called so there."""
+        around = self.experiment.get_folder(parent_id)
+        while around is not None:
+            if around.folder_id == folder_id:
+                raise ValueError(f"{around.name} cannot go into itself.")
+            around = self.experiment.get_folder(around.parent_id) if around.parent_id is not None else None
+        free = self._free_folder_name(name, parent_id, folder_id)
+        # (By another name on the way, which neither place has.)
+        self.experiment.rename_folder(folder_id, uuid4().hex)
+        self.experiment.move_folder(folder_id, parent_id)
+        self.experiment.rename_folder(folder_id, free)
+        return free
+
+    def _free_folder_name(self, name: str, parent_id: str, but_for: str = "") -> str:
+        used = {one.name.casefold() for one in self.experiment.folders(parent_id) if one.folder_id != but_for}
+        free, number = name, 0
+        while free.casefold() in used:
+            free, number = f"{name}_{number}", number + 1
+        return free
+
+    def remove_folder(self, folder_id: str) -> None:
+        """Remove a data folder with all that is in it, for Undo() to bring
+        back. ValueError when a dataset in it has to stay (it is being drift
+        corrected; the menus refuse such a folder too)."""
+        refused = self.session.removal_refused
+        for item_id in self.experiment.descendant_item_ids(folder_id) if refused is not None else ():
+            item = self.experiment.get(item_id)
+            said = refused(item) if item is not None else None
+            if said:
+                raise ValueError(said)
+        current = self.experiment.current_folder_id
+        folders, removed = self.experiment.remove_folder(folder_id)
+        # Where one was, if that went with it: Undo() goes back there.
+        was_in = current if any(folder.folder_id == current for folder in folders) else None
+        self._transaction.append(("folder_remove", folders, removed, was_in))
+        for item in removed:
+            self._cache.pop(item.item_id, None)
+            self.session._notify_changed(item)  # its windows close, as after KillWaves
+        self.session._notify_changed(None)
 
     def install_names(self) -> None:
         """The commands and what else is there from the start."""
@@ -1033,7 +1116,15 @@ class WaveConsole(code.InteractiveConsole):
             with self._command():
                 self.igor.execute_line(line)
             return False
-        return super().push(line, *args, **kwargs)
+        # Folder commands as calls, also in a block, whose lines come one by one.
+        before = "\n".join(self.buffer).split("\n") if self.buffer else []
+        self._typed_lines = [*(self._typed_lines if before else ()), line]
+        lines = translated("\n".join([*before, line]), self.is_taken).split("\n")
+        self._typed = "\n".join(self._typed_lines)
+        try:
+            return super().push("\n".join(lines[len(before) :]), *args, **kwargs)
+        finally:
+            self._typed = None
 
     def run_igor_line(self, line: str) -> None:
         """Run one Igor command line, whatever the console's mode (the
@@ -1077,7 +1168,7 @@ class WaveConsole(code.InteractiveConsole):
 
     def runsource(self, source, filename="<console>", symbol="single"):
         # History and provenance keep the line as typed.
-        self._command_text = source
+        self._command_text = self._typed or source
         return super().runsource(source, filename, symbol)
 
     def runcode(self, compiled) -> None:
@@ -1094,10 +1185,18 @@ class WaveConsole(code.InteractiveConsole):
     # it. Python gives it to the program's handler of unexpected errors where
     # there is one: athina's opened "Unexpected error" for every typing error.
     def showtraceback(self) -> None:
+        error = sys.exc_info()[1]
+        if isinstance(error, FolderCommandError):  # "cd: there is no data folder raw."
+            self.write(f"{error}\n")
+            return
         with _printed_errors():
             super().showtraceback()
 
     def showsyntaxerror(self, *args, **kwargs) -> None:
+        error, typed = sys.exc_info()[1], "\n".join(self._typed_lines).split("\n")
+        if isinstance(error, SyntaxError) and CALL in (error.text or "") and 0 < (error.lineno or 0) <= len(typed):
+            # The line as it was typed; the place in it is of the call.
+            error.text, error.offset, error.end_offset = typed[error.lineno - 1], None, None
         with _printed_errors():
             super().showsyntaxerror(*args, **kwargs)
 
@@ -1598,7 +1697,7 @@ class WaveConsole(code.InteractiveConsole):
             """Rename(w, "new name")"""
             item = console._item_of(wave)
             old = item.name
-            console.session.rename(item, str(name))
+            console.rename(item, str(name))
             console._transaction.append(("rename", item.item_id, old))
 
         def Display(*waves, **options):
@@ -1651,8 +1750,7 @@ class WaveConsole(code.InteractiveConsole):
         def SetDataFolder(path):
             """SetDataFolder("root:sub") / cd sub / cd ..: change the current folder."""
             folder = console.resolve_folder(path)
-            console.experiment.set_current_folder(folder.folder_id)
-            console.session._notify_changed(None)
+            console.folder_commands.go_to(folder)
             print(console.experiment.folder_path(folder.folder_id))
 
         def GetDataFolder():
@@ -1762,7 +1860,14 @@ class WaveConsole(code.InteractiveConsole):
         for short, function in (("cd", self._helpers["setdatafolder"]), ("ls", WaveList), ("pwd", GetDataFolder)):
             self._helpers[short] = function
             self._helper_names.add(short)
-            dict.__setitem__(self.locals, short, function if short == "cd" else _Told(function))
+            self._short_words[short] = function if short == "cd" else _Told(function)
+            dict.__setitem__(self.locals, short, self._short_words[short])
+
+        def run_folder_command(line):
+            """cd raw, mkdir test1 and the like, as folder_commands.translated writes them."""
+            return console.folder_commands(line, sys._getframe(1))
+
+        dict.__setitem__(self.locals, CALL, run_folder_command)
 
         # Python's help() and input() read the terminal athina was started
         # from: the console froze until something was typed there.
@@ -1789,6 +1894,7 @@ class WaveConsole(code.InteractiveConsole):
     def _undo(self, transaction: list[tuple]) -> None:
         session = self.session
         kept: list[str] = []  # changed by a menu or window since: left alone
+        left: list[tuple] = []  # what could not be put back
         changed = {entry[1] for entry in transaction if entry[0] == "replace"}
         # Notes typed since the line, which stay: looked at before a Note of
         # the line itself is taken back.
@@ -1864,30 +1970,73 @@ class WaveConsole(code.InteractiveConsole):
                 if self.experiment.get(entry[1]) is not None:
                     session.remove(entry[1])
             elif kind == "remove":
-                back(session.restore(entry[1]))
-            elif kind == "rename":
-                _, item_id, old = entry
-                if self.experiment.get(item_id) is not None:
-                    session.rename(item_id, old)
-            elif kind == "move":
-                _, item_id, parent_id, old = entry
-                item = self.experiment.get(item_id)
-                if item is not None:
-                    # MoveWave within its folder only renamed it (move_item
-                    # refuses a dataset with a backup).
-                    if parent_id != item.parent_id and self.experiment.get_folder(parent_id) is not None:
-                        self.experiment.move_item(item_id, parent_id)
-                    session.rename(item_id, old)
+                old, parent_id = entry[1].name, entry[1].parent_id
+                item = session.restore(entry[1])
+                back(item)
+                if item.name != old:
+                    print(f"{old} is called {item.name}: there is another {old} by now.")
+                if item.parent_id != parent_id:
+                    print(f"{item.name} is in root: the folder it was in is gone.")
+            elif kind in ("rename", "move"):
+                item, old = self.experiment.get(entry[1]), entry[-1]
+                if item is None:
+                    continue
+                # MoveWave within its folder only renamed it (move_item
+                # refuses a dataset with a backup).
+                parent_id = entry[2] if kind == "move" else item.parent_id
+                was = item.name, item.parent_id
+                gone = self.experiment.get_folder(parent_id) is None
+                why = "the folder it was in is gone"
+                try:
+                    if parent_id != item.parent_id and not gone:
+                        self.experiment.move_item(item.item_id, parent_id)
+                    session.rename(item.item_id, old)
+                except ValueError as error:  # another one is called so by now, or it has a backup since
+                    why = str(error).rstrip(".")
+                    session.renamed.add(item.item_id)
+                    session._notify_changed(item)
+                if item.parent_id != parent_id:
+                    print(f"{item.name} stays in {self.folder_commands.text(self.experiment.get_folder(item.parent_id))}: {why}.")
+                elif item.name != old:
+                    if any(one.name.casefold() == old.casefold() for one in self.experiment.items(parent_id)):
+                        why = f"there is another {old} by now"
+                    print(f"{old} is called {item.name}: {why}.")
+                if (item.name, item.parent_id) == was != (old, parent_id):
+                    left.append(entry)
             elif kind == "folder_add":
-                folder_id = entry[1]
-                if (
-                    self.experiment.get_folder(folder_id) is not None
-                    and not self.experiment.folder_has_contents(folder_id)
-                ):
-                    self.experiment.remove_folder(folder_id)
+                folder = self.experiment.get_folder(entry[1])
+                if folder is not None and self.experiment.folder_has_contents(folder.folder_id):
+                    print(f"The data folder {folder.name} stays: there is something in it by now.")
+                    left.append(entry)
+                elif folder is not None:
+                    self.experiment.remove_folder(folder.folder_id)
+                    session._notify_changed(None)
+            elif kind == "folder_move":
+                _, folder_id, parent_id, old = entry
+                folder = self.experiment.get_folder(folder_id)
+                if folder is not None:
+                    try:
+                        if self.experiment.get_folder(parent_id) is None:
+                            raise ValueError("the folder it was in is gone")
+                        name = self.put_folder(folder_id, parent_id, old)
+                    except ValueError as error:  # or its place is in itself by now
+                        print(f"The data folder {folder.name} stays where it is: {str(error).rstrip('.')}.")
+                        left.append(entry)
+                        continue
+                    if name != old:
+                        print(f"The data folder {old} is called {name}: there is another {old} by now.")
                     session._notify_changed(None)
             elif kind == "folder_remove":
                 _, folders, items, current = entry
+                ids = {folder.folder_id for folder in folders}
+                for folder in folders:
+                    if folder.parent_id in ids:
+                        continue  # below the one that was removed
+                    if self.experiment.get_folder(folder.parent_id) is None:
+                        folder.parent_id = ROOT_FOLDER_ID
+                    old, folder.name = folder.name, self._free_folder_name(folder.name, folder.parent_id)
+                    if folder.name != old:
+                        print(f"The data folder {old} is called {folder.name}: there is another {old} by now.")
                 # The last one removed first, so that each finds its place.
                 for folder in reversed(folders):
                     self.experiment.insert_folder(folder)
@@ -1895,15 +2044,16 @@ class WaveConsole(code.InteractiveConsole):
                     if self.experiment.get(removed.item_id) is None:
                         self.experiment.insert_item(removed)
                         back(removed)
-                if self.experiment.get_folder(current) is not None:
+                if current is not None and self.experiment.get_folder(current) is not None:
                     self.experiment.set_current_folder(current)
                 session._notify_changed(None)
         for name in kept:
             print(f"{name} was changed since; not undone.")
         checked = ("replace", "add", "note", "folder_note")  # may be left
-        if not kept or len(kept) < len({entry[1] for entry in transaction if entry[0] in checked}) or any(
+        transaction = [entry for entry in transaction if not any(entry is one for one in left)]
+        if transaction and (not kept or len(kept) < len({entry[1] for entry in transaction if entry[0] in checked}) or any(
             entry[0] not in checked for entry in transaction
-        ):
+        )):
             print(f"Undid: {self._describe(transaction)}")
 
     def _describe(self, transaction: list[tuple]) -> str:

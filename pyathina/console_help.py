@@ -12,6 +12,8 @@ import html as _html
 import re
 from dataclasses import dataclass
 
+from pyathina import folder_commands
+
 MODES = ("python", "igor")
 TITLES = {"python": "Python", "igor": "Igor Pro emulation"}
 
@@ -433,9 +435,20 @@ _PYTHON_SECTIONS = (
         runnable=True,
     ),
     Section(
+        "Data folders, as in a shell",
+        "On the experiment: names or paths (raw, .., raw/w1, root:raw), a name with "
+        "a space in quotes, * for many. Undo() takes back what they change. A line "
+        "that is Python stays Python: cp - cm. For the disk, in IPython, ! goes in "
+        "front: !ls, !mkdir raw; to go to a folder there: %cd ~/data.",
+        entries=tuple(
+            Entry(name, syntax, text[:1].lower() + text[1:].partition(" On the disk:")[0].rstrip("."), insert=f"{name} ")
+            for name, (syntax, text) in folder_commands.COMMANDS.items()
+        ),
+    ),
+    Section(
         "IPython",
-        "Where IPython is installed (pip install \"pyathina[ipython]\"). % and ! "
-        "are about the disk; ls(), cd(\"raw\") and pwd() are about data folders.",
+        "Where IPython is installed (pip install \"pyathina[ipython]\"). ! and % "
+        "are about the disk. A command that deletes files there asks first.",
         rules=(
             Rule("!mkdir results", "a command of the shell"),
             Rule("files = !ls *.h5", "what it prints, as a list"),

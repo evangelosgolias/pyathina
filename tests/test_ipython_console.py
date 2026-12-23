@@ -85,7 +85,7 @@ class _Console(unittest.TestCase):
         self.pane.execute(cell)
         self.until(lambda: self.text().rstrip().endswith("]:") and not self.pane._executing and self.pane.shell.execution_count > number)
         lines = self.text()[before:].replace("\u2029", "\n").split("\n")[len(cell.rstrip().split("\n")) - 1 :]
-        return "\n".join(line for line in lines[1:] if not line.startswith("In [")).strip()
+        return "\n".join(line for line in lines[1:] if not re.match(r"root\S* In \[", line)).strip()
 
     def names(self) -> list[str]:
         return [item.name for item in self.experiment.items()]
@@ -258,7 +258,7 @@ class CellsTests(_Console):
 class ShellCommandsTests(_Console):
     def test_folders_and_files(self) -> None:
         self.run_cell("!mkdir raw")
-        self.run_cell("mkdir second")  # as in IPython, without the %
+        self.run_cell("%mkdir second")
         self.assertEqual(self.run_cell("!ls"), "raw\nsecond")
         self.assertEqual(self.run_cell("files = !ls\nfiles"), "Out[4]: ['raw', 'second']")
         self.run_cell("%cd raw")
