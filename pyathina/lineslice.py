@@ -793,6 +793,12 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self._measurement_scale = value / raw_distance
         self.refresh_distance_measurement()
 
+    def reset_measurement_scale(self) -> None:
+        if self._measurement_scale != 1.0:
+            self._measurement_scale = 1.0
+            if self.distance_measurement_active():
+                self.refresh_distance_measurement()  # the report still had it
+
     def refresh_distance_measurement(self) -> None:
         points = self._distance_measurement.points()
         self.distance_measurement_changed.emit(points[0], points[1])
@@ -808,10 +814,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
     def set_slice(self, distance_axis, z_axis, slice_image, stack_name, line_points, profile_width, x_label="distance", y_label="z", width_text=None, source_name=None, analysis_metadata=None) -> None:
         if scale_basis(analysis_metadata, x_label, y_label) != scale_basis(
             self._analysis_metadata, self._x_label, self._y_label
-        ) and self._measurement_scale != 1.0:
-            self._measurement_scale = 1.0  # Set scale… was for another stack
-            if self.distance_measurement_active():
-                self.refresh_distance_measurement()  # the report still had it
+        ):
+            self.reset_measurement_scale()  # Set scale… was for another stack
         self._distance = np.asarray(distance_axis, dtype=np.float64)
         self._z_values = np.asarray(z_axis, dtype=np.float64)
         self._slice_image = np.asarray(slice_image, dtype=np.float64)
@@ -901,6 +905,13 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             y_units=y_unit,
             rect=getattr(self, "_image_rect", None),
         )
+
+    def set_current_layer(self, index: int) -> None:
+        """Mark the row of layer ``index`` where it is drawn: also in a plane
+        profile kept by athina 1.51 or older, whose rows stood at values that
+        turn back."""
+        if 0 <= index < self._z_values.size:
+            self.set_current_value(self._z_values[index], index)
 
     def set_current_value(self, value: float, index: int | None = None) -> None:
         """The line at the layer shown, on its row: that of layer ``index``

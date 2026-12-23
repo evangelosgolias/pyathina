@@ -1322,7 +1322,16 @@ class IgorRuntime:
                 raise IgorError("missing parameter")
             values.append(_lent(self.eval(arg, ctx)))
         try:
-            result = target(*values)
+            try:
+                result = target(*values)
+            except ValueError as error:
+                # Some of scikit-image take only values they could write to,
+                # and a function may work in place on np.asarray(w): these
+                # get a copy.
+                copies = [_copy_of_lent(value) for value in values]
+                if "read-only" not in str(error) or all(copy is value for copy, value in zip(copies, values)):
+                    raise
+                result = target(*copies)
         except IgorError:
             raise
         except Exception as error:  # an athina helper or Python function failed
@@ -2215,6 +2224,15 @@ def _lent(value):
     values = value.values.view()
     values.flags.writeable = False
     return Wave(value.xr.copy(deep=False, data=values), name=value.name, item_id=value.item_id)
+
+
+def _copy_of_lent(value):
+    """A copy of read-only values, which a function may write to."""
+    from pyathina.wave_console import Wave
+
+    if isinstance(value, Wave) and not value.values.flags.writeable:
+        return Wave(value.xr.copy(deep=True), name=value.name, item_id=value.item_id)
+    return value.copy() if isinstance(value, np.ndarray) and not value.flags.writeable else value
 
 
 def _is_variable(value) -> bool:

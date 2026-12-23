@@ -15,6 +15,7 @@ from pyathina.drawing import rescaled_drawing, rescaled_geometry
 from pyathina.experiment import DRAWING_KEY_KINDS, ExperimentItem, keep_drawing_keys
 from pyathina.image_frame import reversed_axes
 from pyathina.image_operations import append_operation_name
+from pyathina.lineprofile import scale_still_holds
 from pyathina.measurement_marks import mark_units
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import DatasetScalingDialog
@@ -176,6 +177,13 @@ class ScalingMixin:
             moved = rescaled_geometry({"points": window._line_points}, old_xy, new_xy)
             if moved is not None and window._line_points is not None:
                 window._line_points = tuple(tuple(point) for point in moved["points"])
+        if not all(scale_still_holds(new, old) for new, old in zip(new_xy, old_xy)):
+            # Measure's Scale was set on the distances of before.
+            for window in of_image(self.line_profile_window):
+                if window._scale_kind is not None:
+                    window.reset_scale()
+            for window in of_image(self.line_slice_window):
+                window.reset_measurement_scale()
 
     def _forget_drawing_undo(self, item_id: str) -> None:
         """The pixels or layers of an image moved: no drawing undo step of

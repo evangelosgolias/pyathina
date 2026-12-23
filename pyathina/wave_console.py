@@ -100,11 +100,9 @@ def _index(key, shape: tuple[int, ...]):
     points where it is 1, as the comparison itself does."""
     given = key if isinstance(key, tuple) else (key,)
     entries = _unwrap(given)
-    arrays = [place for place, entry in enumerate(entries) if np.ndim(entry) > 0]
     entries = [
         _stored_mask(entries, place, shape, stored=getattr(given[place], "item_id", None) is not None)
-        if [place] == arrays else _point_numbers(entry)
-        for place, entry in enumerate(entries)
+        for place in range(len(entries))
     ]
     return tuple(entries) if isinstance(key, tuple) else entries[0]
 
@@ -116,10 +114,12 @@ def _point_numbers(values):
 
 
 def _stored_mask(entries: tuple, place: int, shape: tuple[int, ...], *, stored: bool):
-    """The one array of an index: a mask when it is made of 1 and 0 and as
-    long as the axis it stands for, or has rows and columns itself. (As point
+    """An array of an index: a mask when it is made of 1 and 0 and as long
+    as the axis it stands for, or has rows and columns itself. (As point
     numbers they were layers 0 and 1: stack[mask] = 0 cleared those two.)
-    Worked out on the spot, 1 and 0 can also be the order of two points."""
+    np.ix_ of stored masks gives numpy such rows and columns, which it
+    refuses: numbers they are not. Worked out on the spot, 1 and 0 can also
+    be the order of two points."""
     values = entries[place]
     if not isinstance(values, np.ndarray) or values.dtype.kind != "f" or not values.size:
         return _point_numbers(values)
@@ -127,13 +127,21 @@ def _stored_mask(entries: tuple, place: int, shape: tuple[int, ...], *, stored: 
     if values.ndim > 1 and len(shape) > 1:
         return values != 0 if zeros_and_ones else values  # numpy refuses the others
     if any(entry is Ellipsis for entry in entries[:place]):
-        axis = len(shape) - sum(entry is not None for entry in entries[place:])
+        axis = len(shape) - sum(map(_axes_taken, entries[place:]))
     else:
-        axis = sum(entry is not None for entry in entries[:place])
+        axis = sum(map(_axes_taken, entries[:place]))
     as_long = values.ndim == 1 and 0 <= axis < len(shape) and values.size == shape[axis]
     if zeros_and_ones and as_long and (stored or values.size > 2):
         return values != 0
     return _point_numbers(values)
+
+
+def _axes_taken(entry) -> int:
+    """How many axes an entry of an index stands for: a mask one for each of
+    its own."""
+    if entry is None:
+        return 0
+    return entry.ndim if isinstance(entry, np.ndarray) and entry.dtype == np.bool_ else 1
 
 
 def _numpy_index(key) -> bool:
@@ -170,6 +178,11 @@ def _layers_taken(data: xr.DataArray, key) -> list[int] | None:
     except (IndexError, TypeError, ValueError):
         return None
     return None if np.array_equal(taken, numbers) else taken.tolist()
+
+
+# xarray's own ways to take or order layers, by energy too: w.sel(z=slice(705, 710)).
+_SELECTIONS = {"isel", "sel", "sortby", "head", "tail", "thin", "drop_isel", "drop_sel", "dropna"}
+_LAYER_NUMBER = "pyathina_layer_number"
 
 
 def _same_axes_and_attributes(stored: xr.DataArray, changed: xr.DataArray) -> bool:
@@ -233,9 +246,16 @@ class Wave(NDArrayOperatorsMixin):
         self._da = data_array
         self.name = str(name)
         self.item_id = item_id
-        # A part taken with w[i]: the wave and the index. It shares the
-        # wave's values (not with a list of numbers for index, a copy).
-        self._part: tuple[Wave, Any] | None = None
+        # A part taken with w[i]: the wave, the index, and the wave's _values
+        # then. It shares the wave's values. With a list of numbers for index
+        # it is a copy, and None stands for the wave, which stayed in memory
+        # with every one.
+        self._part: tuple[Wave | None, Any, object] | None = None
+        # Another one when all the values are worked out anew (w += 1): the
+        # parts taken before keep those they have.
+        self._values = object()
+        # The line that read this wave is done: no change of it is kept.
+        self._done = False
         # And its layers: what each was in the wave, and how many that had.
         # What the metadata say of each layer (its start voltage, its drift)
         # follows when they are asked for or stored (_own); a copy of them
@@ -261,6 +281,8 @@ class Wave(NDArrayOperatorsMixin):
             if where is not True:
                 kwargs["where"] = where
             where = True
+        if out is not None and isinstance(out[0], Wave):
+            out[0]._follow()
         templates = [value for value in inputs if isinstance(value, Wave)]
         values = _unwrap(inputs)
         if method == "__call__" and "dtype" not in kwargs and (out is None or isinstance(out[0], Wave)):
@@ -313,28 +335,48 @@ class Wave(NDArrayOperatorsMixin):
             self._da.attrs = rearrange_layers(self._da.attrs, layers, n_images=count)
         return self._da
 
+    def _taken_from(self) -> "Wave | None":
+        """The wave whose values these are part of; None for values of their
+        own."""
+        wave, _key, values = self._part or (None, None, None)
+        return wave if wave is not None and wave._values is values else None
+
+    def _whole(self) -> "Wave":
+        """The wave whose values these are part of in the end, or itself."""
+        wave = self
+        while (whole := wave._taken_from()) is not None:
+            wave = whole
+        return wave
+
+    def _follow(self) -> None:
+        """A part taken before its wave became double (it had whole numbers)
+        or a copy (its values were read on demand) is one of the new values."""
+        wave = self._taken_from()
+        if wave is not None:
+            wave._follow()
+            if not np.may_share_memory(self._da.values, wave._da.values):
+                part = wave[self._part[1]]
+                self._da, self._layers = part._da, part._layers
+
     def _change(self, result: np.ndarray) -> None:
         """In-place arithmetic. That on a part changes the wave it was taken
         from, as in numpy (for _layer in w1: _layer -= _layer.mean()); the
         wave stayed as it was, without a word."""
-        if self._part is not None:
-            wave, key = self._part
-            own = self._da.values
-            if np.may_share_memory(own, wave._da.values):
-                if own.flags.writeable and (
-                    not np.issubdtype(own.dtype, np.integer) or np.result_type(own.dtype, result.dtype) == own.dtype
-                ):
-                    own[...] = result
-                    return
-                # Whole numbers become double, or values read on demand a
-                # copy: the wave's, and the part is one of the new ones.
-                wave[key] = result
-                part = wave[key]
-                self._da, self._layers = part._da, part._layers
-                return
-        self._set_values(result)
+        wave = self._whole()
+        if wave is self or wave._done and not self._da.values.flags.writeable:
+            self._set_values(result)
+            self._part = None
+            return
+        if not wave._da.values.flags.writeable:
+            wave._da = wave._da.copy(deep=True)
+        dtype = wave._da.dtype
+        if np.issubdtype(dtype, np.integer) and np.result_type(dtype, result.dtype) != dtype:
+            wave._da = wave._da.astype(np.float64)
+        self._follow()
+        self._da.values[...] = result
 
     def _set_values(self, values) -> None:
+        self._values = object()
         array = np.asarray(_unwrap(values))
         if array.shape == self.shape:
             self._da = self._da.copy(deep=False, data=array)
@@ -394,20 +436,39 @@ class Wave(NDArrayOperatorsMixin):
         except (IndexError, TypeError, ValueError, KeyError):
             part = self._picked(key)
         if isinstance(part, Wave):
-            part._part = (self, key)
+            shared = np.may_share_memory(part._da.values, self._da.values)
+            part._part = (self if shared else None, key, self._values)
             part._layers = self._layers
             layers = _layers_taken(self._da, key)
             if layers is not None:
-                before, count = self._layers or (range(self._da.sizes["z"]), self._da.sizes["z"])
-                part._layers = [before[layer] for layer in layers], count
+                part._take_layers(self, layers)
+        return part
+
+    def _take_layers(self, wave: "Wave", layers: list[int]) -> None:
+        """This is made of those layers of ``wave``."""
+        count = wave._da.sizes["z"]
+        before, count = wave._layers or (range(count), count)
+        self._layers = [before[layer] for layer in layers], count
+
+    def _selected(self, name: str, /, *args, **kwargs):
+        """What xarray's method ``name`` picks of the layers, which it is told
+        the numbers of."""
+        numbers = ("z", np.arange(self._da.sizes["z"]))
+        found = getattr(self._da.assign_coords({_LAYER_NUMBER: numbers}), name)(*args, **kwargs)
+        layers = np.atleast_1d(found.coords[_LAYER_NUMBER].values).tolist()
+        part = _wrap(found.drop_vars(_LAYER_NUMBER), self.name)
+        if isinstance(part, Wave):
+            part._take_layers(self, layers)
         return part
 
     def _picked(self, key):
         """The points a mask or lists of numbers pick: a plain array, which
-        has no axes. Whole numbers as double, as in all arithmetic here: with
-        8 bits u[u > 100] *= 2 wrapped around."""
+        has no axes. Whole numbers of 8 or 16 bits and those without a sign as
+        double, as in all arithmetic here: u[u > 100] *= 2 wrapped around. The
+        others stay what they are: np.bincount(labels[labels > 0]) takes only
+        whole numbers."""
         values = np.asarray(self._da.values[key])
-        if values.ndim and values.dtype.kind in "iu":
+        if values.ndim and (values.dtype.kind == "u" or values.dtype.kind == "i" and values.itemsize < 4):
             values = values.astype(np.float64)
         return _wrap(values)
 
@@ -487,6 +548,8 @@ class Wave(NDArrayOperatorsMixin):
         if callable(attribute):
 
             def call(*args, **kwargs):
+                if name in _SELECTIONS and "z" in self._da.dims:
+                    return self._selected(name, *_unwrap(args), **kwargs)
                 return self._result_of(attribute(*_unwrap(args), **kwargs))
 
             call.__doc__ = getattr(attribute, "__doc__", None)
@@ -734,6 +797,8 @@ class WaveConsole(code.InteractiveConsole):
                 self._limit_undo()
                 self._remember_waves(self._transaction)
             self._transaction = []
+            for wave in self._cache.values():
+                wave._done = True
             self._cache.clear()
             self._running = False
 

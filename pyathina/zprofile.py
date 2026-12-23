@@ -886,10 +886,15 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             and raw_x.size == self._raw_x.size
             else None
         )
+        values = np.asarray(profile, dtype=np.float64)
+        layers_stay = np.array_equal(values, self._y, equal_nan=True) and not np.array_equal(
+            values, values[::-1], equal_nan=True
+        )
         if (
             previous_scale is not None
             and np.array_equal(raw_x, self._raw_x[::-1])
             and not np.array_equal(raw_x, self._raw_x)
+            and not layers_stay  # Set scaling turned the axis alone
         ):
             # Flip stack: each layer keeps its value on the scale (the curve
             # was mirrored on it).
@@ -897,7 +902,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
                 start=previous_scale["end"], step=-previous_scale["step"], end=previous_scale["start"]
             )
         self._raw_x = raw_x
-        self._y = np.asarray(profile, dtype=np.float64)
+        self._y = values
         self._stack_name = str(stack_name)
         self._roi = tuple(float(v) for v in roi)
         self._x_label = str(x_label)

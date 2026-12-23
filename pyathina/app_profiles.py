@@ -42,7 +42,7 @@ from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import shared_value_attrs
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow, rows_are_values
-from pyathina.models import ImageStack, format_axis_value
+from pyathina.models import format_axis_value
 from pyathina.processing import (
     line_slice_from_stack,
 )
@@ -1096,7 +1096,7 @@ class LiveProfilesMixin:
             if window is self.z_profile_window:
                 window.set_current_frame(index, raw_value=display.stack.z_value(index))
             elif window is self.line_slice_window:
-                window.set_current_value(self._plane_row(display.stack, index), index)
+                window.set_current_layer(index)
             elif window is self.t_profile_window:
                 self.plot_t_profile(**quietly)
             elif window is self.line_profile_window:
@@ -1488,11 +1488,6 @@ class LiveProfilesMixin:
             original_stack=stack.copy(deep=True),
             kind="plane profile preview",
         )
-
-    @staticmethod
-    def _plane_row(stack: ImageStack, index: int) -> float:
-        """Where layer ``index`` is on the vertical axis of the plane profile."""
-        return stack.z_value(index) if rows_are_values(stack.z_coords) else float(index)
 
     @staticmethod
     def _distance_axis_attrs(item: ExperimentItem, start_xy=None, end_xy=None) -> dict:
@@ -1898,7 +1893,7 @@ class LiveProfilesMixin:
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
         )
-        slice_window.set_current_value(self._plane_row(item.stack, display.current_index), display.current_index)
+        slice_window.set_current_layer(display.current_index)
         if by_layer and bring_to_front:
             self.notify(
                 f"The {by_layer['layer_values_label']} values of {item.name} do not rise or fall "
