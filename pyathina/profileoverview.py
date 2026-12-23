@@ -162,6 +162,10 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         graph = self.current_graph()
         w1 = {key: selector.currentData() for key, selector in self.operation_selectors.items()}
         plane = self.cmb_plane.currentData() if self.plane_items else None
+        contrast = (
+            (self.plane_image.image, self.plane_hist.getLevels(), self.plane_hist.gradient.saveState())
+            if self.plane_items and self.btn_plane_hist.isChecked() else None
+        )
         self.analyses = list(analyses)
         with signals_blocked(self.tabs):
             while self.tabs.count():
@@ -180,6 +184,12 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
                             shown = self.curve_pages[key]
             if self.plane_items:
                 self.cmb_plane.setCurrentIndex(max(0, self.cmb_plane.findData(plane)))
+                if contrast is not None:  # Hist was open: what is set in it stays
+                    self.btn_plane_hist.setChecked(True)
+                    image, levels, colors = contrast
+                    if np.array_equal(image, self.plane_image.image, equal_nan=True):
+                        self.plane_hist.gradient.restoreState(colors)
+                        self.plane_hist.setLevels(*levels)
                 if graph is None and plane is not None:
                     shown = self.tabs.widget(self.tabs.count() - 1)
             if shown is not None:

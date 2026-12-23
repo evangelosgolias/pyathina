@@ -155,6 +155,7 @@ class DataBrowserMixin:
             self._sync_processing_target()
         # Its open profiles say the name, and save it.
         self._replot_live_profiles({item.item_id})
+        self._retarget_angle_histogram()  # it names the image it counts
 
     def rename_experiment_folder(
         self,

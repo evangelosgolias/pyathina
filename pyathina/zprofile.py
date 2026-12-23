@@ -955,7 +955,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)
         self.comparison_view.enableAutoRange(x=False, y=True)
-        self.plot_widget.autoRange()
+        self._show_whole_curves()
         self.comparison_view.autoRange()
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.comparison_view.enableAutoRange(x=False, y=False)

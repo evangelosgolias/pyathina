@@ -54,7 +54,7 @@ from pyathina.image_operations import (
 )
 from pyathina.models import ImageStack, physical_memory
 from pyathina.ondemand import is_on_demand
-from pyathina.scripting import PyAthinaSession
+from pyathina.scripting import PyAthinaSession, image_axes_change
 
 UNDO_DEPTH = 10
 # Each step keeps the waves of before the line: ten lines on a stack of 1 GB
@@ -868,11 +868,22 @@ class WaveConsole(code.InteractiveConsole):
         return True
 
     def _remember_waves(self, transaction: list[tuple]) -> None:
-        for entry in transaction:
+        killed = {
+            item.item_id: item
+            for entry in transaction if entry[0] in ("remove", "folder_remove")
+            for item in ([entry[1]] if entry[0] == "remove" else entry[2])
+        }
+        for k, entry in enumerate(transaction):
             if entry[0] in ("replace", "add"):
                 item = self.experiment.get(entry[1])
                 if item is not None:
                     self._known[item.item_id] = item.change_signature()
+                if entry[0] == "replace":
+                    # Its note now: one typed elsewhere since stays, one that
+                    # came with the line (Duplicate/O) goes with it.
+                    item = item or killed.get(entry[1])
+                    note = None if item is None else item.metadata.get(USER_NOTE_METADATA_KEY)
+                    transaction[k] = (*entry, note)
 
     def _changed_by_this_line(self, item: ExperimentItem) -> bool:
         return any(entry[0] in ("replace", "add") and entry[1] == item.item_id for entry in self._transaction)
@@ -1345,16 +1356,29 @@ class WaveConsole(code.InteractiveConsole):
                         kept.append(item.name)
                     continue
             if kind == "replace":
-                _, item_id, previous, _generation = entry
+                _, item_id, previous, _generation, written = entry
                 item = self.experiment.get(item_id)
                 if item is None:
                     continue
+                note = item.metadata.get(USER_NOTE_METADATA_KEY)
+                if note == written:  # not typed since: the one before the line
+                    before = previous.data_array if isinstance(previous, ImageStack) else previous
+                    note = before.attrs.get(USER_NOTE_METADATA_KEY)
                 if isinstance(previous, ImageStack):
+                    change = image_axes_change(item.full_stack, previous)
+                    if change is not None:
+                        # Undo of SetScale: the places of the image's saved
+                        # profiles go back too, also with no window of it open.
+                        session.axes_before[item_id] = change
                     self.experiment.update_stack(
                         item_id, previous, update_name=False, whole=True
                     )
                 else:
                     item.profile = previous
+                if note is None:
+                    item.metadata.pop(USER_NOTE_METADATA_KEY, None)
+                else:
+                    item.metadata[USER_NOTE_METADATA_KEY] = note
                 session._notify_changed(item)
                 self._known[item_id] = item.change_signature()
             elif kind == "note":

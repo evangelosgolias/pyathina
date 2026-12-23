@@ -2099,9 +2099,9 @@ class MainWindow(
         composite = self.rgb_composite_window
         if composite is not None and composite.isVisible():
             composite.experiment_changed()
-        for overview in list(self.saved_profile_overview_windows.values()):
-            overview.refresh_names()
+        self._follow_saved_profiles()
         self._check_kept_curves()
+        self._schedule_spaces_orphan_update()  # one removed was hidden, perhaps
         if self.python_console_window is not None:
             self.python_console_window.console.forget_removed()
 

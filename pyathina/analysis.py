@@ -56,6 +56,26 @@ def add_analysis_annotation(
     return annotated
 
 
+def hide_copied_mark(attrs: dict, own: dict | None = None) -> None:
+    """Data made or copied from a saved profile bring its record along: the
+    mark would lie over the profile's own on the image. It starts hidden, as
+    that of a duplicate does. ``own``: the analysis metadata of the dataset
+    whose data these replace, whose own mark stays as it is."""
+    record = attrs.get(ANALYSIS_METADATA_KEY)
+    mark = record.get(ANALYSIS_ANNOTATION_KEY) if isinstance(record, dict) else None
+    if not isinstance(mark, dict):
+        return
+    present = own.get(ANALYSIS_ANNOTATION_KEY) if isinstance(own, dict) else None
+    if isinstance(present, dict) and present.get("id") == mark.get("id"):
+        shown = bool(present.get("shown", False))
+    else:
+        shown = False
+    if bool(mark.get("shown", False)) != shown:
+        attrs[ANALYSIS_METADATA_KEY] = {
+            **record, ANALYSIS_ANNOTATION_KEY: {**mark, "shown": shown}
+        }
+
+
 def analysis_tag(name: str, source_names: Iterable[str] = ()) -> str:
     """The short label of a saved analysis drawn on its source image.
 

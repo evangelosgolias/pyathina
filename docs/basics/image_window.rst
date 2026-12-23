@@ -232,6 +232,8 @@ the profile's name). ⌫ or **Clear all** hides a mark, as **On image** in
 the saved profile's window does; ⌘Z or **On image** shows it again. A mark
 shows on every layer and in every window of the image, also after the image
 is closed and shown again; an XPS profile is saved with its mark hidden.
+What is made of a saved profile (a duplicate, a result of the console or of
+an image operation) starts with its mark hidden too.
 
 **Color wheel.** A key for maps of angles: the colormap folded around a
 circle. It asks for the first and last value, one turn of the colormap (at

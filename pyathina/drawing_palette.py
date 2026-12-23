@@ -384,10 +384,10 @@ class DrawingPalette(QWidget):
 
     def set_layer(self, layer: DrawingLayer | None, title: str = "") -> None:
         """Work on ``layer`` (None: no image window)."""
-        if layer is self.layer:
+        if layer is self.layer and layer is not None:
             self._set_target_text(title)
             return
-        old = self.layer
+        old = self.layer  # None too at first: its buttons are to be greyed
         self.layer = None
         if old is not None:
             for signal, slot in self._layer_signals(old):

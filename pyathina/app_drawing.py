@@ -201,15 +201,16 @@ class DrawingMixin:
         self._schedule_modified_marker()
 
     def _schedule_drawing_preview(self) -> None:
-        """The Data Browser's preview and metadata show a drawing change
-        once the edits pause: a drag or a held arrow key sends many, and
-        the browser keeps its selection."""
+        """The Data Browser's preview and metadata, and an open metadata
+        window, show a drawing change once the edits pause: a drag or a held
+        arrow key sends many, and the browser keeps its selection."""
         timer = getattr(self, "_drawing_preview_timer", None)
         if timer is None:
             timer = QTimer(self)
             timer.setSingleShot(True)
             timer.setInterval(150)
             timer.timeout.connect(self._refresh_browser_preview)
+            timer.timeout.connect(self._sync_metadata_windows)
             self._drawing_preview_timer = timer
         timer.start()
 

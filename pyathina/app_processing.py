@@ -216,8 +216,14 @@ class ProcessingMixin:
                 window.set_stack(item.stack, item.name)
         finally:
             self._windows_get_new_stack = False
-        for window in windows:
-            window.frame_changed.emit(window.item_id, window.current_index)
+        # Told again, not stepped: a linked window keeps its layer (a stack
+        # linked to one image went to layer 0 whenever that was processed).
+        self._syncing_linked_frame = True
+        try:
+            for window in windows:
+                window.frame_changed.emit(window.item_id, window.current_index)
+        finally:
+            self._syncing_linked_frame = False
         self._refresh_data_editor(item)
 
     def _record_image_operation(

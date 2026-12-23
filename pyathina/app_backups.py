@@ -129,7 +129,8 @@ class BackupsMixin:
             self._drawing_lost_its_place(source.item_id, None)
         # Every window of the backup, which is gone: a second one stayed open.
         self._close_tool_windows_for_item(backup.item_id)
-        for backup_window in self._stack_displays_for_item(backup.item_id):
+        backup_windows = self._stack_displays_for_item(backup.item_id)
+        for backup_window in backup_windows:
             backup_window.close()
         if "view" in kept and source.is_4d:
             # The chunk and layers shown before Remove chunks or Swap z ↔ t
@@ -153,6 +154,11 @@ class BackupsMixin:
             self._windows_to_new_axes(source, old_xy, new_xy)
         else:
             self._show_stack_in_windows(source)
+            if backup_windows:
+                # As they closed, the profiles were measured with the new data
+                # and the windows of the old: turned since, they had other
+                # pixels, and a Z profile kept, and saved, the old values.
+                self._on_datasets_changed([source.item_id])
         if not drawing_kept:
             # A window that drew apart at the backup gets its drawing of
             # then back, as the image does (on the backup's axes already).

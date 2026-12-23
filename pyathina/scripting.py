@@ -14,6 +14,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina import __version__
+from pyathina.analysis import hide_copied_mark, stored_analysis_metadata
 from pyathina.experiment import BACKUP_SUFFIX, Experiment, ExperimentItem, keep_drawing_keys
 from pyathina.file_checks import whole_path
 from pyathina.formatting import composed
@@ -356,6 +357,7 @@ class PyAthinaSession:
                     operation=operation,
                     parameters=parameters or {},
                 )
+                hide_copied_mark(profile.attrs)
                 item = self.experiment.add_profile(
                     profile,
                     name=name,
@@ -371,6 +373,7 @@ class PyAthinaSession:
                 operation=operation,
                 parameters=parameters or {},
             )
+            hide_copied_mark(stack.data_array.attrs)
             item = self.experiment.add_stack(
                 stack,
                 name=name,
@@ -456,6 +459,7 @@ class PyAthinaSession:
                     operation=operation,
                     parameters=parameters or {},
                 )
+                hide_copied_mark(profile.attrs, stored_analysis_metadata(item))
                 item.profile = profile
             else:
                 if _as_profile(data) is not None:
@@ -473,6 +477,7 @@ class PyAthinaSession:
                 )
                 self._drift_follows(item, stack)
                 self._drawing_follows(item, stack)
+                hide_copied_mark(stack.data_array.attrs, stored_analysis_metadata(item))
                 # The whole dataset, whatever its chunks: not one chunk.
                 self.experiment.update_stack(
                     item.item_id, stack, update_name=False, whole=True

@@ -802,7 +802,8 @@ class Experiment:
     ) -> ExperimentItem:
         """Add an image or stack. ``derived``: a new image made from
         another one; of the drawing it came with it keeps only the scale
-        bars and color wheels (see keep_drawing_keys)."""
+        bars and color wheels (see keep_drawing_keys), and the mark of a
+        saved profile it was made from starts hidden."""
         parent = self._folder_or_current(parent_id)
         item_name = self._unique_name(
             name or stack.name,
@@ -811,7 +812,10 @@ class Experiment:
         owned_stack = stack.owned_copy()
         owned_stack.name = item_name
         if derived:
+            from pyathina.analysis import hide_copied_mark
+
             keep_drawing_keys(owned_stack.data_array.attrs)
+            hide_copied_mark(owned_stack.data_array.attrs)
         item = ExperimentItem(
             item_id=uuid4().hex,
             name=item_name,

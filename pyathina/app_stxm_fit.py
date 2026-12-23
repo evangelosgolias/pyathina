@@ -93,8 +93,13 @@ class STXMFitMixin:
         item, display = self._target_for_id(item_id)
         if item is None or item.stack is None or not isinstance(display, StackDisplayWindow):
             return None
-        geometry = area_selection(display.viewer)
-        if geometry is None:
+        # The window in front, or else the one of the stack with an area: with
+        # a second window in front the spectrum of the ROI went at some time.
+        for display in (display, *self._stack_displays_for_item(item.item_id)):
+            geometry = area_selection(display.viewer)
+            if geometry is not None:
+                break
+        else:
             return None
         mask = np.asarray(display.viewer.selection_mask(), dtype=bool)
         data = item.stack.data

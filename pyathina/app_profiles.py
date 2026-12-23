@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import json
 import logging
+import weakref
 from copy import deepcopy
 from functools import partial
 
 import numpy as np
 import xarray as xr
+from PyQt6 import sip
 from PyQt6.QtCore import QPointF, QRect
 from PyQt6.QtWidgets import QMessageBox
 
@@ -85,6 +87,9 @@ class LiveProfilesMixin:
     """The live profile methods of MainWindow (``self`` is the main
     window)."""
 
+    # The image window that Line Profile last asked for a line (a weak reference).
+    _line_asked_in = None
+
     def _set_zprofile_statistic(self, statistic: str) -> None:
         """What z-profiles take of their ROI (the Profilers panel), as
         Preferences > Plots says."""
@@ -147,14 +152,31 @@ class LiveProfilesMixin:
             return
         _item, display = context
         profile_window = self._ensure_line_profile_window()
-        display.viewer.set_line_endpoint_labels_visible(True)
-        if display.viewer.has_line_profile_roi():
+        viewer = display.viewer
+        viewer.set_line_endpoint_labels_visible(True)
+        if viewer.line_profile_is_defined() and not viewer.has_line_profile_roi():
+            # One that Draw > Circle hid, say, comes back, with its profile:
+            # only the line came, beside the profile of another one.
+            viewer.show_line_profile_roi()
+            with signals_blocked(self.processing.chk_line_roi):
+                self.processing.chk_line_roi.setChecked(True)
+        if viewer.has_line_profile_roi():
             self.plot_line_profile(
                 show_errors=False,
                 source_display=display,
             )
             return
+        # The profile shown goes on with its own image until the new line is
+        # drawn: it kept, and saved, the layer and the values of then.
+        measured_in = None
+        if not self._keep_in_layout(profile_window):
+            profile_window.forget_curve()
+        elif profile_window._y.size:
+            measured_in = self._display_for_profile_window(profile_window)
         self._show_graph_linked_window(profile_window, display)
+        if measured_in is not None:
+            self._link_graph_window(profile_window, measured_in)
+        self._line_asked_in = weakref.ref(display)
         display.set_line_width(self.line_profile_width)
         if self.processing.chk_line_roi.isChecked():
             self.show_active_line_roi(True)
@@ -419,6 +441,29 @@ class LiveProfilesMixin:
         ):
             self._put_profile_line(plane, state["line_points"], state.get("profile_width", 1))
             self._link_graph_window(self.line_profile_window, plane)
+        self._measure_restored_profiles(states)
+
+    def _measure_restored_profiles(self, states: dict) -> None:
+        """The profiles just put back show their images as they are now. One
+        that a space hid when the experiment was saved had not followed its
+        image any more: it came back with the values of before, and Save
+        stored those."""
+        for name, window, plot in (
+            ("z_profile", self.z_profile_window, self.plot_z_profile),
+            ("line_slice", self.line_slice_window, self.plot_line_slice),
+            ("line_profile", self.line_profile_window, self.plot_line_profile),
+        ):
+            state = states.get(name)
+            display = self._display_for_profile_window(window) if isinstance(state, dict) else None
+            if display is None:
+                continue
+            plane = window is self.line_slice_window
+            kept = np.asarray(window._slice_image if plane else window._y)
+            plot(show_errors=False, bring_to_front=False, source_display=display)
+            now = np.asarray(window._slice_image if plane else window._y)
+            if kept.shape == now.shape and np.allclose(kept, now, equal_nan=True):
+                # Zoomed as it was: plotting shows the whole profile.
+                self._restore_plot_range(window.plot if plane else window.plot_widget, state)
 
     def _update_plane_measurement_report(self, first, second) -> None:
         report = self._plane_measurement_report
@@ -560,8 +605,10 @@ class LiveProfilesMixin:
             assignments.pop(key, None)
             if window.isVisible():
                 window.close()
-            # Closed, also when a space hid it: the layout keeps it no more.
+            # Closed, also when a space hid it: the layout keeps it no more,
+            # and the 1D operations let go of it.
             setattr(window, "_hidden_by_spaces_view", False)
+            self._clear_1d_operations_target_if(window)
             window.set_own_title("")  # also when Spaces hides the window
             setattr(window, "_source_display_item_id", "")
             setattr(window, "_source_display_id", "")
@@ -594,6 +641,14 @@ class LiveProfilesMixin:
         if profile_window is None:
             return
         display = self._display_for_profile_window(profile_window)
+        if profile_window is self.line_profile_window and self._line_asked_in is not None:
+            asked, self._line_asked_in = self._line_asked_in(), None
+            if (
+                asked is not None and asked is not display and not sip.isdeleted(asked)
+                and asked.viewer.drawing_mode() == "line"
+                and asked.item_id not in self._pending_profile_after_draw  # for another profile
+            ):
+                asked.viewer.clear_line_profile_roi()  # none is waited for now
         if display is None:
             return
         if self._line_used_by_another_profile(display, profile_window):
@@ -939,6 +994,9 @@ class LiveProfilesMixin:
             width = strip_width_px(item.stack, line_points, sides)
         self.line_profile_width = width
         self._put_profile_line(display, line_points, self.line_profile_width)
+        # The plane profile along the line of the image too: it stayed on the
+        # line before when that was hidden (Draw > Circle).
+        self._replot_live_profiles({display.item_id})
         self.plot_line_profile(show_errors=False, source_display=display)
         self._say_restored(
             "Restored line-profile parameters.", params, display,
@@ -1078,6 +1136,8 @@ class LiveProfilesMixin:
                     plot(show_errors=False, bring_to_front=False, source_display=display)
         if target is not self._one_d_operations_target:
             self._set_1d_operations_target(target)
+        elif isinstance(target, XPSProfileWindow) and not target._y.size:
+            self._refresh_1d_operations_target()  # not plotted yet: its name
         self._refresh_profile_comparisons(item_ids)
         self._refresh_profile_overviews(item_ids)
 

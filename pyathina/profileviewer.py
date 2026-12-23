@@ -199,7 +199,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.getViewBox().sigRangeChanged.connect(
             self._sync_measurement_edge_handles
         )
-        self.plot_widget.autoRange()
+        self._show_whole_curves()
 
         layout.addWidget(self.info_label)
         layout.addWidget(self.toolbar)
@@ -286,7 +286,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._profile_graph_apply_target_style("main")
         self._draw_imaginary()
         self._update_window_title()
-        self.plot_widget.autoRange()
+        self._show_whole_curves()
 
     def _draw_imaginary(self) -> None:
         """The imaginary part, dashed, in the Real + imaginary view."""
@@ -348,11 +348,11 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self._profile_graph_apply_target_style("main")
         if x_label is not None:
             self._refresh_scale_hint()
-        self.plot_widget.autoRange()
+        self._show_whole_curves()
 
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)
-        self.plot_widget.autoRange()
+        self._show_whole_curves()
         self.plot_widget.enableAutoRange(x=False, y=False)
 
     def _operation_profile_data(self):

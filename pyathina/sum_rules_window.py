@@ -1283,6 +1283,10 @@ class SumRulesWindow(QMainWindow):
         low = float(self._x[0]) if index == 0 else points[index - 1] + gap
         high = float(self._x[-1]) if index == len(points) - 1 else points[index + 1] - gap
         value = float(min(max(float(value), low), high))
+        spin = self.steps_editor.spin_for(index)
+        if spin.value() != value:  # also when the point stays at its limit
+            with signals_blocked(spin):
+                spin.setValue(value)
         if value == points[index]:
             self._place_handles()
             return
@@ -1292,10 +1296,6 @@ class SumRulesWindow(QMainWindow):
         points[index] = value
         steps.pre, steps.post = points[0], points[-1]
         steps.edges = tuple(points[1:-1])
-        spin = self.steps_editor.spin_for(index)
-        if spin.value() != value:
-            with signals_blocked(spin):
-                spin.setValue(value)
         self._changed()
 
     def set_split(self, value: float | None) -> None:

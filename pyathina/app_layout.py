@@ -210,7 +210,12 @@ class WindowLayoutMixin:
             QTimer.singleShot(0, lambda: self._front_restored_window(active_id))
 
     def _front_restored_window(self, item_id: str) -> None:
-        window = self.stack_display_windows.get(item_id)
+        # Of several windows of the image one that is on screen: with the
+        # first in a space that is not shown, another image became active.
+        windows = self._stack_displays_for_item(item_id)
+        window = next(
+            (shown for shown in windows if shown.isVisible()), windows[0] if windows else None
+        )
         layout = self.experiment.metadata.get(CURRENT_WORKSPACE_LAYOUT_METADATA_KEY)
         if (
             window is None
@@ -221,7 +226,7 @@ class WindowLayoutMixin:
         if window.isVisible():
             window.raise_()
             window.activateWindow()
-        self._set_active_window(item_id)
+        self._set_active_window(item_id, window)
 
     @staticmethod
     def _geometry_text(window) -> str:

@@ -38,6 +38,9 @@ class SavedProfilesMixin:
     """The saved profile methods of MainWindow (``self`` is the main
     window)."""
 
+    # By image: its saved profiles with their records, at the last look.
+    _saved_profiles_seen: dict = {}
+
     def _all_saved_profile_entries(
         self,
     ) -> list[tuple[str, SavedProfileWindow]]:
@@ -585,6 +588,36 @@ class SavedProfilesMixin:
             else ""
         )
         self._refresh_saved_profiles_for_source(source_id)
+
+    def _follow_saved_profiles(self) -> None:
+        """Datasets came, went or were overwritten, saved profiles among them
+        (from the console, its Undo, a result that keeps the record of the
+        profile it was made from): the open images mark those there are now,
+        and the Saved profiles windows list them. (An old mark on the image
+        took the Undo of the next object drawn with it, as it was mended.)"""
+        now: dict[str, list] = {}
+        for item in self.experiment.items():
+            metadata = stored_analysis_metadata(item) if item.kind != "backup" else None
+            source = metadata.get("source") if isinstance(metadata, dict) else None
+            if isinstance(source, dict) and isinstance(metadata.get(ANALYSIS_ANNOTATION_KEY), dict):
+                now.setdefault(str(source.get("item_id", "")), []).append((item.item_id, metadata))
+        before, self._saved_profiles_seen = self._saved_profiles_seen, now
+        for source_id in before.keys() | now.keys():
+            old, new = before.get(source_id, []), now.get(source_id, [])
+            if len(old) != len(new) or any(
+                a != b or was is not is_now for (a, was), (b, is_now) in zip(old, new)
+            ):
+                self._refresh_source_annotations(source_id)
+                for display in self._stack_displays_for_item(source_id):
+                    display.set_saved_profiles_available(source_id in now)
+        for source_id, window in list(self.saved_profile_overview_windows.items()):
+            listed = [item_id for item_id, _metadata in now.get(source_id, [])]
+            if self.experiment.get(source_id) is None or listed != [
+                item.item_id for item in window.analyses
+            ]:
+                self._refresh_saved_profiles_for_source(source_id)
+            else:
+                window.refresh_names()
 
     def _refresh_saved_profiles_for_source(self, source_id: str) -> None:
         source_id = str(source_id)

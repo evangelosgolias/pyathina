@@ -581,6 +581,17 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.clear_measurements()
         self.point_trace.update()
 
+    def forget_curve(self) -> None:
+        """Opened again for an image without a line yet: the curve it showed
+        when it was closed is of another line. Added curves stay."""
+        self._x = self._y = np.array([], dtype=np.float64)
+        self._line_points = None
+        self.btn_save_profile.setEnabled(False)
+        self.curve.setData([], [])
+        self.info_label.setText("No line profile yet: draw a line on an image window and press L.")
+        self.info_label.setToolTip("")
+        self.point_trace.update()
+
     def _operation_profile_data(self):
         return self._profile_graph_operation_data(self._x, self._y)
 
@@ -649,7 +660,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)
         self.comparison_view.enableAutoRange(x=False, y=True)
-        self.plot_widget.autoRange()
+        self._show_whole_curves()
         self.comparison_view.autoRange()
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.comparison_view.enableAutoRange(x=False, y=False)

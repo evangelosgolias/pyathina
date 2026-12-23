@@ -600,6 +600,29 @@ class ProfileGraphMixin(OwnTitle):
         self._refresh_profile_legend()
         self._profile_graph_update_extra_labels()
 
+    def _show_whole_curves(self) -> None:
+        """The view on all of the profile and the added curves. pyqtgraph cuts
+        a curve at a million view heights before it looks how tall it is:
+        after a flat profile, one with a value of 1e8 was shown up to 1e6."""
+        plot = self.plot_widget.getPlotItem()
+        self.plot_widget.autoRange()
+        if log_axes(plot)[1]:
+            return  # no view of powers of ten is that low
+        curves = [self.curve, *(entry["curve"] for entry in self._dropped_profiles if entry["visible"])]
+        values = [y for y in (curve.getOriginalDataset()[1] for curve in curves) if y is not None]
+        values = np.concatenate(values) if values else np.zeros(0)
+        values = values[np.isfinite(values)]
+        before = None
+        while values.size:
+            low, high = plot.getViewBox().viewRange()[1]
+            height = high - low
+            if (low, high) == before or (
+                values.max() <= high + height and values.min() >= low - height
+            ):
+                return
+            before = (low, high)
+            self.plot_widget.autoRange()
+
     def _profile_graph_main_legend_label(self) -> str:
         return str(getattr(self, "_profile_name", "") or "main line")
 

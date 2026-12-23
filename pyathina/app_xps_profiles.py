@@ -267,6 +267,9 @@ class XPSProfilesMixin:
             raw_value=item.stack.z_value(display.current_index),
         )
         self._xps_energies_follow_layer(window, item, display.current_index)
+        if not window._y.size:
+            # Before its profile: the 1D panel said "XPS profile | XPS profile".
+            window._source_name = item.original_stack.name
         self._show_graph_linked_window(window, display)
         display.set_line_width(self._window_profile_width(window))
         display.viewer.set_line_endpoint_labels_visible(False)
@@ -826,6 +829,7 @@ class XPSProfilesMixin:
             bring_to_front=False,
             source_display=display,
         )
+        self._replot_live_profiles({item.item_id})  # those along the line of the image
         self._say_restored(
             "Restored XPS-profile parameters on the active dataset.", params, display, note
         )
