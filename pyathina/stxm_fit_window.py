@@ -167,7 +167,7 @@ class ReferenceFitWindow(QMainWindow):
         item_for: Callable[[str], object],
         roi_spectrum: Callable[[str], tuple[np.ndarray, dict] | None],
         spectra: Callable[[], list[tuple[str, str]]],
-        spectrum_for: Callable[[str], tuple[str, np.ndarray, np.ndarray, str, str]],
+        spectrum_for: Callable[[str], tuple[str, np.ndarray, np.ndarray, str, str, str | None]],
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Reference fit")
@@ -788,11 +788,11 @@ class ReferenceFitWindow(QMainWindow):
 
     def add_dataset(self, item_id: str) -> ReferenceRow:
         """A saved spectrum as a reference; ValueError when it cannot be."""
-        name, energies, values, units, path = self._spectrum_for(str(item_id))
+        name, energies, values, units, path, kind = self._spectrum_for(str(item_id))
         stack_units = self.stack_units()
         energies = in_stack_units(energies, units, stack_units, name)
         return self.add_reference(
-            name, energies, values, source=path or name, units=stack_units or units
+            name, energies, values, kind=kind, source=path or name, units=stack_units or units
         )
 
     def dataset_menu(self) -> QMenu:

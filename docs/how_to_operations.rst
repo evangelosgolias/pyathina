@@ -334,6 +334,9 @@ Drift correction
    it can come while you type somewhere else): images that differ too much to compare, such as XMLD
    images at other light angles, give a false correlation peak. Draw a region
    on a feature all layers share, or try another method.
+   Where a layer moves away from the edge of the image, its edge pixels are
+   repeated, here and in every correction below: that border shows no sample.
+   Crop it (**Partition wave**) before you measure or fit there.
 
 ``Auto drift``
    Selects stable ROIs automatically, combines their shifts, and applies the

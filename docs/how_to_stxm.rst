@@ -124,7 +124,8 @@ References
    tables, with the ``Density`` in g/cm³; its map is the thickness in nm
    too. ``OD spectrum``: any OD spectrum, such as that of an area of only
    this material; its map is how much of it there is, 1 = as much as there.
-   A file gets the kind its values suggest: check it.
+   A file gets the kind its values suggest: check it. The spectrum of an
+   area, from the ROI or saved before, is an ``OD spectrum``.
 ``Shift``
    Added to the reference's energies, for a spectrum measured on another
    beamline or taken from a table, often a few tenths of an eV off. Energies
@@ -154,8 +155,11 @@ change them; with no ROI, press Try ROI and draw one.
 Tasks**) and saves in a new folder a map per reference, named after it, the
 offset if asked, and ``residual``: the RMS OD the fit leaves in each pixel.
 Where the residual is high, a material is missing from the references, or
-one is off. Pixels with no value at an energy fitted (the borders drift
-correction leaves) stay empty, and the status bar says how many.
+one is off. Pixels with no value at an energy fitted (no light came through,
+or a rotation left a corner empty) stay empty, and the status bar says how
+many. The border that **drift correction** moved in is not empty: it repeats
+the edge pixels of the layers, and the amounts there are not the sample's.
+Crop it before the fit (**Partition wave**).
 
 Each map remembers its fit: bring a map's window to the front and press
 **Reference fit…** to have its references and options back, on the OD stack

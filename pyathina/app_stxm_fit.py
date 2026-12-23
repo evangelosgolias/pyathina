@@ -14,7 +14,9 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina import stxm_fit as sf
+from pyathina.analysis import stored_analysis_metadata
 from pyathina.angle_histogram import area_selection
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import STXM_METADATA_KEY, stxm_record
 from pyathina.stxm_fit_window import ReferenceFitWindow
@@ -120,9 +122,11 @@ class STXMFitMixin:
             if item.profile is not None and item.profile.ndim == 1 and item.profile.size >= 2
         ]
 
-    def _reference_fit_spectrum(self, item_id: str) -> tuple[str, np.ndarray, np.ndarray, str, str]:
-        """A saved spectrum: its name, energies, values, energy units and
-        place in the Data Browser."""
+    def _reference_fit_spectrum(
+        self, item_id: str
+    ) -> tuple[str, np.ndarray, np.ndarray, str, str, str | None]:
+        """A saved spectrum: its name, energies, values, energy units, place
+        in the Data Browser and kind (None: for its values to say)."""
         item = self.experiment.get(str(item_id))
         if item is None or item.profile is None or item.profile.ndim != 1:
             raise ValueError("Only saved spectra (1D datasets) can be references.")
@@ -135,9 +139,19 @@ class STXMFitMixin:
             energies = np.arange(profile.size, dtype=np.float64)
             units = ""
         values = self._profile_values(item)
+        # The spectrum of an area, saved as measured, is what From ROI takes:
+        # of a film a few nm thick (an OD below 0.1) its values looked like
+        # the OD of 1 nm, and the map said 1 nm for a film as thick as there.
+        # One divided by a thickness since is for its values to say.
+        record = stored_analysis_metadata(item)
+        as_measured = (
+            record is not None
+            and "profile_operation" not in (record.get("parameters") or {})
+            and not profile.attrs.get(IMAGE_OPERATIONS_METADATA_KEY)
+        )
         return (
             self._profile_part_name(item), energies, values, units,
-            self.experiment.item_path(item.item_id),
+            self.experiment.item_path(item.item_id), "od" if as_measured else None,
         )
 
     def _reference_fit_draw_roi(self) -> None:

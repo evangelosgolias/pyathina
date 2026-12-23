@@ -43,8 +43,10 @@ Pixels without a value
 ----------------------
 
 A pixel can be without a value (``NaN``): the corners a rotation leaves empty,
-a border drift correction moved in, a division by zero. Averages and sums
-treat it in one of two ways:
+a division by zero, a pixel that got no light in an optical density. (The
+border that drift correction moves in is filled with the image's edge pixels,
+repeated: crop it before you measure there.) Averages and sums treat a pixel
+without a value in one of two ways:
 
 * **No value where one is missing**: **Average stack**, **Binning**, **Split
   stack** and **Random sample**, **Average** in the
