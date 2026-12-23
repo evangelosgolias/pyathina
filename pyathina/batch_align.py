@@ -134,9 +134,14 @@ def main(argv: list[str] | None = None) -> int:
     # Before the run: it can take hours, and was lost over the name.
     if Path(args.output_path).suffix.lower() not in {".tif", ".tiff", ".npy"}:
         parser.error("the output path must end with .tif, .tiff or .npy")
+    def not_the_input(path: str) -> None:
+        if is_source_file(Path(path), {whole_path(args.input_path)}):
+            parser.error(f"{path} is the input, which stays as it is: give another name")
+
     for name in ("save_shifts", "save_transforms"):
         path = getattr(args, name)
         if path and not path.endswith(".npy"):
+            not_the_input(path)
             # As np.save names it: "--save-shifts scan" went over the input scan.npy.
             setattr(args, name, f"{path}.npy")
     outputs = [
@@ -145,8 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     for index, path in enumerate(outputs):
         if not is_folder(Path(path).parent):
             parser.error(f"there is no folder {Path(path).parent} to save {Path(path).name} in")
-        if is_source_file(Path(path), {whole_path(args.input_path)}):
-            parser.error(f"{path} is the input, which stays as it is: give another name")
+        not_the_input(path)
         if whole_path(path) in map(whole_path, outputs[:index]):
             parser.error(f"{path} is given for two results: give each its own name")
 
