@@ -980,3 +980,21 @@ class ToastLabel(QLabel):
         self.show()
         self.raise_()
         self._timer.start(max(500, int(timeout_ms)))
+
+
+def say_in_window(window: QWidget, message: str, timeout_ms: int = 4000) -> None:
+    """A short message over the lower edge of a graph's window ("Copied …"),
+    which takes no room there. (In the window's status bar, which its first
+    message made, it took its height from the graph: an image with 1:1 and
+    Tight on had empty bands beside it once it was copied.)"""
+    name = "window_message"
+    toast = window.findChild(ToastLabel, name, Qt.FindChildOption.FindDirectChildrenOnly)
+    if toast is None:
+        toast = ToastLabel(window)
+        toast.setObjectName(name)
+        toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    room = max(80, window.width() - 24)
+    text = toast.fontMetrics().elidedText(str(message), Qt.TextElideMode.ElideMiddle, room - 24)
+    toast.setAccessibleDescription(str(message))  # all of it: a long path is shortened
+    toast.show_message(text, timeout_ms)
+    toast.move((window.width() - toast.width()) // 2, window.height() - toast.height() - 10)

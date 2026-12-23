@@ -30,6 +30,7 @@ from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import displayed_picture
 from pyathina.plain_text import html_text, plain_label
 from pyathina.theme import apply_plot_theme
+from pyathina.ui_features import say_in_window
 from pyathina.window_titles import OwnTitle
 
 
@@ -458,14 +459,14 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
             ),
         )
         if destination is not None:
-            self.statusBar().showMessage(f"Saved {destination}")
+            say_in_window(self, f"Saved {destination}")
 
     def _copy_plot(self) -> None:
         image = displayed_picture(self.plot_widget, 1800)
         from PyQt6.QtWidgets import QApplication
 
         QApplication.clipboard().setImage(image)
-        self.statusBar().showMessage("Copied polar plot to clipboard.")
+        say_in_window(self, "Copied polar plot to clipboard.")
 
     def closeEvent(self, event) -> None:
         self.closed.emit(self)

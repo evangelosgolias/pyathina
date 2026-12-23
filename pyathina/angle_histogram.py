@@ -57,7 +57,7 @@ from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.plain_text import html_text, plain_label
-from pyathina.ui_features import RefreshingComboBox, wrap_without_widening
+from pyathina.ui_features import RefreshingComboBox, say_in_window, wrap_without_widening
 from pyathina.window_titles import OwnTitle
 from pyathina.qt_signals import signals_blocked
 
@@ -1057,7 +1057,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             lambda path: _write_csv(path, entries),
         )
         if destination is not None:
-            self.statusBar().showMessage(f"Saved {destination.name}")
+            say_in_window(self, f"Saved {destination.name}")
 
     def profile_array(self) -> xr.DataArray | None:
         """The histogram shown, as a profile: wedge values against angle,
@@ -1342,4 +1342,4 @@ class AngleSeriesWindow(OwnTitle, QMainWindow):
             lambda path: _write_csv(path, self.entries),
         )
         if destination is not None:
-            self.statusBar().showMessage(f"Saved {destination.name}")
+            say_in_window(self, f"Saved {destination.name}")

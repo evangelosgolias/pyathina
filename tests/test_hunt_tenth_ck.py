@@ -776,7 +776,7 @@ class ANameTypedAlone(TenthHuntCase):
             self.assertTrue(self.window.export_image_dialog())
             self.assertEqual(self.window.statusBar().currentMessage(), "Exported scan to fig1.tiff")
             self.assertTrue(self.display.export_graphics())
-            self.assertTrue(self.display.statusBar().currentMessage().startswith("Exported fig1.png ("))
+            self.assertTrue(self.display.findChild(QWidget, "window_message").accessibleDescription().startswith("Exported fig1.png ("))
         self.assertEqual({path.name for path in self.offered.iterdir()}, {"fig1.tiff", "fig1.png"})
         self.assertEqual(list(self.started_in.iterdir()), [])
         self.assertEqual(self.window.settings.value("export/last_directory"), str(self.offered))
@@ -791,7 +791,7 @@ class ANameTypedAlone(TenthHuntCase):
             )
             self.window.settings.setValue("export/last_directory", str(self.offered))
             self.assertTrue(self.display.export_graphics())
-            self.assertIn(f"Exported fig1.png in {elsewhere} (", self.display.statusBar().currentMessage())
+            self.assertIn(f"Exported fig1.png in {elsewhere} (", self.display.findChild(QWidget, "window_message").accessibleDescription())
         self.assertEqual({path.name for path in elsewhere.iterdir()}, {"fig1.tiff", "fig1.png"})
 
     def test_a_remembered_folder_without_its_path_is_not_used(self) -> None:

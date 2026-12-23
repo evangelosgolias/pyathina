@@ -71,8 +71,6 @@ class FigureClipboardTests(unittest.TestCase):
     def test_shortcut_copies_focused_graph_with_axes(self):
         self.bottom_plot.setFocus()
         self.app.processEvents()
-        # The status bar appears on first use and resizes the plots, so
-        # record the graph's shape before copying.
         expected_ratio = self.bottom_plot.width() / self.bottom_plot.height()
         self._press_copy(self.bottom_plot)
         image = QApplication.clipboard().image()
@@ -84,7 +82,7 @@ class FigureClipboardTests(unittest.TestCase):
             expected_ratio,
             delta=0.01,
         )
-        self.assertIn("Copied figure", self.window.statusBar().currentMessage())
+        self.assertIn("Copied figure", self.window.findChild(QWidget, "window_message").text())
 
     def test_text_fields_keep_normal_copy(self):
         self.edit.setFocus()
@@ -144,7 +142,7 @@ class StackDisplayCopyTests(unittest.TestCase):
             self.app.processEvents()
             image = QApplication.clipboard().image()
             self.assertFalse(image.isNull())
-            self.assertIn("Copied displayed image", display.statusBar().currentMessage())
+            self.assertIn("Copied displayed image", display.findChild(QWidget, "window_message").text())
         finally:
             for display in list(window.stack_display_windows.values()):
                 display.close()

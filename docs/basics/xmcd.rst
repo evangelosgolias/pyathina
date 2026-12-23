@@ -61,7 +61,9 @@ Good to know
 * The arrow keys move a private copy of w2; the Data Browser images never
   change. **Restore** undoes the drift and warp.
 * **Show sum** opens w1 + f·w2 (f: the factor) for checking alignment.
-* **Warp** (experimental) aligns with three point pairs.
+* **Warp** (experimental) aligns with three point pairs in a window of its own:
+  **Reference** takes the cursors' places on w1, **Apply Warping** keeps the
+  warp of w2; closed without it, nothing changes.
 * **Combinations**, **Split stack** and **Random sample** compute XMCD from
   many layers; **Domains** tools segment and fit the result
   (:doc:`../how_to_xmcd_domains`).

@@ -35,6 +35,7 @@ from pyathina.info_cursor import (
 from pyathina.models import pixel_places
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import plot_defaults, show_grid
+from pyathina.ui_features import say_in_window
 from pyathina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
@@ -1108,7 +1109,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             LOGGER.exception("Plane profile image export failed")
             QMessageBox.critical(self, "Image export error", str(exc))
             return False
-        self.statusBar().showMessage(f"Saved plane profile image to {destination}")
+        say_in_window(self, f"Saved plane profile image to {destination}")
         return True
 
     def copy_displayed_image_to_clipboard(self) -> bool:
@@ -1123,7 +1124,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             LOGGER.exception("Plane profile clipboard copy failed")
             QMessageBox.critical(self, "Clipboard error", str(exc))
             return False
-        self.statusBar().showMessage(
+        say_in_window(
+            self,
             f"Copied plane profile image at {image.width()} x {image.height()} px."
         )
         return True

@@ -55,20 +55,29 @@ image.
 Experimental affine warping
 ---------------------------
 
-``Warp`` enables a three-point affine alignment workflow:
+``Warp`` enables a three-point affine alignment workflow, in a window of its own:
 
-1. Press ``Warp``. A separate warp window opens showing ``w1``.
-2. Move the three cursors to recognizable reference points.
-3. Press ``Reference``. The button is highlighted and the same window switches
-   to ``w2``, shown on ``w1``'s axes: pixel for pixel, as the XMCD pairs them.
-4. Move the three cursors to the corresponding points on ``w2``.
-5. athina calculates the affine transform from the point pairs and updates
-   the XMCD image live.
+1. Press ``Warp``. The warp window shows ``w1`` with three cursors.
+2. Move the cursors to three recognizable features and press ``Reference``.
+   The window switches to ``w2``, shown on ``w1``'s axes: pixel for pixel, as
+   the XMCD pairs them. (Pressed again, ``Reference`` goes back to ``w1``.)
+3. Move the cursors to the same features of ``w2``. athina calculates the
+   affine transform from the point pairs, and the XMCD window shows a live
+   preview.
+4. Press ``Apply Warping`` to keep it. The warp window closes; closed without
+   it, it leaves ``w2`` as it was. While the result is only a preview it cannot
+   be saved.
+
+The reference is remembered: when you press ``Warp`` again, also in a new
+interactive XMCD of the same ``w1``, the cursors start where you set it last,
+and on ``w2`` where the warp applied so far has them, so that you can refine it.
+``Restore`` in the warp window starts afresh, with the cursors at their first
+places and ``w2`` not warped; followed by ``Apply Warping``, it takes an applied
+warp away.
 
 The warp always resamples from the original private ``w2`` image plus the
-current keyboard drift, avoiding cumulative interpolation damage. If a
-reference is already set, ``Restore`` returns the warp cursors to the reference
-positions. To start over from scratch, turn ``Warp`` off and on again.
+current keyboard drift, avoiding cumulative interpolation damage. ``Restore`` in
+the XMCD window undoes factor, drift and warp.
 
 Domain polar plots
 ------------------

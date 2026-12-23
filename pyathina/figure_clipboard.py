@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.qt_exit import install_application_event_filter
+from pyathina.ui_features import say_in_window
 
 LOGGER = logging.getLogger(__name__)
 
@@ -233,7 +234,8 @@ def copy_window_figure(
         LOGGER.exception("Copying figure to the clipboard failed")
         return False
     if isinstance(window, QMainWindow):
-        window.statusBar().showMessage(
+        say_in_window(
+            window,
             f"Copied figure to clipboard ({image.width()} x {image.height()} px).",
             4000,
         )
@@ -250,7 +252,8 @@ def copy_view_figure(view: pg.GraphicsView) -> bool:
         return False
     window = view.window()
     if isinstance(window, QMainWindow):
-        window.statusBar().showMessage(
+        say_in_window(
+            window,
             f"Copied figure to clipboard ({image.width()} x {image.height()} px).",
             4000,
         )

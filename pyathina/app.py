@@ -465,6 +465,8 @@ class MainWindow(
         self._saved_roi_view: dict | None = None
         self.interactive_xmcd_windows: list[InteractiveXMCDWindow] = []
         self._interactive_xmcd_items: dict[str, ExperimentItem] = {}
+        # By w1: where the reference of Warp was set last.
+        self._warp_memories: dict[str, dict] = {}
         self._interactive_xmcd_windows: dict[
             str,
             InteractiveXMCDWindow,

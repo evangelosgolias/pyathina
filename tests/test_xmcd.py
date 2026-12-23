@@ -674,10 +674,9 @@ class XMCDTests(unittest.TestCase):
                 first[0] + second[0],
             )
 
-            self.assertTrue(window.btn_set_warp_reference.isHidden())
             window.btn_warp_image.click()
-            self.assertFalse(window.btn_set_warp_reference.isHidden())
             self.assertIsNotNone(window._warp_window)
+            reference_button = window._warp_window.btn_reference
             np.testing.assert_array_equal(
                 window._warp_window.viewer.current_image,
                 first[0],
@@ -685,14 +684,14 @@ class XMCDTests(unittest.TestCase):
             self.assertTrue(
                 all(target.isVisible() for target in window._warp_targets)
             )
-            self.assertEqual(widget_role(window.btn_set_warp_reference), "tool")
-            window.btn_set_warp_reference.click()
+            self.assertEqual(widget_role(reference_button), "tool")
+            reference_button.click()
             reference = window._warp_reference_points.copy()
             np.testing.assert_array_equal(
                 window._warp_window.viewer.current_image,
                 second[0],
             )
-            self.assertEqual(widget_role(window.btn_set_warp_reference), "tool_on")
+            self.assertEqual(widget_role(reference_button), "tool_on")
 
             window.drift(0, 1)
             translated = nd_shift(
@@ -747,13 +746,12 @@ class XMCDTests(unittest.TestCase):
                 [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             )
             np.testing.assert_array_equal(window._w2_shifted, second)
-            self.assertEqual(widget_role(window.btn_set_warp_reference), "tool_on")
+            self.assertEqual(widget_role(reference_button), "tool_on")
 
             window.chk_show_sum.click()
             self.assertTrue(window.sum_viewer.isHidden())
             self.assertIsNone(window.sum_viewer.current_image)
             window.btn_warp_image.click()
-            self.assertTrue(window.btn_set_warp_reference.isHidden())
             self.assertIsNone(window._warp_window)
             self.assertEqual(window._warp_targets, [])
             window.btn_warp_image.click()
@@ -772,12 +770,12 @@ class XMCDTests(unittest.TestCase):
         window = self._interactive(np.full((9, 9), 5.0), np.eye(9))
         self.assertIs(window.warp_state()["enabled"], False)
         window.btn_warp_image.click()
-        window.btn_set_warp_reference.click()
+        window._warp_window.btn_reference.click()
         self.assertIs(window.warp_state()["enabled"], False)  # w2 as it is
         window._set_target_positions(window._target_positions() + [1.0, 0.0])
         window._warp_target_moved(0)
-        self.assertIs(window.warp_state()["enabled"], True)
-        window.btn_warp_image.click()  # closes the warp window
+        self.assertIs(window.warp_state()["enabled"], False)  # a preview until it is applied
+        window._warp_window.btn_apply.click()  # closes the warp window
         self.assertIsNone(window._warp_window)
         state = window.warp_state()
         self.assertIs(state["enabled"], True)
@@ -820,7 +818,7 @@ class XMCDTests(unittest.TestCase):
             window.btn_warp_image.click()
             landmarks = np.array([[12.0, 10.0], [34.0, 12.0], [22.0, 30.0]])
             window._set_target_positions(landmarks * step)
-            window.btn_set_warp_reference.click()
+            window._warp_window.btn_reference.click()
             np.testing.assert_allclose(window._warp_window.viewer.x_coords, w1.x_coords)
             window._set_target_positions((landmarks + [-2.0, 3.0]) * step)
             window._warp_target_moved(0)
@@ -1207,6 +1205,131 @@ class InteractiveXMCDAlignTests(unittest.TestCase):
         window.btn_align.setChecked(True)
         self.assertFalse(window.btn_warp_image.isChecked())
         self.assertIsNone(window._warp_window)
+
+
+class WarpWindowTests(unittest.TestCase):
+    """Warp in the interactive XMCD: the reference is set in the warp window and
+    remembered, and w2 is warped only once that is applied."""
+
+    def setUp(self) -> None:
+        rows, columns = np.mgrid[0:40, 0:50]
+        spots = sum(
+            np.exp(-((rows - r) ** 2 + (columns - c) ** 2) / 6.0) for r, c in ((10, 12), (12, 36), (30, 22))
+        )
+        # 0.1 a pixel, y falls; w2 is w1 moved by two pixels to the right.
+        axes = {"x_range": (0.0, 4.9), "y_range": (3.9, 0.0)}
+        self.first = ImageStack(1.0 + spots[None], name="w1").with_linear_axis_ranges(**axes)
+        self.second = ImageStack(1.0 + np.roll(spots, 2, axis=1)[None], name="w2").with_linear_axis_ranges(**axes)
+        self.memory: dict = {}
+        self.window = self.open()
+
+    def open(self) -> InteractiveXMCDWindow:
+        window = InteractiveXMCDWindow(self.first, self.second, w1_name="w1", w2_name="w2")
+        window.warp_memory = self.memory
+        self.addCleanup(window.close)
+        return window
+
+    def cursors(self) -> np.ndarray:
+        return np.array([[t.pos().x(), t.pos().y()] for t in self.window._warp_window.targets])
+
+    def put(self, points) -> None:
+        for target, point in zip(self.window._warp_window.targets, points):
+            target.setPos(*map(float, point))
+
+    # Three features of w1, and the same ones on w2: 2 pixels (0.2) to the right.
+    ON_W1 = np.array([[1.2, 2.9], [3.6, 2.7], [2.2, 0.9]])
+    ON_W2 = ON_W1 + [0.2, 0.0]
+
+    def preview(self) -> None:
+        self.window.btn_warp_image.click()
+        self.put(self.ON_W1)
+        self.window._warp_window.btn_reference.click()
+        self.put(self.ON_W2)
+
+    def warped(self) -> bool:
+        inside = np.s_[0, 5:-5, 5:-5]
+        return bool(np.allclose(self.window._w2_shifted[inside], self.first.data[inside], atol=1e-6))
+
+    def test_the_warp_counts_only_once_it_is_applied(self) -> None:
+        window = self.window
+        self.preview()
+        self.assertTrue(self.warped())  # seen at once, as a preview
+        self.assertFalse(window.btn_save.isEnabled())
+        self.assertTrue(window._warp_window.btn_apply.isEnabled())
+        window._warp_window.close()
+        np.testing.assert_array_equal(window._w2_shifted, self.second.data)
+        self.assertTrue(window.btn_save.isEnabled())
+        self.assertFalse(window.btn_warp_image.isChecked())
+        self.assertFalse(window.warp_state()["enabled"])
+
+        self.preview()
+        window._warp_window.btn_apply.click()
+        self.assertIsNone(window._warp_window)
+        self.assertTrue(self.warped() and window.btn_save.isEnabled())
+        state = window.warp_state()
+        self.assertTrue(state["enabled"])
+        np.testing.assert_allclose(state["affine_matrix_xy"], [[1, 0, -2], [0, 1, 0]], atol=1e-9)
+        np.testing.assert_allclose(state["reference_points"], self.ON_W1)
+        window.restore()  # of the XMCD window: factor, drift and warp
+        np.testing.assert_array_equal(window._w2_shifted, self.second.data)
+        self.assertFalse(window.warp_state()["enabled"])
+
+    def test_the_reference_set_before_is_where_the_cursors_start(self) -> None:
+        self.window.btn_warp_image.click()
+        first_places = self.cursors()
+        self.put(self.ON_W1)
+        self.window._warp_window.btn_reference.click()
+        self.window._warp_window.close()  # nothing applied: the reference stays known
+        self.window.btn_warp_image.click()
+        np.testing.assert_allclose(self.cursors(), self.ON_W1)
+        self.window._warp_window.btn_reference.click()
+        np.testing.assert_allclose(self.cursors(), self.ON_W1)  # no warp yet: the same places on w2
+        self.put(self.ON_W2)
+        self.window._warp_window.btn_apply.click()
+        # Opened again the warp stays, and goes on from where it was.
+        self.window.btn_warp_image.click()
+        self.assertTrue(self.warped())
+        np.testing.assert_allclose(self.cursors(), self.ON_W1)
+        self.window._warp_window.btn_reference.click()
+        np.testing.assert_allclose(self.cursors(), self.ON_W2, atol=1e-9)
+        self.assertTrue(self.warped())
+        self.window._warp_window.btn_reference.click()  # back to w1
+        np.testing.assert_allclose(self.cursors(), self.ON_W1)
+        self.window.close()
+        # Another interactive XMCD of the same w1.
+        self.window = self.open()
+        self.window.btn_warp_image.click()
+        np.testing.assert_allclose(self.cursors(), self.ON_W1)
+        self.assertFalse(np.allclose(first_places, self.ON_W1))
+
+    def test_restore_starts_afresh(self) -> None:
+        self.window.btn_warp_image.click()
+        first_places = self.cursors()
+        self.window._warp_window.close()
+        self.preview()
+        self.window._warp_window.btn_apply.click()
+        for apply in (False, True):
+            self.window.btn_warp_image.click()
+            self.window._warp_window.btn_restore.click()
+            np.testing.assert_allclose(self.cursors(), first_places)
+            np.testing.assert_array_equal(self.window._w2_shifted, self.second.data)
+            np.testing.assert_array_equal(self.window._warp_window.viewer.current_image, self.first.data[0])
+            if apply:
+                self.window._warp_window.btn_apply.click()  # so an applied warp is taken away
+            else:
+                self.window._warp_window.close()
+            self.assertEqual(self.warped(), not apply)
+        self.assertFalse(self.window.warp_state()["enabled"])
+        self.window.btn_warp_image.click()
+        np.testing.assert_allclose(self.cursors(), first_places)  # forgotten
+
+    def test_three_cursors_on_a_line_are_no_reference(self) -> None:
+        self.window.btn_warp_image.click()
+        self.put([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+        self.window._warp_window.btn_reference.click()
+        self.assertIn("lie on one line", self.window._warp_window.lbl_stage.text())
+        self.assertIsNone(self.window._warp_reference_points)
+        self.assertEqual(self.memory, {})
 
 
 if __name__ == "__main__":

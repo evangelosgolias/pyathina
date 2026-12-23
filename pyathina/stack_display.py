@@ -81,7 +81,7 @@ from pyathina.rgb_composite import apply_class_colors
 from pyathina.settings import app_settings
 from pyathina.signals import PEEMSignals
 from pyathina.theme import set_button_role, set_label_role, tabular_digits
-from pyathina.ui_features import FlowLayout, defer_call, set_spin_box_width
+from pyathina.ui_features import FlowLayout, defer_call, say_in_window, set_spin_box_width
 from pyathina.viewer import (
     build_histogram_row,
     configure_aspect_toggle,
@@ -1876,7 +1876,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if figure.format not in figure_export.VECTOR_FORMATS:
             columns, rows = layout.pixel_size(figure.dpi)
             size += f", {columns} × {rows} px at {figure.dpi:g} dpi"
-        self.statusBar().showMessage(f"Exported {path.name}{in_folder(path, folder)} ({size}).")
+        say_in_window(self, f"Exported {path.name}{in_folder(path, folder)} ({size}).")
         return True
 
     def copy_displayed_image_to_clipboard(self) -> bool:
@@ -1892,7 +1892,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
                 str(exc),
             )
             return False
-        self.statusBar().showMessage(
+        say_in_window(
+            self,
             f"Copied displayed image at {image.width()} x "
             f"{image.height()} px."
         )

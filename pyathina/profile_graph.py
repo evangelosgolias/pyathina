@@ -20,7 +20,7 @@ from pyathina.profile_style import (
     load_profile_curve_style,
 )
 from pyathina.toolbar import ToolButton
-from pyathina.ui_features import menu_text
+from pyathina.ui_features import menu_text, say_in_window
 from pyathina.window_titles import OwnTitle
 
 # The Process ▾ menu of the profile windows: (key, text); "-" is a line.
@@ -192,7 +192,7 @@ class ProfileGraphMixin(OwnTitle):
         if np.size(x) == 0:
             return False
         QApplication.clipboard().setText(self.profile_values_text())
-        self.statusBar().showMessage(f"Copied {np.size(x)} points as text.", 4000)
+        say_in_window(self, f"Copied {np.size(x)} points as text.", 4000)
         return True
 
     def _profile_graph_default_color_for_target(self, target_id: str) -> str:

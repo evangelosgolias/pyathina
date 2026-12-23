@@ -653,6 +653,8 @@ class XMCDMixin:
         )
         self._interactive_xmcd_items[item_id] = preview_item
         self._interactive_xmcd_windows[item_id] = window
+        # The reference of Warp set on this w1 before, in this window or another.
+        window.warp_memory = self._warp_memories.setdefault(w1_item.item_id, {})
         window.save_requested.connect(
             lambda window=window, w1_source=w1_source, w2_source=w2_source: (
                 self.save_interactive_xmcd(
