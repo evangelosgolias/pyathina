@@ -1748,7 +1748,14 @@ class SumRulesWindow(QMainWindow):
         box.setTextFormat(Qt.TextFormat.RichText)
         box.exec()
 
+    def close_set_results(self) -> None:
+        """Close the table of the set. (This window is only hidden when it is
+        closed: the table stayed, and a double click in it showed nothing.)"""
+        if self._set_results_window is not None:
+            self._set_results_window.close()
+
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        self.close_set_results()
         self.closed.emit(self)
         super().closeEvent(event)
 

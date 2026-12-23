@@ -47,6 +47,9 @@ class LiveProfileHideMixin(OwnTitle):
             return
         # Closed: the next profile shown here is another one.
         self.set_own_title("")
+        panel = getattr(self, "_profile_style_panel", None)
+        if panel is not None:  # (a pop-up of its own window, ⌘W left it)
+            panel.hide()
         if self.width_when_closed is not None:
             with signals_blocked(self.spin_profile_width):
                 self.spin_profile_width.setValue(self.width_when_closed)

@@ -1135,6 +1135,11 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         window = self.target
         item = self._target_item()
         if window is None or item is None:
+            QMessageBox.information(
+                self,
+                "Angle histogram series",
+                "Display an image and bring its window to the front first.",
+            )
             return
         stack = window.stack
         if stack.n_images < 2:
@@ -1232,6 +1237,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         )
         series.show()
         series.raise_()
+
+    def close_series(self) -> None:
+        for series in list(self.series_windows):
+            series.close()
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._timer.stop()
