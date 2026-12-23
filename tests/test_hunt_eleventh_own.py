@@ -16,10 +16,12 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.image_operations import average_stack, bin_stack
 from pyathina.models import ImageStack
 from pyathina.xpsprofile import start_voltage_from_metadata
 from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
 
 
 def layers(values, name: str) -> ImageStack:
@@ -64,6 +66,30 @@ class AppendToTwoStacksTests(MainWindowTestCase):
         window._refresh_browser(select_id=dark)
         window.insert_selected_images()
         self.assertEqual(sorted(window.experiment.get(two).stack.data[:, 0, 0].tolist()), [2, 2, 2, 9])
+
+
+class NewImportProfileTests(MainWindowTestCase):
+    def test_a_new_profile_does_not_take_the_place_of_the_one_before(self) -> None:
+        dialog = HDF5ImportProfileDialog()
+        self.addCleanup(dispose, dialog)
+        dialog.profile_name.setText("Beamline")
+        dialog.data_path.setText("/entry/data")
+        self.assertTrue(dialog._save_current_profile())
+        self.assertEqual(dialog.profile_combo.currentText(), "Beamline")
+
+        dialog.profile_combo.setCurrentIndex(0)  # New profile
+        self.assertEqual(dialog.profile_name.text(), "")
+        self.assertEqual(dialog.data_path.text(), "/entry/data")  # to go on from
+        dialog.data_path.setText("/entry/other")
+        dialog.accept()  # it was saved under the old name, over that profile
+        paths = {profile["name"]: profile["data_path"] for profile in dialog._load_profiles()}
+        self.assertEqual(paths["Beamline"], "/entry/data")
+
+        # A name typed for the new one stays.
+        dialog.profile_combo.setCurrentIndex(1)
+        dialog.profile_name.setText("Another")
+        dialog.profile_combo.setCurrentIndex(0)
+        self.assertEqual(dialog.profile_name.text(), "Another")
 
 
 if __name__ == "__main__":

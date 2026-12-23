@@ -425,6 +425,10 @@ class HDF5ImportProfileDialog(QDialog):
     def _apply_selected_profile(self, index: int) -> None:
         profile = self.profile_combo.itemData(index)
         if not isinstance(profile, dict):
+            # New profile: a name of its own. The one still there was that of
+            # the profile shown before, which Save and OK would replace.
+            if self.profile_combo.findText(self.profile_name.text().strip()) > 0:
+                self.profile_name.clear()
             return
         self._apply_profile(profile)
 
