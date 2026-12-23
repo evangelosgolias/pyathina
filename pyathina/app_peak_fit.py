@@ -51,6 +51,7 @@ from pyathina.fit_maps_dialog import (
 )
 from pyathina.formatting import plain_digits
 from pyathina.image_operations import LIST_OF_OPERATIONS_METADATA_KEY, append_operation_name
+from pyathina.info_cursor import shown_values
 from pyathina.models import ImageStack
 from pyathina.moment_maps import bin_stack
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
@@ -397,6 +398,10 @@ class PeakFitMixin:
                 scale = holder.get("xps_scale") if isinstance(holder, dict) else None
                 if isinstance(scale, dict) and _positive(scale.get("photon_energy")):
                     return float(scale["photon_energy"])
+            parameters = metadata.get("parameters")
+            kept = _positive(parameters.get("photon_energy_eV")) if isinstance(parameters, dict) else None
+            if kept is not None:
+                return kept  # its image's, wherever that lies in the stack now
             source = metadata.get("source")
             item_id = source.get("item_id") if isinstance(source, dict) else None
             item = self.experiment.get(str(item_id)) if item_id else None
@@ -834,7 +839,7 @@ class PeakFitMixin:
         # In eV, as the dialog's references (a keV axis took eV shifts).
         per_unit = ev_per_unit(x_label)
         x = x * per_unit
-        shown = tuple(per_unit * value for value in target.plot_widget.getViewBox().viewRange()[0])
+        shown = tuple(per_unit * value for value in shown_values(target.plot_widget.getPlotItem())[0])
         fermi = None
         if axis != "xas":
             # "Energy (eV)" does not say on which side of the edge the

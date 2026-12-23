@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import time
 import unittest
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -18,7 +19,7 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QDialog
 
 from pyathina.app import MainWindow
 from pyathina.app_alignment import ALIGNMENT_SETTINGS_KEY
@@ -46,6 +47,19 @@ SETTINGS_KEYS = (
     COMMAND_SHORTCUTS_SETTINGS_KEY,
     ALIGNMENT_SETTINGS_KEY,
 )
+
+
+def set_scaling(window: MainWindow, item, x_range, y_range, unit: str = "µm") -> None:
+    """Data > Set Dataset Scaling of ``item``, x and y as in its dialog. (A
+    stack that is put into the item leaves its saved areas and lines behind:
+    no command does that.)"""
+    dialog = MagicMock()
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    names = {axis: str(item.stack.data_array.coords[axis].attrs.get("long_name", axis)) for axis in "xyz"}
+    units = {"x": unit, "y": unit, "z": item.stack.axis_units("z")}
+    dialog.scaling.return_value = ({"x": x_range, "y": y_range, "z": None}, names, units)
+    with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
+        window.set_item_scaling(item.item_id)
 
 
 class MainWindowTestCase(unittest.TestCase):

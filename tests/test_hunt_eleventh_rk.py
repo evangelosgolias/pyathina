@@ -26,7 +26,7 @@ from pyathina.models import ImageStack
 from pyathina.profile_operations import ProfileOperationsBar
 from pyathina.spectrum_sets import area_geometry
 from pyathina.xpsprofile import photon_energy_from_metadata, start_voltage_from_metadata
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, set_scaling
 from tests.qt_cleanup import dispose
 
 
@@ -37,7 +37,8 @@ class AreasOnW2Tests(MainWindowTestCase):
     SHAPES = (
         {"type": "rectangle", "bounds": [3.0, 2.0, 2.5, 1.7]},
         {"type": "ellipse", "bounds": [3.0, 2.0, 2.6, 1.9]},
-        {"type": "polygon", "points": [[3.0, 2.0], [5.6, 2.3], [5.1, 4.4], [3.4, 3.9]]},
+        # (No corner on a pixel's centre: rounding decides whether that one is inside.)
+        {"type": "polygon", "points": [[2.95, 1.94], [5.6, 2.3], [5.1, 4.4], [3.4, 3.9]]},
         {"type": "point", "point": [4.0, 3.0]},
     )
 
@@ -63,14 +64,12 @@ class AreasOnW2Tests(MainWindowTestCase):
             self.window.save_z_profile()
             area = list(self.window.experiment.items())[-1]
             areas.append((area, area_mask(area_geometry(area), w2.stack.x_coords, w2.stack.y_coords)))
-        before = {w1.item_id: w1.stack, w2.item_id: w2.stack}
         moved, smaller = {"x_range": (3.0, 17.75), "y_range": (0.0, 9.75)}, {"x_range": (0.0, 7.375), "y_range": (0.0, 4.875)}
         for item, scale in ((w1, moved), (w1, smaller), (w2, moved), (w2, smaller)):
-            item.stack = before[item.item_id].with_linear_axis_ranges(**scale)
+            set_scaling(self.window, item, **scale)
             for area, right in areas:
                 with self.subTest(moved=item.name, **scale, area=area_geometry(area)["type"]):
                     np.testing.assert_array_equal(self.window._sum_rule_area(area.item_id, [w1, w2])[0], right)
-            item.stack = before[item.item_id]
 
     def test_an_area_saved_without_its_pixels(self) -> None:
         # Until 1.51.1 only their number was kept, for all but a rectangle.
@@ -85,7 +84,7 @@ class AreasOnW2Tests(MainWindowTestCase):
         right = area_mask(area_geometry(area), w2.stack.x_coords, w2.stack.y_coords)
         area_geometry(area).pop("pixel", None)
         self.assertNotIn("pixel", area_geometry(area))
-        w2.stack = w2.stack.with_linear_axis_ranges(x_range=(3.0, 17.75), y_range=(0.0, 9.75))
+        set_scaling(self.window, w2, (3.0, 17.75), (0.0, 9.75))
         np.testing.assert_array_equal(self.window._sum_rule_area(area.item_id, [w1, w2])[0], right)
 
 

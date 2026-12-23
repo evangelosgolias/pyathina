@@ -23,7 +23,7 @@ from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
 from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapsDialog
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, set_scaling
 
 ENERGIES = np.arange(690.0, 745.01, 0.5)
 STEPS = xe.EdgeSteps(pre=695.0, edges=(706.8, 719.9), post=740.0, width=1.5, average=0.6)
@@ -181,8 +181,8 @@ class SumRuleChainTests(MainWindowTestCase):
         self.assertIn("4 px", window.lbl_region.text())
 
     def test_an_area_of_w2_after_w2_got_another_scale(self) -> None:
-        # Its micrometres are those w1 still has: moved by 3 µm on w2, they
-        # are another area there (-1.98 μB instead of 0.99).
+        # The area goes to the new axes of w2, which are not those of w1: looked
+        # up there it was another area (-1.98 μB instead of 0.99).
         wide = [np.repeat(np.repeat(stack(ENERGIES, sign), 4, axis=1), 4, axis=2) for sign in (1, -1)]
         w1, w2 = (self.add(name, data, ENERGIES) for name, data in zip(("cp", "cm"), wide))
         for item in (w1, w2):
@@ -195,8 +195,7 @@ class SumRuleChainTests(MainWindowTestCase):
         window.set_bar.show_item(areas[0].item_id)
         for x_range, y_range in (((3.0, 14.0), (0.0, 7.0)), ((0.0, 5.5), (0.0, 3.5))):
             with self.subTest(x_range):
-                item = self.window.experiment.get(w2.item_id)
-                item.stack = item.stack.with_linear_axis_ranges(x_range=x_range, y_range=y_range)
+                set_scaling(self.window, self.window.experiment.get(w2.item_id), x_range, y_range)
                 self.window._update_sum_rules_spectra()
                 self.assertAlmostEqual(window.result.moments["spin"], 0.5 * SPIN, delta=0.01)
 

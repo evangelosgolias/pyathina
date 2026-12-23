@@ -69,10 +69,39 @@ def pixels_stayed(present: ImageStack, restored: ImageStack, *, rescaled: bool =
     left every pixel and layer where it is; with ``rescaled``, on other axes
     perhaps (Set dataset scaling, SetScale in the console)."""
     now, then = operation_names(present), operation_names(restored)
-    return now[: len(then)] == then and all(
+    return now[: len(then)] == then and _leave_the_pixels(
+        _recorded_operations(present)[len(then) :], rescaled=rescaled
+    )
+
+
+def only_rescaled(stack: ImageStack) -> bool:
+    """Whether every pixel of ``stack`` is where it was loaded or made: all
+    that is recorded on it changed values, or its scale."""
+    return _leave_the_pixels(_recorded_operations(stack), rescaled=True)
+
+
+def rescaled_in_console(stack: ImageStack) -> bool:
+    """Whether SetScale or CopyScales of the console is recorded on ``stack``."""
+    return any(
+        record.get("operation") == "console" and _rescales(record) for record in _recorded_operations(stack)
+    )
+
+
+def _rescales(record: dict) -> bool:
+    return _leave_the_pixels([record], rescaled=True) and not _leave_the_pixels([record], rescaled=False)
+
+
+def rescaled_since(present: ImageStack, restored: ImageStack) -> bool:
+    """Whether ``present`` was given another scale since its backup
+    ``restored``: Set dataset scaling, or SetScale or CopyScales in the console."""
+    return any(map(_rescales, _recorded_operations(present)[len(operation_names(restored)) :]))
+
+
+def _leave_the_pixels(records: list[dict], *, rescaled: bool) -> bool:
+    return all(
         points_stay(command_of(record), rescaled=rescaled) if name == "console"
         else name in VALUES_ONLY_OPERATIONS or (rescaled and name == "set_dataset_scaling")
-        for name, record in zip(now[len(then) :], _recorded_operations(present)[len(then) :])
+        for name, record in ((str(record.get("operation", "")), record) for record in records)
     )
 
 

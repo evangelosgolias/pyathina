@@ -7,12 +7,15 @@ Remove backup. MainWindow takes these methods from :class:`BackupsMixin`.
 from __future__ import annotations
 
 import json
+from functools import partial
 
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.experiment import ExperimentItem, format_size, pixels_stayed
+from pyathina.app_sum_rules import on_other_axes
+from pyathina.experiment import ExperimentItem, format_size, pixels_stayed, rescaled_since
 from pyathina.repeat_processing import history as operation_history
+from pyathina.scripting import image_axes_change
 from pyathina.stack_display import StackDisplayWindow
 
 
@@ -107,7 +110,7 @@ class BackupsMixin:
         # Set scaling since the backup, or SetScale in the console, and
         # nothing else that moved pixels: what is placed on the image goes
         # back to the old axes, as the console's Undo of SetScale does.
-        before = source.full_stack
+        before, shown = source.full_stack, source.stack
         rescaled_only = pixels_stayed(before, backup.full_stack, rescaled=True)
         try:
             source, backup = self.experiment.restore_from_backup(
@@ -120,6 +123,17 @@ class BackupsMixin:
         # became of the values.)
         axes = [self._stack_xy_values(stack) for stack in (before, source.full_stack)] if rescaled_only else ()
         change = tuple(axes) if any(not np.array_equal(old, new) for old, new in zip(*axes)) else None
+        if not rescaled_only and rescaled_since(before, source.full_stack):
+            # Set scaling (or SetScale in the console) and a step that moved
+            # the values (drift correction): the areas and lines of saved profiles are in the numbers of the
+            # scale of now, and go back to the backup's, on the same pixels.
+            moved = image_axes_change(before, source.full_stack)
+            if moved is not None and moved[1] is not None:
+                stack = source.full_stack
+                self._rescale_saved_geometry(
+                    source.item_id, *moved, {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
+                    stays=partial(on_other_axes, image=shown, restored=source.stack),
+                )
         kept = self._backup_window_state.pop(backup.item_id, {})
         drawing_kept = getattr(self.experiment, "restored_drawing_kept", True)
         if not drawing_kept:
@@ -149,6 +163,7 @@ class BackupsMixin:
                 old_xy,
                 new_xy,
                 {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
+                stays=partial(on_other_axes, image=shown, restored=source.stack),
             )
             self._windows_to_new_axes(source, old_xy, new_xy)
         else:

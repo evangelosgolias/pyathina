@@ -211,16 +211,17 @@ class ScalingMixin:
                     ]
                 )
 
-    def _rescale_saved_geometry(self, source_id: str, old_axes, new_axes, axis_units) -> None:
+    def _rescale_saved_geometry(self, source_id: str, old_axes, new_axes, axis_units, *, stays=None) -> None:
         """Set scaling of an image: its saved profiles keep where they were
-        measured on its pixels (their marks stay with the image)."""
+        measured on its pixels (their marks stay with the image). ``stays``
+        tells of a saved profile whether it keeps its numbers."""
         for other in self.experiment.items():
             metadata = self._stored_analysis_metadata(other)
             source = metadata.get("source") if metadata is not None else None
             if not (
                 isinstance(source, dict)
                 and str(source.get("item_id", "")) == str(source_id)
-            ):
+            ) or (stays is not None and stays(other)):
                 continue
             geometry = rescaled_geometry(
                 metadata.get("geometry"), old_axes, new_axes, axis_units

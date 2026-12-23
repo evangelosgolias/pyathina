@@ -143,6 +143,15 @@ def from_view(value: float, log: bool) -> float:
     return 10.0 ** float(value) if log else float(value)
 
 
+def shown_values(plot: pg.PlotItem) -> list[list[float]]:
+    """The x and y ranges a graph shows, as values: its view range is one of
+    log10 on log axes. (Until it is painted with new axes, the old view.)"""
+    return [
+        [from_view(min(float(end), 300.0) if log else end, log) for end in ends]
+        for ends, log in zip(plot.vb.viewRange(), log_axes(plot), strict=True)
+    ]
+
+
 class LogModeWatcher(QGraphicsObject):
     """An empty item on a graph that calls ``callback`` soon after the
     graph's log axes are turned on or off. pyqtgraph sends no signal for

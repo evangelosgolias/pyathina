@@ -82,19 +82,39 @@ class XPSProfilesMixin:
         )
 
     @staticmethod
-    def _xps_photon_energy(item: ExperimentItem, frame_index: int) -> float | None:
+    def _photon_energy_axis(item: ExperimentItem) -> float | None:
+        """The eV per unit of a z axis of photon energies, None of another."""
+        z_coord = item.stack.data_array.coords.get("z")
+        if z_coord is None:
+            return None
+        label = str(z_coord.attrs.get("long_name", "")).strip().casefold()
+        units = str(z_coord.attrs.get("units", "") or "").strip()
+        if label in {"photon energy", "hv", "hν", "hnu"} and (not units or ev_in(units)):
+            return ev_in(units) or 1.0
+        return None
+
+    @classmethod
+    def _xps_photon_energy(cls, item: ExperimentItem, frame_index: int) -> float | None:
         """The layer's own photon energy: that of an axis of photon energies,
         as the start voltage is, else the one its metadata record. The one typed
         at the first layer stayed for every other of such a scan."""
-        z_coord = item.stack.data_array.coords.get("z")
-        if z_coord is not None:
-            label = str(z_coord.attrs.get("long_name", "")).strip().casefold()
-            units = str(z_coord.attrs.get("units", "") or "").strip()
-            if label in {"photon energy", "hv", "hν", "hnu"} and (not units or ev_in(units)):
-                return item.stack.z_value(frame_index) * (ev_in(units) or 1.0)
+        per_unit = cls._photon_energy_axis(item)
+        if per_unit is not None:
+            return item.stack.z_value(frame_index) * per_unit
         return photon_energy_from_metadata(
             dict(item.stack.data_array.attrs), (int(frame_index), item.stack.n_images)
         )
+
+    def _photon_energy_kept(self, item: ExperimentItem, frame_index: int) -> dict:
+        """The photon energy recorded for a layer, for the record of a profile
+        of it: the layer can be told neither by its number nor by its place on
+        the z axis once that was given another scale or layers were removed.
+        None of an axis of photon energies: looked up there, it follows a
+        calibration."""
+        if self._photon_energy_axis(item) is not None:
+            return {}
+        value = self._xps_photon_energy(item, frame_index)
+        return {} if value is None else {"photon_energy_eV": float(value)}
 
     def _xps_energies_follow_layer(self, window, item: ExperimentItem, frame_index: int) -> None:
         """The numbers of an XPS profile's energy scale become the ones

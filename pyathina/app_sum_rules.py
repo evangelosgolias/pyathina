@@ -27,17 +27,25 @@ from pyathina import xas_edges as xe
 from pyathina.analysis import (
     analysis_metadata,
     area_mask,
+    area_statistic,
     get_analysis_metadata,
     mask_pixel_bounds,
     source_metadata,
     z_profile_data_array,
 )
 from pyathina.angle_histogram import area_selection
-from pyathina.experiment import ExperimentItem
+from pyathina.experiment import ExperimentItem, only_rescaled, rescaled_in_console
 from pyathina.formatting import in_units, name_part, no_unit
 from pyathina.models import ImageStack, unit_scale
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
-from pyathina.spectrum_sets import SpectrumSet, area_geometry, area_source_id, find_sets
+from pyathina.spectrum_sets import (
+    SpectrumSet,
+    area_geometry,
+    area_source_id,
+    find_sets,
+    stored_analysis_metadata,
+)
+from pyathina.spectrum_sets import area_statistic as spectrum_statistic
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.ui_features import keys_wait
 from pyathina.window_placement import place_beside
@@ -67,17 +75,77 @@ def _pixels_in_units(stack: ImageStack, units: dict) -> list | None:
     return None if any(coords is None for coords in axes) else axes
 
 
-def _still_drawn_there(stack: ImageStack, geometry: dict, units: dict) -> bool:
-    """Whether an area has the pixels on ``stack`` that its record names: the
-    stack has the scale it had then. False where the record names none (areas
-    other than rectangles, saved until 1.51.1): as many pixels are no proof, a
-    stack moved by some micrometres has as many of them elsewhere."""
-    grid = _pixels_in_units(stack, units)
+def _on_its_pixels(geometry: dict, grid: list | None) -> bool:
+    """Whether an area has the pixels by these x and y that its record names,
+    by their bounds (until 1.51.1, for all but rectangles, by their number)."""
     if grid is None:
         return False
-    return "pixel" in geometry and mask_pixel_bounds(area_mask(geometry, *grid)) == tuple(
-        int(value) for value in geometry["pixel"]
+    mask = area_mask(geometry, *grid)
+    if "pixel" in geometry:
+        return mask_pixel_bounds(mask) == tuple(int(value) for value in geometry["pixel"])
+    return int(np.count_nonzero(mask)) == geometry.get("pixel_count")
+
+
+def _has_its_spectrum(area: ExperimentItem, stack: ImageStack, grid: list | None) -> bool:
+    """Whether the saved Z profile of an area is that of the pixels it takes
+    in ``stack`` by these x and y (False too once the values were changed)."""
+    saved = np.asarray(area.profile.values)
+    if grid is None or saved.shape != stack.data.shape[:1]:
+        return False
+    mask = area_mask(area_geometry(area), *grid)
+    if not mask.any():
+        return False
+    layers = np.unique(np.linspace(0, saved.size - 1, 8).round().astype(int))  # enough, of a large stack
+    now = area_statistic(np.stack([np.asarray(stack.data[layer])[mask] for layer in layers]), spectrum_statistic(area))
+    return bool(np.allclose(now, saved[layers], rtol=1e-5, atol=0.0, equal_nan=True))
+
+
+def _left_behind(
+    area: ExperimentItem, stack: ImageStack, own: list | None, other: list | None, *, by_record: bool
+) -> bool:
+    """Whether an area drawn on ``stack`` has its place not by the x and y
+    of now (``own``) but by ``other``: until athina 1.42.4 SetScale in the
+    console did not take areas along. Its own spectrum tells which pixels it
+    had (a point has one pixel anywhere, and an area moved by whole pixels as
+    many as before); where the values were changed since, its record
+    (``by_record``: only of an image that the console gave another scale)."""
+    if other is None or (own is not None and all(map(np.array_equal, own, other))):
+        return False
+    if _has_its_spectrum(area, stack, own):
+        return False
+    geometry = area_geometry(area)
+    return _has_its_spectrum(area, stack, other) or (
+        by_record and only_rescaled(stack) and not _on_its_pixels(geometry, own) and _on_its_pixels(geometry, other)
     )
+
+
+def _between_its_pixels(geometry: dict, stack: ImageStack) -> bool:
+    """Whether a line on ``stack`` ends in the pixels that its record names."""
+    for end in ("start", "end"):
+        place, pixel = geometry.get(f"{end}_physical"), geometry.get(f"{end}_pixel")
+        if place is None or pixel is None:
+            return False
+        for coords, value, index in zip((stack.x_coords, stack.y_coords), place, pixel):
+            there = np.interp(float(index), np.arange(coords.size), coords)
+            if abs(float(value) - there) > 1e-3 * abs(coords[-1] - coords[0]) / max(coords.size - 1, 1):
+                return False
+    return True
+
+
+def on_other_axes(profile: ExperimentItem, image: ImageStack, restored: ImageStack) -> bool:
+    """Whether a saved profile of ``image`` has its place by the axes of its
+    backup ``restored`` already (see _left_behind)."""
+    geometry = (stored_analysis_metadata(profile) or {}).get("geometry")
+    units = geometry.get("axis_units") if isinstance(geometry, dict) else None
+    if not isinstance(units, dict):
+        return False
+    if any(str(units.get(axis, "")) != image.axis_units(axis) for axis in "xy"):
+        return True
+    if area_geometry(profile) is None:
+        return _between_its_pixels(geometry, restored) and not _between_its_pixels(geometry, image)
+    grids = [_pixels_in_units(stack, units) for stack in (image, restored)]
+    by_record = rescaled_in_console(image)
+    return any(_left_behind(profile, stack, *grids, by_record=by_record) for stack in (image, restored))
 
 
 class SumRulesMixin:
@@ -443,15 +511,27 @@ class SumRulesMixin:
                     "the areas of a set need aligned stacks of one size."
                 )
         units, image = geometry.get("axis_units") or {}, self.experiment.get(area_source_id(area))
-        grid = _pixels_in_units(owner.stack, units)
-        if any(image is other for other in stacks[1:]) and _still_drawn_there(image.stack, geometry, units):
-            # Drawn on w2: its own pixels, which are those of w1, whatever scale
-            # w1 was given since. (Unless w2 was: then w1 has the one of then.)
-            grid = None
+        # Drawn on w2: by its axes, whatever scale w1 has. (An area goes with its
+        # image: Set scaling takes it to the new axes, and what is cut or binned
+        # keeps its place.) Pixel by pixel w2 lies on w1.
+        on_w2 = any(image is other for other in stacks[1:])
+        grid = None if on_w2 else _pixels_in_units(owner.stack, units)
         if grid is None and self._sum_rule_stack(image) and tuple(image.stack.data.shape[1:]) == shape:
             # Drawn on an image with another scale (µm, and w1 in pixels): the
             # same pixels, not the same numbers, which are another place.
             grid = _pixels_in_units(image.stack.along(owner.stack), units)
+        if on_w2 and grid is not None and _left_behind(
+            area,
+            image.stack,
+            _pixels_in_units(image.stack, units),
+            _pixels_in_units(owner.stack.along(image.stack), units),
+            by_record=rescaled_in_console(image.stack),
+        ):
+            grid = _pixels_in_units(owner.stack, units)
+        if grid is None and on_w2:
+            # w2 has a unit by now that the area's is none of (a backup in pixels, restored
+            # after Set scaling and binning): w1 may have it.
+            grid = _pixels_in_units(owner.stack, units)
         mask = area_mask(geometry, *(grid or (owner.stack.x_coords, owner.stack.y_coords)))
         count = int(np.count_nonzero(mask))
         if mask.shape != shape or not count:

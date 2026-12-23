@@ -1723,6 +1723,7 @@ class LiveProfilesMixin:
             parameters={
                 "frame_index": int(display.current_index),
                 "frame_value": item.stack.z_value(display.current_index),
+                **self._photon_energy_kept(item, display.current_index),
                 **self._chunk_details(item),
                 **sampling_record(sample.angle_period),
                 **self._part_details(item, display),
