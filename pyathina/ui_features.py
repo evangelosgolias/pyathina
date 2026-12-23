@@ -735,7 +735,9 @@ class _Results(QTreeWidget):
         name, word, place, key = (widest(column) for column in range(4))
         room = self.viewport().width() - 12 - key
         place = max(0, min(place, room - min(name, room * 2 // 3)))
-        word = max(0, min(word, room - place - min(name, room * 5 // 8)))
+        word = min(word, room - place - min(name, room * 5 // 8))
+        if word < 8 * metrics.averageCharWidth():
+            word = 0  # no room for a word
         for column, width in enumerate((word, place, key, 12), 1):
             self.header().resizeSection(column, width)
 

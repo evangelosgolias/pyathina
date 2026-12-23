@@ -384,6 +384,8 @@ class InAthinaTests(MainWindowTestCase):
         self.assertEqual(dialog.hint.textFormat(), Qt.TextFormat.PlainText)
 
     def test_the_names_keep_their_room_in_a_narrow_window(self) -> None:
+        """What they need, or two thirds of what the keys leave ("Shift+E" is
+        longer than "⇧E")."""
         dialog = self.palette()
         dialog.show()
         dialog.search.setText("crop")
@@ -393,7 +395,8 @@ class InAthinaTests(MainWindowTestCase):
             header, viewport = dialog.results.header(), dialog.results.viewport().width()
             names = [dialog.results.topLevelItem(row).text(0) for row in range(dialog.results.topLevelItemCount())]
             needed = max(dialog.results.fontMetrics().horizontalAdvance(name) for name in names)
-            self.assertGreaterEqual(header.sectionSize(0), min(needed, 0.5 * viewport), width)
+            left = viewport - header.sectionSize(3) - header.sectionSize(4)
+            self.assertGreaterEqual(header.sectionSize(0), min(needed, left * 2 // 3) - 1, width)
             self.assertLessEqual(sum(header.sectionSize(column) for column in range(5)), viewport + 1)
 
     def test_a_tip_has_the_whole_width_and_opens_the_manual(self) -> None:
@@ -403,7 +406,6 @@ class InAthinaTests(MainWindowTestCase):
         self.app.processEvents()
         tips = [item for item in (dialog.results.topLevelItem(row) for row in range(dialog.results.topLevelItemCount())) if dialog._id(item).startswith("tip:")]
         self.assertTrue(tips and all(item.isFirstColumnSpanned() for item in tips))
-        self.assertGreater(dialog.results.header().sectionSize(1), 60)  # room for the words of the others
         dialog.results.setCurrentItem(tips[0])
         self.assertIn("opens this in the online manual", dialog.hint.text())
 
