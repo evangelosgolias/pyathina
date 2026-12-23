@@ -600,6 +600,8 @@ class MainWindow(
         self.recent_experiments_menu.aboutToShow.connect(
             self._rebuild_recent_experiments_menu
         )
+        self.action_open_example = file_menu.addAction("Open Example Experiment")
+        self.action_open_example.triggered.connect(self.open_example)
         file_menu.addSeparator()
         save_project = file_menu.addAction("Save Experiment")
         save_project.setShortcut(QKeySequence.StandardKey.Save)

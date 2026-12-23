@@ -329,6 +329,17 @@ def _walk(items):
             yield entry
 
 
+def places():
+    """(entry, its menu as "Image > Normalise", the submenu or "") of every
+    entry of the subject menus."""
+    for title, entries in SUBJECT_MENUS:
+        for entry in entries:
+            if isinstance(entry, Sub):
+                yield from ((one, f"{title} > {entry.text}", entry.text) for one in _walk(entry.entries))
+            elif entry is not None and entry != SAVED_GRAPHS:
+                yield entry, title, ""
+
+
 # The subject menus' own row leaves the Alt key to the window's menu bar, so
 # that Alt goes to File, as on Windows (a style hint: no Python event filter,
 # which PyQt's clean-up at exit could call; see qt_exit).

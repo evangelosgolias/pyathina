@@ -20,6 +20,9 @@ with Apple silicon, Windows, Debian or Ubuntu (:doc:`standalone_app`).
 Your first session
 ------------------
 
+No data at hand? **File > Open Example Experiment** makes some, with the steps to
+try and the right answers: :doc:`first_steps`.
+
 1. **New experiment.** **File > New Experiment.** The window that opens is the
    :doc:`Data Browser <basics/data_browser>`.
 2. **Import.** Press **Import**, **Set root** to your data folder, select

@@ -736,6 +736,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 "New Experiment",
                 "Open Experiment…",
                 "Open Recent",
+                "Open Example Experiment",
                 "Save Experiment",
                 "Save Experiment As…",
                 "Revert Changes…",

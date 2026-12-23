@@ -1575,6 +1575,115 @@ capture(
 )
 sums.close()
 
+# ------------------------------------------ the example (first_steps), the search
+def example_item(name):
+    return next(item for item in window.experiment.items() if item.name == name)
+
+
+def example_window(name, width=400, height=430):
+    """A dataset of the example, open and in front."""
+    item = example_item(name)
+    window.display_experiment_item(item.item_id)
+    display = window.stack_display_windows[item.item_id]
+    window._set_active_window(item.item_id, display)
+    display.resize(width, height)
+    settle(120)
+    return display
+
+
+window._confirm_replace_experiment_with_unsaved_changes = lambda *_: True
+window.resize(560, 440)
+window.open_example()
+window.workspace.data_tree.expandAll()
+notebook = next(iter(window.notebook_windows.values()))
+notebook.resize(640, 440)
+capture_beside(
+    "first-steps",
+    [window, notebook],
+    "File > Open Example Experiment",
+    [
+        (0, QPoint(250, 145), "Folders", "One for each kind of work."),
+        (1, QPoint(610, 60), "Start here", "The steps, and what should come out."),
+    ],
+)
+notebook.close()
+if not ONLY or "first-steps-xmcd" in ONLY:
+    from PyQt6.QtWidgets import QDialog  # noqa: E402
+
+    from pyathina import example_experiment as example  # noqa: E402
+    from pyathina.operation_dialogs import XMCDSourceDialog  # noqa: E402
+
+    raw = example_window("CL_raw")
+    averages = []
+    for name in ("CL_raw", "CR_raw"):
+        example_window(name)
+        window._refresh_browser(select_id=example_item("flat_field").item_id)
+        window.normalize_active_stack_by_image()
+        example_window(f"{name}_norm_img")
+        window._click_subject_button("processing.btn_auto_align")
+        while window._alignment_running:
+            settle(50)
+        window.average_active_stack()
+        averages.append(example_item(f"{name}_norm_img_avg"))
+    average = example_window("CL_raw_norm_img_avg")
+    window.workspace.selected_item_ids = lambda: [item.item_id for item in averages]
+    XMCDSourceDialog.exec = lambda dialog: QDialog.DialogCode.Accepted  # w1 and w2 as selected
+    window.open_interactive_xmcd()
+    preview = window.interactive_xmcd_windows[-1]
+    preview.btn_align.setChecked(True)
+    speck = np.asarray((10.3, 9.8))  # the speck of dust in the middle, where the first frames show it
+    preview.viewer.set_crosshair_position(*(speck + example.drift(12, 0.0)[0]))
+    preview.sum_viewer.set_crosshair_position(*(speck + example.drift(12, 1.3)[0]))
+    preview.btn_apply_align.click()
+    before = {item.item_id for item in window.experiment.items()}
+    preview.btn_save.click()
+    preview.close()
+    result = example_window(next(item.name for item in window.experiment.items() if item.item_id not in before))
+    capture_beside(
+        "first-steps-xmcd",
+        [raw, average, result],
+        "From raw images to XMCD",
+        [
+            (0, QPoint(raw.width() - 24, 90), "Raw", "One frame, with the detector's pattern."),
+            (1, QPoint(average.width() - 24, 90), "Average", "Normalised, without drift, averaged."),
+            (2, QPoint(result.width() - 24, 90), "XMCD", "+0.08 and −0.08."),
+        ],
+    )
+if not ONLY or "command-search" in ONLY:
+    from pyathina.ui_features import CommandPaletteDialog  # noqa: E402
+
+    example_window("CL_raw")
+    search = CommandPaletteDialog(window._commands_to_search(), set(), [], window)
+    search.search.setText("crop")
+    search.search.deselect()
+    search.resize(720, 300)
+    search.show()
+    settle(100)
+    rows = [search.results.topLevelItem(row) for row in range(search.results.topLevelItemCount())]
+    list_at = search.results.viewport().mapTo(search, QPoint(0, 0))
+    header = search.results.header()
+
+    def cell(row: int, column: int, right: int = 0) -> QPoint:
+        """In a row of the list: beside its text in that column."""
+        middle = search.results.visualItemRect(rows[row]).center().y()
+        text = search.results.fontMetrics().horizontalAdvance(rows[row].text(column))
+        return list_at + QPoint(header.sectionPosition(column) + (header.sectionSize(column) - text - 22 if right else text + 18), middle)
+
+    capture(
+        "command-search",
+        search,
+        "Search Commands",
+        [
+            (search.search, "Your words", "What you want to do."),
+            (cell(0, 0), "Commands", "What fits best first."),
+            (cell(1, 1), "Word", "By which each was found."),
+            (cell(1, 2, right=1), "Place", "Where it is, and its key."),
+            (cell(len(rows) - 1, 0), "Manual", "The same words in the manual."),
+            (search.btn_pin, "Pin", "Keeps the command in Favorites."),
+        ],
+    )
+    search.close()
+
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()
 os._exit(0)

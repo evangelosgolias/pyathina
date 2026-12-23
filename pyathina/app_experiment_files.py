@@ -18,7 +18,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEventLoop, Qt
 from PyQt6.QtWidgets import QApplication, QColorDialog, QFileDialog, QMessageBox
 
-from pyathina import file_formats
+from pyathina import example_experiment, file_formats
 from pyathina.app_alignment import ALIGNMENT_EXPERIMENT_METADATA_KEY
 from pyathina.autosave import AutosaveManager, delete_recovery, find_recoverable
 from pyathina.browser_tree import ExperimentBrowserWindow
@@ -192,20 +192,46 @@ class ExperimentFilesMixin:
         return True
 
     # ----------------------------------------- New, Open and Open Recent
+    def open_example(self) -> None:
+        """File > Open Example Experiment: a made-up experiment to learn athina with, and
+        its notebook, which says what to do and what should come out."""
+        before = self.experiment
+        self._start_new_experiment("opening the example")
+        if self.experiment is before:
+            return  # what is open stays: not saved, or a calculation runs
+        QApplication.setOverrideCursor(wait_cursor())
+        try:
+            notebook = example_experiment.fill(self.experiment)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._refresh_browser(select_id=self.experiment.folders(self.experiment.root_folder_id)[0].folder_id)
+        self.workspace.data_tree.expandAll()
+        self.show_notebook(notebook.notebook_id)
+        page = self.notebook_windows[notebook.notebook_id].centralWidget()
+        page.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        page.setFocus()  # no cursor in its title: an A typed as it says went there
+        # Nothing of the user's is in it yet: untouched, it asks nothing when
+        # it goes. (As after Open, where the windows come to rest is no change.)
+        self._windows_put_back = True
+        self._mark_space_windows_known()
+        self._mark_experiment_clean()
+        self.autosave.discard()
+        self.statusBar().showMessage("This is the example. The notebook says what to try.")
+
     def create_new_experiment(self) -> None:
+        self._start_new_experiment("creating a new experiment")
+
+    def _start_new_experiment(self, before_what: str) -> None:
         if self._console_is_busy():
             return
         if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
                 "Processing running",
-                "Wait for drift correction or XMLD fitting to finish before creating a new "
-                "experiment.",
+                f"Wait for drift correction or XMLD fitting to finish before {before_what}.",
             )
             return
-        if not self._confirm_replace_experiment_with_unsaved_changes(
-            "creating a new experiment"
-        ):
+        if not self._confirm_replace_experiment_with_unsaved_changes(before_what):
             return
         self._close_data_windows()
         self.experiment = Experiment()
@@ -813,6 +839,7 @@ class ExperimentFilesMixin:
             return False
         QApplication.restoreOverrideCursor()
         self._close_data_windows()
+        experiment.metadata.pop(example_experiment.METADATA_KEY, None)  # a file of the user's now
         self.experiment = experiment
         self._move_undo = None  # a move of the experiment before
         self._mark_space_windows_known()
@@ -956,12 +983,17 @@ class ExperimentFilesMixin:
                     )
                 )
             )
-            / "experiment.h5"
+            / ("example.h5" if self.experiment.metadata.get(example_experiment.METADATA_KEY) else "experiment.h5")
         )
         if not is_folder(initial.parent):
             # Where a renamed folder is seen under its new name.
             above = initial.parent.parent
             initial = (above if is_folder(above) else Path.home()) / initial.name
+        if self.project_path is None:  # not the name of another experiment
+            stem, number = initial.stem, 2
+            while is_file(initial):
+                initial = initial.with_name(f"{stem} {number}.h5")
+                number += 1
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save athina experiment",

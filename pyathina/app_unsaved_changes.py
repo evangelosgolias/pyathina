@@ -91,6 +91,7 @@ class UnsavedChangesMixin:
             and self._settling_fingerprint() == self._saved_settling_fingerprint
         ):
             self._saved_experiment_light_fingerprint = self._experiment_light_fingerprint()
+            self.autosave.discard()  # and no recovery copy of what nobody changed
         self._update_modified_marker()
 
     def _settling_fingerprint(self) -> str:

@@ -5,8 +5,8 @@ athina loads, organises, processes and measures photoemission electron
 microscopy (PEEM) images, stacks and spectra — a Python successor to the
 `athina <https://gitlab.com/evangelosgolias/athina>`_ package for Igor Pro.
 
-New here? Read :doc:`getting_started` (5 minutes), then the Basics page for
-what you want to do.
+New here? Read :doc:`getting_started` (5 minutes) and try the example
+(:doc:`first_steps`), then the Basics page for what you want to do.
 
 I want to…
 ----------
@@ -15,6 +15,8 @@ I want to…
    :widths: 45 55
    :class: task-table
 
+   * - Try athina with data whose answers are known
+     - :doc:`first_steps`
    * - Load files or a stack
      - :doc:`basics/importing`
    * - Read my beamline's HDF5 files
@@ -62,6 +64,7 @@ I want to…
    :hidden:
 
    getting_started
+   first_steps
    standalone_app
 
 .. toctree::
