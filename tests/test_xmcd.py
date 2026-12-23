@@ -1323,6 +1323,13 @@ class WarpWindowTests(unittest.TestCase):
         self.window.btn_warp_image.click()
         np.testing.assert_allclose(self.cursors(), first_places)  # forgotten
 
+    def test_a_double_click_on_reference_is_one_press(self) -> None:
+        self.window.btn_warp_image.click()
+        button = self.window._warp_window.btn_reference
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        QTest.mouseDClick(button, Qt.MouseButton.LeftButton)
+        self.assertIsNotNone(self.window._warp_reference_points)  # w2 is shown
+
     def test_three_cursors_on_a_line_are_no_reference(self) -> None:
         self.window.btn_warp_image.click()
         self.put([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])

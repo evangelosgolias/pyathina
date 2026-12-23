@@ -846,6 +846,7 @@ class InteractiveWarpWindow(QMainWindow):
         panel = QWidget(self)
         layout = QVBoxLayout(panel)
         self.btn_reference = ToolButton("Reference", "pin")
+        self.btn_reference.installEventFilter(self)
         self.btn_hist = ToolButton("Hist", "histogram", checkable=True)
         self.btn_restore = ToolButton(
             "Restore", "restore",
@@ -927,6 +928,12 @@ class InteractiveWarpWindow(QMainWindow):
             auto_levels=True,
             reset_view=self.viewer.current_image is None,
         )
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
+        # A double click on Reference is one press: the second went back to w1.
+        if watched is self.btn_reference and event.type() == QEvent.Type.MouseButtonDblClick:
+            return True
+        return super().eventFilter(watched, event)
 
     def _remove_targets_for_close(self) -> None:
         for target in list(self.targets):
