@@ -449,49 +449,38 @@ class AlignmentMixin:
             and context[0].item_id == self._alignment_target_id
         )
 
-    def _mark_alignment_reference_user_set(self, value: int = 0) -> None:
-        if self._alignment_reference_value > self.processing.spin_reference.maximum():
-            return  # the box was cut to fewer layers: nobody chose this one
+    def _mark_alignment_reference_user_set(self, *_args) -> None:
         self._alignment_reference_user_set = True
-        self._alignment_reference_value = int(value)
 
     def _alignment_reference_frame_for_target(
         self,
         item_id: str,
         current_index: int,
     ) -> int | None:
-        """The reference frame of the Drift panel for ``item_id``: the layer
-        shown, or None once the user chose another. That one then stays
-        (:meth:`_sync_alignment_reference_to_frame`): a run, Restore or any
-        change in place put the layer shown back, and the next run took that."""
         if self._alignment_reference_target_id != str(item_id):
             self._alignment_reference_target_id = str(item_id)
             self._alignment_reference_user_set = False
-        if not self._alignment_reference_user_set:
-            self._alignment_reference_value = int(current_index)
-        item, _window = self._target_for_id(str(item_id))
-        if item is not None and item.stack is not None:
-            # Without a signal: cut by the panel to a stack with fewer layers,
-            # the box said that it was changed, as if by the user, and no
-            # longer followed the layer shown.
-            last = max(0, item.stack.n_images - 1)
-            with signals_blocked(self.processing.spin_reference):
-                self.processing.spin_reference.setMaximum(last)
-            self._alignment_reference_value = min(self._alignment_reference_value, last)
-        return None if self._alignment_reference_user_set else self._alignment_reference_value
+        if self._alignment_reference_user_set:
+            return None
+        return int(current_index)
 
     def _sync_alignment_reference_to_frame(
         self,
         item_id: str,
         current_index: int,
     ) -> None:
-        self._alignment_reference_frame_for_target(item_id, current_index)
+        reference_frame = self._alignment_reference_frame_for_target(
+            item_id,
+            current_index,
+        )
+        if reference_frame is None:
+            return
         with signals_blocked(self.processing.spin_reference):
             self.processing.spin_reference.setValue(
                 max(
                     self.processing.spin_reference.minimum(),
                     min(
-                        self._alignment_reference_value,
+                        int(reference_frame),
                         self.processing.spin_reference.maximum(),
                     ),
                 )
@@ -574,20 +563,6 @@ class AlignmentMixin:
             point = moved(start["point_physical"])
             state["linear_start"] = None if point is None else {**start, "point_physical": point}
 
-    def _rescale_manual_drift(self, item_id: str, old_axes, new_axes) -> None:
-        """Set scaling of an image: the anchor and the start of a linear drift
-        stay on their pixels, as the crosshair does. With the numbers of the
-        old axes the next Drift Image moved the layer out of sight."""
-        state = self._manual_drift_states.get(str(item_id))
-        maps = [coordinate_map(old, new) for old, new in zip(old_axes, new_axes)]
-        if state is None or None in maps:
-            return
-        for kept, key in ((state, "anchor_physical"), (state["linear_start"], "point_physical")):
-            if kept is not None and kept[key] is not None:
-                kept[key] = tuple(to_new(value) for to_new, value in zip(maps, kept[key]))
-        if self.active_window_id == str(item_id):
-            self._sync_processing_target()
-
     def _stop_manual_drift_session(self) -> None:
         """End manual correction and remove its temporary image overlays."""
         self._manual_drift_states.clear()
@@ -623,7 +598,6 @@ class AlignmentMixin:
                 global_reference_visible=False,
             )
             return
-        self._sync_alignment_reference_to_frame(item.item_id, display.current_index)
         state = self._manual_drift_state(item.item_id)
         enabled = bool(state["enabled"])
         anchor = state["anchor_physical"]
@@ -1487,9 +1461,6 @@ class AlignmentMixin:
                 "Use ROI is ticked, but the image shows no rectangular ROI: draw one, or untick Use ROI.",
             )
             return
-        # The user's choice, where the panel shows the layer in front (after
-        # Rename or Backup).
-        self._sync_alignment_reference_to_frame(context[0].item_id, context[1].current_index)
         # From here on: events are handled while it starts, and a second
         # click on Auto drift started another run inside the first.
         self._alignment_running = True
@@ -2284,7 +2255,6 @@ class AlignmentMixin:
         self._alignment_operation_details: dict = {}
         self._alignment_reference_target_id: str | None = None
         self._alignment_reference_user_set = False
-        self._alignment_reference_value = 0
         self._manual_drift_states: dict[str, dict] = {}
         self._global_drift_reference: dict | None = None
         self._global_reference_visible = False
