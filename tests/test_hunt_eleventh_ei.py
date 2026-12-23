@@ -24,11 +24,18 @@ from PyQt6.QtWidgets import QApplication, QDialog
 from pyathina import sum_rules as sr
 from pyathina.app_xmcd import ImageCalculationDialog
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
-from pyathina.image_operations import angle_period, rotate_axes
+from pyathina.image_operations import (
+    angle_period,
+    bin_stack,
+    remove_stack_layers,
+    rotate_axes,
+    select_stack_layers,
+)
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import DatasetScalingDialog, ImageFilterDialog
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.xmcd import (
+    XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveImageCalculationWindow,
     InteractiveXMCDWindow,
     calculate_xmcd_combinations,
@@ -513,6 +520,34 @@ class PhaseOfTwoXTests(_FitWindow):
         self.assertEqual(settings.period, 360)
         blocks = self.window._arrow_map_field(display, replace(settings, block=2))
         np.testing.assert_allclose(np.abs(blocks.angle), 180.0, atol=1e-6)
+
+
+    def test_means_go_round_with_the_period_of_the_formula(self) -> None:
+        # The same two pixels binned: 180 (or -180) for -170 and 170.
+        values = np.tile([-170.0, 170.0], (4, 2))[None]
+        for formula, period, mean in (("K0 + K1*cos(2*x + K2)", 360.0, 180.0), ("K0 + K1*cos(2*(x - K2))", None, 0.0)):
+            with self.subTest(formula=formula):
+                stack = ImageStack(values.copy(), name="phase")
+                stack.data_array.attrs.update({"units": "deg", "quantity": "XMLD phase", HISTORY: [
+                    {"operation": "xmld_map_fit", "fit_function": formula, "output_quantity": "XMLD phase"}]})
+                self.assertEqual(angle_period(stack), period)
+                binned = bin_stack(stack, (1, 2, 2), source_name="phase")
+                np.testing.assert_allclose(np.abs(binned.data), mean, atol=1e-9)
+
+
+class CombinationLabelTests(unittest.TestCase):
+    def test_the_pairs_go_with_their_layers(self) -> None:
+        # After layers were taken out or turned over, Pair labels named the
+        # pair that had been at the place.
+        stack = ImageStack(np.arange(1.0, 5.0)[:, None, None] * np.ones((4, 3, 3)), name="series").with_linear_axis_ranges(z_range=(10.0, 13.0))
+        pairs = calculate_xmcd_combinations(stack)
+        for made, layers in (
+            (remove_stack_layers(pairs, [0], source_name="p"), [1, 2, 3, 4, 5]),
+            (select_stack_layers(pairs, [5, 2], source_name="p"), [5, 2]),
+        ):
+            named = [entry["z_values"] for entry in made.data_array.attrs[XMCD_COMBINATION_PAIRS_METADATA_KEY]]
+            all_pairs = [(10.0 + a, 10.0 + b) for a in range(4) for b in range(a + 1, 4)]
+            self.assertEqual(named, [all_pairs[layer] for layer in layers])
 
 
 class FitOfAChunkTests(_FitWindow):

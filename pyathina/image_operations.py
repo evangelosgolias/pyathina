@@ -49,6 +49,7 @@ PER_LAYER_METADATA_KEYS = (
     "alignment_models",
     "elmitec_image_metadata",
     "source_metadata",
+    "XMCDCombinationPairs",  # which two images each XMC(L)D combination is of
 )
 AXIS_PERMUTATIONS = (
     "XYZ",
@@ -662,8 +663,12 @@ def angle_period(stack: ImageStack) -> float | None:
         turn = 2.0 * np.pi
     else:
         return None
-    period = turn / 2.0 if is_xmld_k2_map(stack) else turn
-    return period if _within_one_turn(stack, period) else None
+    if is_xmld_k2_map(stack):
+        from pyathina.xmld_angle import k2_period
+
+        # Half a turn, but for a formula that adds K2 to 2x and not to x.
+        turn *= k2_period(stack) / 360.0
+    return turn if _within_one_turn(stack, turn) else None
 
 
 def _within_one_turn(stack: ImageStack, period: float) -> bool:
