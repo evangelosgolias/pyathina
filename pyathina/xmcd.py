@@ -908,10 +908,7 @@ class InteractiveWarpWindow(QMainWindow):
         self.lbl_stage.setText(
             "1. Put the three cursors on three features of w1, then press Reference."
             if is_reference
-            else (
-                "2. Move the cursors to the same features of w2. The result shows a "
-                "preview; Apply Warping keeps it."
-            )
+            else "2. Move the cursors to the same features of w2, then press Apply Warping."
         )
         self.btn_reference.set_state("plain" if is_reference else "on")
         self.btn_reference.setToolTip(
