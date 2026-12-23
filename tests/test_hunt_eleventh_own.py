@@ -4,7 +4,9 @@ out by hand."""
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -13,12 +15,14 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
+import h5py
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
 from pyathina.image_operations import average_stack, bin_stack
+from pyathina.io import import_remarks, load_stack_from_h5
 from pyathina.models import ImageStack
 from pyathina.xas_edges import edge_lines, guess_edges
 from pyathina.xpsprofile import start_voltage_from_metadata
@@ -92,6 +96,27 @@ class NewImportProfileTests(MainWindowTestCase):
         dialog.profile_name.setText("Another")
         dialog.profile_combo.setCurrentIndex(0)
         self.assertEqual(dialog.profile_name.text(), "Another")
+
+
+class AxisWithGapsTests(MainWindowTestCase):
+    def test_positions_a_stopped_scan_did_not_reach_leave_the_axis_numbered(self) -> None:
+        axis = lambda name: {"path": f"/entry/{name}", "label": name, "units": "µm"}
+        profile = {"data_path": "/entry/data", "axes": {"x": axis("x"), "y": axis("y")}}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "stopped.h5"
+            with h5py.File(path, "w") as h5:
+                h5["entry/data"] = np.arange(48.0).reshape(6, 8)
+                h5["entry/x"] = 0.5 * np.arange(8)
+                h5["entry/y"] = [0.0, 0.1, 0.2, 0.3, np.nan, np.nan]
+            stack = load_stack_from_h5(path, import_profile=profile)
+        self.assertEqual(stack.y_coords.tolist(), [0, 1, 2, 3, 4, 5])
+        self.assertEqual((stack.axis_units("y"), stack.axis_units("x")), ("px", "µm"))
+        self.assertEqual(stack.x_coords.tolist(), (0.5 * np.arange(8)).tolist())
+        self.assertEqual(import_remarks([stack]), "; y axis numbered: /entry/y gives 4 of 6 values")
+        # Its window was empty, and could not be opened with the first one missing.
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.assertEqual(self.window.stack_display_windows[item_id].viewer._image_rect().height(), 6.0)
 
 
 class SpectrumStartsTests(MainWindowTestCase):

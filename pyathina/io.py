@@ -426,6 +426,12 @@ def _h5_axis_info_from_import_profile(
                     else f"{path} does not give {size} values"
                 )
                 continue
+            known = np.isfinite(values[:size])
+            if axis in ("x", "y") and not known.all():
+                # Positions a stopped scan did not reach: an image over them
+                # could not be drawn.
+                axis_info[axis]["problem"] = f"{path} gives {np.count_nonzero(known)} of {size} values"
+                continue
             axis_info[axis]["values"] = values[:size]
         label = str(mapping.get("label", "")).strip()
         units = str(mapping.get("units", "")).strip()
