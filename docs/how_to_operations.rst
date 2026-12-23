@@ -454,7 +454,9 @@ Processing operations
    data those of every chunk. A Z that turns back (a field run up and down
    again, energies in no order) cannot be the axis of an image: the new X or Y
    counts the layers then, the status bar says so, and a backup keeps the
-   values.
+   values. Rotated back in the next step, the layers have them again. In the
+   console and in scripts, which make no backup, the metadata keeps them
+   (``z_before_rotate_axes``).
 
 ``Binning``
    Reduces image size by averaging neighboring pixels or layers. A map of

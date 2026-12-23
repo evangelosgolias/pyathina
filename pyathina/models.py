@@ -184,11 +184,17 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
 
 def runs_one_way(coords: np.ndarray) -> bool:
     """Whether an axis only rises or only falls (two layers at one energy
-    may follow each other). One that turns back, as a field run up and down
-    again, can be no axis of an image: its rows were drawn between its first
-    and last values, far from their own."""
-    steps = np.diff(np.asarray(coords, dtype=np.float64))
-    return bool(np.all(steps >= 0.0) or np.all(steps <= 0.0))
+    may follow each other; read back from the instrument they can go back by
+    a meV there: up to a tenth of a step counts for nothing). One that turns
+    back, as a field run up and down again, can be no axis of an image: its
+    rows were drawn between its first and last values, far from their own."""
+    values = np.asarray(coords, dtype=np.float64)
+    if values.size < 2:
+        return True
+    if values[-1] < values[0]:
+        values = -values
+    back = np.max(np.maximum.accumulate(values) - values)
+    return bool(back <= 0.1 * (values[-1] - values[0]) / (values.size - 1))
 
 
 def is_uneven(coords: np.ndarray) -> bool:
@@ -196,11 +202,10 @@ def is_uneven(coords: np.ndarray) -> bool:
     steps at an edge do: a point lies more than a fiftieth of a step from its
     place on an even axis (single precision alone is not exact)."""
     values = np.asarray(coords, dtype=np.float64)
-    steps = np.diff(values)
-    if steps.size < 2 or not (np.all(steps >= 0.0) or np.all(steps <= 0.0)):
+    if values.size < 3 or not runs_one_way(values):
         return False
     even = np.linspace(values[0], values[-1], values.size)
-    return bool(np.max(np.abs(values - even)) > 0.02 * np.mean(np.abs(steps)))
+    return bool(np.max(np.abs(values - even)) > 0.02 * np.mean(np.abs(np.diff(values))))
 
 
 def even_grid(coords: np.ndarray) -> np.ndarray:
@@ -212,7 +217,7 @@ def even_grid(coords: np.ndarray) -> np.ndarray:
     if not is_uneven(values):
         return np.arange(values.size)
     edges = _coord_edges(values)
-    edges = np.abs(edges - edges[0])
+    edges = np.maximum.accumulate(np.abs(edges - edges[0]))
     cells = np.diff(edges)
     most = max(2048, 2 * cells.size)
     count = int(min(np.ceil(4.0 * edges[-1] / np.min(cells[cells > 0.0])), most))

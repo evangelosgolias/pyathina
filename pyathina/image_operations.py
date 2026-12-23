@@ -51,6 +51,8 @@ PER_LAYER_METADATA_KEYS = (
     "source_metadata",
     "XMCDCombinationPairs",  # which two images each XMC(L)D combination is of
 )
+# The z axis that Rotate Axes had to count along x or y (rotate_axes).
+COUNTED_Z_METADATA_KEY = "z_before_rotate_axes"
 AXIS_PERMUTATIONS = (
     "XYZ",
     "XZY",
@@ -512,7 +514,8 @@ def rotate_axes(
 ) -> ImageStack:
     """Assign original axes to new X, Y, Z axes in the requested order. A z
     axis that turns back (a field run up and down) can be no axis of an image
-    (models.runs_one_way): the layers are counted along the new x or y."""
+    (models.runs_one_way): the layers are counted along the new x or y, and
+    the metadata keeps its values (COUNTED_Z_METADATA_KEY)."""
     order = str(permutation).strip().upper()
     if order not in AXIS_PERMUTATIONS:
         raise ValueError(
@@ -529,15 +532,16 @@ def rotate_axes(
         for output_axis in ("z", "y", "x")
     )
     data = np.asarray(da.transpose(*source_dims).data)
+    attrs = deepcopy(dict(da.attrs))
     coords = {}
     for output_axis, source_axis in source_for_output.items():
         values = np.asarray(da.coords[source_axis].values, dtype=np.float64)
         axis_attrs = dict(da.coords[source_axis].attrs)
         if output_axis != "z" and source_axis == "z" and not runs_one_way(values):
+            attrs[COUNTED_Z_METADATA_KEY] = {**axis_attrs, "values": values.tolist()}
             values = np.arange(values.size, dtype=np.float64)
             axis_attrs = {"units": "index", "long_name": "layer"}
         coords[output_axis] = xr.DataArray(values, dims=(output_axis,), attrs=axis_attrs)
-    attrs = deepcopy(dict(da.attrs))
     if source_for_output["z"] != "z":
         for key in LAYER_METADATA_KEYS:
             attrs.pop(key, None)
@@ -634,12 +638,19 @@ def shared_value_attrs(stacks: Sequence[ImageStack]) -> tuple[dict[str, str], st
         return {}, f"only some of its images have one ({named})"
     if not all(same_unit(unit, units[0]) for unit in units):
         return {}, f"its images are in {named}"
-    quantities = [_k2_quantity(stack) for stack in stacks] if is_angle_map(stacks[0]) else [""]
+    if not is_angle_map(stacks[0]):
+        return {"units": units[0]}, ""
+    from pyathina.xmld_angle import k2_period
+
+    # A phase that goes round once in 360° is no axis: it hands on its unit
+    # only, as other directions do (its fit's record, which says so, stays).
+    quantities = [_k2_quantity(stack) if k2_period(stack) == 180 else "" for stack in stacks]
     if not any(quantities):
         return {"units": units[0]}, ""
     if not all(quantities):
         return {}, "it mixes XMLD angles (axes) with other angles (directions)"
-    return {"units": units[0], "quantity": quantities[0]}, ""
+    # Angles and phases are axes all, but lie differently on the image.
+    return {"units": units[0], "quantity": quantities[0] if len(set(quantities)) == 1 else XMLD_K2_QUANTITIES[1]}, ""
 
 
 def unlike_values(stacks: Sequence[ImageStack]) -> str:
@@ -873,8 +884,12 @@ def _rotation_grid(
         cosine, sine = float(np.sign(cosine)), 0.0
     elif abs(cosine) < 1e-12:
         cosine, sine = 0.0, float(np.sign(sine))
-    # An axis in pixels (or without a unit) is taken by its numbers.
-    units = [unit for unit in map(stack.axis_units, "xy") if not same_unit(unit, "px")]
+    # An axis in pixels (or without a unit) is taken by its numbers. Not one
+    # that counts layers or chunks beside µm: 40 columns became 3 rows.
+    units = [
+        unit for unit in map(stack.axis_units, "xy")
+        if unit.strip().casefold() == "index" or not same_unit(unit, "px")
+    ]
     if sine and len(units) == 2 and not same_unit(*units):
         # The lengths along x and y are mixed: a quarter turn of a band map
         # gave 8 columns of 201, with its energies on the axis in deg.
@@ -888,6 +903,15 @@ def _rotation_grid(
             "An image of one row or one column can only be turned by 90°, 180° or 270°: "
             "by another angle no pixel would be left."
         )
+
+    if sine and not cosine and min(ny, nx) > 1:
+        # Of coordinates with few digits (single precision, three decimals in
+        # a file) the step is known to their rounding at both ends, which the
+        # points between show (a few of them not all of it: 3, not 2). Two
+        # steps no further apart are one: a quarter turn moves whole pixels.
+        rounding = max(_off_even_axis(stack.x_coords), _off_even_axis(stack.y_coords))
+        if abs(x_spacing - y_spacing) <= 3.0 * rounding * (1.0 / (nx - 1) + 1.0 / (ny - 1)):
+            y_spacing = x_spacing
 
     source_width = max(0, nx - 1) * x_spacing
     source_height = max(0, ny - 1) * y_spacing
@@ -1132,11 +1156,20 @@ def _linear_axis_step(values: np.ndarray, axis: str) -> float:
     if values.size <= 1:
         return 1.0
     step = float((values[-1] - values[0]) / (values.size - 1))
-    if np.isfinite(step) and step != 0.0:
-        straight = values[0] + step * np.arange(values.size)
-        if np.max(np.abs(values - straight)) <= 0.02 * abs(step):
-            return step
+    if np.isfinite(step) and step != 0.0 and _off_even_axis(values) <= 0.02 * abs(step):
+        return step
     raise ValueError(f"The {axis} axis must have finite, evenly spaced coordinates.")
+
+
+def _off_even_axis(values: np.ndarray) -> float:
+    """How far the points of an axis lie from evenly spaced ones between its
+    first and its last, at most."""
+    step = float((values[-1] - values[0]) / (values.size - 1))
+    return float(np.max(np.abs(values - (values[0] + step * np.arange(values.size)))))
+
+
+def _names_fov_rotation(key: Any) -> bool:
+    return re.sub(r"[^a-z0-9]", "", str(key).casefold()) in FOV_ROTATION_METADATA_KEYS
 
 
 def _find_fov_rotation_values(value: Any) -> list[float]:
@@ -1146,8 +1179,7 @@ def _find_fov_rotation_values(value: Any) -> list[float]:
         value = {key: entry for key, entry in value.items() if key != DRAWING_METADATA_KEY}
         direct = []
         for key, entry in value.items():
-            normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
-            if normalized in FOV_ROTATION_METADATA_KEYS:
+            if _names_fov_rotation(key):
                 direct.extend(_metadata_numbers(entry))
         if direct:
             return direct
@@ -2084,6 +2116,8 @@ def insert_stack_data(
     attrs[STACKED_IMAGE_SOURCES_METADATA_KEY] = deepcopy(stacked_sources)
     if unlike_values([target, *additions]):
         attrs.pop("units", None)
+    elif "quantity" in (joined := shared_value_attrs([target, *additions])[0]):
+        attrs["quantity"] = joined["quantity"]
     marks = attrs.get(MEASUREMENT_METADATA_KEY)
     if isinstance(marks, (list, tuple)):
         # The marks of one layer go with it; the new layers (-1) have none.
@@ -3083,16 +3117,22 @@ def _aggregate_per_frame_metadata(
     original_size: int,
     groups: list[list[int]],
 ) -> None:
-    for entry in _recorded_entries(attrs):
+    # Each entry once, as _recorded_entries has them.
+    named = {id(entry): (keys[-1], entry) for keys, entry in _recorded_values(attrs).items()}
+    for name, entry in named.values():
+        # Images turned differently have no mean FoVRot (of 179.9 and -179.9
+        # it was 0): all are kept, and Rotate by FoVRot says that they differ.
+        # Nor have values in different units (a list of them) a mean.
+        mean = not _names_fov_rotation(name) and not isinstance(entry.get("units"), (list, tuple))
         for field in _layer_fields(entry, original_size):
             entry[field] = [
-                _aggregate_values([entry[field][index] for index in group])
+                _aggregate_values([entry[field][index] for index in group], mean=mean)
                 for group in groups
             ]
 
 
-def _aggregate_values(values: list[Any]) -> Any:
-    if values and all(
+def _aggregate_values(values: list[Any], *, mean: bool = True) -> Any:
+    if mean and values and all(
         isinstance(value, (int, float, np.number))
         and not isinstance(value, (bool, np.bool_))
         for value in values
@@ -3104,7 +3144,7 @@ def _aggregate_values(values: list[Any]) -> Any:
         value.get("units") == values[0].get("units") for value in values[1:]
     ):
         # The entries of the frames of a DAT file: one entry, as they had.
-        return {**deepcopy(values[0]), "value": _aggregate_values([value["value"] for value in values])}
+        return {**deepcopy(values[0]), "value": _aggregate_values([value["value"] for value in values], mean=mean)}
     return deepcopy(values)
 
 

@@ -33,7 +33,7 @@ from pyathina.analysis import (
 )
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem
-from pyathina.formatting import name_part
+from pyathina.formatting import in_units, name_part, no_unit
 from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
 from pyathina.spectrum_sets import SpectrumSet, area_geometry, area_source_id, find_sets
@@ -53,6 +53,17 @@ MAP_UNITS = {
     "q": "eV",
     "r": "eV",
 }
+
+
+def _pixels_in_units(stack: ImageStack, units: dict) -> list | None:
+    """The x and the y of the pixels of ``stack`` in the ``units`` ({"x": …,
+    "y": …}) an area was drawn in; None where they are none of these (pixels
+    and µm: an image can have been given a scale since)."""
+    axes = [
+        in_units(coords, *("px" if no_unit(unit) else unit for unit in (stack.axis_units(axis), units.get(axis, ""))))
+        for axis, coords in (("x", stack.x_coords), ("y", stack.y_coords))
+    ]
+    return None if any(coords is None for coords in axes) else axes
 
 
 class SumRulesMixin:
@@ -413,16 +424,13 @@ class SumRulesMixin:
                     f"{owner.name} and {other.name} have images of different sizes: "
                     "the areas of a set need aligned stacks of one size."
                 )
-        place, image = owner.stack, self.experiment.get(area_source_id(area))
-        if (
-            self._sum_rule_stack(image)
-            and tuple(image.stack.data.shape[1:]) == shape
-            and any(image.stack.axis_units(axis) != place.axis_units(axis) for axis in ("x", "y"))
-        ):
+        units, image = geometry.get("axis_units") or {}, self.experiment.get(area_source_id(area))
+        grid = _pixels_in_units(owner.stack, units)
+        if grid is None and self._sum_rule_stack(image) and tuple(image.stack.data.shape[1:]) == shape:
             # Drawn on an image with another scale (µm, and w1 in pixels): the
             # same pixels, not the same numbers, which are another place.
-            place = image.stack.along(place)
-        mask = area_mask(geometry, place.x_coords, place.y_coords)
+            grid = _pixels_in_units(image.stack.along(owner.stack), units)
+        mask = area_mask(geometry, *(grid or (owner.stack.x_coords, owner.stack.y_coords)))
         count = int(np.count_nonzero(mask))
         if mask.shape != shape or not count:
             raise ValueError(f"The area {area.name} holds no pixels of {owner.name}.")

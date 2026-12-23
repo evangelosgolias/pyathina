@@ -32,7 +32,7 @@ from pyathina import complex_data
 from pyathina.analysis import area_mask
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.image_frame import image_frame
-from pyathina.image_operations import layers_with_values
+from pyathina.image_operations import layers_with_values, shared_value_attrs
 from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory, yen_border
 from pyathina.plain_text import html_text
 from pyathina.processing import apply_shift
@@ -615,8 +615,7 @@ def _attrs_of_a_mask(result: np.ndarray, *sources: ImageStack) -> dict:
     known = ~np.isnan(result)
     first = int(known.argmax())  # the first value tells most calculations
     for source in sources if known.any() else ():
-        attrs, values = source.data_array.attrs, np.asarray(source.data)
-        kept = {key: attrs[key] for key in ("units", "quantity") if attrs.get(key)}
+        kept, values = shared_value_attrs([source])[0], np.asarray(source.data)
         if kept and result.flat[first] == values.flat[first] and np.array_equal(result[known], values[known]):
             return kept
     return {}

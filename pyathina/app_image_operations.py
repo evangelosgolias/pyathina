@@ -8,6 +8,7 @@ these methods from :class:`ImageOperationsMixin`.
 from __future__ import annotations
 
 import numpy as np
+import xarray as xr
 from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
 from pyathina.analysis import (
@@ -22,6 +23,7 @@ from pyathina.image_frame import NEGLIGIBLE_TURN, image_frame, turn_left, turn_t
 from pyathina.image_operations import (
     AVERAGING_IMAGE_FILTERS,
     AXIS_PERMUTATIONS,
+    COUNTED_Z_METADATA_KEY,
     LAYER_METADATA_KEYS,
     LINEAR_IMAGE_FILTERS,
     PER_LAYER_METADATA_KEYS,
@@ -67,6 +69,7 @@ from pyathina.operation_dialogs import (
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.region_operations import partition_stack, region_pixels
+from pyathina.repeat_processing import history
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import match_i0_spectrum
 
@@ -477,6 +480,12 @@ class ImageOperationsMixin:
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "Rotate axes", str(exc))
             return
+        z = self._z_counted_by_last_rotation(item.stack, permutation)
+        if z is not None and z.size == result.n_images:
+            result = ImageStack.from_xarray(
+                result.data_array.assign_coords(z=z), name=result.name, source_path=result.source_path
+            )
+            result.data_array.attrs.pop(COUNTED_Z_METADATA_KEY, None)
         self._record_image_operation(
             result,
             item,
@@ -506,6 +515,19 @@ class ImageOperationsMixin:
         self.statusBar().showMessage(
             f"Rotated axes of {item.name} to {permutation}{counted}."
         )
+
+    @staticmethod
+    def _z_counted_by_last_rotation(stack: ImageStack, permutation: str) -> xr.DataArray | None:
+        """The z axis of the layers that the step before, a rotation of the
+        axes too, had to count along x or y (its record has the values), when
+        ``permutation`` makes them layers again. None otherwise."""
+        last = (history(stack) or [{}])[-1]
+        z = (last.get("source_axes") or {}).get("z") or {}
+        if last.get("operation") != "rotate_axes" or "values" not in z:
+            return None
+        if permutation[2] != "XYZ"[str(last["permutation"]).index("Z")]:
+            return None
+        return xr.DataArray(np.array(z["values"], dtype=np.float64), dims=("z",), attrs=dict(z.get("attrs") or {}))
 
     def rotate_active_image_from_metadata(self) -> None:
         context = self._active_context(complex_ok=True)

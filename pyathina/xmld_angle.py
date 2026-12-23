@@ -204,6 +204,9 @@ def fit_record(stack: ImageStack) -> dict | None:
             record = entry if entry.get("output_quantity") in XMLD_K2_QUANTITIES else None
         elif record is not None and not _keeps_angles(entry, stack):
             record = None
+    kind = "" if record is None else record["output_quantity"]
+    if kind and stack.data_array.attrs.get("quantity", kind) != kind:
+        return None  # an image of phases was added to its angles
     return record
 
 

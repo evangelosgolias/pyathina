@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import numpy as np
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -717,15 +718,18 @@ class XMCDMixin:
         assert w2_item.stack is not None
         expression = dialog.expression()
         item, pair, (w1_source, w2_source) = self._chunk_pairs(w1_item, w2_item)
-        try:
-            result = self._per_chunk(
-                item,
-                lambda stack: calculate_image_expression_stack(
-                    *pair(stack),
-                    expression=expression,
-                    name="calculateW",
-                ),
+        kept: list[dict] = []  # by every chunk that has values: a mask's unit
+
+        def calculate(stack: ImageStack) -> ImageStack:
+            made = calculate_image_expression_stack(
+                *pair(stack), expression=expression, name="calculateW"
             )
+            if not np.isnan(made.data).all():
+                kept.append(dict(made.data_array.attrs))
+            return made
+
+        try:
+            result = self._per_chunk(item, calculate)
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(
                 self,
@@ -733,6 +737,10 @@ class XMCDMixin:
                 str(exc),
             )
             return
+        if result.is_4d:
+            # Not what the chunk shown says of itself: w1/w2 of a dark one is
+            # 0 as w1 is, and a masked one can have no values at all.
+            result.data_array.attrs = kept[0] if kept and all(attrs == kept[0] for attrs in kept) else {}
         self._record_xmcd_operation(
             result,
             operation="image_calculation",
