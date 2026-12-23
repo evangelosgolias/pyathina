@@ -47,6 +47,9 @@ ELMITEC_CANONICAL_METADATA_FIELDS = (
     "FOV",
     "FOV Rotation",
 )
+# Kept too when a file records them: the photon energy, for the binding energies
+# of XPS profiles and Quantify's cross sections.
+ELMITEC_RECORDED_METADATA_FIELDS = ("Photon Energy", "hv")
 
 
 @dataclass
@@ -622,6 +625,10 @@ def _canonical_frame_metadata(
             else {"value": None, "units": ""}
         )
         canonical[name].setdefault("units", "")
+    for name in ELMITEC_RECORDED_METADATA_FIELDS:
+        entry = _last_parameter_entry(metadata, name)
+        if entry is not None:
+            canonical[name] = {"units": "", **entry}
     return canonical
 
 
@@ -648,8 +655,9 @@ def build_elmitec_import_metadata(
     if len(frames) == 1:
         result.update(frames[0])
         return result
-    for name in ELMITEC_CANONICAL_METADATA_FIELDS:
-        entries = [frame[name] for frame in frames]
+    recorded = [name for name in ELMITEC_RECORDED_METADATA_FIELDS if any(name in frame for frame in frames)]
+    for name in (*ELMITEC_CANONICAL_METADATA_FIELDS, *recorded):
+        entries = [frame.get(name, {"value": None, "units": ""}) for frame in frames]
         units = [str(entry.get("units", "")) for entry in entries]
         result[name] = {
             "value": [entry.get("value") for entry in entries],

@@ -254,7 +254,8 @@ Each pixel starts from the window's fit (run it first); only what is ticked
 under **Free in each pixel** may change there.
 
 ``Stack``
-   The image stacks with at least three energies in the fit range; the
+   The image stacks with at least three energies in the fit range (of the
+   same kind: no stack on binding energies for a fit on kinetic ones); the
    stack of the window's Z profile comes first.
 ``Binning``
    The mean of b × b pixels: less noise, fewer spectra to fit (the finest
@@ -308,7 +309,9 @@ as its start; a spectrum that was fitted shows its own fit again. The axis,
 the normalization (XAS) with its regions and the energy shift of
 **Calibrate…** belong to each spectrum: one shown for the first time takes
 the axis and the normalization of the one before, made again on its data,
-and keeps its own from then on. Undo belongs to the spectrum shown: it
+and keeps its own from then on. (A spectrum on kinetic energies among those on
+binding energies, by the names of their axes, is on its own axis, and **Fit
+all** leaves it out: the model's lines are elsewhere there.) Undo belongs to the spectrum shown: it
 starts afresh on the next.
 
 A spectrum changed in the Data Browser while it is fitted (a point edited, a

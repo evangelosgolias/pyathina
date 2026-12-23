@@ -27,6 +27,7 @@ from pyathina.analysis import (
 )
 from pyathina.drawing import coordinate_map
 from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY, ExperimentItem
+from pyathina.models import ev_in
 from pyathina.profile_sampling import (
     sample_xps_profile_from_points,
     sample_xps_profile_from_surface,
@@ -79,6 +80,21 @@ class XPSProfilesMixin:
             dict(item.stack.data_array.attrs), (int(frame_index), item.stack.n_images)
         )
 
+    @staticmethod
+    def _xps_photon_energy(item: ExperimentItem, frame_index: int) -> float | None:
+        """The layer's own photon energy: that of an axis of photon energies,
+        as the start voltage is, else the one its metadata record. The one typed
+        at the first layer stayed for every other of such a scan."""
+        z_coord = item.stack.data_array.coords.get("z")
+        if z_coord is not None:
+            label = str(z_coord.attrs.get("long_name", "")).strip().casefold()
+            units = str(z_coord.attrs.get("units", "") or "").strip()
+            if label in {"photon energy", "hv", "hν", "hnu"} and (not units or ev_in(units)):
+                return item.stack.z_value(frame_index) * (ev_in(units) or 1.0)
+        return photon_energy_from_metadata(
+            dict(item.stack.data_array.attrs), (int(frame_index), item.stack.n_images)
+        )
+
     def _xps_energies_follow_layer(self, window, item: ExperimentItem, frame_index: int) -> None:
         """The numbers of an XPS profile's energy scale become the ones
         recorded for the layer shown, while they hold those of the layer
@@ -123,7 +139,7 @@ class XPSProfilesMixin:
         if key == "start_voltage":
             value = self._default_xps_start_voltage(item, frame_index)
         elif key == "photon_energy":
-            value = photon_energy_from_metadata(attrs, layer)
+            value = self._xps_photon_energy(item, frame_index)
         elif key == "energy_per_pixel" and markers is not None:
             value = energy_per_pixel_from_metadata(
                 attrs, *item.stack.physical_line_to_pixel(*markers), layer

@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.image_operations import ENERGY_PER_PIXEL_METADATA_NAMES
+from pyathina.models import ev_in
 from pyathina.theme import button_style
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
@@ -139,12 +140,22 @@ def xps_axis_label(mode: str) -> str:
     return "Kinetic Energy (eV)"
 
 
+def _ev_in_recorded(units: Any) -> float:
+    """eV in one unit of a recorded energy, voltage or energy per pixel: a
+    photon energy of 1.2 keV was shown as 1.2 eV."""
+    unit = str(units or "").split("/")[0].strip()
+    if unit.endswith("V") and not unit.endswith("eV"):
+        unit = f"{unit[:-1]}eV"  # kV and mV, of a start voltage
+    return ev_in(unit) or 1.0
+
+
 def _numeric_metadata_value(value: Any, layer: tuple[int, int] = (0, 1)) -> float | None:
     if isinstance(value, dict):
         for key in ("value", "Value", "data", "Data"):
             result = _numeric_metadata_value(value.get(key), layer)
             if result is not None:
-                return result
+                units = value.get("units")
+                return result if isinstance(units, (list, tuple)) else result * _ev_in_recorded(units)
         return None
     if isinstance(value, np.ndarray):
         value = value.ravel().tolist()
@@ -161,27 +172,57 @@ def _numeric_metadata_value(value: Any, layer: tuple[int, int] = (0, 1)) -> floa
 def metadata_number(
     attrs: dict[str, Any], names: tuple[str, ...], layer: tuple[int, int] = (0, 1)
 ) -> float | None:
-    """Find a numeric value in shallow or nested metadata dictionaries. Of a
-    list with a value for every layer, that of ``layer`` (its number, and how
-    many there are); of another, the first."""
+    """Find a numeric value in shallow or nested metadata dictionaries, in eV
+    where its unit is one of energy (keV) or voltage. Of a list with a value for every layer, that of ``layer`` (its number, and how
+    many there are); of another, the first. In a stack joined from files, that
+    of the layer's own file (it was the last file's for every layer: images of
+    a series at 108, 110 and 112 V were all at 112)."""
     wanted = {name.casefold() for name in names}
-    stack = [attrs]
+    stack = [(attrs, layer)]
     while stack:
-        current = stack.pop()
+        current, place = stack.pop()
         if not isinstance(current, dict):
             continue
         for key, value in current.items():
             if key == "archived_source_layer_metadata":
                 continue  # in the record of Rotate Axes: of the layers before it
             if str(key).casefold() in wanted:
-                number = _numeric_metadata_value(value, layer)
+                number = _numeric_metadata_value(value, place)
                 if number is not None:
                     return number
             if isinstance(value, dict):
-                stack.append(value)
+                stack.append((value, place))
             elif isinstance(value, list):
-                stack.extend(item for item in value if isinstance(item, dict))
+                records = [item for item in value if isinstance(item, dict)]
+                if key not in ("source_metadata", "elmitec_image_metadata") or len(records) < 2:
+                    stack.extend((item, place) for item in records)
+                    continue
+                own = _record_of_layer(current, value, place)
+                if own is not None:
+                    stack.append(own)
+                    continue
+                # Not known whose the layer is (an average, say): what all say.
+                numbers = {metadata_number(item, names) for item in records}
+                if len(numbers) == 1 and None not in numbers:
+                    return numbers.pop()
     return None
+
+
+def _record_of_layer(attrs: dict, records: list, layer: tuple[int, int]) -> tuple[dict, tuple[int, int]] | None:
+    """Of the metadata of the files (or images) a stack was joined from, those
+    of ``layer``'s, and which of that file's images it is; None when the stack
+    does not say."""
+    index, count = layer
+    if len(records) == count:
+        return records[index], (0, 1)
+    files, loaded = attrs.get("source_files") or (), attrs.get("LoadedData") or ()
+    if len(files) != len(records) or len(loaded) != count:
+        return None
+    paths = [entry[1] if isinstance(entry, (list, tuple)) and len(entry) > 1 else None for entry in loaded]
+    if paths[index] not in files:
+        return None
+    path = paths[index]
+    return records[list(files).index(path)], (paths[:index].count(path), paths.count(path))
 
 
 def start_voltage_from_metadata(attrs: dict[str, Any], layer: tuple[int, int] = (0, 1)) -> float | None:

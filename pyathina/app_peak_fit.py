@@ -952,14 +952,20 @@ class PeakFitMixin:
         return np.asarray(item.stack.z_coords, dtype=np.float64) + offset
 
     def _fit_map_stacks(self, window: PeakFitWindow, model: pf.FitModel) -> list[StackChoice]:
-        """The image stacks with at least three energies in the fit range."""
+        """The image stacks with at least three energies in the fit range. Not
+        one of other energies by its name: a fit over the start voltage found
+        its lines on the stack put on binding energies since, where these have
+        the same numbers (Si 2p at 200 eV), and mapped nonsense."""
         low, high = sorted(float(v) for v in model.fit_range)
+        fitted_on = ec.energy_axis_kind(window._x_label)
         stacks: list[tuple[ExperimentItem, tuple[int, ...]]] = []
         for item in self.experiment.items():
             if not item.is_image or item.kind == "backup":
                 continue
             shape = tuple(int(n) for n in item.stack.data.shape)
             if len(shape) != 3 or shape[0] < 3:
+                continue
+            if fitted_on and ec.energy_axis_kind(item.stack.axis_label("z")) not in (fitted_on, None):
                 continue
             x = self._fit_map_energies(window, item)
             if np.count_nonzero((x >= low) & (x <= high)) < 3:

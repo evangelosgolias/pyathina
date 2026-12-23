@@ -2063,6 +2063,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._leave_member()
         stored = self._kept(spectrum.item_id)
         fit = stored.result if stored is not None else None
+        other_energies = ec.unlike_energies(spectrum.x_label, self._x_label)
         if fit is None:
             self._clear_errors()
         state = _State(
@@ -2105,6 +2106,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             # The model that came along is put on its axis and normalization.
             self.set_axis_mode(stored.axis)
             self.set_normalized(stored.normalized)
+        elif stored is None and other_energies:
+            # A spectrum on kinetic energies after one on binding energies:
+            # its background and partners lie the other way round.
+            self.set_axis_mode(ec.energy_axis_kind(self._x_label))
         self._undo.clear()
         self._redo.clear()
         self._update_history_buttons()
@@ -2168,7 +2173,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             return 0
         normalized = self._normalization is not None
         made_on = self._axis_mode, dict(self._norm_regions)
-        shown = self.member_id
+        shown, shown_on = self.member_id, self._x_label
         reached: set[str] = set()  # the spectra fitted before Stop
         fitted = 0
 
@@ -2178,6 +2183,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             stored = self._set_fits.get(item_id)
             offset = stored.offset if stored is not None else 0.0
             error, changed = "", None
+            axis, regions = made_on
             try:
                 if item_id == shown:
                     x, y = self._x, self._y
@@ -2185,6 +2191,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 else:
                     spectrum = self.spectrum_source(item_id)
                     name, changed = spectrum.name, spectrum.changed
+                    if unlike := ec.unlike_energies(spectrum.x_label, shown_on):
+                        # Where the numbers meet, it was fitted to nonsense.
+                        axis = ec.energy_axis_kind(spectrum.x_label)
+                        raise ValueError(f"on {unlike[0]}, the model on {unlike[1]}")
                     x = np.asarray(spectrum.x, dtype=np.float64).reshape(-1)
                     y = np.asarray(spectrum.y, dtype=np.float64).reshape(-1)
                     keep = np.isfinite(x) & np.isfinite(y)
@@ -2197,7 +2207,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             except ValueError as exc:
                 result, error = None, str(exc)
             self._set_fits[item_id] = _SetFit(
-                name, result, error, offset, normalized, *made_on, self._axis_shift_of(item_id), changed
+                name, result, error, offset, normalized, axis, regions, self._axis_shift_of(item_id), changed
             )
             reached.add(item_id)
 

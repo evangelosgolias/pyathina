@@ -634,7 +634,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
 
         (x1, y1), (x2, y2) = line_points
         width_info = str(width_text) if width_text else f"{self._profile_width} px"
-        unit = axis_unit(self._x_label)
+        unit = self._unit_of_places()
         self.info_label.setText(
             " · ".join(
                 (
@@ -656,6 +656,19 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.plot_widget.setTitle("Line profile for current frame")
         self.autoscale()
         self.point_trace.update()
+
+    def _unit_of_places(self) -> str:
+        """The unit of the line's ends on the image, with a space before it. It
+        was that of the graph's axis: an XPS profile's line went from (1.7, 12.5)
+        to (23.4, 12.5) eV, and one over deg and eV was in px."""
+        geometry = (self._analysis_metadata or {}).get("geometry") or {}
+        units = geometry.get("axis_units")
+        if not isinstance(units, dict):
+            return axis_unit(self._x_label)
+        x, y = (str(units.get(axis) or "").strip() for axis in "xy")
+        if x == y:
+            return f" {x}" if x else ""
+        return f" ({x or 'no unit'}, {y or 'no unit'})"
 
     def autoscale(self) -> None:
         self.plot_widget.enableAutoRange(x=True, y=True)
