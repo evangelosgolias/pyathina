@@ -165,6 +165,17 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
         raise ValueError("Coordinate array must be 1D and non-empty")
     if vals.size == 1:
         return np.array([vals[0] - 0.5, vals[0] + 0.5], dtype=np.float64)
+    new = np.append(True, vals[1:] != vals[:-1])
+    if not new.all():
+        # One energy measured twice or more (circular plus and minus, say):
+        # those layers share its room, one after the other. Halfway between
+        # equal values they had none, and were not drawn.
+        starts = np.flatnonzero(new)
+        edges = _coord_edges(vals[starts])
+        counts = np.diff(np.append(starts, vals.size))
+        cells = zip(edges[:-1], edges[1:], counts)
+        shared = [np.linspace(low, high, count + 1)[1:] for low, high, count in cells]
+        return np.concatenate([edges[:1], *shared])
     mids = 0.5 * (vals[:-1] + vals[1:])
     first = vals[0] - (mids[0] - vals[0])
     last = vals[-1] + (vals[-1] - mids[-1])

@@ -258,6 +258,36 @@ class ViewTests(ImageWindowCase):
             viewer.selection_geometry()["points"], 10.0 * polygon, atol=1e-6
         )
 
+    def test_every_row_is_drawn_where_energies_were_measured_twice(self) -> None:
+        # Circular plus and minus at 706, 708 and 720 eV: six rows, one value each.
+        energies = np.repeat([706.0, 708.0, 720.0], 2)
+        rows = np.repeat(np.arange(6.0)[:, None], 4, axis=1)
+        display = self.open(image_stack(rows[None], np.arange(4.0), energies, units=("µm", "eV")))
+        area = display.viewer._image_rect()
+        self.assertEqual((area.top(), area.bottom()), (705.0, 726.0))
+        item = display.viewer.image_item
+        item.render()
+        greys = [item.qimage.pixelColor(1, row).red() for row in range(item.qimage.height())]
+        self.assertEqual(len(set(greys)), 6)
+        self.assertEqual(greys, sorted(greys))
+
+    def test_a_manual_drift_goes_on_after_the_image_is_scaled(self) -> None:
+        """The anchor and the crosshair stay on their pixels."""
+        values = np.zeros((2, 64, 64))
+        values[0, 20, 30] = values[1, 23, 34] = 1.0
+        display = self.open(image_stack(values, np.arange(64.0), np.arange(64.0), units=("px", "px")))
+        self.window.set_manual_drift_enabled(True)
+        display.viewer.set_crosshair_position(30.0, 20.0)
+        self.window.set_manual_drift_anchor()
+        self.scale(display, (0.0, 6.3), (6.3, 0.0), "µm")  # y = 6.3 − 0.1·row
+        np.testing.assert_allclose(display.viewer.get_crosshair_position(), (3.0, 4.3))
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(3.4, 4.0)
+        self.window.drift_current_image_manually()
+        moved = display.stack.data[1]
+        self.assertEqual(np.unravel_index(np.nanargmax(moved), moved.shape), (20, 30))
+        self.assertAlmostEqual(float(np.nanmax(moved)), 1.0, places=5)
+
     def test_a_circle_of_one_click_is_painted_after_the_image_is_scaled(self) -> None:
         """Of size 0 it raised an error at every paint."""
         display = self.open(image_stack(np.zeros((1, 40, 40)), np.arange(40.0), np.arange(40.0)))

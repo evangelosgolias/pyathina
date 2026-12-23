@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from pyathina import ondemand
 from pyathina.analysis import source_metadata
 from pyathina.background_run import WorkProgressDialog, run_with_progress
+from pyathina.drawing import coordinate_map
 from pyathina.experiment import (
     ExperimentItem,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
@@ -510,6 +511,20 @@ class AlignmentMixin:
                 "linear_start": None,
             },
         )
+
+    def _rescale_manual_drift(self, item_id: str, old_axes, new_axes) -> None:
+        """Set scaling of an image: the anchor and the start of a linear drift
+        stay on their pixels, as the crosshair does. With the numbers of the
+        old axes the next Drift Image moved the layer out of sight."""
+        state = self._manual_drift_states.get(str(item_id))
+        maps = [coordinate_map(old, new) for old, new in zip(old_axes, new_axes)]
+        if state is None or None in maps:
+            return
+        for kept, key in ((state, "anchor_physical"), (state["linear_start"], "point_physical")):
+            if kept is not None and kept[key] is not None:
+                kept[key] = tuple(to_new(value) for to_new, value in zip(maps, kept[key]))
+        if self.active_window_id == str(item_id):
+            self._sync_processing_target()
 
     def _stop_manual_drift_session(self) -> None:
         """End manual correction and remove its temporary image overlays."""

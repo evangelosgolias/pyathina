@@ -29,7 +29,10 @@ from pyathina.drawing import (
 )
 from pyathina.plot_marquee import install_marquee
 from pyathina.icons import set_icon
-from pyathina.models import _rounded_span, even_grid, is_uneven
+# The edges of the pixels along an axis, one more than there are centres. The
+# image windows and most tool windows draw their images with it, and Particle
+# analysis measures areas with it.
+from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
 from pyathina.toolbar import ToolButton
 from pyathina.ui_features import FlowLayout
@@ -286,21 +289,6 @@ class HistogramLevelControls(QObject):
         finally:
             self._syncing = False
         self.update_fields()
-
-
-# The edges of the pixels along an axis, one more than there are centres
-# (``values``): halfway between them, and as far beyond the first and the last.
-# The image windows and most tool windows draw their images with it, and
-# Particle analysis measures areas with it. pyathina.models has the same
-# formula, which also checks what it is given.
-def _coord_edges(values: np.ndarray) -> np.ndarray:
-    vals = np.asarray(values, dtype=np.float64)
-    if vals.size == 1:
-        return np.array([vals[0] - 0.5, vals[0] + 0.5], dtype=np.float64)
-    mids = 0.5 * (vals[:-1] + vals[1:])
-    first = vals[0] - (mids[0] - vals[0])
-    last = vals[-1] + (vals[-1] - mids[-1])
-    return np.concatenate([[first], mids, [last]]).astype(np.float64)
 
 
 class LayerWheelFilter(QObject):
@@ -1172,8 +1160,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def remap_selections(self, map_x, map_y) -> None:
         """New x and y coordinates on the same pixels (Set scaling): the
-        areas, the line, the XPS markers, the marquee and the views to go
-        back to stay where they were on the image, hidden ones too."""
+        areas, the line, the XPS markers, the crosshair, the marquee and the
+        views to go back to stay where they were on the image, hidden ones
+        too."""
         self.marquee.remap(map_x, map_y)
         for roi in (self.roi, self.ellipse_roi):
             (x, y), (width, height) = roi.pos(), roi.size()
@@ -1195,6 +1184,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         for target in (self.point_selection, *self._xps_marker_targets):
             point = target.pos()
             target.setPos(map_x(point.x()), map_y(point.y()))
+        x, y = self.get_crosshair_position()
+        self._set_crosshair_components(map_x(x), map_y(y))
 
     def measurement_points(self) -> list[tuple[float, float]]:
         if len(self._measurement_raw_positions) == 3:

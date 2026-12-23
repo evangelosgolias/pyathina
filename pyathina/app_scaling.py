@@ -154,6 +154,7 @@ class ScalingMixin:
             window.rescale_own_drawing(old_xy, new_xy)  # a second window's
             window.rescale_selections(old_xy, new_xy, area)
         self._rescale_xps_scale(item.item_id, old_xy, new_xy)
+        self._rescale_manual_drift(item.item_id, old_xy, new_xy)
 
     def _profiles_to_new_axes(self, item_id: str, old_xy, new_xy) -> None:
         """The area or line that an open profile of the image was measured on
