@@ -273,12 +273,13 @@ class ShellCommandsTests(_Console):
 
     def test_cancel_ends_one_with_all_it_started(self) -> None:
         seen = self.cancel_after(0.7)
-        said = self.run_cell("!echo begun; sleep 31.7; echo not this\nprint('nor this')")
-        self.assertEqual(seen, [("Running echo begun; sleep 31.7; echo not this", True)])
+        sleep = f"sleep 31.{os.getpid()}"  # (the tests may run twice at the same time)
+        said = self.run_cell(f"!echo begun; {sleep}; echo not this\nprint('nor this')")
+        self.assertEqual(seen, [(f"Running echo begun; {sleep}; echo not this", True)])
         self.assertIn("begun", said)
         self.assertIn("KeyboardInterrupt", said)
         self.assertNotIn("nor this\n", said.partition("KeyboardInterrupt")[2])
-        self.assertEqual(os.popen("pgrep -f 'sleep 31[.]7'").read(), "")
+        self.assertEqual(os.popen(f"pgrep -f 'sleep 31[.]{os.getpid()}'").read(), "")
 
     def test_none_in_the_background(self) -> None:
         self.assertIn("leave out the &", self.run_cell("!sleep 1 &"))

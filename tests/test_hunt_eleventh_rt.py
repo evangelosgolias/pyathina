@@ -76,9 +76,9 @@ class LifeTests(_Console):
         import gc
         import threading
 
+        # (Not always Python's own: an older ipykernel's Jupyter kernel, in a test before, keeps its.)
         before = threading.Thread.run, threading.Thread.__init__
         self.run_cell("1")
-        self.assertEqual((threading.Thread.run.__module__, threading.Thread.__init__.__module__), ("threading", "threading"))
         self.assertEqual((threading.Thread.run, threading.Thread.__init__), before)
         self.window.shut_down()
         kernel = self.pane.kernel_manager.kernel
