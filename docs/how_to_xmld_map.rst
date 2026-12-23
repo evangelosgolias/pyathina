@@ -150,7 +150,9 @@ wheel as one picture, as in (1). Turn the whole picture back by FoVRot, and you
 have (2): the image is where it was, and the wheel has turned with it, by
 −FoVRot. With FoVRot = −13°, **Colorwheel rotation** is +13°, and so is the
 **Offset** of the arrows. athina fills in both when you add a wheel or arrows to
-such a map.
+such a map, also after a filter on it or with weak pixels masked
+(**Calculate…**, ``where(w2 > 0.1, w1, nan)`` with the amplitude as ``w2``), and
+on a stack made of such maps.
 
 **The flip stays.** Without it the image is a mirror image of the lab, where
 the directions run the other way round. No rotation of the wheel can show that.

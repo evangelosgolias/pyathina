@@ -36,8 +36,9 @@ Arrow keys
 
 ``Stats``
    Report average, standard deviation (of a sample, n − 1, as ``ROI stats``),
-   and RMS values for ``w1``, scaled ``w2``, and the calculated XMCD image. If a rectangular ROI is active, the
-   statistics use only that ROI.
+   and RMS values for ``w1``, scaled ``w2``, and the calculated XMCD image. With
+   an area on the result (a rectangle, ellipse or polygon), the statistics use
+   only its pixels.
 
 ``Save XMCD``
    Save the current result as a derived dataset with the factor, drift,

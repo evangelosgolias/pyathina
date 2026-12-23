@@ -130,10 +130,9 @@ class XMLDInteractiveFitWindow(QMainWindow):
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle(f"Interactive fit of {source_name}")
+        self.set_source_name(source_name)
         self.resize(600, 430)
         self.source = source
-        self.source_name = str(source_name)
         self.result = result
         self.angles = np.asarray(angles_radians, dtype=np.float64)
         self.fit_function = str(fit_function)
@@ -182,6 +181,11 @@ class XMLDInteractiveFitWindow(QMainWindow):
         layout.addWidget(self.line)
         layout.addWidget(self.plot, stretch=1)
         self.setCentralWidget(central)
+
+    def set_source_name(self, name: str) -> None:
+        """The name of the fitted stack, in the title: it can be renamed."""
+        self.source_name = str(name)
+        self.setWindowTitle(f"Interactive fit of {name}")
 
     def _fit_angles(self) -> np.ndarray:
         """The angles the fitted curve is drawn at: 256 from the smallest
@@ -853,6 +857,48 @@ def _form_start(
     return seed
 
 
+def _bounded_starts(
+    x: np.ndarray,
+    y: np.ndarray,
+    start: np.ndarray,
+    form: _TwoFoldForm,
+    lower: np.ndarray,
+    upper: np.ndarray,
+) -> list[np.ndarray]:
+    """``start`` at the two best K2 of a ``form`` whose exact fit the bounds
+    do not allow: K2 at 25 places over its range (or its period), each with
+    the best K0 and K1 there, which are linear. Started at a K1 the bounds cut
+    to 0, or of the wrong sign, a fit could stop there."""
+    period = 2.0 * np.pi / abs(form.scale)
+    low, high = float(lower[2]), float(upper[2])
+    low = low if np.isfinite(low) else high - period if np.isfinite(high) else -0.5 * period
+    k2 = np.linspace(low, high if np.isfinite(high) else low + period, 25)
+    wave = form.values(x, (0.0, 1.0, k2[:, None]))
+    mean, middle = wave.mean(axis=1), float(np.mean(y))
+    with np.errstate(all="ignore"):
+        free = np.sum((wave - mean[:, None]) * (y - middle), axis=1) / np.sum((wave - mean[:, None]) ** 2, axis=1)
+        pairs = [(middle - free * mean, free)]
+        # The best on the edges of the box of K0 and K1.
+        for bound in (lower[1], upper[1]):
+            pairs.append((np.clip(middle - bound * mean, lower[0], upper[0]), np.full(k2.size, bound)))
+        for bound in (lower[0], upper[0]):
+            slope = np.sum(wave * (y - bound), axis=1) / np.sum(wave**2, axis=1)
+            pairs.append((np.full(k2.size, bound), np.clip(slope, lower[1], upper[1])))
+        k0, k1 = (np.array([pair[index] for pair in pairs]) for index in (0, 1))
+        misfit = np.sum(np.square(k0[..., None] + k1[..., None] * wave - y), axis=2)
+        allowed = (k0 >= lower[0]) & (k0 <= upper[0]) & (k1 >= lower[1]) & (k1 <= upper[1])
+    misfit = np.where(allowed & np.isfinite(misfit), misfit, np.inf)
+    best = misfit.argmin(axis=0)
+    along = np.concatenate([[np.inf], misfit.min(axis=0), [np.inf]])
+    lowest = np.flatnonzero((along[1:-1] <= along[:-2]) & (along[1:-1] <= along[2:]) & np.isfinite(along[1:-1]))
+    starts = []
+    for index in lowest[np.argsort(along[1:-1][lowest], kind="stable")][:2]:
+        seed = np.array(start, dtype=np.float64, copy=True)
+        seed[:3] = k0[best[index], index], k1[best[index], index], k2[index]
+        starts.append(seed)
+    return starts
+
+
 def nothing_to_fit(values: np.ndarray, angles: np.ndarray, needed: int) -> np.ndarray:
     """A mask of the pixels of ``values`` (layers, rows, columns) that hold
     no angular signal: fewer than ``needed`` finite values (the corners a
@@ -992,6 +1038,7 @@ def fit_xmld_map(
                     np.allclose(own, seed, rtol=1e-12, atol=1e-12) for seed in seeds
                 ):
                     guesses.append(own)
+                guesses.extend(_bounded_starts(x, y, initial, model_form, lower, upper))
         if multiple_initial_values and len(initial) > 2:
             for phase in initial_guesses:
                 candidate = initial.copy()

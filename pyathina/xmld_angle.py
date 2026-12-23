@@ -47,7 +47,7 @@ from pyathina.image_frame import (
     turn_to_lab,
     turned_in_athina,
 )
-from pyathina.image_operations import XMLD_K2_QUANTITIES, rotate_stack
+from pyathina.image_operations import XMLD_K2_QUANTITIES, is_angle_map, rotate_stack
 from pyathina.models import ImageStack
 from pyathina.repeat_processing import history
 from pyathina.xmld import (
@@ -154,26 +154,55 @@ def _angle_text(c: float, d: float) -> str:
 
 # -------------------------------------------------------------- saved maps
 # Steps after which every value is still an angle of the fit: they move, cut
-# out or merge pixels. After any other (a threshold, a formula in the console)
-# the values can be anything.
+# out, merge or smooth pixels (means of angles are circular). After any other
+# (a threshold, a formula in the console) the values can be anything.
 _KEEP_ANGLES = frozenset({
     "rotate_image", "rotate_image_from_metadata", "rotate_axes", "flip_stack", "set_dataset_scaling",
     "image_binning", "image_resampling", "partition_region", "partition_wave", "partition_layer",
     "equal_lateral_dimensions", "save_layer", "extract_images", "extract_image_to_folder", "remove_images",
     "extract_chunks", "split_chunks", "remove_chunks", "arrow_map_blocks",
+    "apply_image_filter", "average_stack", "average_delete_stack", "mean_of_chunks", "swap_z_and_t", "slice",
+    "drift_correction", "apply_saved_drift_corrections", "global_reference_drift", "linear_drift_correction",
+    "manual_drift_image", "manual_cascade_drift", "manual_click_drift", "edit_data",
 })
+# Steps that put images of other datasets beside them, or in their place: with
+# values of another unit the dataset has none afterwards. So has the result of
+# a calculation, but for a mask (where(w2 > 0.1, w1, nan)), which keeps w1's.
+_JOIN_ANGLES = frozenset({
+    "append_images", "insert_images", "combine_stacks", "unpack_to_source",
+    "image_calculation", "interactive_image_calculation",
+})
+ANGLE_QUANTITY = XMLD_K2_QUANTITIES[0]
+
+
+def _keeps_angles(entry: dict, stack: ImageStack) -> bool:
+    """Whether the values of ``stack`` are still angles after the step
+    ``entry`` of its history (an unsharp mask goes beyond the angles beside
+    a border)."""
+    if entry.get("operation") in _JOIN_ANGLES:
+        return is_angle_map(stack)
+    return entry.get("operation") in _KEEP_ANGLES and entry.get("method") != "unsharp"
 
 
 def fit_record(stack: ImageStack) -> dict | None:
     """The record of the XMLD fit whose K2 map ``stack`` is, or is a part or
-    a turned copy of; None for other data."""
+    a turned or smoothed copy of; None for other data."""
     record = None
     for entry in history(stack):
         if entry.get("operation") == "xmld_map_fit":
             record = entry if entry.get("output_quantity") in XMLD_K2_QUANTITIES else None
-        elif entry.get("operation") not in _KEEP_ANGLES:
+        elif record is not None and not _keeps_angles(entry, stack):
             record = None
     return record
+
+
+def _joined_angles(stack: ImageStack) -> bool:
+    """Whether ``stack`` was made of the angle maps of fits (Make stack, or a
+    mask): it has no fit's record, but their quantity, which only maps of the
+    light's angle have."""
+    return stack.data_array.attrs.get("quantity") == ANGLE_QUANTITY and all(
+        _keeps_angles(entry, stack) for entry in history(stack)
+    )
 
 
 def _added_angle(record: dict) -> float:
@@ -191,11 +220,20 @@ def k2_meaning(stack: ImageStack) -> str:
     for a formula that does not say where K2 is."""
     record = fit_record(stack)
     if record is None:
-        return ""
+        return "angle" if _joined_angles(stack) else ""
     formula = str(record.get("fit_function", "")), str(record.get("constraints", ""))
     if signal_at_k2(*formula) and _added_angle(record) == 0.0:
         return "angle"
     return "phase" if _largest_at(*formula) is not None else ""
+
+
+def k2_period(stack: ImageStack) -> int:
+    """The period of the K2 map of a fit in degrees: 180, as the light's
+    angle has it, but 360 where the formula adds K2 to 2x and not to x, as
+    ``K0 + K1*cos(2*x + K2)`` does: there K2 and K2 + 180° are 90° apart."""
+    record = fit_record(stack)
+    wave = None if record is None else _wave(str(record.get("fit_function", "")))
+    return 360 if wave is not None and abs(wave[0]) == 0.5 else 180
 
 
 def value_directions(stack: ImageStack) -> tuple[bool, float] | None:
@@ -206,13 +244,15 @@ def value_directions(stack: ImageStack) -> tuple[bool, float] | None:
     formula, or how the image lies, does not say."""
     record = fit_record(stack)
     left = turn_left(stack)
-    if record is None or left is None:
+    if left is None or (record is None and not _joined_angles(stack)):
         return None
-    formula = str(record.get("fit_function", "")), str(record.get("constraints", ""))
-    at = (1.0, 0.0) if signal_at_k2(*formula) else _largest_at(*formula)
+    at, added = (1.0, 0.0), 0.0
+    if record is not None:
+        formula = str(record.get("fit_function", "")), str(record.get("constraints", ""))
+        at, added = at if signal_at_k2(*formula) else _largest_at(*formula), _added_angle(record)
     if at is None or abs(at[0]) != 1.0:
         return None
-    sense, offset = at[0], at[1] - _added_angle(record)
+    sense, offset = at[0], at[1] - added
     # What brings the image to the lab, undone: from the lab's angle to the
     # direction on the image.
     turn, flip_y = left

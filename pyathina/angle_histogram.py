@@ -777,6 +777,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             self._connect(viewer.hist.sigLookupTableChanged, self.schedule_refresh)
             self._connect(window.frame_changed, self.schedule_refresh)
             self._connect(viewer.drawing_layer.changed, self.schedule_refresh)
+            self._connect(window.windowTitleChanged, self.schedule_refresh)  # renamed
             self._guess_unit()
         self._fill_only_where()
         self.schedule_refresh()

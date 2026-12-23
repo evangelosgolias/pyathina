@@ -39,7 +39,7 @@ from pyathina.image_operations import (
 )
 from pyathina.info_cursor import info_cursor_for
 from pyathina.models import ImageStack
-from pyathina.ui_features import keys_wait
+from pyathina.ui_features import defer_call, keys_wait
 from pyathina.window_placement import place_beside
 from pyathina.workers import XMLDFitWorker, create_xmld_fit_thread
 from pyathina.workspace import XMLDFitDialog
@@ -369,13 +369,19 @@ class XMLDFitMixin:
             if isinstance(source_metadata_value, dict)
             else ""
         )
-        source_item = self.experiment.get(source_id)
+        source = shown = self.experiment.get(source_id)
+        chunks = operation.get("chunks")
+        if (
+            source is not None and source.is_4d and isinstance(chunks, (list, tuple)) and len(chunks) == 1
+            and 0 <= int(chunks[0]) < source.full_stack.n_chunks and int(chunks[0]) != source.current_chunk
+        ):
+            # The chunk that was fitted, whichever is shown now.
+            source = replace(source, stack=source.full_stack.chunk(int(chunks[0])), original_stack=None)
         expected = (source_metadata_value.get("snapshot_fingerprint")
                     if isinstance(source_metadata_value, dict) else None)
-        if (expected and source_item is not None and source_item.stack is not None
-                and expected != self._xmld_source_fingerprint(source_item.stack)):
+        if (expected and source is not None and source.stack is not None
+                and expected != self._xmld_source_fingerprint(source.stack)):
             raise ValueError("The source data or calibration changed after this fit. Restore the fitted source before inspecting it.")
-        source = self.experiment.get(source_id)
         if source is None or source.stack is None:
             raise ValueError(
                 "The source angular stack is no longer in this experiment."
@@ -451,6 +457,7 @@ class XMLDFitMixin:
             source,
             fit_entry["items"],
             k2_item or maps[0],
+            on_source=source is shown,
         )
         self._start_interactive_xmld_fit(
             display, source, result, angles, operation, maps
@@ -461,21 +468,26 @@ class XMLDFitMixin:
         source: ExperimentItem,
         fit_items: list[ExperimentItem],
         k2_item: ExperimentItem,
+        *,
+        on_source: bool = True,
     ):
         """The image window cursor A goes on: the active one when it shows
         the fitted stack or a dataset that comes from the fit and lies as
         that does (the cursor finds the pixel by its x and y: on a map
-        turned since, that of another place), else a window of the fit's
-        angle (or phase) map, opened when none is open."""
+        turned or given another scale since, that of another place), else a
+        window of the fit's angle (or phase) map, opened when none is open.
+        Not ``on_source``: its window shows another chunk of 4D data."""
         fitted = image_frame(source.stack)
 
         def lies_the_same_way(item: ExperimentItem) -> bool:
             frame = image_frame(item.stack)
             return self._is_unchanged_xmld_map(item) or (
                 frame is not None and fitted is not None and frame.agrees(fitted)
+                and self._has_xy_of_fit(item, source.stack)
             )
 
-        fit_ids = {source.item_id, *(item.item_id for item in fit_items if lies_the_same_way(item))}
+        fit_ids = {item.item_id for item in fit_items if lies_the_same_way(item)}
+        fit_ids |= {source.item_id} if on_source else set()
         active = self._active_stack_display_window
         try:
             if (
@@ -490,6 +502,24 @@ class XMLDFitMixin:
         if displays:
             return displays[0]
         return self.display_experiment_item(k2_item.item_id)
+
+    @classmethod
+    def _has_xy_of_fit(cls, item: ExperimentItem, fitted: ImageStack) -> bool:
+        """Whether the pixels of ``item``, which comes from a fit, still have
+        the x and y they had in the ``fitted`` stack: a part of it does, a
+        copy given another scale (µm for pixels) does not."""
+        history = cls._xmld_fit_history(item)
+        fits = [index for index, step in enumerate(history) if cls._is_xmld_fit_record(step)]
+        since = history[fits[-1] + 1 :] if fits else []
+        if any(isinstance(step, dict) and step.get("operation") == "set_dataset_scaling" for step in since):
+            return False
+        for axis in ("x", "y"):
+            values, edges = item.stack.data_array.coords[axis].values, fitted.axis_edges(axis)
+            if item.stack.axis_units(axis) != fitted.axis_units(axis):
+                return False
+            if values.min() < edges.min() or values.max() > edges.max():
+                return False
+        return True
 
     def _start_interactive_xmld_fit(
         self,
@@ -528,16 +558,35 @@ class XMLDFitMixin:
         window.source_item_id = source.item_id
         window.fit_operation = deepcopy(operation)
         window.map_item_ids = [item.item_id for item in map_items]
+        # The image under the cursor: its x and y are the fitted stack's.
+        first_shown = checked = display.stack
 
         def follow() -> None:
+            nonlocal checked
             values = cursor.values()
             if "x" not in values:
                 return
+            x, y, shown = values["x"], values["y"], display.stack
+            if shown is not checked:
+                then, now = image_frame(first_shown), image_frame(shown)
+                if then is not None and now is not None and not then.agrees(now):
+                    # What is under the cursor lies elsewhere on the stack.
+                    self.statusBar().showMessage("Interactive fit closed: its image was turned.")
+                    defer_call(window, window.close)
+                    return
+                checked = shown
+            if shown is not first_shown and shown.shape2d == first_shown.shape2d:
+                # The same pixels, perhaps given another scale since.
+                x = first_shown.x_coords[values["column"]]
+                y = first_shown.y_coords[values["row"]]
+            fitted = self.experiment.get(window.source_item_id)
+            if fitted is not None and fitted.name != window.source_name:
+                window.set_source_name(fitted.name)
             # In the stack as it was fitted: cropped or rescaled since, it
             # has other pixels there.
             window.show_pixel(
-                window.source.coord_to_nearest_index("y", values["y"]),
-                window.source.coord_to_nearest_index("x", values["x"]),
+                window.source.coord_to_nearest_index("y", y),
+                window.source.coord_to_nearest_index("x", x),
             )
 
         window.connections = [
@@ -626,10 +675,10 @@ class XMLDFitMixin:
             "constraints": str(operation.get("constraints", "")),
             "angles_degrees": [float(value) for value in fit["angles_degrees"]],
             # What the fit's record keeps beside these (the rotation only
-            # fits of athina until 1.33).
+            # fits of athina until 1.33, the chunk those of 4D data).
             **{
                 key: operation[key]
-                for key in ("signal_at_angle", "fov_rotation_degrees")
+                for key in ("signal_at_angle", "fov_rotation_degrees", "chunks")
                 if key in operation
             },
             "pixel": {
@@ -719,6 +768,8 @@ class XMLDFitMixin:
         too, which may change during the fit). ``turn``: the dialog's."""
         self._xmld_fit_source_id = item.item_id
         self._xmld_fit_experiment = self.experiment
+        # Of 4D data the snapshot is one chunk: the records say which.
+        self._xmld_fit_chunk = {"chunks": [int(item.current_chunk)]} if item.is_4d else {}
         self._xmld_fit_source_snapshot = replace(
             item, stack=item.stack.copy(deep=True) if copy else item.stack, original_stack=None,
         )
@@ -875,6 +926,7 @@ class XMLDFitMixin:
             function_name="rotate_stack",
             made_for=turn.made_for,
             **turn.record(),
+            **self._xmld_fit_chunk,
             # A flip moves whole rows or columns: every value stays itself.
             **({} if turn.left else {"interpolation": interpolation_for(source.stack), "outside_value": "NaN"}),
             source_shape=list(source.stack.data.shape),
@@ -969,6 +1021,7 @@ class XMLDFitMixin:
             left_out_pixel_count=result.left_out_count,
             closed_form_pixel_count=result.closed_form_pixels,
             source_shape=list(source.stack.data.shape),
+            **self._xmld_fit_chunk,
             # The turn the image did not get: the wheel and arrows have it.
             **({TURN_LEFT_KEY: turn.left} if turn is not None and turn.left else {}),
             # The stack turned to the lab, or flipped, for this fit, when it was.
@@ -1049,5 +1102,6 @@ class XMLDFitMixin:
         self._xmld_fit_experiment = None
         self._xmld_fit_source_record = None
         self._xmld_fit_settings: dict = {}
+        self._xmld_fit_chunk: dict = {}
         self._xmld_fit_progress: QProgressDialog | None = None
         self.xmld_fit_windows: list[XMLDInteractiveFitWindow] = []

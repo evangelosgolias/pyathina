@@ -30,10 +30,10 @@ from pyathina.arrow_map import (
     to_degrees,
 )
 from pyathina.image_frame import image_frame, lie_alike, recorded_frame
-from pyathina.image_operations import XMLD_K2_QUANTITIES, is_xmld_k2_map
+from pyathina.image_operations import XMLD_K2_QUANTITIES, is_xmld_k2_map, select_stack_layers
 from pyathina.models import ImageStack
 from pyathina.window_placement import place_beside
-from pyathina.xmld_angle import degrees_text, fit_record, k2_meaning, value_directions
+from pyathina.xmld_angle import degrees_text, fit_record, k2_meaning, k2_period, value_directions
 
 # Names that say a dataset holds angles.
 _ANGLE_WORDS = ("phase", "angle", "direction", "azimuth", "theta", "orientation")
@@ -205,13 +205,13 @@ class ArrowMapMixin:
 
     def _default_arrow_map_settings(self, item, window, angle_choices, weight_choices) -> ArrowMapSettings:
         """The window's own dataset when it holds angles, else the angle map
-        of the same XMLD fit, or the first one; 180° for an XMLD angle (or
-        phase) map, with its amplitude as weight."""
+        of the same XMLD fit, or the first one; the period of an XMLD angle
+        (or phase) map, with its amplitude as weight."""
         angle_id = self._usual_angle_map(item, [item_id for item_id, _label in angle_choices])
         angle = self.experiment.get(angle_id)
         settings = ArrowMapSettings(angle_item_id=angle_id)
         if angle is not None and (is_xmld_k2_map(angle.stack) or _k2_stem(angle.name) is not None):
-            settings.period = 180
+            settings.period = k2_period(angle.stack)
             operation = self._xmld_fit_operation(angle)
             settings.weight_item_id = self._xmld_amplitude_for(angle, operation, weight_choices)
         # About two dozen arrows across the image, on a preset block size.
@@ -765,11 +765,15 @@ class ArrowMapMixin:
                 attrs={"units": units, "pyathina_arrow_map": record},
                 name=suffix,
             )
-            if suffix == "angle" and angle.stack.n_images == 1 and not angle.is_4d:
+            if suffix == "angle":
                 # Still angles of the same map, as after binning: with its
                 # history, arrows and a wheel on it know how the image lies
-                # (a fit whose FoVRot was left to them: they were 25° off).
-                kept = deepcopy(dict(angle.stack.data_array.attrs))
+                # (a fit whose FoVRot was left to them: they were 25° off),
+                # and that θ and θ + 180° are one. Of a stack: of the layer.
+                of = angle.stack
+                if of.n_images > 1 or angle.is_4d:
+                    of = select_stack_layers(of, [self._arrow_map_layer(angle, window)], source_name=angle.name)
+                kept = deepcopy(dict(of.data_array.attrs))
                 keep_drawing_keys(kept)
                 data.attrs = {**kept, **data.attrs}
             name = f"{angle.name}_block{blocks.block}_{suffix}"

@@ -36,7 +36,7 @@ from pyathina.experiment import ExperimentItem
 from pyathina.formatting import name_part
 from pyathina.models import ImageStack
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
-from pyathina.spectrum_sets import SpectrumSet, area_geometry, find_sets
+from pyathina.spectrum_sets import SpectrumSet, area_geometry, area_source_id, find_sets
 from pyathina.sum_rules_window import SumRulesWindow
 from pyathina.ui_features import keys_wait
 from pyathina.window_placement import place_beside
@@ -191,20 +191,21 @@ class SumRulesMixin:
 
     def _sum_rules_state(self, item_ids) -> list:
         """What w1 and w2 are now: their data and metadata objects (which
-        processing and edits replace; a drawing on the image does not) and
-        the chunk a 4D dataset shows."""
+        processing and edits replace; a drawing on the image does not), the
+        chunk a 4D dataset shows, and their names and folders, which the
+        window and what it saves and exports say."""
         state = []
         for item_id in item_ids:
             item = self.experiment.get(str(item_id)) if item_id else None
             state.append(
                 None if item is None
-                else (item.change_signature(), item.current_chunk)
+                else (item.change_signature(), item.current_chunk, self.experiment.item_path(item.item_id))
             )
         return state
 
     def _sum_rules_follow_sources(self) -> None:
         """Make the spectra again when w1 or w2 changed since they were
-        made (processed, edited, another chunk shown)."""
+        made (processed, edited, another chunk shown, renamed or moved)."""
         window = self.sum_rules_window
         if window is None or not window.isVisible():
             return
@@ -412,7 +413,16 @@ class SumRulesMixin:
                     f"{owner.name} and {other.name} have images of different sizes: "
                     "the areas of a set need aligned stacks of one size."
                 )
-        mask = area_mask(geometry, owner.stack.x_coords, owner.stack.y_coords)
+        place, image = owner.stack, self.experiment.get(area_source_id(area))
+        if (
+            self._sum_rule_stack(image)
+            and tuple(image.stack.data.shape[1:]) == shape
+            and any(image.stack.axis_units(axis) != place.axis_units(axis) for axis in ("x", "y"))
+        ):
+            # Drawn on an image with another scale (µm, and w1 in pixels): the
+            # same pixels, not the same numbers, which are another place.
+            place = image.stack.along(place)
+        mask = area_mask(geometry, place.x_coords, place.y_coords)
         count = int(np.count_nonzero(mask))
         if mask.shape != shape or not count:
             raise ValueError(f"The area {area.name} holds no pixels of {owner.name}.")

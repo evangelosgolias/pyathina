@@ -33,7 +33,7 @@ from pyathina.analysis import area_mask
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.image_frame import image_frame
 from pyathina.image_operations import layers_with_values
-from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
+from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory, yen_border
 from pyathina.plain_text import html_text
 from pyathina.processing import apply_shift
 from pyathina.signals import PEEMSignals
@@ -607,6 +607,21 @@ def evaluate_image_expression(
     return np.asarray(result, dtype=complex_data.working_dtype(result.dtype))
 
 
+def _attrs_of_a_mask(result: np.ndarray, *sources: ImageStack) -> dict:
+    """The unit and the quantity of the one of ``sources`` whose values
+    ``result`` has wherever it has any, as ``where(w2 > 0.1, w1, nan)`` does:
+    an angle stays an angle, with circular means and its place on the image.
+    {} for the result of a calculation."""
+    known = ~np.isnan(result)
+    first = int(known.argmax())  # the first value tells most calculations
+    for source in sources if known.any() else ():
+        attrs, values = source.data_array.attrs, np.asarray(source.data)
+        kept = {key: attrs[key] for key in ("units", "quantity") if attrs.get(key)}
+        if kept and result.flat[first] == values.flat[first] and np.array_equal(result[known], values[known]):
+            return kept
+    return {}
+
+
 def calculate_image_expression_stack(
     w1: ImageStack,
     w2: ImageStack,
@@ -616,7 +631,8 @@ def calculate_image_expression_stack(
 ) -> ImageStack:
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
-    result = evaluate_image_expression(expression, w1.data, w2.along(w1, layers=True).data)
+    w2 = w2.along(w1, layers=True)
+    result = evaluate_image_expression(expression, w1.data, w2.data)
     # float64, or complex128 when the result is complex.
     dtype = complex_data.working_dtype(result.dtype)
     if result.shape == ():
@@ -640,7 +656,7 @@ def calculate_image_expression_stack(
             axis: source.coords[axis].copy(deep=True)
             for axis in ("z", "y", "x")
         },
-        attrs={},
+        attrs=_attrs_of_a_mask(result, w1, w2),
         name="image_calculation",
     )
     return ImageStack.from_xarray(data_array, name=name)
@@ -755,6 +771,14 @@ def calculate_xmcd_combinations(
         for first in range(source.n_images)
         for second in range(first + 1, source.n_images)
     ]
+    # As Rotate image and Resample: a result that does not fit would freeze
+    # the computer, and unsaved work with it (100 images of 1024 x 1024: 39 GB).
+    size, memory = 8.0 * len(pairs) * float(np.prod(source.data.shape[1:])), physical_memory()
+    if memory is not None and size > memory / 2:
+        raise ValueError(
+            f"The {len(pairs):,} pairs of the {source.n_images} layers would take {size / 2**30:.3g} GB; "
+            f"this computer has {memory / 2**30:.3g} GB. Extract fewer layers first, or bin the images."
+        )
     data = np.empty(
         (len(pairs), *source.data.shape[1:]),
         dtype=np.float64,
@@ -943,6 +967,7 @@ class InteractiveXMCDWindow(QMainWindow):
         # Align (click-to-align): w1 and w2 side by side with a crosshair
         # each; Apply shift moves w2 so that its point meets w1's.
         self._aligning = False
+        self._levels_before_align = None  # of the result: w1 has its own
         self._w2_shifted = np.asarray(
             self._w2_original.data,
             dtype=np.float64,
@@ -1427,6 +1452,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self.btn_warp_image.setEnabled(not enabled)
         self.chk_show_sum.setEnabled(not enabled)
         if enabled:
+            self._levels_before_align = self.viewer.hist.getLevels()
             self.sum_viewer.setVisible(True)
             self.sum_viewer.set_aspect_locked(self.chk_aspect_1_to_1.isChecked())
             self._show_align_panes(reset_levels=True)
@@ -1443,6 +1469,9 @@ class InteractiveXMCDWindow(QMainWindow):
             self.sum_viewer.plot.setXLink(None)
             self.sum_viewer.plot.setYLink(None)
             self.align_bar.hide()
+            if self.chk_lock_levels.isChecked() and self._levels_before_align is not None:
+                # Locked, the result kept the levels of w1: all black.
+                self.viewer.hist.setLevels(*self._levels_before_align)
             self._show_result()
             if self.chk_show_sum.isChecked():
                 self._show_sum()
@@ -1451,17 +1480,23 @@ class InteractiveXMCDWindow(QMainWindow):
                 self.sum_viewer.hide()
         self._schedule_tight_display_resize()
 
+    def _axes_of_w1(self) -> dict:
+        """The axes w1, w2 and their sum are shown on. (The result's, once it
+        was turned by itself with Rotate axes, are not theirs: they came out
+        squeezed, and Apply shift moved w2 by a wrong amount.)"""
+        return {
+            "x_coords": self._w1.x_coords,
+            "y_coords": self._w1.y_coords,
+            "axis_labels": {
+                "x": self._w1.axis_label("x"),
+                "y": self._w1.axis_label("y"),
+            },
+        }
+
     def _show_align_panes(self, *, reset_levels: bool = False) -> None:
         """w1 and w2 (shifted and warped as the XMCD takes it), both on
         w1's axes: pixel for pixel, as the XMCD pairs them."""
-        axes = {
-            "x_coords": self._result.x_coords,
-            "y_coords": self._result.y_coords,
-            "axis_labels": {
-                "x": self._result.axis_label("x"),
-                "y": self._result.axis_label("y"),
-            },
-        }
+        axes = self._axes_of_w1()
         self.viewer.set_image(
             np.asarray(self._w1.data[0], dtype=np.float64),
             auto_levels=reset_levels, reset_view=False, **axes,
@@ -1581,14 +1616,9 @@ class InteractiveXMCDWindow(QMainWindow):
             return
         self.sum_viewer.set_image(
             self._sum_image[0],
-            x_coords=self._result.x_coords,
-            y_coords=self._result.y_coords,
-            axis_labels={
-                "x": self._result.axis_label("x"),
-                "y": self._result.axis_label("y"),
-            },
             auto_levels=True,
             reset_view=reset_view,
+            **self._axes_of_w1(),
         )
         if self.chk_tight_display.isChecked():
             self.sum_viewer.fit_tight()
@@ -2105,7 +2135,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
     def _second_operation_toggled(self, visible: bool) -> None:
         enabled = bool(visible)
         self.edit_second_expression.setVisible(enabled)
-        self.sum_viewer.setVisible(enabled)
+        self.sum_viewer.setVisible(enabled or self._aligning)  # it shows w2 then
         self.recalculate()
 
     def _second_operation_enabled(self) -> bool:
@@ -2123,6 +2153,18 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
             self.sum_viewer.setVisible(True)
             self._show_second_result(reset_view=True)
 
+    def _calculate(self, shifted: ImageStack, expression: str, name: str) -> ImageStack:
+        """The result of a formula, ValueError when there is none to show: of
+        complex values (w1 + 1j*w2) the histogram drew nothing, and the
+        statistics were those of the real part."""
+        result = calculate_image_expression_stack(self._w1, shifted, expression=expression, name=name)
+        if np.iscomplexobj(result.data):
+            raise ValueError(
+                "The values are complex: take abs(…), real(…), imag(…) or phase(…) "
+                "of them. (Calculate… saves complex values.)"
+            )
+        return result
+
     def recalculate(self, *_args) -> None:
         shifted = self._w2_original.copy(deep=True)
         shifted.data_array.data = np.asarray(
@@ -2131,12 +2173,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         )
         shifted.data = np.asarray(shifted.data_array.data)
         try:
-            self._result = calculate_image_expression_stack(
-                self._w1,
-                shifted,
-                expression=self.expression,
-                name="iCalc",
-            )
+            self._result = self._calculate(shifted, self.expression, "iCalc")
             self._last_formula_error = ""
             self._calculated_expression = self.expression
         except ValueError as exc:
@@ -2144,12 +2181,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self._show_result(reset_view=self.viewer.current_image is None)
         if self._second_operation_enabled():
             try:
-                self._second_result = calculate_image_expression_stack(
-                    self._w1,
-                    shifted,
-                    expression=self.second_expression,
-                    name="iCalc2",
-                )
+                self._second_result = self._calculate(shifted, self.second_expression, "iCalc2")
                 self._last_second_formula_error = ""
                 if not self._aligning:  # the right pane shows w2 then
                     self._show_second_result(

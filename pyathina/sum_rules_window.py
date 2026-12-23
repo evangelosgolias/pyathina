@@ -46,7 +46,7 @@ from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.edge_steps_editor import ROWS, EdgeStepsEditor, label_options, point_handle
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
-from pyathina.models import ev_in
+from pyathina.models import ev_in, unit_scale
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
 from pyathina.set_bar import SetBar, SetResultsWindow, run_over_set, set_action_button
@@ -762,11 +762,12 @@ class SumRulesWindow(QMainWindow):
             return
         same_energies = np.array_equal(self._x, xs)
         self._x, self._w1, self._w2 = xs, first, second
+        unit_before = self._x_unit()
         self._x_label = str(x_label or "Photon energy (eV)")
+        rescaled = self._settings_in_unit_of_axis(unit_before)
         self._names = (str(names[0]), str(names[1]))
         self._sources = dict(sources or {})
-        self.lbl_heading.setText(f"{self._names[0]} − {self._names[1]}")
-        self.lbl_heading.setToolTip(self.lbl_heading.text())
+        self._show_heading()
         self.lbl_region.setText(region_text)
         self.lbl_region.setToolTip(region_text)
         self.plot_xmcd.setLabel("bottom", self._x_label)
@@ -784,10 +785,31 @@ class SumRulesWindow(QMainWindow):
             self._guess_edge_into(self.settings)
             self._find_points_into(self.settings, keep_shape=True)
             self._show_settings()
+        elif rescaled:
+            self._show_settings()
         self.refresh()
         if not same_energies:  # else the graphs stay as they are (zoomed)
             self.plot_xas.enableAutoRange()
             self.plot_xmcd.enableAutoRange()
+
+    def _settings_in_unit_of_axis(self, unit_before: str) -> bool:
+        """After spectra in keV follow spectra in eV, or the other way round:
+        the energies of the settings, and of those Undo and Redo bring back,
+        go over to the new unit. As they were, no points were found (steps
+        1.25 keV wide), or the steps came out 0.001 eV wide. Not when the
+        points lie in the spectra as they are: then only the name of the unit
+        was put right. Whether they did."""
+        scale = unit_scale(unit_before, self._x_unit())
+        if scale is None or scale == 1.0 or self.settings is None or self._points_fit_spectra():
+            return False
+        for settings in (self.settings, *self._undo, *self._redo):
+            steps = settings.steps
+            steps.pre, steps.post = scale * steps.pre, scale * steps.post
+            steps.edges = tuple(scale * edge for edge in steps.edges)
+            steps.width, steps.average = scale * steps.width, scale * steps.average
+            if settings.split is not None:
+                settings.split = scale * settings.split
+        return True
 
     # ---------------------------------------------------------------- sets
     def set_sets(self, sets: list[SpectrumSet]) -> None:
@@ -1027,19 +1049,25 @@ class SumRulesWindow(QMainWindow):
         if presets:
             settings.holes = presets[0][1]
 
+    def _splitting(self, settings: sr.SumRuleSettings) -> float | None:
+        """How far apart the two edges of the element are, in the unit of the
+        axis: the table has it in eV, and 13.1 on an axis in keV told no two
+        white lines apart (a line before L₃ was taken for it, L₃ for L₂)."""
+        guide = sr.edge_guide(settings.element, settings.edge)
+        return None if guide is None else guide[1] / self._ev_per_unit()
+
     def _find_points_into(self, settings: sr.SumRuleSettings, *, keep_shape: bool) -> bool:
         """Place the points of ``settings`` from the XAS; False (and the
         reason shown) when they cannot be found."""
         if not self.has_spectra():
             return False
         mean = 0.5 * (self._w1 + self._w2)
-        guide = sr.edge_guide(settings.element, settings.edge)
         steps = settings.steps
         try:
             found = xe.find_edge_points(
                 self._x, mean,
                 edge_set=sr.EDGES[settings.edge]["edge_set"],
-                splitting=None if guide is None else guide[1],
+                splitting=self._splitting(settings),
                 shape=steps.shape,
                 width=steps.width if keep_shape else None,
                 average=steps.average if keep_shape else None,
@@ -1320,11 +1348,10 @@ class SumRulesWindow(QMainWindow):
         if self.settings is None or not self.has_spectra():
             return
         steps = self.settings.steps
-        guide = sr.edge_guide(self.settings.element, self.settings.edge)
         try:
             edges = xe.inflection_edges(
                 self._x, 0.5 * (self._w1 + self._w2), steps,
-                splitting=None if guide is None else guide[1],
+                splitting=self._splitting(self.settings),
             )
         except ValueError as exc:
             self._show_message(str(exc))
@@ -1334,11 +1361,20 @@ class SumRulesWindow(QMainWindow):
         self._changed(show=True)
 
     # -------------------------------------------------------------- drawing
+    def _show_heading(self) -> None:
+        """Which spectrum less which the XMCD is: with Swap the other way
+        round (the heading stayed w1 − w2)."""
+        swapped = self.settings is not None and self.settings.swap
+        first, second = reversed(self._names) if swapped else self._names
+        self.lbl_heading.setText(f"{first} − {second}")
+        self.lbl_heading.setToolTip(self.lbl_heading.text())
+
     def refresh(self) -> None:
         """Compute the sum rules and draw them."""
         self._refresh_timer.stop()
         if self.settings is None or not self.has_spectra():
             return
+        self._show_heading()
         try:
             self.result = sr.analyse(self._x, self._w1, self._w2, self.settings)
             self.error = ""

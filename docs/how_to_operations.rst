@@ -515,6 +515,9 @@ Processing operations
    is base 10). A power is written ``^`` or ``**``. A power of a
    power needs brackets, ``(w1^2)^3`` or ``w1^(2^3)``: Igor reads ``w1^2^3``
    as the first and Python as the second, so athina takes neither.
+   ``where(w2 > 0.1, w1, nan)`` leaves out the pixels where ``w2`` is small.
+   Such a mask has the values of ``w1`` and keeps their unit: a masked map of
+   angles is still one. Other results have no unit.
 
 ``Interactive``
    Opens the interactive two-image calculation window.
@@ -814,7 +817,8 @@ Magnetism and ferroelectric tools
    describe the pixel best, up to five starts in all, and goes on from the
    other end of K2's range when K2 ends at one; the best fit is kept. So are
    fitted the pixels whose exact fit lies outside a ``K0`` bound or the ``K2``
-   bounds, also from that fit moved inside the bounds. Pixels with nothing to
+   bounds, also from that fit moved inside the bounds and from the two best
+   waves the bounds allow. Pixels with nothing to
    fit (the empty corners of the turned stack, the same value in every layer,
    or fewer than three different light angles) are left out, and stay empty in
    the maps.
@@ -841,7 +845,8 @@ Magnetism and ferroelectric tools
    maps), the fit function, constraints and angles, the pixel, and the
    coefficients, χ² and whether the fit succeeded (the Data Browser's
    History). Closing the window removes the cursor; removing the cursor
-   (⌘I, or the × of its bar) closes the window. The fit is the one of the
+   (⌘I, or the × of its bar) closes the window, and so does turning its
+   image. The fit is the one of the
    selected dataset, else of the image in front; otherwise athina asks.
 
 STXM

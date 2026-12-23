@@ -621,8 +621,10 @@ class XMCDMixin:
         w1_item, w2_item = sources
         assert w1_item.stack is not None
         assert w2_item.stack is not None
-        w1_source = self._xmcd_source_metadata(w1_item)
-        w2_source = self._xmcd_source_metadata(w2_item)
+        w1_source, w2_source = (
+            {**self._xmcd_source_metadata(item), **self._chunks_used(item, False)}
+            for item in (w1_item, w2_item)
+        )
         try:
             window = InteractiveXMCDWindow(
                 w1_item.stack,
@@ -761,8 +763,10 @@ class XMCDMixin:
         w1_item, w2_item = sources
         assert w1_item.stack is not None
         assert w2_item.stack is not None
-        w1_source = self._xmcd_source_metadata(w1_item)
-        w2_source = self._xmcd_source_metadata(w2_item)
+        w1_source, w2_source = (
+            {**self._xmcd_source_metadata(item), **self._chunks_used(item, False)}
+            for item in (w1_item, w2_item)
+        )
         try:
             window = InteractiveImageCalculationWindow(
                 w1_item.stack,

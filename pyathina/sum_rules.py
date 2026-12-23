@@ -114,7 +114,9 @@ def hole_presets(symbol: str) -> list[tuple[str, float]]:
     full = 10 if shell == "3d" else 14
     for charge in IONS.get(symbol, ()):
         holes = ion_holes(symbol, charge)
-        if holes is None:
+        if not holes:
+            # A full shell (Yb²⁺) has no white lines: as the first of the menu
+            # it gave every spectrum of Yb moments of 0.
             continue
         electrons = full - holes
         presets.append(
