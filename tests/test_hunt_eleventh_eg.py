@@ -312,15 +312,14 @@ class BaselinePolynomialTests(unittest.TestCase):
         x = np.linspace(700.0, 730.0, 301)
         y = 100.0 + 400.0 * np.exp(-(x - 700.0) / 4.0) + 20.0 * np.sin(x / 1.3)
         y += pf.gaussian(x, 712.0, 300.0, 1.5)
-        # (Of order 30 the powers leave 1e-3 of 475 to the rounding, on some
-        # processors 2.5e-3; up to order 20 it is 1e-7.)
-        for degree, within in ((3, 1e-6), (12, 1e-6), (20, 1e-5), (30, 2e-2)):
+        # (Fitted in powers, order 30 left 1e-3 of 475 to the rounding.)
+        for degree in (3, 12, 20, 30):
             with self.subTest(degree=degree):
                 fits = [
                     bl._fit_model_baseline(x, y, kind=kind, degree=degree)[0]
                     for kind in ("poly", "Chebyshev")
                 ]
-                np.testing.assert_allclose(*fits, rtol=0.0, atol=within)
+                np.testing.assert_allclose(*fits, rtol=0.0, atol=1e-8)
 
 
 class EdgeGuessTests(unittest.TestCase):

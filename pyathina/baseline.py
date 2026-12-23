@@ -109,16 +109,20 @@ def _unique_sorted_nodes(nodes: Iterable[tuple[float, float]]) -> np.ndarray:
     return np.column_stack((unique_x, unique_y)).astype(np.float64)
 
 
-def _polynomial(x, y, degree: int) -> np.polynomial.Polynomial:
+def _polynomial(x, y, degree: int) -> np.polynomial.Chebyshev:
     """The least-squares polynomial, fitted with x moved and scaled to −1 … 1:
     on energies of 700 eV and more the rounding of their powers spoiled it
-    from order 5 to 7 on. Evaluate this, not the coefficients."""
-    return np.polynomial.Polynomial.fit(x, y, degree)
+    from order 5 to 7 on. And fitted as a sum of Chebyshev's polynomials, the
+    same curve: the powers of −1 … 1 left 2e-6 of it to the rounding at order
+    30. Evaluate this, not the coefficients. Of no higher order than the
+    different x determine: with energies measured twice, one of many curves
+    came out, far off between the points."""
+    return np.polynomial.Chebyshev.fit(x, y, min(degree, np.unique(x).size - 1))
 
 
-def _coefficients(polynomial: np.polynomial.Polynomial) -> np.ndarray:
+def _coefficients(polynomial: np.polynomial.Chebyshev) -> np.ndarray:
     """The coefficients for x itself, the highest power first."""
-    found = polynomial.convert().coef  # without zeros at its end
+    found = polynomial.convert(kind=np.polynomial.Polynomial).coef  # without zeros at its end
     return np.pad(found, (0, polynomial.coef.size - found.size))[::-1]
 
 
