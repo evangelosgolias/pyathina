@@ -5,7 +5,6 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-import pyqtgraph.exporters
 from PyQt6.QtCore import QEvent, QPointF, Qt, QRectF, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPen, QPolygonF, QShortcut
 from PyQt6.QtWidgets import (
@@ -24,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.export_dialogs import file_name, may_export_to, source_files_above
+from pyathina.figure_clipboard import displayed_picture
 from pyathina.formatting import axis_unit, compact_number
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.info_cursor import (
@@ -1035,10 +1035,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         )
 
     def _render_displayed_image(self, width: int | None = None):
-        exporter = pyqtgraph.exporters.ImageExporter(self.graphics.scene())
-        if width is not None:
-            exporter.parameters()["width"] = int(width)
-        image = exporter.export(toBytes=True)
+        image = displayed_picture(self.graphics, self.graphics.width() if width is None else width)
         image.setText("Software", "athina")
         image.setText("Dataset", self.usual_title)
         image.setText("Source", self._source_name)

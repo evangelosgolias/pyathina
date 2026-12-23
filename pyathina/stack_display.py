@@ -15,7 +15,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
-import pyqtgraph.exporters
 from PyQt6.QtCore import pyqtSignal, QEvent, QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
     QAction,
@@ -62,6 +61,7 @@ from pyathina.export_dialogs import (
     file_name,
     in_folder,
 )
+from pyathina.figure_clipboard import displayed_picture
 from pyathina.formatting import compact_number, same_unit
 from pyathina.icons import set_icon
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
@@ -1753,12 +1753,10 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
 
     def _render_displayed_image(self, width: int):
         """The window's graph as on screen, ``width`` pixels wide (Copy)."""
-        exporter = pyqtgraph.exporters.ImageExporter(self.viewer.scene())
         # The drawing is exported, its selection handles are not.
         self.viewer.drawing_layer.set_decorations_visible(False)
         try:
-            exporter.parameters()["width"] = int(width)
-            image = exporter.export(toBytes=True)
+            image = displayed_picture(self.viewer, width)
         finally:
             self.viewer.drawing_layer.set_decorations_visible(True)
         image.setText("Software", "athina")

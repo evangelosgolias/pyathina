@@ -21,7 +21,6 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-import pyqtgraph.exporters
 import xarray as xr
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QIcon, QImage, QImageWriter, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
@@ -46,6 +45,7 @@ from pyathina import complex_data
 from pyathina.colormaps import gradient_colormap
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.export_dialogs import export_folder, file_name, may_export_to
+from pyathina.figure_clipboard import displayed_picture
 from pyathina.figure_export import picture_file, write_whole
 from pyathina.formatting import compact_number, parse_finite
 from pyathina.icons import icon
@@ -1845,9 +1845,7 @@ class SliceViewerWindow(QMainWindow):
 
     @staticmethod
     def _picture(graphics, scale: float) -> QImage:
-        exporter = pyqtgraph.exporters.ImageExporter(graphics.scene())
-        exporter.parameters()["width"] = max(1, int(graphics.width() * scale))
-        return exporter.export(toBytes=True)
+        return displayed_picture(graphics, int(graphics.width() * scale))
 
     def rendered(self, scale: float = 2.0, *, profiles: bool | None = None) -> QImage:
         """The three views beside each other, as they are shown; with the

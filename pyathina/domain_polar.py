@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-import pyqtgraph.exporters
 from PyQt6.QtCore import QPointF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QBrush, QPen, QPolygonF
 from PyQt6.QtWidgets import (
@@ -28,6 +27,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.experiment import ExperimentItem
 from pyathina.export_dialogs import save_csv
+from pyathina.figure_clipboard import displayed_picture
 from pyathina.plain_text import html_text, plain_label
 from pyathina.theme import apply_plot_theme
 from pyathina.window_titles import OwnTitle
@@ -461,11 +461,7 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
             self.statusBar().showMessage(f"Saved {destination}")
 
     def _copy_plot(self) -> None:
-        exporter = pyqtgraph.exporters.ImageExporter(
-            self.plot_widget.scene()
-        )
-        exporter.parameters()["width"] = 1800
-        image = exporter.export(toBytes=True)
+        image = displayed_picture(self.plot_widget, 1800)
         from PyQt6.QtWidgets import QApplication
 
         QApplication.clipboard().setImage(image)

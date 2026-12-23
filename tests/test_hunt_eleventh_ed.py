@@ -267,6 +267,18 @@ class LineWidthTests(FigureCase):
         self.assertGreaterEqual(np.mean(widths == 3), 0.8)
 
 
+    def test_a_copied_image_has_the_lines_of_the_window(self) -> None:
+        """⌘C in an image window: an arrow map's arrows came out thin."""
+        display = self.image()
+        line = pg.PlotCurveItem([0.0, 5.9], [3.0, 3.0], pen=pg.mkPen("#ff0000", width=2.0))
+        display.viewer.plot.addItem(line)
+        self.app.processEvents()
+        on_screen = display.viewer.devicePixelRatioF()
+        copy = display._render_displayed_image(int(4 * on_screen * display.viewer.width()))
+        across = red(copy)[:, copy.width() // 2].sum()
+        self.assertAlmostEqual(across, 8.0, delta=1.0)  # 4 pixels for each of the screen's
+
+
 class HistogramAxisTests(FigureCase):
     def test_the_histogram_has_the_text_size_and_the_axis_lines_of_the_figure(self) -> None:
         """Text size is of "the axis labels and numbers": the histogram's kept

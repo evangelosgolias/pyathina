@@ -124,6 +124,24 @@ def render_view(view: pg.GraphicsView, *, scale: float | None = None) -> QImage:
     return image
 
 
+def displayed_picture(view: pg.GraphicsView, width: float) -> QImage:
+    """``view`` as on screen, ``width`` pixels wide. In place of pyqtgraph's
+    ImageExporter, whose lines are so many pixels of the picture wide."""
+    # (An arrow map is painted from pixels kept of it, but in export mode.)
+    items = [item for item in view.scene().items() if hasattr(item, "setExportMode")]
+    for item in items:
+        item.setExportMode(True, {"antialias": True, "resolutionScale": 1.0})
+    try:
+        image = render_view(view, scale=max(1.0, float(width)) / max(1, view.width()))
+    finally:
+        for item in items:
+            item.setExportMode(False)
+    dots_per_meter = int(round(view.logicalDpiX() / 0.0254))
+    image.setDotsPerMeterX(dots_per_meter)
+    image.setDotsPerMeterY(dots_per_meter)
+    return image
+
+
 def _visible_views(window: QWidget) -> list[pg.GraphicsView]:
     return [
         view
