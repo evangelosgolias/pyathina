@@ -649,8 +649,9 @@ class ProcessingPanel(QWidget):
             "Apply saved drift correction"
         )
         self.btn_apply_saved_drift.setToolTip(
-            "Use correction matrices stored in the selected Data Browser "
-            "dataset on the active image stack."
+            "Use the correction matrices stored in the dataset selected in the\n"
+            "Data Browser (Window > Data Browser opens it) on the active image\n"
+            "stack."
         )
         options_form.addRow("Reference frame", self.spin_reference)
         options_form.addRow("Phase upsample", self.spin_upsample)

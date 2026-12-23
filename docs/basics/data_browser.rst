@@ -28,6 +28,32 @@ appears here, and is saved with **File > Save Experiment**.
 5. **Details** — **Preview**, **Inspector** (axes, units, metadata) and
    **History** of the selected item.
 
+.. _close-data-browser:
+
+Close it, and open it again
+---------------------------
+
+On a Mac the Data Browser closes like any other window: its red button and
+**⌘W** only hide it. Your images, graphs and the experiment stay open, and
+athina asks nothing, for nothing is lost.
+
+* **Window > Data Browser** (**⌘B**) opens it again, from any window of
+  athina, and brings it to the front when other windows cover it.
+* With no window of athina open, a click on athina in the Dock opens it too.
+  So do **New Experiment**, **Open Experiment…** and an image's **Show source
+  data**.
+* While it is closed, the image or saved profile in front counts as the dataset
+  selected in it: **Data > Change Scaling…**, **File > Export** and the like are
+  for that one. Open again, the list has the selection you left.
+* What its status bar says shows for a few seconds at the lower edge of the
+  window in front.
+* **⌘Q** ends athina, and asks first whether to save. Started from a terminal,
+  ``pyathina`` runs until then.
+
+athina always starts with the Data Browser open. On Windows and Linux the menus
+are part of the Data Browser: closing it ends athina there, and **Ctrl+B**
+brings it to the front.
+
 Everyday actions
 ----------------
 

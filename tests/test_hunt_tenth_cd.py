@@ -852,6 +852,19 @@ class ChosenAtTheStartTests(BackgroundCase):
             self.finish(gate)
         self.assertIn("img_drift", self.new_in(self.first))
 
+    def test_athina_ends_as_a_drift_correction_does(self) -> None:
+        """Its last word on the way: the thread was deleted while it ran,
+        which ends Python at once."""
+        self.drifting_stack()
+        gate = self.start_drift()
+        thread = self.window._alignment_thread
+        self.window._alignment_worker.finished.disconnect(self.window._cleanup_alignment_thread)
+        gate.open()
+        self.assertTrue(self._wait_until(lambda: not self.window._alignment_running))
+        self.assertTrue(thread.isRunning())
+        self.window.close()
+        self.assertTrue(thread.isFinished())
+
 
 class NotebookOnItsThreadTests(BackgroundCase):
     """CD7: the session of a notebook, which runs on a thread of its own."""

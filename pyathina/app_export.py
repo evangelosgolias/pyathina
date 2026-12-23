@@ -20,6 +20,7 @@ from pyathina.export_dialogs import (
     may_export_to,
 )
 from pyathina.image_export import export_image_item
+from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import source_data_paths
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.text_export import export_profile_item_txt
@@ -46,6 +47,10 @@ class ExportMixin:
         selected = self._selected_experiment_item()
         if selected is not None and selected.profile is not None:
             return selected
+        front = self._front_window()
+        if self._browser_closed and isinstance(front, SavedProfileWindow):
+            # Nobody can select it: the image is what counts as selected then.
+            return self.experiment.get(front.item_id)
         return None
 
     def _update_export_actions(self) -> None:

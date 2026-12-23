@@ -25,6 +25,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
+from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina import peak_fit as pf
@@ -965,6 +966,22 @@ class SumRulesSetTests(AppTestCase):
         self.assertGreater(abs(spins[self.areas[0]]), 0.1)
         self.assertLess(abs(spins[self.areas[2]]), 1e-6)  # the right half: no XMCD
         self.assertEqual(rules._set_results_window.table.rowCount(), 3)
+
+    def test_the_table_closes_with_its_window(self) -> None:
+        """Closed, the window is only hidden: the table stayed on the screen,
+        and a double click on a row showed that area nowhere. New Experiment
+        left it empty."""
+        rules = self.rules
+        rules.set_bar.choose(self.area_set(self.plus).key)
+        self.window._update_sum_rules_spectra()
+        for close in (rules.close, self.window._close_data_windows):
+            rules.show()
+            rules.show_set_results()
+            table = rules._set_results_window
+            self.assertTrue(table.isVisible())
+            close()
+            self.assertIsNone(rules._set_results_window)
+            self.assertTrue(sip.isdeleted(table) or not table.isVisible())
 
     def test_the_results_belong_to_their_w1_and_w2(self) -> None:
         # With another w2 the table still had the moments of the old one

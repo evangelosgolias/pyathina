@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from pyathina.analysis import get_analysis_metadata
 from pyathina.experiment import ExperimentItem
 from pyathina.scripting import image_axes_change
-from pyathina.scripting_ui import PythonConsoleWindow
+from pyathina.scripting_ui import BUSY, PythonConsoleWindow
 from pyathina.ui_features import run_dialog
 from pyathina.waves_dialogs import DIALOGS as WAVE_DIALOGS, WavesContext
 from pyathina.window_placement import show_remembered
@@ -60,9 +60,7 @@ class ConsolesMixin:
             select_id=item.item_id if item is not None and not removed else None
         )
         if item is not None:
-            self.statusBar().showMessage(
-                f"Console {'removed' if removed else 'updated'} {item.name}"
-            )
+            self.statusBar().show_here(f"Console {'removed' if removed else 'updated'} {item.name}")
 
     def _script_image_to_new_axes(self, item: ExperimentItem, change: tuple | None) -> None:
         """The console or a script changed ``item``: its windows show it.
@@ -190,6 +188,16 @@ class ConsolesMixin:
         processing.set_waves_target(text)
 
     # ------------------------------------ the console window and Jupyter
+    def _console_is_busy(self) -> bool:
+        """Say so while a cell runs in the console, before its experiment is
+        replaced or athina quits: it went on without its window (one with
+        plt.pause lets the windows go on), and athina could not end."""
+        window = self.python_console_window
+        if window is None or not window.busy:
+            return False
+        QMessageBox.information(self, "athina console", BUSY)
+        return True
+
     def show_python_console(self) -> None:
         show_remembered(
             self._console_window(),

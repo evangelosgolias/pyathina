@@ -2129,6 +2129,22 @@ class WorkspaceDock(QWidget):
         if item_ids:
             self.make_copies_requested.emit(item_ids)
 
+    def select_only(self, item_id: str | None) -> None:
+        """Select this dataset and no other, None or one without a row:
+        nothing. The folders stay as they are."""
+        row = self._browser_items.get(str(item_id or ""))
+        if row is None:
+            self.data_tree.setCurrentItem(None)
+            self.data_tree.clearSelection()
+        elif self.data_tree.selectedItems() != [row] or self.data_tree.currentItem() is not row:
+            # (Not by the datasets selected: a folder can be, with this one.)
+            self.data_tree.setCurrentItem(
+                row,
+                0,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+
     def select_datasets(self, item_ids) -> None:
         """Select these datasets (and only these), in this order, the last
         one current, the folders on the way to them expanded."""

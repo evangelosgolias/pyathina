@@ -20,6 +20,7 @@ Experiments and files:
 Datasets and folders:
 
 - app_data_browser: making, renaming, moving, duplicating and removing them
+- app_browser_window: closing the Data Browser and opening it again (⌘B)
 - app_notes: metadata, notes and notebooks
 - app_data_editor: Edit data
 - app_scaling: Set Dataset Scaling, and what follows an image to new axes
@@ -186,6 +187,7 @@ from pyathina.app_unsaved_changes import UnsavedChangesMixin
 from pyathina.app_experiment_files import RECENT_EXPERIMENTS_SETTINGS_KEY, ExperimentFilesMixin
 from pyathina.app_loading import LoadingMixin
 from pyathina.app_export import ExportMixin
+from pyathina.app_browser_window import BrowserWindowMixin
 from pyathina.app_data_browser import DataBrowserMixin
 from pyathina.app_notes import NotesMixin
 from pyathina.app_scaling import ScalingMixin
@@ -229,6 +231,7 @@ class MainWindow(
     SumRulesMixin,
     DrawingMixin,
     WindowMenusMixin,
+    BrowserWindowMixin,
     EditUndoMixin,
     XMLDFitMixin,
     SpacesMixin,
@@ -285,6 +288,7 @@ class MainWindow(
         number_boxes.install()
         plain_text.install()
         graph_dialogs.install()
+        self._init_browser_window()
         self._init_experiment_state()
         self._init_scripting()
         self._init_window_registries()
@@ -1295,6 +1299,9 @@ class MainWindow(
                 return True
         elif kind == QEvent.Type.WindowActivate:
             self._maybe_set_1d_operations_target(watched)
+            if isinstance(watched, (SavedProfileWindow, StackDisplayWindow)):
+                self._profile_in_front = weakref.ref(watched) if isinstance(watched, SavedProfileWindow) else None
+                self._select_image_in_front()
             if isinstance(watched, OwnTitle):  # for Window Title…
                 self._last_titled_window = weakref.ref(watched)
             if watched not in {self, self.spaces_panel}:
@@ -1925,9 +1932,7 @@ class MainWindow(
             self._sync_manual_drift_controls(None, None)
             self._sync_measurement_panel()
             self._update_browser_active_item(item_id)
-            self.statusBar().showMessage(
-                f"Viewing protected backup: {item.name}"
-            )
+            self.statusBar().show_here(f"Viewing protected backup: {item.name}")
             return
         self.processing.set_active_target(
             item,
@@ -1977,7 +1982,7 @@ class MainWindow(
         if not already:
             # (A new window tells of itself again as it comes to the front:
             # that wiped out what its tool had to say.)
-            self.statusBar().showMessage(f"Operations target: {item.name}")
+            self.statusBar().show_here(f"Operations target: {item.name}")
 
     def _update_browser_active_item(self, item_id: str) -> None:
         """Update active styling without touching accessible selection state."""
@@ -1985,6 +1990,7 @@ class MainWindow(
             self._refresh_browser()  # waits, and marks the row then
         else:
             self.workspace.set_active_item(item_id)
+        self._select_image_in_front()
 
     def _target_for_id(
         self,
@@ -2083,6 +2089,7 @@ class MainWindow(
         if select_id is not None:
             if not self.workspace.reveal_node("dataset", select_id):
                 self.workspace.reveal_node("folder", select_id)
+        self._select_image_in_front()
         self._refresh_browser_preview()
         self._sync_folder_note_windows()
         self._sync_metadata_windows()
@@ -2231,7 +2238,7 @@ class MainWindow(
         if self._in_close_event:
             return False
         if not self._is_blocked():
-            return self.close()
+            return self._close_for_good()
         # Its close button does nothing then. macOS holds a quit back by
         # itself while a question or a progress window is open, but not for a
         # message with OK only or the Open window: that one closes first.
@@ -2260,6 +2267,10 @@ class MainWindow(
         return False
 
     def closeEvent(self, event) -> None:
+        if not self._closes_for_good and self._goes_on_without_browser():
+            event.ignore()
+            self.close_data_browser()
+            return
         self._in_close_event = True
         try:
             self._answer_close(event)
@@ -2268,6 +2279,9 @@ class MainWindow(
 
     def _answer_close(self, event) -> None:
         if self._saving or self._chunk_runs:  # behind its own dialog
+            event.ignore()
+            return
+        if self._console_is_busy():
             event.ignore()
             return
         # A PCA window closes only when its run has stopped: the others were
@@ -2325,10 +2339,19 @@ class MainWindow(
         ):
             event.ignore()
             return
+        # (A drift correction has just ended, and its thread not yet: deleted
+        # with this window it would be a crash.)
+        self._cleanup_alignment_thread()
         self._close_data_windows()
         for window in list(self.experiment_browser_windows):
             window.close()
         self.experiment_browser_windows.clear()
+        # A plot of matplotlib belongs to no window (made in the console, or by
+        # "Matplotlib Window" of a graph's Export…): on Windows and Linux
+        # athina went on running with it alone.
+        for window in QApplication.topLevelWidgets():
+            if type(window).__module__.partition(".")[0] in ("matplotlib", "pyqtgraph") and window.isVisible():
+                window.close()
         for window in self.individual_processing_windows.values():
             window.shutdown()
         self.one_d_operations_window.shutdown()

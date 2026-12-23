@@ -40,6 +40,7 @@ from pyathina.analysis import (
 )
 from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import shared_value_attrs
+from pyathina.info_cursor import shown_values
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow, rows_are_values
 from pyathina.models import format_axis_value
@@ -210,7 +211,7 @@ class LiveProfilesMixin:
                 "analysis_metadata": z_window._analysis_metadata,
                 "annotation_color": z_window._annotation_color,
                 "curve_style": z_window.profile_curve_style_state("main"),
-                "view_range": z_window.plot_widget.plotItem.vb.viewRange(),
+                "view_range": shown_values(z_window.plot_widget.plotItem),
                 "current_value": float(z_window.current_index_line.value()),
                 "current_frame_index": z_window._current_frame_index,
                 "current_raw_value": z_window._current_raw_value,
@@ -242,7 +243,7 @@ class LiveProfilesMixin:
                 "source_name": line_window._source_name,
                 "analysis_metadata": line_window._analysis_metadata,
                 "curve_style": line_window.profile_curve_style_state("main"),
-                "view_range": line_window.plot_widget.plotItem.vb.viewRange(),
+                "view_range": shown_values(line_window.plot_widget.plotItem),
             }
         slice_window = self.line_slice_window
         if (
@@ -2207,7 +2208,7 @@ class LiveProfilesMixin:
             )
 
     def _on_plane_profile_line_finished(self, item_id: str) -> None:
-        self.statusBar().showMessage("Plane-profile line ROI ready.")
+        self.statusBar().show_here("Plane-profile line ROI ready.")
         pending = self._pending_profile_after_draw.pop(str(item_id), None)
         if pending == "line":
             self.plot_line_profile(

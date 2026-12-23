@@ -788,6 +788,20 @@ class ImageOperationsMixin:
             return None
         return item
 
+    def _divides_by_itself(self, reference: ExperimentItem, item: ExperimentItem, title: str) -> bool:
+        """Whether ``item`` would be divided by itself, all ones; says how to
+        choose another reference then. (While the Data Browser is closed the
+        image in front is the one selected there.)"""
+        if reference is not item:
+            return False
+        QMessageBox.information(
+            self,
+            title,
+            f"{item.name} would be divided by itself. Open the Data Browser "
+            "(Window > Data Browser) and select the reference there.",
+        )
+        return True
+
     def normalize_active_stack_by_image(self) -> None:
         context = self._active_context(complex_ok=True)
         if context is None:
@@ -797,7 +811,7 @@ class ImageOperationsMixin:
             title="Normalise by image",
             require_image=True,
         )
-        if reference is None:
+        if reference is None or self._divides_by_itself(reference, item, "Normalise by image"):
             return
         assert item.stack is not None
         assert reference.stack is not None
@@ -895,7 +909,7 @@ class ImageOperationsMixin:
             title="Normalise by line",
             require_image=False,
         )
-        if reference is None:
+        if reference is None or self._divides_by_itself(reference, item, "Normalise by line"):
             return
         assert item.stack is not None
         try:
@@ -967,6 +981,9 @@ class ImageOperationsMixin:
         reference_for, every_chunk = self._partner_chunks(reference, item)
         try:
             layers = parse_reference_layers(text, reference.stack.n_images)
+            # (By one of its own layers it is a real normalisation.)
+            if layers is None and self._divides_by_itself(reference, item, title):
+                return
             result = self._per_chunk(
                 item,
                 lambda stack: normalize_stack_by_stack(

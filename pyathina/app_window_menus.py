@@ -1,7 +1,8 @@
 """The Window and Help menus of the menu bar.
 
 Window: Minimize (⌘M) and Zoom of the front window, Window Title… (⌘Y) for
-an image window or a graph, Spaces, Background Tasks, Bring All to Front,
+an image window or a graph, Spaces, Background Tasks, the Data Browser (⌘B,
+app_browser_window), the Operations Panel, Bring All to Front,
 then every open athina window by its title, the front one ticked; choosing
 one brings it to the front. The windows stay separate windows: the menu only
 switches between them.
@@ -48,6 +49,7 @@ WINDOW_MENU = (
     ("workplace_spaces", "Spaces"),
     ("tasks", "Background Tasks"),
     None,
+    ("data_browser", "Data Browser"),
     # The Operations panel with its tabs; Window > Panels (app_subject_menus)
     # follows it, with each panel on its own.
     ("processing", "Operations Panel"),
@@ -124,6 +126,14 @@ class WindowMenusMixin:
                 "Workspace",
                 lambda: self._window_to_title() is not None,
                 WINDOW_TITLE_SHORTCUT,
+            ),
+            UserCommand(
+                "data_browser",
+                "Show the Data Browser",
+                self.show_data_browser,
+                "Workspace",
+                None,
+                "Ctrl+B",
             ),
             UserCommand(
                 "bring_all_to_front",
@@ -375,10 +385,11 @@ class WindowMenusMixin:
             pass
 
     def _window_to_close(self):
-        """The window Close Window (⌘W) closes: the front one, but never
-        the Data Browser, which is athina itself (Quit closes that)."""
+        """The window Close Window (⌘W) closes: the front one. The Data Browser
+        only where athina goes on without it (on Windows and Linux closing it
+        ends athina)."""
         window = self._window_menu_target()
-        return None if window is None or window is self else window
+        return None if window is self and not self._goes_on_without_browser() else window
 
     def close_front_window(self) -> None:
         window = self._window_to_close()

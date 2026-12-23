@@ -216,7 +216,7 @@ class UpdatesMixin:
             )
             return
         self._restart_after_close = True
-        if not self.close():
+        if not self._close_for_good():
             self._restart_after_close = False  # the user kept athina open
 
     def _updates_on_close(self) -> None:

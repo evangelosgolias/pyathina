@@ -1887,7 +1887,7 @@ class AlignmentMixin:
             done,
             total,
         )
-        self.statusBar().showMessage(f"Drift correction{chunk_text}: {done}/{total}")
+        self.statusBar().show_here(f"Drift correction{chunk_text}: {done}/{total}")
 
     @keys_wait()
     def _on_alignment_finished(
@@ -1910,9 +1910,7 @@ class AlignmentMixin:
                 # After this worker's thread is cleaned up.
                 self._alignment_chunk_item_id = self._alignment_target_id
                 done = len(run["results"])
-                self.statusBar().showMessage(
-                    f"Drift correction: chunk {done + 1} of {len(run['order'])}"
-                )
+                self.statusBar().show_here(f"Drift correction: chunk {done + 1} of {len(run['order'])}")
                 QTimer.singleShot(0, self._start_next_alignment_chunk)
                 return
             self._alignment_chunk_run = None

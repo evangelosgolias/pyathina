@@ -79,9 +79,12 @@ Data Browser selection: check the **Target** line at the top of a panel.
 Every window stays a window of its own; the **Window** menu moves between
 them. **Minimize** (⌘M) and **Zoom** act on the front window, **Window Title…**
 (⌘Y) gives an image window or a graph a title of your own
-(:ref:`window-title`), **Spaces** and **Background Tasks** open their panels, **Operations Panel** and **Panels**
-open the panels of buttons and settings described above, and **Bring All to
-Front** puts every athina window in front of other programs. Below them every open window is
+(:ref:`window-title`), **Spaces** and **Background Tasks** open their panels,
+**Data Browser** (⌘B) brings the Data Browser to the front or opens it again
+(on a Mac it closes like any other window: :ref:`close-data-browser`),
+**Operations Panel** and **Panels** open the panels of buttons and settings
+described above, and **Bring All to Front** puts every athina window in front of
+other programs. Below them every open window is
 listed by its title — the Data Browser, the image windows, the graphs, then
 the other windows — with a tick on the front one: choose one to bring it to
 the front (a minimized one comes back from the Dock). The **Help** menu opens

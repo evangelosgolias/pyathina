@@ -983,18 +983,31 @@ class ToastLabel(QLabel):
 
 
 def say_in_window(window: QWidget, message: str, timeout_ms: int = 4000) -> None:
-    """A short message over the lower edge of a graph's window ("Copied …"),
-    which takes no room there. (In the window's status bar, which its first
-    message made, it took its height from the graph: an image with 1:1 and
-    Tight on had empty bands beside it once it was copied.)"""
-    name = "window_message"
+    """A short message over the lower edge of a window ("Copied …"), which
+    takes no room there. (In the window's status bar, which its first message
+    made, it took its height from the graph: an image with 1:1 and Tight on
+    had empty bands beside it once it was copied.) A long one goes on in a
+    second and third line; what is longer still is shortened in the middle,
+    as a long path is."""
+    name, message = "window_message", str(message)
     toast = window.findChild(ToastLabel, name, Qt.FindChildOption.FindDirectChildrenOnly)
     if toast is None:
         toast = ToastLabel(window)
         toast.setObjectName(name)
         toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-    room = max(80, window.width() - 24)
-    text = toast.fontMetrics().elidedText(str(message), Qt.TextElideMode.ElideMiddle, room - 24)
-    toast.setAccessibleDescription(str(message))  # all of it: a long path is shortened
-    toast.show_message(text, timeout_ms)
+        toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    toast.setAccessibleDescription(message)  # all of it
+    toast.ensurePolished()
+    metrics = toast.fontMetrics()
+    room = max(80, window.width() - 24) - 24  # without its own edges
+    lines = [""]
+    for word in message.split(" "):
+        longer = f"{lines[-1]} {word}".strip()
+        if lines[-1] and metrics.horizontalAdvance(longer) > room:
+            lines.append(word)
+        else:
+            lines[-1] = longer
+    if len(lines) > 3 or any(metrics.horizontalAdvance(line) > room for line in lines):
+        lines = [metrics.elidedText(message, Qt.TextElideMode.ElideMiddle, room)]
+    toast.show_message("\n".join(lines), timeout_ms)
     toast.move((window.width() - toast.width()) // 2, window.height() - toast.height() - 10)

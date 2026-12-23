@@ -132,7 +132,7 @@ class QuitTests(MainWindowTestCase):
     def test_nothing_closes_when_the_question_is_cancelled(self) -> None:
         self.change()
         before = self.visible()
-        self.assertGreater(len(before), 65)
+        self.assertGreater(len(before), 64)
         self.assertFalse(self.quit())
         self.assertEqual(self.questions, [QUESTION])
         self.assertEqual(self.asked, [])

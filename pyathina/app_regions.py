@@ -588,7 +588,7 @@ class RegionsMixin:
         deleted since: Python crashed (found 2026-12-14)."""
         item_key = str(item_id)
         if item_id == self.active_window_id:
-            self.statusBar().showMessage("Line ROI ready.")
+            self.statusBar().show_here("Line ROI ready.")  # at every move of the line
             pending = self._pending_profile_after_draw.pop(item_key, None)
             if pending == "line":
                 self.plot_line_profile(show_errors=False)

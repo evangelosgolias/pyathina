@@ -550,6 +550,7 @@ class DataBrowserMixin:
         if slices is not None and not sip.isdeleted(slices):
             windows.append(slices)
         for collection, attribute in (
+            (self.fft_filter_windows, "item_id"),
             (self.particle_analysis_windows, "item_id"),
             (self.pca_background_windows, "item_id"),
             (self.spectral_pca_windows, "source_id"),
@@ -785,9 +786,7 @@ class DataBrowserMixin:
                 "This image's dataset is no longer in the experiment."
             )
             return
-        if not self.isVisible():
-            self.show()
-        self._bring_window_to_front(self)
+        self.show_data_browser()
         if not self.workspace.show_dataset(item.item_id):
             self._refresh_browser()  # no row yet: build the tree again
             if not self.workspace.show_dataset(item.item_id):

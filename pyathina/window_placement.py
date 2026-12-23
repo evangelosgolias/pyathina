@@ -94,7 +94,8 @@ def _frame_size(window: QWidget, anchor: QWidget | None) -> QSize:
         return window.frameGeometry().size()
     decoration = QSize(0, 0)
     if anchor is not None and _alive(anchor) and anchor.isVisible():
-        decoration = anchor.frameGeometry().size() - anchor.geometry().size()
+        # (Some windows keep the record of an area as their .geometry.)
+        decoration = anchor.frameGeometry().size() - QWidget.geometry(anchor).size()
     return QSize(
         size.width() + max(0, decoration.width()),
         size.height() + max(0, decoration.height()),
@@ -151,10 +152,26 @@ def free_rect_near(
     return _clamped(offset, available)
 
 
+def _instead_of_a_closed_one(window: QWidget) -> QWidget | None:
+    """The anchor in place of one that is closed (the Data Browser, on the
+    Mac: every image opened in the middle of the screen, on the one before):
+    the window in front, else another open one."""
+    open_ones = [
+        widget for widget in QApplication.topLevelWidgets()
+        if _alive(widget) and widget is not window and widget.isVisible()
+        and not widget.isMinimized() and not widget.isModal()
+        and widget.windowType() == Qt.WindowType.Window
+    ]
+    front = QApplication.activeWindow()
+    if front in open_ones:
+        return front
+    return min(open_ones, key=lambda widget: (widget.y(), widget.x()), default=None)
+
+
 def place_beside(window: QWidget, anchor: QWidget | None) -> None:
     """Move ``window`` into a free spot beside ``anchor`` (before showing)."""
     if anchor is not None and (not _alive(anchor) or not anchor.isVisible()):
-        anchor = None
+        anchor = _instead_of_a_closed_one(window)
     available = _available_for(anchor, window)
     if available is None or available.isEmpty():
         return

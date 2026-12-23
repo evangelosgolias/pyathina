@@ -188,7 +188,8 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         self.assertEqual(
             self.window_menu(),
             [
-                # ⌘W never closes the Data Browser, which is athina itself.
+                # Where the menus are part of the Data Browser, ⌘W does not
+                # close it: it is athina itself (test_browser_window).
                 "Close Window\tCtrl+W (off)",
                 "Minimize\tCtrl+M",
                 "Zoom",
@@ -197,6 +198,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                 "Spaces",
                 "Background Tasks",
                 "-",
+                "Data Browser\tCtrl+B",
                 "Operations Panel",
                 "Panels",
                 "-",

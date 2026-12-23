@@ -81,7 +81,7 @@ class ExperimentFilesMixin:
             parent=self,
         )
         self.autosave.saved.connect(
-            lambda _path: self.statusBar().showMessage(
+            lambda _path: self.statusBar().show_here(
                 "Autosaved a recovery copy of the experiment.", 4000
             )
         )
@@ -193,6 +193,8 @@ class ExperimentFilesMixin:
 
     # ----------------------------------------- New, Open and Open Recent
     def create_new_experiment(self) -> None:
+        if self._console_is_busy():
+            return
         if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
@@ -228,6 +230,7 @@ class ExperimentFilesMixin:
         self._mark_experiment_clean()
         self._update_project_title()
         self.autosave.discard()
+        self._reopen_data_browser()
         self.statusBar().showMessage("Created a new experiment.")
 
     def open_experiment_dialog(self) -> None:
@@ -374,6 +377,8 @@ class ExperimentFilesMixin:
         """An Igor experiment as the experiment (File > Open Experiment):
         an ``.h5xp`` file's /Packed Data, or a ``.pxp`` file's data
         folders. It is saved as an athina experiment."""
+        if self._console_is_busy():
+            return False
         if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
@@ -431,6 +436,7 @@ class ExperimentFilesMixin:
         self._saved_experiment_light_fingerprint = ""
         self._mark_experiment_dirty("imported_igor")
         self._update_project_title()
+        self._reopen_data_browser()
         what = source_path.name if is_pxp else f"/Packed Data from {source_path.name}"
         skipped = skipped_waves_summary(experiment)
         note = experiment.metadata.get(IMPORT_NOTE_KEY)  # what the file lacks
@@ -552,6 +558,7 @@ class ExperimentFilesMixin:
         self._refresh_browser(
             select_id=added_ids[-1] if added_ids else target_folder_id
         )
+        self._show_browser_if_alone()
         self.statusBar().showMessage(
             f"Imported {len(added_ids)} dataset(s) from {source_path.name}."
         )
@@ -769,6 +776,8 @@ class ExperimentFilesMixin:
         experiment without a file, so that no Save replaces the damaged one)."""
         # Every return before the file is read says nothing about the file.
         self._last_open_refused = True
+        if self._console_is_busy():
+            return False
         if self._alignment_running or self._xmld_fit_thread is not None:
             QMessageBox.information(
                 self,
@@ -831,6 +840,7 @@ class ExperimentFilesMixin:
         self._restore_alignment_settings(from_experiment=True)
         self._global_reference_visible = False
         source_path = whole_path(path)
+        reverted = source_path == self.project_path
         self.project_path = None if unread else source_path
         if self.project_path is not None:
             self._note_experiment_version(self.project_path, version)
@@ -847,8 +857,11 @@ class ExperimentFilesMixin:
         if composite is not None and composite.isVisible():
             # Revert gives the same ids and names other values: draw again.
             composite.data_changed(composite.channel_ids())
+        if not reverted:
+            self._reopen_data_browser()  # its image windows come in front
         if Preferences.load(self.settings).restore_layout:
             self._restore_current_workspace_layout()
+        self._show_browser_if_alone()  # Revert, to a file saved without windows
         # Restored windows keep the spaces saved with the experiment (they
         # are not "opened by the user").
         self._mark_space_windows_known()
@@ -1184,8 +1197,15 @@ class ExperimentFilesMixin:
                     # notebooks and the profile windows stayed, hidden, one
                     # set for every experiment, until athina quit.
                     window.deleteLater()
+                if kind == "python_console_window":
+                    window.shut_down()  # the threads of IPython
             if kind not in STAY_LISTED:
                 forget_windows(self, kind)
+        # What the windows that stay made of the data.
+        if self.angle_histogram_window is not None:
+            self.angle_histogram_window.close_series()
+        if self.sum_rules_window is not None:
+            self.sum_rules_window.close_set_results()
         self._set_1d_operations_target(None)
 
     def _close_stack_display_windows(self) -> None:

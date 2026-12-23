@@ -17,6 +17,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
+from PyQt6 import sip
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
@@ -449,6 +450,27 @@ class WindowTests(MainWindowTestCase):
             self.assertTrue(any(DARK.plot_fg.lower() in text for text in texts))
             self.assertFalse(any(f"color:{LIGHT.plot_fg}" in text for text in texts))
         self.assertEqual(series.size(), size)
+
+    def test_layer_series_without_an_image_says_so(self) -> None:
+        """The window stays open when its image closes: One rose per layer
+        then did nothing, without a word."""
+        histogram = self.open_histogram()
+        histogram.set_target(None)
+        with patch.object(QMessageBox, "information") as told:
+            histogram.show_layer_series()
+        told.assert_called_once()
+        self.assertEqual(histogram.series_windows, [])
+
+    def test_a_series_closes_with_its_experiment(self) -> None:
+        """New or Open left the roses of the experiment before."""
+        histogram = self.open_histogram()
+        histogram.show_layer_series()
+        series = histogram.series_windows[-1]
+        self.assertTrue(series.isVisible())
+        histogram.close()
+        self.assertTrue(series.isVisible())  # it holds its own angles
+        self.window._close_data_windows()
+        self.assertTrue(sip.isdeleted(series) or not series.isVisible())
 
     def test_dataset_series_needs_two_selected(self) -> None:
         histogram = self.open_histogram()

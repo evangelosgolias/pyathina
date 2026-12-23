@@ -540,6 +540,7 @@ class LoadingMixin:
             added.append(item.item_id)
         self._mark_experiment_dirty("load")
         self._refresh_browser(select_id=last_item_id)
+        self._show_browser_if_alone()  # else nothing of it is seen
         pieces = []
         if stack_count:
             pieces.append(f"{stack_count} dataset(s)")
@@ -1115,6 +1116,7 @@ class LoadingMixin:
             last_item_id = item.item_id
         self._mark_experiment_dirty("full_hdf5_import")
         self._refresh_browser(select_id=last_item_id)
+        self._show_browser_if_alone()
         if unread:
             self._notify_not_imported(unread)
         self.statusBar().showMessage(
@@ -1152,4 +1154,5 @@ class LoadingMixin:
         item = self.experiment.add_stack(stack, parent_id=folder_id)
         self._mark_experiment_dirty("add_stack")
         self._refresh_browser(select_id=item.item_id)
+        self._show_browser_if_alone()
         return item.item_id
