@@ -301,7 +301,18 @@ class DatasetScalingDialog(QDialog):
                 raise ValueError(
                     f"{axis.upper()} axis start/step/end are inconsistent."
                 )
-            ranges[axis] = (start, end) if self._axis_edited(axis) else None
+            edited = self._axis_edited(axis)
+            # Layers and chunks can share a value (one energy, measured again
+            # and again); pixels, or a curve's points, on one place cannot be
+            # shown, and their calibration was gone.
+            if edited and interval_count and start == end and (
+                axis in ("x", "y") or len(self._rows) == 1
+            ):
+                raise ValueError(
+                    f"{axis.upper()} axis start and end are the same: its "
+                    f"{interval_count + 1} points would lie on one place."
+                )
+            ranges[axis] = (start, end) if edited else None
             labels[axis] = self._line_edit(edits, "label").text().strip()
             units[axis] = self._line_edit(edits, "units").text().strip()
         return ranges, labels, units
@@ -751,12 +762,17 @@ class EdgeDetectionDialog(QDialog):
         return str(self.cmb_method.currentData())
 
     def matrix_size(self) -> int:
-        return int(self.spin_size.value())
+        """Scharr's is always 3: its box is greyed, whatever was typed for
+        another method (an even number there refused OK)."""
+        return 3 if self.edge_method() == "scharr" else int(self.spin_size.value())
 
     def pass_count(self) -> int:
         return int(self.spin_passes.value())
 
     def thresholds(self) -> tuple[float, float]:
+        """Canny's; for the other methods, which use none, two in order."""
+        if self.edge_method() != "canny":
+            return 0.0, 0.0
         return float(self.spin_low.value()), float(self.spin_high.value())
 
     def apply_all_layers(self) -> bool:

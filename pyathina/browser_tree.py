@@ -10,7 +10,8 @@ import json
 import re
 from pathlib import Path
 
-from PyQt6.QtCore import pyqtSignal, QMimeData, QPoint, QRectF, Qt
+from PyQt6 import sip
+from PyQt6.QtCore import pyqtSignal, QItemSelectionModel, QMimeData, QPoint, QRectF, Qt
 from PyQt6.QtGui import (
     QColor,
     QDrag,
@@ -49,6 +50,7 @@ from pyathina.dataset_drops import DATASET_MIME_TYPE, decode_dataset_ids
 from pyathina.experiment import Experiment, ExperimentFolder, ROOT_FOLDER_ID, data_nbytes
 from pyathina.formatting import composed
 from pyathina.icons import icon
+from pyathina.qt_signals import signals_blocked
 from pyathina.theme import (
     drop_target_style,
     set_label_role,
@@ -375,10 +377,15 @@ class ExperimentBrowserWindow(QMainWindow):
         self.setCentralWidget(central)
         self.take_requested = self.tree.take_requested
         self.btn_take.clicked.connect(self.tree.take_selected)
-        self.filter_edit.textChanged.connect(self.tree.set_filter)
-        self.tree.itemSelectionChanged.connect(
-            lambda: self.btn_take.setEnabled(bool(self.tree.selected_nodes()))
-        )
+        self.filter_edit.textChanged.connect(self._filter)
+        self.tree.itemSelectionChanged.connect(self._update_take)
+
+    def _filter(self, text: str) -> None:
+        self.tree.set_filter(text)
+        self._update_take()  # what is selected may not show any more
+
+    def _update_take(self) -> None:
+        self.btn_take.setEnabled(bool(self.tree.selected_nodes()))
 
     def closeEvent(self, event) -> None:
         self.closed.emit(self)
@@ -481,6 +488,9 @@ class DataBrowserTree(QTreeWidget):
         self.setEditTriggers(QAbstractItemView.EditTrigger.SelectedClicked)
         self.empty_hint = EmptyBrowserHint(self.viewport())
         self.empty_hint.hide()
+        # The rows selected, and the current one, while a drag over the list
+        # shows the folder it would go to as current in their place.
+        self._selected_before_drag: tuple[list, QTreeWidgetItem | None] | None = None
 
     def show_empty_hint(self, shown: bool) -> None:
         """Show the hint of an empty experiment under the top folder."""
@@ -549,6 +559,30 @@ class DataBrowserTree(QTreeWidget):
         drag.setMimeData(mime_data)
         drag.setPixmap(self.viewport().grab(self.visualItemRect(source)))
         drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
+        self._select_as_before_drag()  # given up over the list
+
+    def _show_drop_folder(self, row: QTreeWidgetItem) -> None:
+        """The folder the drag would go to shows as current. Nobody is told:
+        the selection is the user's, and comes back with the drag's end (a
+        drag to a tool's list left the folder selected, not the datasets)."""
+        if self._selected_before_drag is None:
+            self._selected_before_drag = self.selectedItems(), self.currentItem()
+        self._select_quietly([row], row)
+
+    def _select_as_before_drag(self) -> None:
+        if self._selected_before_drag is None:
+            return
+        rows, current = self._selected_before_drag
+        self._selected_before_drag = None
+        if current is None or any(sip.isdeleted(row) for row in [*rows, current]):
+            return  # the list was built again meanwhile
+        self._select_quietly(rows, current)
+
+    def _select_quietly(self, rows: list[QTreeWidgetItem], current: QTreeWidgetItem) -> None:
+        with signals_blocked(self):
+            self.setCurrentItem(current, 0, QItemSelectionModel.SelectionFlag.Clear)
+            for row in rows:
+                row.setSelected(True)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if self.local_paths(event.mimeData()):
@@ -591,10 +625,9 @@ class DataBrowserTree(QTreeWidget):
                 Qt.DropAction.MoveAction
             )
             event.accept()
-            # The folder the datasets would go to shows as current.
             destination = self._folder_row(folder_id)
             if destination is not None:
-                self.setCurrentItem(destination)
+                self._show_drop_folder(destination)
             self.viewport().setStyleSheet(drop_target_style("copy"))
             return
         self.viewport().setStyleSheet(drop_target_style("reject"))
@@ -602,11 +635,13 @@ class DataBrowserTree(QTreeWidget):
 
     def dragLeaveEvent(self, event) -> None:
         self.viewport().setStyleSheet("")
+        self._select_as_before_drag()
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
         self.viewport().setStyleSheet("")
         target = self.itemAt(event.position().toPoint())
+        self._select_as_before_drag()  # after that: the list may scroll back
         paths = self.local_paths(event.mimeData())
         if paths:
             folder_id = self._external_drop_folder_id(target)

@@ -71,7 +71,7 @@ about alike and cancels.
    stack of raw intensities, −ln(*I*\ :sub:`on` / *I*\ :sub:`pre`): the same
    jump up to a constant, ln(*I₀*\ :sub:`on` / *I₀*\ :sub:`pre`), the same
    for every pixel. It is set from the target: an OD stack made here is
-   ``OD stack``.
+   ``OD stack``. Pick it by hand for optical densities made elsewhere.
 ``Pre-edge`` and ``On-edge``
    The two layers, with their energies. **Shown** takes the layer the target
    window shows: browse to the edge, press Shown.
@@ -82,7 +82,7 @@ about alike and cancels.
    constant, where the OD changes within those layers.
 
 **Make element map** saves ``<name>_map``, one image at the on-edge energy,
-and opens it. Each target keeps its own layers in the tab.
+and opens it. Each target keeps its own **From** and layers in the tab.
 
 .. _stxm-reference-fit:
 

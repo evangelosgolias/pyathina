@@ -68,6 +68,16 @@ from pyathina.ui_features import (
 )
 
 
+class _ReferenceFrameBox(QSpinBox):
+    """Its limit follows the stack in front, and may take the number along:
+    that is no number typed (valueChanged), after which the reference frame
+    no longer follows the layer shown."""
+
+    def setMaximum(self, maximum: int) -> None:  # noqa: N802 (Qt API)
+        with signals_blocked(self):
+            super().setMaximum(maximum)
+
+
 class ProcessingPanel(QWidget):
     command_palette_requested = pyqtSignal()
     show_roi_toggled = pyqtSignal(bool)
@@ -183,6 +193,9 @@ class ProcessingPanel(QWidget):
         self._image_display_defaults_available = False
         self._saved_drift_available = False
         self._linked_view_active = False
+        # The dataset the reference frame is for, and the one typed for it.
+        self._reference_item_id = ""
+        self._typed_reference: int | None = None
         self.tabs = QTabWidget()
         content_pages = {
             "profilers": (
@@ -594,7 +607,7 @@ class ProcessingPanel(QWidget):
         method_layout.addLayout(method_row_2)
 
         options_form = QFormLayout()
-        self.spin_reference = QSpinBox()
+        self.spin_reference = _ReferenceFrameBox()
         self.spin_reference.setMinimum(0)
         self.spin_upsample = QSpinBox()
         self.spin_upsample.setRange(1, 100)
@@ -656,13 +669,12 @@ class ProcessingPanel(QWidget):
         self._compact_action_button(
             self.btn_auto_align,
             text="Auto drift",
-            tooltip="Auto drift correction",
+            tooltip=(
+                "Find several stable feature-rich ROIs automatically, combine "
+                "their drift estimates, and apply the correction to the complete "
+                "stack."
+            ),
             expand=True,
-        )
-        self.btn_auto_align.setToolTip(
-            "Find several stable feature-rich ROIs automatically, combine "
-            "their drift estimates, and apply the correction to the complete "
-            "stack."
         )
         self._button_role(self.btn_auto_align, "neutral")
         self.progress_align = QProgressBar()
@@ -857,6 +869,7 @@ class ProcessingPanel(QWidget):
         self.chk_alignment_roi.toggled.connect(
             self.alignment_roi_toggled
         )
+        self.spin_reference.valueChanged.connect(self._reference_was_typed)
         self.btn_align.clicked.connect(self.alignment_requested)
         self.btn_auto_align.clicked.connect(
             self.automatic_alignment_requested
@@ -1421,13 +1434,12 @@ class ProcessingPanel(QWidget):
         self._compact_action_button(
             self.btn_rotate_image_from_metadata,
             text="Rotate (meta)",
-            tooltip="Rotate image from metadata",
+            tooltip=(
+                "Turn the camera's image to the lab: flip its vertical axis, "
+                "then turn it by the FoVRot of its metadata (counter-clockwise "
+                "as seen). Every layer turns; the X/Y calibration stays."
+            ),
             expand=True,
-        )
-        self.btn_rotate_image_from_metadata.setToolTip(
-            "Turn the camera's image to the lab: flip its vertical axis, "
-            "then turn it by the FoVRot of its metadata (counter-clockwise "
-            "as seen). Every layer turns; the X/Y calibration stays."
         )
         measurement_group = QGroupBox("Measure")
         measurement_layout = QVBoxLayout(measurement_group)
@@ -1853,6 +1865,7 @@ class ProcessingPanel(QWidget):
         self._stxm_stack = None
         self._stxm_frame = 0
         self._stxm_layers: dict[str, tuple[int, int, int]] = {}
+        self._stxm_from: dict[str, str] = {}  # "From" picked by hand
         # () -> [(name, item_id)]: the datasets that can give I₀.
         self.stxm_dataset_provider: Callable[[], list] | None = None
         self.lbl_stxm_target = plain_label("Target: no active image window")
@@ -2035,6 +2048,7 @@ class ProcessingPanel(QWidget):
         self.btn_stxm_composite.clicked.connect(
             lambda _checked=False: self.rgb_composite_requested.emit()
         )
+        self.cmb_stxm_map_from.currentIndexChanged.connect(self._stxm_from_picked)
         for spin in (self.spin_stxm_pre, self.spin_stxm_on, self.spin_stxm_width):
             spin.valueChanged.connect(self._stxm_layers_changed)
         self.btn_stxm_pre_shown.clicked.connect(
@@ -2057,6 +2071,13 @@ class ProcessingPanel(QWidget):
             for name, item_id in provider() if callable(provider) else []:
                 combo.addItem(str(name), str(item_id))
             combo.setCurrentIndex(max(0, combo.findData(current)))
+
+    def refresh_stxm_datasets(self) -> None:
+        """The I₀ dataset picked under its name of now; none when it is gone
+        or the experiment is another one (the name stayed in the box, and
+        Calculate OD asked for a dataset)."""
+        if self.stxm_i0_source() == "dataset":
+            self._fill_stxm_datasets()
 
     def stxm_i0_source(self) -> str:
         """Where I₀ comes from: "roi", "value" or "dataset"."""
@@ -2118,6 +2139,7 @@ class ProcessingPanel(QWidget):
         stack = getattr(item, "stack", None) if item is not None else None
         enabled = stack is not None
         self._stxm_stack = stack
+        self.refresh_stxm_datasets()
         if current_frame is not None:
             self.set_stxm_frame(current_frame)
         if not enabled:
@@ -2151,12 +2173,18 @@ class ProcessingPanel(QWidget):
                     spin.setRange(0, max(0, count - 1))
                 spin.setValue(int(value))
         self._stxm_width_suffix(self.spin_stxm_width.value())
+        if count > 1:
+            # Kept as the boxes show them: back from another window, On-edge
+            # had taken the layer shown by itself (that is what Shown is for).
+            self._stxm_layers.setdefault(item_id, self.stxm_layers())
         if another and enabled:
-            self.cmb_stxm_map_from.setCurrentIndex(
-                self.cmb_stxm_map_from.findData(
-                    "od" if is_optical_density(stack) else "intensities"
-                )
+            # As picked for this dataset: optical densities that athina did
+            # not make were intensities again after another window.
+            source = self._stxm_from.get(item_id) or (
+                "od" if is_optical_density(stack) else "intensities"
             )
+            with signals_blocked(self.cmb_stxm_map_from):
+                self.cmb_stxm_map_from.setCurrentIndex(self.cmb_stxm_map_from.findData(source))
         layered = enabled and count > 1
         self.btn_stxm_od.setEnabled(enabled)
         # A stack to fit, or a map of a fit (its references come back).
@@ -2187,6 +2215,10 @@ class ProcessingPanel(QWidget):
                 if stack is not None and spin.value() < stack.n_images
                 else ""
             )
+
+    def _stxm_from_picked(self, *_args) -> None:
+        if self._stxm_item_id:
+            self._stxm_from[self._stxm_item_id] = self.stxm_map_source()
 
     def _stxm_layers_changed(self, *_args) -> None:
         if self._stxm_item_id:
@@ -2234,10 +2266,16 @@ class ProcessingPanel(QWidget):
         self.lbl_operations_target.setText(text)
         self.lbl_four_d_target.setText(self._four_d_target_text(item))
         self.spin_reference.setMaximum(frame_max)
-        if current_frame is not None:
+        if item is not None and str(item.item_id) != self._reference_item_id:
+            self._reference_item_id = str(item.item_id)
+            self._typed_reference = None
+        # One typed for this dataset stays, whatever the layer shown: a drift
+        # correction, a backup or a new name put the layer shown in its place.
+        reference = current_frame if self._typed_reference is None else self._typed_reference
+        if item is not None and reference is not None:
             with signals_blocked(self.spin_reference):
                 self.spin_reference.setValue(
-                    max(0, min(int(current_frame), frame_max))
+                    max(0, min(int(reference), frame_max))
                 )
         for widget in (
             *self.draw_shape_buttons.values(),
@@ -2447,28 +2485,30 @@ class ProcessingPanel(QWidget):
             )
         )
 
+    def _reference_was_typed(self, value: int) -> None:
+        self._typed_reference = int(value)
+
     def set_alignment_running(self, running: bool) -> None:
-        enabled = not running and self.spin_reference.isEnabled()
-        self.btn_align.setEnabled(enabled)
-        self.btn_auto_align.setEnabled(enabled)
-        self.btn_apply_saved_drift.setEnabled(
-            enabled and self._saved_drift_available
+        """All off while a drift correction runs. At its end set_active_target
+        has given back what the target can use: with an Interactive XMCD
+        window in front, which has no drift tools, all the others stayed off."""
+        if not running:
+            return
+        self.btn_align.setEnabled(False)
+        self.btn_auto_align.setEnabled(False)
+        self.btn_apply_saved_drift.setEnabled(False)
+        self.btn_restore.setEnabled(False)
+        self.btn_operations_restore.setEnabled(False)
+        self.btn_manual_drift.setEnabled(False)
+        self.chk_whole_pixels.setEnabled(False)
+        self.set_manual_drift_state(
+            enabled=False,
+            anchor_set=self._manual_anchor_set,
+            linear_pending=False,
+            click_mode=False,
+            global_reference_set=self._global_reference_set,
+            global_reference_visible=False,
         )
-        self.btn_restore.setEnabled(enabled and self._backup_available)
-        self.btn_operations_restore.setEnabled(
-            enabled and self._backup_available
-        )
-        self.btn_manual_drift.setEnabled(enabled)
-        self.chk_whole_pixels.setEnabled(enabled)
-        if running:
-            self.set_manual_drift_state(
-                enabled=False,
-                anchor_set=self._manual_anchor_set,
-                linear_pending=False,
-                click_mode=False,
-                global_reference_set=self._global_reference_set,
-                global_reference_visible=False,
-            )
         for widget in (
             self.radio_registration,
             self.radio_feature_registration,
@@ -2520,37 +2560,16 @@ class ProcessingPanel(QWidget):
             self.btn_partition_image,
             self.btn_fft,
             self.btn_rotate_image,
+            self.btn_average_stack,
+            self.btn_average_delete_stack,
+            self.btn_flip_stack,
         ):
-            widget.setEnabled(enabled)
+            widget.setEnabled(False)
         self._update_registration_controls()  # Allow…: only where the method can
-        self._set_measurement_controls_active(
-            enabled
-            and (
-                self.btn_measure_distance.isChecked()
-                or self.btn_measure_angle.isChecked()
-            )
-        )
-        self.btn_average_stack.setEnabled(
-            enabled and self.spin_reference.maximum() > 0
-        )
-        self.btn_average_delete_stack.setEnabled(
-            enabled and self.spin_reference.maximum() > 0
-        )
-        self.btn_flip_stack.setEnabled(
-            enabled and self.spin_reference.maximum() > 0
-        )
-        self.btn_rotate_axes.setEnabled(
-            enabled and self.spin_reference.maximum() > 0
-        )
+        self._set_measurement_controls_active(False)
         self.btn_apply_roi_view.setEnabled(self._roi_view_saved)
-        self.btn_linked_view.setEnabled(enabled)
-        self.btn_rotate_image_from_metadata.setEnabled(enabled)
-        self.chk_inverse_two_pi.setEnabled(
-            enabled and self.chk_reciprocal_measurement.isChecked()
-        )
-        if running:
-            self.progress_align.setValue(0)
-            self.progress_align.setFormat("Aligning... %p%")
+        self.progress_align.setValue(0)
+        self.progress_align.setFormat("Aligning... %p%")
 
     def set_manual_drift_state(
         self,
@@ -3133,6 +3152,11 @@ class OneDOperationsPanel(QWidget):
         self.btn_background.setEnabled(True)
         self.btn_peak_fit.setEnabled(True)
         self.btn_apply_smoothing.setEnabled(True)
+
+    def set_target_label(self, label: str) -> None:
+        """The same target under another name: its dataset was renamed."""
+        self._target_label_text = f"Target: {label}"
+        self.lbl_target.setText(self._target_label_text)
 
     def refresh_target(self) -> None:
         self.set_profile_target(

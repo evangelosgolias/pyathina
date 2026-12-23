@@ -703,8 +703,12 @@ class CommandPaletteDialog(QDialog):
             if not enabled:
                 item.setToolTip("This command is unavailable in the current context.")
             self.results.addItem(item)
-        if self.results.count():
-            self.results.setCurrentRow(0)
+        # At the first one that applies: a greyed row above it was the current
+        # one, and Enter did nothing.
+        rows = range(self.results.count())
+        self.results.setCurrentRow(
+            next((row for row in rows if self.results.item(row).flags() & Qt.ItemFlag.ItemIsEnabled), 0 if rows else -1)
+        )
         self._update_buttons()
 
     def _selected_id(self) -> str | None:

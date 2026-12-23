@@ -193,6 +193,9 @@ class ThumbnailLabel(QLabel):
         )
 
     def set_preview(self, pixmap: QPixmap) -> None:
+        if pixmap.isNull():  # the picture of the dataset before stayed
+            self.clear_preview("No points to show")
+            return
         self._source_pixmap = pixmap
         self._update_preview_geometry()
 
@@ -1217,7 +1220,14 @@ class WorkspaceDock(QWidget):
     ) -> None:
         # Datasets whose data or metadata were replaced get a Modified time.
         changed_ids = experiment.update_modified_times()
-        selected = self.selected_node()
+        current = self.data_tree.currentItem()
+        # The only row, ⌘-clicked off: it stays off.
+        none_selected = (
+            current is not None
+            and not current.isSelected()
+            and not self.data_tree.selectedItems()
+        )
+        selected = self.selected_node() or self._node_of(current)
         selected_item_ids = self.selected_item_ids()
         clicked_before_last = self._clicked_before_last
         expanded_ids = {
@@ -1262,6 +1272,8 @@ class WorkspaceDock(QWidget):
             )
         if target is not None:
             self.reveal_item(target)
+            if none_selected and self._node_of(target) == selected:
+                self.data_tree.clearSelection()
         else:
             self._clear_preview()
         retained_ids = [
@@ -1687,7 +1699,14 @@ class WorkspaceDock(QWidget):
         while parent is not None:
             parent.setExpanded(True)
             parent = parent.parent()
-        self.data_tree.setCurrentItem(tree_item)
+        # Only this row, also while ⇧ or ⌘ of the command's keys is held: Qt
+        # adds the row to those selected then (⇧F: the image and its FFT).
+        self.data_tree.setCurrentItem(
+            tree_item,
+            0,
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
         self.data_tree.scrollToItem(
             tree_item,
             QAbstractItemView.ScrollHint.EnsureVisible,
@@ -1789,7 +1808,19 @@ class WorkspaceDock(QWidget):
         )
 
     def selected_node(self) -> tuple[str, str] | None:
+        """The row that Display, Rename, the preview and the like are about:
+        the current one, or, where that was ⌘-clicked off, the last clicked
+        of those still selected."""
         item = self.data_tree.currentItem()
+        if item is not None and not item.isSelected():
+            item_ids = self.selected_item_ids()
+            if item_ids:
+                return "dataset", item_ids[-1]
+            item = next(iter(self.data_tree.selectedItems()), None)
+        return self._node_of(item)
+
+    @staticmethod
+    def _node_of(item: QTreeWidgetItem | None) -> tuple[str, str] | None:
         if item is None:
             return None
         node_id = item.data(0, Qt.ItemDataRole.UserRole)

@@ -127,20 +127,16 @@ class DataBrowserMixin:
                     if isinstance(source, dict)
                     else ""
                 )
-        displays = self._stack_displays_for_item(item.item_id)
-        for display in displays:
+        for display in self._stack_displays_for_item(item.item_id):
             display.setWindowTitle(item.name)
         if self._linked_views:
             self._refresh_linked_badges()  # their tooltips name the partner
-        display = (
-            self._active_stack_display_window
-            if self._active_stack_display_window in displays
-            else self.stack_display_windows.get(item.item_id)
-        )
         for profile_viewer in self._saved_profile_viewers_for_item(
             item.item_id
         ):
             profile_viewer.set_profile_name(item.name)
+            if profile_viewer is self._one_d_operations_target:
+                self.one_d_operations.set_target_label(self._profile_target_label(profile_viewer))
         self._refresh_added_curves(item)  # under its name on other graphs
         # Tool windows work on the dataset by its id: only the name they
         # show was the old one.
@@ -153,14 +149,10 @@ class DataBrowserMixin:
         metadata_window = self.metadata_windows.get(item.item_id)
         if metadata_window is not None and not sip.isdeleted(metadata_window):
             metadata_window.update_item(item)
+        self.processing.refresh_stxm_datasets()
         if self.active_window_id == item.item_id:
-            self.processing.set_active_target(
-                item,
-                display.current_index if display is not None else None,
-                backup_available=(
-                    self.experiment.backup_for(item.item_id) is not None
-                ),
-            )
+            # Greyed still while a drift correction runs.
+            self._sync_processing_target()
         # Its open profiles say the name, and save it.
         self._replot_live_profiles({item.item_id})
 
@@ -632,8 +624,8 @@ class DataBrowserMixin:
                 "shape": "×".join(
                     str(n)
                     for n in (
-                        item.stack.data.shape
-                        if item.stack is not None
+                        item.full_stack.data.shape  # 4D: every chunk, as the memory
+                        if item.full_stack is not None
                         else item.profile.shape
                     )
                 ),
