@@ -217,9 +217,9 @@ def _normalized_x(x_values: np.ndarray) -> tuple[np.ndarray, tuple[float, float]
     return (x_values - low) / span, (low, high)
 
 
-def _safe_width(value: float) -> float:
+def _safe_width(value: float, unit: float = 1.0) -> float:
     value = abs(float(value))
-    return max(value, 1e-6)
+    return max(value, 1e-6 * unit)
 
 
 def _safe_exp(value) -> np.ndarray:
@@ -432,6 +432,10 @@ def _initial_fit_guess(kind: str, x, y) -> tuple[np.ndarray, tuple[np.ndarray, n
     return np.array([median]), None
 
 
+# The powers of the unit of x in the coefficients (none in the other models).
+_X_POWERS = {
+    "gauss": (0, 0, 1, 1), "lor": (0, 0, 1, 1), "sin": (0, 0, -1, 0), "sigmoid": (0, 0, 1, 1),
+}
 # The coefficients in the unit of y; in the other models the first two.
 _Y_COEFFICIENTS = {XAS_L23_BASELINE_TYPE: (0, 1, 2), "dblexp": (0, 1, 3)}
 
@@ -587,7 +591,7 @@ def hull_baseline(
     ys = y_values[fit_mask][order]
     if smoothing > 0 and ys.size > 3:
         ys = gaussian_filter1d(ys, sigma=max(0.25, float(smoothing) / 2.0), mode="nearest")
-    span = max(float(xs[-1] - xs[0]), 1e-12)
+    span = float(xs[-1] - xs[0]) or 1.0
     arc = float(depth) * ((xs - xs[0]) ** 2) / ((span / 2.0) ** 2)
     hull_y_source = ys + arc
     indices = _hull_indices(xs, hull_y_source, upper=bool(negative_peaks))
@@ -1488,6 +1492,13 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
             dtype=np.float64,
         )
 
+    def _x_unit(self) -> float:
+        """What the curves of the Manual tab take for 1 in x: on an axis in m
+        or s (5e-6 long) its length, else 1. Their least width, 1e-6, was a
+        good part of such an axis, and the fit stopped where it started."""
+        low, high = self._initial_region()
+        return high - low if high - low < 1e-3 else 1.0
+
     def _manual_baseline(self) -> tuple[np.ndarray, dict]:
         nodes = _unique_sorted_nodes(self._nodes)
         if nodes.shape[0] == 0:
@@ -1518,14 +1529,14 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
                 "nodes": nodes.tolist(),
             }
         if fit_type == "gauss":
-            sigma = _safe_width(abs(x2 - x1) / 2.0)
+            sigma = _safe_width(abs(x2 - x1) / 2.0, self._x_unit())
             baseline = y1 + (y2 - y1) * _safe_exp(-((x_values - x2) / sigma) ** 2)
             return baseline, {
                 "coefficients": [float(y1), float(y2 - y1), float(x2), float(sigma)],
                 "nodes": nodes.tolist(),
             }
         if fit_type == "lor":
-            width = _safe_width(abs(x2 - x1) / 4.0)
+            width = _safe_width(abs(x2 - x1) / 4.0, self._x_unit())
             baseline = y1 + (y2 - y1) / (1.0 + ((x_values - x2) / width) ** 2)
             return baseline, {
                 "coefficients": [float(y1), float(y2 - y1), float(x2), float(width)],
@@ -1534,7 +1545,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         if fit_type == "sin":
             denominator = 2.0 * (float(self.spin_manual_cycles.value()) + 1.0) - 1.0
             adjusted_x2 = x1 + (x2 - x1) / max(denominator, 1e-12)
-            span = _safe_width(adjusted_x2 - x1)
+            span = _safe_width(adjusted_x2 - x1, self._x_unit())
             baseline = (y1 + y2) / 2.0 + (y2 - y1) / 2.0 * np.sin(
                 np.pi / span * x_values - np.pi / 2.0 * (x1 + adjusted_x2) / span
             )
@@ -1545,7 +1556,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
             else:
                 low, amplitude = y2, y1 - y2
             center = 0.5 * (x1 + x2)
-            width = _safe_width(abs(x2 - x1) / 10.0)
+            width = _safe_width(abs(x2 - x1) / 10.0, self._x_unit())
             baseline = low + amplitude / (1.0 + _safe_exp(-(x_values - center) / width))
             return baseline, {
                 "coefficients": [float(low), float(amplitude), float(center), float(width)],
@@ -1747,13 +1758,16 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         try:
             if x_fit.size < 2:
                 raise ValueError("Not enough finite fit points.")
+            powers = _X_POWERS.get(fit_type)
+            unit = 1.0 if powers is None else self._x_unit()
             p0, bounds = self._manual_fit_initial_guess(
                 fit_type,
-                nodes,
-                x_fit,
+                nodes / [unit, 1.0] if nodes.size else nodes,
+                x_fit / unit,
                 y_fit,
             )
-            details["initial_coefficients"] = p0.tolist()
+            to_x = 1.0 if powers is None else np.power(unit, np.array(powers, dtype=float))
+            details["initial_coefficients"] = (p0 * to_x).tolist()
             polynomial = None
             if fit_type == "constant":
                 coeffs = np.array([float(np.nanmedian(y_fit))], dtype=np.float64)
@@ -1780,15 +1794,15 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
                     )
                 )
                 coeffs = _fit_coefficients(
-                    fit_func, fit_type, x_fit, y_fit, p0, bounds, maxfev=30000
+                    fit_func, fit_type, x_fit / unit, y_fit, p0, bounds, maxfev=30000
                 )
             baseline = (
-                self._manual_model_values(fit_type, self._x, *coeffs)
+                self._manual_model_values(fit_type, self._x / unit, *coeffs)
                 if polynomial is None else polynomial(self._x)
             )
             if not np.all(np.isfinite(baseline)):
                 raise ValueError(f"{fit_type} fit produced non-finite values.")
-            details["coefficients"] = np.asarray(coeffs, dtype=np.float64).tolist()
+            details["coefficients"] = (np.asarray(coeffs, dtype=np.float64) * to_x).tolist()
             if fit_type == XAS_L23_BASELINE_TYPE:
                 details["xas_ratio"] = float(self.spin_manual_xas_ratio.value())
             self._manual_fit_result = (np.asarray(baseline, dtype=np.float64), details)
