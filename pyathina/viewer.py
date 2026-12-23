@@ -375,7 +375,9 @@ class FiniteLevelsImageItem(pg.ImageItem):
 
     def quickMinMax(self, targetSize: int = 1_000_000) -> tuple[float, float]:
         low, high = super().quickMinMax(targetSize)
-        if abs(low) <= LARGEST_LEVEL and abs(high) <= LARGEST_LEVEL:
+        # As Python numbers: beside one in single precision (as files load),
+        # NumPy takes the largest level for Inf, and Inf passed.
+        if abs(float(low)) <= LARGEST_LEVEL and abs(float(high)) <= LARGEST_LEVEL:
             return low, high
         values = np.asarray(self.image)
         values = values[np.isfinite(values)]
@@ -1170,24 +1172,26 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     def remap_selections(self, map_x, map_y) -> None:
         """New x and y coordinates on the same pixels (Set scaling): the
-        areas, the line and the XPS markers stay where they were on the
-        image, hidden ones too."""
+        areas, the line, the XPS markers, the marquee and the views to go
+        back to stay where they were on the image, hidden ones too."""
+        self.marquee.remap(map_x, map_y)
         for roi in (self.roi, self.ellipse_roi):
             (x, y), (width, height) = roi.pos(), roi.size()
             x0, x1 = sorted((map_x(x), map_x(x + width)))
             y0, y1 = sorted((map_y(y), map_y(y + height)))
-            roi.setState({"pos": (x0, y0), "size": (x1 - x0, y1 - y0), "angle": 0.0})
+            self._place_area(roi, x0, y0, x1 - x0, y1 - y0)
+
+        def corners(roi) -> list:
+            # Where they are seen: Option-drag turns a line or a polygon, and
+            # their own points stay as they were.
+            places = [roi.mapToParent(handle.pos()) for handle in roi.getHandles()]
+            return [(map_x(place.x()), map_y(place.y())) for place in places]
+
         if self.polygon_roi is not None:
             state = self.polygon_roi.saveState()
-            x, y = state["pos"]
-            state["points"] = [(map_x(x + px), map_y(y + py)) for px, py in state["points"]]
-            state["pos"] = (0.0, 0.0)
+            state.update(points=corners(self.polygon_roi), pos=(0.0, 0.0), size=(1.0, 1.0), angle=0.0)
             self.polygon_roi.setState(state)
-        x, y = self.line_roi.pos()
-        self._set_line_roi_points(*(
-            QPointF(map_x(x + point.x()), map_y(y + point.y()))
-            for point in self.line_roi.listPoints()[:2]
-        ))
+        self._set_line_roi_points(*(QPointF(*point) for point in corners(self.line_roi)[:2]))
         for target in (self.point_selection, *self._xps_marker_targets):
             point = target.pos()
             target.setPos(map_x(point.x()), map_y(point.y()))
@@ -1621,7 +1625,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
     ) -> None:
         first_image = self.current_image is None
         # A view of the whole image follows an image that changes its extent
-        # (rotated, cropped, chunks removed); a zoomed view stays.
+        # (rotated, cropped, chunks removed); a zoomed view stays, unless
+        # none of the image is left in it: the window was empty then.
         previous_rect = None if first_image else self._image_rect()
         showed_whole = not first_image and self.zoomed_area() is None
         previous_levels = self.hist.getLevels()
@@ -1644,7 +1649,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._update_line_profile_band()
         if reset_view is True or (reset_view is None and first_image):
             self.fit_image_tight()
-        elif showed_whole and rect != previous_rect:
+        elif rect != previous_rect and (showed_whole or not self.visible_image_data().size):
             self.fit_image_tight()
 
     def fit_image_tight(self) -> None:
@@ -2064,7 +2069,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         selection.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
         selection.sigClicked.connect(self._selection_clicked)
 
-    def _selection_clicked(self, _selection, event) -> None:
+    def _selection_clicked(self, selection, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
         marquee = self.marquee
@@ -2078,6 +2083,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             marquee.show_menu(screen)
             return
         marquee.clear_marquee()
+        if selection is self.roi and self.active_selection_type() != "rectangle":
+            # Use ROI put it beside a circle, whose Z-profile this menu gave
+            # then: the area clicked is the one meant.
+            self.set_rectangle_roi(QRectF(*self.get_roi_bounds()))
         self.build_roi_menu().exec(screen)
 
     def start_drawing(self, mode: str) -> None:
@@ -2129,6 +2138,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self._draw_mode = None
         self._line_draw_mode = False
         self._line_drag_active = False
+        self._line_profile_defined = False  # or the line comes back with the next profile
         self._draw_drag_active = False
         self._selection_type = None
         self._hide_drawing_selections()
@@ -2217,11 +2227,18 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             area.setPos(*geometry["point"])
         else:
             area = self.roi if kind == "rectangle" else self.ellipse_roi
-            x, y, width, height = geometry["bounds"]
-            area.setState({"pos": (x, y), "size": (width, height), "angle": 0.0})
+            self._place_area(area, *geometry["bounds"])
         self._selection_type = kind
         area.show()
         self._on_area_selection_changed()
+
+    @staticmethod
+    def _place_area(area, x: float, y: float, width: float, height: float) -> None:
+        # Never of size 0 (a click with the Circle tool, scaled since): an
+        # ellipse divides by its size at every paint, an error box each time.
+        least = np.finfo(float).eps
+        size = (max(width, least), max(height, least))
+        area.setState({"pos": (x, y), "size": size, "angle": 0.0})
 
     def selection_mask(self) -> np.ndarray:
         if self.current_image is None:
@@ -2326,8 +2343,10 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         self.linear_reference_hline.show()
 
     def set_roi(self, x: float, y: float, w: float, h: float) -> None:
-        self.roi.setPos([float(x), float(y)])
-        self.roi.setSize([float(w), float(h)])
+        # A negative size (from the edges of an axis that falls) cannot be
+        # changed with the corners: pyqtgraph lets none change its sign.
+        self.roi.setPos([min(float(x), float(x + w)), min(float(y), float(y + h))])
+        self.roi.setSize([abs(float(w)), abs(float(h))])
         if self.roi.isVisible():
             self._selection_type = "rectangle"
             self._emit_roi_changed()
@@ -3127,11 +3146,13 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         view_pos = self.plot.vb.mapSceneToView(scene_pos)
         x = float(view_pos.x())
         y = float(view_pos.y())
-        x_min, x_max = float(self.x_coords.min()), float(self.x_coords.max())
-        y_min, y_max = float(self.y_coords.min()), float(self.y_coords.max())
         if clip:
-            x = min(max(x, x_min), x_max)
-            y = min(max(y, y_min), y_max)
+            # To the image's edges, not to the centres of its outer pixels:
+            # a polygon with its corners there held them or not by rounding,
+            # and an image of one row had no room for a rectangle.
+            image = self._image_rect().normalized()
+            x = min(max(x, image.left()), image.right())
+            y = min(max(y, image.top()), image.bottom())
         return QPointF(x, y)
 
     def _coord_to_nearest_index(self, axis_vals: np.ndarray, value: float) -> int:

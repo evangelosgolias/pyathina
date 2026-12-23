@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import complex_data
+from pyathina.formatting import same_unit
 from pyathina.plain_text import plain_label
 
 
@@ -181,8 +182,8 @@ class CombineComplexDialog(QDialog):
                 mode = "magnitude_phase"
                 self.cmb_second.setCurrentIndex(index)
                 self.cmb_first.setCurrentIndex(1 - index if len(self._items) == 2 else 0)
-                units = str(attrs.get("units", "") or "")
-                self.cmb_phase_units.setCurrentIndex(1 if units in {"°", "deg", "degrees"} else 0)
+                units = str(attrs.get("units", "") or "").casefold()
+                self.cmb_phase_units.setCurrentIndex(1 if same_unit(units, "°") else 0)
                 break
         self._mode_buttons[mode].setChecked(True)
 

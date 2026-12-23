@@ -172,6 +172,20 @@ class MarqueeController(QObject):
         a step of its own."""
         return self._history[-1] if self._history else None
 
+    def remap(self, map_x, map_y) -> None:
+        """New x and y coordinates on the same pixels (Set scaling): the
+        marquee and the views to go back to stay on theirs."""
+        self._history = [
+            (sorted(map(map_x, x_range)), sorted(map(map_y, y_range)))
+            for x_range, y_range in self._history
+        ]
+        rect = self._marquee
+        if rect is not None:
+            self.set_marquee(QRectF(
+                QPointF(map_x(rect.left()), map_y(rect.top())),
+                QPointF(map_x(rect.right()), map_y(rect.bottom())),
+            ))
+
     def autoscale(self) -> None:
         self.push_history()
         self.clear_marquee()
