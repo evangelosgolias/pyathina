@@ -153,6 +153,13 @@ def average_stack(stack: ImageStack) -> ImageStack:
         )
     z_values = np.asarray(da.coords["z"].values, dtype=np.float64)
     z_value = float(np.mean(z_values)) if z_values.size else 0.0
+    layers = list(range(stack.n_images))
+    attrs = subset_layer_metadata(
+        dict(da.attrs), layers, n_images=stack.n_images, source_name=stack.name
+    )
+    # What was recorded for every layer is averaged with them, as Binning
+    # does: read as one value it was the first layer's (a start voltage).
+    _aggregate_per_frame_metadata(attrs, original_size=stack.n_images, groups=[layers])
     result = xr.DataArray(
         averaged[np.newaxis, :, :],
         dims=("z", "y", "x"),
@@ -165,12 +172,7 @@ def average_stack(stack: ImageStack) -> ImageStack:
             "y": da.coords["y"].copy(deep=True),
             "x": da.coords["x"].copy(deep=True),
         },
-        attrs=subset_layer_metadata(
-            dict(da.attrs),
-            list(range(stack.n_images)),
-            n_images=stack.n_images,
-            source_name=stack.name,
-        ),
+        attrs=attrs,
         name=da.name,
     )
     return ImageStack.from_xarray(

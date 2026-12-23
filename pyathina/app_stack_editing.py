@@ -219,6 +219,9 @@ class StackEditingMixin:
         )
         unlike = unlike_values([target.stack, *additions])
         self._replace_active_processed_stack(target, display, result, layers=layers)
+        # Nothing stays selected: this stack was, and the next stack given
+        # images got all of its layers.
+        self.workspace.data_tree.clearSelection()
         no_unit = f", which has no unit now: {unlike}" if unlike else ""
         self.statusBar().showMessage(
             f"{'Appended' if append else 'Inserted'} "
