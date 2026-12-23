@@ -1244,7 +1244,8 @@ class AngleSeriesWindow(OwnTitle, QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(title)
         self.entries = list(entries)
-        self._colors = colors
+        # Of each histogram those of its own wedges; None: one color for all.
+        self._colors = [None] * len(entries) if colors is None else list(colors)
         self._radius = radius
         self._area_true = bool(area_true)
         self._labels = list(labels)
