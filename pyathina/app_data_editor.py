@@ -68,15 +68,21 @@ class DataEditorMixin:
                 values = np.asarray(item.profile.values)
             else:
                 return
-            if np.iscomplexobj(values) or tuple(values.shape) != editor.shape:
+            if np.iscomplexobj(values):
                 return
             axes = self._data_editor_axes(item, stack)
-            editor.show_axes(axes)
+            # Of another size (binned, cropped) the axes come with the values:
+            # what waits to be applied stands in the old rows and columns.
+            resized = tuple(values.shape) != editor.shape
+            if not resized:
+                editor.show_axes(axes)
             if editor._edits or after_typing(
                 editor.table, lambda: self._refresh_data_editor(item)
             ):
                 return
             editor.show_values(values)
+            if resized:
+                editor.show_axes(axes)
             editor.signature_box[:] = [
                 item.change_signature(), chunk_ops.chunk_layout(item.full_stack), axes
             ]

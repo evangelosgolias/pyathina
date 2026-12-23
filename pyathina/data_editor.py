@@ -68,6 +68,20 @@ def _exact_text(value) -> str:
     return str(value)
 
 
+def _position_text(coords: np.ndarray, index: int) -> str:
+    """The position in a row's or column's title: four digits, to stay short,
+    and more where these do not tell it from the next (778 and 778.05 eV both
+    read 778)."""
+    value = float(coords[index])
+    steps = np.abs(np.diff(np.asarray(coords[max(0, index - 1) : index + 2], dtype=np.float64)))
+    steps = steps[np.isfinite(steps) & (steps > 0.0)]
+    digits = 4
+    if steps.size and value != 0.0 and math.isfinite(value):
+        places = math.floor(math.log10(abs(value))) - math.floor(math.log10(float(np.min(steps))))
+        digits = min(max(4, places + 2), 12)
+    return f"{value:.{digits}g}"
+
+
 def _parse_number(text) -> int | float:
     """A typed number (plain_number): integers stay exact, "NaN" or an empty
     cell is NaN."""
@@ -238,9 +252,6 @@ class DataEditorWindow(QMainWindow):
         self.btn_next = QPushButton()
         set_icon(self.btn_next, "chevron-right", size=14)
         self.btn_next.setToolTip("Next layer")
-        layers = self.shape[0] if len(self.shape) == 3 else 1
-        self.spin_layer.setRange(0, max(0, layers - 1))
-        self.spin_layer.setSuffix(f"/{max(0, layers - 1)}")
         self.spin_layer.setPrefix("Layer ")
         for button in (self.btn_previous, self.btn_next):
             button.setFixedWidth(34)
@@ -248,8 +259,7 @@ class DataEditorWindow(QMainWindow):
         top.addWidget(self.btn_previous)
         top.addWidget(self.spin_layer)
         top.addWidget(self.btn_next)
-        for widget in (self.btn_previous, self.spin_layer, self.btn_next):
-            widget.setVisible(layers > 1)
+        self._fit_layers()
         self.lbl_info = QLabel()
         set_label_role(self.lbl_info, "hint")
         top.addSpacing(12)
@@ -311,6 +321,15 @@ class DataEditorWindow(QMainWindow):
         return self._source.dtype
 
     # ------------------------------------------------------------- layers
+    def _fit_layers(self) -> None:
+        """The layer box for as many layers as the data have."""
+        layers = self.shape[0] if len(self.shape) == 3 else 1
+        with signals_blocked(self.spin_layer):
+            self.spin_layer.setRange(0, max(0, layers - 1))
+        self.spin_layer.setSuffix(f"/{max(0, layers - 1)}")
+        for widget in (self.btn_previous, self.spin_layer, self.btn_next):
+            widget.setVisible(layers > 1)
+
     def set_layer(self, layer: int) -> None:
         self.commit_pending_edit()
         if len(self.shape) != 3:
@@ -337,8 +356,7 @@ class DataEditorWindow(QMainWindow):
     def axis_label(self, axis: str, index: int) -> str:
         coords = self.coordinates.get(axis)
         if coords is not None and index < len(coords):
-            # Short coordinates keep the column titles readable.
-            return f"{index} ({float(coords[index]):.4g})"
+            return f"{index} ({_position_text(coords, index)})"
         return str(index)
 
     # -------------------------------------------------------------- edits
@@ -415,11 +433,12 @@ class DataEditorWindow(QMainWindow):
         delegate.closeEditor.emit(editor, QAbstractItemDelegate.EndEditHint.NoHint)
 
     def show_values(self, values) -> None:
-        """Other values of the same shape, with nothing typed waiting: the
-        dataset changed elsewhere."""
+        """Other values, with nothing typed waiting: the dataset changed
+        elsewhere, its size too maybe (binned, cropped)."""
         self.commit_pending_edit()
         self._source = np.asarray(values)
-        self.model.refresh()
+        self._fit_layers()
+        self.set_layer(self.layer)
         self._update_state()
 
     def show_axes(self, coordinates: dict[str, np.ndarray]) -> None:

@@ -82,15 +82,16 @@ Save the result
 ``Save composite``
    The maps as one three-layer dataset, ``<maps>_rgb``. It remembers the
    maps, layers, levels, γ, thresholds, colors and mode: open it with
-   **RGB composite…** and the window shows it again as it was made. If the
-   maps have gone, it uses its own layers.
+   **RGB composite…** and the window shows it again as it was made. For a map
+   that has gone, or was processed since, it uses its own layer.
 ``Save class map``
    The class of each pixel as a dataset, ``<maps>_classes``: 0 none, 1 the
    first map, 2 the second, 4 the third, and their sums for overlaps (3 the
    first two, 7 all three); no value where a map had none. The image window
    shows it in the class colors, with its levels locked. **RGB composite…**
    opens it with the maps it was made of; the window names a map that is no
-   longer in the experiment.
+   longer in the experiment, or that gives other classes since it was
+   processed.
 ``Save class mask``
    One class as a mask, ``<maps>_mask_<class>``: 1 in the class, 0
    elsewhere. Use it as an "Only where" map or in **Calculate**.

@@ -35,7 +35,8 @@ from PyQt6.QtWidgets import (
 from pyathina.cursors import wait_cursor
 from pyathina.export_dialogs import save_csv
 from pyathina.formatting import same_unit
-from pyathina.models import ImageStack, is_flat, otsu_border, yen_border
+from pyathina.image_operations import select_stack_layers
+from pyathina.models import ImageStack, even_grid, is_flat, is_uneven, otsu_border, yen_border
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, set_label_role
@@ -43,6 +44,7 @@ from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import ExactDoubleSpinBox
 from pyathina.viewer import (
     FiniteLevelsImageItem,
+    VisibleHistogramImageItem,
     _coord_edges,
     image_axis_items,
     install_layer_wheel_control,
@@ -81,6 +83,19 @@ def _pixel_to_coordinate(values: np.ndarray, index: float) -> float:
             coordinates,
         )
     )
+
+
+def _place_and_eccentricity(pixels: np.ndarray, x_edges: np.ndarray, y_edges: np.ndarray) -> tuple[float, float, float]:
+    """Centroid x and y and eccentricity of a particle (its ``pixels``, row
+    and column) on an uneven axis: from where each pixel lies and how large
+    it is. Counted in pixels, a particle from 1.1 to 18 with its first half
+    in fine steps had its centre at 2.9."""
+    rows, columns = pixels.T
+    weights = np.abs(np.diff(y_edges))[rows] * np.abs(np.diff(x_edges))[columns]
+    places = np.stack([(0.5 * (edges[1:] + edges[:-1]))[at] for edges, at in ((x_edges, columns), (y_edges, rows))])
+    x, y = np.average(places, axis=1, weights=weights)
+    small, large = np.linalg.eigvalsh(np.atleast_2d(np.cov(places, aweights=weights, ddof=0)))
+    return float(x), float(y), float(np.sqrt(np.clip(1.0 - small / large, 0.0, 1.0))) if large > 0.0 else 0.0
 
 
 def _finite_mean(values) -> float:
@@ -232,9 +247,13 @@ def analyze_particles(
     sigma = float(gaussian_sigma)
     if sigma < 0.0 or not np.isfinite(sigma):
         raise ValueError("Gaussian sigma must be non-negative.")
+    dark = str(polarity).casefold() == "dark"
     if int(background_radius) > 0:
-        processed = processed - rolling_ball_background(
-            processed, int(background_radius)
+        # The ball rolls on the side away from the particles: from above for
+        # dark ones. From below it sank into them, and the background stayed.
+        side = -1.0 if dark else 1.0
+        processed = processed - side * rolling_ball_background(
+            side * processed, int(background_radius)
         )
     if sigma > 0.0:
         processed = filters.gaussian(
@@ -250,10 +269,10 @@ def analyze_particles(
         "triangle": filters.threshold_triangle,
         "li": filters.threshold_li,
     }
+    block_size = int(local_block_size)
     if method == "manual":
         threshold = float(manual_threshold)
     elif method == "local":
-        block_size = int(local_block_size)
         if block_size < 3 or block_size % 2 == 0:
             raise ValueError("Local threshold block size must be odd and >= 3.")
         maximum = min(processed.shape)
@@ -270,13 +289,12 @@ def analyze_particles(
     elif method in threshold_functions:
         low, high = float(processed[finite].min()), float(processed[finite].max())
         if is_flat(low, high):  # no particle
-            threshold = low if str(polarity).casefold() == "dark" else high
+            threshold = low if dark else high
         else:
             threshold = float(threshold_functions[method](processed[finite]))
     else:
         raise ValueError(f"Unsupported threshold method: {threshold_method}")
 
-    dark = str(polarity).casefold() == "dark"
     if method == "manual":  # itself counted in, as in Threshold and Segment domains
         mask = processed <= threshold if dark else processed >= threshold
     else:  # these lie between grey levels, or at the one of a flat image or area
@@ -299,10 +317,13 @@ def analyze_particles(
 
     if watershed_enabled and np.any(mask):
         distance = ndi.distance_transform_edt(mask)
+        # The peaks of each particle by itself: looked for in all of them as
+        # one, a particle nearer than the peak distance to a larger one, with
+        # a gap between the two, got no peak and was lost.
         peaks = feature.peak_local_max(
             distance,
             min_distance=max(1, int(peak_distance)),
-            labels=mask,
+            labels=measure.label(mask),
             exclude_border=False,
         )
         marker_mask = np.zeros(mask.shape, dtype=bool)
@@ -319,6 +340,10 @@ def analyze_particles(
             if int(np.max(markers)) > 0
             else measure.label(mask)
         )
+        # The flooding goes from side to side only: what hangs on a particle
+        # by a corner belongs to it too, as without the separation.
+        if np.any(mask & (labels == 0)):
+            labels = segmentation.watershed(-distance, labels, connectivity=2, mask=mask)
     else:
         labels = measure.label(mask)
 
@@ -338,13 +363,13 @@ def analyze_particles(
     pixel_area = dx * dy
     # Each pixel's own area, from its edges: on an uneven axis every
     # particle had the mean pixel's (both of 6 × 6 px: 10.1 for 1.8 and 18).
-    pixel_areas = np.outer(
-        np.abs(np.diff(_coord_edges(y_coords))), np.abs(np.diff(_coord_edges(x_coords)))
-    )
+    x_edges, y_edges = _coord_edges(x_coords), _coord_edges(y_coords)
+    pixel_areas = np.outer(np.abs(np.diff(y_edges)), np.abs(np.diff(x_edges)))
+    uneven = is_uneven(x_coords) or is_uneven(y_coords)
     length_scale = float(np.sqrt(pixel_area))
     # A perimeter is counted along the pixels' sides and diagonals: a length
     # only where they are square (to 1 %, as exact as the count).
-    square = abs(dx - dy) <= 0.01 * dy
+    square = abs(dx - dy) <= 0.01 * dy and not uneven
     measurements = []
     for region, calibrated in zip(
         measure.regionprops(labels, intensity_image=source),
@@ -353,22 +378,28 @@ def analyze_particles(
         perimeter_px = float(region.perimeter_crofton) if square else float("nan")
         area_px = float(region.area)
         area = float(pixel_areas[region.coords[:, 0], region.coords[:, 1]].sum())
-        centroid_y, centroid_x = region.centroid
+        if uneven:
+            centre_x, centre_y, eccentricity = _place_and_eccentricity(region.coords, x_edges, y_edges)
+        else:
+            centroid_y, centroid_x = region.centroid
+            centre_x = _pixel_to_coordinate(x_coords, centroid_x)
+            centre_y = _pixel_to_coordinate(y_coords, centroid_y)
+            eccentricity = float((region if dx == dy else calibrated).eccentricity)
         measurements.append(
             {
                 "label": int(region.label),
                 "area_px": area_px,
                 "area": area,
                 "equivalent_diameter": float(2.0 * np.sqrt(area / np.pi)),
-                "centroid_x": _pixel_to_coordinate(x_coords, centroid_x),
-                "centroid_y": _pixel_to_coordinate(y_coords, centroid_y),
+                "centroid_x": centre_x,
+                "centroid_y": centre_y,
                 "perimeter": perimeter_px * length_scale,
                 "circularity": (
                     float(4.0 * np.pi * area_px / perimeter_px**2)
                     if perimeter_px > 0.0
                     else float("nan")
                 ),
-                "eccentricity": float((region if dx == dy else calibrated).eccentricity),
+                "eccentricity": eccentricity,
                 "solidity": float(region.solidity),
                 # Over the particle's pixels that have a value: filled holes
                 # and closing can take in pixels without one (NaN).
@@ -379,7 +410,7 @@ def analyze_particles(
         "polarity": str(polarity),
         "threshold_method": method,
         "manual_threshold": float(manual_threshold),
-        "local_block_size": int(local_block_size),
+        "local_block_size": block_size,  # the one used: a small image takes less
         "local_offset": float(local_offset),
         "gaussian_sigma": sigma,
         "background_radius_px": int(background_radius),
@@ -406,8 +437,12 @@ def analyze_particles(
 
 def label_stack(source: ImageStack, layer: int, labels: np.ndarray) -> ImageStack:
     """Create a one-layer calibrated label-map stack."""
-    data_array = source.data_array.isel(z=[int(layer)]).copy(deep=True)
+    # With the layer's own metadata: with those of every layer the map did not
+    # say which image it was made of, and had no one FoV rotation.
+    layers = select_stack_layers(source, [int(layer)], source_name=source.name)
+    data_array = layers.data_array.copy(deep=True)
     data_array.data = np.asarray(labels, dtype=np.int32)[np.newaxis, :, :]
+    data_array.attrs.pop("units", None)  # the particles' numbers have none
     return ImageStack.from_xarray(
         data_array,
         name=source.name,
@@ -497,7 +532,8 @@ class ParticleAnalysisWindow(QMainWindow):
         self.spin_background.setRange(0, 100000)
         self.spin_background.setValue(0)
         self.spin_background.setToolTip(
-            "Rolling-ball radius in pixels. Zero disables background removal."
+            "Rolling-ball radius in pixels, of a ball under bright particles and over\n"
+            "dark ones. Zero disables background removal."
         )
         self.spin_min_area = QSpinBox()
         self.spin_min_area.setRange(1, 1_000_000_000)
@@ -591,7 +627,7 @@ class ParticleAnalysisWindow(QMainWindow):
         # units cannot be compared: such images fill the plot.
         if same_unit(stack.axis_units("x"), stack.axis_units("y")):
             self.image_plot.setAspectLocked(True, ratio=1.0)
-        self.image_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.image_item = VisibleHistogramImageItem(axisOrder="row-major")
         self.overlay_item = FiniteLevelsImageItem(axisOrder="row-major")
         self.highlight_item = FiniteLevelsImageItem(axisOrder="row-major")
         self.overlay_item.setZValue(10)
@@ -656,7 +692,12 @@ class ParticleAnalysisWindow(QMainWindow):
         self.update_analysis()
 
     def _initialize_manual_threshold(self) -> None:
-        image = np.asarray(self.stack.data[self.current_layer], dtype=float)
+        """Manual starts from Otsu's level of the image, or, when a rolling
+        ball took its background away, from the level used without it: that
+        of the image lies far above all that is left, and found nothing."""
+        image, used = np.asarray(self.stack.data[self.current_layer], dtype=float), None
+        if self.result is not None and self.result.parameters["background_radius_px"] and np.ndim(self.result.threshold) == 0:
+            image, used = self.result.processed_image, float(self.result.threshold)
         finite = image[np.isfinite(image)]
         if finite.size:
             low, high = float(finite.min()), float(finite.max())
@@ -665,7 +706,9 @@ class ParticleAnalysisWindow(QMainWindow):
             # range (Otsu's 3e-11 A became 0, and the mask took every pixel).
             span = abs(high) if flat else high - low
             decimals = max(8, 6 - int(np.floor(np.log10(span)))) if span > 0.0 else 8
-            self.spin_manual.set_rounded(high if flat else float(otsu_border(finite)), decimals)
+            if used is None:
+                used = high if flat else float(otsu_border(finite))
+            self.spin_manual.set_rounded(used, decimals)
 
     def parameters(self) -> dict:
         """Return the current segmentation controls."""
@@ -734,6 +777,8 @@ class ParticleAnalysisWindow(QMainWindow):
                 self._update_images()
                 self._update_table()
                 self._update_histogram()
+                if self.cmb_threshold.currentData() != "manual":  # one typed stays
+                    self._initialize_manual_threshold()
         finally:
             QApplication.restoreOverrideCursor()
         if error is not None:
@@ -767,6 +812,9 @@ class ParticleAnalysisWindow(QMainWindow):
         low, high = (float(finite.min()), float(finite.max())) if finite.size else (0.0, 1.0)
         self.image_item.setImage(image, levels=(low, high if high > low else low + 1.0))
         self.image_item.setRect(self._image_rect)
+        # Each pixel at its own place on an uneven axis: a click takes the
+        # particle at that x and y, and took another one than was drawn there.
+        self.image_item.set_axes(self.stack.x_coords, self.stack.y_coords)
         self.image_plot.setLabel("top", self.stack.axis_label("x"))
         self.image_plot.setLabel("left", self.stack.axis_label("y"))
         self._update_overlay()
@@ -781,9 +829,15 @@ class ParticleAnalysisWindow(QMainWindow):
         overlay = np.zeros((*labels.shape, 4), dtype=np.uint8)
         overlay[labels > 0] = (0, 190, 255, self.opacity_slider.value())
         overlay[boundaries] = (255, 45, 45, 255)
-        self.overlay_item.setImage(overlay, autoLevels=False)
+        self.overlay_item.setImage(self._on_the_axes(overlay), autoLevels=False)
         # setRect scales by the image size, so the image must be set first.
         self.overlay_item.setRect(self._image_rect)
+
+    def _on_the_axes(self, colours: np.ndarray) -> np.ndarray:
+        """Pixels of colour as set_axes paints the image's: as they are, but
+        on an uneven axis each as wide as its own cell."""
+        x, y = self.stack.x_coords, self.stack.y_coords
+        return colours[np.ix_(even_grid(y), even_grid(x))] if is_uneven(x) or is_uneven(y) else colours
 
     def _update_table(self) -> None:
         self.table.setSortingEnabled(False)
@@ -822,7 +876,9 @@ class ParticleAnalysisWindow(QMainWindow):
                     pen=pg.mkPen("#1565c0", width=1),
                 )
             )
-        unit = self.stack.axis_units("x") or self.stack.axis_units("y")
+        x_unit, y_unit = self.stack.axis_units("x"), self.stack.axis_units("y")
+        # Of an area in eV·µm the diameter is no number of eV.
+        unit = (x_unit or y_unit) if same_unit(x_unit, y_unit) else f"√({x_unit or 'px'}·{y_unit or 'px'})"
         self.hist_plot.setLabel(
             "bottom",
             f"Equivalent diameter ({unit})" if unit else "Equivalent diameter",
@@ -836,7 +892,7 @@ class ParticleAnalysisWindow(QMainWindow):
         mask = self.result.labels == int(label)
         overlay = np.zeros((*mask.shape, 4), dtype=np.uint8)
         overlay[mask] = (255, 235, 59, 190)
-        self.highlight_item.setImage(overlay, autoLevels=False)
+        self.highlight_item.setImage(self._on_the_axes(overlay), autoLevels=False)
         self.highlight_item.setRect(self._image_rect)
 
     def _highlight_table_selection(self) -> None:

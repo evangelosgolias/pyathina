@@ -67,6 +67,10 @@ Good to know
   and how many slices were averaged.
 * From an image window that is open, the viewer takes the layer shown and the
   color map; else it starts in the middle of the stack.
+* Layers whose values turn back, as a field run up and down, or that all have
+  one value, cannot be the axis of a picture: the two upper views count the
+  layers then. The boxes, the curves along the layers and saved profiles have
+  the values. Of two layers at the value typed, the nearer one is taken.
 * The viewer follows its dataset: processing, a new name, another chunk of 4D
   data. Of complex data it shows the magnitude, and saves the complex values.
 * The axis names come from the dataset: give your own with **Data > Change

@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.models import ev_in
 from pyathina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
 from pyathina.stxm_fit import read_reference_file
 from pyathina.preferences import Preferences
@@ -319,7 +320,14 @@ class SpectralPCAWindow(QMainWindow):
                 x, y = table[order, 0], table[order, 1]
                 if not np.all(np.isfinite(table)) or np.any(np.diff(x) <= 0):
                     raise ValueError("I₀ coordinates must be finite and unique.")
-                if self.source.z_coords.min() < x[0] or self.source.z_coords.max() > x[-1]:
+                # The same energies read back with fewer digits are not beyond
+                # the ends (735.30 for 735.29999 eV): as near as the optical
+                # density tools take them (stxm.match_i0_spectrum).
+                z = self.source.z_coords
+                slack = 0.01 * float(np.median(np.abs(np.diff(z)))) if z.size > 1 else 0.0
+                if ev_in(self.source.axis_units("z")) is not None:
+                    slack = max(slack, 1e-4 * float(np.max(np.abs(z))))
+                if z.min() < x[0] - slack or z.max() > x[-1] + slack:
                     raise ValueError("I₀ coordinates must cover the source spectral range; extrapolation is disabled.")
                 reference = np.interp(self.source.z_coords, x, y)
             else:

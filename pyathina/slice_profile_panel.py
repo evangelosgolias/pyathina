@@ -92,7 +92,8 @@ class SliceProfilesPanel(QWidget):
     mode_chosen = pyqtSignal(str)
     remove_requested = pyqtSignal(str)  # "line" or "area"
     names_changed = pyqtSignal(list)  # of a path's points
-    cut_dragged = pyqtSignal(str, float)  # axis, coordinate
+    cut_dragged = pyqtSignal(str, float)  # axis, coordinate on a curve
+    plane_dragged = pyqtSignal(str, float)  # axis, coordinate on the plane
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -239,7 +240,7 @@ class SliceProfilesPanel(QWidget):
 
     def _plane_mark_dragged(self, line) -> None:
         if self._mark_axis["plane"]:
-            self.cut_dragged.emit(self._mark_axis["plane"], float(line.value()))
+            self.plane_dragged.emit(self._mark_axis["plane"], float(line.value()))
 
     # -------------------------------------------------------------- showing
     def show_line(self, positions, profile, mark_axis: str, *, title: str, label: str, tip: str = "") -> None:

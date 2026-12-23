@@ -32,7 +32,7 @@ from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.resampling import nearest_fill
 from pyathina.viewer import (
-    FiniteLevelsImageItem,
+    VisibleHistogramImageItem,
     _coord_edges,
     image_axis_items,
     install_layer_wheel_control,
@@ -613,9 +613,9 @@ class PCABackgroundWindow(QMainWindow):
             title="Sparse foreground / corrected",
             axisItems=image_axis_items("left", "top"),
         )
-        self.source_item = FiniteLevelsImageItem(axisOrder="row-major")
-        self.background_item = FiniteLevelsImageItem(axisOrder="row-major")
-        self.corrected_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.source_item = VisibleHistogramImageItem(axisOrder="row-major")
+        self.background_item = VisibleHistogramImageItem(axisOrder="row-major")
+        self.corrected_item = VisibleHistogramImageItem(axisOrder="row-major")
         for plot, item in (
             (self.source_plot, self.source_item),
             (self.background_plot, self.background_item),
@@ -889,6 +889,7 @@ class PCABackgroundWindow(QMainWindow):
         for item, image in images:
             item.setImage(np.asarray(image), autoLevels=True)
             item.setRect(rect)
+            item.set_axes(self.stack.x_coords, self.stack.y_coords)
         self.source_plot.autoRange()
 
     def save_result(self, result_type: str) -> None:

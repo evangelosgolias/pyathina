@@ -569,7 +569,8 @@ Processing operations
    Creates thresholded data or masks from intensity criteria.
 
 ``FFT filtering``
-   Opens an interactive Fourier-domain mask editor.
+   Opens an interactive Fourier-domain mask editor. The frequencies of an axis
+   whose steps are uneven go by its mean step, and the axis says so.
 
 ``Edges``
    Runs edge detection on the selected image.
@@ -909,7 +910,7 @@ stays open.
 **Create**
    **Make…**: up to eight new waves in the current data folder, with their
    dimensions and sizes, number type, **Complex** (single or double
-   precision, 2D and more) and **Values =**, an optional expression of
+   precision) and **Values =**, an optional expression of
    ``p q r s`` (indices) and ``x y z t`` (scaled) that fills them
    (``Make/N=(256,256) img = gauss(x, 128, 20, y, 128, 20)``).
    **Duplicate…**: a copy under a new name. **Concatenate…**: the waves

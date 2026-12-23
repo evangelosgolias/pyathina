@@ -59,7 +59,7 @@ from pyathina.image_operations import (
 )
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, runs_one_way
 from pyathina.number_boxes import being_typed
 from pyathina.settings import app_settings
 from pyathina.slice_profile_panel import LINE_COLOUR, SliceProfilesPanel
@@ -146,8 +146,9 @@ def slice_stack(stack: ImageStack, axis: str, index: int, width: int = 1) -> Ima
     if axis == "z":
         part = select_stack_layers(stack, list(range(first, last + 1)), source_name=stack.name)
     else:
-        # Only the slices needed: the whole stack may not fit twice.
-        few = stack.data_array.isel({axis: slice(first, last + 1)})
+        # Only the slices needed: the whole stack may not fit twice. Its
+        # layers are rows then, counted where the views count them.
+        few = drawn_stack(stack).data_array.isel({axis: slice(first, last + 1)})
         few = xr.DataArray(
             few.data,
             dims=few.dims,
@@ -186,7 +187,31 @@ def slice_record(stack: ImageStack, axis: str, index: int, width: int) -> dict:
         "slices": [first, last],
         "slices_averaged": last - first + 1,
         "coordinate_range": [float(coords[first]), float(coords[last])],
+        **({} if axis == "z" else counted_layers(stack)),
     }
+
+
+def counted_layers(stack: ImageStack) -> dict:
+    """For the record of what has the layers of ``stack`` along a side of an
+    image: their values, where :func:`drawn_stack` counts them."""
+    if drawn_stack(stack) is stack:
+        return {}
+    return {"layer_values": stack.z_coords.tolist(), "layer_values_label": axis_label(stack, "z")}
+
+
+def drawn_stack(stack: ImageStack) -> ImageStack:
+    """``stack`` with the axes its views have. Layers whose z turns back (a
+    field run up and down, energies in no order) or is one value count
+    there: such a z can be no axis of an image (models.runs_one_way). Its
+    first and last values bounded the views, with most layers beside values
+    that are not theirs; of a loop that closes nothing was seen."""
+    z = stack.z_coords
+    if z.size < 2 or (runs_one_way(z) and z[0] != z[-1]):
+        return stack
+    numbers = xr.DataArray(np.arange(z.size, dtype=np.float64), dims=("z",), attrs={"units": "index", "long_name": "layer"})
+    return ImageStack.from_xarray(
+        stack.data_array.assign_coords(z=numbers), name=stack.name, source_path=stack.source_path
+    )
 
 
 def axis_name(stack: ImageStack, axis: str) -> str:
@@ -289,7 +314,8 @@ class SliceView(QWidget):
     """One cut: its boxes above, the picture, and its histogram below."""
 
     index_chosen = pyqtSignal(str, int)  # axis, slice
-    value_chosen = pyqtSignal(str, float)  # axis, coordinate
+    value_chosen = pyqtSignal(str, float)  # axis, coordinate in the view
+    value_typed = pyqtSignal(str, float)  # axis, value of the dataset's axis
     clicked = pyqtSignal(object, QPointF)
     drawn = pyqtSignal(object, str, QPointF, QPointF, bool)  # view, kind, start, end, done
     path_clicked = pyqtSignal(object, QPointF, bool)  # view, where, a double-click
@@ -430,7 +456,7 @@ class SliceView(QWidget):
         self.edit.setModified(False)
         value = number_in(self.edit.text())
         # No number: the box shows the slice again.
-        self.value_chosen.emit(self.cut.axis, math.nan if value is None else value)
+        self.value_typed.emit(self.cut.axis, math.nan if value is None else value)
 
     def _mouse_clicked(self, event) -> None:
         if event.isAccepted() and self.drawing != "line":
@@ -746,7 +772,9 @@ class SliceViewerWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.item_id = str(item_id)
         self.name = str(name or stack.name)
-        self.stack = stack
+        # The dataset's stack, and as the views draw it (drawn_stack): the
+        # same one but for layers whose z turns back.
+        self.dataset = self.stack = stack
         # The dataset as it is now (its name and data), None when it is gone.
         self._source = source
         # The files the experiment's data were loaded from (the main window
@@ -887,6 +915,7 @@ class SliceViewerWindow(QMainWindow):
         for view in self.views.values():
             view.index_chosen.connect(self.set_index)
             view.value_chosen.connect(self.set_value)
+            view.value_typed.connect(self.set_own_value)
             view.clicked.connect(self._view_clicked)
             view.hovered.connect(self._view_hovered)
             view.range_changed.connect(self._view_ranged)
@@ -904,7 +933,8 @@ class SliceViewerWindow(QMainWindow):
         self.btn_area.toggled.connect(lambda on: self._draw_toggled("area", on))
         self.spin_line_width.valueChanged.connect(lambda _width: self._width_changed())
         self.panel.mode_chosen.connect(self._mode_chosen)
-        self.panel.cut_dragged.connect(self.set_value)
+        self.panel.cut_dragged.connect(self.set_own_value)
+        self.panel.plane_dragged.connect(self.set_value)
         self.panel.remove_requested.connect(self.remove_drawn)
         self.panel.names_changed.connect(self._names_changed)
         self.btn_hist.toggled.connect(self._show_histograms)
@@ -931,7 +961,9 @@ class SliceViewerWindow(QMainWindow):
     def _take_stack(self, stack: ImageStack, name: str) -> None:
         """Show ``stack`` from now on: the slices stay where they are, as far
         as it has them."""
-        before, self.stack, self.name = self.stack, stack, str(name)
+        before, drawn_before = self.dataset, self.stack
+        self.dataset, self.name = stack, str(name)
+        self.stack = stack = drawn_stack(stack)
         self.setWindowTitle(f"Slice viewer — {self.name}")
         names = {axis: axis_name(stack, axis) for axis in "xyz"}
         self.chk_y_up.setText(f"{names['y']} up")
@@ -947,8 +979,8 @@ class SliceViewerWindow(QMainWindow):
             view.spin.setRange(0, size - 1)
             view._syncing = False
             view.spin.setToolTip(f"Slice along {names[axis]}: 0 to {size - 1}")
-            view.edit.setToolTip(f"{axis_label(stack, axis)}: type a value for the nearest slice")
-            view.set_title(f"{names[cut.up]}–{names[cut.across]}", names[axis])
+            view.edit.setToolTip(f"{axis_label(self.dataset, axis)}: type a value for the nearest slice")
+            view.set_title(f"{names[cut.up]}–{names[cut.across]}", axis_name(self.dataset, axis))
             view.plot.setLabel("bottom", axis_label(stack, cut.across))
             view._read_labels = {
                 "x_label": names[cut.across],
@@ -961,12 +993,13 @@ class SliceViewerWindow(QMainWindow):
             if view.side is not None:
                 view.plot.setLabel(view.side, axis_label(stack, cut.up))
         self._orient()
-        same_axes = before is not stack and all(
-            np.array_equal(getattr(before, f"{axis}_coords"), getattr(stack, f"{axis}_coords"))
+        other_data = before is not self.dataset
+        same_axes = other_data and all(
+            np.array_equal(getattr(drawn_before, f"{axis}_coords"), getattr(stack, f"{axis}_coords"))
             for axis in "xyz"
         )
         self._line = self._area = self._line_vectors = None  # of the data before
-        if before is not stack and not same_axes:
+        if other_data and not same_axes:
             # Drawn on the axes before (Change Scaling, a crop): at those
             # numbers the line would lie somewhere else, or nowhere.
             self.remove_drawn("line")
@@ -982,7 +1015,7 @@ class SliceViewerWindow(QMainWindow):
         if current is None:
             return
         name, stack = current
-        if stack is self.stack:
+        if stack is self.dataset:
             # Renamed only: the data, their axes and the zoom stay (taking
             # the stack again showed every axis whole).
             if name != self.name:
@@ -1019,6 +1052,18 @@ class SliceViewerWindow(QMainWindow):
         else:
             self._show_positions()
 
+    def set_own_value(self, axis: str, value: float) -> None:
+        """The slice nearest to ``value`` of the dataset's own axis: typed, or
+        of a mark dragged on a curve. Of a field run up and down two layers
+        can have it: the one nearer to the slice shown."""
+        coords = self._own_coords(axis)
+        if self.dataset is self.stack or not math.isfinite(value) or not np.isfinite(coords).any():
+            self.set_value(axis, value)
+            return
+        away = np.abs(coords - value)
+        nearest = np.flatnonzero(away == np.nanmin(away))
+        self.set_index(axis, int(nearest[np.argmin(np.abs(nearest - self.indices[axis]))]))
+
     def _view_clicked(self, view: SliceView, point: QPointF) -> None:
         self.set_value(view.cut.across, float(point.x()))
         self.set_value(view.cut.up, float(point.y()))
@@ -1041,9 +1086,10 @@ class SliceViewerWindow(QMainWindow):
             try:
                 if not being_typed(view.spin):
                     view.spin.setValue(index)
-                coords = getattr(self.stack, f"{axis}_coords")
                 if not being_typed(view.edit):
-                    view.edit.setText(coordinate_text(coords, index, self.stack.axis_units(axis)))
+                    view.edit.setText(
+                        coordinate_text(self._own_coords(axis), index, self.dataset.axis_units(axis))
+                    )
                     view.edit.setModified(False)
                     view.edit.setCursorPosition(0)
                 for other, line in view.lines.items():
@@ -1060,8 +1106,8 @@ class SliceViewerWindow(QMainWindow):
             for axis, value in ((view.cut.across, point.x()), (view.cut.up, point.y())):
                 at[axis] = self.stack.coord_to_nearest_index(axis, float(value))
         names = [
-            f"{axis_name(self.stack, axis)} "
-            + coordinate_text(getattr(self.stack, f"{axis}_coords"), at[axis], self.stack.axis_units(axis))
+            f"{axis_name(self.dataset, axis)} "
+            + coordinate_text(self._own_coords(axis), at[axis], self.dataset.axis_units(axis))
             for axis in "xyz"
         ]
         value = np.asarray(self.stack.data)[at["z"], at["y"], at["x"]]
@@ -1228,11 +1274,19 @@ class SliceViewerWindow(QMainWindow):
     def _coord(self, axis: str) -> float:
         return float(self._coords(axis)[self.indices[axis]])
 
+    def _own_coords(self, axis: str) -> np.ndarray:
+        """The dataset's own values: a curve can be drawn over a z that turns
+        back (a loop), the views count its layers."""
+        return getattr(self.dataset, f"{axis}_coords")
+
+    def _own_coord(self, axis: str) -> float:
+        return float(self._own_coords(axis)[self.indices[axis]])
+
     def _where(self, axes, *, units: bool = True) -> str:
         """"kx -0.34 1/Å, ky 0.1 1/Å"; without units where room is short."""
         return ", ".join(
-            f"{axis_name(self.stack, axis)} "
-            + coordinate_text(self._coords(axis), self.indices[axis], self.stack.axis_units(axis) if units else "")
+            f"{axis_name(self.dataset, axis)} "
+            + coordinate_text(self._own_coords(axis), self.indices[axis], self.dataset.axis_units(axis) if units else "")
             for axis in axes
         )
 
@@ -1378,12 +1432,12 @@ class SliceViewerWindow(QMainWindow):
         for axis, values in self.crossing_profiles().items():
             others = [other for other in "xyz" if other != axis]
             self.panel.crossing[axis].show(
-                self._coords(axis),
+                self._own_coords(axis),
                 self._shown(values),
-                self._coord(axis),
+                self._own_coord(axis),
                 title=f"at {self._where(others, units=False)}",
-                tip=f"Along {axis_name(self.stack, axis)} at {self._where(others)}",
-                label=axis_label(self.stack, axis),
+                tip=f"Along {axis_name(self.dataset, axis)} at {self._where(others)}",
+                label=axis_label(self.dataset, axis),
                 colour=CUT_OF[axis].colour,
             )
 
@@ -1400,6 +1454,15 @@ class SliceViewerWindow(QMainWindow):
         drawing = "line" if self.btn_line.isChecked() else "area" if self.btn_area.isChecked() else None
         for view in self.views.values():
             view.drawing = drawing
+            # A drag draws wherever it starts: from the place where the cuts
+            # cross (Γ, say) it took a cut along, and nothing was drawn.
+            for line in view.lines.values():
+                line.setMovable(drawing is None)
+        for drawn in (self.line_roi, self.area_roi):
+            if drawn is not None:
+                drawn.translatable = drawing is None
+                for handle in drawn.getHandles():
+                    handle.setVisible(drawing is None)
 
     def _drawn(self, view: SliceView, kind: str, start: QPointF, end: QPointF, done: bool) -> None:
         if kind == "line":
@@ -1657,11 +1720,11 @@ class SliceViewerWindow(QMainWindow):
             return
         cut, _bounds, curve = result
         self.panel.show_area(
-            self._coords(cut.axis), self._shown(curve), self._coord(cut.axis),
+            self._own_coords(cut.axis), self._shown(curve), self._own_coord(cut.axis),
             axis=cut.axis, colour=cut.colour,
             title="mean over the area",
-            tip=f"The mean over the area, along {axis_name(self.stack, cut.axis)}",
-            label=axis_label(self.stack, cut.axis),
+            tip=f"The mean over the area, along {axis_name(self.dataset, cut.axis)}",
+            label=axis_label(self.dataset, cut.axis),
         )
 
     def _width_changed(self) -> None:
@@ -1675,10 +1738,10 @@ class SliceViewerWindow(QMainWindow):
         view = self.docked_view()
         if view is not None:
             for along in (view.cut.across, view.cut.up):
-                entries.append((f"dock:{view.cut.axis}:{along}", f"Along {axis_name(self.stack, along)} in {view.title.toolTip()}"))
+                entries.append((f"dock:{view.cut.axis}:{along}", f"Along {axis_name(self.dataset, along)} in {view.title.toolTip()}"))
         if not self.panel.isHidden() and self.panel.mode() == "crossing":
             for axis in ("z", "x", "y"):
-                entries.append((f"cross:{axis}", f"Along {axis_name(self.stack, axis)} Where the Cuts Cross"))
+                entries.append((f"cross:{axis}", f"Along {axis_name(self.dataset, axis)} Where the Cuts Cross"))
         if self.line_result() is not None:  # (a path without length has none)
             entries += [("line", "Line Profile"), ("plane", "Plane under the Line")]
         if self.area_roi is not None:
@@ -1690,16 +1753,17 @@ class SliceViewerWindow(QMainWindow):
         attributes, the name's ending, and where it was taken."""
         width, average = self.line_width(), self.average_width()
         place = {
-            axis: {"index": int(self.indices[axis]), "coordinate": self._coord(axis), "axis_name": axis_name(self.stack, axis)}
+            axis: {"index": int(self.indices[axis]), "coordinate": self._own_coord(axis), "axis_name": axis_name(self.dataset, axis)}
             for axis in "xyz"
         }
         common = {"cuts": place, "average": average, "line_width_px": width, **circular_mean_record(self.stack)}
+        counted = counted_layers(self.dataset)
 
         def along(axis: str, values, geometry: dict) -> dict:
             kind = "z profile" if axis == "z" else "line profile"
             return {
                 "kind": kind, "analysis_type": kind.replace(" ", "_"), "dimension": axis,
-                "positions": self._coords(axis), "values": values, "attrs": axis_attrs(self.stack, axis),
+                "positions": self._own_coords(axis), "values": values, "attrs": axis_attrs(self.dataset, axis),
                 "suffix": f"{axis}prof", "geometry": geometry, "parameters": common,
             }
 
@@ -1734,14 +1798,14 @@ class SliceViewerWindow(QMainWindow):
                     "kind": "plane profile", "analysis_type": "plane_profile", "dimension": dimension,
                     "positions": positions, "values": plane, "attrs": attrs, "suffix": "pprof",
                     "cut_coords": self._coords(cut.axis), "cut_attrs": axis_attrs(self.stack, cut.axis),
-                    "geometry": geometry, "parameters": common,
+                    "geometry": geometry, "parameters": {**common, **counted},
                 }
             first, last = self._range(cut.axis, average)
             geometry["slices"] = {cut.axis: [first, last]}
             return {
                 "kind": "line profile", "analysis_type": "line_profile", "dimension": dimension,
                 "positions": positions, "values": self.line_profile()[1], "attrs": attrs, "suffix": "lprof",
-                "geometry": geometry, "parameters": common,
+                "geometry": geometry, "parameters": {**common, **counted},
             }
         if key == "area":
             cut, bounds, curve = self.area_result()

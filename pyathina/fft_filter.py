@@ -24,11 +24,12 @@ from pyathina.image_operations import (
     frequency_units,
     select_stack_layers,
 )
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, is_uneven
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.viewer import (
     FiniteLevelsImageItem,
+    VisibleHistogramImageItem,
     _coord_edges,
     image_axis_items,
     install_layer_wheel_control,
@@ -186,7 +187,7 @@ class FFTFilterWindow(QMainWindow):
             plot.invertY(True)
             put_x_axis_on_top(plot)
             plot.setAspectLocked(False)
-        self.image_item = FiniteLevelsImageItem(axisOrder="row-major")
+        self.image_item = VisibleHistogramImageItem(axisOrder="row-major")
         self.fft_item = FiniteLevelsImageItem(axisOrder="row-major")
         self.mask_item = FiniteLevelsImageItem(axisOrder="row-major")
         self.image_plot.addItem(self.image_item)
@@ -268,6 +269,7 @@ class FFTFilterWindow(QMainWindow):
                 float(y_edges[-1] - y_edges[0]),
             )
         )
+        self.image_item.set_axes(self.stack.x_coords, self.stack.y_coords)
         self.image_plot.setLabel("top", self.stack.axis_label("x"))
         self.image_plot.setLabel("left", self.stack.axis_label("y"))
         self._shapes.clear()
@@ -315,9 +317,12 @@ class FFTFilterWindow(QMainWindow):
     def _frequency_label(self, axis: str) -> str:
         units = self.stack.axis_units(axis).strip()
         values = self.stack.x_coords if axis == "x" else self.stack.y_coords
+        # On an uneven axis a period is no one frequency (a wave of 0.5 per eV
+        # lies at two places): the transform goes by the rows and columns.
+        steps = ", by the mean step" if is_uneven(values) else ""
         if not units and frequency_units(values, "", axis) == "1/px":
-            return f"k{axis} (cycles/pixel)"
-        return f"k{axis} ({frequency_units(values, units, axis)})"
+            return f"k{axis} (cycles/pixel{steps})"
+        return f"k{axis} ({frequency_units(values, units, axis)}{steps})"
 
     def mask_effect(self) -> str:
         return str(self.cmb_effect.currentData())

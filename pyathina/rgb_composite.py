@@ -60,7 +60,7 @@ from PyQt6.QtWidgets import (
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number, same_unit
-from pyathina.models import ImageStack, is_flat
+from pyathina.models import ImageStack, even_grid, is_flat, is_uneven
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role
@@ -566,7 +566,7 @@ class RGBCompositeWindow(QMainWindow):
         self._rgb: np.ndarray | None = None
         self._present: tuple[bool, ...] = (False,) * CHANNELS
         self._shown_names: list[str] = []
-        self._gone_note = ""  # maps a reopened class map no longer finds
+        self._gone_note = ""  # maps a reopened class map no longer finds, or as others
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(30)
@@ -961,6 +961,16 @@ class RGBCompositeWindow(QMainWindow):
             with signals_blocked(spin):
                 spin.setDecimals(max(spin.decimals(), decimals))
 
+    def _fit_layer_boxes(self, channels) -> None:
+        """A stack that lost layers since it was picked, or got some: the
+        box said 5 of a stack whose layer 2, now its last, was shown."""
+        for row, channel in zip(self.rows, channels):
+            last = channel[0].stack.n_images - 1 if channel is not None else row.layer.maximum()
+            if row.layer.maximum() != last:
+                with signals_blocked(row.layer):
+                    row.layer.setMaximum(last)
+        self._update_layer_widgets()
+
     def _update_layer_widgets(self) -> None:
         shown = [row.layer.maximum() > 0 for row in self.rows]
         for row, visible in zip(self.rows, shown):
@@ -988,6 +998,10 @@ class RGBCompositeWindow(QMainWindow):
         row = self.rows[index]
         method = row.method.currentData()
         if method == "otsu":
+            # Decimals for this image: the map can have got other values in
+            # place (pA made A), whose level the box rounded to 0.
+            low, high = auto_levels(image)
+            self._set_steps(row, high - low)
             self._set_spin(row.threshold, otsu_threshold(image))
         elif method == "low":
             self._set_spin(row.threshold, row.low.value())
@@ -1051,6 +1065,7 @@ class RGBCompositeWindow(QMainWindow):
     def refresh(self) -> None:
         self._timer.stop()
         channels = self._channels()
+        self._fit_layer_boxes(channels)
         present = tuple(channel is not None for channel in channels)
         self._shown_names = self.channel_names()
         names = class_names(self._shown_names)
@@ -1105,6 +1120,10 @@ class RGBCompositeWindow(QMainWindow):
             )
             self._fill_table(None, names)
         self._rgb = rgb
+        x, y = stack.x_coords, stack.y_coords
+        if is_uneven(x) or is_uneven(y):
+            # Drawn with each pixel as wide as its cell, as the image window's.
+            rgb = rgb[np.ix_(even_grid(y), even_grid(x))]
         self.image_item.setImage(rgb, autoLevels=False, levels=(0, 255))
         self.image_item.setRect(self._image_rect(stack))
         plot = self.plot_widget.getPlotItem()
@@ -1363,13 +1382,24 @@ class RGBCompositeWindow(QMainWindow):
             return False
         channels = record.get("channels") if isinstance(record.get("channels"), list) else []
         own_layers = COMPOSITE_METADATA_KEY in attrs and stack.n_images >= len(channels[:CHANNELS])
-        ids, layers, gone = [], [], []
+        ids, layers, gone, changed = [], [], [], []
         for index, entry in enumerate(channels[:CHANNELS]):
             entry = entry if isinstance(entry, dict) else {}
             item_id = str(entry.get("item_id") or "")
             name = str(entry.get("name") or "")
             layer = _int_or(entry.get("layer"), 0)
-            if not item_id or self._item_for(item_id) is None:
+            known = self._item_for(item_id) if item_id else None
+            if known is not None and own_layers:
+                if not _same_image(known.stack, layer, stack, index):
+                    # Processed since: at the levels of then it could be all
+                    # black. The composite holds the map as it was.
+                    item_id, layer = str(item.item_id), index
+            elif known is not None:
+                if CLASS_METADATA_KEY in attrs and not _same_classes(
+                    known.stack, layer, stack, index, entry.get("threshold")
+                ):
+                    changed.append(str(self._item_path(known)) or name)
+            else:
                 # Opened from a file: find the map by its name. Another
                 # dataset can have that name (run2/Fe for the deleted
                 # run1/Fe): a composite that holds its maps takes only one
@@ -1404,8 +1434,13 @@ class RGBCompositeWindow(QMainWindow):
         self.set_palette(str(record.get("palette", "rgb")))
         self.set_mode(str(record.get("mode", "rgb")))
         self.set_channels(ids, layers)
+        notes = []
         if gone:
-            self._gone_note = "Not found in the experiment: " + ", ".join(gone) + "."
+            notes.append("Not found in the experiment: " + ", ".join(gone) + ".")
+        if changed:
+            notes.append("Changed since the class map was saved: " + ", ".join(changed) + ".")
+        if notes:
+            self._gone_note = " ".join(notes)
         for index, entry in enumerate(channels[:CHANNELS]):
             if not isinstance(entry, dict):
                 continue

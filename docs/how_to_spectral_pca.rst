@@ -28,7 +28,8 @@ layer, or two columns of spectral coordinate and intensity (whitespace or comma
 separated, ``#`` comments allowed; in two-column files, as in athina's own
 **Profile as TXT** export, other lines that do not start with two numbers, such
 as column names, are skipped too). Two-column spectra are linearly interpolated
-onto source coordinates; extrapolation is rejected. Coordinates must use the
+onto source coordinates; extrapolation is rejected, but ends that differ by
+rounding only (0.07 eV at 700 eV) count as the same. Coordinates must use the
 same units as source Z. I0 must be positive and finite. ROI references average
 only pixels positive and finite at every selected layer.
 

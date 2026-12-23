@@ -149,8 +149,10 @@ nothing is cut off (the header then shows ``uint16 → float64``). Only the
 changed cells are kept until you apply, so large stacks open quickly.
 Closing the table, quitting or opening another experiment with unapplied
 changes asks first; removing the dataset closes its table. If another tool
-changed the dataset while the table was open, **Apply** asks before
-overwriting.
+changes the dataset while the table is open, the table shows the new values,
+of another size too (binned, cropped). Values typed and not applied keep the
+old ones in the table: **Apply** then asks before overwriting, and refuses
+when the size changed; **Revert** shows the new data.
 
 Of 4D data the table holds the chunk shown, named in its title. **Edit
 data...** on another chunk opens that one, and asks first about values typed

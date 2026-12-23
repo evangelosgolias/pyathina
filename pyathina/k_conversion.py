@@ -45,6 +45,7 @@ from scipy import ndimage
 from pyathina import complex_data
 from pyathina.image_operations import LAYER_METADATA_KEYS, RADIAN_UNITS, forget_layer_values
 from pyathina.models import ImageStack
+from pyathina.resampling import _GAP_WEIGHT
 
 # √(2 mₑ · 1 eV) / ħ in 1/Å (CODATA 2018).
 K_PER_ROOT_EV = math.sqrt(2.0 * 9.1093837015e-31 * 1.602176634e-19) / 1.054571817e-34 * 1e-10
@@ -117,6 +118,12 @@ def _pixel(values: np.ndarray, wanted: np.ndarray) -> np.ndarray:
         values, index = values[::-1], index[::-1]
     if values.size > 1 and np.any(np.diff(values) <= 0.0):
         raise ValueError("An axis to convert must rise or fall all the way.")
+    # The k axis ends at the outermost angles: worked back from k, one came
+    # out a rounding error further out, and the last measured point was empty.
+    first, last = values[0], values[-1]
+    slack = 1e-9 * (last - first)
+    wanted = np.where((wanted < first) & (wanted >= first - slack), first, wanted)
+    wanted = np.where((wanted > last) & (wanted <= last + slack), last, wanted)
     return np.interp(wanted, values, index, left=np.nan, right=np.nan)
 
 
@@ -197,6 +204,13 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
         k = _even(float(reach.min()), float(reach.max()), count)
         other = next(d for d in range(3) if d not in (e_dim, a_dim))
         moved = np.transpose(data, (other, e_dim, a_dim))
+        # Pixels without a value are filled to interpolate, and what they
+        # reach is emptied after it: NaN counted 0 times is NaN, and k = 0
+        # lost the value measured at normal emission beside one.
+        gaps = ~np.isfinite(moved)
+        any_gap = bool(gaps.any())
+        if any_gap:
+            moved = np.where(gaps, 0.0, moved)
         result = np.full((moved.shape[0], energy.size, k.size), np.nan)
         for j, root in enumerate(K_PER_ROOT_EV * np.sqrt(e_kin)):
             with np.errstate(invalid="ignore"):
@@ -206,7 +220,11 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
             weight = position[inside] - low
             high = np.minimum(low + 1, alpha.size - 1)
             line = moved[:, j, :]
-            result[:, j, inside] = line[:, low] * (1.0 - weight) + line[:, high] * weight
+            values = line[:, low] * (1.0 - weight) + line[:, high] * weight
+            if any_gap:
+                empty = gaps[:, j, :]
+                values[empty[:, low] * (1.0 - weight) + empty[:, high] * weight > _GAP_WEIGHT] = np.nan
+            result[:, j, inside] = values
         result = np.transpose(result, np.argsort((other, e_dim, a_dim)))
         new_coords[settings.angle_axis] = xr.DataArray(k, dims=(settings.angle_axis,), attrs=_k_attrs(names[settings.angle_axis]))
     else:
@@ -275,11 +293,14 @@ def convert(stack: ImageStack, settings: KSettings) -> ImageStack:
 
 def _bilinear(plane: np.ndarray, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
     """``plane`` at fractional (rows, columns), linearly between its
-    pixels; NaN where either is NaN (outside the measured values)."""
+    pixels; NaN where either is NaN (outside the measured values), and where
+    a pixel without a value counts."""
     outside = ~(np.isfinite(rows) & np.isfinite(columns))
-    result = ndimage.map_coordinates(
-        plane, [np.where(outside, 0.0, rows), np.where(outside, 0.0, columns)], order=1, mode="nearest"
-    )
+    places = [np.where(outside, 0.0, rows), np.where(outside, 0.0, columns)]
+    gaps = ~np.isfinite(plane)
+    result = ndimage.map_coordinates(np.where(gaps, 0.0, plane), places, order=1, mode="nearest")
+    if gaps.any():
+        result[ndimage.map_coordinates(gaps.astype(np.float64), places, order=1, mode="nearest") > _GAP_WEIGHT] = np.nan
     result[outside] = np.nan
     return result
 
