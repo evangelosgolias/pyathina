@@ -1321,7 +1321,14 @@ class XMLDFitDialog(QDialog):
         elif given != self._offered_turn:
             text, warning = "As you set it: turned so before the fit.", False
         if left and not warning:
-            text = f"Image not turned: wheel and arrows start at {degrees_text(wheel_rotation(left))} instead."
+            at = degrees_text(wheel_rotation(left))
+            # They start so where K2 is the light's angle; what it is in
+            # another function they cannot go by.
+            follow = signal_at_k2(self.edit_fit_function.text().strip(), self.edit_constraints.toPlainText().strip())
+            text = (
+                f"Image not turned: wheel and arrows start at {at} instead." if follow
+                else f"Image not turned: 0° of the lab is at {at} on it."
+            )
         # Without a FoVRot there is nothing to turn.
         self.turns_row.setEnabled(given.fov_rotation % 360.0 != 0.0)
         self.label_lab.setText(text)
@@ -1346,6 +1353,7 @@ class XMLDFitDialog(QDialog):
         for other in self._signal_radios.values():
             other.setChecked(other is radio)
         self._signal_group.setExclusive(True)
+        self._update_lab()  # whether the wheel and arrows start turned
 
     def _update_angles(self, *_args) -> None:
         listed = self.chk_angle_list.isChecked()

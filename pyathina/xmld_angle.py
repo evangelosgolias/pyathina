@@ -210,13 +210,19 @@ def fit_record(stack: ImageStack) -> dict | None:
     return record
 
 
-def _joined_angles(stack: ImageStack) -> bool:
+def _joined_angles(stack: ImageStack, quantity: str = ANGLE_QUANTITY) -> bool:
     """Whether ``stack`` was made of the angle maps of fits (Make stack, or a
     mask): it has no fit's record, but their quantity, which only maps of the
-    light's angle have."""
-    return stack.data_array.attrs.get("quantity") == ANGLE_QUANTITY and all(
+    light's angle have. ``quantity``: that of the phase maps instead."""
+    return stack.data_array.attrs.get("quantity") == quantity and all(
         _keeps_angles(entry, stack) for entry in history(stack)
     )
+
+
+def is_joined_phase(stack: ImageStack) -> bool:
+    """Whether ``stack`` was made of a fit's phase map (a mask, Make stack):
+    what its K2 is, only the record of the fit says, which stayed behind."""
+    return _joined_angles(stack, XMLD_K2_QUANTITIES[1])
 
 
 def _added_angle(record: dict) -> float:
@@ -283,6 +289,16 @@ def turn_not_made(stack: ImageStack) -> float | None:
     if not isinstance(given, (int, float)) or left is None or left[1]:
         return None
     return float(given) if abs(folded_turn(left[0] - given)) < NEGLIGIBLE_TURN else None
+
+
+def zero_of_the_lab(stack: ImageStack) -> str:
+    """Where 0° of the lab lies on the image of a fit's K2 map ``stack`` that
+    was not turned, for the user: said when the function does not tell what
+    K2 is, as nothing can start turned by it then. "" for other maps."""
+    left = turn_not_made(stack)
+    if left is None or k2_meaning(stack):
+        return ""
+    return f"This image was not turned by FoVRot: 0° of the lab is at {degrees_text(wheel_rotation(left))} on it."
 
 
 # -------------------------------------------------------------- to the lab

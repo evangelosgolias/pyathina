@@ -116,7 +116,8 @@ rose plot of the active image window, an angle map such as an XMLD angle
 map. Each wedge is one angular
 bin, as long as its share of the pixels, in the color its angle has on
 the image. Angles count anticlockwise from the right, as on the color wheel;
-when the image has a color wheel, the wedges take the wheel's colors. The rose
+when the image has a color wheel, the wedges take the wheel's colors (unless the
+map has angles outside the wheel's first and last value). The rose
 shows the angles of the map as they are: a wheel's **Colorwheel rotation** does
 not turn it.
 
@@ -231,7 +232,8 @@ wall or in noise.
 
 ``Weight``
    Pixels count by the value of this map, the XMLD amplitude say, so weak,
-   noisy pixels count less. A missing or negative weight counts 0.
+   noisy pixels count less. A missing or negative weight counts 0; of an XMLD
+   amplitude the size counts (K1 is negative with the constraint ``K1 <= 0``).
 
 ``Length``
    ``By uniformity`` (a wall gets a short arrow), ``Fixed``, or ``By

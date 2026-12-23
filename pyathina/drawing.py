@@ -1940,6 +1940,9 @@ class DrawingLayer(QObject):
         # () -> one degree in the unit of the image's values (π/180 where
         # they are in radians); without it they are in degrees.
         self.wheel_degree_source: Callable[[], float] | None = None
+        # () -> the first and last value of a new wheel, in degrees; without
+        # it -90 and 90.
+        self.wheel_range_source: Callable[[], tuple[float, float]] | None = None
         self._wheel_images: dict[tuple, tuple] = {}  # key: (picture, colors)
         self._wheel_colors = 0  # counts the changes of the image's colors
         self._wheel_timer = QTimer(self)
@@ -2156,7 +2159,8 @@ class DrawingLayer(QObject):
         if first is None or last is None:
             wheels = [i.record for i in self._items if i.kind == "colorwheel"]
             needed = self._wheel_rotation_needed() or 0.0
-            current = (-90.0, 90.0, needed)
+            values = self.wheel_range_source
+            current = (*(values() if values is not None else (-90.0, 90.0)), needed)
             if wheels:  # as the last one; a new wheel is never mirrored
                 turn, mirrored = wheel_turn(wheels[-1])
                 current = (wheels[-1]["first"], wheels[-1]["last"], needed if mirrored else turn)

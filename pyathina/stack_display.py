@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 from pyathina import complex_data
 from pyathina.colormaps import twilight_shifted
 from pyathina.complex_view import ComplexKeyItem, ShowAsBox
-from pyathina.image_operations import marks_on_layers
+from pyathina.image_operations import is_xmld_k2_map, marks_on_layers
 from pyathina.drawing import (
     PROFILE_KIND,
     coordinate_map,
@@ -518,6 +518,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.viewer.drawing_layer.wheel_note_source = self._wheel_note
         self.viewer.drawing_layer.wheel_rotation_source = self._wheel_rotation
         self.viewer.drawing_layer.wheel_degree_source = self._wheel_degree
+        self.viewer.drawing_layer.wheel_range_source = self._wheel_range
         configure_histogram_toggle(
             self.btn_hist,
             self.viewer.hist,
@@ -855,11 +856,33 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         radians = guess_angle_unit(self.viewer.hist.getLevels(), unit) == "radians"
         return np.pi / 180.0 if radians else 1.0
 
+    def _wheel_range(self) -> tuple[float, float]:
+        """The first and last value a new color wheel starts with: -90 and
+        90, but 0 and 180 on the map of an XMLD fit whose constraints kept K2
+        there (the wheel had no color of such a map for the directions above
+        90°)."""
+        from pyathina.xmld_angle import k2_period
+
+        if is_xmld_k2_map(self.stack) and k2_period(self.stack) == 180:
+            values = np.asarray(self.stack.data)
+            low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
+            slack = 1e-3  # π in single precision is above π
+            if low >= -slack and 90.0 + slack < high / self._wheel_degree() <= 180.0 + slack:
+                return 0.0, 180.0
+        return -90.0, 90.0
+
     def _wheel_note(self) -> str:
         """What the color wheel's dialog says of an XMLD fit's map whose
         values are not the directions seen: a phase, or the light's angle on
         an image that is not in the lab."""
-        from pyathina.xmld_angle import degrees_text, k2_meaning, turn_not_made, value_directions
+        from pyathina.xmld_angle import (
+            degrees_text,
+            is_joined_phase,
+            k2_meaning,
+            turn_not_made,
+            value_directions,
+            zero_of_the_lab,
+        )
 
         meaning = k2_meaning(self.stack)
         if meaning == "phase":
@@ -877,7 +900,12 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
                 "This map is not in the lab: its values are not the directions seen.\n"
                 "Fit the stack again (Magnetism > Fit XMLD Map…)."
             )
-        return ""
+        if is_joined_phase(self.stack):
+            return (
+                "This map was made of a fit's phase, which need not be the light's angle.\n"
+                "For directions, fit the stack again (Magnetism > Fit XMLD Map…)."
+            )
+        return zero_of_the_lab(self.stack)
 
     # ------------------------------------------------------------ arrow map
     def show_arrow_map(self, arrows, settings: dict, grid=None) -> None:

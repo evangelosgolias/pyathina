@@ -74,6 +74,9 @@ class AngleHistogram:
 
     counts: np.ndarray
     period: int
+    # The lowest and the highest angle counted, in degrees as the map has them.
+    lowest: float = float("nan")
+    highest: float = float("nan")
 
     @property
     def bins(self) -> int:
@@ -136,7 +139,9 @@ def count_angles(
     folded = np.mod(values, float(period))
     index = np.minimum((folded * (bins / period)).astype(np.int64), bins - 1)
     counts = np.bincount(index, minlength=bins).astype(np.int64)
-    return AngleHistogram(counts=counts, period=period)
+    if not values.size:
+        return AngleHistogram(counts=counts, period=period)
+    return AngleHistogram(counts, period, lowest=float(values.min()), highest=float(values.max()))
 
 
 def guess_angle_unit(values, units: str = "") -> str:
@@ -161,32 +166,47 @@ def guess_angle_unit(values, units: str = "") -> str:
     return "degrees"
 
 
+def map_values(directions, lowest: float, highest: float, period: int = 180) -> np.ndarray:
+    """The value that a map of angles from ``lowest`` to ``highest`` has for
+    each direction (all in degrees): the direction itself, give or take whole
+    turns, else its other end, 180° on, as on a map of axes (-90…90 has -30
+    for 150°); counted with a ``period`` of 90°, also a quarter turn on. Of a
+    direction that the map does not have, the nearest value."""
+    directions = np.asarray(directions, dtype=np.float64)
+    ends = (0.0, 180.0, 90.0, 270.0) if period == 90 else (0.0, 180.0)
+    values = np.stack([lowest + np.mod(directions + end - lowest, 360.0) for end in ends])
+    values = np.concatenate([values, values - 360.0])
+    beside = np.maximum(np.maximum(lowest - values, values - highest), 0.0)
+    nearest = np.take_along_axis(values, np.argmin(beside, axis=0)[np.newaxis], axis=0)[0]
+    return np.clip(nearest, lowest, highest)
+
+
 def direction_colors(
     directions,
     color_source,
     *,
     unit: str = "degrees",
     wheel_range: tuple[float, float] | None = None,
+    value_range: tuple[float, float] | None = None,
+    period: int = 180,
 ) -> np.ndarray:
     """RGB (uint8) of directions (degrees, anticlockwise from the right) as
     the image shows them. A direction takes the color of the value it
     stands for: on the image's color wheel (``wheel_range``, in degrees),
-    else folded into the image's levels (one turn at most)."""
+    else in the map, whose values go from the lowest to the highest of
+    ``value_range`` (degrees; without it, those of the image's levels)."""
     directions = np.asarray(directions, dtype=np.float64)
     radians = str(unit).casefold().startswith("rad")
     if color_source is None:
         return lut_colors(None, np.mod(directions, 360.0))
     if wheel_range is not None:
-        first, last = (float(value) for value in wheel_range)
+        values = wheel_values(directions, *(float(value) for value in wheel_range))
     else:
-        low, high = (float(value) for value in color_source.getLevels())
-        if radians:
-            low, high = np.degrees(low), np.degrees(high)
-        span = high - low
-        if not np.isfinite(span) or span <= 0.0 or span > 360.0:
-            span = 360.0
-        first, last = low, low + span
-    values = wheel_values(directions, first, last)
+        # Not folded by the span of the levels: µ ± 3σ is no period.
+        if value_range is None:
+            value_range = color_source.getLevels()
+            value_range = np.degrees(value_range) if radians else value_range
+        values = map_values(directions, *(float(value) for value in value_range), period)
     if radians:
         values = np.radians(values)
     return lut_colors(color_source, values)
@@ -921,10 +941,16 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             # show its colors.
             and (item.record.get("unit") == "image" or self.unit != "radians")
         ]
+        lowest, highest = histogram.lowest, histogram.highest
         wheel = (float(wheels[-1]["first"]), float(wheels[-1]["last"])) if wheels else None
+        if wheel is not None and (lowest < wheel[0] - 1e-3 or highest > wheel[1] + 1e-3):
+            wheel = None  # not this map's: -90 to 90 on a map from 0 to 180
         repeats = 360 // histogram.period
         directions = (np.arange(histogram.bins * repeats) + 0.5) * histogram.bin_width
-        return direction_colors(directions, viewer.hist, unit=self.unit, wheel_range=wheel)
+        return direction_colors(
+            directions, viewer.hist, unit=self.unit, wheel_range=wheel,
+            value_range=(lowest, highest) if histogram.total else None, period=histogram.period,
+        )
 
     def _dataset_unit(self, item) -> str:
         """The unit of ``item``'s angles: the one its units name, else the
@@ -1170,7 +1196,8 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         )
 
     def _open_series(self, entries, title: str) -> None:
-        colors = self._wedge_colors(entries[0][1])
+        # Each rose its own: one map can go from -90 to 90, the next to 180.
+        colors = [self._wedge_colors(histogram) for _name, histogram in entries]
         series = AngleSeriesWindow(
             entries,
             colors=colors,
@@ -1279,10 +1306,10 @@ class AngleSeriesWindow(OwnTitle, QMainWindow):
     def refresh_look(self) -> None:
         """Draw the roses, in the current appearance's colours."""
         scale = self.scale or None
-        for canvas, (name, histogram) in zip(self.canvases, self.entries):
+        for canvas, colors, (name, histogram) in zip(self.canvases, self._colors, self.entries):
             canvas.draw(
                 histogram,
-                self._colors,
+                colors,
                 radius=self._radius,
                 area_true=self._area_true,
                 labels=self._labels,

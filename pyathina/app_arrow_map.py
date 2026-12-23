@@ -33,7 +33,15 @@ from pyathina.image_frame import image_frame, lie_alike, recorded_frame
 from pyathina.image_operations import XMLD_K2_QUANTITIES, is_xmld_k2_map, select_stack_layers
 from pyathina.models import ImageStack
 from pyathina.window_placement import place_beside
-from pyathina.xmld_angle import degrees_text, fit_record, k2_meaning, k2_period, value_directions
+from pyathina.xmld_angle import (
+    degrees_text,
+    fit_record,
+    is_joined_phase,
+    k2_meaning,
+    k2_period,
+    value_directions,
+    zero_of_the_lab,
+)
 
 # Names that say a dataset holds angles.
 _ANGLE_WORDS = ("phase", "angle", "direction", "azimuth", "theta", "orientation")
@@ -369,6 +377,8 @@ class ArrowMapMixin:
             if turned:
                 return "⚠ The angle map lies turned against this image."
         meaning, directions = k2_meaning(angle.stack), value_directions(angle.stack)
+        if is_joined_phase(angle.stack):
+            return "⚠ Made of a fit's phase, which need not be the light's angle. Fit the stack again."
         if not meaning or (meaning == "angle" and (directions is None or directions[0])):
             return None
         if directions is not None:
@@ -438,6 +448,9 @@ class ArrowMapMixin:
         if note:
             dialog.set_status("\n".join([*lines, note]), link=link)
             return
+        angle = self.experiment.get(settings.angle_item_id) if dialog.status_wheel_note else None
+        if angle is not None and angle.stack is not None and zero_of_the_lab(angle.stack):
+            lines.append(zero_of_the_lab(angle.stack))
         directions = self._window_wheel_directions(window) if dialog.status_wheel_note else None
         if directions is None or self._arrows_follow(settings, directions, float(settings.period)):
             light = self._light_directions(settings) if dialog.status_wheel_note and directions is None else None
@@ -524,6 +537,10 @@ class ArrowMapMixin:
                 source.stack.along(window.stack).data[self._arrow_map_layer(source, window)],
                 dtype=np.float64,
             )
+            if source.stack.data_array.attrs.get("quantity") == "XMLD amplitude":
+                # Its size counts: with the constraint K1 <= 0 it is negative
+                # everywhere, and no arrow was drawn.
+                weight = np.abs(weight)
         return block_field(
             degrees,
             period=settings.period,

@@ -11,7 +11,7 @@ import json
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.experiment import ExperimentItem, format_size, operation_names, pixels_stayed
+from pyathina.experiment import ExperimentItem, format_size, pixels_stayed
 from pyathina.repeat_processing import history as operation_history
 from pyathina.stack_display import StackDisplayWindow
 

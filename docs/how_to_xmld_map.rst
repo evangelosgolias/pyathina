@@ -192,7 +192,8 @@ every 180°. The fit draws this wave through the measured points:
    parameters.
 
 * **K0** is the mean signal.
-* **K1** is how far the signal swings around it, never negative.
+* **K1** is how far the signal swings around it, never negative (unless you type
+  the constraint ``K1 <= 0``).
 * **K2** is the light's angle where the signal is **largest**. This is the
   value of the map.
 
@@ -261,7 +262,9 @@ The rest of the dialog
    with the parameters K0, K1, K2…; x and K2 are in radians there, while the
    map is in degrees. The line below says what K2 is in your function. If it
    is not the light's angle, or athina cannot tell, the map is called
-   ``_xmld_phase``: do not take its values for directions unchecked. Any
+   ``_xmld_phase``: do not take its values for directions unchecked. A color
+   wheel and arrows on it start at 0, also on an image that was not turned; the
+   dialog says where 0° of the lab is on it then. Any
    function that is one wave in 2x is solved exactly; other functions are
    fitted step by step, which takes much longer.
 

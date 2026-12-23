@@ -244,7 +244,9 @@ which it is; without a unit, levels within ±2π mean radians). A wheel that
 athina 1.50 or before put on such a map had wrong colors: open it with
 **Edit color wheel…** and press **OK** to get the right ones. For
 ``-90`` to ``90`` (an axis, where θ and θ + 180° are the same) every color
-appears twice, on opposite sides; for ``0`` to ``360`` it appears once. Use
+appears twice, on opposite sides; for ``0`` to ``360`` it appears once. A new
+wheel starts with ``-90`` and ``90``, and with ``0`` and ``180`` on the map of
+an XMLD fit whose constraints kept K2 there. Use
 a cyclic colormap such as ``twilight_shifted``. The wheel follows the
 colormap and the histogram levels and keeps its size when you zoom. Drag a
 corner to resize it (it stays round); double-click it, or **Edit color
