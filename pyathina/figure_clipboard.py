@@ -37,6 +37,8 @@ LOGGER = logging.getLogger(__name__)
 MINIMUM_EXPORT_WIDTH = 1600
 EXPORT_SCALE = 2.0
 MAXIMUM_EXPORT_SCALE = 4.0
+# A curve of more points is drawn in segments (long_curves_in_segments).
+LONG_CURVE = 2000
 _FILTER_PROPERTY = "_pyathina_figure_copy_filter"
 
 
@@ -53,7 +55,7 @@ class FigurePainter(QPainter):
     def setPen(self, pen) -> None:  # noqa: N802 (Qt API)
         if isinstance(pen, QPen) and pen.isCosmetic():
             pen = QPen(pen)
-            pen.setWidthF(max(1.0, pen.widthF()) * self.line_scale)
+            pen.setWidthF((pen.widthF() or 1.0) * self.line_scale)  # (0 is 1 pixel)
         super().setPen(pen)
 
 
@@ -77,6 +79,32 @@ def scaled_axis_lines(axes: Iterable[pg.AxisItem], width: float = 1.0) -> Iterat
     finally:
         for axis, pen, tick_pen in kept:
             axis._pen, axis._tickPen, axis.picture = pen, tick_pen, None
+
+
+@contextmanager
+def long_curves_in_segments(view: pg.GraphicsView) -> Iterator[None]:
+    """For the moment the long curves of ``view`` are drawn segment by
+    segment. pyqtgraph does so itself where a pen is wider than a pixel, as
+    Qt needs seconds for the path of such a line (10 s for 30,000 points);
+    it cannot know that :class:`FigurePainter` makes the others wider."""
+    curves = []
+    for item in view.scene().items():
+        if not isinstance(item, pg.PlotCurveItem) or item.opts.get("segmentedLineMode") != "auto":
+            continue
+        pen, (x, _y) = item.opts["pen"], item.getData()
+        # (Dashes run along a path; where two segments of a transparent line
+        # meet it would show.)
+        if x is not None and len(x) > LONG_CURVE and isinstance(pen, QPen) and (
+            pen.style() == Qt.PenStyle.SolidLine and pen.isSolid() and pen.color().alpha() == 255
+        ):
+            curves.append(item)
+    try:
+        for curve in curves:
+            curve.opts["segmentedLineMode"] = "on"
+        yield
+    finally:
+        for curve in curves:
+            curve.opts["segmentedLineMode"] = "auto"
 
 
 def render_view(view: pg.GraphicsView, *, scale: float | None = None) -> QImage:
@@ -109,7 +137,8 @@ def render_view(view: pg.GraphicsView, *, scale: float | None = None) -> QImage:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         # (Whole pixels: of 1.3, some of the grid's lines were 1 wide, some 2.)
-        with scaled_axis_lines(axes, max(1, round(scale / on_screen)) / scale):
+        width_on_axes = max(1, round(scale / on_screen)) / scale
+        with scaled_axis_lines(axes, width_on_axes), long_curves_in_segments(view):
             view.render(painter, QRectF(0, 0, width, height), view.rect())
     finally:
         painter.end()

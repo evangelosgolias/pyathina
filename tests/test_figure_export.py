@@ -294,9 +294,12 @@ class ExportGraphicsTests(MainWindowTestCase):
         self.assertIn("x (µm)", texts)
         [image] = list(root.iter(f"{namespace}image"))
         self.assertEqual(image.get("image-rendering"), "optimizeSpeed")
-        # Exactly the area in view (SVG files have no clipping).
-        self.assertAlmostEqual(float(image.get("width")), 30.0, delta=0.05)
-        self.assertAlmostEqual(float(image.get("height")), 20.0, delta=0.05)
+        # Exactly the area in view (some readers know no clipping), which ends
+        # half a pixel inside the plot area.
+        [group] = [each for each in root.iter(f"{namespace}g") if each.find(f"{namespace}image") is not None]
+        matrix = [float(value) for value in re.findall(r"[-\d.e]+", group.get("transform").partition("(")[2])]
+        self.assertAlmostEqual(float(image.get("width")) * matrix[0], layout.plot.width() - 0.5, delta=0.2)
+        self.assertAlmostEqual(float(image.get("height")) * matrix[3], layout.plot.height() - 0.5, delta=0.2)
 
     def test_a_pdf_or_svg_that_cannot_be_written_is_an_error(self) -> None:
         # Nothing was written, and the window said "Exported figure.pdf".

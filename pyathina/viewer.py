@@ -511,7 +511,15 @@ class VisibleHistogramImageItem(FiniteLevelsImageItem):
         )
         if self.paintMode is not None:
             painter.setCompositionMode(self.paintMode)
-        painter.drawImage(points.inverted()[0].mapRect(target), pixels)
+        # In the picture's own pixels: macOS's own SVG reader neither stretches
+        # a picture nor places one less than a unit high. Of one with an uneven
+        # axis (more points a pixel along it) it showed another part.
+        place = points.inverted()[0].mapRect(target)
+        painter.save()
+        painter.translate(place.topLeft())
+        painter.scale(place.width() / pixels.width(), place.height() / pixels.height())
+        painter.drawImage(0, 0, pixels)
+        painter.restore()
         if self.border is not None:
             painter.setPen(self.border)
             painter.drawRect(self.boundingRect())

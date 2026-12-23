@@ -31,6 +31,7 @@ import pyqtgraph as pg
 import tifffile
 from PyQt6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSize, QSizeF, Qt
 from PyQt6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QImage,
@@ -39,9 +40,11 @@ from PyQt6.QtGui import (
     QPdfWriter,
     QPen,
     QPicture,
+    QPixmap,
+    QTransform,
 )
 from PyQt6.QtSvg import QSvgGenerator
-from PyQt6.QtWidgets import QGraphicsSimpleTextItem
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QGraphicsSimpleTextItem
 
 from pyathina.figure_clipboard import FigurePainter
 from pyathina.file_checks import can_make, is_there, whole_path
@@ -347,12 +350,17 @@ def measure(viewer, settings: FigureSettings) -> FigureLayout:
 
 def _export_mode(viewer, on: bool, painter=None) -> None:
     """pyqtgraph's export mode: markers drawn as shapes, not cached bitmaps."""
+    drawing = getattr(viewer, "drawing_layer", None)
     options = (
         {
             "antialias": True,
             "background": viewer.backgroundBrush().color(),
             "painter": painter,
             "resolutionScale": 1.0,
+            # For what is part of the image (ArrowMapItem): how many of the
+            # figure's logical pixels one of the screen's own pixels is.
+            "image_scale": (1.0 if drawing is None else drawing.key_scale)
+            / viewer.devicePixelRatioF(),
         }
         if on
         else None
@@ -537,6 +545,36 @@ def picture_file(image: QImage, format_name: str, quality: int = -1) -> bytes:
     return bytes(buffer.data())
 
 
+@contextmanager
+def _pictured_color_bar(viewer) -> Iterator[None]:
+    """The histogram's color bar as a picture, for a PDF file: macOS (tried:
+    sips, Quick Look) draws none of the gradients Qt writes there, and
+    showed a hatched box in place of the colors."""
+    bar = viewer.hist.gradient.gradRect
+    brush, area = QBrush(bar.brush()), bar.rect()
+    if not bar.isVisible() or area.isEmpty():
+        yield
+        return
+    strip = QImage(1024, 1, QImage.Format.Format_ARGB32_Premultiplied)
+    strip.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(strip)
+    painter.setTransform(QTransform.fromScale(strip.width() / area.width(), 1.0 / area.height()))
+    painter.translate(-area.topLeft())
+    painter.fillRect(area, brush)
+    painter.end()
+    picture = QGraphicsPixmapItem(QPixmap.fromImage(strip), bar)
+    picture.setTransform(QTransform(
+        area.width() / strip.width(), 0.0, 0.0, area.height(), area.x(), area.y()
+    ))
+    picture.setFlag(QGraphicsItem.GraphicsItemFlag.ItemStacksBehindParent)  # under its frame
+    bar.setBrush(QBrush())
+    try:
+        yield
+    finally:
+        bar.setBrush(brush)
+        viewer.scene().removeItem(picture)
+
+
 def _pdf_file(viewer, layout: FigureLayout, texts: dict) -> bytes:
     buffer = _new_buffer()
     writer = QPdfWriter(buffer)
@@ -558,11 +596,12 @@ def _pdf_file(viewer, layout: FigureLayout, texts: dict) -> bytes:
         )
     )
     writer.setPageMargins(QMarginsF(0.0, 0.0, 0.0, 0.0))
-    painter = QPainter(writer)
-    try:
-        _paint(viewer, painter, layout)
-    finally:
-        painter.end()
+    with _pictured_color_bar(viewer):
+        painter = QPainter(writer)
+        try:
+            _paint(viewer, painter, layout)
+        finally:
+            painter.end()
     return bytes(buffer.data())
 
 

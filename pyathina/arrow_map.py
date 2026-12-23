@@ -450,6 +450,7 @@ class ArrowMapItem(pg.GraphicsObject):
         self.arrow_count = 0
         self._outline: QColor | None = None
         self._width = 2.0
+        self._figure_scale = 1.0  # of the lines, in a figure (setExportMode)
         self._head = 0.0  # a full arrow's head (axis units)
         self._grid: QPainterPath | None = None  # block borders (Show grid)
         self._bounds = QRectF()
@@ -469,8 +470,11 @@ class ArrowMapItem(pg.GraphicsObject):
 
     def setExportMode(self, export, opts=None) -> None:  # noqa: N802 (pyqtgraph API)
         """Exported figures (PDF, SVG, bitmaps) paint the arrows anew, as
-        vectors, not from the cached pixels."""
+        vectors, not from the cached pixels. Their lines are scaled with the
+        image, as the arrows are: 2 points wide beside arrows of 7 (512
+        pixels, 8 cm), they covered the heads, and a figure showed bars."""
         super().setExportMode(export, opts)
+        self._figure_scale = float((opts or {}).get("image_scale", 1.0)) if export else 1.0
         self.setCacheMode(
             QGraphicsItem.CacheMode.NoCache if export else QGraphicsItem.CacheMode.DeviceCoordinateCache
         )
@@ -574,9 +578,8 @@ class ArrowMapItem(pg.GraphicsObject):
     def boundingRect(self) -> QRectF:  # noqa: N802 (Qt API)
         return self._bounds
 
-    @staticmethod
-    def _pen(colour: QColor, width: float) -> QPen:
-        pen = QPen(colour, width)
+    def _pen(self, colour: QColor, width: float) -> QPen:
+        pen = QPen(colour, width * self._figure_scale)
         pen.setCosmetic(True)
         pen.setCapStyle(Qt.PenCapStyle.FlatCap)
         return pen
