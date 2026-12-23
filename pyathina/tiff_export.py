@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -144,12 +145,20 @@ def export_image_item_tiff(
             for axis in stack.axes
         },
     }
+    description = None
+    if data.ndim > 2 and data.shape[-1] == 1:
+        # Of an array it describes itself, tifffile drops a last axis of
+        # length one: a stack of images one column wide became one image,
+        # with a row for each layer.
+        description = json.dumps({"shape": metadata["pyathina_shape"], **metadata})
+        metadata = None
     with replaced_when_whole(destination) as beside:
         tifffile.imwrite(
             beside,
             data,
             photometric="minisblack",
             metadata=metadata,
+            description=description,
             resolution=(int(dpi), int(dpi)),
             resolutionunit="INCH",
         )

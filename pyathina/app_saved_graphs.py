@@ -48,15 +48,20 @@ def _whole_number(value, default: int) -> int:
 
 
 def _saved_axes(stack: ImageStack) -> dict:
-    """The first and last value and the size of an image's x and y axes, for
-    the record of a graph; an axis of uneven steps is left out."""
+    """An image's x and y axes for the record of a graph: the first and last
+    value and the size, or every value of an axis of uneven steps (energies
+    with finer steps at an edge)."""
     axes = {}
     for axis in ("x", "y"):
         values = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
+        if not np.isfinite(values).all():
+            continue
         even = np.linspace(values[0], values[-1], values.size)
         step = abs(even[1] - even[0]) if values.size > 1 else 0.0
-        if np.isfinite(even).all() and np.all(np.abs(values - even) <= 1e-3 * step):
+        if np.all(np.abs(values - even) <= 1e-3 * step):
             axes[axis] = [float(values[0]), float(values[-1]), int(values.size)]
+        else:
+            axes[axis] = {"values": values.tolist()}
     return axes
 
 
@@ -64,19 +69,27 @@ def _axes_changed_since(record: dict, stack: ImageStack):
     """``(old, new)``, each (x values, y values), when the dataset of a saved
     graph was given other coordinates on the same pixels since (Set scaling,
     SetScale); None when it was not, or cannot be told: another size, or a
-    graph saved by athina 1.42.12 or earlier, without its axes."""
+    graph saved by athina 1.42.12 or earlier, without its axes. (Up to 1.51 a
+    graph lacks an axis of uneven steps: that one is taken as unchanged.)"""
     saved = record.get("axes")
+    if not isinstance(saved, dict) or not saved:
+        return None
     old, new = [], []
     for axis in ("x", "y"):
         now = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
         try:
-            first, last, size = saved[axis]
-            then = np.linspace(float(first), float(last), now.size)
+            if axis not in saved:
+                then = now
+            elif isinstance(saved[axis], dict):
+                then = np.asarray(saved[axis]["values"], dtype=np.float64)
+            else:
+                first, last, size = saved[axis]
+                then = np.linspace(float(first), float(last), int(size))
         except (KeyError, TypeError, ValueError):
             return None
-        if size != now.size or not (np.isfinite(then).all() and np.isfinite(now).all()):
+        if then.shape != now.shape or not (np.isfinite(then).all() and np.isfinite(now).all()):
             return None
-        slack = 1e-3 * abs(then[1] - then[0]) if then.size > 1 else 0.0
+        slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
         # Turned around exactly: the data went with their coordinates
         # (Reverse), or not; its places are left as they are.
         if np.all(np.abs(now - then) <= slack) or np.all(np.abs(now[::-1] - then) <= slack):

@@ -8,10 +8,12 @@ applications. Text widgets keep their normal copy behaviour.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QObject, QRectF, Qt
-from PyQt6.QtGui import QColor, QCursor, QImage, QKeySequence, QPainter
+from PyQt6.QtGui import QColor, QCursor, QImage, QKeySequence, QPainter, QPen
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -38,6 +40,45 @@ MAXIMUM_EXPORT_SCALE = 4.0
 _FILTER_PROPERTY = "_pyathina_figure_copy_filter"
 
 
+class FigurePainter(QPainter):
+    """Paints a picture of a graph with its lines ``line_scale`` times as
+    wide. Qt draws a "cosmetic" line, as pyqtgraph's all are, so many pixels
+    of the picture wide, however large the picture is: curves came out 2 to 4
+    times too thin in a copied graph, arrows as hairlines at 600 dpi."""
+
+    def __init__(self, image: QImage, line_scale: float) -> None:
+        super().__init__(image)
+        self.line_scale = float(line_scale)
+
+    def setPen(self, pen) -> None:  # noqa: N802 (Qt API)
+        if isinstance(pen, QPen) and pen.isCosmetic():
+            pen = QPen(pen)
+            pen.setWidthF(max(1.0, pen.widthF()) * self.line_scale)
+        super().setPen(pen)
+
+
+@contextmanager
+def scaled_axis_lines(axes: Iterable[pg.AxisItem], width: float = 1.0) -> Iterator[None]:
+    """For the moment the axis lines and ticks of ``axes`` scale with a
+    picture (an axis plays them from a record of its own, past
+    :class:`FigurePainter`): ``width`` logical pixels wide."""
+    kept = [
+        (axis, getattr(axis, "_pen", None), getattr(axis, "_tickPen", None)) for axis in axes
+    ]
+    try:
+        for axis, *_pens in kept:
+            pens = [QPen(axis.pen()), QPen(axis.tickPen())]
+            for pen in pens:
+                pen.setCosmetic(False)
+                pen.setWidthF(max(1.0, pen.widthF()) * width)
+            axis._pen, axis._tickPen = pens
+            axis.picture = None
+        yield
+    finally:
+        for axis, pen, tick_pen in kept:
+            axis._pen, axis._tickPen, axis.picture = pen, tick_pen, None
+
+
 def render_view(view: pg.GraphicsView, *, scale: float | None = None) -> QImage:
     """Render a pyqtgraph view (plot or image, including axes) to an image.
 
@@ -59,11 +100,17 @@ def render_view(view: pg.GraphicsView, *, scale: float | None = None) -> QImage:
     image.setDevicePixelRatio(scale)
     background = view.backgroundBrush().color()
     image.fill(background if background.alpha() else QColor("white"))
-    painter = QPainter(image)
+    # The lines as wide as on this screen, which shows so many pixels of its
+    # own for each of the window's.
+    on_screen = view.devicePixelRatioF()
+    axes = [item for item in view.scene().items() if isinstance(item, pg.AxisItem)]
+    painter = FigurePainter(image, scale / on_screen)
     try:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        view.render(painter, QRectF(0, 0, width, height), view.rect())
+        # (Whole pixels: of 1.3, some of the grid's lines were 1 wide, some 2.)
+        with scaled_axis_lines(axes, max(1, round(scale / on_screen)) / scale):
+            view.render(painter, QRectF(0, 0, width, height), view.rect())
     finally:
         painter.end()
     image.setDevicePixelRatio(1.0)

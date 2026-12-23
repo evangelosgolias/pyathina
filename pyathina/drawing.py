@@ -652,10 +652,17 @@ def rescaled_geometry(geometry, old_axes, new_axes, axis_units=None) -> dict | N
     None when it cannot follow."""
     if not isinstance(geometry, dict):
         return None
-    map_x = _coordinate_map(old_axes[0], new_axes[0])
-    map_y = _coordinate_map(old_axes[1], new_axes[1])
-    if map_x is None or map_y is None:
+    maps = {
+        axis: _coordinate_map(old, new) for axis, old, new in zip("xy", old_axes, new_axes)
+    }
+    if None in maps.values():
         return None
+    # Of the Slice viewer: along the two axes of its view, perhaps z (whose
+    # values were taken for y's).
+    map_x, map_y = (
+        maps.get(str(geometry.get(name, axis)), float)
+        for name, axis in (("across", "x"), ("up", "y"))
+    )
 
     def point(value) -> list[float]:
         values = [float(v) for v in value]
@@ -672,7 +679,7 @@ def rescaled_geometry(geometry, old_axes, new_axes, axis_units=None) -> dict | N
         for key in ("physical", "bounds"):
             if key in result:
                 result[key] = box(result[key])
-        for key in ("point", "start_physical", "end_physical"):
+        for key in ("point", "start_physical", "end_physical", "start", "end"):
             if key in result:
                 result[key] = point(result[key])
         if isinstance(result.get("points"), (list, tuple)):
@@ -881,6 +888,9 @@ class DrawingItem(pg.GraphicsObject):
         self._bounds = QRectF()
         self._shape: QPainterPath | None = None  # the hit area, kept
         self.stale = False  # the view changed while it was hidden
+        # The part of the window's view that a figure shows, as fractions of
+        # it (DrawingLayer.set_figure_part); None: all of it.
+        self.figure_part: QRectF | None = None
         self.setAcceptHoverEvents(True)
         self.relayout()
 
@@ -914,10 +924,14 @@ class DrawingItem(pg.GraphicsObject):
         """Recompute the drawing after the view or the record changed."""
         self.stale = False
         self.prepareGeometryChange()
-        pin = self.record["pin"]
-        self._points = [
-            self.layer.to_screen(point, pin) for point in self.record["points"]
-        ]
+        pin, points = self.record["pin"], self.record["points"]
+        part = self.figure_part
+        if part is not None:
+            points = [
+                [(x - part.x()) / part.width(), (y - part.y()) / part.height()]
+                for x, y in points
+            ]
+        self._points = [self.layer.to_screen(point, pin) for point in points]
         if self.kind == "text":
             metrics = QFontMetricsF(text_font(self.style))
             size = metrics.boundingRect(
@@ -2438,6 +2452,21 @@ class DrawingLayer(QObject):
                 item.relayout()
         self.selection_changed.emit()
 
+    def set_figure_part(self, part: QRectF | None) -> None:
+        """The figure to be laid out shows only this part of the window's
+        view (fractions of it): the image, without the empty bands beside it.
+        What is pinned to the window over that part keeps its place there; a
+        scale bar in the image's corner stood well inside it in the figure.
+        None: the window again."""
+        view = self.view_box.boundingRect()
+        for item in self._items:
+            item.figure_part = None
+            if part is None or item.record["pin"] != "window":
+                continue
+            centre = self.from_screen(item.outline_rect().center(), "window")
+            if view.width() > 0.0 and view.height() > 0.0 and part.contains(*centre):
+                item.figure_part = QRectF(part)
+
     def set_decorations_visible(self, visible: bool) -> None:
         """Hide selection marks (for an image export) or show them again."""
         self.decorations_visible = bool(visible)
@@ -2641,6 +2670,8 @@ class DrawingLayer(QObject):
                     self.from_screen(point, pin) for point in screen
                 ]
                 item.relayout()
+                if item.kind in KEY_KINDS:  # on another side since a pan
+                    self._reanchor(item)
         self._commit(before)
 
     def nudge(self, dx: float, dy: float) -> bool:
@@ -2650,6 +2681,8 @@ class DrawingLayer(QObject):
         for item in self._items:
             if item.object_id in self._selected and item.kind != PROFILE_KIND:
                 self._move_item(item, item.screen_points(), QPointF(dx, dy))
+                if item.kind in KEY_KINDS:  # as after a drag
+                    self._reanchor(item)
         self._commit(before)
         return True
 

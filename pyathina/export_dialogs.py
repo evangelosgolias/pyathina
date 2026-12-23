@@ -39,6 +39,7 @@ from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
 from pyathina.source_files import is_source_file
 from pyathina.theme import set_label_role
+from pyathina.tiff_export import replaced_when_whole
 from pyathina.ui_features import set_spin_box_width
 
 
@@ -166,7 +167,10 @@ def save_csv(parent, title: str, name: str, write: Callable[[Path], None]) -> Pa
     if destination is None:
         return None
     try:
-        write(destination)
+        # (Written straight over it, an earlier export was lost when the
+        # writing failed: a full disk.)
+        with replaced_when_whole(destination) as beside:
+            write(beside)
     except OSError as exc:
         why = f"{exc.strerror or exc}."
         if isinstance(exc, PermissionError):

@@ -251,7 +251,7 @@ def apply_profile_curve_style(curve, style: ProfileCurveStyle) -> None:
         curve.setBrush(
             pg.mkBrush(
                 _color_with_opacity(
-                    normalized.fill_color,
+                    display_color(normalized.fill_color),
                     normalized.fill_opacity,
                 )
             )

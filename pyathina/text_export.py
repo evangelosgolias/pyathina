@@ -9,6 +9,7 @@ import numpy as np
 
 from pyathina.experiment import ExperimentItem
 from pyathina.formatting import storable
+from pyathina.tiff_export import replaced_when_whole
 
 
 TEXT_EXPORT_VERSION = 1
@@ -70,7 +71,10 @@ def export_profile_item_txt(
     # units from the brackets, so they come back on Load.
     value_units = {"units": profile.attrs.get("units", "")}
     value_label = _coordinate_label(value_name, value_units)
-    with destination.open("w", encoding="utf-8", newline="\n") as handle:
+    with (
+        replaced_when_whole(destination) as beside,
+        beside.open("w", encoding="utf-8", newline="\n") as handle,
+    ):
         _write_header(handle, "pyathina_text_export", TEXT_EXPORT_VERSION)
         _write_header(handle, "data_type", "profile")
         _write_header(handle, "name", item.name)

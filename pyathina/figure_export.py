@@ -18,6 +18,7 @@ import errno
 import io
 import math
 import os
+import re
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -26,6 +27,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
+import pyqtgraph as pg
 import tifffile
 from PyQt6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSize, QSizeF, Qt
 from PyQt6.QtGui import (
@@ -36,10 +38,14 @@ from PyQt6.QtGui import (
     QPainter,
     QPdfWriter,
     QPen,
+    QPicture,
 )
 from PyQt6.QtSvg import QSvgGenerator
+from PyQt6.QtWidgets import QGraphicsSimpleTextItem
 
+from pyathina.figure_clipboard import FigurePainter
 from pyathina.file_checks import can_make, is_there, whole_path
+from pyathina.models import even_grid
 
 POINTS_PER_INCH = 72.0
 # Length units of the export size, in points.
@@ -131,12 +137,32 @@ def figure_area(viewer) -> QRectF:
     return view
 
 
-def _axis_items(viewer) -> list:
-    return [
-        viewer.plot.getAxis(name)
-        for name in ("left", "top", "right", "bottom")
-        if viewer.plot.getAxis(name).isVisible()
-    ]
+def _shown_part(viewer) -> QRectF | None:
+    """The part of the window's view that :func:`figure_area` is, as fractions
+    of the view from its top left; None when it is all of it (a window without
+    empty bands beside the image)."""
+    vb = viewer.plot.vb
+    view = vb.boundingRect()
+    shown = figure_area(viewer)
+    # (pyqtgraph's mapRectFromView does not map to the view box itself.)
+    area = QRectF(vb.mapFromView(shown.topLeft()), vb.mapFromView(shown.bottomRight())).normalized()
+    if not (view.width() > 0.0 and view.height() > 0.0 and area.width() > 0.0 and area.height() > 0.0):
+        return None
+    part = QRectF(
+        (area.x() - view.x()) / view.width(), (area.y() - view.y()) / view.height(),
+        area.width() / view.width(), area.height() / view.height(),
+    )
+    # (Less than a pixel of the window is rounding.)
+    empty = max((1.0 - part.width()) * view.width(), (1.0 - part.height()) * view.height())
+    return part if empty > 1.0 else None
+
+
+def _axis_items(viewer, histogram: bool) -> list:
+    """The axes a figure shows: the plot's and, with it, the histogram's."""
+    axes = [viewer.plot.getAxis(name) for name in ("left", "top", "right", "bottom")]
+    if histogram and viewer.hist.isVisible():
+        axes.append(viewer.hist.axis)
+    return [axis for axis in axes if axis.isVisible()]
 
 
 def _set_axis_font(axis, tick_font, label_font: QFont) -> None:
@@ -197,7 +223,7 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
     target = [list(values) for values in vb.state["targetRange"]]
     locked = vb.state["aspectLocked"]
     auto_range = list(vb.state["autoRange"])
-    axes = [_axis_state(axis) for axis in _axis_items(viewer)]
+    axes = [_axis_state(axis) for axis in _axis_items(viewer, settings.histogram)]
     auto_button = viewer.plot.autoBtn
     auto_button_shown = auto_button is not None and auto_button.isVisible()
     drawing = getattr(viewer, "drawing_layer", None)
@@ -208,7 +234,10 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
         window_plot.width() / window_view.width() if window_view.width() else 0.0,
         window_plot.height() / window_view.height() if window_view.height() else 0.0,
     )
+    shown = _shown_part(viewer)
     try:
+        if drawing is not None and shown is not None:
+            drawing.set_figure_part(shown)
         if auto_button is not None:
             auto_button.hide()
         if not settings.histogram:
@@ -267,6 +296,7 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
     finally:
         if drawing is not None:
             drawing.key_scale = 1.0
+            drawing.set_figure_part(None)
         for state in axes:
             _restore_axis(state)
         viewer.hist.setVisible(histogram_shown)
@@ -283,6 +313,12 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
             vb.setAspectLocked(True, ratio=locked)
         if any(value is not False for value in auto_range):
             vb.enableAutoRange(x=auto_range[0], y=auto_range[1])
+        # Once more, now that the axes have the numbers of the window: with
+        # wider ones of the figure (5.00000001) the axis stayed wider, and the
+        # plot smaller.
+        for state in axes:
+            _restore_axis(state)
+        viewer.settle_axis_sizes()
         if auto_button is not None:
             auto_button.setVisible(auto_button_shown)
         if drawing is not None:
@@ -291,6 +327,13 @@ def laid_out(viewer, settings: FigureSettings) -> Iterator[FigureLayout]:
 
 def _lay_out(viewer, width: float, height: float) -> None:
     viewer.ci.setGeometry(QRectF(0.0, 0.0, float(width), float(height)))
+    if viewer.hist.isVisible():
+        # The room for the histogram's numbers, as for the plot's below.
+        picture = QPicture()
+        painter = QPainter(picture)
+        viewer.hist.axis.generateDrawSpecs(painter)
+        painter.end()
+        viewer.hist.layout.activate()
     viewer.settle_axis_sizes()
     # The tick labels can change the axes' widths: once more.
     viewer.settle_axis_sizes()
@@ -362,7 +405,7 @@ def render_bitmap(viewer, layout: FigureLayout, dpi: float) -> QImage:
     _set_dpi(image, layout.screen_dpi)
     image.setDevicePixelRatio(width / layout.width)
     image.fill(_background(viewer))
-    painter = QPainter(image)
+    painter = FigurePainter(image, image.devicePixelRatioF())
     try:
         _paint(viewer, painter, layout)
     finally:
@@ -386,11 +429,21 @@ def _embedded_pixel_scale(viewer, layout: FigureLayout, dpi: float) -> int:
     shown = item.mapRectFromView(figure_area(viewer)).normalized()
     if shown.width() <= 0.0 or shown.height() <= 0.0:
         return 1
-    inches = layout.plot.width() / layout.screen_dpi
-    needed = inches * float(dpi) / shown.width()
+    needed, painted = 1.0, 1.0
+    # Along both axes: a map of many columns and few energies had its rows at
+    # 11 dpi, one smeared into the next where a viewer smooths pictures.
+    for coords, pixels, length in (
+        (viewer.x_coords, shown.width(), layout.plot.width()),
+        (viewer.y_coords, shown.height(), layout.plot.height()),
+    ):
+        # (An uneven axis is painted with several points a pixel.)
+        points = pixels * even_grid(coords).size / max(1, len(coords))
+        enlarged = length / layout.screen_dpi * float(dpi) / points
+        # (Square pixels differ by the rounding of the layout.)
+        needed = enlarged if enlarged > 1.001 * needed else needed
+        painted *= points + 1.0
     scale = max(1, math.ceil(needed - 1e-9))
-    pixels = (shown.width() + 1.0) * (shown.height() + 1.0)
-    while scale > 1 and pixels * scale * scale > MAX_EMBEDDED_PIXELS:
+    while scale > 1 and painted * scale * scale > MAX_EMBEDDED_PIXELS:
         scale -= 1
     return scale
 
@@ -530,12 +583,109 @@ def _svg_file(viewer, layout: FigureLayout, texts: dict) -> bytes:
             if key != "Title" and value
         )
     )
-    painter = QPainter(generator)
+    with _marked_views(viewer, layout) as views:
+        painter = QPainter(generator)
+        try:
+            _paint(viewer, painter, layout)
+        finally:
+            painter.end()
+    svg = _plain_strokes(_clipped(bytes(buffer.data()), views))
+    # The Mac's font, ".AppleSystemUIFont", is no name to a browser without
+    # quotes, and no font on other systems: the text came out in Times.
+    return re.sub(rb'font-family="([^",]+)"', _font_with_others, svg)
+
+
+# For a reader without the font of the window's text.
+_SVG_FONTS = b"'Helvetica Neue', Helvetica, Arial, sans-serif"
+
+
+def _font_with_others(found: re.Match) -> bytes:
+    return b"font-family=\"'" + found.group(1).strip(b"'") + b"', " + _SVG_FONTS + b'"'
+
+
+@contextmanager
+def _marked_views(viewer, layout: FigureLayout) -> Iterator[list[QRectF]]:
+    """The plot areas of the figure, for an SVG file. Qt writes one without
+    its clipping: shapes and arrows cut by the edge of a close-up lay over
+    the axes and the page. So two words are painted in each plot area, before
+    and after all else in it, for :func:`_clipped` to find."""
+    views = [
+        item for item in viewer.scene().items()
+        if isinstance(item, pg.ViewBox) and item.isVisible()
+    ]
+    words = []
+    for number, view in enumerate(views):
+        for word, depth in ((f"view{number}begins", -1e9), (f"view{number}ends", 1e9)):
+            item = QGraphicsSimpleTextItem(word, view)
+            item.setZValue(depth)
+            words.append(item)
+    corner = layout.source.topLeft()
     try:
-        _paint(viewer, painter, layout)
+        yield [view.sceneBoundingRect().translated(-corner) for view in views]
     finally:
-        painter.end()
-    return bytes(buffer.data())
+        for item in words:
+            viewer.scene().removeItem(item)
+
+
+def _clipped(svg: bytes, views: list[QRectF]) -> bytes:
+    """The SVG file with what lies between the words of :func:`_marked_views`
+    clipped to their plot area, and without the words."""
+    for number, area in enumerate(views):
+        begins, ends = (
+            re.search(rb"<g [^>]*>\s*<text [^>]*>%s</text>\s*</g>" % word.encode(), svg)
+            for word in (f"view{number}begins", f"view{number}ends")
+        )
+        if begins is None or ends is None:
+            continue
+        clip = (
+            f'<clipPath id="view{number}"><rect x="{area.x():g}" y="{area.y():g}" '
+            f'width="{area.width():g}" height="{area.height():g}"/></clipPath>\n'
+            f'<g clip-path="url(#view{number})">'
+        )
+        svg = b"".join((
+            svg[: begins.start()], clip.encode(), svg[begins.end() : ends.start()],
+            b"</g>", svg[ends.end() :],
+        ))
+    # (SVG Tiny has no clipping.)
+    return svg.replace(b'version="1.2" baseProfile="tiny"', b'version="1.1"', 1)
+
+
+def _plain_strokes(svg: bytes) -> bytes:
+    """The SVG file with its lines of a fixed width (cosmetic pens) written as
+    ordinary ones. Qt marks them ``non-scaling-stroke``, which some readers,
+    macOS's own among them, pass over: in a plot of µm the arrows of an arrow
+    map were then some µm wide, one patch of their color. Where x and y are
+    scaled alike a line narrower by that scale is the same; otherwise (the
+    histogram) its points are written where they lie on the page."""
+
+    def plain(group: bytes) -> bytes:
+        head, end, content = group.partition(b">")
+        found = re.search(rb'transform="matrix\(([^)]*)\)"', head)
+        if b'"non-scaling-stroke"' not in content or found is None:
+            return group
+        a, b, c, d, e, f = (float(value) for value in found.group(1).split(b","))
+        scale = math.hypot(a, b)
+
+        def narrower(stroke: re.Match) -> bytes:
+            values = (f"{float(value) / scale:.6g}" for value in stroke.group(2).split(b","))
+            return stroke.group(1) + ",".join(values).encode() + b'"'
+
+        def placed(point: re.Match) -> bytes:
+            x, y = float(point.group(1)), float(point.group(2))
+            return f"{a * x + c * y + e:.6g},{b * x + d * y + f:.6g}".encode()
+
+        if scale > 0.0 and math.isclose(scale, math.hypot(c, d), rel_tol=1e-3):
+            strokes = rb'(stroke-(?:width|dasharray|dashoffset)=")([-+.,\de]+)"'
+            head = re.sub(strokes, narrower, head)
+        elif set(re.findall(rb"<(\w+)", content)) <= {b"path", b"polyline"}:
+            head = head.replace(found.group(0), b'transform="matrix(1,0,0,1,0,0)"')
+            content = re.sub(rb"([-+.\de]+),([-+.\de]+)", placed, content)
+        else:
+            return group  # (a round shape stretched, as an ROI)
+        return head + end + content.replace(b'"non-scaling-stroke"', b'"none"')
+
+    first, *groups = svg.split(b"<g ")
+    return b"<g ".join([first, *map(plain, groups)])
 
 
 def qimage_rgb_array(image: QImage) -> np.ndarray:
