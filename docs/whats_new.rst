@@ -7,6 +7,37 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.62.0 — 23 December 2026
+-------------------------
+
+New
+~~~
+
+* **⌘K finds commands by what they are called elsewhere.** Type what you want to do:
+  "flat field" finds **Normalise By Image**, "crop" finds **Partition**, "spectrum"
+  finds **Plot z-profile**. Every entry of the menus is there, with its place and its
+  key. A greyed command says what it needs, a slip of the keyboard is put right, and
+  the last row looks your words up in the manual (:ref:`command-search`).
+* **File > Open Example Experiment** makes a small experiment to learn athina with:
+  raw images for an XMCD image, sum rules, an XMLD map, a core level, an STXM stack
+  and a band map. The right answers are known, and a notebook gives the steps
+  (:ref:`first-steps`).
+
+Changed
+~~~~~~~
+
+* The **Command Palette** is called **Search Commands…** in the menus. ↑ and ↓ move
+  the choice while you type. A command that changes the data at once, such as **Flip
+  Stack**, takes a second ↵.
+* **Save Experiment As…** offers a new experiment a name that no file in the folder
+  has. (It offered ``experiment.h5``, which could be another experiment of yours.)
+
+Fixed
+~~~~~
+
+* Entries of **Utilities > Commands > Favorites** and **Recent** stayed grey, or stayed
+  active, as they were when the menu was made.
+
 1.61.0 — 23 December 2026
 -------------------------
 
