@@ -151,7 +151,8 @@ def main(argv: list[str] | None = None) -> int:
         if not is_folder(Path(path).parent):
             parser.error(f"there is no folder {Path(path).parent} to save {Path(path).name} in")
         not_the_input(path)
-        if whole_path(path) in map(whole_path, outputs[:index]):
+        # (OUT.npy is out.npy on most Macs and on Windows.)
+        if str(whole_path(path)).casefold() in (str(whole_path(other)).casefold() for other in outputs[:index]):
             parser.error(f"{path} is given for two results: give each its own name")
 
     unused = [f"--allow-{name}" for name in ("rotation", "scale", "skew") if getattr(args, f"allow_{name}")]

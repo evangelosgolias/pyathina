@@ -23,9 +23,10 @@ from pyathina.drawing import coordinate_map
 from pyathina.experiment import (
     ExperimentItem,
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
+    VALUES_ONLY_OPERATIONS,
 )
 from pyathina.formatting import same_units
-from pyathina.image_operations import angles_wrap
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, angles_wrap
 from pyathina.models import ImageStack, physical_memory, scanned_oppositely
 from pyathina.preferences import Preferences
 from pyathina.processing import (
@@ -61,6 +62,11 @@ SAVED_DRIFT_CORRECTIONS_METADATA_KEY = "pyathina_saved_drift_corrections"
 SAVED_DRIFT_CORRECTIONS_VERSION = 2
 ALIGNMENT_SETTINGS_KEY = "alignment/options"
 ALIGNMENT_EXPERIMENT_METADATA_KEY = "pyathina_alignment_options"
+# Commands that leave the chunks of 4D data their numbers.
+_CHUNKS_STAY = VALUES_ONLY_OPERATIONS | {
+    "apply_saved_drift_corrections", "global_reference_drift", "linear_drift_correction",
+    "manual_cascade_drift", "manual_click_drift", "manual_drift_image", "set_dataset_scaling",
+}
 logger = logging.getLogger(__name__)
 
 
@@ -1244,6 +1250,21 @@ class AlignmentMixin:
             "models": list(models),
         }
 
+    @staticmethod
+    def _chunk_with_saved_drift(item: ExperimentItem) -> int | None:
+        """The chunk of 4D data that its saved corrections were made on, and
+        which has them already: as its history says, while the chunks have
+        kept their numbers since. None: not known."""
+        records = item.full_stack.data_array.attrs.get(IMAGE_OPERATIONS_METADATA_KEY)
+        for record in reversed(records if isinstance(records, list) else []):
+            name = str(record.get("operation", "")) if isinstance(record, dict) else ""
+            if name == "drift_correction":
+                chunks = record.get("chunks")
+                return int(chunks[0]) if isinstance(chunks, (list, tuple)) and len(chunks) == 1 else None
+            if name not in _CHUNKS_STAY:
+                return None
+        return None
+
     def _selected_saved_drift_source(self) -> ExperimentItem | None:
         current = self.experiment.get(
             self.workspace.selected_item_id() or ""
@@ -1280,10 +1301,19 @@ class AlignmentMixin:
             return
         target, display = context
         assert target.stack is not None
-        if source.item_id == target.item_id and not target.is_4d:
-            # The button lights up after every run, for the stack just
-            # corrected: pressed, it moved the layers as far again. (A chunk
-            # of 4D data can take another one's.)
+        # The button lights up after every run, for the stack just corrected:
+        # pressed, it moved the layers as far again. A chunk of 4D data can
+        # take another one's; the one they were made on has them.
+        done = None
+        if source.item_id == target.item_id and target.is_4d:
+            done = self._chunk_with_saved_drift(target)
+            if done == target.current_chunk and not target.all_chunks:
+                self.notify(
+                    f"Chunk {done} of {target.name} has these corrections already: "
+                    "show the chunk to correct."
+                )
+                return
+        elif source.item_id == target.item_id:
             self.notify(
                 f"{target.name} has these corrections already: bring the stack to correct "
                 f"to the front, and select {source.name} in the Data Browser."
@@ -1356,6 +1386,8 @@ class AlignmentMixin:
         measured_on = source.stack
 
         def corrected(stack: ImageStack) -> ImageStack:
+            if done is not None and stack.chunk_info is not None and stack.chunk_info.index == done:
+                return stack.copy(deep=True)  # All chunks: it has them
             # The saved shifts are in the rows and columns of the dataset they
             # were measured on: a stack stored with x or y the other way is
             # turned to it first, and back (it got twice the drift there).
@@ -1433,14 +1465,15 @@ class AlignmentMixin:
                 ["translation"] * len(whole_shifts) if whole_pixels else models
             ),
             whole_pixels=whole_pixels,
+            **({"chunk_left_as_it_was": done} if done is not None and result.is_4d else {}),
         )
         self._replace_active_processed_stack(target, display, result)
         opposite = measured_on is not None and scanned_oppositely(
             measured_on.z_coords, measured_on.axis_units("z"), result.z_coords, result.axis_units("z")
         )
+        chunks = "" if not result.is_4d else "every chunk of " if done is None else "the other chunks of "
         self.notify(
-            f"Applied saved drift corrections from {source.name} "
-            f"to {'every chunk of ' if result.is_4d else ''}{target.name}{angles}."
+            f"Applied saved drift corrections from {source.name} to {chunks}{target.name}{angles}."
             + (" Their z values run opposite ways: layers were paired by number." if opposite else "")
         )
 

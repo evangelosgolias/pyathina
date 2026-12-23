@@ -1054,14 +1054,14 @@ class SliceViewerWindow(QMainWindow):
 
     def set_own_value(self, axis: str, value: float) -> None:
         """The slice nearest to ``value`` of the dataset's own axis: typed, or
-        of a mark dragged on a curve. Of a field run up and down two layers
-        can have it: the one nearer to the slice shown."""
+        of a mark dragged on a curve. Of a field run up and down, or an energy
+        measured with circular plus and minus, two layers can have it: the
+        one nearer to the slice shown."""
         coords = self._own_coords(axis)
-        if self.dataset is self.stack or not math.isfinite(value) or not np.isfinite(coords).any():
+        if not math.isfinite(value) or not np.isfinite(coords).any():
             self.set_value(axis, value)
             return
-        away = np.abs(coords - value)
-        nearest = np.flatnonzero(away == np.nanmin(away))
+        nearest = np.flatnonzero(coords == coords[np.nanargmin(np.abs(coords - value))])
         self.set_index(axis, int(nearest[np.argmin(np.abs(nearest - self.indices[axis]))]))
 
     def _view_clicked(self, view: SliceView, point: QPointF) -> None:

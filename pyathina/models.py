@@ -159,13 +159,26 @@ def _default_coord(axis: str, size: int) -> np.ndarray:
     return np.arange(int(size), dtype=np.float64)
 
 
+def _as_the_one_before(coords: np.ndarray) -> np.ndarray:
+    """For each pixel of an axis but the first, whether it has the value of
+    the one before: the same, or, of energies read back (runs_one_way), one
+    no farther off than the largest step back. Read back a few meV apart,
+    circular minus had the value of plus nearly everywhere, and the last of
+    all had no room."""
+    noise = 0.0
+    if runs_one_way(coords):
+        rising = coords if coords[-1] >= coords[0] else -coords
+        noise = float(np.max(np.maximum.accumulate(rising) - rising))
+    return np.abs(np.diff(coords)) <= noise
+
+
 def _coord_edges(values: np.ndarray) -> np.ndarray:
     vals = np.asarray(values, dtype=np.float64)
     if vals.ndim != 1 or vals.size == 0:
         raise ValueError("Coordinate array must be 1D and non-empty")
     if vals.size == 1:
         return np.array([vals[0] - 0.5, vals[0] + 0.5], dtype=np.float64)
-    new = np.append(True, vals[1:] != vals[:-1])
+    new = np.append(True, ~_as_the_one_before(vals))
     if not new.all():
         # One energy measured twice or more (circular plus and minus, say):
         # those layers share its room, one after the other. Halfway between
@@ -192,7 +205,7 @@ def pixel_places(coords: np.ndarray) -> np.ndarray:
     neighbours, which share their room (_coord_edges), each in the middle of
     its part."""
     coords = np.asarray(coords, dtype=np.float64)
-    equal = coords[1:] == coords[:-1]
+    equal = _as_the_one_before(coords)
     if not (equal.any() and runs_one_way(coords)):
         return coords
     edges = _coord_edges(coords)
@@ -207,12 +220,11 @@ def nearest_pixel(coords: np.ndarray, value: float) -> int:
     coords = np.asarray(coords, dtype=np.float64)
     away = np.abs(coords - value)
     first = int(np.argmin(np.where(np.isnan(away), np.inf, away)))  # a value that is missing is near nothing
-    count = int(np.argmin(np.append(coords[first:] == coords[first], False)))
-    if count > 1 and runs_one_way(coords):
+    if np.isfinite(value) and _as_the_one_before(coords).any() and runs_one_way(coords):
         edges = _coord_edges(coords)
-        between = edges[first + 1 : first + count]
+        between = edges[1:-1]
         passed = between < value if edges[-1] > edges[0] else between > value
-        return first + int(np.count_nonzero(passed))
+        return int(np.count_nonzero(passed))
     return first
 
 

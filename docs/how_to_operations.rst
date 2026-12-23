@@ -346,7 +346,8 @@ Drift correction
 ``Apply saved``
    Applies the drift corrections stored with the dataset selected in the Data
    Browser to the stack in front, a partner that drifted alike. The dataset
-   they were made on has them already, and is left as it is.
+   they were made on has them already, and is left as it is; of 4D data the
+   chunk they were made on, while its other chunks can take them.
    Layers are paired by their number (layer 0 takes the correction of layer
    0), not by their energy; the status bar says so when the two stacks were
    scanned in opposite directions.

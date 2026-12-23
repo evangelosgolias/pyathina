@@ -74,6 +74,14 @@ def _axis_step(values: np.ndarray) -> float:
     return float(np.mean(differences)) if differences.size else 1.0
 
 
+def _nearly_even(values: np.ndarray) -> bool:
+    """Whether each pixel lies within half a step of its place on an even
+    axis, as positions that were measured, or rounded in a file, do."""
+    values = np.asarray(values, dtype=np.float64)
+    away = np.abs(values - np.linspace(values[0], values[-1], values.size))
+    return bool(np.max(away) <= 0.5 * _axis_step(values))
+
+
 def _pixel_to_coordinate(values: np.ndarray, index: float) -> float:
     coordinates = np.asarray(values, dtype=np.float64)
     return float(
@@ -368,8 +376,11 @@ def analyze_particles(
     uneven = is_uneven(x_coords) or is_uneven(y_coords)
     length_scale = float(np.sqrt(pixel_area))
     # A perimeter is counted along the pixels' sides and diagonals: a length
-    # only where they are square (to 1 %, as exact as the count).
-    square = abs(dx - dy) <= 0.01 * dy and not uneven
+    # only where they are square (to 1 %, as exact as the count). On an axis
+    # that is nearly even it is as exact as on an even one.
+    square = abs(dx - dy) <= 0.01 * dy and (
+        not uneven or (_nearly_even(x_coords) and _nearly_even(y_coords))
+    )
     measurements = []
     for region, calibrated in zip(
         measure.regionprops(labels, intensity_image=source),
@@ -696,8 +707,10 @@ class ParticleAnalysisWindow(QMainWindow):
         ball took its background away, from the level used without it: that
         of the image lies far above all that is left, and found nothing."""
         image, used = np.asarray(self.stack.data[self.current_layer], dtype=float), None
-        if self.result is not None and self.result.parameters["background_radius_px"] and np.ndim(self.result.threshold) == 0:
-            image, used = self.result.processed_image, float(self.result.threshold)
+        if self.result is not None and self.result.parameters["background_radius_px"]:
+            image = self.result.processed_image
+            if np.ndim(self.result.threshold) == 0:  # Local has a level a pixel
+                used = float(self.result.threshold)
         finite = image[np.isfinite(image)]
         if finite.size:
             low, high = float(finite.min()), float(finite.max())
@@ -709,6 +722,7 @@ class ParticleAnalysisWindow(QMainWindow):
             if used is None:
                 used = high if flat else float(otsu_border(finite))
             self.spin_manual.set_rounded(used, decimals)
+        self._manual_start = self.spin_manual.value()
 
     def parameters(self) -> dict:
         """Return the current segmentation controls."""
@@ -777,7 +791,8 @@ class ParticleAnalysisWindow(QMainWindow):
                 self._update_images()
                 self._update_table()
                 self._update_histogram()
-                if self.cmb_threshold.currentData() != "manual":  # one typed stays
+                # One typed stays, also while another method is tried.
+                if self.cmb_threshold.currentData() != "manual" and self.spin_manual.value() == self._manual_start:
                     self._initialize_manual_threshold()
         finally:
             QApplication.restoreOverrideCursor()
