@@ -117,11 +117,14 @@ def smoothed_derivative(
 def _in_mean_steps(coords) -> np.ndarray | None:
     """The places of an uneven axis' pixels, counted in its mean step, for
     derivatives per pixel; None on an even axis, where a pixel is a step, and
-    on one that holds a value twice."""
+    on one that holds a value twice, or nearly: an energy measured twice and
+    read back comes out a meV apart, or goes back by one, and the noise of the
+    two over a step that small was the highest line of the map."""
     places = np.zeros(0) if coords is None else np.asarray(coords, dtype=np.float64)
-    if not is_uneven(places) or np.any(np.diff(places) == 0.0):
+    if not is_uneven(places):
         return None
-    return (places - places[0]) / np.mean(np.diff(places))
+    steps = np.diff(places) / np.mean(np.diff(places))
+    return None if np.min(steps) < 0.1 else np.r_[0.0, np.cumsum(steps)]
 
 
 def _flat_layers_kept(c0):
@@ -264,12 +267,14 @@ def largest_squared_slope(
             along = getattr(stack, f"{axes[0]}_coords")
             squares = smoothed_derivative(first_derivative, values, dimensions, dimensions[0], along, width, times) ** 2
     else:
-        squares = sum(
-            smoothed_derivative(
-                first_derivative, values, dimensions, dimension, _in_mean_steps(getattr(stack, f"{axis}_coords")), width, times
-            ) ** 2
-            for axis, dimension in zip(axes, dimensions)
-        )
+        # Smoothed before or after the slopes as sharpen_array does it.
+        along = [_in_mean_steps(getattr(stack, f"{axis}_coords")) for axis in axes]
+        uneven = any(places is not None for places in along)
+        smooth = np.asarray(values, dtype=np.float64) if uneven else box_smooth(values, dimensions, width, times)
+        slopes = [first_derivative(smooth, dimension, places) for dimension, places in zip(dimensions, along)]
+        if uneven:
+            slopes = [box_smooth(slope, dimensions, width, times) for slope in slopes]
+        squares = slopes[0] ** 2 + slopes[1] ** 2
     return float(np.nanmax(squares, initial=0.0))
 
 

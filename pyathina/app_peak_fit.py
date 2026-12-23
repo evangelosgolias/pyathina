@@ -815,12 +815,15 @@ class PeakFitMixin:
         shown = tuple(per_unit * value for value in target.plot_widget.getViewBox().viewRange()[0])
         fermi = None
         if axis != "xas":
-            # "Energy (eV)" or "E − E_F" does not say on which side of the
-            # edge the electrons are: the data do (here is no Axis to choose).
-            binding = {"binding": True, "kinetic": False}.get(ec.energy_axis_kind(x_label) or "")
+            # "Energy (eV)" does not say on which side of the edge the
+            # electrons are: the data do (here is no Axis to choose).
+            named = ec.energy_axis_kind(x_label)
 
             def fermi() -> ec.FermiEdge:
-                return ec.fermi_edge(x, y, binding_energy=binding, fit_range=shown)
+                return ec.fermi_edge(
+                    x, y, binding_energy=named != "kinetic" and not (named is None and ec.from_fermi_level(x_label)),
+                    sure=named is not None, fit_range=shown,
+                )
         dialog = CalibrateDialog(
             self._profile_target_label(target),
             ec.data_lines(x, y, axis),

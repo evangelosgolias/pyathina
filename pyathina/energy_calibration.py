@@ -51,6 +51,7 @@ _PHOTON_WORDS = ("photon", "foton", "φωτονι", "hv", "hν")
 # "make" are none.
 _BINDING_NAME = re.compile(r"\b(?:BE|(?<!\.)B\. ?E|E_?[Bb]|E_?[Bb]ind?)\b")
 _KINETIC_NAME = re.compile(r"\b(?:KE|(?<!\.)K\. ?E|E_?[Kk]|E_?[Kk]in)\b")
+_FROM_FERMI_LEVEL = re.compile(r"\bE(?:nergy)?\s*[-\u2212\u2013]\s*E_?\{?[Ff]")
 
 
 def without_accents(label: str) -> str:
@@ -71,6 +72,12 @@ def energy_axis_kind(label: str) -> str | None:
     if _BINDING_NAME.search(text):
         return "binding"
     return "kinetic" if _KINETIC_NAME.search(text) else None
+
+
+def from_fermi_level(label: str) -> bool:
+    """Whether an axis is named "E − E_F": energies counted upwards from the
+    Fermi level, the occupied states below 0."""
+    return bool(_FROM_FERMI_LEVEL.search(str(label or "")))
 
 
 def unlike_energies(label: str, other: str) -> tuple[str, str] | None:
@@ -206,10 +213,13 @@ def _step(x, position: float, sigma: float, *, binding_energy: bool) -> np.ndarr
     return 0.5 * erfc(sign * (x - position) / (math.sqrt(2.0) * max(sigma, 1e-9)))
 
 
-def fermi_edge(x, y, *, binding_energy: bool | None = True, fit_range=None) -> FermiEdge:
+def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_range=None) -> FermiEdge:
     """Fit the Fermi edge of a metal in the data (within ``fit_range``).
-    ``binding_energy`` None, for an axis whose name does not say which
-    energies it has: the end with more intensity is the occupied side."""
+    ``binding_energy``: the occupied side is the high end. Not ``sure`` of
+    that, as the axis' name does not say it: the end with clearly more
+    intensity is the occupied side. (Ends that differ by less than three
+    standard errors say nothing: a band just below the edge, dark on both
+    sides, was fitted on its other flank every second time.)"""
     from scipy.optimize import least_squares  # here: loading scipy takes ~0.5 s
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
@@ -222,10 +232,10 @@ def fermi_edge(x, y, *, binding_energy: bool | None = True, fit_range=None) -> F
     xs, ys = xs[order], ys[order]
     if xs.size < 8:
         raise ValueError("The Fermi edge needs at least eight points.")
-    tenth = max(xs.size // 10, 2)
-    low_side, high_side = float(np.mean(ys[:tenth])), float(np.mean(ys[-tenth:]))
-    if binding_energy is None:
-        binding_energy = high_side > low_side
+    if not sure:
+        rise, error = background_rise(xs, ys)
+        if abs(rise) > 3.0 * error:
+            binding_energy = rise > 0.0
     kernel = np.ones(5) / 5.0
     smooth = np.convolve(np.pad(ys, 2, mode="edge"), kernel, mode="valid")
     slope = np.gradient(smooth, xs)
@@ -233,6 +243,8 @@ def fermi_edge(x, y, *, binding_energy: bool | None = True, fit_range=None) -> F
     edge = float(xs[steepest])
     span = float(xs[-1] - xs[0])
     step = float(np.median(np.diff(xs)))
+    tenth = max(xs.size // 10, 2)
+    low_side, high_side = float(np.mean(ys[:tenth])), float(np.mean(ys[-tenth:]))
     occupied, empty = (high_side, low_side) if binding_energy else (low_side, high_side)
     start = np.array([edge, max(3.0 * step, span / 50.0), occupied - empty, 0.0, empty])
 

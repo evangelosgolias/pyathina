@@ -5,7 +5,6 @@ the formula needs. The conversion is :mod:`pyathina.k_conversion`'s."""
 from __future__ import annotations
 
 import json
-import re
 
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -19,7 +18,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from pyathina.energy_calibration import energy_axis_kind
+from pyathina.energy_calibration import energy_axis_kind, from_fermi_level
 from pyathina.image_operations import ANGLE_UNITS
 from pyathina.k_conversion import ENERGY_KINDS, KSettings, k_extent
 from pyathina.models import ImageStack
@@ -38,13 +37,10 @@ def _axis_text(stack: ImageStack, axis: str) -> str:
     return f"{place}: {described}" if described else place
 
 
-_FROM_FERMI_LEVEL = re.compile(r"\bE(?:nergy)?\s*[-\u2212\u2013]\s*E_?\{?[Ff]")
-
-
 def named_energy_kind(name: str) -> str | None:
     """The kind of energies (a key of ENERGY_KINDS) that the name of an axis
     says it has: "Kinetic energy", "Binding energy" or "E − E_F"."""
-    if _FROM_FERMI_LEVEL.search(str(name)):
+    if from_fermi_level(name):
         return "fermi"
     kind = energy_axis_kind(name)
     return kind if kind in ENERGY_KINDS else None
@@ -158,10 +154,13 @@ class KConversionDialog(QDialog):
 
     # ------------------------------------------------------------- choices
     def _guess_axes(self) -> None:
-        """The energy where an axis is in eV, the angle where one is in
-        degrees or radians; else the layers and x."""
+        """The energy where an axis is in eV (the electrons' where one names
+        photon energies, as of a kz scan), the angle where one is in degrees
+        or radians; else the layers and x."""
         units = {axis: self.stack.axis_units(axis).strip().casefold() for axis in self.axes}
-        energy = next((axis for axis in reversed(self.axes) if units[axis] in ("ev", "mev", "kev")), self.axes[-1])
+        in_ev = [axis for axis in reversed(self.axes) if units[axis] in ("ev", "mev", "kev")]
+        electrons = [axis for axis in in_ev if energy_axis_kind(self._name_of(axis)) != "xas"]
+        energy = (electrons or in_ev or [self.axes[-1]])[0]
         angles = [axis for axis in self.axes if axis != energy and units[axis] in ANGLE_UNITS]
         others = [axis for axis in self.axes if axis != energy]
         self.cmb_energy.setCurrentIndex(self.cmb_energy.findData(energy))
@@ -170,12 +169,14 @@ class KConversionDialog(QDialog):
             rest = next(axis for axis in self.axes if axis not in (energy, self.cmb_angle.currentData()))
             self.cmb_second_axis.setCurrentIndex(self.cmb_second_axis.findData(rest))
 
+    def _name_of(self, axis: str) -> str:
+        return str(self.stack.data_array.coords[axis].attrs.get("long_name", "") or "")
+
     def _kind_by_name(self) -> None:
         """The kind of energies the name of the energy axis says, over the
         one chosen last: after a map in binding energies, one against E − E_F
         was read as binding energies too, 2·|E − E_F| off in Ekin."""
-        axis = str(self.cmb_energy.currentData())
-        kind = named_energy_kind(str(self.stack.data_array.coords[axis].attrs.get("long_name", "") or ""))
+        kind = named_energy_kind(self._name_of(str(self.cmb_energy.currentData())))
         if kind is not None:
             self.cmb_kind.setCurrentIndex(self.cmb_kind.findData(kind))
 

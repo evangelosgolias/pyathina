@@ -195,8 +195,9 @@ energy:
    the fit range (a step broadened by a Gaussian on a sloping density of
    states) and puts it at 0 eV. Where the name of the axis does not say which
    energies it has (``Energy (eV)``, ``E − E_F (eV)``), the end of that range
-   with more intensity is the occupied side. On a kinetic-energy axis, type
-   the energy the line should have.
+   with clearly more intensity is the occupied side; where the two ends are
+   alike, the low end for ``E − E_F`` and the high one else. On a
+   kinetic-energy axis, type the energy the line should have.
 ``Line in the fit``
    The fitted line that should sit there (run the fit first).
 ``Shift``

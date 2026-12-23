@@ -65,7 +65,7 @@ class BandToolsMixin:
             "smooth_times": settings["times"],
             "negated": settings["negate"],
             **({"curvature_factor": settings["factor"]} if method.startswith("curvature") else {}),
-            "derivatives": "per pixel" if len(axes) == 2 else "per axis unit",
+            "derivatives": "per pixel (on an uneven axis per mean step)" if len(axes) == 2 else "per axis unit",
         }
         if part is not None:
             self._run_on_shown_part(
