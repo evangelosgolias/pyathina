@@ -169,17 +169,51 @@ def _coord_edges(values: np.ndarray) -> np.ndarray:
     if not new.all():
         # One energy measured twice or more (circular plus and minus, say):
         # those layers share its room, one after the other. Halfway between
-        # equal values they had none, and were not drawn.
+        # equal values the first, the last and those in between had none, and
+        # were not drawn. Two meet at their value, where line profiles go
+        # from the one to the other too; more of them lie round it.
         starts = np.flatnonzero(new)
         edges = _coord_edges(vals[starts])
-        counts = np.diff(np.append(starts, vals.size))
-        cells = zip(edges[:-1], edges[1:], counts)
-        shared = [np.linspace(low, high, count + 1)[1:] for low, high, count in cells]
-        return np.concatenate([edges[:1], *shared])
+        shared = [edges[:1]]
+        for value, low, high, count in zip(vals[starts], edges[:-1], edges[1:], np.diff(np.append(starts, vals.size))):
+            if count > 1:
+                reach = min(value - low, high - value, key=abs) * (1.0 - 2.0 / count)
+                shared.append(np.linspace(value - reach, value + reach, count - 1))
+            shared.append([high])
+        return np.concatenate(shared)
     mids = 0.5 * (vals[:-1] + vals[1:])
     first = vals[0] - (mids[0] - vals[0])
     last = vals[-1] + (vals[-1] - mids[-1])
     return np.concatenate([[first], mids, [last]]).astype(np.float64)
+
+
+def pixel_places(coords: np.ndarray) -> np.ndarray:
+    """Where the pixels along an axis are drawn: at their values; of equal
+    neighbours, which share their room (_coord_edges), each in the middle of
+    its part."""
+    coords = np.asarray(coords, dtype=np.float64)
+    equal = coords[1:] == coords[:-1]
+    if not (equal.any() and runs_one_way(coords)):
+        return coords
+    edges = _coord_edges(coords)
+    shared = np.append(False, equal) | np.append(equal, False)
+    return np.where(shared, 0.5 * (edges[:-1] + edges[1:]), coords)
+
+
+def nearest_pixel(coords: np.ndarray, value: float) -> int:
+    """The pixel nearest to a place on an axis; of equal neighbours the one
+    drawn there. The first of them was read at every place of their room:
+    circular plus, where the image showed circular minus."""
+    coords = np.asarray(coords, dtype=np.float64)
+    away = np.abs(coords - value)
+    first = int(np.argmin(np.where(np.isnan(away), np.inf, away)))  # a value that is missing is near nothing
+    count = int(np.argmin(np.append(coords[first:] == coords[first], False)))
+    if count > 1 and runs_one_way(coords):
+        edges = _coord_edges(coords)
+        between = edges[first + 1 : first + count]
+        passed = between < value if edges[-1] > edges[0] else between > value
+        return first + int(np.count_nonzero(passed))
+    return first
 
 
 def runs_one_way(coords: np.ndarray) -> bool:
@@ -808,9 +842,7 @@ class ImageStack:
 
     def coord_to_nearest_index(self, axis: str, value: float) -> int:
         """Return the nearest valid integer index for a coordinate value."""
-        coords = getattr(self, f"{axis}_coords")
-        idx = int(np.argmin(np.abs(coords - value)))
-        return max(0, min(idx, coords.size - 1))
+        return nearest_pixel(getattr(self, f"{axis}_coords"), value)
 
     def coord_bounds_to_index_range(self, axis: str, start: float, stop: float, allow_empty: bool = False) -> tuple[int, int]:
         edges = np.asarray(self.axis_edges(axis), dtype=np.float64)

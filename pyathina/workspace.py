@@ -1701,6 +1701,9 @@ class WorkspaceDock(QWidget):
             parent = parent.parent()
         # Only this row, also while ⇧ or ⌘ of the command's keys is held: Qt
         # adds the row to those selected then (⇧F: the image and its FFT).
+        # And no row clicked before the command: a ⇧-click after it takes the
+        # list's order.
+        self._clicked_before_last = []
         self.data_tree.setCurrentItem(
             tree_item,
             0,

@@ -32,7 +32,7 @@ from pyathina.icons import set_icon
 # The edges of the pixels along an axis, one more than there are centres. The
 # image windows and most tool windows draw their images with it, and Particle
 # analysis measures areas with it.
-from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven
+from pyathina.models import _coord_edges, _rounded_span, even_grid, is_uneven, nearest_pixel
 from pyathina.theme import apply_plot_theme, button_style, set_button_role
 from pyathina.toolbar import ToolButton
 from pyathina.ui_features import FlowLayout
@@ -2074,11 +2074,24 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             marquee.show_menu(screen)
             return
         marquee.clear_marquee()
-        if selection is self.roi and self.active_selection_type() != "rectangle":
+        beside, kind, chosen = [], self._selection_type, []
+        if selection is self.roi:
             # Use ROI put it beside a circle, whose Z-profile this menu gave
-            # then: the area clicked is the one meant.
-            self.set_rectangle_roi(QRectF(*self.get_roi_bounds()))
-        self.build_roi_menu().exec(screen)
+            # then: the area clicked is the one meant. The circle goes with a
+            # choice only: a click to bring the window to the front took it.
+            beside = [area for area in self._area_selection_items() if area is not self.roi]
+        for area in beside:
+            area.hide()
+            self._selection_type = "rectangle"
+        menu = self.build_roi_menu()
+        menu.triggered.connect(chosen.append)
+        menu.exec(screen)
+        if beside and chosen:
+            self._on_area_selection_changed()
+        elif beside:
+            for area in beside:
+                area.show()
+            self._selection_type = kind
 
     def start_drawing(self, mode: str) -> None:
         mode_key = str(mode).strip().lower()
@@ -2225,10 +2238,13 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
 
     @staticmethod
     def _place_area(area, x: float, y: float, width: float, height: float) -> None:
+        # A size of a kept area can be negative: up to 1.51.0 that of Use ROI
+        # was, on an axis that falls.
+        x, y = min(x, x + width), min(y, y + height)
         # Never of size 0 (a click with the Circle tool, scaled since): an
         # ellipse divides by its size at every paint, an error box each time.
         least = np.finfo(float).eps
-        size = (max(width, least), max(height, least))
+        size = (max(abs(width), least), max(abs(height), least))
         area.setState({"pos": (x, y), "size": size, "angle": 0.0})
 
     def selection_mask(self) -> np.ndarray:
@@ -3147,7 +3163,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         return QPointF(x, y)
 
     def _coord_to_nearest_index(self, axis_vals: np.ndarray, value: float) -> int:
-        return int(np.argmin(np.abs(axis_vals - value)))
+        return nearest_pixel(axis_vals, value)
 
     def _emit_roi_changed(self) -> None:
         if not self.roi.isVisible():

@@ -14,7 +14,7 @@ import xarray as xr
 from pyathina.experiment import ExperimentItem
 from pyathina.file_checks import path_note
 from pyathina.formatting import in_units, no_unit, one_unit_missing
-from pyathina.models import _coord_edges, _rounded_span
+from pyathina.models import _coord_edges, _rounded_span, nearest_pixel, pixel_places
 from pyathina.models import ImageStack
 
 
@@ -238,9 +238,9 @@ def area_mask(geometry: dict, x_coords, y_coords) -> np.ndarray:
         mask = np.zeros(shape, dtype=bool)
         if x_coords.size and y_coords.size:
             x, y = (float(value) for value in geometry["point"])
-            mask[int(np.argmin(np.abs(y_coords - y))), int(np.argmin(np.abs(x_coords - x)))] = True
+            mask[nearest_pixel(y_coords, y), nearest_pixel(x_coords, x)] = True
         return mask
-    yy, xx = np.meshgrid(y_coords, x_coords, indexing="ij")
+    yy, xx = np.meshgrid(pixel_places(y_coords), pixel_places(x_coords), indexing="ij")
     if kind in {"rectangle", "rectangular_roi", "circle", "ellipse"}:
         bounds = geometry["physical"] if kind == "rectangular_roi" else geometry["bounds"]
         x, y, width, height = (float(value) for value in bounds)

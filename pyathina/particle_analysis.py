@@ -36,7 +36,7 @@ from pyathina.cursors import wait_cursor
 from pyathina.export_dialogs import save_csv
 from pyathina.formatting import same_unit
 from pyathina.image_operations import select_stack_layers
-from pyathina.models import ImageStack, even_grid, is_flat, is_uneven, otsu_border, yen_border
+from pyathina.models import ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, yen_border
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import apply_plot_theme, set_label_role
@@ -910,8 +910,8 @@ class ParticleAnalysisWindow(QMainWindow):
         if not self.image_plot.sceneBoundingRect().contains(position):
             return
         point = self.image_plot.vb.mapSceneToView(position)
-        x_index = int(np.argmin(np.abs(self.stack.x_coords - point.x())))
-        y_index = int(np.argmin(np.abs(self.stack.y_coords - point.y())))
+        x_index = nearest_pixel(self.stack.x_coords, point.x())
+        y_index = nearest_pixel(self.stack.y_coords, point.y())
         label = int(self.result.labels[y_index, x_index])
         if label <= 0:
             self.table.clearSelection()

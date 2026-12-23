@@ -147,6 +147,9 @@ class ScalingMixin:
         window of the image shows it, with what it holds on the same pixels."""
         windows = self._stack_displays_for_item(item.item_id)
         zoomed = [window.viewer.zoomed_area() for window in windows]
+        # Before the windows ask for the anchor: an axis only turned round
+        # looks like rows turned round to them, and they gave it up.
+        self._rescale_manual_drift(item.item_id, old_xy, new_xy)
         self._refresh_views_of_item(item)  # every window of the image
         self._profiles_to_new_axes(item.item_id, old_xy, new_xy)
         for window, area in zip(windows, zoomed):
@@ -154,7 +157,6 @@ class ScalingMixin:
             window.rescale_own_drawing(old_xy, new_xy)  # a second window's
             window.rescale_selections(old_xy, new_xy, area)
         self._rescale_xps_scale(item.item_id, old_xy, new_xy)
-        self._rescale_manual_drift(item.item_id, old_xy, new_xy)
 
     def _profiles_to_new_axes(self, item_id: str, old_xy, new_xy) -> None:
         """The area or line that an open profile of the image was measured on

@@ -32,6 +32,7 @@ from pyathina.info_cursor import (
     insert_bar_after,
     label_parts,
 )
+from pyathina.models import pixel_places
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.viewer import (
@@ -901,10 +902,14 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             rect=getattr(self, "_image_rect", None),
         )
 
-    def set_current_value(self, value: float) -> None:
+    def set_current_value(self, value: float, index: int | None = None) -> None:
+        """The line at the layer shown, on its row: that of layer ``index``
+        where several have the one ``value``."""
         if self._slice_image.size == 0:
             self.current_index_line.hide()
             return
+        if index is not None and index < self._z_values.size and self._z_values[index] == value:
+            value = pixel_places(self._z_values)[index]
         self.current_index_line.setPos(float(value))
         self.current_index_line.show()
 

@@ -1038,7 +1038,7 @@ class LiveProfilesMixin:
             if window is self.z_profile_window:
                 window.set_current_frame(index, raw_value=display.stack.z_value(index))
             elif window is self.line_slice_window:
-                window.set_current_value(self._plane_row(display.stack, index))
+                window.set_current_value(self._plane_row(display.stack, index), index)
             elif window is self.t_profile_window:
                 self.plot_t_profile(**quietly)
             elif window is self.line_profile_window:
@@ -1838,7 +1838,7 @@ class LiveProfilesMixin:
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
         )
-        slice_window.set_current_value(self._plane_row(item.stack, display.current_index))
+        slice_window.set_current_value(self._plane_row(item.stack, display.current_index), display.current_index)
         if by_layer and bring_to_front:
             self.notify(
                 f"The {by_layer['layer_values_label']} values of {item.name} do not rise or fall "

@@ -49,7 +49,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.drawing import above_drawing
 from pyathina.formatting import compact_number
-from pyathina.models import is_uneven
+from pyathina.models import is_uneven, nearest_pixel, pixel_places
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 
@@ -95,7 +95,7 @@ def _pixel_centre(readout: ImageReadout, column: int, row: int) -> tuple[float, 
     rows, columns = np.asarray(readout.image).shape
     rect = readout.rect
     if rect is None or not rect.width() or not rect.height():
-        return float(readout.x[column]), float(readout.y[row])
+        return float(pixel_places(readout.x)[column]), float(pixel_places(readout.y)[row])
     return (
         rect.x() + (column + 0.5) * rect.width() / columns,
         rect.y() + (row + 0.5) * rect.height() / rows,
@@ -107,7 +107,7 @@ def _pixel_under(readout: ImageReadout, x: float, y: float) -> tuple[int, int]:
     rows, columns = np.asarray(readout.image).shape
     rect = readout.rect
     if rect is None or not rect.width() or not rect.height():
-        return _nearest(readout.x, x), _nearest(readout.y, y)
+        return nearest_pixel(readout.x, x), nearest_pixel(readout.y, y)
 
     def index(value: float, start: float, size: float, count: int) -> int:
         fraction = (float(value) - start) / size
@@ -805,9 +805,9 @@ class InfoCursor(QObject):
             readout = self._readout()
             if readout is None:
                 return
-            self.column = _nearest(readout.x, x)
+            self.column = nearest_pixel(readout.x, x)
             if y is not None:
-                self.row = _nearest(readout.y, y)
+                self.row = nearest_pixel(readout.y, y)
         else:
             item = self._trace(self._current_traces())
             if item is None:
@@ -870,7 +870,9 @@ class InfoCursor(QObject):
             if coords.size < 2:
                 return 1
             low = max(0, min(index, coords.size - 2))
-            increasing = coords[low + 1] >= coords[low]
+            step = coords[low + 1] - coords[low]
+            # Between two of one value: as the whole axis runs.
+            increasing = step > 0 if step else coords[-1] >= coords[0]
         if horizontal:
             inverted = self.view_box.xInverted()
             return 1 if increasing != inverted else -1

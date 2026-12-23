@@ -59,7 +59,7 @@ from pyathina.image_operations import (
 )
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
-from pyathina.models import ImageStack, runs_one_way
+from pyathina.models import ImageStack, pixel_places, runs_one_way
 from pyathina.number_boxes import being_typed
 from pyathina.settings import app_settings
 from pyathina.slice_profile_panel import LINE_COLOUR, SliceProfilesPanel
@@ -1093,7 +1093,7 @@ class SliceViewerWindow(QMainWindow):
                     view.edit.setModified(False)
                     view.edit.setCursorPosition(0)
                 for other, line in view.lines.items():
-                    line.setValue(float(getattr(self.stack, f"{other}_coords")[self.indices[other]]))
+                    line.setValue(float(pixel_places(getattr(self.stack, f"{other}_coords"))[self.indices[other]]))
             finally:
                 view._syncing = False
         self._view_hovered(None, None)
