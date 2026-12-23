@@ -2992,6 +2992,18 @@ def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list
         }
 
 
+def joined_recorded_values(stacks: Sequence[ImageStack]) -> dict[str, Any]:
+    """The recorded values (:func:`_recorded_values`) of ``stacks`` for the
+    metadata of the stack they make, one after the other: every layer its
+    own, as Append images gives them."""
+    attrs: dict[str, Any] = {}
+    for keys, entry in _recorded_values(stacks[0].data_array.attrs).items():
+        group = attrs if len(keys) == 1 else attrs.setdefault(keys[0], {})
+        group[keys[-1]] = deepcopy(entry)
+    _join_recorded_values(attrs, stacks, list(range(sum(stack.n_images for stack in stacks))))
+    return attrs
+
+
 def subset_layer_metadata(
     attrs: dict[str, Any],
     indices: list[int],

@@ -29,9 +29,10 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyathina.formatting import typed_list, unlike_units_text
+from pyathina.formatting import axis_unit, typed_list, unlike_units_text
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.info_cursor import from_view, log_axes, to_view
+from pyathina.models import ev_in
 from pyathina.plain_text import html_text
 from pyathina.plot_marquee import install_marquee
 from pyathina.theme import button_style, set_button_role, set_label_role, style_menu_button
@@ -415,17 +416,56 @@ def _parse_coefficients(text: str) -> np.ndarray:
     return values
 
 
-def aligned_profile_values(x, profile_x, profile_y) -> np.ndarray:
+def there_and_back(x) -> bool:
+    """Whether an axis goes over its range more than once, as a field run up
+    and down again (a hysteresis loop) does: neighbours in ``x`` are of
+    different branches then. Not two regions of a scan that overlap, nor
+    energies in no order, nor values read back with some noise."""
+    values = np.asarray(x, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if values.size < 3:
+        return False
+    span = float(np.ptp(values))
+    ends = [values[0], values[0]]  # where it turned (by a tenth of the range or more), and the last end
+    turns, path, direction = 0, 0.0, 0.0
+    for value in values:
+        if direction == 0.0:
+            if abs(value - ends[0]) > 0.1 * span:
+                direction, ends[1] = np.sign(value - ends[0]), value
+        elif (value - ends[1]) * direction > 0.0:
+            ends[1] = value
+        elif (ends[1] - value) * direction > 0.1 * span:
+            turns, path = turns + 1, path + abs(ends[1] - ends[0])
+            ends, direction = [ends[1], value], -direction
+    path += abs(ends[1] - ends[0])
+    return 1 <= turns <= values.size / 4 and path >= 1.5 * span
+
+
+def aligned_profile_values(x, profile_x, profile_y, *, energies: bool = False) -> np.ndarray:
     """A second profile's values at the energies ``x`` (w2 of Normalise to
     profile and Formula). The same energies: point by point (a repeated
     energy, as a region scan's boundary, took the second value for both).
     Otherwise interpolated, a repeated energy counting as the mean of its
-    values, and NaN outside w2's energies."""
+    values, and NaN outside w2's energies.
+
+    A loop (:func:`there_and_back`) has two values at a field: point by point
+    with one run over the same fields, up to half a step (read back, they are
+    never the same); a ValueError with anything else. (Interpolated between
+    neighbours in field, its two branches were mixed.) ``energies``: a
+    spectrum scanned up and down has none."""
     x = np.asarray(x, dtype=np.float64)
     profile_x = np.asarray(profile_x, dtype=np.float64)
     profile_y = np.asarray(profile_y, dtype=np.float64)
     if profile_x.shape == x.shape and np.array_equal(profile_x, x, equal_nan=True):
         return profile_y.copy()
+    if not energies and there_and_back(profile_x):
+        half_step = 0.5 * np.nanmean(np.abs(np.diff(profile_x)))
+        if profile_x.shape == x.shape and np.nanmax(np.abs(profile_x - x)) <= half_step:
+            return profile_y.copy()
+        raise ValueError(
+            "Its x values go up and down again (a field loop), and are not those of the "
+            "main line: which of its branches belongs to a point cannot be told."
+        )
     # Every point with an energy, also those without a value: a NaN of w2
     # stays NaN (it was interpolated across, and w1 / w2 made up a value
     # where w2 has none).
@@ -463,6 +503,11 @@ def _loess_smooth(
     finite_count = int(np.count_nonzero(finite))
     if finite_count < 2:
         raise ValueError("Loess smoothing needs at least two finite points.")
+    if there_and_back(x):
+        # The branches of a field loop are no neighbours: along its path.
+        # (They were averaged into one line without hysteresis.)
+        x = x.copy()
+        x[finite] = np.cumsum(np.abs(np.diff(x[finite], prepend=x[finite][0])))
     order = np.argsort(x[finite])
     finite_indices = np.flatnonzero(finite)[order]
     xs = x[finite_indices]
@@ -1283,6 +1328,10 @@ class ProfileOperationsBar(QWidget):
         aligned_profiles = {}
         line_labels = {}
         unlike_units = self._unlike_units()
+        plot = self.plot_widget
+        energies = plot is not None and ev_in(
+            axis_unit(plot.getPlotItem().getAxis("bottom").labelText)
+        ) is not None
         for index, (label, profile_x, profile_y) in enumerate(
             extra_profiles,
             start=2,
@@ -1303,7 +1352,15 @@ class ProfileOperationsBar(QWidget):
                     f"{label} has insufficient finite points.",
                 )
                 return
-            aligned_profiles[f"w{index}"] = aligned_profile_values(x, profile_x, profile_y)
+            try:
+                aligned_profiles[f"w{index}"] = aligned_profile_values(
+                    x, profile_x, profile_y, energies=energies
+                )
+            except ValueError as exc:
+                if not wanted:
+                    continue
+                QMessageBox.warning(self, f"Cannot use w{index}", f"{label}: {exc}")
+                return
             line_labels[f"w{index}"] = label
         try:
             result = evaluate_profile_expression(

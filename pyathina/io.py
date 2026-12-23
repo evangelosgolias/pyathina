@@ -2434,7 +2434,7 @@ def load_stacks_from_files(
         "y": first.data_array.coords["y"].copy(deep=True),
         "x": first.data_array.coords["x"].copy(deep=True),
     }
-    from pyathina.image_operations import shared_value_attrs  # (it loads cv2)
+    from pyathina.image_operations import joined_recorded_values, shared_value_attrs  # (it loads cv2)
 
     metadata = {
         **shared_value_attrs(stacks)[0],
@@ -2447,6 +2447,8 @@ def load_stacks_from_files(
         )),
         "source_metadata": [dict(stack.data_array.attrs) for stack in stacks],
         "user_metadata": {},
+        # The start voltage, the exposure… of every layer, which go with it.
+        **joined_recorded_values(stacks),
     }
     data_array = _build_xarray_from_numpy(
         data,

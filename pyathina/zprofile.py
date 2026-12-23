@@ -28,6 +28,7 @@ from pyathina.ui_features import CompactDoubleSpinBox
 from pyathina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
+    there_and_back,
 )
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.models import is_uneven
@@ -778,7 +779,16 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             return None
         distances = np.abs(x_values - float(value))
         distances[~finite] = np.inf
-        return int(np.argmin(distances))
+        nearest = float(np.min(distances))
+        if there_and_back(x_values):  # read back, the fields of its branches differ a little
+            nearest += 0.25 * float(np.median(np.abs(np.diff(x_values[finite]))))
+        # Of layers at one value the one nearest to the layer shown, on the
+        # same branch of a field loop: the second half of a loop could not be
+        # reached. Where it turns back the later one, so a drag follows it.
+        layers, shown = np.flatnonzero(distances <= nearest), self._current_frame_index
+        if shown is None:
+            return int(np.argmin(distances))
+        return int(min(layers, key=lambda layer: (abs(int(layer) - shown), -int(layer))))
 
     def _update_current_value_text_position(
         self,
