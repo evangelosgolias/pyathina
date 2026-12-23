@@ -42,7 +42,9 @@ class CopyKeepsTheViewTests(MainWindowTestCase):
         self.assertEqual(seen(), before)
         self.assertEqual(display.findChildren(QStatusBar), [])
         message = display.findChild(QWidget, "window_message")
-        self.assertTrue(message.isVisible() and "Copied displayed image" in message.text())
+        self.assertTrue(message.isVisible())
+        # (The text shown is shortened where the letters are wide.)
+        self.assertIn("Copied displayed image", message.accessibleDescription())
         self.assertTrue(display.rect().contains(message.geometry()))  # it widens nothing
 
 

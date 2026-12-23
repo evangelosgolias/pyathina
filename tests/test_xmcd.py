@@ -1127,7 +1127,9 @@ class InteractiveXMCDAlignTests(unittest.TestCase):
         # Zoom is linked.
         window.viewer.plot.vb.setRange(xRange=(2.1, 2.3), yRange=(0.5, 0.6), padding=0)
         self.app.processEvents()
-        np.testing.assert_allclose(window.sum_viewer.plot.vb.viewRange()[0], window.viewer.plot.vb.viewRange()[0])
+        # (With other letters one pane is a pixel wider, and shows that much more.)
+        first, second = (viewer.plot.vb for viewer in (window.viewer, window.sum_viewer))
+        np.testing.assert_allclose(second.viewRange()[0], first.viewRange()[0], atol=1.5 * first.viewPixelSize()[0])
         # A click puts that pane's crosshair on the feature.
         window.signals.left_clicked.emit(2.2, 0.55)
         self.assertEqual(window.viewer.get_crosshair_position(), (2.2, 0.55))

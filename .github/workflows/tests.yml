@@ -48,11 +48,22 @@ jobs:
       - name: Say on the run's public page what failed (the log needs a sign-in)
         if: failure()
         shell: bash
+        # The tests that failed, with their last line, not what the others
+        # print of the errors they make on purpose.
         run: |
-          grep -aE "^(FAIL|ERROR|Fatal Python error|[A-Za-z]*Error): ?|^Ran " tests.log |
-            cut -c1-300 | head -n 9 | while IFS= read -r line; do
-              echo "::error title=Tests on Linux::$line"
-            done
+          python - <<'END'
+          import re
+          log = open("tests.log", encoding="utf-8", errors="replace").read()
+          said = []
+          for block in re.split(r"^={70}\n", log, flags=re.M)[1:]:
+              test, _, rest = block.partition("\n")
+              errors = re.findall(r"^[\w.]*(?:Error|Exception|Interrupt|Exit)\b.*", rest, flags=re.M)
+              said.append(f"{test} | {errors[-1] if errors else ''}")
+          said += re.findall(r"^Fatal Python error.*|^  File .*", log, flags=re.M)[:6] if not said else []
+          said += re.findall(r"^Ran .*|^FAILED.*", log, flags=re.M)[-2:]
+          for line in said[:7] + said[7:][-2:]:
+              print("::error title=Tests on Linux::" + line[:300])
+          END
 
   # On Windows, whose users have an installer. Each module in a process of
   # its own: one that hangs is stopped, and says where it was.

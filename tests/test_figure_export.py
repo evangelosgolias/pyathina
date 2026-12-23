@@ -572,7 +572,7 @@ class ExportGraphicsCommandTests(MainWindowTestCase):
         exported = QImage(str(self.directory / "closeup.png"))
         self.assertFalse(exported.isNull())
         self.assertEqual(exported.width(), round(8 / 2.54 * 300))  # the default
-        self.assertIn("Exported closeup.png", self.display.findChild(QWidget, "window_message").text())
+        self.assertIn("Exported closeup.png", self.display.findChild(QWidget, "window_message").accessibleDescription())
         # The choices are offered again.
         remembered = json.loads(app_settings().value(GRAPHICS_EXPORT_SETTINGS_KEY))
         self.assertEqual(remembered["format"], "PNG")

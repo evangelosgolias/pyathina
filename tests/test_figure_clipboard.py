@@ -82,7 +82,7 @@ class FigureClipboardTests(unittest.TestCase):
             expected_ratio,
             delta=0.01,
         )
-        self.assertIn("Copied figure", self.window.findChild(QWidget, "window_message").text())
+        self.assertIn("Copied figure", self.window.findChild(QWidget, "window_message").accessibleDescription())
 
     def test_text_fields_keep_normal_copy(self):
         self.edit.setFocus()
@@ -142,7 +142,7 @@ class StackDisplayCopyTests(unittest.TestCase):
             self.app.processEvents()
             image = QApplication.clipboard().image()
             self.assertFalse(image.isNull())
-            self.assertIn("Copied displayed image", display.findChild(QWidget, "window_message").text())
+            self.assertIn("Copied displayed image", display.findChild(QWidget, "window_message").accessibleDescription())
         finally:
             for display in list(window.stack_display_windows.values()):
                 display.close()
