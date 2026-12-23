@@ -127,6 +127,25 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         self.app.processEvents()
         return np.asarray(viewer.selection_mask(), dtype=bool)
 
+    def test_the_try_follows_the_chunk(self) -> None:
+        # The window said "A × 1" of chunk 0 while the image, and Fit all, had
+        # chunk 1 with three times as much.
+        spectrum = 0.1 + np.exp(-((E - E.mean()) ** 2))
+        chunk = np.ones((E.size, 6, 7)) * spectrum[:, None, None]
+        stack = ImageStack(np.stack([chunk, 3.0 * chunk]), name="series")
+        stack.data_array = stack.data_array.assign_coords(z=("z", E, {"units": "eV"}))
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.activate(item_id)
+        window = self.open()
+        window.add_reference("A", E, spectrum, kind="od")
+        viewer = self.window.stack_display_windows[item_id].viewer
+        viewer.set_rectangle_roi(QRectF(1, 1, 3, 3))
+        viewer.show_roi(True)
+        self.assertTrue(self._wait_until(lambda: "A × 1;" in window.lbl_try.text()), window.lbl_try.text())
+        self.window.set_item_chunk(item_id, 1)
+        self.assertTrue(self._wait_until(lambda: "A × 3;" in window.lbl_try.text()), window.lbl_try.text())
+
     def test_the_try_follows_the_appearance_at_its_zoom(self) -> None:
         self.addCleanup(apply_appearance, "system")
         apply_appearance("light")

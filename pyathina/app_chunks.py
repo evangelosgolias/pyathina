@@ -43,6 +43,7 @@ class ChunksMixin:
         # Arrows on another map's window that take this one as their angles.
         self._refresh_arrow_maps({item.item_id})
         self._sum_rules_follow_sources()
+        self._reference_fit_roi_changed(item.item_id)  # the ROI's spectrum is another one
         if item.item_id == self.active_window_id:
             self._sync_processing_target()
         # Its own profiles follow, whichever image is in front (the others
