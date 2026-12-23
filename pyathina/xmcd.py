@@ -999,6 +999,9 @@ class InteractiveXMCDWindow(QMainWindow):
         # What Apply Warping kept: the matrix, and the points on w1 and on w2.
         # The three above are those of the warp window while it is open.
         self._applied_warp = (np.eye(2, 3), None, None)
+        # The points on w1 and on w2 that the preview shown was made from (the
+        # cursors can be elsewhere: back on w1, or on one line).
+        self._preview_points = (None, None)
         # Where the reference was set last, in pixels of w1: the next time Warp
         # is pressed the cursors start there. (The main window gives the windows
         # of one w1 the same one.)
@@ -1102,7 +1105,6 @@ class InteractiveXMCDWindow(QMainWindow):
         self.sum_viewer.hide()
         self._warp_window: InteractiveWarpWindow | None = None
         self._closing_warp_window = False
-        self._closing = False  # this window: nothing is worked out any more
         self._warp_targets: list[pg.TargetItem] = []
         configure_histogram_toggle(
             self.btn_hist,
@@ -1279,8 +1281,9 @@ class InteractiveXMCDWindow(QMainWindow):
         self._warp_matrix, self._warp_reference_points, self._warp_current_points = (
             None if kept is None else kept.copy() for kept in self._applied_warp
         )
-        if not np.array_equal(shown, self._warp_matrix) and not self._closing:
-            # Not applied: w2 goes back to what it was before.
+        if not np.array_equal(shown, self._warp_matrix):
+            # Not applied: w2 goes back to what it was before. (Also when the
+            # whole window closes: a live profile of the result stays open.)
             self._resample_w2()
             self.recalculate()
         self._warp_changed()
@@ -1301,12 +1304,8 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def _apply_warp(self) -> None:
         """Keep the warp shown, and close the warp window."""
-        points = (self._warp_reference_points, self._warp_current_points)
-        if self._no_warp(self._warp_matrix):
-            points = (None, None)
-        self._applied_warp = (
-            self._warp_matrix.copy(), *(None if kept is None else kept.copy() for kept in points)
-        )
+        points = (None, None) if self._no_warp(self._warp_matrix) else self._preview_points
+        self._applied_warp = (self._warp_matrix.copy(), *points)
         self.btn_warp_image.setChecked(False)
 
     def _start_warp_afresh(self) -> None:
@@ -1322,9 +1321,11 @@ class InteractiveXMCDWindow(QMainWindow):
     def _no_warp(matrix) -> bool:
         return bool(np.allclose(matrix, np.eye(2, 3), rtol=0.0, atol=1e-9))
 
-    def _show_warp(self, matrix) -> None:
-        """w2 warped by ``matrix`` in the result: a preview until it is applied."""
+    def _show_warp(self, matrix, points=(None, None)) -> None:
+        """w2 warped by ``matrix``, made from ``points`` on w1 and on w2, in the
+        result: a preview until it is applied."""
         self._warp_matrix = np.asarray(matrix, dtype=np.float64)
+        self._preview_points = tuple(None if kept is None else kept.copy() for kept in points)
         self._resample_w2()
         self.recalculate()
         self._warp_changed()
@@ -1440,7 +1441,7 @@ class InteractiveXMCDWindow(QMainWindow):
             )
         except (ValueError, np.linalg.LinAlgError):
             return  # on one line for the moment: as it was
-        self._show_warp(matrix)
+        self._show_warp(matrix, (self._warp_reference_points, self._warp_current_points))
 
     def _warp_points_from_pixels(self, pixels) -> np.ndarray:
         """Places on w1's axes of (x, y) pixels."""
@@ -2074,7 +2075,6 @@ class InteractiveXMCDWindow(QMainWindow):
         return self._result.copy(deep=True)
 
     def closeEvent(self, event) -> None:
-        self._closing = True
         self._close_warp_window()
         self.viewer.cleanup_for_close()
         self.sum_viewer.cleanup_for_close()
