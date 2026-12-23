@@ -61,8 +61,7 @@ class CommandPaletteTests(_WindowTest):
         self.addCleanup(dispose, dialog)
         state["browser_focused"] = False  # the palette has the focus now
         dialog.search.setText("rename")
-        item = dialog.results.item(0)
-        self.assertTrue(item.flags() & Qt.ItemFlag.ItemIsEnabled)
+        self.assertFalse(dialog.results.topLevelItem(0).isDisabled())
 
     def test_enter_in_the_list_runs_and_does_not_pin(self) -> None:
         commands = [UserCommand("tasks", "Show background tasks", lambda: None, "Workspace")]
@@ -71,7 +70,7 @@ class CommandPaletteTests(_WindowTest):
         ran = []
         dialog.command_triggered.connect(ran.append)
         dialog.show()
-        dialog.results.setCurrentRow(0)
+        dialog.results.setCurrentItem(dialog.results.topLevelItem(0))
         dialog.results.setFocus()
         # Enter presses the dialog's default button: it was Pin.
         self.assertTrue(dialog.btn_run.isDefault())

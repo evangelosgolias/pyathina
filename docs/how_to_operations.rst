@@ -162,7 +162,7 @@ Profilers
    STV, EPP, photon energy, and work-function controls before sampling.
 
 ``XPS profiles from saved settings``
-   Right-click images in the Data Browser (or use the command palette): each
+   Right-click images in the Data Browser (or press ⌘K, "XPS profiles"): each
    selected image gets an XPS profile ``<name>_xps`` with the line, width
    and XPS scale saved by **Presets > Save current parameters** in an XPS
    profile window, as Igor athina's "Extract XPS profile from saved

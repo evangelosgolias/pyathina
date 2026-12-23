@@ -350,12 +350,13 @@ class CommandPaletteTests(unittest.TestCase):
     def test_enter_runs_the_first_command_that_applies(self) -> None:
         """EE16: with a greyed one listed above it, Enter did nothing."""
         commands = [
-            UserCommand("one", "Average stack", lambda: None, enabled=lambda: False),
-            UserCommand("two", "Make stack", lambda: None),
-            UserCommand("three", "Stack of layers", lambda: None),
+            UserCommand("one", "Curve average", lambda: None, enabled=lambda: False),
+            UserCommand("two", "Curve of layers", lambda: None),
+            UserCommand("three", "Make curve", lambda: None),
             UserCommand("four", "Profile", lambda: None, enabled=lambda: False),
         ]
-        for typed, chosen in (("stack", "two"), ("profile", None), ("nothing", None)):
+        # (What no command is called is looked up in the manual.)
+        for typed, chosen in (("curve", "two"), ("profile", None), ("nothing", "manual:nothing")):
             with self.subTest(typed=typed):
                 palette = CommandPaletteDialog(commands, set(), [])
                 self.addCleanup(dispose, palette)

@@ -356,7 +356,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
             [
                 "athina Manual",
                 "Keyboard Shortcuts\tCtrl+Shift+H",
-                "Command Palette…\tCtrl+K",
+                "Search Commands…\tCtrl+K",
                 "-",
                 "What's New in athina",
                 "Check for Updates…",

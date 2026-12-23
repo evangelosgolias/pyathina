@@ -17,13 +17,39 @@ or a list (other than the Data Browser's), or have a menu open.
 2. **The list** — command keys, general keys and mouse actions. **Edit
    shortcuts…** changes them.
 
+.. _command-search:
+
 Find anything: ⌘K
 -----------------
 
-**⌘K** opens the **command palette**: type part of a name (“drift”,
-“xmcd”) and press ↵; “plot” lists every plot.
-**Help > Command Palette…** opens it too. **Utilities > Commands** also holds
-**Keyboard shortcuts...**, **Favorites** and **Recent**.
+**⌘K** (**Help > Search Commands…**) finds a command by what you want to do.
+Type it in your own words and press ↵.
+
+.. figure:: ../_static/manual/command-search.png
+   :alt: Search commands with the word "crop": four commands, Partition Every Layer first, and the manual.
+   :width: 720px
+
+   (1) What you want to do, (2) the commands for it, (3) the word each was found by,
+   (4) where it is, and its key, (5) the same words in the manual, (6) **Pin** keeps a
+   command in **Favorites**.
+
+* **Many other names are known**, not only athina's: “flat field” finds
+  **Normalise By Image**, “crop” finds **Partition**, “spectrum” finds **Plot
+  z-profile**, “dichroism” finds **XMC(L)D**. The beginnings of words are enough, in
+  any order and form (“averaging”), with British or American spelling.
+* **Every entry of the menus is there**, and what they stand for. With a graph in
+  front, “smooth” and “background” mean its spectrum, else the image.
+* **A greyed command does not apply now.** The line below the list says what it
+  needs: an image window, a graph in front, or something selected in the Data Browser.
+* **↵ runs the chosen command** (↑ and ↓ choose another). When you mistyped a word, or
+  no command has all your words, none is chosen yet, and the line below says what the
+  list is for: ↵ chooses the first one, a second ↵ runs it. So it is with commands that
+  change the data at once, such as **Flip Stack** or **Auto Drift**, and with those that
+  replace or save the experiment, unless you typed their name.
+* **Not a command?** The last row looks your words up in the online manual.
+
+**Utilities > Commands** holds **Search Commands…** too, with **Keyboard
+shortcuts...**, **Favorites** and **Recent**.
 
 Default keys
 ------------

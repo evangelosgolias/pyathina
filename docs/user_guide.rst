@@ -58,7 +58,7 @@ Menus** in the right-click menu) brings back the menus as athina comes.
 File, Edit, Window and Help stay where they are. Your arrangement is kept:
 when the second row is empty it goes away, and a top row too wide for the
 Browser hands its last menus to the second row until the Browser is wider.
-A hidden menu's commands keep their keys and stay in the command palette
+A hidden menu's commands keep their keys and stay in **Search Commands** (⌘K)
 and the panels.
 
 The panels hold the same commands as buttons, with their settings.
@@ -88,8 +88,8 @@ other programs. Below them every open window is
 listed by its title — the Data Browser, the image windows, the graphs, then
 the other windows — with a tick on the front one: choose one to bring it to
 the front (a minimized one comes back from the Dock). The **Help** menu opens
-the online manual, **Keyboard Shortcuts** (⇧⌘H), the **Command Palette**
-(⌘K), **What's New in athina** (:doc:`whats_new`) and **Report a Problem…**,
+the online manual, **Keyboard Shortcuts** (⇧⌘H), **Search Commands…**
+(⌘K: :ref:`command-search`), **What's New in athina** (:doc:`whats_new`) and **Report a Problem…**,
 which opens a new `issue on GitHub
 <https://github.com/evangelosgolias/pyathina/issues>`_; on macOS its search
 field finds any menu entry.

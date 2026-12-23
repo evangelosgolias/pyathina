@@ -71,7 +71,7 @@ Magnetism and STXM:
 Windows, menus and commands:
 
 - app_subject_menus, app_window_menus, app_menu_arrangement: the menus
-- app_commands: the Command Palette and the keyboard shortcuts
+- app_commands: Search Commands (⌘K) and the keyboard shortcuts
 - app_operations_windows: the windows of the operation panels
 - app_spaces: Spaces
 - app_edit_undo: Edit > Undo and Redo
@@ -670,6 +670,8 @@ class MainWindow(
             self.set_hdf_import_profile_dialog
         )
         load_hdf5_folder.triggered.connect(self.load_hdf5_folder_dialog)
+        self.action_load_hdf5_folder = load_hdf5_folder
+        self.action_hdf_import_profile = set_hdf_import_profile
         save_project.triggered.connect(self.save_experiment)
         save_project_as.triggered.connect(self.save_experiment_as_dialog)
         self.action_revert_experiment.triggered.connect(
@@ -734,7 +736,7 @@ class MainWindow(
         )
         self.commands_menu = self.utilities_menu.addMenu("Commands")
         self.action_command_palette = self.commands_menu.addAction(
-            "Command palette..."
+            "Search Commands…"
         )
         self.action_command_palette.setShortcuts(
             [QKeySequence("Ctrl+K"), QKeySequence("Meta+K")]
@@ -750,6 +752,8 @@ class MainWindow(
         )
         self.favorites_menu = self.commands_menu.addMenu("Favorites")
         self.recent_menu = self.commands_menu.addMenu("Recent")
+        self.favorites_menu.aboutToShow.connect(self._fill_favorites_menu)
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
 
     def show_preferences(self) -> None:
         preferences = Preferences.load(self.settings)

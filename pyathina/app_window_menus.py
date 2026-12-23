@@ -7,7 +7,7 @@ then every open athina window by its title, the front one ticked; choosing
 one brings it to the front. The windows stay separate windows: the menu only
 switches between them.
 
-Help: the manual, the keyboard shortcuts, the command palette, what is new,
+Help: the manual, the keyboard shortcuts, the command search, what is new,
 Check for Updates… (in the application menu on macOS) and where to report a
 problem (online pages open in the browser). On macOS the system adds its
 search field to the Help menu.
@@ -58,7 +58,7 @@ WINDOW_MENU = (
 HELP_MENU = (
     ("manual", "athina Manual"),
     ("shortcut_cheatsheet", "Keyboard Shortcuts"),
-    ("command_palette", "Command Palette…"),
+    ("command_palette", "Search Commands…"),
     None,
     ("whats_new", "What's New in athina"),
     ("check_updates", "Check for Updates…"),

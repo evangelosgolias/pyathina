@@ -8,10 +8,11 @@ Recent menus. MainWindow takes these methods from :class:`CommandsMixin`.
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -26,7 +27,9 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
-from pyathina import number_boxes
+from pyathina import command_search, number_boxes
+from pyathina.app_subject_menus import PANELS_MENU, Button, Cmd, Panel, places
+from pyathina.app_window_menus import HELP_MENU, MANUAL_URL, WINDOW_MENU
 from pyathina.shortcut_cheatsheet import (
     command_entries,
     general_entries,
@@ -36,12 +39,39 @@ from pyathina.shortcut_cheatsheet import (
 from pyathina.ui_features import (
     add_menu_entry,
     CommandPaletteDialog,
+    returns_wait,
     ShortcutEditorDialog,
     UserCommand,
 )
 from pyathina.window_placement import show_remembered
 
 COMMAND_SHORTCUTS_SETTINGS_KEY = "commands/shortcuts"
+# The entries of File, Edit and Utilities that are no commands of the registry,
+# for Search Commands: (attribute of the main window, menu).
+MENU_ACTIONS = (
+    ("action_new_experiment", "File"),
+    ("action_open_experiment", "File"),
+    ("action_open_example", "File"),
+    ("action_save_experiment", "File"),
+    ("action_save_experiment_as", "File"),
+    ("action_revert_experiment", "File"),
+    ("action_cleanup_experiment", "File"),
+    ("action_show_import", "File > Import"),
+    ("action_browse_experiment", "File > Import"),
+    ("action_load_hdf5_folder", "File > Import"),
+    ("action_hdf_import_profile", "File > Import"),
+    ("action_supported_files", "File > Import"),
+    ("action_export_image", "File > Export"),
+    ("action_export_profile_txt", "File > Export"),
+    ("action_undo", "Edit"),
+    ("action_redo", "Edit"),
+    ("action_preferences", "Edit"),
+    ("action_new_notebook", "Utilities > Notebooks"),
+    ("action_python_console", "Utilities > Scripting"),
+    ("action_start_jupyter", "Utilities > Scripting"),
+    ("action_copy_jupyter_command", "Utilities > Scripting"),
+    ("action_stop_jupyter", "Utilities > Scripting"),
+)
 # Commands that replace or rewrite the active dataset's data.
 DATA_EDIT_COMMANDS = frozenset(
     {
@@ -232,6 +262,15 @@ class CommandsMixin:
             self._window_before_menu_bar() is None and self.workspace.data_tree_has_focus()
         )
         browser_active = lambda: self.workspace.data_browser_is_active()
+        # What a greyed command waits for, as Search Commands says it.
+        in_the_browser = "the Data Browser in front, with something selected"
+        for applies, needs in (
+            (has_active, "an image window"), (has_histogram_target, "an image window"), (has_active_stack, "a stack in front"),
+            (has_active_4d, "a 4D stack in front"), (has_selection, "a dataset selected in the Data Browser"),
+            (can_edit_selected, "a dataset selected in the Data Browser"), (browser_focus, in_the_browser),
+            (browser_active, "the Data Browser in front"), (two_selected, "two images selected in the Data Browser"),
+        ):
+            applies.needs = needs
         commands = [
             UserCommand(
                 "display",
@@ -557,6 +596,7 @@ class CommandsMixin:
                 self.open_peak_fit,
                 "Profilers",
                 lambda: self._one_d_operations_target is not None,
+                needs="a graph in front",
             ),
             UserCommand(
                 "quantify",
@@ -881,6 +921,7 @@ class CommandsMixin:
         editable = lambda: (
             has_active() and not self._active_item_is_aligning()
         )
+        editable.needs = "an image window"
         commands = [
             replace(command, enabled=editable)
             if command.command_id in DATA_EDIT_COMMANDS
@@ -915,13 +956,147 @@ class CommandsMixin:
         shown = [native_shortcut_text(key) for key in keys if key]
         return " or ".join(shown)
 
+    # ........................................................... the search
+    def _menu_commands(self) -> dict[str, UserCommand]:
+        """What the menus have and the registry does not: the panels' buttons,
+        the panels, and the entries of File, Edit and Utilities. With the tips,
+        which open the manual."""
+        if self._menu_only_commands:
+            return self._menu_only_commands
+        commands: dict[str, UserCommand] = {}
+
+        def add(command_id, label, callback, place, enabled=None, *, names=(), key="", needs="") -> None:
+            key = key or command_id
+            needs = command_search.NEEDS.get(key, needs)
+            label, names = command_search.NAMES.get(key, label), (*names, *((label,) if key in command_search.NAMES else ()))
+            commands[command_id] = UserCommand(
+                command_id, label, callback, place, enabled, place=place, needs=needs,
+                at_once=key in command_search.AT_ONCE, by_name=key in command_search.BY_NAME,
+                search=command_search.Entry(
+                    (label, *names), place, command_search.WORDS.get(key, ()), command_search.FIRST_FOR.get(key, ())
+                ),
+            )
+
+        for entry, place, group in places():
+            text = entry.text.rstrip("…")
+            label = f"{group}: {text}" if group else text
+            # Its own text is a name, too, but not "By Image" or "Every Layer".
+            names = (text,) if group and group not in ("Normalise", "Partition") else ()
+            if isinstance(entry, Button):
+                parts = entry.path.split(".")
+                add(
+                    f"button:{entry.path}", label, lambda path=entry.path: self._click_subject_button(path), place,
+                    lambda path=entry.path: bool((button := self._subject_button(path)) is not None and button.isEnabled()),
+                    names=names, key=f"waves.{parts[-1]}" if "waves_buttons" in parts else parts[-1],
+                    needs="a graph in front" if group == "Spectra" else "an image window",
+                )
+            elif isinstance(entry, Panel):
+                add(f"panel:{entry.panel}", label, lambda panel=entry.panel: self.show_panel(panel), place)
+        for panel, text in PANELS_MENU:
+            if f"panel:{panel}" not in commands:
+                add(f"panel:{panel}", f"{text} panel", lambda panel=panel: self.show_panel(panel), "Window > Panels")
+        for name, place in MENU_ACTIONS:
+            label = getattr(self, name).text().replace("&", "").split("\t")[0].rstrip("….")
+            if name in ("action_undo", "action_redo"):
+                label = label.split(" ")[0]  # (their text says what, just now)
+            group = place.partition(" > ")[2]
+            if group in ("Import", "Export") and not label.startswith(group):
+                label = f"{group}: {label}"
+            if sys.platform == "darwin" and name == "action_preferences":
+                place = "athina"
+            # By their names: the Notebooks menu makes its entries anew.
+            add(name, label, lambda name=name: self._run_menu_action(name), place, lambda name=name: self._menu_action_applies(name))
+        for command_id, label, page, others in command_search.TIPS:
+            commands[command_id] = UserCommand(
+                command_id, label, lambda page=page: self._open_url(f"{MANUAL_URL}{page}"), "Manual", place="Manual",
+                search=command_search.Entry((label.partition(":")[0], label), "", others, command_search.FIRST_FOR.get(command_id, ())),
+            )
+        self._menu_only_commands = commands
+        return commands
+
+    def _menu_action_applies(self, name: str) -> bool:
+        """Whether an entry of File, Edit or Utilities can be chosen now. Some
+        are judged only while their menu is open, so not by the entry."""
+        if name in ("action_undo", "action_redo"):
+            target = self._undo_target()
+            return target is not None and bool(target.can_undo() if name == "action_undo" else target.can_redo())
+        if name == "action_export_image":
+            return self._image_export_item() is not None
+        if name == "action_export_profile_txt":
+            return self._profile_export_item() is not None
+        return getattr(self, name).isEnabled()
+
+    def _run_menu_action(self, name: str) -> None:
+        if name.startswith("action_export_"):
+            self._update_export_actions()  # greyed as of the last time their menu was open, they did nothing
+        getattr(self, name).trigger()
+
+    def _command(self, command_id: str) -> UserCommand | None:
+        """A command of the registry, or one that only the menus have."""
+        return self._commands.get(command_id) or self._menu_commands().get(command_id)
+
+    def _commands_to_search(self) -> list[UserCommand]:
+        """Every command with its place in the menus, its key and all its
+        names; in the order of the menus."""
+        texts: dict[str, tuple[str, str, bool]] = {}
+        order: dict[str, int] = {}
+        for entry, place, group in places():
+            if isinstance(entry, Cmd):
+                texts.setdefault(entry.command_id, (place, entry.text.rstrip("…"), group not in ("Normalise", "Partition")))
+            command_id = (
+                entry.command_id if isinstance(entry, Cmd) else f"button:{entry.path}" if isinstance(entry, Button) else f"panel:{entry.panel}"
+            )
+            order.setdefault(command_id, len(order))
+        for title, entries in (("Window", WINDOW_MENU), ("Help", HELP_MENU)):
+            texts.update({entry[0]: (title, entry[1].rstrip("…"), True) for entry in entries if entry is not None})
+        texts.update({
+            "export_graphics": ("File > Export", "", False), "xps_reference": ("Utilities", "", False),
+            "shortcuts": ("Utilities > Commands", "", False),
+        })
+        if sys.platform == "darwin":
+            texts["check_updates"] = ("athina", *texts["check_updates"][1:])
+        front = self._front_window()
+        graph = front is not None and front is self._one_d_operations_target
+        for_graphs = {"peak_fit", "tip:calibrate", "tip:compare"}
+        shortcuts = self._effective_command_shortcuts()
+        found = []
+        for command in self._commands.values():
+            command_id = command.command_id
+            place, text, named = texts.get(command_id, (command_search.PLACES.get(command_id, ""), "", False))
+            label = command_search.NAMES.get(command_id, command.label)
+            found.append(replace(
+                command, label=label, place=place, key=native_shortcut_text(shortcuts.get(command_id, "")),
+                at_once=command_id in command_search.AT_ONCE, by_name=command_id in command_search.BY_NAME,
+                needs=command_search.NEEDS.get(command_id) or command.needs or getattr(command.enabled, "needs", ""),
+                search=command_search.Entry(
+                    (label, *((text,) if text and named else ())), place,
+                    command_search.WORDS.get(command_id, ()), command_search.FIRST_FOR.get(command_id, ()),
+                ),
+            ))
+        for command in self._menu_commands().values():
+            action = getattr(self, command.command_id, None) if command.command_id.startswith("action_") else None
+            key = action.shortcut().toString() if action is not None else ""
+            found.append(replace(command, key=native_shortcut_text(key)) if key else command)
+        ids = {command.command_id for command in found}
+        found = [
+            replace(
+                command, near=graph and (command.command_id in for_graphs or command.place == "Analysis > Spectra"),
+                needs="the drift correction to end"
+                if self._alignment_running and command.place.startswith(("Image", "Drift"))
+                and command.needs in ("", "an image window", "a stack in front") else command.needs,
+            )
+            for command in found
+            if command_search.TWINS.get(command.command_id.rpartition(".")[2]) not in ids
+        ]
+        return sorted(found, key=lambda command: order.get(command.command_id, len(order)))
+
     def show_command_palette(self) -> None:
         # Where the user was: the palette takes the focus while it is open,
         # but which commands apply, and to what, depends on it.
         front = self._front_window()
         focus = self._focused_widget()
         dialog = CommandPaletteDialog(
-            list(self._commands.values()),
+            self._commands_to_search(),
             self._favorite_commands,
             self._recent_commands,
             self,
@@ -931,6 +1106,11 @@ class CommandsMixin:
         command_id = dialog.chosen_command
         dialog.deleteLater()
         if command_id is None:
+            return
+        returns_wait()  # a double Return is not for what opens next
+        if command_id.startswith(CommandPaletteDialog.MANUAL):
+            words = QUrl.toPercentEncoding(command_id.removeprefix(CommandPaletteDialog.MANUAL)).data().decode()
+            self._open_url(f"{MANUAL_URL}search.html?q={words}")
             return
         self._command_context = (front, focus)
         try:
@@ -946,7 +1126,7 @@ class CommandsMixin:
             self._command_context = None
 
     def run_command(self, command_id: str, *, check_enabled: bool = True) -> None:
-        command = self._commands.get(str(command_id))
+        command = self._command(str(command_id))
         if command is None or (check_enabled and not command.is_enabled()):
             return
         command.callback()
@@ -1117,35 +1297,43 @@ class CommandsMixin:
     def _rebuild_command_menus(self) -> None:
         self._refresh_subject_menus()
         self._refresh_window_and_help_menus()
+        self._fill_favorites_menu()
+        self._fill_recent_menu()
+
+    def _fill_favorites_menu(self) -> None:
+        """(Also each time it opens: what applies changes with the window in front.)"""
+        self._fill_command_menu(self.favorites_menu, sorted(self._favorite_commands))
+
+    def _fill_recent_menu(self) -> None:
+        self._fill_command_menu(self.recent_menu, self._recent_commands)
+
+    def _fill_command_menu(self, menu, ids) -> None:
         shortcuts = self._effective_command_shortcuts()
-        for menu, ids in (
-            (self.favorites_menu, sorted(self._favorite_commands)),
-            (self.recent_menu, self._recent_commands),
-        ):
-            menu.clear()
-            for command_id in ids:
-                command = self._commands.get(command_id)
-                if command is None:
-                    continue
-                shortcut = shortcuts.get(command_id, "")
-                label = (
-                    f"{command.label}\t{shortcut}"
-                    if shortcut
-                    else command.label
-                )
-                action = add_menu_entry(menu, label)
-                action.setEnabled(command.is_enabled())
-                action.triggered.connect(
-                    lambda _checked=False, value=command_id: self.run_menu_command(value)
-                )
-            if not menu.actions():
-                empty = menu.addAction("None")
-                empty.setEnabled(False)
+        menu.clear()
+        for command_id in ids:
+            command = self._command(command_id)
+            if command is None:
+                continue
+            shortcut = shortcuts.get(command_id, "")
+            label = (
+                f"{command.label}\t{shortcut}"
+                if shortcut
+                else command.label
+            )
+            action = add_menu_entry(menu, label)
+            action.setEnabled(command.is_enabled())
+            action.triggered.connect(
+                lambda _checked=False, value=command_id: self.run_menu_command(value)
+            )
+        if not menu.actions():
+            empty = menu.addAction("None")
+            empty.setEnabled(False)
 
     def _init_commands(self) -> None:
         """The commands and their keys (filled by _build_command_registry
         and _install_command_shortcuts), favorites and recent commands."""
         self._commands: dict[str, UserCommand] = {}
+        self._menu_only_commands: dict[str, UserCommand] = {}  # see _menu_commands
         self._shortcut_to_command: dict[str, str] = {}
         # A key may serve several commands; the first one that applies
         # where you are runs (⌘I: metadata in the Data Browser, cursor A

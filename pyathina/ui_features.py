@@ -32,7 +32,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -47,10 +46,13 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem,
     QKeySequenceEdit,
     QLayout,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from pyathina import command_search
 from pyathina.formatting import compact_number
 from pyathina.plain_text import plain_label
 from pyathina.qt_exit import install_application_event_filter
@@ -607,12 +609,155 @@ class UserCommand:
     category: str = "General"
     enabled: Callable[[], bool] | None = None
     default_shortcut: str = ""
+    # For Search Commands: its place in the menus, its names and what else
+    # people call it, its key as it is shown, whether it changes the data as
+    # soon as it is chosen, or is chosen only by its own name, whether it is
+    # for the window in front (a graph), and what it waits for while greyed.
+    place: str = ""
+    search: command_search.Entry | None = None
+    key: str = ""
+    at_once: bool = False
+    by_name: bool = False
+    near: bool = False
+    needs: str = ""
 
     def is_enabled(self) -> bool:
         return self.enabled is None or bool(self.enabled())
 
 
+RETURN_KEYS = (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+
+
+class _ReturnsWait(QObject):
+    """The event filter of :func:`returns_wait`; it goes when its time is over."""
+
+    current: _ReturnsWait | None = None
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(QApplication.instance())
+        self._seconds = seconds
+        self._until = monotonic() + seconds
+        self._timer = QTimer(self)
+        self._timer.setInterval(100)
+        self._timer.timeout.connect(self._look)
+        self._timer.start()
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.Show:
+            if isinstance(watched, QWidget) and watched.isWindow():
+                self._until = monotonic() + self._seconds
+        elif kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.ShortcutOverride):
+            if event.key() in RETURN_KEYS:
+                if monotonic() < self._until:
+                    self._until = monotonic() + self._seconds
+                    event.accept()
+                    return True
+            elif kind == QEvent.Type.KeyPress:
+                self.end()  # typed in the new window: so is the Return after it
+        return False
+
+    def _look(self) -> None:
+        if monotonic() >= self._until:
+            self.end()
+
+    def end(self) -> None:
+        if _ReturnsWait.current is self:
+            _ReturnsWait.current = None
+            self._timer.stop()
+            QApplication.instance().removeEventFilter(self)
+            self.deleteLater()
+
+
+def returns_wait(seconds: float = 0.7) -> None:
+    """Before a command that was chosen with Return: the second press of a
+    double one is no answer to the window that opens ("delete", Return, Return
+    pressed its Do It). Returns count again when that window has been there,
+    and Return left alone, for ``seconds``, or when something else was typed.
+    Every other key is the window's from the start. (The system's own boxes
+    get theirs past Qt: there the question before anything is deleted has
+    Cancel for its answer.)"""
+    returns_count()
+    _ReturnsWait.current = _ReturnsWait(seconds)
+    install_application_event_filter(_ReturnsWait.current, QApplication.instance())
+
+
+def returns_count() -> None:
+    """Return counts at once (in a new search)."""
+    if _ReturnsWait.current is not None:
+        _ReturnsWait.current.end()
+
+
+class _SearchField(QLineEdit):
+    """What is typed for the list below it: the arrow keys move the choice there."""
+
+    def __init__(self, results: QTreeWidget) -> None:
+        super().__init__()
+        self._results = results
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            QApplication.sendEvent(self._results, event)
+        elif event.key() in RETURN_KEYS:
+            event.ignore()  # the dialog's
+        else:
+            super().keyPressEvent(event)
+
+
+class _Results(QTreeWidget):
+    """The list of commands: in a narrow window the names keep their room, and
+    the words they were found by are cut first, then their places."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setColumnCount(5)  # the last one is room for the Mac's scroll bar
+        self.setHeaderHidden(True)
+        self.setRootIsDecorated(False)
+        self.setIndentation(0)
+        self.setUniformRowHeights(True)
+        self.setAllColumnsShowFocus(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header = self.header()
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(0)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+
+    def share_the_width(self) -> None:
+        metrics, rows = self.fontMetrics(), [self.topLevelItem(row) for row in range(self.topLevelItemCount())]
+
+        def widest(column: int) -> int:
+            return max(
+                (metrics.horizontalAdvance(row.text(column)) + 16 for row in rows if row.text(column) and not row.isFirstColumnSpanned()),
+                default=0,
+            )
+
+        name, word, place, key = (widest(column) for column in range(4))
+        room = self.viewport().width() - 12 - key
+        place = max(0, min(place, room - min(name, room * 2 // 3)))
+        word = max(0, min(word, room - place - min(name, room * 5 // 8)))
+        for column, width in enumerate((word, place, key, 12), 1):
+            self.header().resizeSection(column, width)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.share_the_width()
+
+
 class CommandPaletteDialog(QDialog):
+    """Search Commands (⌘K): what the user wants to do, in their words, gives
+    the commands for it (command_search). The last row looks the words up in
+    the manual.
+
+    The first command that fits is chosen, so that Return runs it, unless the
+    words had to be read another way or it would change the data at once: then
+    Return chooses it, and a second Return runs it. Return counts when it is
+    let go, so a long one is one."""
+
+    HINT = "Return runs the chosen command. Pin keeps it in Favorites."
+    MANUAL = "manual:"  # chosen_command: the words to look up in the manual
+    COMMAND, WORD, PLACE, KEY = range(4)  # the columns
+
     command_triggered = pyqtSignal(str)
     favorite_toggled = pyqtSignal(str, bool)
 
@@ -624,9 +769,14 @@ class CommandPaletteDialog(QDialog):
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Command palette")
-        self.resize(540, 460)
+        returns_count()
+        self.setWindowTitle("Search commands")
+        self.resize(720, 480)
+        self._list = list(commands)
         self._commands = {command.command_id: command for command in commands}
+        self._entries = [
+            command.search or command_search.Entry((command.label,), command.place or command.category) for command in commands
+        ]
         # Judged now, before the palette takes the keyboard focus: Data
         # Browser commands depend on where the user was.
         self._enabled = {
@@ -634,23 +784,24 @@ class CommandPaletteDialog(QDialog):
         }
         self.chosen_command: str | None = None
         self._favorites = set(favorites)
-        self._recent = list(recent)
+        self._recent = {command_id: index for index, command_id in enumerate(recent)}
+        self._note = ""
 
         layout = QVBoxLayout(self)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Type an operation or command...")
-        self.results = QListWidget()
-        self.hint = QLabel(
-            "Enter runs the selected command. Pin keeps it in Favorites."
-        )
+        self.results = _Results()
+        self._return_down = False
+        self.search = _SearchField(self.results)
+        self.search.setPlaceholderText("What do you want to do? flat field, align, crop, export figure…")
+        self.hint = wrap_without_widening(plain_label(self.HINT))
         set_label_role(self.hint, "hint")
         button_row = QHBoxLayout()
         self.btn_pin = QPushButton("Pin")
         self.btn_run = QPushButton("Run")
-        # Enter runs, wherever the keys are (in the list it pinned: Pin was
-        # the first button, and so the one Enter pressed).
+        # Return runs, wherever the keys are (keyReleaseEvent; in the list it
+        # pinned: Pin was the first button, and so the one Enter pressed).
         self.btn_pin.setAutoDefault(False)
         self.btn_run.setDefault(True)
+        self.btn_run.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         button_row.addWidget(self.btn_pin)
         button_row.addStretch()
         button_row.addWidget(self.btn_run)
@@ -659,8 +810,8 @@ class CommandPaletteDialog(QDialog):
         layout.addWidget(self.hint)
         layout.addLayout(button_row)
 
-        self.search.textChanged.connect(self._refill)
-        self.results.itemDoubleClicked.connect(lambda *_: self._run())
+        self.search.textChanged.connect(lambda _text: self._refill())
+        self.results.itemDoubleClicked.connect(lambda item, _column: None if item.isDisabled() else self._run())
         self.results.currentItemChanged.connect(self._update_buttons)
         self.btn_run.clicked.connect(self._run)
         self.btn_pin.clicked.connect(self._toggle_pin)
@@ -668,67 +819,139 @@ class CommandPaletteDialog(QDialog):
         self._refill()
         self.search.setFocus()
 
-    def _ordered_commands(self) -> list[UserCommand]:
-        recent_rank = {
-            command_id: index for index, command_id in enumerate(self._recent)
-        }
-        return sorted(
-            self._commands.values(),
-            key=lambda command: (
-                0 if command.command_id in self._favorites else 1,
-                recent_rank.get(command.command_id, 10_000),
-                command.category.casefold(),
-                command.label.casefold(),
-            ),
+    def keyPressEvent(self, event) -> None:
+        if event.key() in RETURN_KEYS:
+            event.accept()  # (else QDialog presses the default button)
+            self._return_down = True
+        else:
+            super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:
+        if event.key() in RETURN_KEYS and not event.isAutoRepeat():
+            event.accept()
+            if self._return_down:  # (not that of a menu entry that opened this window)
+                self._return_down = False
+                self._run()
+        else:
+            super().keyReleaseEvent(event)
+
+    def _in_order(self, found: command_search.Found) -> tuple:
+        """What fits best first. Alike, those for the window in front, then
+        favorites and recent ones, those with a key (they are used most), and
+        else as in the menus. What changes the data at once comes last, unless
+        its name was typed."""
+        command = self._list[found.index]
+        used = command.command_id not in self._favorites, self._recent.get(command.command_id, len(self._recent))
+        if not self.search.text().strip():
+            return *used, found.index
+        return (
+            command.at_once and found.rank > 1, found.rank > 0, found.group, not command.near, found.rank, found.more, *used, not command.key, found.index
         )
 
-    def _refill(self) -> None:
-        query = self.search.text().strip().casefold()
+    def _refill(self, choose: str | None = None) -> None:
+        """The commands for what is typed; ``choose``: the one chosen before
+        (Pin), else see the class."""
+        query = self.search.text().strip()
+        answer = command_search.find(query, self._entries)
         self.results.clear()
-        for command in self._ordered_commands():
-            haystack = f"{command.label} {command.category}".casefold()
-            if query and query not in haystack:
-                continue
-            prefix = "★ " if command.command_id in self._favorites else ""
-            item = QListWidgetItem(
-                f"{prefix}{command.label}    [{command.category}]"
-            )
-            item.setData(Qt.ItemDataRole.UserRole, command.command_id)
-            enabled = self._enabled.get(command.command_id, False)
-            item.setFlags(
-                item.flags()
-                if enabled
-                else item.flags() & ~Qt.ItemFlag.ItemIsEnabled
-            )
-            if not enabled:
-                item.setToolTip("This command is unavailable in the current context.")
-            self.results.addItem(item)
-        # At the first one that applies: a greyed row above it was the current
-        # one, and Enter did nothing.
-        rows = range(self.results.count())
-        self.results.setCurrentRow(
-            next((row for row in rows if self.results.item(row).flags() & Qt.ItemFlag.ItemIsEnabled), 0 if rows else -1)
-        )
+        color = self.results.palette().color(QPalette.ColorGroup.Active, QPalette.ColorRole.Text)
+        color.setAlphaF(color.alphaF() * 0.6)
+        metrics = self.results.fontMetrics()
+        height = QSize(0, metrics.height() + 8)
+        items, fitted = [], sorted(answer.fitting, key=self._in_order)
+        for one in fitted:
+            command = self._list[one.index]
+            star = "★ " if command.command_id in self._favorites else ""
+            word = metrics.elidedText(one.word, Qt.TextElideMode.ElideRight, metrics.averageCharWidth() * 28)
+            item = QTreeWidgetItem([f"{star}{command.label}", word, command.place, command.key])
+            item.setData(self.COMMAND, Qt.ItemDataRole.UserRole, command.command_id)
+            item.setToolTip(self.COMMAND, command.label)
+            if not self._enabled[command.command_id]:
+                item.setDisabled(True)
+                item.setToolTip(self.COMMAND, self._waits_for(one))
+            items.append(item)
+        fitting = list(items)
+        if query:
+            item = QTreeWidgetItem([f"Search the manual for “{answer.words}”", "", "Help", ""])
+            item.setData(self.COMMAND, Qt.ItemDataRole.UserRole, f"{self.MANUAL}{answer.words}")
+            item.setToolTip(self.COMMAND, "Opens athina's online manual")
+            items.append(item)
+        for item in items:
+            item.setSizeHint(self.COMMAND, height)
+            for column in (self.WORD, self.PLACE, self.KEY):
+                item.setTextAlignment(column, int(Qt.AlignmentFlag.AlignVCenter | (
+                    Qt.AlignmentFlag.AlignLeft if column == self.WORD else Qt.AlignmentFlag.AlignRight
+                )))
+                if not item.isDisabled():
+                    item.setForeground(column, color)
+        self.results.addTopLevelItems(items)
+        for item in items:  # sentences: over the whole width
+            item.setFirstColumnSpanned(self._id(item).startswith(("tip:", self.MANUAL)))
+        self.results.share_the_width()
+        self._first = next((item for item in fitting if not item.isDisabled()), None)
+        self._note = answer.note
+        chosen = next((item for item in fitting if choose is not None and self._id(item) == choose), None)
+        if chosen is None and self._first is None:
+            if fitting:
+                self._note = self._waits_for(fitted[0])
+            else:
+                chosen = next(iter(items), None)  # only the manual
+        elif chosen is None and answer.sure:
+            best, first = fitted[0], next(one for one in fitted if self._enabled[self._list[one.index].command_id])
+            alone = sum(self._enabled[self._list[one.index].command_id] for one in fitted) == 1
+            if first.group > best.group:  # what is meant is greyed out
+                self._note = self._waits_for(best)
+            elif (
+                not self._list[first.index].at_once
+                and (first.named or not self._list[first.index].by_name)
+                and first.rank <= (6 if alone else answer.trusted)
+            ):
+                chosen = self._first
+        self.results.setCurrentItem(chosen)
+        self.results.scrollToItem(chosen) if chosen is not None else self.results.scrollToTop()
         self._update_buttons()
+
+    def _waits_for(self, found: command_search.Found) -> str:
+        """Why a command is greyed out."""
+        command = self._list[found.index]
+        if command.needs:
+            return f"{command.label} needs {command.needs}."
+        return f"{command.label} does not apply now."
+
+    def _id(self, item: QTreeWidgetItem) -> str:
+        return str(item.data(self.COMMAND, Qt.ItemDataRole.UserRole))
 
     def _selected_id(self) -> str | None:
         item = self.results.currentItem()
-        if item is None or not bool(item.flags() & Qt.ItemFlag.ItemIsEnabled):
-            return None
-        return str(item.data(Qt.ItemDataRole.UserRole))
+        return None if item is None or item.isDisabled() else self._id(item)
 
     def _update_buttons(self, *_args) -> None:
         command_id = self._selected_id()
-        self.btn_run.setEnabled(command_id is not None)
-        self.btn_pin.setEnabled(command_id is not None)
+        self.btn_run.setEnabled(command_id is not None or self._first is not None)
+        self.btn_pin.setEnabled(command_id in self._commands)
         self.btn_pin.setText(
             "Unpin" if command_id in self._favorites else "Pin"
         )
+        command = self._commands.get(command_id) if command_id is not None else None
+        if command is not None and command.at_once:
+            note = f"{command.label} changes the data at once. Return runs it."
+        elif command_id is not None and command_id.startswith(("tip:", self.MANUAL)):
+            note = "Return opens this in the online manual."
+        elif command is not None or self._first is None:
+            note = self._note or self.HINT
+        else:
+            at_once = self._commands[self._id(self._first)].at_once and not self._note
+            note = f"{self._note or (self._first.text(self.COMMAND) + ' changes the data at once.' if at_once else '')} Return chooses the first that applies."
+        self.hint.setText(note.strip())
 
     def _run(self) -> None:
+        if self.chosen_command is not None:
+            return
         command_id = self._selected_id()
-        if command_id is None or self.chosen_command is not None:
-            return  # (Enter in the search field also presses Run)
+        if command_id is None:
+            if self._first is not None:  # and now a second Return runs it
+                self.results.setCurrentItem(self._first)
+            return
         # The window runs it after the palette closes (see chosen_command).
         self.chosen_command = command_id
         self.command_triggered.emit(command_id)
@@ -736,7 +959,7 @@ class CommandPaletteDialog(QDialog):
 
     def _toggle_pin(self) -> None:
         command_id = self._selected_id()
-        if command_id is None:
+        if command_id not in self._commands:
             return
         pinned = command_id not in self._favorites
         if pinned:
@@ -744,7 +967,7 @@ class CommandPaletteDialog(QDialog):
         else:
             self._favorites.discard(command_id)
         self.favorite_toggled.emit(command_id, pinned)
-        self._refill()
+        self._refill(choose=command_id)  # (Return ran another one)
 
 
 class ShortcutEditorDialog(QDialog):
