@@ -65,6 +65,8 @@ class EdgeSteps:
     # The levels of the data at the pre- and post-edge points (set from the
     # data by :func:`update_levels`).
     levels: tuple[float, float] | None = None
+    # A point was typed or dragged: they stay when the fit range changes.
+    by_hand: bool = False
 
     def names(self) -> tuple[str, ...]:
         names = EDGE_SETS.get(self.edge_set, EDGE_SETS["l23"])["names"]
@@ -432,19 +434,27 @@ def _line_heights(xs, smooth, first: float, splitting: float) -> tuple[float, fl
     return height(first), height(first + splitting)
 
 
+def _rises(xs, smooth) -> np.ndarray:
+    """How far the spectrum has risen at each energy: above its lowest
+    point in the 6 eV before it. A sloping background counts little."""
+    starts = np.searchsorted(xs, xs - 6.0)
+    return np.array([smooth[i] - np.min(smooth[start : i + 1]) for i, start in enumerate(starts)])
+
+
 def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
     """The edges of a spectrum on a photon-energy axis (eV): L₃ and L₂ (or
     M₅ and M₄) of an element of :data:`GUESS_ELEMENTS` whose two edges lie
-    in the range (± ``tolerance``), the one nearest the strongest white
-    line when there are several (not one of :data:`FIRST_LINE_AT_MOST`
-    when the first white line is the stronger by more); else one edge (a K
-    edge, such as O K)."""
+    in the range (± ``tolerance``) and where the spectrum rises at one of
+    them, the one nearest the strongest white line when there are several
+    (not one of :data:`FIRST_LINE_AT_MOST` when the first white line is the
+    stronger by more); else one edge (a K edge, such as O K)."""
     xs, ys = _sorted(x, y)
     if xs.size < 3:
         return EdgeGuess("k")
     smooth = _smooth(ys)
     peak = float(xs[int(np.argmax(smooth))])
     low, high = float(xs[0]) - tolerance, float(xs[-1]) + tolerance
+    rises = _rises(xs, smooth)
     best = None
     for edge_set, symbols in GUESS_ELEMENTS.items():
         for symbol in symbols:
@@ -453,6 +463,12 @@ def guess_edges(x, y, *, tolerance: float = 3.0) -> EdgeGuess:
                 continue
             first, splitting = lines
             if first < low or first + splitting > high:
+                continue
+            # Up to 8 eV above: an oxide's white line lies up to some 7 eV
+            # above the metal's level. (Without a line there: O K from 510 eV
+            # on was taken for V, and F K up to 720 eV for Fe.)
+            near = [(xs >= edge - 3.0) & (xs <= edge + 8.0) for edge in (first, first + splitting)]
+            if np.max(rises, where=near[0] | near[1], initial=0.0) < 0.2 * np.max(rises):
                 continue
             most = FIRST_LINE_AT_MOST.get(symbol)
             if most is not None:
@@ -529,6 +545,7 @@ def to_record(steps: EdgeSteps) -> dict:
         "shape": steps.shape,
         "average": float(steps.average),
         "levels": None if steps.levels is None else [float(v) for v in steps.levels],
+        **({"by_hand": True} if steps.by_hand else {}),
     }
 
 
@@ -556,6 +573,7 @@ def from_record(record) -> EdgeSteps | None:
                 if isinstance(levels, (list, tuple)) and len(levels) == 2
                 else None
             ),
+            by_hand=bool(record.get("by_hand", False)),
         )
     except (KeyError, TypeError, ValueError):
         return None

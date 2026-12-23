@@ -604,8 +604,12 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
             status = "converged" if details.get("converged") else "not converged"
             return f"{method}: {status} after {details.get('iterations')} iterations."
         if details.get("method") == "tougaard":
-            direction = "higher x / KE" if details.get("integrate_to_high_x") else "lower x / KE"
-            return f"{method}: B={details.get('scale'):.6g}, integrating to {direction}."
+            # (On binding energies it read "lower x / KE".)
+            direction = "higher x" if details.get("integrate_to_high_x") else "lower x"
+            return (
+                f"{method}: B={details.get('scale'):.6g}, integrating to {direction} "
+                "(higher kinetic energies)."
+            )
         return f"{method}: straight line through selected edge intensities."
 
     def _for_the_new_values(self) -> str:

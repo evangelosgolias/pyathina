@@ -25,6 +25,11 @@ class SetsMixin:
     def _init_sets(self) -> None:
         self.one_d_operations.set_member_requested.connect(self._show_set_member)
         self.one_d_operations.set_operation_requested.connect(self.apply_operation_to_set)
+        # Chosen, a set went to its first spectrum, and opened its window,
+        # though the profile the operations act on is one of the set.
+        self.one_d_operations.set_bar.preferred_member = lambda: getattr(
+            self._one_d_operations_target, "item_id", None
+        )
 
     def _spectrum_sets(self) -> list[SpectrumSet]:
         return find_sets(self.experiment)

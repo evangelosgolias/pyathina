@@ -978,17 +978,24 @@ def initialize_edge_steps(
 ) -> None:
     """The points of the edge-steps background: kept (their levels taken
     from the data) while they lie in the fit range, else found in it (the
-    edges on the inflection points). ``edge_set`` finds them again for that
-    set ("l23", "m45" or "k"). The first time, without ``edge_set``, the
-    edges are guessed from the energy range (:func:`xas_edges.guess_edges`:
-    two white lines of an element there, else one edge). ValueError when
-    nothing can be found. ``ev_per_unit``: eV in one unit of ``x`` (1000 in
-    keV), as the edges of the guess are in eV."""
+    edges on the inflection points); those put by hand are kept while one
+    of their edges lies in it (the levels are those of all the data, inside
+    the range or not). ``edge_set`` finds them again for that set ("l23",
+    "m45" or "k"). Without it the edges are guessed the first time, and when
+    none of them lies in the range, from the energies there
+    (:func:`xas_edges.guess_edges`: two white lines of an element, else one
+    edge). ValueError when nothing can be found. ``ev_per_unit``: eV in one
+    unit of ``x`` (1000 in keV), as the edges of the guess are in eV."""
     xs, ys = in_range(model, x, y)
     current = model.edge_steps
+    guessing = edge_set is None
     if edge_set is None and current is not None and xs.size:
         points = current.points()
-        if float(xs.min()) <= points[0] and points[-1] <= float(xs.max()):
+        low, high = float(xs.min()), float(xs.max())
+        guessing = not any(low <= edge <= high for edge in points[1:-1])
+        if current.by_hand and not guessing:
+            low, high = float(np.nanmin(x)), float(np.nanmax(x))
+        if low <= points[0] and points[-1] <= high:
             xe.update_levels(current, x, y)
             return
     chosen = edge_set or (current.edge_set if current is not None else "l23")
@@ -997,7 +1004,6 @@ def initialize_edge_steps(
         options = {"shape": current.shape}
         if edge_set is None or edge_set == current.edge_set:
             options.update(width=current.width, average=current.average)
-    guessing = edge_set is None and current is None
     splitting = None
     per_unit = float(ev_per_unit) if ev_per_unit else 1.0
     if guessing:
@@ -1008,6 +1014,8 @@ def initialize_edge_steps(
         guess = xe.guess_edges(xs * per_unit, ys)
         if guess.edge_set == chosen and guess.splitting is not None:
             splitting = guess.splitting / per_unit
+    if current is not None and chosen == current.edge_set:
+        options["ratio"] = current.ratio  # typed, as the width: it went back to 2 : 1
     try:
         found = xe.find_edge_points(xs, ys, edge_set=chosen, splitting=splitting, **options)
     except ValueError:

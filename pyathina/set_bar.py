@@ -103,8 +103,9 @@ class SetBar(QFrame):
         # While the tool runs on the set: sets given meanwhile wait for its end.
         self._busy = False
         self._waiting: list[SpectrumSet] | None = None
-        # The dataset the tool shows: a set that has it starts there.
-        self.preferred_member: str | None = None
+        # The dataset the tool shows, or what tells it: a set that has it
+        # starts there.
+        self.preferred_member: str | Callable[[], str | None] | None = None
 
         label = QLabel("Set")
         self.cmb_set = QComboBox()
@@ -279,7 +280,8 @@ class SetBar(QFrame):
             self._update()
             self.set_changed.emit(None)
             return
-        start = chosen.index(self.preferred_member)
+        shown = self.preferred_member
+        start = chosen.index(shown() if callable(shown) else shown)
         self._index = start if start >= 0 else 0
         self._update()
         self.set_changed.emit(chosen)

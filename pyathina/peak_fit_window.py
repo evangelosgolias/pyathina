@@ -396,6 +396,13 @@ class ComponentCard(QFrame):
         self.component.name = text
         self.edited.emit(self.component.uid, "name")
 
+    def take_names(self) -> None:
+        """Take what was typed into the name boxes, without Return too."""
+        if self.edit_name.isModified():
+            self._name_changed()
+        if self.edit_partner.isModified():
+            self._partner_changed()
+
     def _partner_changed(self) -> None:
         text = self.edit_partner.text().strip()
         if self._loading or text == self.component.partner:
@@ -695,7 +702,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self.btn_components.toggled.connect(self._components_toggled)
         self.btn_residuals.toggled.connect(self._residuals_toggled)
         self.btn_quantify.clicked.connect(self.quantify_requested)
-        self.btn_calibrate.clicked.connect(lambda: self.calibrate_requested.emit(self))
+        self.btn_calibrate.clicked.connect(self._calibrate_clicked)
         self.btn_fit_maps.clicked.connect(lambda: self.fit_maps_requested.emit(self))
         self.btn_copy_table.clicked.connect(self.copy_table)
         self.btn_export.clicked.connect(self._export_clicked)
@@ -1127,6 +1134,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self.plot.autoRange()
         self.fit_changed.emit()
 
+    def _calibrate_clicked(self) -> None:
+        self._take_names()  # the dialog offers the lines, and their references, by name
+        self.calibrate_requested.emit(self)
+
     def fermi_edge(self) -> ec.FermiEdge:
         """The Fermi edge of the data in the fit range (binding or kinetic
         energy); ValueError when it cannot be fitted."""
@@ -1144,6 +1155,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         normalized, in the unit the spectrum was measured in."""
         if self.result is None or not self.model.components:
             return None
+        self._take_names()
         model = self.model.copy()
         model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if self._normalization is not None:
@@ -1335,9 +1347,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             x, y, pre=self._norm_regions["pre"], post=self._norm_regions["post"]
         )
 
-    def _apply_normalization(self, on: bool) -> None:
+    def _apply_normalization(self, on: bool, *, keep_fixed: bool = False) -> None:
         """Normalize (or not) and scale the components' heights along, so
-        the model stays on the data."""
+        the model stays on the data; ``keep_fixed``: the background's fixed
+        values stay as they are (normalized as before)."""
         # Heights in the units shown: × the old edge step (the data as
         # measured) ÷ the new one, with its sign (a falling edge flips).
         old = self._normalization
@@ -1353,7 +1366,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         scale = old_step / new_step if new_step and np.isfinite(new_step) else 1.0
         for component in self.model.components:
             component.height.value *= scale
-        self._initialize_background()
+        self._initialize_background(keep_fixed=keep_fixed)
         self._fitted = False
         self._clear_errors()
         self._sync_model_widgets()
@@ -1375,7 +1388,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             "post": tuple(sorted(self.post_region.getRegion())),
         }
         if self._normalization is not None:
-            self._apply_normalization(True)
+            self._apply_normalization(True, keep_fixed=True)
 
     def _update_normalization_widgets(self) -> None:
         on = self._normalization is not None
@@ -1478,10 +1491,12 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         high = float(self._x[-1]) if index == len(points) - 1 else points[index + 1] - gap
         value = float(min(max(float(value), low), high))
         if value == points[index]:
+            self._schedule_refresh()  # its handle and its box go back to it
             return
         points[index] = value
         steps.pre, steps.post = points[0], points[-1]
         steps.edges = tuple(points[1:-1])
+        steps.by_hand = True
         if index in (0, len(points) - 1):
             self._renormalize_by_points()
         self._model_edited()
@@ -1740,7 +1755,31 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             for card in self.cards.values():
                 if card.component.uid != uid:
                     card.refresh()
+        if what == "name" and self._fitted and self.result is not None:
+            self._renamed_in_fit()
+            return
         self._model_edited()
+
+    def _renamed_in_fit(self) -> None:
+        """A component of the fit shown has another name: the fit keeps its
+        errors and statistics, and Quantify and the results of the set, which
+        go by the names, follow."""
+        result = self.result
+        self.result = replace(
+            result,
+            model=self.model.copy(),
+            evaluation=pf.evaluate(self.model, result.x, result.data_background),
+        )
+        self._schedule_refresh()
+        self._keep_member_fit()
+        self.fit_changed.emit()
+
+    def _take_names(self) -> None:
+        """Take the names still being typed in the cards: a click on a button
+        of the toolbar leaves the cursor in their box, so the fit was saved
+        under the name before, and Run fit put that back."""
+        for card in list(self.cards.values()):
+            card.take_names()
 
     # ----------------------------------------------------------- templates
     def _fill_templates_menu(self) -> None:
@@ -1852,6 +1891,12 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         state.model.background = template.background
         for key in ("offset", "slope", "shirley"):
             setattr(state.model, key, getattr(template, key))
+        if template.background == "linear":
+            # Its offset is the line's height at the low end of the spectrum
+            # it was made on: the same line, from the low end of this one.
+            moved = pf._x_left(state.model, self._x) - pf._x_left(template, self._x)
+            if abs(moved) > 1e-9 * float(np.ptp(self._x)):  # (else rounding, of keV for eV)
+                state.model.offset.value += float(template.slope.value) * moved
         if template.edge_steps is not None:
             state.model.edge_steps = template.edge_steps
         # Only for an axis whose name does not say its kind: athina until
@@ -1937,6 +1982,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         return f"{self.fit_id}:{self.dataset_id or ''}"
 
     def run_fit(self) -> pf.FitResult | None:
+        self._take_names()
         self.model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if not self.model.components and self.model.background in ("none",):
             self.lbl_stats.setText("Add a component first.")
@@ -2011,6 +2057,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         x, y = x[keep][order], y[keep][order]
         if x.size < 4:
             raise ValueError(f"{spectrum.name}: the spectrum needs at least four points to fit.")
+        self._take_names()
         self._leave_member()
         stored = self._kept(spectrum.item_id)
         fit = stored.result if stored is not None else None
@@ -2045,6 +2092,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self.dataset_note = ""
         self._dataset_base = self._dataset_axis_now()  # its axis as it is now
         self.member_id = str(spectrum.item_id)
+        self.set_bar.preferred_member = self.member_id  # another set with it starts there
         self._restore(state)
         self.watch_dataset(spectrum.changed)
         if stored is not None and stored.outdated():
@@ -2110,6 +2158,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         spectrum_set = self.set_bar.current_set()
         if spectrum_set is None or self.spectrum_source is None:
             return 0
+        self._take_names()
         start = self.model.copy()
         start.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if not start.components and start.background in ("none",):
@@ -2433,6 +2482,9 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         evaluation = getattr(self, "_evaluation", None)
         if component is None or evaluation is None or evaluation.x.size < 2:
             return
+        if component.position.fixed and component.height.fixed:
+            self._schedule_refresh()  # back where it was: the fit stays
+            return
         if not self._handle_drag_saved:
             self._snapshot()
             self._handle_drag_saved = True
@@ -2561,6 +2613,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
 
     def _finish_refresh(self) -> None:
         """Draw a change made just before now: it is copied and exported."""
+        self._take_names()
         if self._refresh_timer.isActive():
             self.refresh()
 
@@ -2616,6 +2669,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if not self.model.components:
             self.lbl_stats.setText("Nothing to save: add components and run the fit.")
             return
+        self._finish_refresh()
         if self.result is None or not self._fitted:
             result = self.run_fit()
             if result is None:

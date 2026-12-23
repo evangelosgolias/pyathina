@@ -129,12 +129,15 @@ the XMCD sum rules (:doc:`how_to_sum_rules`).
    level of the data at the pre- and post-edge points (the mean within ±
    **Average**); the edge points are the centres of the steps, best on the
    inflection points of the rises: **Find inflection points** puts them
-   there. Drag the points on the graph or type them. The steps stay fixed
-   in the fit: the peaks are fitted on them.
+   there. Drag the points on the graph or type them: points put by hand
+   stay when the fit range changes, the pre- and post-edge points also
+   outside it. The steps stay fixed in the fit: the peaks are fitted on
+   them.
 ``Edges``
    **L₃, L₂ (2 : 1)**, **M₅, M₄ (3 : 2)** or **One edge (K)**, guessed from
-   the energy range; **Step**, **Width** and the height ratio shape the
-   steps.
+   the energies at which the spectrum rises (N K lies on the edges of Sc and
+   is taken for them: choose **One edge (K)**); **Step**, **Width** and the
+   height ratio shape the steps.
 ``Normalize: edge step = 1``
    With edge steps: 0 at the pre-edge point and 1 at the post-edge point, so
    spectra from different areas compare. With another background: a line

@@ -130,7 +130,6 @@ def interpolate_baseline(
     degree: int = 3,
 ) -> np.ndarray:
     """Return a baseline evaluated at ``x`` from anchor ``nodes``."""
-    from scipy.interpolate import PchipInterpolator
     x_values = np.asarray(x, dtype=np.float64)
     node_array = _unique_sorted_nodes(nodes)
     if node_array.shape[0] == 0:
@@ -154,8 +153,19 @@ def interpolate_baseline(
             left=node_y[0],
             right=node_y[-1],
         ).astype(np.float64)
-    interpolator = PchipInterpolator(node_x, node_y, extrapolate=True)
-    return np.asarray(interpolator(x_values), dtype=np.float64)
+    return _spline_through(node_x, node_y, x_values)
+
+
+def _spline_through(node_x, node_y, x_values) -> np.ndarray:
+    """The spline (PCHIP) through the nodes at ``x_values``. Beyond the
+    outermost nodes it goes on straight, with its slope there: the cubic of
+    the last two nodes, followed on, was thousands off at the ends of a
+    noisy flat curve where those two lay close together."""
+    from scipy.interpolate import PchipInterpolator
+    spline = PchipInterpolator(node_x, node_y)
+    inside = np.clip(x_values, node_x[0], node_x[-1])
+    values = spline(inside) + spline.derivative()(inside) * (x_values - inside)
+    return np.asarray(values, dtype=np.float64)
 
 
 def automatic_baseline_nodes(
@@ -481,8 +491,10 @@ def _fit_model_baseline(
         return np.polyval(coeffs, t_all), {"coefficients": coeffs.tolist()}
     if kind == "poly":
         fit_degree = min(degree, max(0, y_fit.size - 1))
-        coeffs = np.polyfit(t_fit, y_fit, fit_degree)
-        return np.polyval(coeffs, t_all), {"coefficients": coeffs.tolist()}
+        # (np.polyfit on t from 0 to 1 is no least-squares fit any more above
+        # order 17 or so: another curve than Chebyshev's of the same order.)
+        polynomial = _polynomial(t_fit, y_fit, fit_degree)
+        return polynomial(t_all), {"coefficients": _coefficients(polynomial).tolist()}
     if kind == "spline":
         if y_fit.size < 4:
             return _fit_model_baseline(x, y, kind="line", mask=mask)
@@ -563,7 +575,6 @@ def hull_baseline(
     spline: bool = False,
     mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    from scipy.interpolate import PchipInterpolator
     x_values = np.asarray(x, dtype=np.float64)
     y_values = np.asarray(y, dtype=np.float64)
     fit_mask = np.isfinite(x_values) & np.isfinite(y_values)
@@ -588,7 +599,7 @@ def hull_baseline(
     if hull_x.size < 2:
         raise ValueError("Hull baseline needs at least two hull vertices.")
     if spline and hull_x.size >= 3:
-        baseline = PchipInterpolator(hull_x, ys[indices], extrapolate=True)(x_values)
+        baseline = _spline_through(hull_x, ys[indices], x_values)
     else:
         baseline = np.interp(
             x_values,
@@ -740,6 +751,10 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         self._nodes = np.empty((0, 2), dtype=np.float64)
         self._added_nodes: list[tuple[float, float]] = []  # by clicks, the last at the end
         self._nodes_by_hand = False  # dragged, added or removed since they were placed
+        # Of the Nodes and the Manual tab: their nodes, and whether by hand.
+        self._tab_nodes: dict[str, tuple[np.ndarray, bool]] = {}
+        self._tab_shown = "nodes"
+        self._nodes_mask = np.zeros(self._x.shape, dtype=bool)  # the points they were placed on
         self._node_items: list[pg.TargetItem] = []
         self._mask_regions: list[pg.LinearRegionItem] = []
         # Of each region: its edges where the view has them, and their x.
@@ -1313,6 +1328,22 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
 
     def _mode_tab_changed(self, _index: int) -> None:
         self._update_control_states()
+        # Nodes and Manual keep nodes of their own: a look at another tab took
+        # those put by hand. The vertices of an Auto hull go to Nodes, in
+        # place of automatic nodes.
+        left, self._tab_shown = self._tab_shown, self._current_mode()
+        if left in {"nodes", "manual"}:
+            self._tab_nodes[left] = self._nodes.copy(), self._nodes_by_hand
+        hull = left == "auto" and "nodes" in self._fit_details
+        nodes, by_hand = self._tab_nodes.get(self._tab_shown, (self._nodes, self._nodes_by_hand))
+        if self._tab_shown == "manual" or by_hand or not hull:
+            self._nodes, self._nodes_by_hand = nodes, by_hand
+            if (
+                self._tab_shown == "nodes" and not by_hand
+                and not np.array_equal(self._nodes_mask, self._fit_mask())
+            ):
+                self._auto_nodes()  # the range or a mask was changed meanwhile
+                return
         if (
             self._current_mode() == "manual"
             and self._nodes.shape[0] != self._manual_node_count()
@@ -1323,9 +1354,13 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         self._refresh_baseline(rebuild_nodes=self._node_items_should_be_visible())
 
     def _subrange_moved(self, *_args) -> None:
-        # As a mask that moves: Subtract saved the fit of the range before.
+        # As a mask that moves: Subtract saved the fit of the range before,
+        # and the automatic nodes stayed where that range had them.
         self._clear_manual_fit()
-        self._schedule_baseline_refresh()
+        if self._current_mode() == "nodes" and not self._nodes_by_hand:
+            self._auto_nodes()
+        else:
+            self._schedule_baseline_refresh()
 
     def _fit_context_changed(self, *_args) -> None:
         # In every mode: a fit made before is shown again on the Manual tab.
@@ -1356,6 +1391,7 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
                 )
         self._nodes = nodes
         self._nodes_by_hand = False
+        self._nodes_mask = self._fit_mask()
         self._refresh_baseline(rebuild_nodes=True)
 
     def _manual_node_count(self) -> int:
