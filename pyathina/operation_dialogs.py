@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.experiment import ExperimentItem
-from pyathina.image_operations import angle_period, is_angle_map, is_xmld_k2_map, period_text
+from pyathina.image_operations import angle_period, interpolation_for, is_angle_map, is_xmld_k2_map, period_text
 from pyathina.formatting import compact_number, plain_number
 from pyathina.models import ImageStack
 from pyathina.plain_text import plain_label
@@ -419,14 +419,20 @@ class ResamplingDialog(QDialog):
             self.cmb_method.findData(Preferences.load().interpolation)
         )
         form.addRow("Interpolation", self.cmb_method)
-        if is_angle_map(stack):
-            # Interpolated angles are wrong across the wrap.
+        if interpolation_for(stack) == "nearest":
+            # Interpolated angles are wrong across the wrap, and between the
+            # numbers of two domains lies that of a third.
+            angles = is_angle_map(stack)
             self.cmb_method.setCurrentIndex(self.cmb_method.findData("nearest"))
             self.cmb_method.setEnabled(False)
-            self.cmb_method.setToolTip("A map of angles takes the nearest pixel")
+            self.cmb_method.setToolTip(f"A map of {'angles' if angles else 'numbers'} takes the nearest pixel")
             self.lbl_angles = QLabel(
                 "A map of angles: values from the nearest pixel,\n"
                 "as interpolated angles are wrong across the wrap."
+                if angles else
+                "A map of numbered particles, domains or classes:\n"
+                "values from the nearest pixel, as there is nothing\n"
+                "between two numbers."
             )
             set_label_role(self.lbl_angles, "hint")
             form.addRow(self.lbl_angles)

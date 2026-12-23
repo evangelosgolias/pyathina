@@ -236,6 +236,10 @@ class ParticleAnalysisWindowTests(unittest.TestCase):
         )
         window = ParticleAnalysisWindow("sizes", stack)
         self.addCleanup(window.close)
+        # Discs of pixels are ovals twice as high as wide on the image here:
+        # the separation would cut the largest.
+        window.chk_watershed.setChecked(False)
+        window.update_analysis()
         area, perimeter = PARTICLE_COLUMNS.index("area_px"), PARTICLE_COLUMNS.index("perimeter")
 
         def column(index):

@@ -748,11 +748,37 @@ def period_text(stack: ImageStack) -> str:
     return f"{period / np.pi:g}π rad".replace("1π", "π")
 
 
+# The records of the maps whose pixels hold the number of something: of a
+# particle (Particle analysis), a kind of domain or a domain (Segment), an
+# overlap class (RGB composite).
+NUMBERED_MAP_KEYS = ("pyathina_particle_analysis", "DomainSegmentation", "pyathina_overlap_classes")
+
+
+def is_numbered_map(stack: ImageStack) -> bool:
+    """Whether the pixels hold numbers of things, no amounts: a value between
+    those of two neighbours belongs to neither, or to another thing (between
+    0, background, and 2, a positive domain, lies 1, a negative one)."""
+    attrs, values = stack.data_array.attrs, np.asarray(stack.data)
+    if not any(isinstance(attrs.get(key), dict) for key in NUMBERED_MAP_KEYS):
+        return False
+    # (Smoothed since, say, it holds amounts.)
+    return values.dtype.kind in "iu" or bool(np.all(np.isnan(values) | (values == np.rint(values))))
+
+
 def interpolation_for(stack: ImageStack, interpolation: str = "linear") -> str:
     """The interpolation a rotation or resampling of ``stack`` uses: for a
-    map of angles the nearest pixel, so that every value is one of the
-    map's own angles (whatever their period), else ``interpolation``."""
-    return "nearest" if is_angle_map(stack) else str(interpolation)
+    map of angles, or of numbered things, the nearest pixel, so that every
+    value is one of the map's own (whatever the angles' period), else
+    ``interpolation``."""
+    return "nearest" if is_angle_map(stack) or is_numbered_map(stack) else str(interpolation)
+
+
+def nearest_pixels_note(stack: ImageStack) -> str:
+    """Why a rotation or resampling took the nearest pixels, for the status
+    bar: "" when it interpolated."""
+    if is_angle_map(stack):
+        return "a map of angles: nearest pixels"
+    return "a map of numbers: nearest pixels" if is_numbered_map(stack) else ""
 
 
 def circular_block_mean(values: np.ndarray, factors: tuple[int, ...], period: float) -> np.ndarray:

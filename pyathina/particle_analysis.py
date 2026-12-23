@@ -39,6 +39,7 @@ from pyathina.image_operations import select_stack_layers
 from pyathina.models import ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, yen_border
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
+from pyathina.resampling import nearest_fill
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import ExactDoubleSpinBox
@@ -238,20 +239,21 @@ def analyze_particles(
     watershed_enabled: bool = True,
     peak_distance: int = 5,
     watershed_compactness: float = 0.0,
+    one_unit: bool = True,
 ) -> ParticleAnalysisResult:
-    """Segment and measure particles using robust morphology and watershed."""
+    """Segment and measure particles using robust morphology and watershed.
+
+    ``one_unit``: x and y are in the same unit, so that lengths along them
+    compare (not deg against eV)."""
     source = np.asarray(image, dtype=np.float64)
     finite = np.isfinite(source)
-    finite_values = source[finite]
-    if finite_values.size == 0:
+    if not finite.any():
         raise ValueError("The selected image contains no finite values.")
-    fill_value = float(np.median(finite_values))
-    processed = np.nan_to_num(
-        source,
-        nan=fill_value,
-        posinf=fill_value,
-        neginf=fill_value,
-    )
+    # Pixels without a value as their nearest neighbours, as Filter does: with
+    # the image's median there, on a bright side of an uneven image, the
+    # rolling ball sank into the edge that a drift correction left empty, and
+    # the pixels beside it became particles.
+    processed = nearest_fill(source, ~finite)
     sigma = float(gaussian_sigma)
     if sigma < 0.0 or not np.isfinite(sigma):
         raise ValueError("Gaussian sigma must be non-negative.")
@@ -323,8 +325,16 @@ def analyze_particles(
         mask = segmentation.clear_border(mask)
         mask = _clear_empty_border(mask, finite)
 
+    dx = _axis_step(x_coords)
+    dy = _axis_step(y_coords)
     if watershed_enabled and np.any(mask):
-        distance = ndi.distance_transform_edt(mask)
+        # Where the pixels are not square (to 1 %), distances as they are on the
+        # image, in sides of a square pixel of the same area: counted in pixels
+        # a round particle is an oval, and was cut like two that touch.
+        side = np.sqrt(dx * dy)
+        oblong = one_unit and side > 0.0 and abs(dx - dy) > 0.01 * dy
+        sampling = (dy / side, dx / side) if oblong else None
+        distance = ndi.distance_transform_edt(mask, sampling=sampling)
         # The peaks of each particle by itself: looked for in all of them as
         # one, a particle nearer than the peak distance to a larger one, with
         # a gap between the two, got no peak and was lost.
@@ -366,8 +376,6 @@ def analyze_particles(
     labels = np.where(drop[labels], 0, labels)
     labels, _, _ = segmentation.relabel_sequential(labels)
 
-    dx = _axis_step(x_coords)
-    dy = _axis_step(y_coords)
     pixel_area = dx * dy
     # Each pixel's own area, from its edges: on an uneven axis every
     # particle had the mean pixel's (both of 6 × 6 px: 10.1 for 1.8 and 18).
@@ -775,6 +783,7 @@ class ParticleAnalysisWindow(QMainWindow):
                     self.stack.data[self.current_layer],
                     x_coords=self.stack.x_coords,
                     y_coords=self.stack.y_coords,
+                    one_unit=same_unit(self.stack.axis_units("x"), self.stack.axis_units("y")),
                     **self.parameters(),
                 )
             except ValueError as exc:

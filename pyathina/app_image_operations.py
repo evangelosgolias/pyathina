@@ -38,7 +38,7 @@ from pyathina.image_operations import (
     fft_magnitude_stack,
     fov_rotation_from_metadata,
     interpolation_for,
-    is_angle_map,
+    nearest_pixels_note,
     keep_every_layer_marks,
     layer_labels,
     layers_with_values,
@@ -609,10 +609,10 @@ class ImageOperationsMixin:
         # Drawn on the image as it lay (as in app_image_tools.py, Rotate image).
         self._drawing_lost_its_place(item.item_id, result.data_array.attrs)
         self._replace_active_processed_stack(item, display, result)
-        angles = " (a map of angles: each pixel its nearest pixel's angle)" if is_angle_map(item.stack) else ""
+        note = nearest_pixels_note(item.stack)
         self.statusBar().showMessage(
             f"Turned {item.name} {'to the lab' if to_lab else 'by its FoVRot'}: vertical axis "
-            f"flipped, then turned {metadata_rotation:g}° counter-clockwise{angles}."
+            f"flipped, then turned {metadata_rotation:g}° counter-clockwise{f' ({note})' if note else ''}."
         )
 
     def _turn_again(self, item: ExperimentItem, left: tuple[float, bool] | None) -> bool:
@@ -735,7 +735,7 @@ class ImageOperationsMixin:
             "image_resampling",
             function_name="resample_stack",
             interpolation=interpolation_for(item.stack, method),
-            # The method chosen (a map of angles gets nearest pixels):
+            # The method chosen (a map of angles or numbers gets nearest pixels):
             # Repeat Processing repeats it on other datasets.
             requested_interpolation=method,
             source_shape=tuple(
@@ -748,9 +748,9 @@ class ImageOperationsMixin:
             name=f"{item.name}_resampled",
             kind="resampled image",
         )
-        angles = "; a map of angles: nearest pixels" if is_angle_map(item.stack) else ""
+        note = nearest_pixels_note(item.stack)
         self.statusBar().showMessage(
-            f"Resampled {item.name} as {saved.name} ({target_shape}{angles})."
+            f"Resampled {item.name} as {saved.name} ({target_shape}{f'; {note}' if note else ''})."
         )
 
     def _selected_single_reference_item(

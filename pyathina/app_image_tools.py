@@ -20,7 +20,7 @@ from pyathina.colormaps import gradient_colormap
 from pyathina.experiment import ExperimentItem
 from pyathina.fft_filter import FFTFilterWindow
 from pyathina.image_frame import image_frame_record
-from pyathina.image_operations import interpolation_for, rotate_stack, rotated_shape
+from pyathina.image_operations import interpolation_for, nearest_pixels_note, rotate_stack, rotated_shape
 from pyathina.image_rotation import ImageRotationWindow
 from pyathina.models import ImageStack
 from pyathina.particle_analysis import PARTICLE_ANALYSIS_METADATA_KEY, ParticleAnalysisWindow
@@ -511,8 +511,9 @@ class ImageToolsMixin:
         )
         self.display_experiment_item(saved.item_id)
         flip = ", y flipped" if flip_y else ""
+        note = nearest_pixels_note(item.stack)
         self.statusBar().showMessage(
-            f"Saved {item.name} rotated by {angle:g}°{flip} as {saved.name}."
+            f"Saved {item.name} rotated by {angle:g}°{flip} as {saved.name}{f' ({note})' if note else ''}."
         )
 
     def _overwrite_with_rotation(self, item_id: str, angle: float, flip_y: bool) -> None:

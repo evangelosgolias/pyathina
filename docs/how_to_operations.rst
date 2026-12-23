@@ -477,7 +477,9 @@ Processing operations
 ``Resampling``
    Resizes data to a requested shape using interpolation. A map of angles
    takes the nearest pixel's value whatever interpolation is chosen (the
-   dialog shows it): interpolated angles are wrong across the wrap.
+   dialog shows it): interpolated angles are wrong across the wrap. So does a
+   map of numbers, of particles (**Particle analysis**), domains
+   (**Segment**) or overlap classes (**RGB composite**).
 
 ``Normalise by image``
    Divides an image or stack by a selected image reference, which stays
@@ -615,7 +617,8 @@ Processing operations
    image grows to hold the rotated corners, pixels outside the source are
    NaN, and the pixel size and the image centre stay. A map of angles (units
    degrees or radians) takes the nearest pixel's angle instead of an
-   interpolated one, as ``Rotate (meta)`` does. An image whose x and y are in
+   interpolated one, and a map of numbered particles, domains or classes the
+   nearest pixel's number, as ``Rotate (meta)`` does. An image whose x and y are in
    different units (a band map's deg and eV) can only be flipped or turned by
    180°: ``Rotate axes`` exchanges its axes. For 4D data, Save copy
    rotates the chunk shown (or every chunk with **All chunks**); Overwrite
