@@ -28,6 +28,7 @@ from pyathina.analysis import (
     analysis_metadata,
     area_mask,
     get_analysis_metadata,
+    mask_pixel_bounds,
     source_metadata,
     z_profile_data_array,
 )
@@ -64,6 +65,18 @@ def _pixels_in_units(stack: ImageStack, units: dict) -> list | None:
         for axis, coords in (("x", stack.x_coords), ("y", stack.y_coords))
     ]
     return None if any(coords is None for coords in axes) else axes
+
+
+def _still_drawn_there(stack: ImageStack, geometry: dict, units: dict) -> bool:
+    """Whether an area has the pixels on ``stack`` that its record names (or as
+    many of them, but for a rectangle): the stack has the scale it had then."""
+    grid = _pixels_in_units(stack, units)
+    if grid is None:
+        return False
+    mask = area_mask(geometry, *grid)
+    if "pixel" in geometry:
+        return mask_pixel_bounds(mask) == tuple(int(value) for value in geometry["pixel"])
+    return int(np.count_nonzero(mask)) == geometry.get("pixel_count")
 
 
 class SumRulesMixin:
@@ -429,9 +442,11 @@ class SumRulesMixin:
                     "the areas of a set need aligned stacks of one size."
                 )
         units, image = geometry.get("axis_units") or {}, self.experiment.get(area_source_id(area))
-        # Drawn on w2: its own pixels, which are those of w1, whatever scale w1
-        # was given since.
-        grid = None if any(image is other for other in stacks[1:]) else _pixels_in_units(owner.stack, units)
+        grid = _pixels_in_units(owner.stack, units)
+        if any(image is other for other in stacks[1:]) and _still_drawn_there(image.stack, geometry, units):
+            # Drawn on w2: its own pixels, which are those of w1, whatever scale
+            # w1 was given since. (Unless w2 was: then w1 has the one of then.)
+            grid = None
         if grid is None and self._sum_rule_stack(image) and tuple(image.stack.data.shape[1:]) == shape:
             # Drawn on an image with another scale (µm, and w1 in pixels): the
             # same pixels, not the same numbers, which are another place.

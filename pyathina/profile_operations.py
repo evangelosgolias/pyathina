@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina.energy_calibration import energy_axis_kind
 from pyathina.formatting import axis_unit, typed_list, unlike_units_text
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.info_cursor import from_view, log_axes, to_view
@@ -416,29 +417,59 @@ def _parse_coefficients(text: str) -> np.ndarray:
     return values
 
 
+def _runs(values: np.ndarray) -> list[tuple[int, int]]:
+    """The first and the last point of each run of an axis one way, until it
+    turned by a tenth of its range or more."""
+    turned = 0.1 * float(np.ptp(values))
+    runs = []
+    start, end, direction = 0, 0, 0.0
+    for index, value in enumerate(values):
+        if direction == 0.0:
+            if abs(value - values[0]) > turned:
+                direction, end = np.sign(value - values[0]), index
+        elif (value - values[end]) * direction > 0.0:
+            end = index
+        elif (values[end] - value) * direction > turned:
+            runs.append((start, end))
+            start, end, direction = end, index, -direction
+    return [*runs, (start, end)]
+
+
 def there_and_back(x) -> bool:
     """Whether an axis goes over its range more than once, as a field run up
     and down again (a hysteresis loop) does: neighbours in ``x`` are of
-    different branches then. Not two regions of a scan that overlap, nor
-    energies in no order, nor values read back with some noise."""
+    different branches then. Not regions of a scan that overlap, nor sweeps
+    made again from the start (one jump back), nor energies in no order, nor
+    values read back with some noise."""
     values = np.asarray(x, dtype=np.float64)
     values = values[np.isfinite(values)]
     if values.size < 3:
         return False
-    span = float(np.ptp(values))
-    ends = [values[0], values[0]]  # where it turned (by a tenth of the range or more), and the last end
-    turns, path, direction = 0, 0.0, 0.0
-    for value in values:
-        if direction == 0.0:
-            if abs(value - ends[0]) > 0.1 * span:
-                direction, ends[1] = np.sign(value - ends[0]), value
-        elif (value - ends[1]) * direction > 0.0:
-            ends[1] = value
-        elif (ends[1] - value) * direction > 0.1 * span:
-            turns, path = turns + 1, path + abs(ends[1] - ends[0])
-            ends, direction = [ends[1], value], -direction
-    path += abs(ends[1] - ends[0])
-    return 1 <= turns <= values.size / 4 and path >= 1.5 * span
+    runs = _runs(values)
+    if not 1 <= len(runs) - 1 <= values.size / 4:
+        return False
+    # A run that is a jump, most of it in one step, was not measured along.
+    lengths = np.array([
+        values[end] - values[start] for start, end in runs
+        if np.abs(np.diff(values[start:end + 1])).max(initial=0.0) < 0.75 * abs(values[end] - values[start])
+    ])
+    return bool(
+        np.any(lengths > 0.0) and np.any(lengths < 0.0) and np.abs(lengths).sum() >= 1.5 * np.ptp(values)
+    )
+
+
+def branch_of(x, index: int) -> np.ndarray | None:
+    """The points of a loop (:func:`there_and_back`) on the branch of the point
+    ``index``: where it turns back, the branch that begins there. None when
+    ``x`` is no loop."""
+    values = np.asarray(x, dtype=np.float64)
+    points = np.flatnonzero(np.isfinite(values))
+    if not there_and_back(values):
+        return None
+    for start, end in reversed(_runs(values[points])):
+        if points[start] <= index <= points[end]:
+            return points[start:end + 1]
+    return None
 
 
 def aligned_profile_values(x, profile_x, profile_y, *, energies: bool = False) -> np.ndarray:
@@ -494,6 +525,7 @@ def _loess_smooth(
     *,
     span_percent: float,
     robust_iterations: int,
+    energies: bool = False,
 ) -> np.ndarray:
     x = np.asarray(x_values, dtype=np.float64)
     y = np.asarray(y_values, dtype=np.float64)
@@ -503,9 +535,10 @@ def _loess_smooth(
     finite_count = int(np.count_nonzero(finite))
     if finite_count < 2:
         raise ValueError("Loess smoothing needs at least two finite points.")
-    if there_and_back(x):
+    if not energies and there_and_back(x):
         # The branches of a field loop are no neighbours: along its path.
-        # (They were averaged into one line without hysteresis.)
+        # (They were averaged into one line without hysteresis.) A spectrum
+        # scanned up and down has none.
         x = x.copy()
         x[finite] = np.cumsum(np.abs(np.diff(x[finite], prepend=x[finite][0])))
     order = np.argsort(x[finite])
@@ -638,6 +671,7 @@ def smooth_profile(
     span_percent: float = 15.0,
     robust_iterations: int = 2,
     coefficients: str | list[float] | tuple[float, ...] | np.ndarray = "",
+    energies: bool = False,
 ) -> tuple[np.ndarray, dict]:
     """Smooth a one-dimensional profile and return result plus provenance."""
     from scipy.signal import savgol_filter
@@ -709,6 +743,7 @@ def smooth_profile(
             y,
             span_percent=float(span_percent),
             robust_iterations=int(robust_iterations),
+            energies=energies,
         )
         details["span_percent"] = float(span_percent)
         details["robust_iterations"] = max(0, int(robust_iterations))
@@ -777,7 +812,9 @@ def repeat_operation(operation: dict, x, y) -> tuple[np.ndarray, str, dict]:
         raise ValueError("The spectrum is empty or its x and y differ in length.")
     kind = operation.get("kind")
     if kind == "smoothing":
-        result, details = smooth_profile(x, y, **_smoothing_arguments(operation["parameters"]))
+        result, details = smooth_profile(
+            x, y, **_smoothing_arguments(operation["parameters"]), energies=bool(operation.get("energies"))
+        )
         return result, "smooth_" + str(details.get("algorithm", "profile")), details
     if kind == "whole_line_mean":
         finite = np.isfinite(y)
@@ -1302,6 +1339,14 @@ class ProfileOperationsBar(QWidget):
         if index >= 0:
             self.remove_profile_requested.emit(index)
 
+    def _over_energies(self) -> bool:
+        """Whether the graph is over energies, by their unit or their name (a
+        start voltage is in V): scanned up and down they have no branches."""
+        if self.plot_widget is None:
+            return False
+        label = self.plot_widget.getPlotItem().getAxis("bottom").labelText
+        return ev_in(axis_unit(label)) is not None or energy_axis_kind(label) is not None
+
     def _show_formula_dialog(
         self,
         expression: str = "w1",
@@ -1328,10 +1373,7 @@ class ProfileOperationsBar(QWidget):
         aligned_profiles = {}
         line_labels = {}
         unlike_units = self._unlike_units()
-        plot = self.plot_widget
-        energies = plot is not None and ev_in(
-            axis_unit(plot.getPlotItem().getAxis("bottom").labelText)
-        ) is not None
+        energies = self._over_energies()
         for index, (label, profile_x, profile_y) in enumerate(
             extra_profiles,
             start=2,
@@ -1415,12 +1457,13 @@ class ProfileOperationsBar(QWidget):
             )
             return
         try:
-            result, details = smooth_profile(x, w1, **_smoothing_arguments(parameters))
+            energies = self._over_energies()
+            result, details = smooth_profile(x, w1, **_smoothing_arguments(parameters), energies=energies)
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot smooth profile", str(exc))
             return
         name = "smooth_" + str(details.get("algorithm", "profile"))
-        self.last_operation = {"kind": "smoothing", "parameters": dict(parameters)}
+        self.last_operation = {"kind": "smoothing", "parameters": dict(parameters), "energies": energies}
         self.result_ready.emit(x.copy(), result, name, details)
 
     def _apply_smoothing(self, parameters: dict) -> None:

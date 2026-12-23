@@ -3005,7 +3005,7 @@ def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list
         if not _layer_fields(entry, stacks[0].n_images) and all(
             _same_metadata(entry.get("value"), other.get("value")) and entry.get("units") == other.get("units")
             for other in others
-        ):
+        ) and not _layer_fields(entry, len(order)):  # a position (x, y, z) of three images is one of each
             continue
         frames = [frame for stack, values in zip(stacks, known) for frame in of_layers(stack, values.get(keys))]
         frames = [deepcopy(frames[index]) for index in order]

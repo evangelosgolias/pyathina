@@ -138,8 +138,8 @@ per pixel along it. With two lines a known energy apart, put the **Measure**
 cursors on them and press **Calibrate**: it sets **EPP**. Supply **hv** (photon
 energy) and **W_f** (work function) for binding energy, using
 ``BE = hv - KE - W_f``. When the layers of an image have their own start voltage
-or photon energy recorded, **STV** and **hv** follow the layer shown; a value you
-type instead stays for every layer.
+or photon energy recorded, or the z axis is a scan of one of them, **STV** and
+**hv** follow the layer shown; a value you type instead stays for every layer.
 
 The calibration stays anchored to those markers when you move or redraw the
 sampling line. The XPS axis retains its Low-KE to High-KE convention rather than

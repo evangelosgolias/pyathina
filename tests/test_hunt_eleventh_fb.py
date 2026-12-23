@@ -180,6 +180,26 @@ class SumRuleChainTests(MainWindowTestCase):
         self.assertAlmostEqual(window.result.moments["spin"], 0.5 * SPIN, delta=0.01)
         self.assertIn("4 px", window.lbl_region.text())
 
+    def test_an_area_of_w2_after_w2_got_another_scale(self) -> None:
+        # Its micrometres are those w1 still has: moved by 3 µm on w2, they
+        # are another area there (-1.98 μB instead of 0.99).
+        wide = [np.repeat(np.repeat(stack(ENERGIES, sign), 4, axis=1), 4, axis=2) for sign in (1, -1)]
+        w1, w2 = (self.add(name, data, ENERGIES) for name, data in zip(("cp", "cm"), wide))
+        for item in (w1, w2):
+            item.stack = item.stack.with_linear_axis_ranges(
+                x_range=(0.0, 11.0), y_range=(0.0, 7.0), axis_units={"x": "µm", "y": "µm"}
+            )
+        areas = [self.save_area(w2, 9, 1, 10, 2), self.save_area(w2, 1, 5, 2, 6)]
+        window = self.sum_rules_of(w1, w2)
+        window.set_bar.choose(window.set_bar.sets()[0].key)
+        window.set_bar.show_item(areas[0].item_id)
+        for x_range, y_range in (((3.0, 14.0), (0.0, 7.0)), ((0.0, 5.5), (0.0, 3.5))):
+            with self.subTest(x_range):
+                item = self.window.experiment.get(w2.item_id)
+                item.stack = item.stack.with_linear_axis_ranges(x_range=x_range, y_range=y_range)
+                self.window._update_sum_rules_spectra()
+                self.assertAlmostEqual(window.result.moments["spin"], 0.5 * SPIN, delta=0.01)
+
 
 if __name__ == "__main__":
     unittest.main()

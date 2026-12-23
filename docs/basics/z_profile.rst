@@ -71,7 +71,8 @@ Good to know
   run over the same fields are put together point by point (w1 / w2 and the
   other formulas), also when the fields were read back and differ a little;
   with a loop over other fields the formula is refused. **Loess** smooths a loop
-  along its path, so that its branches stay apart.
+  along its path, so that its branches stay apart. A spectrum has no branches:
+  over energies, all points count together, however often they were scanned.
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
   normalize to one, maximum to one, normalise to a profile, custom formula).
 * Fitting, baselines, smoothing and normalization: **Process ▾**, or

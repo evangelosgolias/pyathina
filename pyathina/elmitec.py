@@ -11,6 +11,8 @@ from typing import Any, BinaryIO
 
 import numpy as np
 
+from pyathina.models import ev_in
+
 
 FILE_HEADER_SIZE = 104
 IMAGE_HEADER_SIZE = 288
@@ -627,7 +629,11 @@ def _canonical_frame_metadata(
         canonical[name].setdefault("units", "")
     for name in ELMITEC_RECORDED_METADATA_FIELDS:
         entry = _last_parameter_entry(metadata, name)
-        if entry is not None:
+        if entry is None:
+            continue
+        # A module "HV", in kV or without a unit, is the high voltage.
+        units = str(entry.get("units") or "")
+        if ev_in(units) or not units and "HV" not in metadata["leem_parameters"]:
             canonical[name] = {"units": "", **entry}
     return canonical
 

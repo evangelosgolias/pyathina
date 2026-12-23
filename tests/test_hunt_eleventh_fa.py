@@ -20,6 +20,7 @@ import xarray as xr
 from PyQt6.QtCore import QPointF
 from PyQt6.QtWidgets import QApplication
 
+from pyathina.image_operations import average_stack, bin_stack, remove_stack_layers, select_stack_layers
 from pyathina.io import load_stack_from_dat, load_stacks_from_files
 from pyathina.models import ImageStack
 from pyathina.xpsprofile import (
@@ -74,11 +75,27 @@ class EnergiesOfAJoinedStackTests(unittest.TestCase):
         self.assertEqual(
             [start_voltage_from_metadata(mixed, (k, 4)) for k in range(4)], [100.0, 101.0, 102.0, 108.0]
         )
-        # An average of the three is none of them; what all say, it has too.
-        self.assertIsNone(start_voltage_from_metadata(attrs))
-        for record in attrs["source_metadata"]:
-            record["Photon Energy"]["value"] = 200.0
-        self.assertEqual(photon_energy_from_metadata(attrs), 200.0)
+
+    def test_an_image_made_of_the_layers(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            stack = load_stacks_from_files([
+                write_dat(Path(folder) / f"s{k}.dat", np.ones((2, 3)), [108.0 + 2 * k], [200.0]) for k in range(3)
+            ])
+        # As recorded, and as a stack joined until 1.51 knows it: in its files' metadata only.
+        for joined_before, mean, of_two in ((False, 110.0, 109.0), (True, None, None)):
+            if joined_before:
+                for name in ("Start Voltage", "Photon Energy"):
+                    del stack.data_array.attrs[name]
+            for image, expected in (
+                (average_stack(stack), mean),
+                (bin_stack(stack, (2, 1, 1), source_name="s"), of_two),
+                (select_stack_layers(stack, [1], source_name="s"), 110.0),
+            ):
+                attrs = dict(image.data_array.attrs)
+                self.assertEqual(start_voltage_from_metadata(attrs, (0, 1)), expected)
+                self.assertEqual(photon_energy_from_metadata(attrs, (0, 1)), 200.0)  # of all three
+            left = dict(remove_stack_layers(stack, [0], source_name="s").data_array.attrs)
+            self.assertEqual([start_voltage_from_metadata(left, (k, 2)) for k in range(2)], [110.0, 112.0])
 
 
 class PhotonEnergyOfADatFileTests(unittest.TestCase):

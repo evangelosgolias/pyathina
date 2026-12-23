@@ -27,6 +27,7 @@ from pyathina.analysis import (
 )
 from pyathina.drawing import coordinate_map
 from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY, ExperimentItem
+from pyathina.image_operations import recorded_layer_values
 from pyathina.models import ev_in
 from pyathina.profile_sampling import (
     sample_xps_profile_from_points,
@@ -759,11 +760,16 @@ class XPSProfilesMixin:
         if isinstance(settings, dict):
 
             saved_at = range(item.stack.n_images)
-            if "axis_units" in params:
+            attrs = item.stack.data_array.attrs
+            joined_before = len(attrs.get("source_metadata") or ()) > 1 and not recorded_layer_values(
+                attrs, item.stack.n_images
+            )
+            if "axis_units" in params and not joined_before:
                 saved_at = (min(int(params.get("frame_index", 0)), saved_at[-1]),)
             # Without them saved by athina until 1.42.12, which could show the
-            # STV and hv of the first layer on every other: a value that any
-            # layer has recorded was not typed then.
+            # STV and hv of the first layer on every other; on a stack joined
+            # from files until 1.51 every layer showed the last file's. A value
+            # that any layer has recorded was not typed then.
 
             def was_recorded(saved: float, key: str, names: tuple[str, ...]) -> bool:
                 for layer in saved_at:

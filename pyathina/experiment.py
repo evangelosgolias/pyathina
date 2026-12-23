@@ -939,7 +939,7 @@ class Experiment:
         stacked_images: list[str] = []
         stacked_sources: list[dict] = []
         from pyathina.image_frame import image_frame_record
-        from pyathina.image_operations import joined_recorded_values, shared_value_attrs
+        from pyathina.image_operations import _names_fov_rotation, joined_recorded_values, shared_value_attrs
 
         for item in selected:
             assert item.stack is not None
@@ -950,13 +950,20 @@ class Experiment:
             frame = image_frame_record(item.stack)
             stacked_sources.extend({**source, **frame} for source in sources)
 
+        # Of every layer its own (exposure, photon energy), as Append. But not the
+        # FoVRot, which says that the images lie as the camera took them: of images
+        # turned since it did, once the sources above are gone (Binning of layers).
+        recorded = joined_recorded_values([item.stack for item in selected])
+        for values in (recorded, recorded.get("h5_mapped_metadata", {}), recorded.get("user_metadata", {})):
+            for key in [key for key in values if _names_fov_rotation(key)]:
+                del values[key]
+
         data_array = xr.DataArray(
             data,
             dims=("z", "y", "x"),
             coords=coords,
             attrs={
-                # Of every layer its own (exposure, photon energy), as Append.
-                **joined_recorded_values([item.stack for item in selected]),
+                **recorded,
                 **shared_value_attrs([item.stack for item in selected])[0],
                 STACKED_IMAGES_METADATA_KEY: stacked_images,
                 STACKED_IMAGE_SOURCES_METADATA_KEY: stacked_sources,

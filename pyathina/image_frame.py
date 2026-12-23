@@ -5,10 +5,11 @@ FoVRot, counter-clockwise as seen. A dataset's history records every flip
 and turn athina made of its images since, so how they lie now is known
 exactly (:class:`Frame`), and so is what is left to the lab's view
 (:func:`turn_to_lab`). A dataset made from images (a stack of them, an
-XMC(L)D result) has none of their metadata, and binning a stack along its
-layers drops it; so every record keeps how the images lay before the step,
-and their FoVRot (:func:`image_frame_record`). Where nothing says it, it is
-not known: only a file's images lie as the camera took them.
+XMC(L)D result) has not their FoVRot in its metadata, and binning a stack
+along its layers drops what it keeps of them; so every record keeps how the
+images lay before the step, and their FoVRot (:func:`image_frame_record`).
+Where nothing says it, it is not known: only a file's images lie as the
+camera took them.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from pyathina.console_lines import command_of, operation_key, step_moves_nothing
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
+    LIST_OF_OPERATIONS_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     _find_fov_rotation_values,
     _metadata_numbers,
@@ -211,6 +213,9 @@ def _start(attrs: Mapping) -> list[Image]:
     sources = attrs.get(STACKED_IMAGE_SOURCES_METADATA_KEY)
     if isinstance(sources, (list, tuple)) and sources:
         return _one_if_alike([image for source in sources for image in _kept(source) or [Image()]])
+    operations = attrs.get(LIST_OF_OPERATIONS_METADATA_KEY)
+    if isinstance(operations, (list, tuple)) and operations and operations[0] == "stack_items":
+        return []  # Make stack's, and its sources are gone; it has the values recorded for them
     # What athina's own records hold is of other datasets.
     own = {key: value for key, value in attrs.items() if not str(key).startswith("pyathina_")}
     values = [float(value) for value in _find_fov_rotation_values(own) if np.isfinite(value)]

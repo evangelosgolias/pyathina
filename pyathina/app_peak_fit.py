@@ -384,7 +384,13 @@ class PeakFitMixin:
             item_id = source.get("item_id") if isinstance(source, dict) else None
             item = self.experiment.get(str(item_id)) if item_id else None
             if item is not None and item.stack is not None:
-                value = _positive(photon_energy_from_metadata(dict(item.stack.data_array.attrs)))
+                parameters = metadata.get("parameters")
+                layer = parameters.get("frame_index") if isinstance(parameters, dict) else None
+                if isinstance(layer, int) and 0 <= layer < item.stack.n_images:
+                    # A profile of one image: that image's, not the first one's.
+                    value = _positive(self._xps_photon_energy(item, layer))
+                else:
+                    value = _positive(photon_energy_from_metadata(dict(item.stack.data_array.attrs)))
                 if value is not None:
                     return value
         if attrs is not None:
@@ -932,23 +938,31 @@ class PeakFitMixin:
             if note.get("applied_to") == "dataset"  # the others left the axis as it was
         )
 
-    def _fit_map_energies(self, window: PeakFitWindow, item: ExperimentItem) -> np.ndarray:
-        """The energies of a stack on the scale of the window's spectrum:
-        moved by what calibrations moved that by, also those of its dataset
-        before the window was opened, less what they moved the stack's own
-        axis by."""
-        dataset = self.experiment.get(str(window.dataset_id or ""))
+    @staticmethod
+    def _own_layer_energies(window: PeakFitWindow, item: ExperimentItem) -> np.ndarray | None:
+        """The energies the window's spectrum was fitted on, one a layer, when
+        ``item`` is the stack its Z profile was taken from."""
         taken = getattr(window, "layer_energies", None)
         if (
             taken is not None
             and taken[0] == window.dataset_id == item.item_id
             and taken[1].size == item.stack.n_images
         ):
-            # The window's own stack: the energies its spectrum was fitted
-            # on. A Z scale set in the Z profile window is in them; the
-            # stack's own axis knows nothing of it (areas came out 10 % off
-            # for 0.5 eV, without a word).
-            return taken[1] + window.energy_shift()
+            return taken[1]
+        return None
+
+    def _fit_map_energies(self, window: PeakFitWindow, item: ExperimentItem) -> np.ndarray:
+        """The energies of a stack on the scale of the window's spectrum:
+        moved by what calibrations moved that by, also those of its dataset
+        before the window was opened, less what they moved the stack's own
+        axis by."""
+        taken = self._own_layer_energies(window, item)
+        if taken is not None:
+            # A Z scale set in the Z profile window is in them; the stack's own
+            # axis knows nothing of it (areas came out 10 % off for 0.5 eV,
+            # without a word).
+            return taken + window.energy_shift()
+        dataset = self.experiment.get(str(window.dataset_id or ""))
         if dataset is None:
             offset = window.energy_shift()
         else:
@@ -972,7 +986,12 @@ class PeakFitMixin:
             shape = tuple(int(n) for n in item.stack.data.shape)
             if len(shape) != 3 or shape[0] < 3:
                 continue
-            if fitted_on and ec.energy_axis_kind(item.stack.axis_label("z")) not in (fitted_on, None):
+            if (
+                fitted_on
+                and ec.energy_axis_kind(item.stack.axis_label("z")) not in (fitted_on, None)
+                # (Its own stack, whatever its axis is called since.)
+                and self._own_layer_energies(window, item) is None
+            ):
                 continue
             x = self._fit_map_energies(window, item)
             if np.count_nonzero((x >= low) & (x <= high)) < 3:

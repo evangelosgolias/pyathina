@@ -149,19 +149,33 @@ def _ev_in_recorded(units: Any) -> float:
     return ev_in(unit) or 1.0
 
 
-def _numeric_metadata_value(value: Any, layer: tuple[int, int] = (0, 1)) -> float | None:
+def _of_layer(values, layer: tuple[int, int], *, of_file: bool = False) -> Any:
+    """The entry of ``layer`` (its number, and how many there are) in a list
+    with one for every layer; of another list, the first. ``of_file``: of the
+    images of one file, of which some are left in the stack: the entry all
+    share, else None, as it is not known which image the layer is."""
+    index, count = layer
+    if len(values) == count or not of_file:
+        return values[index if len(values) == count else 0]
+    return values[0] if all(value == values[0] for value in values) else None
+
+
+def _numeric_metadata_value(
+    value: Any, layer: tuple[int, int] = (0, 1), *, of_file: bool = False
+) -> float | None:
     if isinstance(value, dict):
         for key in ("value", "Value", "data", "Data"):
-            result = _numeric_metadata_value(value.get(key), layer)
+            result = _numeric_metadata_value(value.get(key), layer, of_file=of_file)
             if result is not None:
                 units = value.get("units")
-                return result if isinstance(units, (list, tuple)) else result * _ev_in_recorded(units)
+                if isinstance(units, (list, tuple)):  # images in eV and in keV, say
+                    units = _of_layer(units, layer) if units else ""
+                return result * _ev_in_recorded(units)
         return None
     if isinstance(value, np.ndarray):
         value = value.ravel().tolist()
     if isinstance(value, (list, tuple)) and value:
-        index, count = layer
-        return _numeric_metadata_value(value[index if len(value) == count else 0])
+        return _numeric_metadata_value(_of_layer(value, layer, of_file=of_file))
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -173,56 +187,59 @@ def metadata_number(
     attrs: dict[str, Any], names: tuple[str, ...], layer: tuple[int, int] = (0, 1)
 ) -> float | None:
     """Find a numeric value in shallow or nested metadata dictionaries, in eV
-    where its unit is one of energy (keV) or voltage. Of a list with a value for every layer, that of ``layer`` (its number, and how
-    many there are); of another, the first. In a stack joined from files, that
-    of the layer's own file (it was the last file's for every layer: images of
-    a series at 108, 110 and 112 V were all at 112)."""
+    where its unit is one of energy (keV) or voltage. Of a list with a value for
+    every layer, that of ``layer`` (its number, and how many there are); of
+    another, the first. Where only the metadata of the files a stack was joined
+    from have it (joined by athina until 1.51), that of the layer's own file (it
+    was the last file's for every layer: images of a series at 108, 110 and 112 V
+    were all at 112)."""
     wanted = {name.casefold() for name in names}
-    stack = [(attrs, layer)]
+    stack = [(attrs, layer, False)]
+    not_sorted: list[list[dict]] = []  # of files, not known which one is the layer's
     while stack:
-        current, place = stack.pop()
+        current, place, of_file = stack.pop()
         if not isinstance(current, dict):
             continue
         for key, value in current.items():
             if key == "archived_source_layer_metadata":
                 continue  # in the record of Rotate Axes: of the layers before it
             if str(key).casefold() in wanted:
-                number = _numeric_metadata_value(value, place)
+                number = _numeric_metadata_value(value, place, of_file=of_file)
                 if number is not None:
                     return number
             if isinstance(value, dict):
-                stack.append((value, place))
+                stack.append((value, place, of_file))
             elif isinstance(value, list):
                 records = [item for item in value if isinstance(item, dict)]
                 if key not in ("source_metadata", "elmitec_image_metadata") or len(records) < 2:
-                    stack.extend((item, place) for item in records)
+                    stack.extend((item, place, of_file) for item in records)
                     continue
                 own = _record_of_layer(current, value, place)
                 if own is not None:
-                    stack.append(own)
-                    continue
-                # Not known whose the layer is (an average, say): what all say.
-                numbers = {metadata_number(item, names) for item in records}
-                if len(numbers) == 1 and None not in numbers:
-                    return numbers.pop()
+                    stack.append((*own, True))
+                else:
+                    not_sorted.append(records)
+    # Of an average, say: what all the files say, when nothing else says it.
+    for records in not_sorted:
+        numbers = {metadata_number(item, names) for item in records}
+        if len(numbers) == 1 and None not in numbers:
+            return numbers.pop()
     return None
 
 
 def _record_of_layer(attrs: dict, records: list, layer: tuple[int, int]) -> tuple[dict, tuple[int, int]] | None:
     """Of the metadata of the files (or images) a stack was joined from, those
-    of ``layer``'s, and which of that file's images it is; None when the stack
-    does not say."""
+    of ``layer``'s, and which of that file's images left in the stack it is;
+    None when the stack does not say."""
     index, count = layer
-    if len(records) == count:
-        return records[index], (0, 1)
     files, loaded = attrs.get("source_files") or (), attrs.get("LoadedData") or ()
-    if len(files) != len(records) or len(loaded) != count:
-        return None
-    paths = [entry[1] if isinstance(entry, (list, tuple)) and len(entry) > 1 else None for entry in loaded]
-    if paths[index] not in files:
-        return None
-    path = paths[index]
-    return records[list(files).index(path)], (paths[:index].count(path), paths.count(path))
+    if len(files) == len(records) and len(loaded) == count:
+        # By its file: as many layers can be left as there were files.
+        paths = [entry[1] if isinstance(entry, (list, tuple)) and len(entry) > 1 else None for entry in loaded]
+        path = paths[index]
+        if path in files:
+            return records[list(files).index(path)], (paths[:index].count(path), paths.count(path))
+    return (records[index], (0, 1)) if len(records) == count else None
 
 
 def start_voltage_from_metadata(attrs: dict[str, Any], layer: tuple[int, int] = (0, 1)) -> float | None:

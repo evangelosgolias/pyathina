@@ -28,7 +28,7 @@ from pyathina.ui_features import CompactDoubleSpinBox
 from pyathina.profile_operations import (
     ProfileDropPlotWidget,
     ProfileOperationsBar,
-    there_and_back,
+    branch_of,
 )
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.models import is_uneven
@@ -779,15 +779,21 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             return None
         distances = np.abs(x_values - float(value))
         distances[~finite] = np.inf
-        nearest = float(np.min(distances))
-        if there_and_back(x_values):  # read back, the fields of its branches differ a little
-            nearest += 0.25 * float(np.median(np.abs(np.diff(x_values[finite]))))
-        # Of layers at one value the one nearest to the layer shown, on the
-        # same branch of a field loop: the second half of a loop could not be
-        # reached. Where it turns back the later one, so a drag follows it.
-        layers, shown = np.flatnonzero(distances <= nearest), self._current_frame_index
+        shown = self._current_frame_index
         if shown is None:
             return int(np.argmin(distances))
+        # On the branch of a field loop the layer shown is on, as far as it
+        # goes: the second half of a loop could not be reached, and with fields
+        # read back the layer jumped between the branches. Where it turns back,
+        # the later branch, so a drag follows it.
+        branch = branch_of(x_values, shown)
+        if branch is not None:
+            nearest = int(np.argmin(distances[branch]))
+            steps = np.abs(np.diff(x_values[branch]))[max(nearest - 1, 0) : nearest + 1]
+            if distances[branch[nearest]] <= 0.5 * steps.max() * (1.0 + 1e-9):
+                return int(branch[nearest])
+        # Of layers at one value the one nearest to the layer shown.
+        layers = np.flatnonzero(distances == np.min(distances))
         return int(min(layers, key=lambda layer: (abs(int(layer) - shown), -int(layer))))
 
     def _update_current_value_text_position(

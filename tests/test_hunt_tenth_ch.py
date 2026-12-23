@@ -10,6 +10,7 @@ import os
 import unittest
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -206,7 +207,7 @@ class SameNamesTests(MainWindowTestCase):
         model = pf.FitModel()
         model.fit_range = (-1.0, 20.0)
         with patch.object(window, "_fit_map_energies", lambda _window, item: item.stack.z_coords):
-            stacks = window._fit_map_stacks(None, model)
+            stacks = window._fit_map_stacks(SimpleNamespace(_x_label=""), model)  # a fit on no energies by name
         self.assertEqual([stack.label for stack in stacks], ["cube [run1]", "cube [run2]"])
         self.assertEqual([stack.name for stack in stacks], ["cube", "cube"])  # names the maps' folder
 
