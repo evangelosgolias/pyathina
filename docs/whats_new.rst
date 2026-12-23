@@ -7,6 +7,96 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.60.0 — 23 December 2026
+-------------------------
+
+New
+~~~
+
+* **On a Mac the Data Browser closes like any other window.** Its red button
+  and **⌘W** only hide it: your images, graphs and the experiment stay open,
+  and athina asks nothing. (The red button ended athina, with every window; **⌘W**
+  did nothing there.) **Window > Data Browser** (**⌘B**) opens it again from any
+  window of athina, and brings it to the front when other windows cover it; so
+  does a click on athina in the Dock when none of its windows is open. **⌘Q** ends
+  athina, with its questions as before (:ref:`close-data-browser`).
+
+  While it is closed, commands for the selected dataset (**Data > Change
+  Scaling…**, **File > Export**) are for the image or saved profile in front, and
+  what the status bar says shows for a few seconds over that window. On Windows and
+  Linux, whose menus are part of the Data Browser, closing it still ends athina;
+  **Ctrl+B** brings it to the front.
+
+* **IPython in the console** (``pip install "pyathina[ipython]"``). The Python
+  mode is IPython's own console then, on your datasets: several lines in a cell,
+  ``In`` and ``Out``, ``%timeit``, ``%run``, ``w1?``, plots of matplotlib in the
+  console, and commands of the shell (``!mkdir results``, ``files = !ls``). As
+  before, an array you name becomes a dataset and ``Undo()`` takes back a cell. A
+  shell command that takes longer has a **Cancel**. Without IPython the console
+  is as it was. The standalone app brings IPython along in downloads of 1.60.0 or
+  later; its updates alone do not add it (:ref:`ipython-console`).
+* **Tab** completes on the console's command line, in Python and in the Igor Pro
+  emulation: waves, commands, functions, data folders, files after ``!``. Tab
+  again goes through the suggestions in a circle, Shift+Tab back.
+* **The text above the console helps with the command you are typing**: what
+  ``Smooth(``, ``np.percentile(`` or ``Make/`` take, and what they do; the size
+  and axes of a wave.
+* **Waves do what numpy arrays do** in the Python console: ``reshape``,
+  ``flatten``, ``sort``, ``take`` and 21 more methods were missing, and with
+  them functions such as scikit-image's ``threshold_otsu(w1)``.
+* In a notebook on athina's Jupyter kernel the datasets are there by name
+  (``w1.mean()``), as copies. What it assigns or changes stays its own.
+
+Changed
+~~~~~~~
+
+* ``w1.cumsum()`` and ``w1.cumprod()`` (and ``np.cumsum(w1)``) without an axis go
+  through all points in a row, as in numpy. They added up along every axis.
+
+Fixed
+~~~~~
+
+* **Export…** in a graph's right-click menu: closing the graph left its Export
+  window open, and **Close** there failed every time ("wrapped C/C++ object of type
+  QGraphicsRectItem has been deleted"). It closes with its graph now, as do the
+  file dialog after it and the color dialog of a color scale.
+* **The numbers in the files of that window.** **CSV** wrote very small ones as 0
+  (a current of 1.2e-12 A became 0.0000000000); the second file written from one
+  window had no x column; and with one x for all plots, curves with other x values
+  stood beside those of the first. **HDF5** held what was drawn, the logarithm on
+  log axes and only some points of a long curve, not the data. Files with small
+  numbers that were written this way should be made again.
+* The same window could not save a graph as **SVG** at all, and replaced a file
+  without a question when its ending had not been typed. What goes wrong there is
+  said in a plain message now.
+* A graph copied while its Export window was open had that window's yellow frame.
+* **Plot Options** in a graph's right-click menu (Power Spectrum, Downsample, Clip
+  to View, Alpha, Average) stopped with an error in the windows for sum rules, FFT
+  filter and particle analysis.
+* A profile's graph on a **log axis** was stored in an experiment with the logarithm
+  of its range, and showed another part of the curve when it was opened. Calibrate
+  and the read-out under the mouse in Peak fitting took the logarithm too.
+* ``Undo()`` in the console after ``session.apply`` or ``session.add`` takes back the
+  dataset they made. It took back the command before them, and what that had made
+  or changed was lost.
+* The table of a set of spectra, a series of roses and the **Style** of a live
+  profile stayed open when the window they belong to was closed.
+* Sum rules over a saved area that was drawn on w2: after both stacks had been
+  cut or binned, and w1 has another scale than w2, no pixel was found, or a
+  wrong one was averaged without a word.
+* A saved line profile keeps the photon energy recorded for its image. After
+  **Change Scaling** had moved the layers of the stack by whole steps, Peak
+  fitting and Quantify took that of the image next to it (660 eV for 670).
+* **Restore from backup** takes the saved areas and lines of an image back to its
+  old scale also when another step (a drift correction) had followed **Change
+  Scaling** or ``SetScale`` in the console: they kept the numbers of the new one.
+  An area that an older athina (until 1.42.4) had not taken along stays where it
+  was drawn.
+* Baselines: a polynomial of order 30 was off by rounding, by up to 0.002 at 475 on
+  some computers. It is right now, as the Chebyshev one of the same order.
+* A long message over an image or a graph window (**Export**) goes on in a
+  second line instead of being shortened.
+
 1.51.2 — 23 December 2026
 -------------------------
 
