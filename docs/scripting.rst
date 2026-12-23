@@ -62,7 +62,12 @@ Python
 Commands are ordinary functions, so they take parentheses, and names and paths
 are given as text (all of them are in :doc:`console_guide`). Indexing follows numpy: a stack is ``w1[layer, row,
 column]``, 4D data ``w[chunk, layer, row, column]``, and a single image is a
-stack with one layer. Comments start with ``#``.
+stack with one layer. As in numpy, arithmetic in place on a part changes the
+wave it was taken from (``for _layer in w1: _layer -= _layer.mean()``), but
+only on the line that takes the part: a part kept in a variable is a copy on
+the next line. A comparison is stored as 1 and 0, and as an index it picks the
+points where it is 1 (``mask = w1 > 5``, then ``w1[mask] = 0``). Comments
+start with ``#``.
 
 .. code-block:: python
 
@@ -193,7 +198,8 @@ values.
 * ``w = {1,2,3}`` sets the values and size from a list (``{{…},{…}}`` gives
   columns); ``w[5] = {5,6,7}`` and ``w[][1] = {…}`` add rows or columns when
   needed. ``dest[indexWave] = expr`` and ``dest[indexWave] = {valueWave}``
-  set the listed points.
+  set the listed points one after another: ``counts[bins] += 1`` adds 1 as
+  often as ``bins`` lists a point.
 * When the right side reads the destination at other points (``w[p-1]``,
   ``stack[p][q][r-1]``), the points are set one by one in order (rows, then
   columns, layers and chunks), so earlier results are seen, as in Igor. So
@@ -410,7 +416,9 @@ Differences from Igor Pro
   follows Igor itself: IFFT rotates a complex result's input back by N/2
   whatever its first x (unless ``/Z``) and turns the units back (Hz → s,
   1/m → m) instead of setting s; ``/OUT=6`` and ``7`` double \|F\|² at every
-  frequency but zero and the Nyquist frequency. Two small differences
+  frequency but zero and the Nyquist frequency. Igor's waves have even steps
+  only; on an athina axis with uneven ones FFT takes them all as the first and
+  prints a note. Two small differences
   remain on purpose: ``WaveStats`` on a complex wave of N points sets
   ``V_endRow`` to N − 1, where Igor gives 2·(N − 1); and the Kaiser-Bessel
   windows use an exact Bessel function, about 1e-8 from Igor's.

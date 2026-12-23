@@ -1074,7 +1074,7 @@ class IgorRuntime:
             suffix = chain[position]
             if suffix.kind == ".":
                 try:
-                    value = getattr(value, suffix.attr)
+                    value = getattr(_lent(value), suffix.attr)
                 except AttributeError as error:
                     raise IgorError(f"no attribute '{suffix.attr}'") from error
                 position += 1
@@ -1203,15 +1203,18 @@ class IgorRuntime:
 
     def slice_wave(self, wave, specs, ctx: Ctx):
         """``w[][][3]`` outside a wave assignment: a new wave (athina
-        extension; Igor uses Duplicate/R)."""
+        extension; Igor uses Duplicate/R), as Duplicate/R makes it."""
+        from pyathina.igor_operations import _select
         from pyathina.wave_console import Wave
 
+        part = Wave(_select(self, FnCall(self, ctx), wave.xr, specs, name=wave.name), name=wave.name)
+        # Its points in the wave, for Print: w[10,12] printed as w[0]= {…}.
         dims = dims_of(wave)
-        selection: dict = {}
-        for dim, (kind, span) in enumerate(specs[: dims.ndims]):
-            vector = self.span_vector(span, kind, dims, dim, ctx, name=wave.name)
-            selection[dims.name(dim)] = vector
-        return Wave(wave.xr.isel(selection), name=wave.name)
+        spans = [*specs[: dims.ndims], *[("[", Span(empty=True))] * (dims.ndims - len(specs))]
+        part.__dict__["_points"] = [
+            self.span_vector(span, kind, dims, dim, ctx, name=wave.name) for dim, (kind, span) in enumerate(spans)
+        ]
+        return part
 
     def index_array(self, values: np.ndarray, suffixes, ctx: Ctx):
         index = []
@@ -1317,8 +1320,7 @@ class IgorRuntime:
         for arg in args:
             if arg is None or arg is STAR:
                 raise IgorError("missing parameter")
-            value = self.eval(arg, ctx)
-            values.append(value)
+            values.append(_lent(self.eval(arg, ctx)))
         try:
             result = target(*values)
         except IgorError:
@@ -1368,7 +1370,7 @@ class IgorRuntime:
     def store_new(self, folder_id: str, name: str, value) -> None:
         """``name = value`` for a new name: a wave for array data
         (athina extension), else a variable."""
-        from pyathina.wave_console import Wave
+        from pyathina.wave_console import Wave, masked_as_nan
 
         if name.startswith("_"):
             dict.__setitem__(self.variables, name, value)
@@ -1377,7 +1379,7 @@ class IgorRuntime:
             if isinstance(value, Wave):
                 data = value.xr.copy(deep=True)
             else:
-                array = np.array(value)
+                array = np.array(masked_as_nan(value))
                 if array.dtype == np.bool_:
                     array = array.astype(np.float64)
                 waves = [*self._reads.values(), *self._templates]
@@ -1643,9 +1645,14 @@ class IgorRuntime:
             dim = dims.dim_of_axis(axis)
             numpy_index.append(np.zeros(count, dtype=np.int64) if dim is None else per_dim[dim])
         numpy_index = tuple(numpy_index)
-        current = values[numpy_index]
         if statement.op != "=":
-            result = _combine(statement.op, current, result)
+            # One listed point after the other: a point that is listed three
+            # times is changed three times (counts[bin] += 1).
+            changed = np.array(_double(values), dtype=np.result_type(_double(values), result))
+            in_turn = {"+=": np.add, "-=": np.subtract, "*=": np.multiply, "/=": np.true_divide}[statement.op]
+            with np.errstate(all="ignore"):
+                in_turn.at(changed, numpy_index, np.broadcast_to(result, (count,)))
+            result = changed[numpy_index]
         new_values = values.copy()
         new_values[numpy_index] = cast_to(np.broadcast_to(result, (count,)), values.dtype)
         self.write_values(item, new_values)
@@ -2056,6 +2063,10 @@ class IgorRuntime:
         column (and layer)."""
         dims = dims_of(wave)
         values = _to_igor_array(np.asarray(wave.values), dims)
+        points = getattr(wave, "_points", None)  # of a part of a wave: which of its points
+        if points is None:
+            points = [range(size) for size in values.shape]
+        values = values.reshape([len(part) for part in points])
         name = _quote_name(wave.name) if wave.name else "wave"
         lines: list[str] = []
         if values.ndim == 1:
@@ -2076,11 +2087,11 @@ class IgorRuntime:
                 for c in range(values.shape[1])
             ]
         for suffix, column in columns:
-            tail = "".join(f"[{i}]" for i in suffix)
+            tail = "".join(f"[{part[i]}]" for part, i in zip(points[1:], suffix))
             numbers = [format_number(v, digits) for v in column]
             start = 0
             while start < len(numbers) or (start == 0 and not numbers):
-                prefix = f"  {name}[{start}]{tail}= {{"
+                prefix = f"  {name}[{points[0][start] if numbers else 0}]{tail}= {{"
                 end = start
                 width = len(prefix)
                 while end < len(numbers) and (end == start or width + len(numbers[end]) + 2 <= 200):
@@ -2191,6 +2202,19 @@ def igor_regex(pattern: str) -> str:
         out.append("".join(body))
         index = position + 1
     return "".join(out)
+
+
+def _lent(value):
+    """A wave for Python: the dataset's own values, not to be written to
+    (Wave copies them at the first change). A function of the Python mode
+    that changes its argument changed the dataset, with nothing to undo."""
+    from pyathina.wave_console import Wave
+
+    if not isinstance(value, Wave) or not value.values.flags.writeable:
+        return value
+    values = value.values.view()
+    values.flags.writeable = False
+    return Wave(value.xr.copy(deep=False, data=values), name=value.name, item_id=value.item_id)
 
 
 def _is_variable(value) -> bool:
@@ -2362,6 +2386,8 @@ def resize_like(data: xr.DataArray, values: np.ndarray) -> xr.DataArray:
             existing = np.asarray(data.coords[dim].values, dtype=np.float64)
             if existing.size >= 2:
                 offset, delta = float(existing[0]), float(existing[1] - existing[0])
+                if size == 1:  # one point has no step of its own; Igor's waves keep it
+                    attrs["delta"] = delta
             elif existing.size == 1:
                 offset = float(existing[0])
                 delta = float(attrs.get("delta", 1.0))

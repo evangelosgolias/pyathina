@@ -881,8 +881,11 @@ class ValuesOfTheLayersTests(CommandCase):
         self.assertEqual(self.of_layers(made("same")), ([100.0, 110.0, 120.0, 130.0], [1.0, 2.0, 3.0, 4.0]))
         self.assertEqual(self.of_layers(made("unlike")), ([None] * 4, [1.0, 2.0, 3.0, 4.0]))
         igor("Concatenate/O/NP=2 {a0, b0}, longer; Duplicate/O a0, more; InsertPoints/M=2 0, 1, more")
-        for name, count in (("longer", 8), ("more", 5)):
-            self.assertEqual(self.of_layers(made(name)), ([None] * count, None), name)
+        self.assertEqual(
+            self.of_layers(made("longer")),
+            ([100.0, 110.0, 120.0, 130.0, 400.0, 410.0, 420.0, 430.0], [1.0, 2.0, 3.0, 4.0] * 2),
+        )
+        self.assertEqual(self.of_layers(made("more")), ([None] * 5, None))
         self.assertEqual(self.of_layers(made("a0")), ([100.0, 110.0, 120.0, 130.0], [1.0, 2.0, 3.0, 4.0]))
 
 

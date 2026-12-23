@@ -19,7 +19,14 @@ import xarray as xr
 
 from pyathina import complex_data
 from pyathina.experiment import USER_NOTE_METADATA_KEY
-from pyathina.image_operations import CHUNKS_METADATA_KEY, keep_shared_layer_values, rearrange_layers
+from pyathina.image_operations import (
+    CHUNKS_METADATA_KEY,
+    _group_of,
+    _join_recorded_values,
+    _recorded_values,
+    keep_shared_layer_values,
+    rearrange_layers,
+)
 from pyathina.igor_runtime import (
     Assign,
     Dims,
@@ -191,6 +198,14 @@ def _set_coords(data: xr.DataArray, dim_name: str, values, units=None, delta=Non
     return data.assign_coords({dim_name: xr.DataArray(np.asarray(values, dtype=np.float64), dims=(dim_name,), attrs=attrs)})
 
 
+def _with_layer_value(data: xr.DataArray, source: xr.DataArray) -> xr.DataArray:
+    """``data``, an image made of the image ``source``: it has the z value of
+    that one (its photon energy) as its own."""
+    if data.ndim == source.ndim == 3 and data.sizes["z"] == source.sizes["z"] == 1 and "z" in source.coords:
+        return data.assign_coords(z=source.coords["z"])
+    return data
+
+
 def _select(
     runtime: IgorRuntime, cursor: OpCursor, data: xr.DataArray, specs, *, name: str = "wave"
 ) -> xr.DataArray:
@@ -202,6 +217,10 @@ def _select(
         vector = runtime.span_vector(span, kind, dims, dim, cursor.ctx, name=name)
         selection[dims.name(dim)] = vector
     selected = data.isel(selection)
+    for dim, vector in enumerate(selection.values()):
+        if np.size(vector) == 1 < dims.sizes[dim]:  # one point keeps the step, as in Igor
+            name = dims.name(dim)
+            selected = _set_coords(selected, name, selected.coords[name].values, delta=dims.scaling(dim)[1])
     if "z" in selection:
         order = np.atleast_1d(np.asarray(selection["z"])).astype(int).tolist()
         selected = _follow_layers(data, selected, 2, order)
@@ -690,6 +709,17 @@ def _own_layer_values(data: xr.DataArray, waves) -> xr.DataArray:
     return data
 
 
+def _own_recorded_values(data: xr.DataArray, stacks) -> None:
+    """Every layer of ``data``, the ``stacks`` joined along the layers, has
+    the values recorded with its image (its start voltage), as Append images
+    gives them; all had those of the first one."""
+    joined = deepcopy(dict(stacks[0].data_array.attrs))
+    _join_recorded_values(joined, stacks, list(range(data.sizes["z"])))
+    data.attrs = deepcopy(data.attrs)
+    for keys, entry in _recorded_values(joined).items():
+        _group_of(data.attrs, keys)[keys[-1]] = entry
+
+
 @operation("Concatenate", summary='Concatenate [/O/NP[=dim]/KILL] {w1, w2, …} or "w1;w2;", dest')
 def op_concatenate(runtime, cursor, name) -> None:
     flags = cursor.flags()
@@ -739,8 +769,10 @@ def op_concatenate(runtime, cursor, name) -> None:
         raise IgorError("Concatenate: the result would have more than four dimensions")
     template = waves[0].xr
     data = _with_values(template, result)
-    if dim == 2 and any(dims_of(wave).ndims == 2 for wave in waves):
-        data = _own_layer_values(data, waves)
+    if dim == 2 and all(wave.ndim == 3 for wave in waves):
+        if any(dims_of(wave).ndims == 2 for wave in waves):
+            data = _own_layer_values(data, waves)
+        _own_recorded_values(data, [runtime.item_of(wave).stack for wave in waves])
     elif dim == 3:
         data.attrs = deepcopy(data.attrs)
         keep_shared_layer_values(data.attrs, [wave.xr.attrs for wave in waves[1:]], data.sizes["z"])
@@ -1007,6 +1039,12 @@ def _x_axis(dims: Dims, dim: int, xwave, point_scaling: bool, *, edges: bool = F
         offset, delta = dims.scaling(0)
         return offset + delta * np.arange(size)
     return dims.coords(dim)
+
+
+def _whole_wave_dim(dims: Dims) -> int:
+    """_x_axis' dimension for a search, which takes images and stacks as 1D:
+    their points go on along X with the step of the rows, as in WaveStats."""
+    return 0 if dims.ndims == 1 else -1
 
 
 def _calculus_dim(flags, dims: Dims) -> int:
@@ -1575,7 +1613,7 @@ class _LevelSearch:
         wave = runtime.read(item)
         self.dims = dims_of(wave)
         y = np.asarray(wave.values, dtype=np.float64).ravel()
-        self.xs = self.dims.coords(0) if self.dims.ndims == 1 else np.arange(y.size, dtype=np.float64)
+        self.xs = _x_axis(self.dims, _whole_wave_dim(self.dims), None, False)
         box = _odd_box(flags.number("B", 1))
         if box > 1:
             half = box // 2
@@ -1629,7 +1667,7 @@ class _LevelSearch:
         if self.dims.ndims == 1 and self.xs.size >= 2:
             direction = self.step * (1.0 if self.xs[-1] >= self.xs[0] else -1.0)
             return float(self.dims.to_index(0, x + direction * abs(distance)))
-        return point + self.step * abs(distance)
+        return point + self.step * abs(distance / (self.dims.scaling(0)[1] or 1.0))
 
     def confirm(self, level: float, crossing, distance: float, *, touch: bool):
         """/T=dx: search again from dx beyond a crossing back towards it;
@@ -2002,7 +2040,15 @@ def op_matrixfilter(runtime, cursor, name) -> None:
 
     def one(image):
         if method == "avg":
-            return ndimage.uniform_filter(image, size, mode="nearest")
+            if np.isfinite(image).all():
+                return ndimage.uniform_filter(image, size, mode="nearest")
+            # uniform_filter keeps a running sum, out of which a NaN or an INF
+            # never comes: the rest of its row became NaN, and all below.
+            before = size // 2
+            with np.errstate(all="ignore"):
+                for _ in range(2):  # along the rows, then along the columns
+                    image = _window_sums(_pad_last(image, before, size - 1 - before, "edge"), size).T / size
+            return image
         if method == "gauss":
             # Igor's kernel, measured in Igor (image_operations.igor_gauss_filter).
             kernel = igor_gauss_weights(size)
@@ -2184,7 +2230,7 @@ def op_findpeak(runtime, cursor, name) -> None:
     wave = runtime.read(item)
     dims = dims_of(wave)
     y = np.asarray(wave.values, dtype=np.float64).ravel()
-    xs = dims.coords(0) if dims.ndims == 1 else np.arange(y.size, dtype=np.float64)
+    xs = _x_axis(dims, _whole_wave_dim(dims), None, False)
     start, stop = 0, y.size - 1
     specs = flags.ranges("R")
     if specs and y.size:
@@ -2416,7 +2462,10 @@ def op_matrixtranspose(runtime, cursor, name) -> None:
     igor = _to_igor_array(np.asarray(wave.values), dims)
     data = runtime.new_data(igor.T.shape, igor.dtype, values=_from_igor_array(igor.T))
     for new_dim, old_dim in ((0, 1), (1, 0)):
-        data = _set_coords(data, Dims(data).name(new_dim), dims.coords(old_dim), dims.units(old_dim))
+        data = _set_coords(
+            data, Dims(data).name(new_dim), dims.coords(old_dim), dims.units(old_dim), dims.scaling(old_dim)[1]
+        )
+    data = _with_layer_value(data, wave.xr)
     data.attrs = dict(wave.xr.attrs)
     dest_node = flags.name_node("DEST")
     if dest_node is not None:
@@ -2466,6 +2515,19 @@ def _fourier_rows_cols(flags, name: str, dims) -> int | None:
     return 1 if chosen[0] == "ROWS" else 0
 
 
+def _note_uneven_steps(runtime, name: str, item, dims: Dims, along: int | None) -> None:
+    """A transform takes every step of a dimension as its first. Igor's waves
+    have no others; an energy or delay axis of athina can have, and then the
+    frequencies of the result are not those of the data."""
+    for dim in range(dims.ndims) if along is None else (along,):
+        if not dims.uniform(dim):
+            steps = np.abs(np.diff(dims.coords(dim)))
+            runtime.write(
+                f"  note: the {'xyzt'[dim]} steps of '{item.name}' are uneven ({format_number(steps.min())} to "
+                f"{format_number(steps.max())}); {name} takes them all as the first, {format_number(steps[0])}"
+            )
+
+
 @operation(
     "FFT",
     summary="FFT [/OUT=1…7 /MAG /MAGS /REAL /DEST=d /PAD={n,…} /RP=[a,b] /RX=(x1,x2) "
@@ -2503,6 +2565,7 @@ def op_fft(runtime, cursor, name) -> None:
     along = _fourier_rows_cols(flags, "FFT", dims)
     if along is not None and flags.name_node("DEST") is None:
         raise IgorError("FFT: /ROWS and /COLS need /DEST")
+    _note_uneven_steps(runtime, "FFT", item, dims, along)
     values = _to_igor_array(np.asarray(wave.values), dims)
     double = values.dtype in (np.float64, np.complex128)
     starts = [dims.scaling(dim)[0] for dim in range(dims.ndims)]
@@ -2582,6 +2645,7 @@ def op_fft(runtime, cursor, name) -> None:
             data = _set_coords(
                 data, new_dims.name(dim), dims.coords(dim), units=dims.units(dim), delta=deltas[dim],
             )
+    data = _with_layer_value(data, wave.xr)
     data.attrs = dict(wave.xr.attrs)
     only_z = set(flags.values) <= {"Z"}
     default = None if only_z else ("W_FFT" if values.ndim == 1 else "M_FFT")
@@ -2648,6 +2712,7 @@ def op_ifft(runtime, cursor, name) -> None:
             data = _set_coords(
                 data, new_dims.name(dim), dims.coords(dim), units=dims.units(dim), delta=deltas[dim],
             )
+    data = _with_layer_value(data, wave.xr)
     data.attrs = dict(wave.xr.attrs)
     default = {None: None, 1: "M_RowFFT", 0: "M_ColFFT"}[along]
     _fourier_store(runtime, item, _fourier_destination(runtime, cursor, flags, item, default), data)
