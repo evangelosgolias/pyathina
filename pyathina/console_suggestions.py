@@ -217,7 +217,7 @@ def python(console, before: str) -> tuple[int, list[str]]:
     else:
         variables = [name for name in dict.keys(console.locals) if isinstance(name, str)]
         names = [
-            *wave_names(console), *folder_command_names(console, last),
+            *wave_names(console), *folder_command_names(console, last), *(macro.name for macro in console.macros()),
             *sorted(variables, key=str.casefold), *keyword.kwlist, *dir(builtins),
         ]
     if not last.startswith("_"):

@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import logging
 
+from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina.analysis import get_analysis_metadata
+from pyathina.background_run import WorkProgressDialog, run_with_progress
+from pyathina.cloud_files import online_only_files
+from pyathina.console_steps import Stopped
 from pyathina.experiment import ExperimentItem
 from pyathina.scripting import image_axes_change
 from pyathina.scripting_ui import BUSY, PythonConsoleWindow
@@ -110,6 +114,9 @@ class ConsolesMixin:
         if self.python_console_window is None:
             self.python_console_window = PythonConsoleWindow(self.script_session, self)
             self.python_console_window.around_line = self.one_browser_refresh
+            self.python_console_window.console.macro_file = self.macro_file
+            self.python_console_window.console.macro_goes_on = self._macro_goes_on
+            self.macro_file.forget()  # its functions had the commands of the console before
         return self.python_console_window
 
     def _waves_context(self) -> WavesContext:
@@ -189,6 +196,43 @@ class ConsolesMixin:
             shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
             text += f"  ·  selected: {shown}"
         processing.set_waves_target(text)
+
+    # ------------------------------------------ long work of a command
+    def _console_long_work(self, text: str, work):
+        """``work(progress)`` of a console command in a worker thread, behind a
+        window with Cancel once it takes a moment: athina stood still during
+        it. (A cell of a notebook has a thread of its own: it is done there.)"""
+        if QThread.currentThread() is not self.thread():
+            return work(lambda _done, _total: None)
+        dialog = self._macro_progress  # of the macro this command is in
+        own = dialog is None
+        if own:
+            dialog = WorkProgressDialog(text, 0, QApplication.activeWindow() or self)
+            dialog.setWindowTitle("athina console")
+        else:
+            dialog.step(text)
+        self._chunk_runs += 1  # autosave and closing athina wait, as for All chunks
+        try:
+            return run_with_progress(
+                work, dialog, lambda _done, _total: Stopped(), only_reads=getattr(work, "only_reads", False),
+            )
+        finally:
+            self._chunk_runs -= 1
+            if own:
+                dialog.finish()
+
+    def _console_files_needed(self, paths) -> None:
+        """Those of the files that a cloud drive keeps online only are
+        downloaded first, behind a window with Cancel."""
+        if QThread.currentThread() is not self.thread():
+            return  # a notebook's: read there, which brings them
+        paths = list(paths)
+        parent = QApplication.activeWindow() or self
+        brought = self._download_with_dialog(paths, "athina console", parent)
+        if brought is None:
+            raise Stopped()
+        if not brought:
+            raise OSError(f"{online_only_files(paths)[0].name} is not on this computer: it could not be downloaded.")
 
     # ------------------------------------ the console window and Jupyter
     def _console_is_busy(self) -> bool:

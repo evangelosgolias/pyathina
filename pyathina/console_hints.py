@@ -48,10 +48,14 @@ def python(console, before: str, *, magic=None) -> Hint | None:
         syntax, text = folder_commands.COMMANDS[command.split()[0]]
         return syntax, text if magic is not None else text.partition(" On the disk:")[0]
     word = _WORD.search(before)
+    call = open_call(before)
+    for name in (word[0] if word is not None else None, call):
+        macro = console.macro_named(name) if name and not dict.__contains__(console.locals, name) else None
+        if macro is not None and console.find_wave(name) is None:
+            return macro.call, _sentence(macro.text or "a macro of yours")
     named = _thing(console, word[0]) if word is not None and not before[: word.start()].endswith(".") else None
     if named is not None and callable(named):
         return _of(console, word[0], named)
-    call = open_call(before)
     thing = _thing(console, call) if call else None
     if thing is not None and callable(thing):
         return _of(console, call, thing)

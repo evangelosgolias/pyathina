@@ -63,7 +63,7 @@ On the experiment: names or paths (raw, .., raw/w1, root:raw), a name with a spa
 IPython
 ~~~~~~~
 
-Where IPython is installed (pip install "pyathina[ipython]"). ! and % are about the disk. A command that deletes files there asks first.
+Where IPython is installed (pip install \"pyathina[ipython]\"). ! and % are about the disk. A command that deletes files there asks first.
 
 .. list-table::
    :widths: 45 55
@@ -90,7 +90,7 @@ Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). On 4D waves they
    :widths: 45 55
 
    * - ``Smooth(w, size=3, method="gaussian", passes=1, sigma=1.0)``
-     - image smoothing: "gaussian" (Igor's MatrixFilter gauss), "average", "median", "bilateral" or "unsharp"; sigma is the width of the last two
+     - image smoothing: \"gaussian\" (Igor\'s MatrixFilter gauss), \"average\", \"median\", \"bilateral\" or \"unsharp\"; sigma is the width of the last two
    * - ``Bin(w, x=2, y=x, z=1)``
      - bin by integer factors
    * - ``Crop(w, x, y, width, height)``
@@ -108,7 +108,56 @@ Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). On 4D waves they
    * - ``RotateAxes(w, "XZY")``
      - swap axes, as in the Rotate menu
    * - ``Edges(w, method="sobel", size=3)``
-     - edge detection: "sobel", "scharr", "laplacian", "canny"
+     - edge detection: \"sobel\", \"scharr\", \"laplacian\", \"canny\"
+
+From a file to a result
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Each does what its button does. In one line: avg = Average(Drift(Load(file))), which keeps only the average; or in a function of your own, with a window for its arguments: Macros > My Macros.
+
+.. list-table::
+   :widths: 45 55
+
+   * - ``Load("run/w034.tif"), Load("run/*-0042-*.dat"), Load("run")``
+     - the image, stack or spectrum in a file; several files, or a folder, as one stack. Of a file that holds several: Load(file, \"name\"), or by number, 0 is the first. On Windows write C:/data/w034.tif or r\"C:\\data\\w034.tif\"
+   * - ``Scale(w, z=(635, 660), units={"z": "eV"}, labels=None)``
+     - the values of the axes z, y and x, from the first layer, row or column to the last, as Set Dataset Scaling
+   * - ``Drift(w, method="Correlation", reference=0, region=None, largest=None, whole_pixels=False, step_by_step=False)``
+     - drift correction as Auto Drift: \"Correlation\", \"Phase\", \"Registration\" or \"Feature\"; reference is the layer the others are moved onto, or another image: Drift(minus, reference=plus) lays minus onto plus, by the edges in both; region=(x, y, width, height) measures there, region=\"all\" in the whole image; a shift beyond a tenth of the image (and 8 pixels), or largest (pixels), is an error. The panel\'s other settings: regions=5, subpixel=10, order=1, allow=(\"rotation\", \"scale\")
+   * - ``ApplyDrift(w, corrected)``
+     - move w by the drift correction that another stack got, corrected = Drift(other), as Apply Saved
+   * - ``Shift(w, dy, dx, order=1), Shift(w, {3: (1.2, -0.5)})``
+     - move every layer by dy rows and dx columns, or layers by their numbers
+   * - ``Warp(w, [[a, b, c], [d, e, f]])``
+     - warp: the pixel (x, y) goes to (a x + b y + c, d x + e y + f), as w2 in Interactive XMC(L)D
+   * - ``Normalise(w, by, layers=None)``
+     - divide by an image, by a stack (layer by layer, or by its layers=3 or the mean of layers=(0, 4)), or by a spectrum or list with a number for each layer
+   * - ``Normalize(w, by, layers=None)``
+     - the same as Normalise
+   * - ``Flatten(w, size=15, passes=1, method="gaussian", divide=False)``
+     - take away what changes slowly across the image: the image smoothed over size pixels, subtracted or divided by
+   * - ``Background(w, order=1, method="surface", region=None)``
+     - subtract a fitted polynomial surface (order 1: a plane), or line by line: \"x\_profile\", \"y\_profile\"; region: fitted there
+   * - ``RotateImage(w, angle, flip_y=False, flip_x=False)``
+     - turn by an angle in degrees, counter-clockwise; mirrored first. RotateImage(w, \"FoVRot\"): to the lab by the image\'s own FoVRot
+   * - ``Repeat(w, "threshold_image", method="otsu")``
+     - a step by the name and settings that a history gives it, made again as Repeat Processing does
+   * - ``XMCD(a, b, factor=1.0), XMCD(a, b, zero=(x, y, width, height))``
+     - (a - f b) / (a + f b) of two images or stacks; the factor f makes b as bright as a. zero: a place without magnetic signal, in pixels, where the result becomes zero
+   * - ``MakeStack([a, b, c], [0, 120, 240], "deg")``
+     - images and stacks of one size after each other as one stack, as Make Stack; with the values of its z axis, a number for each layer, and their unit
+   * - ``MagnetizationMap(plus, minus, azimuths=None, light=0, grazing=16, zero=(x, y, width, height), along=True, fov_rotation=None, worst=20, anyway=False)``
+     - the direction and size of the magnetization in every pixel, from the stacks of both helicities with an image for each azimuth of the sample (three at least; without azimuths those of the z axis). light: where it goes in the lab, 0 to the right, 90 up; grazing: its angle to the surface; zero: a place without magnetism, or a list of them; along=False: plus is bright against the light. It prints four answers and stops when one is doubtful, unless anyway=True; the maps go into a new folder. For single images, numbered from 1: leave\_out=[4], exchange=[2] (plus and minus change places), by\_hand={3: (three places on image 1, the same on image 3)}
+   * - ``Formula("where(w2 > 0.1, w1, nan)", w1, w2)``
+     - the formula of Image Calculation, layer by layer (its log is the natural logarithm)
+   * - ``Spectrum(w, x, y, width, height, statistic="mean")``
+     - the mean, or \"sum\", of a rectangle (pixels) in every layer; Spectrum(w): of the whole image
+   * - ``Keep(w, "name")``
+     - keep w as a dataset under this name. Needed in a function of yours: a name you give there (a = …) is gone at its end
+   * - ``Run("averaged", "w034.tif"), Run("averaged", [file1, file2])``
+     - a macro of yours, as its window runs it: what it returns become datasets; a list is a run for each
+   * - ``Export(w, "avg.tif", overwrite=False)``
+     - write a file: .tif with the values, a picture (.png, .pdf …), a spectrum as .txt; into a folder under its own name
 
 Waves and folders
 ~~~~~~~~~~~~~~~~~
@@ -171,7 +220,7 @@ Python and the scripting API
    :widths: 45 55
 
    * - ``w1.xr``
-     - the xarray data (axes, attributes): w1.xr.mean("x")
+     - the xarray data (axes, attributes): w1.xr.mean(\"x\")
    * - ``np.log(w1)``
      - numpy works on waves
    * - ``session.list()``
@@ -187,7 +236,7 @@ Igor Pro emulation
 Quick start
 ~~~~~~~~~~~
 
-Igor Pro's command line: one line, commands separated by ;, // starts a comment. Names ignore case. Undo reverts a command line. Tab completes a name, and again goes through the suggestions.
+Igor Pro\'s command line: one line, commands separated by ;, // starts a comment. Names ignore case. Undo reverts a command line. Tab completes a name, and again goes through the suggestions.
 
 .. list-table::
    :widths: 45 55
@@ -195,7 +244,7 @@ Igor Pro's command line: one line, commands separated by ;, // starts a comment.
    * - ``Make/O/N=(100,100) img = x + 10*y``
      - a new wave; the right side runs for every point
    * - ``img[0][] = q``
-     - row 0, every column: p q r are the point's row, column, layer
+     - row 0, every column: p q r are the point\'s row, column, layer
    * - ``img = stack[p][q][10]``
      - layer 10 of a stack
    * - ``Duplicate/O cp, xmcd; xmcd = (cp - cm)/(cp + cm)``
@@ -210,7 +259,7 @@ Igor Pro's command line: one line, commands separated by ;, // starts a comment.
 Dimensions and points
 ~~~~~~~~~~~~~~~~~~~~~
 
-Rows are athina's x axis, columns its y axis, layers its z axis (often energy) and chunks the t axis of 4D data (often time). A single image is 2D, a profile 1D.
+Rows are athina\'s x axis, columns its y axis, layers its z axis (often energy) and chunks the t axis of 4D data (often time). A single image is 2D, a profile 1D.
 
 .. list-table::
    :widths: 45 55
@@ -268,7 +317,7 @@ From highest to lowest precedence. Comparisons give 1 or 0.
    * - ``==  !=  <  >  <=  >=  &  |  %^``
      - comparisons, bitwise and, or, xor
    * - ``&&  ||  a ? b : c``
-     - logic and condition, left to right; ':' needs spaces
+     - logic and condition, left to right; \':\' needs spaces
    * - ``+=  -=  *=  /=``
      - change the destination
 
@@ -285,9 +334,9 @@ Names, text and variables
    * - ``$str   $("w" + num2str(3))``
      - a string used as a name
    * - ``"text"``
-     - text; \\r \\t \\" escapes and U+2022 characters
+     - text; \\r \\t \\\" escapes and U+2022 characters
    * - ``s[0,4]``
-     - characters 0 to 4 of a string; s[0,4] = "hi" replaces them
+     - characters 0 to 4 of a string; s[0,4] = \"hi\" replaces them
    * - ``Variable v = 1; String s = "a"``
      - console variables (x and p can be variables too)
 
@@ -324,18 +373,18 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
    * - ``SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave``
      - new waves of the columns of a 2D wave, the layers of a 3D one or the chunks of a 4D one (/SDIM: their dimensions); /SCL=1 copies the scaling, and an image gets the z value of its layer; S\_waveNames lists them
    * - ``Note [/K /NOCR] wave [, "text"]``
-     - add to the wave note (the dataset note); /K clears it; a data folder path ending in : (root:a:, :) adds to the folder's note
+     - add to the wave note (the dataset note); /K clears it; a data folder path ending in : (root:a:, :) adds to the folder\'s note
 
 Operations: analysis
 ~~~~~~~~~~~~~~~~~~~~
 
-Results go into V\_ variables (V\_avg, V\_LevelX …) and Igor's output waves (W\_Histogram, W\_FindLevels …) in the current data folder.
+Results go into V\_ variables (V\_avg, V\_LevelX …) and Igor\'s output waves (W\_Histogram, W\_FindLevels …) in the current data folder.
 
 .. list-table::
    :widths: 45 55
 
    * - ``WaveStats [/Q /M=1 /R=[p1,p2] or (x1,x2) /RMD=[…][…] /P /W /ALPH=a /C=method] wave``
-     - V\_npnts, V\_avg, V\_sdev, V\_rms, V\_min, V\_max, their locations …; /W also M\_WaveStats (Igor's 33 rows, with the confidence interval of the mean); complex waves: the real part, or /C=1 real, 2 imaginary, 4 magnitude, 8 phase (added up: a column of M\_WaveStats each)
+     - V\_npnts, V\_avg, V\_sdev, V\_rms, V\_min, V\_max, their locations …; /W also M\_WaveStats (Igor\'s 33 rows, with the confidence interval of the mean); complex waves: the real part, or /C=1 real, 2 imaginary, 4 magnitude, 8 phase (added up: a column of M\_WaveStats each)
    * - ``Smooth [/B[=passes] /M=threshold /MPCT=n /S=2|4 /E=end /DIM=dim] num, wave, …``
      - binomial (num passes), boxcar /B, running median /M or Savitzky-Golay /S; the whole wave as 1D unless /DIM
    * - ``Differentiate [/DIM=d /METH=0|1|2 /EP=1 /P] wave [/X=xw] [/D=dest], …``
@@ -343,7 +392,7 @@ Results go into V\_ variables (V\_avg, V\_LevelX …) and Igor's output waves (W
    * - ``Integrate [/DIM=d /METH=0|1|2 /T /P] wave [/X=xw] [/D=dest], …``
      - running integral (rectangles, /T trapezoids)
    * - ``Sort [/R] key or {key1, key2}, wave, …``
-     - sort waves by the key's values
+     - sort waves by the key\'s values
    * - ``MakeIndex [/R] key or {key1, key2}, indexWave``
      - the order that sorts the key
    * - ``IndexSort indexWave, wave, …``
@@ -365,7 +414,7 @@ Results go into V\_ variables (V\_avg, V\_LevelX …) and Igor's output waves (W
    * - ``FindPeak [/B=box /I /M=min /N /P /Q /R=(x1,x2)] wave``
      - the first peak → V\_PeakLoc, V\_PeakVal, V\_PeakWidth (/N a minimum)
    * - ``FFT [/OUT=1…7 /MAG /MAGS /REAL /DEST=d /PAD={n,…} /RP=[a,b] /RX=(x1,x2) /WINF=Hanning /ROWS /COLS /Z] wave``
-     - Igor's transform, Σ f[k] exp(+2πi kn/N): complex (a real wave keeps the N/2+1 non-negative frequencies of its rows; other dimensions and complex waves are centred on zero unless /Z), or /OUT=2 real part, 3 magnitude, 4 its square, 5 phase, 6 and 7 scaled (√2 and 2 but at zero and Nyquist frequency); no flags: the wave itself, else W\_FFT or M\_FFT
+     - Igor\'s transform, Σ f[k] exp(+2πi kn/N): complex (a real wave keeps the N/2+1 non-negative frequencies of its rows; other dimensions and complex waves are centred on zero unless /Z), or /OUT=2 real part, 3 magnitude, 4 its square, 5 phase, 6 and 7 scaled (√2 and 2 but at zero and Nyquist frequency); no flags: the wave itself, else W\_FFT or M\_FFT
    * - ``IFFT [/C /R /Z /DEST=d /ROWS /COLS] wave``
      - the inverse, (1/N) Σ F[n] exp(−2πi kn/N): real values of 2·(N−1) points, or complex for a 1D wave of 2^n points (/R real) or with /C, centred dimensions rotated back unless /Z; x from 0, units back (Hz → s, 1/m → m)
 
@@ -386,7 +435,7 @@ Operations: images and stacks
    * - ``MatrixTranspose [/DEST=d] matrix``
      - swap rows and columns
    * - ``MatrixOp [/O /KCLS /P=1|2 /S] dest = expression``
-     - matrix expressions, layer by layer: a x b (matrix product), a . b (dot product), a^t and a^h (transposes) and MatrixOp's functions (below); a complex expression makes a complex wave; an M×1 result is 1D unless /KCLS, /P=1 prints it, /P=2 only prints it, /S keeps dest's scaling
+     - matrix expressions, layer by layer: a x b (matrix product), a . b (dot product), a^t and a^h (transposes) and MatrixOp\'s functions (below); a complex expression makes a complex wave; an M×1 result is 1D unless /KCLS, /P=1 prints it, /P=2 only prints it, /S keeps dest\'s scaling
    * - ``FastOp dest = expression``
      - the same as the assignment
    * - ``MultiThread dest = expression``
@@ -445,7 +494,7 @@ Operations: windows and others
    :widths: 45 55
 
    * - ``Display wave, …``
-     - open a viewer for each wave ('vs' and 'as' are ignored)
+     - open a viewer for each wave (\'vs\' and \'as\' are ignored)
    * - ``NewImage image``
      - open a viewer
    * - ``AppendToGraph wave, …``
@@ -616,7 +665,7 @@ Functions: constants and time
    * - ``ticks``
      - time in 1/60 s units
    * - ``date()``
-     - today's date as text (Mon, Mar 15, 1993)
+     - today\'s date as text (Mon, Mar 15, 1993)
    * - ``time()``
      - the time as text
    * - ``Secs2Date(seconds, format [, sep])``
@@ -701,7 +750,7 @@ Functions: wave properties
    * - ``WaveType(waveName [, selector])``
      - number type code (2 float, 4 double, …)
    * - ``NameOfWave(wave)``
-     - the wave's name
+     - the wave\'s name
    * - ``WaveExists(wave)``
      - 1 if the wave exists
    * - ``note(waveName)``
@@ -758,7 +807,7 @@ Functions: text
    :widths: 45 55
 
    * - ``num2str(num [, formatStr])``
-     - number as text ("%.5g")
+     - number as text (\"%.5g\")
    * - ``num2istr(num)``
      - rounded number as text
    * - ``str2num(str)``
@@ -803,7 +852,7 @@ Functions: lists and keys
    * - ``ItemsInList(listStr [, listSepStr])``
      - number of items
    * - ``StringFromList(index, listStr [, listSepStr [, offset]])``
-     - item number index of a list ("a;b;c;"), from offset bytes on
+     - item number index of a list (\"a;b;c;\"), from offset bytes on
    * - ``AddListItem(itemStr, listStr [, listSepStr [, itemNum]])``
      - the list with an item inserted (at the start by default)
    * - ``RemoveFromList(itemOrListStr, listStr [, listSepStr [, matchCase]])``
@@ -819,7 +868,7 @@ Functions: lists and keys
    * - ``SortList(listStr [, listSepStr [, options]])``
      - 1 descending, 2 numeric, 4 case-insensitive, 8 and 16 alphanumeric, 32 unique
    * - ``StringByKey(keyStr, kwListStr [, keySepStr [, listSepStr [, matchCase]]])``
-     - value of a key in a "KEY:value;KEY2:value2;" list
+     - value of a key in a \"KEY:value;KEY2:value2;\" list
    * - ``NumberByKey(keyStr, kwListStr [, keySepStr [, listSepStr [, matchCase]]])``
      - numeric value of a key (NaN if missing)
 
@@ -830,7 +879,7 @@ Functions: objects and folders
    :widths: 45 55
 
    * - ``WaveList(matchStr, separatorStr, optionsStr)``
-     - names in the current data folder, all of them or those that meet options such as "DIMS:2,CMPLX:0,MINROWS:5" (number type, dimensions and size)
+     - names in the current data folder, all of them or those that meet options such as \"DIMS:2,CMPLX:0,MINROWS:5\" (number type, dimensions and size)
    * - ``VariableList(matchStr, separatorStr, variableTypeCode)``
      - numeric variables (4 real, 5 complex)
    * - ``StringList(matchStr, separatorStr)``
@@ -849,7 +898,7 @@ Functions: objects and folders
 MatrixOp: matrices
 ~~~~~~~~~~~~~~~~~~
 
-Inside MatrixOp only. A 1D wave is a column; 3D and 4D waves go layer by layer. Operators of the same precedence group from left to right, as in arithmetic: a - b - c is (a - b) - c and a / b / c is (a / b) / c. The console's other functions (abs, sqrt, exp, sin, …) work point by point.
+Inside MatrixOp only. A 1D wave is a column; 3D and 4D waves go layer by layer. Operators of the same precedence group from left to right, as in arithmetic: a - b - c is (a - b) - c and a / b / c is (a / b) / c. The console\'s other functions (abs, sqrt, exp, sin, …) work point by point.
 
 .. list-table::
    :widths: 45 55
@@ -955,7 +1004,7 @@ MatrixOp: rows and columns
    * - ``normalizeRows(w)``
      - each row divided by its magnitude
    * - ``subtractMean(w, opt)``
-     - w minus its mean (0), each column's (1) or each row's (2)
+     - w minus its mean (0), each column\'s (1) or each row\'s (2)
    * - ``subtractMin(w)``
      - w minus the smallest value of each layer
    * - ``scaleCols(w1, w2)``

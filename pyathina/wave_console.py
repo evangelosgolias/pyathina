@@ -29,9 +29,11 @@ import io
 import keyword
 import re
 import sys
+import traceback
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
+from pathlib import Path
 from threading import get_ident
 from typing import Any
 from uuid import uuid4
@@ -40,8 +42,9 @@ import numpy as np
 import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
+from pyathina.drift import DRIFT_KEYS, without_drift_of_others
 from pyathina.experiment import ROOT_FOLDER_ID, USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem, dataset_nbytes
-from pyathina.folder_commands import CALL, FolderCommandError, FolderCommands, translated
+from pyathina.folder_commands import CALL, FolderCommands, translated
 from pyathina.formatting import composed
 from pyathina.image_operations import (
     apply_image_filter,
@@ -61,15 +64,39 @@ from pyathina.models import ImageStack, physical_memory
 from pyathina.ondemand import is_on_demand
 from pyathina.scripting import PyAthinaSession, image_axes_change
 
+# A wave of no more points than this is worked out where it stands; larger ones
+# in a thread behind a window with Cancel (which made loops over small ones slow).
+DONE_AT_ONCE = 300_000
 UNDO_DEPTH = 10
 # Each step keeps the waves of before the line: ten lines on a stack of 1 GB
 # took 10 GB. Together they take at most this part of the computer's memory,
 # 4 GB of 16: ten steps of a stack up to 400 MB (100 images of 1024 x 1024).
 UNDO_MEMORY = 0.25
 CONSOLE_OPERATION = "console"
+MACRO_OPERATION = "macro"  # a function of the user's file (pyathina.macros)
 _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 
 MODES = ("python", "igor")
+
+A_DATASET = ""  # among the files of a wave (Wave._files)
+# The files of waves whose values became plain numbers in the command at work.
+_TAKEN_OUT: dict[str, None] = {}
+
+
+def forget_error(error: BaseException | None) -> None:
+    """Python keeps the last error with all that its functions held: after a
+    macro that failed these were whole stacks, until the next error."""
+    seen: set[int] = set()
+    todo = [error]
+    while todo:
+        one = todo.pop()
+        if one is not None and id(one) not in seen:
+            seen.add(id(one))
+            traceback.clear_frames(one.__traceback__)
+            todo += [one.__cause__, one.__context__]
+    for name in ("last_exc", "last_type", "last_value", "last_traceback"):
+        if hasattr(sys, name):
+            delattr(sys, name)
 
 
 def _step_nbytes(step: list[tuple]) -> int:
@@ -300,6 +327,13 @@ class Wave(NDArrayOperatorsMixin):
         self._da = data_array
         self.name = str(name)
         self.item_id = item_id
+        # The files its values come from; A_DATASET among them stands for a
+        # dataset, whose files its own metadata have. Also through others: of
+        # (a - b) / (a + b) those of both.
+        self._files: tuple[str, ...] = ()
+        # What Load gave, or layers of it, as they were read: each layer is
+        # of its own file only.
+        self._as_loaded = False
         # A part taken with w[i]: the wave, the index, and the wave's _values
         # then. It shares the wave's values. With a list of numbers for index
         # it is a copy, and None stands for the wave, which stayed in memory
@@ -320,7 +354,13 @@ class Wave(NDArrayOperatorsMixin):
         self._widths: tuple[float, float] = (1.0, 1.0)
 
     # numpy protocol -------------------------------------------------------
+    def _plain_numbers(self) -> None:
+        """Values of it go on as plain numbers, which do not know their files
+        (the mean of a dark image): the command notes them."""
+        _TAKEN_OUT.update(dict.fromkeys(file for file in self._files if file))
+
     def __array__(self, dtype=None, copy=None):
+        self._plain_numbers()
         values = self._da.values
         if copy:
             return np.array(values, dtype=dtype, copy=True)
@@ -362,6 +402,7 @@ class Wave(NDArrayOperatorsMixin):
                 result = np.where(where, result, current)
             if isinstance(target, Wave):
                 target._change(result)
+                target._whole()._made_of(target, *templates)
                 return target
             np.copyto(target, result)
             return target
@@ -372,6 +413,8 @@ class Wave(NDArrayOperatorsMixin):
     @staticmethod
     def _like(templates: list["Wave"], result):
         if not isinstance(result, np.ndarray) or result.ndim == 0:
+            for template in templates:
+                template._plain_numbers()
             return result.item() if isinstance(result, np.ndarray) else result
         for template in templates:
             if template.shape == result.shape:
@@ -380,8 +423,15 @@ class Wave(NDArrayOperatorsMixin):
                     name=template.name,
                 )
                 wave._layers, wave._widths = template._layers, template._widths
-                return wave
-        return Wave(xr.DataArray(result))
+                return wave._made_of(*templates)
+        return Wave(xr.DataArray(result))._made_of(*templates)
+
+    def _made_of(self, *waves) -> "Wave":
+        """This wave, whose values are made of those of ``waves``: their
+        files are its files, too."""
+        self._files = tuple(dict.fromkeys(file for wave in (self, *waves) if isinstance(wave, Wave) for file in wave._files))
+        self._as_loaded = False
+        return self
 
     def _own(self) -> xr.DataArray:
         """The data, a part's with the metadata of its own layers and pixels."""
@@ -425,6 +475,7 @@ class Wave(NDArrayOperatorsMixin):
         from, as in numpy (for _layer in w1: _layer -= _layer.mean()); the
         wave stayed as it was, without a word."""
         wave = self._whole()
+        wave._as_loaded = self._as_loaded = False
         if wave is self or wave._done and not self._da.values.flags.writeable:
             self._set_values(result)
             self._part = None
@@ -462,10 +513,12 @@ class Wave(NDArrayOperatorsMixin):
     # array-like -------------------------------------------------------------
     @property
     def xr(self) -> xr.DataArray:
+        self._plain_numbers()
         return self._own()
 
     @property
     def values(self) -> np.ndarray:
+        self._plain_numbers()
         return self._da.values
 
     data = values
@@ -512,21 +565,46 @@ class Wave(NDArrayOperatorsMixin):
         except (IndexError, TypeError, ValueError, KeyError):
             part = self._picked(key)
         if isinstance(part, Wave):
+            part._files, part._as_loaded = self._files, self._as_loaded
             shared = np.may_share_memory(part._da.values, self._da.values)
             part._part = (self if shared else None, key, self._values)
             part._layers = self._layers
             layers = _numbers_taken(self._da, key, "z")
             if layers is not None:
                 part._take_layers(self, layers.tolist())
+            if any(name in self._da.attrs for name in DRIFT_KEYS):
+                part._drop_drift_of_others(self._da, key)
             apart = _pixels_apart(self._da, key)
             part._widths = self._widths[0] * apart[0], self._widths[1] * apart[1]
+        else:
+            self._plain_numbers()
         return part
 
     def _take_layers(self, wave: "Wave", layers: list[int]) -> None:
-        """This is made of those layers of ``wave``."""
+        """This is made of those layers of ``wave``, and of their files."""
         count = wave._da.sizes["z"]
         before, count = wave._layers or (range(count), count)
         self._layers = [before[layer] for layer in layers], count
+        each = wave._da.attrs.get("source_files")
+        if wave._as_loaded and len(wave._files) > 1 and isinstance(each, (list, tuple)) and len(each) == count:
+            own = [str(Path(str(each[layer])).absolute()) for layer in self._layers[0]]
+            others = {str(Path(str(file)).absolute()) for file in each} - set(own)
+            self._files = tuple(file for file in wave._files if file not in others)
+
+    def _drop_drift_of_others(self, whole: xr.DataArray, key) -> None:
+        """The corrections saved with 4D data are those of one chunk, and any
+        are in the rows and columns as they were: Drift composed its own with
+        them, and Apply Saved moved another stack wrongly."""
+        chunk = _numbers_taken(whole, key, "t") if "t" in whole.dims else None
+        turned = any(
+            numbers is not None and len(numbers) > 1 and numbers[1] < numbers[0]
+            for numbers in (_numbers_taken(whole, key, axis) for axis in ("y", "x") if axis in whole.dims)
+        )
+        if turned or chunk is not None:
+            self._da = self._da.copy(deep=False)
+            self._da.attrs = without_drift_of_others(
+                dict(self._da.attrs), None if turned else int(chunk[0]) if len(chunk) == 1 else -1
+            )
 
     def _selected(self, name: str, /, *args, **kwargs):
         """What xarray's method ``name`` picks of the layers, which it is told
@@ -536,6 +614,7 @@ class Wave(NDArrayOperatorsMixin):
         layers = np.atleast_1d(found.coords[_LAYER_NUMBER].values).tolist()
         part = _wrap(found.drop_vars(_LAYER_NUMBER), self.name)
         if isinstance(part, Wave):
+            part._files, part._as_loaded = self._files, self._as_loaded
             part._take_layers(self, layers)
         return part
 
@@ -551,6 +630,9 @@ class Wave(NDArrayOperatorsMixin):
         return _wrap(values)
 
     def __setitem__(self, key, value) -> None:
+        self._whole()._as_loaded = self._as_loaded = False
+        if isinstance(value, Wave):
+            self._whole()._made_of(value)
         value = _unwrap(value)
         if self._part and callable(self._part[1]) and self._taken_from() is not None:
             self._make_room(np.asarray(value).dtype)
@@ -581,16 +663,18 @@ class Wave(NDArrayOperatorsMixin):
         self._da.values[_index(key, self._da.shape)] = value
 
     def __float__(self) -> float:
+        self._plain_numbers()
         return float(np.asarray(self._da.values))
 
     def __int__(self) -> int:
+        self._plain_numbers()
         return int(np.asarray(self._da.values))
 
     def __bool__(self) -> bool:
         return bool(np.asarray(self._da.values))
 
     def copy(self) -> "Wave":
-        return Wave(self._own().copy(deep=True), name=self.name)
+        return Wave(self._own().copy(deep=True), name=self.name)._made_of(self)
 
     # reductions (also used by np.mean(w), np.max(w), ...) --------------------
     def _reduce(self, operation, dim=None, *, axis=None, dtype=None, out=None, keepdims=False, **kwargs):
@@ -623,6 +707,9 @@ class Wave(NDArrayOperatorsMixin):
         result = _wrap(value, self.name)
         if isinstance(result, Wave):
             result._layers, result._widths = self._layers, self._widths
+            result._files = self._files
+        else:
+            self._plain_numbers()
         return result
 
     def mean(self, dim=None, **kwargs):
@@ -697,7 +784,8 @@ class Wave(NDArrayOperatorsMixin):
     def dot(self, other, **kwargs):
         if isinstance(other, xr.DataArray):  # by the names of the axes: xarray's
             return self._result_of(self._da.dot(other, **kwargs))
-        return _wrap(np.dot(self._da.values, np.asarray(_unwrap(other)), **kwargs))
+        result = _wrap(np.dot(self._da.values, np.asarray(_unwrap(other)), **kwargs))
+        return result._made_of(self, other) if isinstance(result, Wave) else result
 
     def transpose(self, *axes, **kwargs):
         """Axes by number, as in numpy, or by name."""
@@ -743,7 +831,8 @@ class Wave(NDArrayOperatorsMixin):
         def call(*args, **kwargs):
             result = attribute(*_unwrap(args), **{key: _unwrap(value) for key, value in kwargs.items()})
             if isinstance(result, np.ndarray) and result.ndim and result.dtype.kind in "biufc":
-                return self._seen(Wave(xr.DataArray(result)), lambda wave: getattr(wave, name)(*args, **kwargs))
+                made = Wave(xr.DataArray(result))._made_of(self, *args)
+                return self._seen(made, lambda wave: getattr(wave, name)(*args, **kwargs))
             return result
 
         call.__doc__ = getattr(attribute, "__doc__", None)
@@ -935,6 +1024,17 @@ class _Told:
 
 
 _NOT_FOUND = object()
+
+
+class _Step(list):
+    """What one command changed, for Undo(). Its ``number`` tells which
+    steps came after it."""
+
+    def __init__(self, entries, number: int) -> None:
+        super().__init__(entries)
+        self.number = number
+
+
 _RESERVED = {"session", "data", "np", "xr", "Wave", "__builtins__", "__name__"}
 
 
@@ -970,14 +1070,29 @@ class WaveConsole(code.InteractiveConsole):
         self._accessed: list[str] = []
         self._transaction: list[tuple] = []
         self._cells_of = session.experiment  # (of a notebook, see end_cell)
+        self._running_in = 0  # the thread of the command at work
         self._running = False  # a command, which has its own undo step only at its end
-        self._undo_stack: list[list[tuple]] = []
+        self._undo_stack: list[_Step] = []
+        self._steps_made = 0
         # What each wave looked like when the console last left it, and how
         # often something else changed it in between: Undo puts back only
         # what no menu or window has worked on since.
         self._known: dict[str, object] = {}
         self._generation: dict[str, int] = {}
         self._command_text = ""
+        self._igor_line = False
+        # (name, runs): the window with Cancel while Run(...) runs a macro.
+        self.macro_goes_on: Callable | None = None
+        self.in_run = False  # in a macro that Run runs
+        self._macro = ""  # the text of the macro that runs
+        # The user's own functions (pyathina.macros.MacroFile), known here by
+        # their names, too; and the text of those this command has used.
+        self.macro_file = None
+        self.returned: tuple | None = None  # (which part of a macro's result is stored now,)
+        self._macros_used: dict[str, str] = {}
+        self._on_the_way = ""
+        self._changed_name = ""  # of the dataset that a line changed in place, for its history
+        self._layer_progress: Callable[[int, int], None] | None = None
         self._typed: str | None = None  # what runs now, as it was typed
         self._typed_lines: list[str] = []
         # By folder, dataset (item id) and name: what else it is called here.
@@ -986,6 +1101,10 @@ class WaveConsole(code.InteractiveConsole):
         # The commands' own spellings (Smooth, W, cd): only these are not
         # stored as waves when assigned to.
         self._helper_names: set[str] = set()
+        # The commands that came later (Load, Drift, XMCD ...): a dataset or a
+        # variable that has such a name keeps it.
+        self.later_commands: dict[str, Callable] = {}
+        self.files_read: list[str] = []  # by Load in this command
         namespace = WaveNamespace(self)
         dict.__setitem__(namespace, "__builtins__", builtins)
         dict.__setitem__(namespace, "__name__", "__console__")
@@ -1084,6 +1203,14 @@ class WaveConsole(code.InteractiveConsole):
         }.items():
             dict.__setitem__(self.locals, key, value)
 
+    def make_way(self) -> None:
+        """The later commands are no variables: :meth:`_lookup` finds them,
+        after the datasets, one of which may be called so (in any case, or
+        "XMCD (%)" as XMCD), as it was before there was the command."""
+        for name, function in self.later_commands.items():
+            if dict.get(self.locals, name) is function:
+                dict.pop(self.locals, name)
+
     def command_names(self) -> list[str]:
         """The names :meth:`install_names` gives."""
         return [*self._helper_names, "session", "data", "np", "xr", "Wave", "help", "input", *self._extra]
@@ -1112,9 +1239,7 @@ class WaveConsole(code.InteractiveConsole):
         if self.mode == "igor":
             # Igor's command line is one line: nothing continues.
             self.resetbuffer()
-            self._command_text = line
-            with self._command():
-                self.igor.execute_line(line)
+            self.run_igor_line(line)
             return False
         # Folder commands as calls, also in a block, whose lines come one by one.
         before = "\n".join(self.buffer).split("\n") if self.buffer else []
@@ -1130,14 +1255,30 @@ class WaveConsole(code.InteractiveConsole):
         """Run one Igor command line, whatever the console's mode (the
         Waves dialogs' Do It): one undo step, as typed in Igor mode."""
         self._command_text = line
-        with self._command():
-            self.igor.execute_line(line)
+        self._igor_line = True
+        try:
+            with self._command():
+                try:
+                    self.igor.execute_line(line)
+                except KeyboardInterrupt:  # Cancel in the window of a long command
+                    self.showtraceback()
+        finally:
+            self._igor_line = False
 
     def forget_read(self) -> None:
         """The next time a wave is read, it is as it is then."""
         self._cache.clear()
         self._read_from.clear()
         self._accessed = []
+
+    def read_again(self) -> None:
+        """The waves read in this line have the values of their datasets again:
+        a macro that failed had changed one, which was stored at the end."""
+        for item_id, wave in self._cache.items():
+            item = self.experiment.get(item_id)
+            if item is not None and not self.is_as_stored(wave):
+                wave._da = (item.full_stack.data_array if item.full_stack is not None else item.profile).copy(deep=True)
+                wave._values = object()
 
     def line_done(self) -> None:
         """A line of a command of several lines is done (a statement of a
@@ -1153,16 +1294,21 @@ class WaveConsole(code.InteractiveConsole):
         self.forget_read()
 
     @contextmanager
-    def command(self, text: str):
+    def command(self, text: str, *, macro: str = ""):
         """A command that runs elsewhere (a cell of IPython) with the names of
-        this console: what it changes is stored as it ends, one undo step."""
+        this console: what it changes is stored as it ends, one undo step.
+        ``macro``: the text of the macro that it runs, for the history."""
         self._command_text = text
+        self._macro = macro
         failed = None
-        with self._command(), xr.set_options(keep_attrs=True):
-            try:
-                yield
-            except Exception as exc:  # not of the user's cell: IPython shows those
-                failed = exc
+        try:
+            with self._command(), xr.set_options(keep_attrs=True):
+                try:
+                    yield
+                except Exception as exc:  # not of the user's cell: IPython shows those
+                    failed = exc
+        finally:  # (Cancel and exit() are no Exceptions: the next lines were recorded as the macro)
+            self._macro = ""
         if failed is not None:
             raise failed
 
@@ -1186,11 +1332,13 @@ class WaveConsole(code.InteractiveConsole):
     # there is one: athina's opened "Unexpected error" for every typing error.
     def showtraceback(self) -> None:
         error = sys.exc_info()[1]
-        if isinstance(error, FolderCommandError):  # "cd: there is no data folder raw."
-            self.write(f"{error}\n")
+        if hasattr(error, "_render_traceback_"):  # "cd: there is no data folder raw.", "Cancelled."
+            self.write("\n".join(error._render_traceback_()) + "\n")
+            forget_error(error)
             return
         with _printed_errors():
             super().showtraceback()
+        forget_error(error)
 
     def showsyntaxerror(self, *args, **kwargs) -> None:
         error, typed = sys.exc_info()[1], "\n".join(self._typed_lines).split("\n")
@@ -1203,11 +1351,15 @@ class WaveConsole(code.InteractiveConsole):
     @contextmanager
     def _command(self):
         """One command: collect its changes into one undo step."""
+        self.make_way()
+        self.files_read = []
+        _TAKEN_OUT.clear()
+        self._macros_used = {}
         self._cache.clear()
         self._accessed = []
         self._transaction = []
         self.session.made[get_ident()] = []
-        self._running = True
+        self._running, self._running_in = True, get_ident()
         try:
             yield
         except Exception:
@@ -1230,6 +1382,8 @@ class WaveConsole(code.InteractiveConsole):
         """What was changed until now is one step for Undo."""
         self._record_made()
         if self._transaction:
+            self._steps_made += 1
+            self._transaction = _Step(self._transaction, self._steps_made)
             self._undo_stack.append(self._transaction)
             self._limit_undo()
             self._remember_waves(self._transaction)
@@ -1256,6 +1410,8 @@ class WaveConsole(code.InteractiveConsole):
             self.forget_undo()
         self._end_step()
         self.session.made[get_ident()] = []
+        self.files_read = []
+        _TAKEN_OUT.clear()
         self.forget_read()
 
     def _limit_undo(self) -> None:
@@ -1342,10 +1498,32 @@ class WaveConsole(code.InteractiveConsole):
             data = data.copy(deep=False)
             data.attrs = deepcopy(dict(data.attrs))
         wave = Wave(data, name=item.name, item_id=item.item_id)
+        wave._files = (A_DATASET,)
         self._cache[item.item_id] = wave
         if item.item_id not in self._accessed:
             self._accessed.append(item.item_id)
         return wave
+
+    def own_copy(self, item: ExperimentItem) -> Wave:
+        """A wave of a dataset, whose changes are not stored in it at the end
+        of the command."""
+        cached = self._cache.pop(item.item_id, None)
+        wave = self._wave_for(item)
+        self._cache.pop(item.item_id, None)
+        if cached is not None:
+            self._cache[item.item_id] = cached
+        return wave
+
+    def is_as_stored(self, wave: Wave) -> bool:
+        """Whether a wave has the values and axes of its dataset, which is
+        still there."""
+        item = self.experiment.get(wave.item_id) if wave.item_id is not None else None
+        if item is None:
+            return False
+        stored = item.full_stack.data_array if item.full_stack is not None else item.profile
+        return stored.shape == wave.shape and _same_values(np.asarray(stored.values), wave._da.values) and (
+            _same_axes_and_attributes(stored, wave._da)
+        )
 
     def as_read(self, wave: Wave) -> xr.DataArray:
         """What ``wave`` was as it was read. (athina has other values by now
@@ -1358,10 +1536,35 @@ class WaveConsole(code.InteractiveConsole):
         item = self.find_wave(key)
         if item is not None:
             return self._wave_for(item)
-        helper = self._helpers.get(str(key).casefold())
+        macro = self.macro_named(key) if key not in self._helper_names and not hasattr(builtins, str(key)) else None
+        if macro is not None:
+            self._macros_used[key] = self.macro_file.record(key)
+            return self._macro_called(key)
+        helper = self._helpers.get(str(key).casefold(), self.later_commands.get(key))
         if helper is not None:
             return helper
         return _NOT_FOUND
+
+    def _macro_called(self, name: str) -> Callable:
+        """A macro for a line, x = corrected(w1, flat): it works on copies of
+        the datasets it is given, as in its window."""
+        from pyathina.macros import own_waves
+
+        function = self.macro_file.function(name)
+
+        @functools.wraps(function)
+        def called(*values, **named):
+            return function(*map(own_waves, values), **{key: own_waves(value) for key, value in named.items()})
+
+        return called
+
+    def macros(self) -> list:
+        """The user's macros (:class:`pyathina.macros.Macro`), as their file is now."""
+        return self.macro_file.macros() if self.macro_file is not None else []
+
+    def macro_named(self, name: str):
+        """One of them, or None."""
+        return next((macro for macro in self.macros() if macro.name == name), None)
 
     # ----------------------------------------------------------- assignment
     def _sources(self) -> list[str]:
@@ -1369,8 +1572,39 @@ class WaveConsole(code.InteractiveConsole):
             item_id for item_id in self._accessed if self.experiment.get(item_id)
         ]
 
-    def _parameters(self) -> dict[str, Any]:
-        return {"command": self._command_text.strip()}
+    def _parameters(self, value, data) -> dict[str, Any]:
+        """What the history says of ``value``, stored as ``data``: the command,
+        and the files its values come from. Plain numbers do not know theirs
+        (np.median(stack, axis=0)): then those that the command has read."""
+        parameters: dict[str, Any] = {"command": self._command_text.strip()}
+        if self._igor_line:
+            parameters["mode"] = "igor"
+            parameters["shape"] = [int(size) for size in np.shape(data)]
+        own = [file for file in value._files if file] if isinstance(value, Wave) else []
+        if own:
+            parameters["files"] = own
+        # Of a wave: the files of which plain numbers were taken in this
+        # command, which may be in it (a - Load(dark).mean()).
+        others = _TAKEN_OUT if isinstance(value, Wave) else self.files_read
+        others = [file for file in dict.fromkeys(others) if file not in own]
+        if others:
+            parameters["files_read"] = others
+        # Layers of a series, Load("w0*.tif")[2:5]: the line is about all of it.
+        if isinstance(value, Wave) and set(self.files_read) - {*own, *others}:
+            parameters["loaded"] = list(dict.fromkeys(self.files_read))
+        if self._macro or self._macros_used:  # as they were then: the file is worked on
+            parameters["macro"] = self._macro or "\n\n".join(self._macros_used.values())
+        if self._on_the_way:
+            parameters["kept"] = self._on_the_way
+        if self._changed_name:
+            parameters["changed"] = self._changed_name
+        if self.returned is not None:
+            parameters["returned"] = self.returned[0]
+        return parameters
+
+    @property
+    def _operation(self) -> str:
+        return MACRO_OPERATION if self._macro or self._macros_used else CONSOLE_OPERATION
 
     def _assign(self, key: str, value) -> bool:
         """Store ``key = value`` as a wave when it is one; else ``False``."""
@@ -1387,13 +1621,13 @@ class WaveConsole(code.InteractiveConsole):
                     f"'{item.name}' is a wave; assign array data or a number "
                     "to it, or use another name."
                 )
-            self._replace(item, data)
+            self._replace(item, data, value)
             return True
         # A command's name in another case (w for W, smooth for Smooth) is a
         # name like any other: w = w1 * 2 stored nothing.
         if data is None or key in _RESERVED or key in self._helper_names:
             return False
-        self._add(data, key)
+        self._add(data, key, value)
         return True
 
     def _remember_waves(self, transaction: list[tuple]) -> None:
@@ -1451,7 +1685,8 @@ class WaveConsole(code.InteractiveConsole):
             ]
         self._undo_stack[:] = [step for step in self._undo_stack if step]
 
-    def _replace(self, item: ExperimentItem, data) -> None:
+    def _replace(self, item: ExperimentItem, data, value=None) -> None:
+        """``data`` in the dataset; ``value``: the wave or array it was."""
         previous = item.full_stack if item.full_stack is not None else item.profile
         first = not self._changed_by_this_line(item)
         if self._changed_elsewhere(item):
@@ -1462,37 +1697,53 @@ class WaveConsole(code.InteractiveConsole):
             item,
             data,
             sources=self._sources(),
-            operation=CONSOLE_OPERATION,
-            parameters=self._parameters(),
+            operation=self._operation,
+            parameters=self._parameters(value, data),
         )
         if first:  # Undo takes back the whole line: a loop kept a copy per pass
             self._transaction.append(("replace", item.item_id, previous, self._generation.get(item.item_id, 0)))
         self._cache.pop(item.item_id, None)
 
-    def _add(self, data, name: str) -> ExperimentItem:
+    def _add(self, data, name: str, value=None) -> ExperimentItem:
+        """A new dataset of ``data``; ``value``: the wave or array it was."""
+        # (A dataset divided by an image from a file does not come from that file.)
+        files = value._files if isinstance(value, Wave) else ()
         item = self.session.add(
             data,
             name=name,
             kind="console",
             sources=self._sources(),
-            operation=CONSOLE_OPERATION,
-            parameters=self._parameters(),
+            operation=self._operation,
+            parameters=self._parameters(value, data),
             parent_id=self._current_folder_id(),
+            source_path=files[0] if len(files) == 1 and files[0] and not self._sources() else None,
         )
         self._transaction.append(("add", item.item_id))
         return item
 
+    @contextmanager
+    def on_the_way(self, name: str):
+        before, self._on_the_way = self._on_the_way, name
+        try:
+            yield
+        finally:
+            self._on_the_way = before
+
     def _store(self, name: str, value) -> Wave:
+        with self.on_the_way(str(name)):
+            return self._stored(name, value)
+
+    def _stored(self, name: str, value) -> Wave:
         """Create or overwrite the wave called ``name`` (any name)."""
         data = _storable(value)
         if data is None:
             raise TypeError("Only array data can be stored as a wave.")
         existing = self.find_wave(name)
         if existing is not None and existing.name.casefold() == str(name).casefold():
-            self._replace(existing, data)
+            self._replace(existing, data, value)
             item = existing
         else:
-            item = self._add(data, str(name))
+            item = self._add(data, str(name), value)
         return self._wave_for(item)
 
     def _commit_changed_waves(self) -> None:
@@ -1503,10 +1754,14 @@ class WaveConsole(code.InteractiveConsole):
                 continue
             stored = item.full_stack.data_array if item.full_stack is not None else item.profile
             if stored.shape == wave.shape and _same_values(
-                np.asarray(stored.values), wave.values
+                np.asarray(stored.values), wave._da.values
             ) and _same_axes_and_attributes(stored, wave._da):
                 continue
-            self._replace(item, wave._da.copy(deep=True))
+            self._changed_name = item.name
+            try:
+                self._replace(item, wave._da.copy(deep=True), wave)
+            finally:
+                self._changed_name = ""
 
     # ----------------------------------------------------------- helpers
     def _item_of(self, wave) -> ExperimentItem:
@@ -1530,17 +1785,26 @@ class WaveConsole(code.InteractiveConsole):
     def _path_to_reference(text: str) -> str:
         return text.replace(":", "/").strip("/")
 
-    def _stack_of(self, wave) -> ImageStack:
+    def _stack_of(self, wave, *, only_read: bool = False) -> ImageStack:
+        """A stack of its own with the wave's values; with ``only_read`` they
+        are the wave's, not copied, for a command that makes new ones."""
         if not isinstance(wave, Wave):
             raise TypeError("Expected a wave.")
         if wave.ndim == 1:
             raise ValueError("This command needs an image wave, not a profile.")
-        return PyAthinaSession._as_stack(
-            wave._own().copy(deep=True), name=wave.name or "wave"
-        )
+        data = wave._own()
+        if only_read:
+            values = data.values.view()
+            values.flags.writeable = False
+            attrs = deepcopy(data.attrs)
+            data = data.copy(deep=False, data=values)
+            data.attrs = attrs
+        else:
+            data = data.copy(deep=True)
+        return PyAthinaSession._as_stack(data, name=wave.name or "wave")
 
     def _result(self, stack: ImageStack, wave: Wave) -> Wave:
-        return Wave(stack.data_array, name=wave.name)
+        return Wave(stack.data_array, name=wave.name)._made_of(wave)
 
     def resolve_folder(self, path) -> ExperimentFolder:
         text = str(path).strip()
@@ -1601,6 +1865,7 @@ class WaveConsole(code.InteractiveConsole):
                 size=int(size),
                 passes=int(passes),
                 sigma=float(sigma),
+                progress=console._layer_progress,
             )
             return console._result(stack, wave)
 
@@ -1667,6 +1932,8 @@ class WaveConsole(code.InteractiveConsole):
 
         def Edges(wave, method="sobel", size=3, passes=1):
             """Edges(w, method="sobel"|"scharr"|"laplacian"|"canny", size=3)"""
+            if isinstance(wave, Wave) and np.iscomplexobj(wave._da.data):
+                raise ValueError(f"Edges needs real values: abs({wave.name or 'w'})**2, say, of a complex image.")
             stack = detect_image_edges(
                 console._stack_of(wave),
                 method=str(method),
@@ -1819,14 +2086,27 @@ class WaveConsole(code.InteractiveConsole):
             def run(wave, *args, **kwargs):
                 if not isinstance(wave, Wave) and args and isinstance(args[0], Wave):
                     wave, args = args[0], (wave, *args[1:])  # Smooth 5, w
-                if not isinstance(wave, Wave) or wave.ndim != 4:
+                if not isinstance(wave, Wave):
                     return transform(wave, *args, **kwargs)
+                title = f"{transform.__name__}: {wave.name}"
+                if wave.ndim != 4 and wave.size <= DONE_AT_ONCE:
+                    return transform(wave, *args, **kwargs)
+                if wave.ndim != 4:
+                    def work(progress):
+                        console._layer_progress = progress  # for a slow one: Cancel is heard after each layer
+                        try:
+                            return transform(wave, *args, **kwargs)
+                        finally:
+                            console._layer_progress = None
+
+                    return console.session.long_work(title, work)
                 stack = console._stack_of(wave)
-                result = stack.map_chunks(
+                result = console.session.long_work(title, lambda progress: stack.map_chunks(
                     lambda chunk: console._stack_of(
                         transform(Wave(chunk.data_array, name=wave.name), *args, **kwargs)
-                    )
-                )
+                    ),
+                    progress=progress,
+                ))
                 return console._result(result, wave)
 
             return run
@@ -1844,6 +2124,11 @@ class WaveConsole(code.InteractiveConsole):
 
             @functools.wraps(action)
             def run(*args, **kwargs):
+                if console._running and console._running_in != get_ident():
+                    # It would wait for the main thread, which waits for this one.
+                    raise RuntimeError(
+                        f"{action.__name__} works in the line or macro itself, not in a thread that it has started."
+                    )
                 return console.session.between_actions(lambda: action(*args, **kwargs))
 
             return run
@@ -1862,6 +2147,14 @@ class WaveConsole(code.InteractiveConsole):
             self._helper_names.add(short)
             self._short_words[short] = function if short == "cd" else _Told(function)
             dict.__setitem__(self.locals, short, self._short_words[short])
+
+        from pyathina.console_steps import commands  # (which needs this module)
+
+        for function in commands(self):
+            name = function.__name__
+            self.later_commands[name] = between(function) if name == "Keep" else function
+        self.later_commands["Normalize"] = self.later_commands["Normalise"]
+        self.make_way()
 
         def run_folder_command(line):
             """cd raw, mkdir test1 and the like, as folder_commands.translated writes them."""
@@ -1891,11 +2184,40 @@ class WaveConsole(code.InteractiveConsole):
             dict.__setitem__(self.locals, function.__name__, function)
 
     # ----------------------------------------------------------------- undo
+    @property
+    def last_step(self) -> "_Step | None":
+        """What Undo() would take back."""
+        return self._undo_stack[-1] if self._undo_stack else None
+
+    @property
+    def steps_made(self) -> int:
+        """How many steps there have been, those taken back too: a place in
+        time for :meth:`take_back_to`."""
+        return self._steps_made
+
+    def datasets_of(self, step: list) -> list[tuple[str, ExperimentItem]]:
+        """The datasets a step made ("add") and changed ("replace"), those that
+        are there."""
+        return [
+            (entry[0], item) for entry in step
+            if entry[0] in ("add", "replace") and (item := self.experiment.get(entry[1])) is not None
+        ]
+
+    def take_back_to(self, place: int) -> None:
+        """Undo the steps made since :attr:`steps_made` was ``place``, and
+        never one of before."""
+        while self._undo_stack and self._undo_stack[-1].number > place:
+            self._undo(self._undo_stack.pop())
+
     def _undo(self, transaction: list[tuple]) -> None:
         session = self.session
         kept: list[str] = []  # changed by a menu or window since: left alone
         left: list[tuple] = []  # what could not be put back
         changed = {entry[1] for entry in transaction if entry[0] == "replace"}
+        made = {
+            entry[1]: item.name for entry in transaction
+            if entry[0] == "add" and (item := self.experiment.get(entry[1])) is not None
+        }
         # Notes typed since the line, which stay: looked at before a Note of
         # the line itself is taken back.
         typed = {
@@ -2054,9 +2376,11 @@ class WaveConsole(code.InteractiveConsole):
         if transaction and (not kept or len(kept) < len({entry[1] for entry in transaction if entry[0] in checked}) or any(
             entry[0] not in checked for entry in transaction
         )):
-            print(f"Undid: {self._describe(transaction)}")
+            print(f"Undid: {self._describe(transaction, made)}")
 
-    def _describe(self, transaction: list[tuple]) -> str:
+    def _describe(self, transaction: list[tuple], made: dict[str, str]) -> str:
+        """The datasets of a step that was taken back. ``made``: the names of
+        those it had made, which are gone."""
         names = []
         for entry in transaction:
             if entry[0].startswith("folder"):
@@ -2064,6 +2388,7 @@ class WaveConsole(code.InteractiveConsole):
                     names.append("data folders")
                 continue
             item = entry[1] if isinstance(entry[1], ExperimentItem) else self.experiment.get(entry[1])
-            if item is not None and item.name not in names:
-                names.append(item.name)
+            name = item.name if item is not None else made.get(entry[1])
+            if name is not None and name not in names:
+                names.append(name)
         return ", ".join(names) or "changes"

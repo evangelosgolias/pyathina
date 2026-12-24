@@ -1,0 +1,715 @@
+"""From History: the macro that athina writes from the steps of a dataset does
+the same as the buttons did, value by value."""
+
+from __future__ import annotations
+
+import re
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import h5py
+import numpy as np
+import tifffile
+from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox
+
+from pyathina import app_image_operations, app_macros
+from pyathina.drift import METHODS
+from pyathina.experiment import Experiment
+from pyathina.history_macro import NothingToWrite, Words, tried, written
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.io import load_stack_auto
+from pyathina.macros import MacroFile, names_for, run
+from pyathina.scripting import PyAthinaSession
+from pyathina.wave_console import WaveConsole
+from tests.main_window_case import MainWindowTestCase
+from tests.test_console_steps import SHIFTS, frames
+
+
+class _Written:
+    """Writes the macro of a dataset, runs it on the raw data and compares."""
+
+    experiment: Experiment
+    console: WaveConsole
+    folder: Path
+
+    def names(self) -> dict:
+        return names_for(self.console)
+
+    def words(self, macros: dict | None = None) -> Words:
+        names = self.names()
+        return Words({name.casefold(): name for name, value in names.items() if callable(value)}, frozenset(names), macros or {})
+
+    def macro_of(self, item, *, own: str = "", **options):
+        """(the macro, whether it gives the same, that in words)."""
+        file = MacroFile(self.folder / "macros.py", self.names)
+        file.write(own)
+        macros = {macro.name: file.record(macro.name) for macro in file.macros()}
+        made = written(self.experiment, item, self.words(macros), **options)
+        self.assertEqual([one.missing for one in made.given if one.missing], [], made.text)
+        file.write(f"{own}\n\n{made.text}")
+        before = [one.item_id for one in self.experiment.items()], self.console.steps_made
+        same, said = tried(self.console, file, made, item)
+        self.assertIsNotNone(same, f"{said}\n{made.text}")
+        self.assertEqual(before, ([one.item_id for one in self.experiment.items()], self.console.steps_made))  # nothing stays
+        return made, same, said
+
+    def assert_does_the_same(self, item, *lines: str, **options):
+        """Its macro gives the dataset again, and has these lines."""
+        made, same, said = self.macro_of(item, **options)
+        self.assertTrue(same, f"{said}\n{made.text}")
+        self.assertEqual([str(left) for left in made.left_out], [])
+        text = re.sub(r",\n +", ", ", made.text)  # (a long line is broken)
+        for line in lines:
+            self.assertIn(line, [one.strip() for one in text.splitlines()], made.text)
+        self.assertLessEqual(max(map(len, made.text.splitlines())), 104, made.text)
+        return made
+
+
+class ConsoleTests(_Written, unittest.TestCase):
+    """Datasets made in the console."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        values = frames()
+        self.paths = {}
+        for name, data in (("plus", values), ("minus", values * 0.8), ("flat", 1 + 0.1 * np.random.default_rng(5).random(values.shape[1:]))):
+            self.paths[name] = self.folder / f"{name}.tif"
+            tifffile.imwrite(self.paths[name], data.astype(np.float32))
+        self.experiment = Experiment()
+        self.console = WaveConsole(PyAthinaSession(self.experiment))
+
+    def line(self, text: str) -> str:
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            for one in text.splitlines():
+                self.console.push(one)
+            if "\n" in text:
+                self.console.push("")
+        said = out.getvalue()
+        self.assertNotIn("Error", said, text)
+        return said
+
+    def item(self, name: str):
+        found = self.console.find_wave(name)
+        self.assertIsNotNone(found, name)
+        return found
+
+    def file(self, name: str) -> str:
+        return repr(str(self.paths[name]))
+
+    def test_lines_one_after_the_other(self) -> None:
+        for line in (f"a = Load({self.file('plus')})", "b = Drift(a)", "avg = Average(b)", "x = (avg - 3) / 2"):
+            self.line(line)
+        made = self.assert_does_the_same(
+            self.item("x"), "stack = Load(file)", "stack = Drift(stack)", "stack = Average(stack)", "stack = (stack - 3) / 2",
+        )
+        self.assertEqual((made.name, [one.kind for one in made.given]), ("drift_average", ["file"]))
+
+    def test_everything_in_one_line(self) -> None:
+        self.line(f"y = XMCD(Average(Load({self.file('plus')})), Average(Load({self.file('minus')})))")
+        self.assert_does_the_same(self.item("y"), "stack = XMCD(Average(Load(file)), Average(Load(file_2)))")
+
+    def test_other_datasets_with_what_was_done_to_them(self) -> None:
+        for line in (
+            f"a = Load({self.file('plus')})", f"m = Load({self.file('minus')})", f"fl = Load({self.file('flat')})",
+            "a = Average(Drift(Normalise(a, fl)))", "m = Average(Drift(Normalise(m, fl), 'Phase'))", "q = (a - m) / (a + m)",
+        ):
+            self.line(line)
+        made = self.assert_does_the_same(self.item("q"), "stack = (stack - m) / (stack + m)")
+        self.assertEqual(sorted(Path(one.files[0]).name for one in made.given), ["flat.tif", "minus.tif", "plus.tif"])
+        # They are changed, or gone, later: it is what they were then that counts.
+        self.line("m = m * 100")
+        self.line("KillWaves(a, fl)")
+        self.assert_does_the_same(self.item("q"))
+
+    def test_changes_in_place(self) -> None:
+        self.line(f"b = Load({self.file('plus')})")
+        for line in ("b[0] = 5", "b += 1", "b[1, 3:9] *= 2"):
+            self.line(line)
+        self.assert_does_the_same(self.item("b"), "stack[0] = 5", "stack += 1")
+        # A dataset that the macro is given stays as it is.
+        self.line(f"raw = Load({self.file('plus')})")
+        self.line("c = raw + 1")
+        self.line("c[0] = 7")
+        before = np.array(self.item("raw").stack.data)
+        made = self.assert_does_the_same(self.item("c"), "result = stack + 1", "result[0] = 7", from_files=False)
+        self.assertEqual([one.kind for one in made.given], ["dataset"])
+        np.testing.assert_array_equal(self.item("raw").stack.data, before)
+
+    def test_a_block_with_several_datasets(self) -> None:
+        self.line(f"a = Load({self.file('plus')})")
+        self.line("if True:\n    d = Drift(a)\n    n = d.shape[0]\n    unused = a * 7\n    e = Average(d) / n\n")
+        with self.assertRaisesRegex(NothingToWrite, "No steps are recorded for a: it is as it was loaded"):
+            written(self.experiment, self.item("a"), Words({}, frozenset()))
+        made, same, _said = self.macro_of(self.item("e"))
+        self.assertFalse(same)
+        self.assertIn("a line that athina cannot follow", str(made.left_out[-1]))  # said, not guessed
+
+    def test_what_cannot_be_written_is_said_each_time(self) -> None:
+        self.line(f"a = Load({self.file('plus')})")
+        self.line("_d = Drift(a)")
+        self.line("e = Average(_d)")
+        made, same, said = self.macro_of(self.item("e"))
+        self.assertFalse(same)
+        self.assertIn("Not the same: the macro gives 128 × 128 × 5", said)
+        self.assertEqual([str(left) for left in made.left_out], ["e = Average(_d) (it uses _d, which was no dataset)"])
+        self.assertIn("stack = Drift(stack)", made.text)  # what is known of the line
+        self.assertIn("print('Left out: e = Average(_d) (it uses _d, which was no dataset)')", made.text)
+
+    def test_a_macro_of_the_user(self) -> None:
+        own = "SCALE = 3\ndef scaled(file, times=2):\n    return {'big': Load(file) * times * SCALE, 'mean': Average(Load(file))}\n"
+        file = MacroFile(self.folder / "macros.py", self.names)
+        file.write(own)
+        done = run(self.console, file, "scaled", {"file": self.paths["plus"], "times": 4}, self.paths["plus"])
+        self.assertEqual(done.names, ["plus_big", "plus_mean"])
+        for name, key in (("plus_big", "big"), ("plus_mean", "mean")):
+            self.assert_does_the_same(self.item(name), f"stack = scaled(file, times=4)['{key}']", own=own)
+        made = written(self.experiment, self.item("plus_big"), self.words({"scaled": "def scaled(file): pass\n"}))
+        self.assertEqual(made.unsure, ["The macro scaled has been changed since."])
+        with self.assertRaisesRegex(NothingToWrite, "none of its steps can be written"):  # it is gone
+            written(self.experiment, self.item("plus_big"), self.words())
+
+    def test_a_spectrum(self) -> None:
+        self.line(f"a = Load({self.file('plus')})")
+        self.line("s = Spectrum(Drift(a), 5, 6, 20, 30, statistic='sum')")
+        self.assert_does_the_same(self.item("s"), "stack = Spectrum(Drift(stack), 5, 6, 20, 30, statistic='sum')")
+
+    def test_several_files_and_patterns(self) -> None:
+        for number in range(4):
+            tifffile.imwrite(self.folder / f"im_{number}.tif", frames()[number].astype(np.float32))
+        listed = [str(self.folder / f"im_{number}.tif") for number in (2, 0, 3, 1)]
+        self.line(f"a = Load({listed!r})")
+        self.line("p = Average(a[1:])")
+        made = self.assert_does_the_same(self.item("p"), "stack = Load(files)", "stack = Average(stack[1:])")
+        self.assertEqual([Path(path).name for path in made.given[0].files], [Path(path).name for path in listed])
+        self.line(f"t = Average(Load({str(self.folder / 'im_*.tif')!r}))")
+        self.assert_does_the_same(self.item("t"), "stack = Average(Load(files))")
+
+
+class _Buttons(_Written, MainWindowTestCase):
+    """Works in athina's main window as a user does."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.console = self.window._console_window().console
+        self.experiment = self.window.experiment
+        self.boxes: list[str] = []
+        for name in ("warning", "information", "critical", "question"):
+            box = patch.object(
+                QMessageBox, name, side_effect=lambda *args, name=name: (
+                    QMessageBox.StandardButton.Yes if name == "question" else self.boxes.append(str(args[2:3]))
+                ),
+            )
+            box.start()
+            self.addCleanup(box.stop)
+
+    def load(self, name: str, values, **attrs):
+        """A stack loaded from a file of its own, as Import does it."""
+        path = self.folder / f"{name}.tif"
+        values = np.asarray(values, dtype=np.float32)
+        tifffile.imwrite(path, values, **({"imagej": True, "metadata": {"axes": "TZYX"}} if values.ndim == 4 else {}))
+        stack = load_stack_auto(path)
+        stack.data_array.attrs.update(attrs)
+        return self.show(self.experiment.get(self.window.add_stack_to_experiment(stack)))
+
+    def show(self, item):
+        self.window.display_experiment_item(item.item_id)
+        self.window.workspace.select_datasets([item.item_id])
+        self.window._set_active_window(item.item_id)
+        self.app.processEvents()
+        return item
+
+    def made_by(self, action, *others):
+        """The new dataset that ``action()`` makes (with ``others`` selected);
+        the shown one when it works in place."""
+        shown = self.experiment.get(self.window.active_window_id)
+        if others:
+            self.window.workspace.select_datasets([item.item_id for item in others])
+        before = {item.item_id for item in self.experiment.items()}
+        action()
+        self.app.processEvents()
+        self.assertEqual(self.boxes, [])
+        new = [item for item in self.experiment.items() if item.item_id not in before and item.kind != "backup"]
+        return new[-1] if new else self.experiment.get(shown.item_id)
+
+    def dialog(self, name: str, module=app_image_operations, **answers):
+        made = MagicMock()
+        made.exec.return_value = QDialog.DialogCode.Accepted
+        for key, value in answers.items():
+            getattr(made, key).return_value = value
+        return patch.object(module, name, return_value=made)
+
+    def align(self, item, auto_roi: bool = False, method: str = "", **settings) -> None:
+        self.show(item)
+        if method:
+            self.window._alignment_method_buttons()[METHODS[method]].setChecked(True)
+        for name, value in settings.items():
+            widget = getattr(self.window.processing, name)
+            widget.setChecked(value) if isinstance(value, bool) else widget.setValue(value)
+        self.window.run_alignment(auto_roi=auto_roi)
+        self.assertEqual(self.boxes, [])
+        self.assertTrue(self._wait_until(lambda: not self.window._alignment_running, 40))
+        self.app.processEvents()
+
+
+class ButtonTests(_Buttons):
+    """Datasets made with the buttons and menus."""
+
+    def test_drift_and_average(self) -> None:
+        item = self.load("w034", frames())
+        self.align(item, auto_roi=True)
+        average = self.made_by(self.window.average_active_stack)
+        made = self.assert_does_the_same(average, "stack = Load(file)", "stack = Drift(stack)", "stack = Average(stack)")
+        self.assertEqual(made.name, "drift_average")
+        # The same from the raw dataset: its backup.
+        self.assert_does_the_same(average, "result = Drift(stack)", "result = Average(result)", from_files=False)
+        self.show(item)
+        gone = self.made_by(self.window.average_and_delete_active_stack)
+        self.assertIsNone(self.experiment.get(item.item_id))
+        self.assert_does_the_same(gone, "stack = Drift(stack)")
+
+    def test_every_way_to_measure_a_drift(self) -> None:
+        raw = frames()
+        for number, (settings, line) in enumerate((
+            ({}, "stack = Drift(stack, region='all')"),
+            ({"method": "Phase"}, "stack = Drift(stack, 'Phase', region='all')"),
+            ({"method": "Feature"}, "stack = Drift(stack, 'Feature')"),
+            ({"method": "Registration"}, "stack = Drift(stack, 'Registration')"),
+            ({"chk_cumulative_alignment": True}, "stack = Drift(stack, region='all', step_by_step=True)"),
+            ({"method": "Registration", "chk_allow_rotation": True, "chk_allow_scale": True},
+             "stack = Drift(stack, 'Registration', allow=('rotation', 'scale'))"),
+            ({"spin_reference": 2, "spin_upsample": 20}, "stack = Drift(stack, reference=2, region='all', subpixel=20)"),
+            ({"chk_whole_pixels": True}, "stack = Drift(stack, region='all', whole_pixels=True)"),
+        )):
+            with self.subTest(settings=settings):
+                item = self.load(f"d{number}", raw)
+                self.panel_as_it_comes()
+                self.align(item, **settings)
+                self.assert_does_the_same(item, line)
+        item = self.load("regions", raw)
+        self.panel_as_it_comes()
+        self.align(item, auto_roi=True, spin_auto_roi_count=3)
+        self.assert_does_the_same(item, "stack = Drift(stack, regions=3)")
+
+    def panel_as_it_comes(self) -> None:
+        panel = self.window.processing
+        self.window._alignment_method_buttons()[METHODS["Correlation"]].setChecked(True)
+        for name in (
+            "chk_allow_rotation", "chk_allow_scale", "chk_allow_skew", "chk_whole_pixels", "chk_alignment_roi", "chk_cumulative_alignment",
+        ):
+            getattr(panel, name).setChecked(False)
+        panel.spin_reference.setValue(0)
+        panel.spin_upsample.setValue(10)
+        panel.spin_auto_roi_count.setValue(5)
+
+    # ............................................................ one after the other
+    def test_steps_with_a_window_of_their_own(self) -> None:
+        item = self.load("w", frames())
+        window = self.window
+        steps = (
+            (self.dialog("BinningDialog", factors=(1, 2, 2)), window.bin_active_image, "stack = Bin(stack, 2)"),
+            (self.dialog("BinningDialog", factors=(2, 3, 2)), window.bin_active_image, "stack = Bin(stack, 2, y=3, z=2)"),
+            (self.dialog("ResamplingDialog", target_shape=(5, 60, 64), interpolation_method="cubic"), window.resample_active_image,
+             "stack = Resample(stack, stack.shape[0], 60, 64, method='cubic')"),
+            (self.dialog("BackgroundRemovalDialog", background_method="surface", polynomial_order=2, apply_all_layers=True, use_roi=False),
+             window.remove_active_background, "stack = Background(stack, 2)"),
+            (self.dialog("BackgroundRemovalDialog", background_method="x_profile", polynomial_order=1, apply_all_layers=True, use_roi=False),
+             window.remove_active_background, "stack = Background(stack, method='x_profile')"),
+            (self.dialog("FlattenBackgroundDialog", array_size=21, pass_count=2, flattening_method="average",
+                         flattening_kind="multiplicative", apply_all_layers=True),
+             window.flatten_active_background, "stack = Flatten(stack, 21, passes=2, method='average', divide=True)"),
+            (self.dialog("ImageFilterDialog", filter_method="gaussian", matrix_size=5, pass_count=1, sigma=1.0, apply_all_layers=True),
+             window.filter_active_image, "stack = Smooth(stack, 5)"),
+            (self.dialog("ImageFilterDialog", filter_method="unsharp", matrix_size=5, pass_count=2, sigma=1.5, apply_all_layers=True),
+             window.filter_active_image, "stack = Smooth(stack, 5, method='unsharp', passes=2, sigma=1.5)"),
+            (self.dialog("ImageFilterDialog", filter_method="median", matrix_size=3, pass_count=1, sigma=1.0, apply_all_layers=False),
+             window.filter_active_image,
+             "stack = Repeat(stack, 'apply_image_filter', method='median', matrix_size=3, passes=1, apply_to='current_layer', current_layer=0)"),
+            (self.dialog("ThresholdDialog", threshold_method="otsu", threshold_value=0.0, polarity="dark", output_mode="binary",
+                         apply_all_layers=True),
+             window.threshold_active_image, "stack = Repeat(stack, 'threshold_image', method='otsu', polarity='dark', output='binary')"),
+            (self.dialog("EdgeDetectionDialog", edge_method="scharr", matrix_size=3, pass_count=1, thresholds=(50.0, 150.0), apply_all_layers=True),
+             window.detect_active_edges, "stack = Edges(stack, 'scharr', 3)"),
+        )
+        for number, (answers, action, line) in enumerate(steps):
+            with self.subTest(line=line):
+                item = self.load(f"s{number}", frames())
+                with answers:
+                    result = self.made_by(action)
+                self.assert_does_the_same(result, line)
+
+    def test_a_region_a_line_and_a_layer_alone(self) -> None:
+        item = self.load("w", frames())
+        display = self.window.stack_display_windows[item.item_id]
+        x, y = item.stack.x_coords, item.stack.y_coords
+        display.show_roi(True)
+        display.viewer.set_roi(float(x[10]), float(y[20]), float(x[70] - x[10]), float(y[90] - y[20]))
+        with self.dialog("BackgroundRemovalDialog", background_method="surface", polynomial_order=1, apply_all_layers=True, use_roi=True):
+            result = self.made_by(self.window.remove_active_background)
+        made = self.assert_does_the_same(result)
+        self.assertRegex(made.text, r"Background\(stack, region=\(\d+, \d+, \d+, \d+\)\)")
+        item = self.load("one", frames())
+        alone = self.dialog("BackgroundRemovalDialog", background_method="surface", polynomial_order=1, apply_all_layers=False, use_roi=False)
+        with alone:
+            self.window.remove_active_background()
+        with self.assertRaisesRegex(NothingToWrite, "one.tif: none of its steps can be written as a macro"):
+            written(self.experiment, item, self.words())
+        self.window.flip_active_stack()
+        made, same, said = self.macro_of(item)
+        self.assertFalse(same)
+        self.assertEqual([str(left) for left in made.left_out], ["Remove background (made on one layer only)"])
+
+    def test_steps_on_one_image(self) -> None:
+        """The tick for all layers is off there: it is the whole of it."""
+        window = self.window
+        one_layer = (
+            (self.dialog("BackgroundRemovalDialog", background_method="surface", polynomial_order=1, apply_all_layers=False, use_roi=False),
+             window.remove_active_background, "Background(stack)"),
+            (self.dialog("ImageFilterDialog", filter_method="gaussian", matrix_size=5, pass_count=1, sigma=1.0, apply_all_layers=False),
+             window.filter_active_image, "Smooth(stack, 5)"),
+            (self.dialog("FlattenBackgroundDialog", array_size=21, pass_count=1, flattening_method="gaussian", flattening_kind="additive",
+                         apply_all_layers=False),
+             window.flatten_active_background, "Flatten(stack, 21)"),
+        )
+        for number, (answers, action, call) in enumerate(one_layer):
+            with self.subTest(call=call):
+                self.load(f"i{number}", frames()[:1])  # loaded as one image
+                with answers:
+                    self.assert_does_the_same(self.made_by(action), f"stack = {call}")
+                item = self.load(f"s{number}", frames())  # an average, then a layer of the stack
+                average = self.show(self.made_by(window.average_active_stack))
+                with answers:
+                    action()
+                self.assert_does_the_same(average, f"stack = {call}")
+                self.show(item)
+                with patch.object(self.window, "_select_xmcd_sources", return_value=(average, average)):
+                    self.made_by(lambda: window.calculate_selected_xmcd(), average, item)
+                last = self.show(self.experiment.items()[-1])
+                with answers:
+                    action()
+                self.assert_does_the_same(last, f"result = {call.replace('stack', 'result')}")
+
+    def test_steps_without_a_window(self) -> None:
+        window = self.window
+        for number, (action, line, attrs) in enumerate((
+            (window.flip_active_stack, "stack = Reverse(stack)", {}),
+            (lambda: window._save_rotated_copy(window.active_window_id, 12.5, True), "stack = RotateImage(stack, 12.5, flip_y=True)", {}),
+            (lambda: window._overwrite_with_rotation(window.active_window_id, -90.0, False), "stack = RotateImage(stack, -90.0)", {}),
+            (window.save_active_layer, "stack = SelectLayers(stack, 0)", {}),
+        )):
+            with self.subTest(line=line):
+                self.load(f"n{number}", frames(), **attrs)
+                self.assert_does_the_same(self.made_by(action), line)
+        self.load("axes", frames())
+        with patch.object(QInputDialog, "getItem", return_value=("XZY  (new X=X, Y=Z, Z=Y)", True)):
+            self.assert_does_the_same(self.made_by(window.rotate_active_axes), "stack = RotateAxes(stack, 'XZY')")
+        self.load("some", frames())
+        with patch.object(QInputDialog, "getText", return_value=("0,2-3", True)):
+            some = self.made_by(window.extract_active_images)
+            self.assert_does_the_same(some, "stack = SelectLayers(stack, 0, 2, 3)")
+            self.show(self.load("less", frames()))
+            self.assert_does_the_same(self.made_by(window.remove_active_images), "stack = RemoveLayers(stack, 0, 2, 3)")
+
+    def test_turned_by_its_own_fov_rotation(self) -> None:
+        path = self.folder / "turned.h5"
+        with h5py.File(path, "w") as h5:
+            h5["entry/data"] = frames().astype(np.float32)
+            h5["entry/data"].attrs["FoVRot"] = 33.0
+        item = self.show(self.experiment.get(self.window.add_stack_to_experiment(load_stack_auto(path))))
+        self.assertEqual(self.boxes, [])
+        turned = self.made_by(self.window.rotate_active_image_from_metadata)
+        self.assertNotEqual(turned.stack.data.shape, frames().shape)
+        self.assert_does_the_same(turned, "stack = Load(file, '/entry/data')", "stack = RotateImage(stack, 'FoVRot')")
+
+    def test_a_part_of_the_image(self) -> None:
+        from PyQt6.QtCore import QRectF
+
+        item = self.load("w", frames())
+        x, y = item.stack.x_coords, item.stack.y_coords
+        rect = QRectF(float(x[10]), float(y[20]), float(x[41] - x[10]), float(y[60] - y[20]))
+        for options in ({}, {"even": False}, {"square": True}, {"layer": 2}):
+            with self.subTest(options=options):
+                part = self.made_by(lambda options=options: self.window._partition_region(item.item_id, rect, **options))
+                made = self.assert_does_the_same(part)
+                self.assertRegex(made.text, r"stack = Crop\((stack|SelectLayers\(stack, 2\)), 10, 20, \d+, \d+\)")
+                self.show(item)
+
+    def test_the_axes(self) -> None:
+        item = self.load("w", frames())
+        dialog = MagicMock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.scaling.return_value = (
+            {"x": None, "y": None, "z": (635.0, 660.0)}, {"x": "x", "y": "y", "z": "Photon energy"}, {"x": "µm", "y": "µm", "z": "eV"}
+        )
+        with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
+            self.window.set_item_scaling(item.item_id)
+        self.assert_does_the_same(
+            item, "stack = Scale(stack, z=(635.0, 660.0), units={'z': 'eV'}, labels={'z': 'Photon energy'})",
+            "# The axes as they were set for this one.",
+        )
+
+    # ............................................................ two datasets
+    def test_normalise(self) -> None:
+        rng = np.random.default_rng(3)
+        for number, (by, action, typed, line) in enumerate((
+            (rng.uniform(1, 2, (1, 128, 128)), "normalize_active_stack_by_image", "", "stack = Normalise(stack, reference)"),
+            (rng.uniform(1, 2, (5, 128, 128)), "normalize_active_stack_by_stack", "", "stack = Normalise(stack, reference)"),
+            (rng.uniform(1, 2, (5, 128, 128)), "normalize_active_stack_by_stack", "1-3", "stack = Normalise(stack, reference, layers=(1, 3))"),
+            (rng.uniform(1, 2, (5, 128, 128)), "normalize_active_stack_by_stack", "2", "stack = Normalise(stack, reference, layers=2)"),
+        )):
+            with self.subTest(line=line):
+                flat = self.load(f"flat{number}", by)
+                self.load(f"n{number}", frames())
+                with patch.object(QInputDialog, "getText", return_value=(typed, True)):
+                    result = self.made_by(getattr(self.window, action), flat)
+                made = self.assert_does_the_same(result, "reference = Load(reference_file)", line)
+                self.assertEqual([one.name for one in made.given], ["file", "reference_file"])
+
+    def test_xmcd_from_raw_stacks(self) -> None:
+        flat = self.load("flat", 1 + 0.1 * np.random.default_rng(5).random((1, 128, 128)))
+        averages = []
+        for name, values in (("CL", frames()), ("CR", frames(SHIFTS * 0.5, seed=8) * 0.9)):
+            item = self.load(name, values)
+            normalised = self.show(self.made_by(self.window.normalize_active_stack_by_image, flat))
+            self.align(normalised, auto_roi=True)
+            averages.append(self.made_by(self.window.average_and_delete_active_stack))
+        with patch.object(self.window, "_select_xmcd_sources", return_value=tuple(averages)):
+            xmcd = self.made_by(self.window.calculate_selected_xmcd, *averages)
+        for item in averages:  # they are gone, as after a tidy
+            self.experiment.remove(item.item_id)
+        made = self.assert_does_the_same(
+            xmcd, "w1 = Load(w1_file)", "reference = Load(reference_file)", "w1 = Normalise(w1, reference)", "w1 = Drift(w1)",
+            "w1 = Average(w1)", "w2 = Drift(w2)", "result = XMCD(w1, w2)",
+        )
+        self.assertEqual([one.name for one in made.given], ["w1_file", "w2_file", "reference_file"])
+        self.assertEqual(made.name, "normalise_drift_average_xmcd")
+
+    def test_interactive_xmcd_with_a_shift_a_warp_and_a_factor(self) -> None:
+        first, second = (self.load(name, frames()[:1] * factor) for name, factor in (("CL", 1.0), ("CR", 0.8)))
+        with patch.object(self.window, "_select_xmcd_sources", return_value=(first, second)):
+            self.window.open_interactive_xmcd()
+        window = self.window.interactive_xmcd_windows[-1]
+        window.spin_factor.setValue(1.21)
+        window._drift_yx[:] = [1.25, -0.5]
+        window._resample_w2()
+        window.recalculate()
+        result = self.made_by(window.save_requested.emit)
+        made = self.assert_does_the_same(
+            result, "w2 = Shift(w2.astype(float), 1.25, -0.5)", "result = XMCD(w1, w2, 1.21)",
+            "# For others: w2 = Drift(w2, reference=w1)",
+        )
+        self.assertEqual(made.name, "shift_xmcd")
+        matrix = np.array([[1.01, 0.02, -1.5], [-0.01, 0.99, 2.0]])
+        window._show_warp(matrix)
+        window._applied_warp = (matrix.copy(), None, None)
+        window._warp_changed()
+        self.assert_does_the_same(
+            self.made_by(window.save_requested.emit), "w2 = Warp(w2, [[1.01, 0.02, -1.5], [-0.01, 0.99, 2.0]])", "result = XMCD(w1, w2, 1.21)"
+        )
+        window.close()
+
+    def test_xmcd_within_a_stack(self) -> None:
+        for count, action, line in (
+            (2, self.window._calculate_active_two_layer_xmcd, "result = XMCD(stack[0], stack[1])"),
+            (5, self.window.calculate_split_stack_xmcd, "result = XMCD(Average(stack[:half]), Average(stack[half:]))"),
+            (6, self.window.calculate_split_stack_xmcd, "half = (len(stack) + 1) // 2"),
+        ):
+            with self.subTest(count=count):
+                self.load(f"s{count}", np.concatenate([frames(), frames(seed=3)])[:count])
+                with self.dialog("FlattenBackgroundDialog", array_size=21, pass_count=1, flattening_method="gaussian",
+                                 flattening_kind="multiplicative", apply_all_layers=True):
+                    self.window.flatten_active_background()
+                self.assert_does_the_same(self.made_by(action), "stack = Flatten(stack, 21, divide=True)", line)
+
+    def test_formulas(self) -> None:
+        first, second = self.load("a", frames()[:2]), self.load("b", frames()[2:4] * 0.8)
+        for formula, line in (
+            ("(w1 - w2) / (w1 + w2)", "result = Formula('(w1 - w2) / (w1 + w2)', w1, w2)"),
+            ("w1^2 - 3*w2", "result = Formula('w1^2 - 3*w2', w1, w2)"),
+            ("log(w1) - where(w2 > 900, w2, 0)", "result = Formula('log(w1) - where(w2 > 900, w2, 0)', w1, w2)"),
+        ):
+            with self.subTest(formula=formula):
+                dialog = MagicMock()
+                dialog.source_ids.return_value = first.item_id, second.item_id
+                dialog.expression.return_value = formula
+                with patch("pyathina.app_xmcd.ImageCalculationDialog", return_value=dialog), patch("pyathina.app_xmcd.run_dialog", return_value=True):
+                    self.assert_does_the_same(self.made_by(self.window.calculate_selected_image_expression, first, second), line)
+
+    def test_shifts_by_hand_and_a_saved_drift(self) -> None:
+        item = self.load("w", frames())
+        display = self.window.stack_display_windows[item.item_id]
+        self.window._apply_manual_drift_shifts(
+            item, display, {1: (1.25, -2.0), 3: (0.0, 4.5)}, operation="manual_click_drift", details={}, crosshair_target=(0.0, 0.0),
+        )
+        self.assert_does_the_same(
+            item, "stack = Shift(stack, {1: (1.25, -2.0), 3: (0.0, 4.5)})",
+            "# These shifts were set by hand, for this stack alone: Drift(stack) measures them.",
+        )
+        measured = self.load("sharp", frames())
+        self.align(measured, auto_roi=True)
+        other = self.load("dull", frames(seed=11) * 0.5)
+        self.window.workspace.select_datasets([measured.item_id])
+        self.window._set_active_window(other.item_id)
+        self.window.apply_selected_saved_drift()
+        self.assertEqual(self.boxes, [])
+        made = self.assert_does_the_same(other, "other = Drift(other)", "stack = ApplyDrift(stack, other)")
+        self.assertEqual([one.name for one in made.given], ["file", "other_file"])
+
+    def test_a_z_profile_and_a_stack_divided_by_it(self) -> None:
+        item = self.load("w", frames())
+        self.align(item, auto_roi=True)
+        display = self.window.stack_display_windows[item.item_id]
+        x, y = item.stack.x_coords, item.stack.y_coords
+        display.show_roi(True)
+        display.viewer.set_roi(float(x[10]), float(y[20]), float(x[70] - x[10]), float(y[90] - y[20]))
+        for statistic in ("mean", "sum"):
+            self.window.processing.cmb_zprofile_stat.setCurrentIndex(self.window.processing.cmb_zprofile_stat.findData(statistic))
+            self.window.plot_z_profile()
+            profile = self.made_by(self.window.save_z_profile)
+            made = self.assert_does_the_same(profile, "stack = Drift(stack)")
+            self.assertRegex(made.text, r"spectrum = Spectrum\(stack, \d+, \d+, \d+, \d+" + ("\\)" if statistic == "mean" else ", statistic='sum'\\)"))
+            self.show(item)
+        other = self.load("other", frames(seed=4))
+        divided = self.made_by(self.window.normalize_active_stack_by_line, profile)
+        self.assert_does_the_same(divided, "stack = Normalise(stack, spectrum)")
+
+    def test_4d_data(self) -> None:
+        item = self.load("ts", np.stack([frames(), frames(SHIFTS * 0.5, seed=9)]))
+        self.assertTrue(item.is_4d)
+        self.window.set_item_chunk(item.item_id, 1)
+        average = self.made_by(self.window.average_active_stack)
+        self.assert_does_the_same(average, "stack = stack[1]", "stack = Average(stack)")
+        self.show(item)
+        item.all_chunks = True
+        with self.dialog("ImageFilterDialog", filter_method="gaussian", matrix_size=5, pass_count=1, sigma=1.0, apply_all_layers=True):
+            self.window.filter_active_image()
+        self.assert_does_the_same(self.experiment.get(item.item_id), "stack = Smooth(stack, 5)")
+        self.window.set_item_chunk(item.item_id, 0)
+        item.all_chunks = False
+        with self.dialog("ImageFilterDialog", filter_method="median", matrix_size=5, pass_count=1, sigma=1.0, apply_all_layers=True):
+            self.window.filter_active_image()
+        made, same, said = self.macro_of(self.experiment.get(item.item_id))
+        self.assertEqual((same, [str(left) for left in made.left_out]), (False, ["Median filter, 5 px, 1 pass (made on chunk 0 only)"]))
+        # An average of the other chunk has nothing to do with that.
+        self.window.set_item_chunk(item.item_id, 1)
+        self.show(item)
+        self.assert_does_the_same(self.made_by(self.window.average_active_stack), "stack = stack[1]", "stack = Smooth(stack, 5)")
+
+
+
+class WindowTests(_Buttons):
+    """Macros > From History…"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.window.macro_file.write("def own(stack):\n    return stack * 2\n")
+        self.dialogs: list = []
+
+    def opened(self, use=lambda dialog: True):
+        """Open it, and let ``use(dialog)`` do something and say whether it ends with Add."""
+        def show(dialog) -> bool:
+            self.dialogs.append(dialog)
+            return use(dialog)
+
+        with patch.object(app_macros, "run_dialog", show):
+            return self.window.macro_from_history()
+
+    def corrected(self):
+        item = self.load("w034", frames())
+        self.align(item, auto_roi=True)
+        return self.made_by(self.window.average_active_stack)
+
+    def test_nothing_to_write_from(self) -> None:
+        self.load("raw", frames())
+        self.assertFalse(self.opened())
+        self.assertEqual(len(self.boxes), 1)
+        self.assertIn("No dataset of this experiment has steps yet", self.boxes[0])
+
+    def test_written_checked_added_and_run(self) -> None:
+        average = self.corrected()
+        said = []
+
+        def use(dialog) -> bool:
+            self.assertEqual(dialog.dataset(), average.item_id)  # the selected one
+            self.assertEqual(dialog.edit_name.text(), "drift_average")
+            self.assertIn("stack = Average(stack)", dialog.text.toPlainText())
+            self.assertFalse(dialog.note.isVisibleTo(dialog))
+            self.assertTrue(dialog.btn_check.isEnabled())
+            dialog.btn_check.click()
+            said.append(dialog.lbl_check.text())
+            dialog.radio_datasets.setChecked(True)
+            self.assertIn("def drift_average(stack):", dialog.text.toPlainText())
+            self.assertEqual(dialog.lbl_check.text(), "")  # it was of the other text
+            dialog.btn_check.click()
+            said.append(dialog.lbl_check.text())
+            dialog.radio_files.setChecked(True)
+            dialog.edit_name.setText("mine")
+            dialog.edit_name.textEdited.emit("mine")
+            self.assertIn("def mine(file):", dialog.text.toPlainText())
+            return True
+
+        before = [item.name for item in self.experiment.items()]
+        self.assertTrue(self.opened(use))
+        self.assertEqual(said, ["✓ The same as w034.tif_avg, in every value."] * 2)
+        self.assertEqual([item.name for item in self.experiment.items()], before)
+        self.assertEqual([macro.name for macro in self.window.macro_file.macros()], ["own", "mine"])
+        self.assertEqual(self.window.macros_window.current_macro(), "mine")
+        with patch.object(app_macros, "run_dialog", lambda dialog: [field.set_value([str(self.folder / "w034.tif")]) for field in dialog.fields.values()] and True):
+            self.assertTrue(self.window.run_macro("mine"))
+        self.assertIn("w034_mine", [item.name for item in self.experiment.items()])
+
+    def test_names_that_are_taken(self) -> None:
+        self.corrected()
+
+        def use(dialog) -> bool:
+            for name, said in (("own", "There is a macro own already."), ("average", "average is a command of athina."), ("np", "np is a command"),
+                               ("2nd", "A name has letters"), ("", "A name has letters"), ("_x", "A name has letters"), ("fine", "")):
+                dialog.edit_name.setText(name)
+                dialog.edit_name.textEdited.emit(name)
+                self.assertIn(said, dialog.note.text())
+                self.assertEqual(dialog.btn_add.isEnabled(), not said, name)
+            return False
+
+        self.assertFalse(self.opened(use))
+        self.assertEqual([macro.name for macro in self.window.macro_file.macros()], ["own"])
+
+    def test_what_is_left_out_and_what_cannot_be_checked(self) -> None:
+        average = self.corrected()
+        with self.dialog("BackgroundRemovalDialog", background_method="surface", polynomial_order=1, apply_all_layers=False, use_roi=False):
+            self.show(self.experiment.get(average.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][0]["source"]["item_id"]))
+            self.window.remove_active_background()
+            average = self.made_by(self.window.average_active_stack)
+        (self.folder / "w034.tif").rename(self.folder / "elsewhere.tif")
+
+        def use(dialog) -> bool:
+            self.assertEqual(dialog.note.text(), "Not in it: Remove background (made on one layer only).")
+            self.assertFalse(dialog.btn_check.isEnabled())
+            self.assertIn("It cannot be checked here: w034.tif is no longer where it was", dialog.lbl_check.text())
+            self.assertIn("w034.tif is no longer where it was", dialog.btn_check.toolTip())
+            dialog.radio_datasets.setChecked(True)
+            dialog.btn_check.click()
+            self.assertRegex(dialog.lbl_check.text(), r"^✗ Not the same: 16384 of 16384 values of w034.tif_avg\S* differ, by up to")
+            return False
+
+        self.opened(use)
+
+    def test_a_check_that_is_cancelled_or_fails(self) -> None:
+        average = self.corrected()
+        with patch.object(app_macros, "interrupted_now_and_then", side_effect=app_macros.Stopped()):
+            self.opened(lambda dialog: [dialog.btn_check.click(), self.assertEqual(dialog.lbl_check.text(), "Cancelled.")] and False)
+        self.window.macro_file.write("def own(stack):\n    return stack * 2\n\nx = 1 / 0\n")
+        self.opened(lambda dialog: [dialog.btn_check.click(), self.assertIn("did not run", dialog.lbl_check.text())] and False)
+        self.assertIsNotNone(self.experiment.get(average.item_id))
+
+
+if __name__ == "__main__":
+    unittest.main()

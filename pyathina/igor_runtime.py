@@ -233,7 +233,7 @@ def dims_of(wave) -> Dims:
     """Igor dimensions of a wave (cached on the wave)."""
     if isinstance(wave, xr.DataArray):
         return Dims(wave)
-    data = wave.xr
+    data = wave._own()
     cached = wave.__dict__.get("_igor_dims")
     if cached is not None and cached.da is data:
         return cached
@@ -878,7 +878,9 @@ class IgorRuntime:
     def _python_name(self, name: str):
         variables = self.variables
         if dict.__contains__(variables, name):
-            return dict.__getitem__(variables, name)
+            value = dict.__getitem__(variables, name)
+            if value is not self.console.later_commands.get(name, _MISSING):  # (Load, Drift: Python's)
+                return value
         helper = self.console._helpers.get(name.casefold())
         if helper is not None:
             return helper
@@ -1207,7 +1209,7 @@ class IgorRuntime:
         from pyathina.igor_operations import _select
         from pyathina.wave_console import Wave
 
-        part = Wave(_select(self, FnCall(self, ctx), wave.xr, specs, name=wave.name), name=wave.name)
+        part = Wave(_select(self, FnCall(self, ctx), wave._own(), specs, name=wave.name), name=wave.name)
         # Its points in the wave, for Print: w[10,12] printed as w[0]= {…}.
         dims = dims_of(wave)
         spans = [*specs[: dims.ndims], *[("[", Span(empty=True))] * (dims.ndims - len(specs))]
@@ -1386,7 +1388,7 @@ class IgorRuntime:
             return
         if isinstance(value, Wave) or (isinstance(value, np.ndarray) and value.ndim >= 1):
             if isinstance(value, Wave):
-                data = value.xr.copy(deep=True)
+                data = value._own().copy(deep=True)
             else:
                 array = np.array(masked_as_nan(value))
                 if array.dtype == np.bool_:
@@ -1395,7 +1397,7 @@ class IgorRuntime:
                 if waves and all(w.dtype in (np.float32, np.complex64) for w in waves):
                     array = _single(array)  # imported images do not double in size
                 template = next((w for w in self._templates if w.shape == array.shape), None)
-                data = template.xr.copy(deep=True, data=array) if template is not None else array
+                data = template._own().copy(deep=True, data=array) if template is not None else array
             self.create_wave(folder_id, name, data)
             return
         if isinstance(value, xr.DataArray):
@@ -1516,7 +1518,7 @@ class IgorRuntime:
                 grids["pqrs"[dim]] = np.int64(0)
                 scale = 0.0
                 if dim == 2 and ndim == 3:
-                    z = np.asarray(wave.xr.coords["z"].values) if "z" in wave.xr.coords else np.array([0.0])
+                    z = np.asarray(wave._own().coords["z"].values) if "z" in wave._own().coords else np.array([0.0])
                     scale = float(z[0]) if z.size else 0.0
                 grids["xyzt"[dim]] = np.float64(scale)
         dest.grids = grids
@@ -1785,7 +1787,7 @@ class IgorRuntime:
                 "values it has now, use a copy (Duplicate)"
             )
         values = np.array(wave.values, copy=True)
-        live = Wave(wave.xr.copy(deep=False, data=values), name=wave.name, item_id=item.item_id)
+        live = Wave(wave._own().copy(deep=False, data=values), name=wave.name, item_id=item.item_id)
         self._live[item.item_id] = live
         try:
             scales = {dim: dims.to_scale(dim, np.arange(dims.sizes[dim])) for dim in in_order}
@@ -1909,7 +1911,7 @@ class IgorRuntime:
 
     def replace_shape(self, item: ExperimentItem, wave, values: np.ndarray) -> None:
         """New values whose shape may differ; scaling start and delta kept."""
-        data = resize_like(wave.xr, values)
+        data = resize_like(wave._own(), values)
         self.replace_data(item, data)
 
     def replace_data(self, item: ExperimentItem, data: xr.DataArray) -> ExperimentItem:
@@ -1936,7 +1938,7 @@ class IgorRuntime:
             kind="console",
             sources=self.console._sources(),
             operation="console",
-            parameters=self.console._parameters(),
+            parameters=self.console._parameters(None, data),
             parent_id=folder_id,
         )
         self.console._transaction.append(("add", new.item_id))
@@ -2223,7 +2225,7 @@ def _lent(value):
         return value
     values = value.values.view()
     values.flags.writeable = False
-    return Wave(value.xr.copy(deep=False, data=values), name=value.name, item_id=value.item_id)
+    return Wave(value._own().copy(deep=False, data=values), name=value.name, item_id=value.item_id)
 
 
 def _copy_of_lent(value):
@@ -2231,7 +2233,7 @@ def _copy_of_lent(value):
     from pyathina.wave_console import Wave
 
     if isinstance(value, Wave) and not value.values.flags.writeable:
-        return Wave(value.xr.copy(deep=True), name=value.name, item_id=value.item_id)
+        return Wave(value._own().copy(deep=True), name=value.name, item_id=value.item_id)
     return value.copy() if isinstance(value, np.ndarray) and not value.flags.writeable else value
 
 

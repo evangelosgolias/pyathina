@@ -485,6 +485,12 @@ class ConsoleWindowTests(unittest.TestCase):
 
 
 class ConsoleGuideTests(unittest.TestCase):
+    def test_a_line_copied_from_the_page_runs(self) -> None:
+        """The manual made curly quotation marks of those in a description."""
+        from pyathina.console_help import _rst
+
+        self.assertEqual(_rst("RotateImage(w, \"FoVRot\"), W('a b')"), "RotateImage(w, \\\"FoVRot\\\"), W(\\'a b\\')")
+
     def test_every_command_has_a_guide_entry(self) -> None:
         from pyathina import console_help, igor_functions, igor_matrixop, igor_operations
 

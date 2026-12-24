@@ -28,7 +28,12 @@ Qt objects.
 
 from __future__ import annotations
 
+import _thread
+import signal
+import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Callable, TypeVar
 
 from PyQt6.QtCore import QEventLoop, Qt, QTimer
@@ -106,6 +111,8 @@ def run_with_progress(
     work: Callable[[Callable[[int, int], None]], T],
     dialog: WorkProgressDialog,
     cancelled: Callable[[int, int], BaseException],
+    *,
+    only_reads: bool = False,
 ) -> T:
     """``work(progress)`` in a worker thread while ``dialog`` shows its
     progress (after :data:`GRACE_S`); returns its result in the GUI thread.
@@ -114,6 +121,9 @@ def run_with_progress(
     value follows) and raises ``cancelled(done, total)`` once the dialog
     was asked to stop. The caller ends the dialog
     (:meth:`WorkProgressDialog.finish`).
+
+    ``only_reads``: the work reads files and does nothing else, so that Cancel
+    need not wait until it has stopped: on a drive that hangs it never does.
     """
     state: dict = {"done": 0, "total": dialog.maximum()}
     stop = dialog.stop
@@ -133,7 +143,9 @@ def run_with_progress(
     thread.start()
     thread.join(GRACE_S)  # short work ends here, with no event handled
     if thread.is_alive():
-        _wait_behind(dialog, thread, state, stop)
+        _wait_behind(dialog, thread, state, stop, only_reads)
+        if thread.is_alive():  # left behind: what it still reads is for nobody
+            raise cancelled(int(state["done"]), int(state["total"]))
     error = state.pop("error", None)
     result = state.pop("result", None)
     done, total = int(state["done"]), int(state["total"])
@@ -155,8 +167,10 @@ def _wait_behind(
     thread: threading.Thread,
     state: dict,
     stop: threading.Event,
+    only_reads: bool,
 ) -> None:
-    """Show ``dialog`` and handle events until ``thread`` has ended."""
+    """Show ``dialog`` and handle events until ``thread`` has ended; with
+    ``only_reads`` until Cancel at the latest."""
     loop = QEventLoop()
     timer = QTimer()
     timer.setInterval(POLL_MS)
@@ -164,10 +178,13 @@ def _wait_behind(
 
     def tick() -> None:
         # A slot: an exception here would end the program (PyQt6).
-        if not thread.is_alive():
+        if not thread.is_alive() or (only_reads and stop.is_set()):
             loop.quit()
             return
         try:
+            if dialog.maximum() == 0 and int(state["total"]) > 0:
+                # How long the work is was not known before it said so.
+                dialog.setMaximum(int(state["total"]))
             done = min(int(state["done"]), dialog.maximum())
             if done != shown[0] and not stop.is_set():
                 shown[0] = done
@@ -184,4 +201,101 @@ def _wait_behind(
         timer.stop()
         if thread.is_alive():  # the loop was ended from outside (quitting)
             stop.set()
+        if not only_reads:
+            thread.join()
+
+
+# A signal of our own, which is never sent: Python runs its handler in the main
+# thread between two steps of the code there. Not SIGINT: matplotlib handles
+# that itself while plt.pause() waits, and with a tick in between Qt crashed.
+_TICK = getattr(signal, "SIGUSR2", None) or getattr(signal, "SIGBREAK", None)
+
+
+@contextmanager
+def interrupted_now_and_then(path: str, look: Callable[[], None], every: float = 0.1) -> Iterator[None]:
+    """While Python code of the file ``path`` (a macro of the user's) computes
+    in the main thread, ``look()`` is called about every ``every`` seconds
+    between two steps of that code: it can draw the windows and hear Cancel in
+    the middle of a loop, however long. What it raises ends the code there.
+
+    Only where that code itself is at work, never in a function that it has
+    called: athina's own may be in the middle of a change. A tick that comes
+    there waits for the code's own next line: in a loop over np.median(...)
+    nearly all do. (A step that takes long is not interrupted: athina's
+    commands do such work in a thread.) And not while something else has taken
+    over Ctrl+C, as matplotlib does in ``plt.pause()``, where it lets the
+    windows go on itself."""
+    if _TICK is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    over, looking, waiting = threading.Event(), False, None
+    interrupt = signal.getsignal(signal.SIGINT)
+
+    def look_once() -> None:
+        nonlocal looking
+        looking = True
+        try:
+            look()
+        finally:
+            looking = False
+
+    def at_next_line(frame, event, _argument):
+        """The macro's code goes on: now."""
+        if event == "return":  # its last line: the next one is that of its caller
+            stop_waiting()
+            wait_for(frame.f_back)
+            return None
+        if event != "line":
+            return at_next_line
+        stop_waiting()
+        look_once()
+        return None
+
+    def wait_for(frame) -> None:
+        """The next line of ``frame`` or of the first of its callers that is
+        code of the file."""
+        nonlocal waiting
+        while frame is not None and frame.f_code.co_filename != path:
+            frame = frame.f_back
+        if frame is not None and sys.gettrace() is None:  # (a debugger is at work otherwise)
+            waiting = frame
+            frame.f_trace = at_next_line
+            sys.settrace(lambda *_event: None)
+
+    def stop_waiting() -> None:
+        nonlocal waiting
+        if waiting is not None:
+            waiting.f_trace = None
+            waiting = None
+            sys.settrace(None)
+
+    def tick(_signal, frame) -> None:
+        if looking:
+            return
+        stop_waiting()  # (one that waits since the last tick may never go on)
+        called = False
+        while frame is not None and frame.f_code.co_filename != path:
+            frame, called = frame.f_back, True
+        if frame is None:
+            return
+        if not called:
+            look_once()
+        else:
+            wait_for(frame)
+
+    def ticks() -> None:
+        while not over.wait(every):
+            if signal.getsignal(signal.SIGINT) is interrupt and signal.getsignal(_TICK) is tick:
+                _thread.interrupt_main(_TICK)
+
+    before = signal.signal(_TICK, tick)
+    thread = threading.Thread(target=ticks, name="pyathina-ticks", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        over.set()
         thread.join()
+        stop_waiting()
+        # (Takes the last tick, if one waits, to the handler of before this.)
+        signal.signal(_TICK, signal.SIG_DFL if before is None else before)

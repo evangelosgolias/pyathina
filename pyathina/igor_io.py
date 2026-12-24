@@ -756,6 +756,11 @@ def ibw_is_profile(path: str | Path) -> bool:
             head = handle.read(_WAVE5_HEADER_BYTES)
     except OSError:
         return False
+    return head_is_profile(head)
+
+
+def head_is_profile(head: bytes) -> bool:
+    """The same of the first bytes of a file."""
     if len(head) < 2:
         return False
     byte_order = ">" if head[0] == 0 else "<"

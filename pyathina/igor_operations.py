@@ -313,7 +313,7 @@ def op_make(runtime: IgorRuntime, cursor: OpCursor, name: str) -> None:
 def op_duplicate(runtime, cursor, name) -> None:
     flags = cursor.flags()
     source = cursor.wave()
-    data = runtime.read(source).xr
+    data = runtime.read(source)._own()
     specs = flags.ranges("R") or flags.ranges("RMD")
     if specs:
         data = _select(runtime, cursor, data, specs, name=source.name)
@@ -458,7 +458,7 @@ def op_redimension(runtime, cursor, name) -> None:
         else:
             result = values
         result = cast_to(result, dtype)
-        _store(runtime, item, resize_like(wave.xr, result))
+        _store(runtime, item, resize_like(wave._own(), result))
 
 
 @operation("SetScale", summary='SetScale [/I/P] x|y|z|d, num1, num2 [, "units"], wave, …')
@@ -482,7 +482,7 @@ def op_setscale(runtime, cursor, name) -> None:
     items = cursor.waves()
     cursor.end()
     for item in items:
-        data = runtime.read(item).xr
+        data = runtime.read(item)._own()
         dims = Dims(data)
         if which == "d" or (which == "y" and dims.ndims == 1):
             new = data.copy(deep=False)
@@ -522,10 +522,10 @@ def op_copyscales(runtime, cursor, name) -> None:
     cursor.expect(",")
     items = cursor.waves()
     cursor.end()
-    src = runtime.read(source).xr
+    src = runtime.read(source)._own()
     src_dims = Dims(src)
     for item in items:
-        data = runtime.read(item).xr
+        data = runtime.read(item)._own()
         dims = Dims(data)
         new = data
         for dim in range(min(src_dims.ndims, dims.ndims)):
@@ -683,8 +683,8 @@ def _insert_or_delete(runtime, cursor, delete: bool) -> None:
                 axis=dim,
             )
             places = _places_with_new(size, first, number)
-        new = _own_coords(wave.xr, _with_values(wave.xr, values), dim, places)
-        _store(runtime, item, _follow_layers(wave.xr, new, dim, order))
+        new = _own_coords(wave._own(), _with_values(wave._own(), values), dim, places)
+        _store(runtime, item, _follow_layers(wave._own(), new, dim, order))
 
 
 @operation("InsertPoints", summary="InsertPoints [/M=dim /V=value] before, count, wave, …")
@@ -701,7 +701,7 @@ def _own_layer_values(data: xr.DataArray, waves) -> xr.DataArray:
     """``data``, the ``waves`` joined along the layers: every layer with the
     z value (the photon energy) it had, when all waves have the same units.
     Else images are numbered, as in Igor, and a stack goes on with its step."""
-    z = [wave.xr.coords["z"] for wave in waves]
+    z = [wave._own().coords["z"] for wave in waves]
     units = {str(coord.attrs.get("units", "")).strip() for coord in z}
     if len(units) == 1 and not units & {"", "index"}:
         return _set_coords(data, "z", np.concatenate([coord.values for coord in z]))
@@ -776,7 +776,7 @@ def op_concatenate(runtime, cursor, name) -> None:
         _own_recorded_values(data, [runtime.item_of(wave).stack for wave in waves])
     elif dim == 3:
         data.attrs = deepcopy(data.attrs)
-        keep_shared_layer_values(data.attrs, [wave.xr.attrs for wave in waves[1:]], data.sizes["z"])
+        keep_shared_layer_values(data.attrs, [wave._own().attrs for wave in waves[1:]], data.sizes["z"])
     runtime.create_wave(folder, dest_name, data, overwrite=True)
     if "KILL" in flags:
         for item in {item.item_id: item for item in sources}.values():  # (given twice: killed once)
@@ -810,7 +810,7 @@ def op_sort(runtime, cursor, name) -> None:
         if igor.shape[0] != length:
             raise IgorError(f"Sort: '{item.name}' has {igor.shape[0]} rows, the key {length}")
         _store(
-            runtime, item, _with_values(wave.xr, igor[order]),
+            runtime, item, _with_values(wave._own(), igor[order]),
             pixels_moved=not np.array_equal(order, np.arange(order.size)),
         )
 
@@ -839,7 +839,7 @@ def op_reverse(runtime, cursor, name) -> None:
     cursor.end()
     for item, dest in jobs:
         wave = runtime.read(item)
-        data = wave.xr
+        data = wave._own()
         dims = Dims(data)
         values = np.asarray(data.values)
         # Turned under the same axes (the whole wave, or with /P): the
@@ -882,7 +882,7 @@ def op_rotate(runtime, cursor, name) -> None:
     cursor.end()
     for item in items:
         wave = runtime.read(item)
-        data = wave.xr
+        data = wave._own()
         dims = Dims(data)
         values = np.asarray(data.values)
         if dims.ndims == 1:
@@ -985,14 +985,14 @@ def op_splitwave(runtime, cursor, name) -> None:
         if copy_scaling:
             for dim in range(keep):
                 axis = dims.name(dim)
-                data = _set_coords(data, axis, np.asarray(wave.xr.coords[axis].values), units=dims.units(dim))
-            units = str(wave.xr.attrs.get("units", "") or "")
+                data = _set_coords(data, axis, np.asarray(wave._own().coords[axis].values), units=dims.units(dim))
+            units = str(wave._own().attrs.get("units", "") or "")
             if units:
                 data.attrs["units"] = units
             if keep == 2:
                 # An image has the value of its layer (its photon energy) as
                 # its own, as Save Layer gives it; Concatenate takes it back.
-                layer = wave.xr.coords["z"][[index % dims.sizes[2]]]
+                layer = wave._own().coords["z"][[index % dims.sizes[2]]]
                 data = data.assign_coords(z=("z", np.asarray(layer.values, dtype=np.float64), dict(layer.attrs)))
             if dims.ndims == 4 and keep > 1:
                 chunk = index // math.prod(dims.sizes[keep:3])
@@ -1076,7 +1076,7 @@ def op_differentiate(runtime, cursor, name) -> None:
     end_points = flags.choice("EP", (0, 1), 0)
     for item, dest, xitem in jobs:
         wave = runtime.read(item)
-        data = wave.xr
+        data = wave._own()
         dims = Dims(data)
         dim = _calculus_dim(flags, dims)
         if dim >= dims.ndims:
@@ -1113,7 +1113,7 @@ def op_integrate(runtime, cursor, name) -> None:
     method = 1 if "T" in flags else flags.choice("METH", (0, 1, 2), 0)
     for item, dest, xitem in jobs:
         wave = runtime.read(item)
-        data = wave.xr
+        data = wave._own()
         dims = Dims(data)
         dim = _calculus_dim(flags, dims)
         if dim >= dims.ndims:
@@ -1259,7 +1259,7 @@ def op_smooth(runtime, cursor, name) -> None:
         raise IgorError("Smooth: /B=passes is from 1 to 32767")
     for item in items:
         wave = runtime.read(item)
-        data = wave.xr
+        data = wave._own()
         dims = Dims(data)
         values = np.asarray(data.values)
         if "M" in flags:
@@ -1422,7 +1422,7 @@ def op_wavestats(runtime, cursor, name) -> None:
     item = cursor.wave()
     cursor.end()
     wave = runtime.read(item)
-    data = wave.xr
+    data = wave._own()
     dims = Dims(data)
     # Igor's flat order: rows fastest, then columns, layers and chunks.
     raw = _igor_order(np.asarray(data.values), dims).ravel(order="F")
@@ -1724,7 +1724,7 @@ def op_imagestats(runtime, cursor, name) -> None:
     item = cursor.wave()
     cursor.end()
     wave = runtime.read(item)
-    data = wave.xr
+    data = wave._own()
     dims = Dims(data)
     if dims.ndims < 2:
         raise IgorError("ImageStats: needs a 2D, 3D or 4D wave")
@@ -1818,7 +1818,7 @@ def op_imagetransform(runtime, cursor, name) -> None:
     item = cursor.wave()
     cursor.end()
     wave = runtime.read(item)
-    data = wave.xr
+    data = wave._own()
     dims = Dims(data)
     igor = _to_igor_array(np.asarray(data.values), dims)  # (rows, cols[, layers])
     if igor.ndim < 2:
@@ -2032,7 +2032,7 @@ def op_matrixfilter(runtime, cursor, name) -> None:
         # depends on the pixels at q = 1 (Igor Pro 9.05).
         raise IgorError(f"{name}: gauss needs an odd /N in athina")
     wave = runtime.read(item)
-    data = wave.xr
+    data = wave._own()
     values = np.asarray(data.values)
     images = values.astype(np.float64)
     if images.ndim == 1:
@@ -2446,7 +2446,7 @@ def op_indexsort(runtime, cursor, name) -> None:
         if igor.shape[0] != order.size or np.any((order < 0) | (order >= igor.shape[0])):
             raise IgorError(f"IndexSort: the index does not fit '{item.name}'")
         _store(
-            runtime, item, _with_values(wave.xr, igor[order]),
+            runtime, item, _with_values(wave._own(), igor[order]),
             pixels_moved=not np.array_equal(order, np.arange(order.size)),
         )
 
@@ -2466,8 +2466,8 @@ def op_matrixtranspose(runtime, cursor, name) -> None:
         data = _set_coords(
             data, Dims(data).name(new_dim), dims.coords(old_dim), dims.units(old_dim), dims.scaling(old_dim)[1]
         )
-    data = _with_layer_value(data, wave.xr)
-    data.attrs = energy_per_pixel_to_new_pixels(dict(wave.xr.attrs), axes=("y", "x"))
+    data = _with_layer_value(data, wave._own())
+    data.attrs = energy_per_pixel_to_new_pixels(dict(wave._own().attrs), axes=("y", "x"))
     dest_node = flags.name_node("DEST")
     if dest_node is not None:
         folder, dest_name = cursor.target(dest_node)
@@ -2646,8 +2646,8 @@ def op_fft(runtime, cursor, name) -> None:
             data = _set_coords(
                 data, new_dims.name(dim), dims.coords(dim), units=dims.units(dim), delta=deltas[dim],
             )
-    data = _with_layer_value(data, wave.xr)
-    data.attrs = dict(wave.xr.attrs)
+    data = _with_layer_value(data, wave._own())
+    data.attrs = dict(wave._own().attrs)
     only_z = set(flags.values) <= {"Z"}
     default = None if only_z else ("W_FFT" if values.ndim == 1 else "M_FFT")
     _fourier_store(runtime, item, _fourier_destination(runtime, cursor, flags, item, default), data)
@@ -2713,8 +2713,8 @@ def op_ifft(runtime, cursor, name) -> None:
             data = _set_coords(
                 data, new_dims.name(dim), dims.coords(dim), units=dims.units(dim), delta=deltas[dim],
             )
-    data = _with_layer_value(data, wave.xr)
-    data.attrs = dict(wave.xr.attrs)
+    data = _with_layer_value(data, wave._own())
+    data.attrs = dict(wave._own().attrs)
     default = {None: None, 1: "M_RowFFT", 0: "M_ColFFT"}[along]
     _fourier_store(runtime, item, _fourier_destination(runtime, cursor, flags, item, default), data)
 
@@ -2823,7 +2823,7 @@ def op_matrixop(runtime, cursor, name) -> None:
     sizes = array.shape[::-1]
     data = array
     if isinstance(value, Wave) and dims_of(value).sizes == sizes:
-        data = value.xr.copy(deep=True)  # a copy of a wave or of its layers
+        data = value._own().copy(deep=True)  # a copy of a wave or of its layers
     else:
         # The scaling of the destination (/S) or of a wave of the same size.
         templates = list(runtime._templates)
@@ -2831,7 +2831,7 @@ def op_matrixop(runtime, cursor, name) -> None:
             templates.insert(0, runtime.read(existing))
         template = next((w for w in templates if dims_of(w).sizes == sizes), None)
         if template is not None:
-            data = template.xr.copy(deep=True, data=array.reshape(template.xr.shape))
+            data = template._own().copy(deep=True, data=array.reshape(template._own().shape))
     runtime.create_wave(folder, dest_name, data, overwrite=True)
 
 
@@ -3386,7 +3386,7 @@ def _pyathina_transform(helper_name: str):
             raise
         except Exception as error:
             raise IgorError(f"{name}: {error}") from error
-        _store(runtime, item, result.xr.copy(deep=True))
+        _store(runtime, item, result._own().copy(deep=True))
 
     return impl
 

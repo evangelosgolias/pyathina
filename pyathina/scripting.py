@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
 import inspect
@@ -15,6 +15,7 @@ import xarray as xr
 
 from pyathina import __version__
 from pyathina.analysis import hide_copied_mark, stored_analysis_metadata
+from pyathina.console_lines import AFTER_COMMAND
 from pyathina.experiment import (
     BACKUP_SUFFIX,
     DRAWING_METADATA_KEY,
@@ -41,6 +42,7 @@ from pyathina.image_operations import (
 )
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
+from pyathina.operands import goes_on, operand_of_a_line
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.source_files import is_source_file, source_data_paths
 
@@ -179,6 +181,10 @@ def _keep_calibration(item: ExperimentItem, data):
     return data
 
 
+def _shape_of(item: ExperimentItem) -> list[int]:
+    return [int(size) for size in (item.full_stack.data if item.full_stack is not None else item.profile).shape]
+
+
 def _steps(attrs: Mapping[str, Any]) -> list[tuple]:
     """What tells the steps of a dataset's history from those of another."""
     records = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
@@ -245,6 +251,8 @@ class PyAthinaSession:
             else None
         )
         self.interface = str(interface)
+        self.files_loaded: set[Path] = set()  # by the console's Load
+        self.files_written: set[Path] = set()  # by its Export
         self.datasets = DatasetCollection(self)
         self._changed = changed
         # For the GUI: the x and y values an image had before replace() gave
@@ -279,6 +287,18 @@ class PyAthinaSession:
         # Set by the GUI: calls a function in its thread, between two of the
         # user's actions, and gives its result (a notebook runs in another).
         self.between_actions: Callable[[Callable[[], Any]], Any] = lambda function: function()
+        # Set by the GUI: long work of a command, ``work(progress)``, in a window
+        # with Cancel that says ``text``; its result.
+        self.long_work: Callable[[str, Callable[[Callable[[int, int], None]], Any]], Any] = (
+            lambda _text, work: work(lambda _done, _total: None)
+        )
+        # Set by the GUI: downloads those of the files that a cloud drive
+        # keeps online only (an error when that does not work).
+        self.files_needed: Callable[[Iterable[Path]], None] = lambda _paths: None
+        # Set by the GUI: the HDF5 import profile in use (or None), and how
+        # images that move are interpolated (0 to 5, a preference).
+        self.import_profile: Callable[[], dict | None] = lambda: None
+        self.interpolation_order: Callable[[], int] = lambda: 1
 
     def list(self) -> list[dict[str, Any]]:
         """Return compact descriptions of all datasets."""
@@ -351,8 +371,10 @@ class PyAthinaSession:
         operation: str = "session.add",
         parameters: dict[str, Any] | None = None,
         parent_id: str | None = None,
+        source_path: str | Path | None = None,
     ) -> ExperimentItem:
-        """Add an image or profile and record scripting provenance."""
+        """Add an image or profile and record scripting provenance.
+        ``source_path``: the file an image came from, as Import notes it."""
         with self._lock:
             source_items = [
                 self.resolve(source) for source in (sources or [])
@@ -386,10 +408,12 @@ class PyAthinaSession:
                     kind=kind,
                     parent_id=parent_id,
                 )
-                self.made.get(get_ident(), []).append(item.item_id)
+                self._note_made(item)
                 self._notify_changed(item)
                 return item
             stack = self._as_stack(data, name=name)
+            if source_path and not stack.source_path:
+                stack.source_path = str(source_path)
             self._record_provenance(
                 stack,
                 source_items=source_items,
@@ -403,7 +427,7 @@ class PyAthinaSession:
                 kind=kind,
                 parent_id=parent_id,
             )
-        self.made.get(get_ident(), []).append(item.item_id)
+        self._note_made(item)
         self._notify_changed(item)
         return item
 
@@ -657,6 +681,29 @@ class PyAthinaSession:
             raise RuntimeError("Showing complex values needs the athina window.")
         return int(self.complex_view_requested(item, kind, view))
 
+    def _note_made(self, item: ExperimentItem) -> None:
+        """For the step of the command at work, also from a thread that it has
+        started (an error left what those had made, and Undo did not know it)."""
+        made = self.made.get(get_ident())
+        if made is None and len(self.made) == 1:
+            made = next(iter(self.made.values()))
+        if made is not None:
+            made.append(item.item_id)
+
+    def raw_files(self) -> set[Path]:
+        """The files that nothing may be written over: those of the
+        experiment's datasets, and all that Load has read since athina was
+        started (of m = np.median(_dark, axis=0) nothing else knows _dark's)."""
+        return source_data_paths(self.experiment) | self.files_loaded
+
+    def note_loaded(self, paths) -> None:
+        self.files_loaded |= {whole_path(path) for path in paths} - self.files_written
+
+    def note_written(self, path) -> None:
+        """athina wrote it: loaded again, it is no raw file."""
+        self.files_written.add(whole_path(path))
+        self.files_loaded.discard(whole_path(path))
+
     def save(self, path: str | Path | None = None) -> Path:
         """Save without overwriting any imported source data file."""
         destination = (
@@ -667,9 +714,7 @@ class PyAthinaSession:
         if destination is None:
             raise ValueError("Provide a path before saving this experiment.")
         # The file it was opened from or saved to is its own, as in the window.
-        if destination != self.project_path and is_source_file(
-            destination, source_data_paths(self.experiment)
-        ):
+        if destination != self.project_path and is_source_file(destination, self.raw_files()):
             raise ValueError(
                 "The experiment cannot be saved over an imported source "
                 "data file."
@@ -770,8 +815,10 @@ class PyAthinaSession:
         parameters: dict[str, Any],
         replaced: ExperimentItem | None = None,
     ) -> None:
+        from pyathina.direction_maps import directions_on_image, wheels_follow
         from pyathina.image_frame import frame_record, image_frame_record, reversed_axes
 
+        lay = directions_on_image(stack)  # before this step
         stack.data_array.attrs = self._provenance_attrs(
             dict(stack.data_array.attrs),
             source_items=source_items,
@@ -793,6 +840,7 @@ class PyAthinaSession:
             before, stack.data, equal_nan=before.dtype.kind in "fc"
         )
         record["reversed_axes"] = turned if stayed else []
+        wheels_follow(lay, stack)
         # w = other in Python takes the other image's drawing along, and its
         # history; Restore from backup must not take that for what was drawn
         # on this one.
@@ -812,14 +860,25 @@ class PyAthinaSession:
         parameters: dict[str, Any],
     ) -> dict[str, Any]:
         attrs = append_operation_name(attrs, str(operation))
+        history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+        if isinstance(history, dict):
+            history = [history]
+        elif not isinstance(history, list):
+            history = []
+        paths = [self.experiment.item_path(item.item_id) for item in source_items]
+        first = goes_on(source_items, history)
         sources = [
             {
                 "item_id": item.item_id,
                 "name": item.name,
-                "data_browser_path": self.experiment.item_path(item.item_id),
+                "data_browser_path": path,
                 "kind": item.kind,
+                **(
+                    {"history_goes_on": True, "shape": _shape_of(item)} if item is first
+                    else operand_of_a_line(item, history, data_browser_path=path)
+                ),
             }
-            for item in source_items
+            for item, path in zip(source_items, paths)
         ]
         record = {
             "operation": str(operation),
@@ -829,12 +888,8 @@ class PyAthinaSession:
             "created_utc": _utc_now_iso(),
             "interface": self.interface,
             "pyathina_version": __version__,
+            **({AFTER_COMMAND: True} if history and isinstance(history[-1], dict) and history[-1].get("by_command") else {}),
         }
-        history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
-        if isinstance(history, dict):
-            history = [history]
-        elif not isinstance(history, list):
-            history = []
         attrs[IMAGE_OPERATIONS_METADATA_KEY] = [*history, record]
         attrs[SCRIPT_OPERATION_METADATA_KEY] = record
         return attrs

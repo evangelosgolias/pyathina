@@ -17,6 +17,21 @@ import re
 # athina's own commands in the console, which take the metadata of the layers
 # along: in Python called as functions.
 _COMMANDS = "average|bin|crop|duplicate|edges|removelayers|resample|reverse|selectlayers|smooth"
+# And those that came later: told from a function of the user's by the way they
+# are written ("drift(w)" may do anything).
+_LATER_COMMANDS = (
+    "ApplyDrift", "Background", "Drift", "Flatten", "Keep", "Load", "Normalise", "Normalize", "Shift",
+)
+_COMMANDS += "|" + "|".join(name.casefold() for name in _LATER_COMMANDS)
+_CALL = re.compile(r"\b(\w+)\s*\(")
+_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+# Commands that write a step of their own, which says what they moved.
+_OWN_STEP = re.compile(
+    r"\s*\w+\s*=\s*(?:(?:Formula|Repeat|RotateImage|Scale|Spectrum|Warp|XMCD)\(([^()\[\]]*)\)"
+    r"|MakeStack\(((?:[^()\w\[]|\w(?!\s*\[)|\[)*)\))\s*;?\s*"  # with lists, but no part of a wave, a[0]
+)
+BY_COMMAND = "by_command"  # in the record of a command's step: the line, or the macro, follows
+AFTER_COMMAND = "after_command"  # in the record of a line: its result came right from such a command
 # Igor operations, after which every image lies as it did. Reverse without /P
 # takes the axis along, so the window shows the same.
 _OPERATION = re.compile(
@@ -42,8 +57,15 @@ _POINTS_STAY = re.compile(
     r"|setscale(?:/[ip])? ?d\b).*"
 )
 _RESCALES = re.compile(r"(?:copyscales|setscale)\b(?! ?\().*")
-_REARRANGES = re.compile(r"\b(?:average|bin|crop|duplicate|removelayers|resample|reverse|selectlayers)\(")
+_REARRANGES = re.compile(
+    r"\b(?:applydrift|average|bin|crop|drift|duplicate|keep|load|removelayers|resample|reverse|selectlayers|shift)\("
+)
 _LOOP = re.compile(r"for ([\w, ]+) in [^:]+:")
+# One command that brings a wave, a copy of one, or gives it other axes.
+_CALCULATES_NOTHING = re.compile(
+    r"\s*(?:\w+\s*=\s*(?:load\([^()]*\)|w\(0\)|(?:\w+|w\(0\))\.copy\(\))|(?:copyscales|duplicate|note|rename|setscale)\b(?!\s*\()[^;\n]*)\s*;?\s*",
+    re.IGNORECASE,
+)
 
 
 # What a script can call by name (PyAthinaSession.apply): athina's own
@@ -59,7 +81,39 @@ def step_moves_nothing(record: Mapping, *, layers: bool = False) -> bool:
     operation = operation_key(record)
     if operation != "console":
         return "interface" not in record or operation in _SCRIPT_OPERATIONS
-    return moves_nothing(command_of(record), layers=layers)
+    return told_by_its_command(record) or moves_nothing(command_of(record), layers=layers)
+
+
+def calculates_nothing(record: Mapping) -> bool:
+    """Whether a console step left the values the quantity they were: it only
+    loaded or copied them, or gave them other axes."""
+    line = command_of(record)
+    return bool(_CALCULATES_NOTHING.fullmatch(_QUOTED.sub("0", line))) and not _calls_a_namesake(line)
+
+
+def told_by_its_command(record: Mapping) -> bool:
+    """Whether a console step is such a command alone, of plain waves: the
+    step before it, the command's own, says all."""
+    found = _OWN_STEP.fullmatch(_QUOTED.sub("0", command_of(record))) if record.get(AFTER_COMMAND) else None
+    # (_name: a variable of Python's, which no history follows)
+    return found is not None and not re.search(r"\.[A-Za-z_]|\b_\w", found[1] or found[2] or "")
+
+
+def changes_values_alone(line: str) -> bool:
+    """Whether a console line changes a whole dataset by numbers or by itself,
+    ``ts = ts * 2`` or ``ts -= 5``: no part of it, and no other one."""
+    found = re.fullmatch(r"\s*(\w+)\s*(?:[-+*/]=|=(?!=))\s*([^\n;\[\]]+?)\s*", str(line))
+    if found is None or re.search(r"\w\s*\(", found[2]):
+        return False
+    names = set(re.findall(r"\b[A-Za-z_]\w*", re.sub(r"\b\d[\d.]*(?:[eE][-+]?\d+)?", "0", found[2])))
+    return names <= {found[1]}
+
+
+def _calls_a_namesake(line: str) -> bool:
+    """Whether a line calls a function that is only called like one of the
+    later commands: drift(w) is the user's own."""
+    later = {name.casefold(): name for name in _LATER_COMMANDS}
+    return any(later.get(name.casefold(), name) != name for name in _CALL.findall(_QUOTED.sub("0", str(line))))
 
 
 def command_of(record: Mapping) -> str:
@@ -77,6 +131,8 @@ def operation_key(record: Mapping) -> str:
 def moves_nothing(line: str, *, layers: bool = False) -> bool:
     """Whether every image lies as before a console line; with ``layers``,
     whether the layers also are the images their names say."""
+    if _calls_a_namesake(line):
+        return False
     statements = [part for part in re.sub(r"\s+", " ", str(line)).casefold().split(";") if part.strip()]
     return bool(statements) and all(_is_plain(part.strip(), layers) for part in statements)
 
@@ -85,6 +141,8 @@ def points_stay(line: str, *, rescaled: bool = False) -> bool:
     """Whether every pixel and layer is where it was before a console line,
     which changed values, their unit or the note at most; with ``rescaled``,
     whether it gave them other axes (SetScale) at most."""
+    if _calls_a_namesake(line):
+        return False
     text = str(line).casefold()
     loop = _LOOP.search(text)
     for name in re.findall(r"\w+", loop[1]) if loop else ():  # for _layer in w: _layer -= 1
@@ -120,8 +178,9 @@ def _is_plain(text: str, layers: bool) -> bool:
     name, place, in_place, value = assigned.groups()
     if not _is_plain_value(value):
         return False
-    if not layers or in_place or re.match(rf"(?:{_COMMANDS})\(", value):
-        return True
+    if not layers or in_place or (not place and re.match(rf"(?:{_COMMANDS})\(", value)):
+        return True  # (into a part, w[1] = Load(…): the names of the layers stay, the images do not)
+    value = _QUOTED.sub("0", value)
     # Each layer is made of itself, or of a number; not of another's layer.
     own = re.escape(place.replace("[][]", "[p][q]", 1))
     itself = re.search(rf"\b{re.escape(name)}(?:\[p\]\[q\]\[r\]|{own})?(?![\w\[(])", value)

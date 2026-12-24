@@ -23,6 +23,7 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QTextCursor
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QPushButton
 
@@ -183,6 +184,46 @@ class CellsTests(_Console):
                 parts += 1
             block = block.next()
         return pictures
+
+    def test_the_users_macros_are_known_by_their_names(self) -> None:
+        from pyathina.macros import MacroFile
+
+        console = self.window.console
+        file = MacroFile(self.folder / "macros.py", lambda: dict(console.later_commands))
+        file.write(
+            "print('it ran')\n"
+            "def brighter(stack, by=2):\n    'the stack times a number'\n    return stack * by\n\n"
+            "def wrong(stack):\n    return Drift(stack, 'magic')\n"
+        )
+        console.macro_file = file
+        self.assertEqual(self.pane.shell.suggest("z = brig"), (4, ["brighter"]))
+        self.assertEqual(self.pane.shell.suggest("Norma")[1], ["Normalise", "Normalize"])
+        self.pane.input_buffer = "z = brighter(w1, "
+        self.pane._control.moveCursor(QTextCursor.MoveOperation.End)
+        self.until(lambda: self.window.intro.hint is not None)
+        self.assertEqual(self.window.intro.hint, ("brighter(stack, by=2)", "The stack times a number"))
+        self.assertNotIn("it ran", self.text())  # not for Tab, nor for the help above
+        self.pane.input_buffer = ""
+        self.run_cell("z = brighter(w1, 3)")
+        self.assertIn("z", self.names())
+        said = self.run_cell("wrong(w1)")
+        self.assertIn("There is no drift method 'magic'", said)
+        self.assertNotIn("drift.py", said)  # its own lines and the command's, not athina's insides
+        self.assertIn("DriftTooLarge", self.run_cell("Drift(w1, largest=0.0001)"))
+
+    def test_cancel_ends_the_cell_in_a_line(self) -> None:
+        from pyathina.console_steps import Stopped
+
+        def cancelled(_text, _work):
+            raise Stopped()
+
+        # (A small wave is done at once, without a window to cancel in.)
+        with patch.object(self.window.session, "long_work", cancelled), patch("pyathina.wave_console.DONE_AT_ONCE", 1):
+            said = self.run_cell("before = w1 * 2\nsmooth = Smooth(w1, 5)\nafter = w1 * 3")
+        self.assertEqual(said, "Cancelled.")
+        self.assertEqual(self.names(), ["w1", "w2", "before"])
+        self.assertFalse(self.window.busy)
+        self.assertEqual(self.run_cell("1 + 1").split(": ")[-1], "2")
 
     def test_plots_come_into_the_console(self) -> None:
         """Into the next one too (New and Open make another): it had none."""

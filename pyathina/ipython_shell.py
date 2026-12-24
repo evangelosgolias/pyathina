@@ -394,7 +394,10 @@ class WaveNames(dict):
         self._variables = console.locals if variables is None else variables
 
     def keys(self):
-        return {*dict.keys(self._variables), *console_suggestions.wave_names(self._console)}
+        return {
+            *dict.keys(self._variables), *console_suggestions.wave_names(self._console),
+            *(macro.name for macro in self._console.macros()), *self._console.later_commands,
+        }
 
     def __iter__(self):
         return iter(self.keys())
@@ -404,7 +407,11 @@ class WaveNames(dict):
 
     def __getitem__(self, name):
         names = self._variables
-        wave = None if dict.__contains__(names, name) else console_suggestions.stand_in(self._console, name)
+        if dict.__contains__(names, name):
+            return names[name]
+        wave = console_suggestions.stand_in(self._console, name)
+        if wave is None and self._console.macro_named(name) is not None:
+            return print  # (a function, as the macro is: its file does not run for Tab)
         return names[name] if wave is None else wave
 
     def get(self, name, otherwise=None):
@@ -490,6 +497,7 @@ class OnWaves:
         self.input_transformers_cleanup.extend([_PASTED, self._folder_commands])
         console.folder_commands.prompt_tells = True
         self.user_ns_hidden.update({name: dict.get(console.locals, name) for name in console.command_names()})
+        self.user_ns_hidden.update(console.later_commands)
         scripts = None
         with suppress(KeyError):  # (no .get: since IPython 9.15 this loads it)
             scripts = self.magics_manager.registry["ScriptMagics"]
@@ -878,6 +886,7 @@ class IPythonPane(QtInProcessRichJupyterWidget):
         self.custom_interrupt_requested.connect(self._interrupt)
         self._shown_colors = None
         self._shown_folder = ""
+        self._for_the_first_prompt = ""  # a command that came before it
         with suppress(AttributeError):  # by this it knows a line that is typed, to color it, and to copy it without the prompt
             self._highlighter._ipy_prompt_re = re.compile(
                 rf"^({re.escape(self.other_output_prefix)})?((?:root\b.*? )?[ \t]*In \[\d+\]: |[ \t]*\ \ \ \.\.\.+: )"
@@ -994,6 +1003,21 @@ class IPythonPane(QtInProcessRichJupyterWidget):
         cursor.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.MoveAnchor, count)
         place = self._control.cursorRect(cursor)
         return self._control.viewport().mapToGlobal(place.topLeft()), place.height()
+
+    def put(self, text: str) -> None:
+        """A command in place of what is on the command line; once the first
+        prompt is there, which would clear it."""
+        if self._previous_prompt_obj is None:
+            self._for_the_first_prompt = text
+            return
+        self.input_buffer = text
+        self._control.setFocus()
+
+    def _show_interpreter_prompt(self, number=None) -> None:
+        super()._show_interpreter_prompt(number)
+        if self._for_the_first_prompt and self._previous_prompt_obj is not None:
+            self.input_buffer, self._for_the_first_prompt = self._for_the_first_prompt, ""
+            self._control.setFocus()
 
     def insert(self, text: str) -> None:
         """Put a command on the line that is being typed."""

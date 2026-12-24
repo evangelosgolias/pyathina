@@ -228,7 +228,7 @@ class _TypedNumber(QValidator):
         self.start_over()
         number = "".join(self._number(text).split())  # 12 000 is a number too
         typed = _NUMBER.fullmatch(number)
-        if typed and (
+        if not number or typed and (  # (emptied: the old number stayed, out of sight)
             _TWO_NUMBERS.search(self._number(text))
             or self.validate(text, 0)[0] != QValidator.State.Acceptable
         ):

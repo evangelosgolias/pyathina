@@ -479,6 +479,69 @@ _PYTHON_SECTIONS = (
         ),
     ),
     Section(
+        "From a file to a result",
+        "Each does what its button does. In one line: "
+        "avg = Average(Drift(Load(file))), which keeps only the average; or in a "
+        "function of your own, with a window for its arguments: Macros > My Macros.",
+        entries=(
+            Entry("Load", 'Load("run/w034.tif"), Load("run/*-0042-*.dat"), Load("run")',
+                  "the image, stack or spectrum in a file; several files, or a folder, as one stack. "
+                  "Of a file that holds several: Load(file, \"name\"), or by number, 0 is the first. On Windows write C:/data/w034.tif or r\"C:\\data\\w034.tif\""),
+            Entry("Scale", 'Scale(w, z=(635, 660), units={"z": "eV"}, labels=None)',
+                  "the values of the axes z, y and x, from the first layer, row or column to the last, as Set Dataset Scaling"),
+            Entry("Drift", 'Drift(w, method="Correlation", reference=0, region=None, largest=None, whole_pixels=False, step_by_step=False)',
+                  'drift correction as Auto Drift: "Correlation", "Phase", "Registration" or "Feature"; '
+                  "reference is the layer the others are moved onto, or another image: "
+                  "Drift(minus, reference=plus) lays minus onto plus, by the edges in both; region=(x, y, width, height) measures "
+                  'there, region="all" in the whole image; a shift beyond a tenth of the image (and 8 pixels), or largest (pixels), '
+                  "is an error. The panel's other settings: regions=5, subpixel=10, order=1, allow=(\"rotation\", \"scale\")"),
+            Entry("ApplyDrift", "ApplyDrift(w, corrected)",
+                  "move w by the drift correction that another stack got, corrected = Drift(other), as Apply Saved"),
+            Entry("Shift", "Shift(w, dy, dx, order=1), Shift(w, {3: (1.2, -0.5)})",
+                  "move every layer by dy rows and dx columns, or layers by their numbers"),
+            Entry("Warp", "Warp(w, [[a, b, c], [d, e, f]])",
+                  "warp: the pixel (x, y) goes to (a x + b y + c, d x + e y + f), as w2 in Interactive XMC(L)D"),
+            Entry("Normalise", "Normalise(w, by, layers=None)",
+                  "divide by an image, by a stack (layer by layer, or by its layers=3 or the mean of "
+                  "layers=(0, 4)), or by a spectrum or list with a number for each layer"),
+            Entry("Normalize", "Normalize(w, by, layers=None)", "the same as Normalise"),
+            Entry("Flatten", 'Flatten(w, size=15, passes=1, method="gaussian", divide=False)',
+                  "take away what changes slowly across the image: the image smoothed over size pixels, "
+                  "subtracted or divided by"),
+            Entry("Background", 'Background(w, order=1, method="surface", region=None)',
+                  'subtract a fitted polynomial surface (order 1: a plane), or line by line: "x_profile", "y_profile"; '
+                  "region: fitted there"),
+            Entry("RotateImage", "RotateImage(w, angle, flip_y=False, flip_x=False)",
+                  'turn by an angle in degrees, counter-clockwise; mirrored first. RotateImage(w, "FoVRot"): to the lab '
+                  "by the image's own FoVRot"),
+            Entry("Repeat", 'Repeat(w, "threshold_image", method="otsu")',
+                  "a step by the name and settings that a history gives it, made again as Repeat Processing does"),
+            Entry("XMCD", "XMCD(a, b, factor=1.0), XMCD(a, b, zero=(x, y, width, height))",
+                  "(a - f b) / (a + f b) of two images or stacks; the factor f makes b as bright as a. zero: a place without "
+                  "magnetic signal, in pixels, where the result becomes zero"),
+            Entry("MakeStack", 'MakeStack([a, b, c], [0, 120, 240], "deg")',
+                  "images and stacks of one size after each other as one stack, as Make Stack; with the values of its z axis, a "
+                  "number for each layer, and their unit"),
+            Entry("MagnetizationMap", "MagnetizationMap(plus, minus, azimuths=None, light=0, grazing=16, zero=(x, y, width, height), "
+                  "along=True, fov_rotation=None, worst=20, anyway=False)",
+                  "the direction and size of the magnetization in every pixel, from the stacks of both helicities with an image for "
+                  "each azimuth of the sample (three at least; without azimuths those of the z axis). light: where it goes in the "
+                  "lab, 0 to the right, 90 up; grazing: its angle to the surface; zero: a place without magnetism, or a list of "
+                  "them; along=False: plus is bright against the light. It prints four answers and stops when one is doubtful, "
+                  "unless anyway=True; the maps go into a new folder. For single images, numbered from 1: leave_out=[4], "
+                  "exchange=[2] (plus and minus change places), by_hand={3: (three places on image 1, the same on image 3)}"),
+            Entry("Formula", 'Formula("where(w2 > 0.1, w1, nan)", w1, w2)',
+                  "the formula of Image Calculation, layer by layer (its log is the natural logarithm)"),
+            Entry("Spectrum", 'Spectrum(w, x, y, width, height, statistic="mean")',
+                  'the mean, or "sum", of a rectangle (pixels) in every layer; Spectrum(w): of the whole image'),
+            Entry("Keep", 'Keep(w, "name")', "keep w as a dataset under this name. Needed in a function of yours: a name you give there (a = …) is gone at its end"),
+            Entry("Run", 'Run("averaged", "w034.tif"), Run("averaged", [file1, file2])',
+                  "a macro of yours, as its window runs it: what it returns become datasets; a list is a run for each"),
+            Entry("Export", 'Export(w, "avg.tif", overwrite=False)',
+                  "write a file: .tif with the values, a picture (.png, .pdf …), a spectrum as .txt; into a folder under its own name"),
+        ),
+    ),
+    Section(
         "Waves and folders",
         entries=(
             Entry("Duplicate", 'Duplicate(w, "new name")', "copy a wave (overwrites that name)"),
@@ -626,7 +689,9 @@ def html(mode: str, query: str = "", *, text: str = "#202124", muted: str = "#5f
 
 
 def _rst(text: str) -> str:
-    return re.sub(r"([\\*|`_])", r"\\\1", text)
+    """(Quotation marks, too, for lines that are copied from the page: the
+    manual turns others into curly ones, which Python does not take.)"""
+    return re.sub(r"([\\*|`_\"'])", r"\\\1", text)
 
 
 def rst() -> str:
