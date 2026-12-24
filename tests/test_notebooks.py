@@ -17,7 +17,6 @@ import h5py
 import numpy as np
 from PyQt6.QtCore import QMimeData, QPointF, Qt, QUrl
 from PyQt6.QtGui import QColor, QDropEvent, QImage, QTextCursor, QTextDocument
-from PyQt6.QtPdf import QPdfDocument
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from pyathina import notebook_page, notebook_window
@@ -200,7 +199,11 @@ class FileTests(unittest.TestCase):
             again = load_experiment_hdf5(save_experiment_hdf5(experiment, self.folder / "b.h5"))
             self.assertEqual((again.notebooks()[0].text, again.notebooks()[0].pictures), ("text", {}))
 
-    def pdf(self, text: str, pictures: dict | None = None) -> QPdfDocument:
+    def pdf(self, text: str, pictures: dict | None = None):
+        try:
+            from PyQt6.QtPdf import QPdfDocument
+        except ImportError:
+            self.skipTest("this PyQt has no QtPdf")
         path = self.folder / "a.pdf"
         path.write_bytes(pdf_of("Log of Co", text, pictures or {}, "last changed 2026-12-24"))
         document = QPdfDocument(None)
