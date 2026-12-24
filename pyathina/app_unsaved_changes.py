@@ -11,6 +11,7 @@ import json
 import math
 import os
 from concurrent.futures import Future, ThreadPoolExecutor
+from time import monotonic
 
 import numpy as np
 from PyQt6.QtCore import QTimer
@@ -29,8 +30,8 @@ FINGERPRINT_WORKERS = max(1, min(8, os.cpu_count() or 1))
 # Of the window layout saved, what is no change: which image is in front (a
 # click on another one is nothing to save) and a list that nothing reads.
 LAYOUT_WITHOUT_CHANGES = ("active_item_id", "space_window_keys")
-# After Open, until the windows put back are where they stay.
-WINDOWS_SETTLE_MS = 500
+# After Open, until the windows put back are where they stay: twice so long.
+WINDOWS_SETTLE_MS = 250
 
 
 def _block_digest(block: np.ndarray) -> bytes:
@@ -64,6 +65,7 @@ class UnsavedChangesMixin:
 
     def _init_windows_settle(self) -> None:
         self._windows_put_back = False  # those of an experiment being opened
+        self._windows_settle_begun, self._windows_settle_times = 0.0, 0
         self._saved_settling_fingerprint = ""
         self._windows_settle_timer = QTimer(self)
         self._windows_settle_timer.setSingleShot(True)
@@ -81,11 +83,21 @@ class UnsavedChangesMixin:
         ):
             self._modified_timer.start()
 
+    def _begin_windows_settle(self, times: int = 0) -> None:
+        self._windows_settle_begun, self._windows_settle_times = monotonic(), times
+        self._windows_settle_timer.start()
+
     def _windows_have_settled(self) -> None:
         """A moment after Open: the windows put back have moved onto the screen
         and got their frames, which is no change of the user's (the experiment
         just opened was marked as changed, and athina asked to save it).
         Anything else that differs by now is one."""
+        late = monotonic() - self._windows_settle_begun - 1e-3 * self._windows_settle_timer.interval() > 0.1
+        if late or not self._windows_settle_times:
+            # (Late: athina was busy until now, with many windows say, and has
+            # not heard yet what the system did with them.)
+            self._begin_windows_settle(0 if late else 1)
+            return
         if (
             not (self._experiment_dirty or self._experiment_data_dirty or self._experiment_layout_dirty)
             and self._settling_fingerprint() == self._saved_settling_fingerprint
@@ -122,6 +134,7 @@ class UnsavedChangesMixin:
             *state["windows"].values(), *state["more_windows"],
             *state["profile_windows"].values(), *live_profiles.values(),
             *state["profile_overviews"].values(),
+            *state["figures"].values(),
             *state["individual_processing_panels"].values(),
         ):
             if not places:
@@ -334,7 +347,10 @@ class UnsavedChangesMixin:
             or self._typed_notes()
         ):
             return True
-        if (
+        if self._windows_settle_timer.isActive():  # where the windows are is no change yet
+            if self._settling_fingerprint() != self._saved_settling_fingerprint:
+                return True
+        elif (
             self._experiment_light_fingerprint()
             != self._saved_experiment_light_fingerprint
         ):
@@ -393,10 +409,10 @@ class UnsavedChangesMixin:
         self._saved_experiment_light_fingerprint = (
             self._experiment_light_fingerprint()
         )
-        if self._windows_put_back:
+        if self._windows_put_back or self._windows_settle_timer.isActive():  # (saved so soon after Open)
             self._windows_put_back = False
             self._saved_settling_fingerprint = self._settling_fingerprint()
-            self._windows_settle_timer.start()
+            self._begin_windows_settle()
         self._new_experiment_fingerprint = self._empty_experiment_fingerprint()
         self._experiment_dirty = False
         self._experiment_data_dirty = False
@@ -414,6 +430,9 @@ class UnsavedChangesMixin:
         # Unapplied Edit data changes first: applying them changes the
         # experiment that the next prompt offers to save.
         if not self._settle_data_editors():
+            return False
+        self._settle_figures()
+        if self.scan_window is not None and not self.scan_window.settle():
             return False
         if not self._experiment_has_unsaved_changes():
             return True
@@ -447,7 +466,7 @@ class UnsavedChangesMixin:
         prompt.setWindowTitle("Unsaved experiment changes")
         prompt.setText(f"Save changes to {project_name} before {action}?")
         prompt.setInformativeText(
-            "Unsaved datasets, processing, metadata, notes, notebooks, "
+            "Unsaved datasets, processing, metadata, notes, notebooks, figures, "
             "and Spaces changes will be lost if you discard them."
         )
         save_button = prompt.addButton(

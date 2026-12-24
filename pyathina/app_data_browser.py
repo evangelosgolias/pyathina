@@ -594,6 +594,10 @@ class DataBrowserMixin:
             self._stack_displays_for_item(item_id)
             or self._saved_profile_viewers_for_item(item_id)
             or self._tool_windows_for_item(item_id)
+            or any(
+                item_id in self._figure_ids(panel)
+                for window in self.figure_windows.values() for panel in window.page.panels()
+            )
             or (backup is not None and self._dataset_displayed(backup.item_id))
         )
 

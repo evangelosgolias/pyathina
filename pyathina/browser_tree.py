@@ -753,6 +753,8 @@ class DataBrowserTree(QTreeWidget):
         node_type = target.data(0, Qt.ItemDataRole.UserRole + 1)
         if node_type == "folder":
             return str(target.data(0, Qt.ItemDataRole.UserRole))
+        if str(node_type).startswith("userdata"):  # no place for data
+            return str(self.default_folder_id)
         parent = target.parent()
         if parent is not None:
             return str(parent.data(0, Qt.ItemDataRole.UserRole))

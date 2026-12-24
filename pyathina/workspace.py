@@ -27,6 +27,7 @@ from PyQt6.QtCore import (
     QObject,
     QPoint,
     Qt,
+    QTimer,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
@@ -95,6 +96,9 @@ from pyathina.ui_features import FlowLayout, menu_text
 
 # The parts of the Data Browser in their own modules.
 from pyathina.browser_items import (
+    _CREATED_COLUMN,
+    _MODIFIED_COLUMN,
+    _local_time_text,
     BROWSABLE_SUFFIXES,
     BROWSE_ONLY_SUFFIXES,
     DATA_BROWSER_COLUMN_SORT,
@@ -126,6 +130,7 @@ from pyathina.import_list import ImportFileModel
 
 # Moved out of this module; imported here as before, for the code and
 # scripts that import them from pyathina.workspace.
+from pyathina.app_user_data import USER_DATA
 from pyathina.browser_items import IMPORTABLE_SUFFIXES  # noqa: F401 (re-exported)
 from pyathina.browser_tree import ExperimentBrowserWindow, ExperimentSourceTree  # noqa: F401 (re-exported)
 from pyathina.dataset_windows import (  # noqa: F401 (re-exported)
@@ -272,6 +277,10 @@ class WorkspaceDock(QWidget):
     display_requested = pyqtSignal(str)
     remove_items_requested = pyqtSignal(list)
     remove_folder_requested = pyqtSignal(str)
+    # Rows of UserData (pyathina.app_user_data), by their key; "" for all of it.
+    user_data_open_requested = pyqtSignal(str)
+    user_data_remove_requested = pyqtSignal(str)
+    user_data_rename_requested = pyqtSignal(str, str)
     rename_item_requested = pyqtSignal(str)
     rename_folder_requested = pyqtSignal(str)
     rename_item_to_requested = pyqtSignal(str, str)
@@ -327,6 +336,8 @@ class WorkspaceDock(QWidget):
         # Of these, the ones clicked before the last click: a Shift range
         # starts at the last one.
         self._clicked_before_last: list[str] = []
+        self.user_data_rows: Callable[[], list] = list  # of pyathina.app_user_data
+        self._user_data_open = True  # its rows are seen
         self._active_item_id: str | None = None
         self._sort_mode = "name"
         self._sort_descending = False
@@ -447,7 +458,7 @@ class WorkspaceDock(QWidget):
         self.btn_load_id_stack = QPushButton("Load ID…")
         self.btn_load_id_stack.setToolTip(
             "Search the current root directory for files named *-ID-* "
-            "and combine them as wID."
+            "or *-ID.* and combine them as wID."
         )
         self.btn_browse_experiment = QPushButton("Browse…")
         self.btn_browse_experiment.setToolTip(
@@ -605,7 +616,7 @@ class WorkspaceDock(QWidget):
             "Load as stack: combine all selected files and the contents of "
             "DAT or STXM-scan folders into one stack.\n"
             "Load ID: search only the current root directory for files named "
-            "*-ID-* and combine them as wID.\n"
+            "*-ID-* or *-ID.* and combine them as wID.\n"
             "Load matching: combine the image files whose names match the "
             "pattern (* any text, ? one character) into one stack.\n"
             "Browse: open the selected experiment file ("
@@ -824,6 +835,8 @@ class WorkspaceDock(QWidget):
         self.data_tree.itemSelectionChanged.connect(
             self._handle_data_selection_changed
         )
+        # (By _handle_data_double_click: Qt opened a folder that this had closed.)
+        self.data_tree.setExpandsOnDoubleClick(False)
         self.data_tree.itemDoubleClicked.connect(
             self._handle_data_double_click
         )
@@ -1235,6 +1248,7 @@ class WorkspaceDock(QWidget):
             for (node_type, node_id), tree_item in self._browser_nodes.items()
             if node_type == "folder" and tree_item.isExpanded()
         }
+        self._note_user_data_open()
         self._experiment = experiment
         self._current_folder_id = experiment.current_folder_id
         self.data_tree.default_folder_id = experiment.current_folder_id
@@ -1248,6 +1262,7 @@ class WorkspaceDock(QWidget):
         root_item = self._make_folder_item(root)
         self.data_tree.addTopLevelItem(root_item)
         root_item.setExpanded(True)
+        self._add_user_data(root_item)
         self._add_folder_children(
             root_item,
             experiment,
@@ -1356,8 +1371,11 @@ class WorkspaceDock(QWidget):
         )
 
     def display_selected_items(self) -> None:
-        for item_id in self.selected_item_ids():
+        item_ids, selected = self.selected_item_ids(), self.selected_node()
+        for item_id in item_ids:
             self.display_requested.emit(item_id)
+        if not item_ids and selected is not None and selected[0] == "userdata_row":
+            self.user_data_open_requested.emit(selected[1])
 
     def rename_selected(self) -> None:
         self._emit_rename_selected()
@@ -1417,7 +1435,7 @@ class WorkspaceDock(QWidget):
             is_root = tree_item.parent() is None
             visible = matches or child_match or is_root
             tree_item.setHidden(not visible)
-            if text and child_match and node_type == "folder":
+            if text and child_match and node_type in ("folder", "userdata"):
                 tree_item.setExpanded(True)
             return matches or child_match
 
@@ -1456,6 +1474,79 @@ class WorkspaceDock(QWidget):
                 font = tree_item.font(0)
                 font.setBold(is_active)
                 tree_item.setFont(0, font)
+
+    def _note_user_data_open(self) -> None:
+        top = self._browser_nodes.get(("userdata", USER_DATA))
+        if top is not None:
+            self._user_data_open = top.isExpanded()
+
+    def _add_user_data(self, root_item: QTreeWidgetItem) -> None:
+        """UserData with its rows, first in the root folder, when it has any."""
+        for key in [key for key in self._browser_nodes if key[0] in ("userdata", "userdata_row")]:
+            del self._browser_nodes[key]
+        rows = self.user_data_rows()
+        if not rows:
+            return
+        by = {
+            "name": lambda row: _natural_sort_key(row.name), "added": lambda row: row.created, "modified": lambda row: row.modified,
+        }.get(self._sort_mode)
+        if by is not None:
+            rows = sorted(rows, key=by, reverse=self._sort_descending)
+        top = QTreeWidgetItem([USER_DATA, "", "", "your notes"])
+        _set_type_icon(top, "userdata", column=0, accent=True)
+        font = top.font(0)
+        font.setBold(True)
+        top.setFont(0, font)
+        top.setToolTip(0, "What you wrote: it is kept in the experiment, and only you can remove it, here.")
+        self._mark_user_data(top, "userdata", USER_DATA, USER_DATA)
+        root_item.insertChild(0, top)
+        for row in rows:
+            node = QTreeWidgetItem([row.name, "", "", row.kind])
+            _set_type_icon(node, row.icon, column=0, accent=True)
+            if row.created:
+                node.setText(_CREATED_COLUMN, _local_time_text(row.created))
+            if row.modified:
+                node.setText(_MODIFIED_COLUMN, _local_time_text(row.modified))
+            node.setToolTip(0, row.tooltip or "Double-click opens it")
+            self._mark_user_data(node, "userdata_row", row.key, row.name, named=row.rename is not None)
+            top.addChild(node)
+        top.setExpanded(self._user_data_open)
+
+    def _mark_user_data(self, node: QTreeWidgetItem, kind: str, key: str, name: str, *, named: bool = False) -> None:
+        flags = node.flags() & ~(Qt.ItemFlag.ItemIsDragEnabled | Qt.ItemFlag.ItemIsDropEnabled)
+        node.setFlags(flags | Qt.ItemFlag.ItemIsEditable if named else flags & ~Qt.ItemFlag.ItemIsEditable)
+        node.setData(0, Qt.ItemDataRole.UserRole, key)
+        node.setData(0, Qt.ItemDataRole.UserRole + 1, kind)
+        node.setData(0, Qt.ItemDataRole.UserRole + 2, name)
+        self._browser_nodes[(kind, key)] = node
+
+    def refresh_user_data(self) -> None:
+        """Its rows anew; the rest of the tree stays as it is."""
+        root_item = self.data_tree.topLevelItem(0)
+        if root_item is None or self._experiment is None:
+            return
+        selected, chosen = self.selected_node(), self.selected_item_ids()
+        marked = [node for node in map(self._node_of, self.data_tree.selectedItems()) if node is not None]
+        self._note_user_data_open()
+        with signals_blocked(self.data_tree):
+            old = self._browser_nodes.get(("userdata", USER_DATA))
+            if old is not None:
+                root_item.removeChild(old)
+            self._add_user_data(root_item)
+            self.data_tree.clearSelection()
+            current = self._browser_nodes.get(selected)
+            if current is not None:
+                self.data_tree.setCurrentItem(current, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+            for node in marked:
+                if node in self._browser_nodes:
+                    self._browser_nodes[node].setSelected(True)
+            self._selected_dataset_order = chosen
+        self.data_tree.show_empty_hint(root_item.childCount() == 0)
+        self._apply_tree_filter()
+        if self.selected_node() != selected:  # its row went
+            self._handle_data_selection_changed()
+        else:
+            self._update_preview()
 
     def _add_folder_children(
         self,
@@ -1753,8 +1844,11 @@ class WorkspaceDock(QWidget):
         _column: int,
     ) -> None:
         node_type = tree_item.data(0, Qt.ItemDataRole.UserRole + 1)
-        if node_type == "folder":
+        if node_type in ("folder", "userdata"):
             tree_item.setExpanded(not tree_item.isExpanded())
+            return
+        if node_type == "userdata_row":
+            self.user_data_open_requested.emit(str(tree_item.data(0, Qt.ItemDataRole.UserRole)))
             return
         self._emit_display_selected()
 
@@ -1769,7 +1863,7 @@ class WorkspaceDock(QWidget):
         node_id = tree_item.data(0, Qt.ItemDataRole.UserRole)
         old_name = str(tree_item.data(0, Qt.ItemDataRole.UserRole + 2) or "")
         new_name = str(tree_item.text(0)).replace("  [active]", "").strip()
-        if not node_id or node_type not in {"dataset", "folder"}:
+        if not node_id or node_type not in {"dataset", "folder", "userdata_row"}:
             return
         if not new_name or new_name == old_name:
             if tree_item.text(0) != old_name:
@@ -1780,6 +1874,8 @@ class WorkspaceDock(QWidget):
             self.rename_item_to_requested.emit(str(node_id), new_name)
         elif node_type == "folder":
             self.rename_folder_to_requested.emit(str(node_id), new_name)
+        else:  # (its row is made anew: not in the middle of its own signal)
+            QTimer.singleShot(0, lambda: self.user_data_rename_requested.emit(str(node_id), new_name))
 
     def update_preview(self, item: ExperimentItem | None) -> None:
         if item is None:
@@ -1923,6 +2019,14 @@ class WorkspaceDock(QWidget):
             item = self._experiment.get(node_id)
             self.update_preview(item)
             return
+        if node_type in ("userdata", "userdata_row"):
+            row = self._browser_nodes.get(selected)
+            self._clear_preview()
+            self._set_browser_actions_enabled(True)  # (it can be removed)
+            self.thumbnail.clear_preview("What you wrote")
+            if row is not None:
+                self.preview_details.setText(f"{row.text(0)}\n{row.text(3)}")
+            return
         folder = self._experiment.get_folder(node_id)
         if folder is None:
             self._clear_preview()
@@ -2011,11 +2115,14 @@ class WorkspaceDock(QWidget):
         )
         self.btn_new_folder.setEnabled(True)
         self.btn_set_current_folder.setEnabled(is_folder)
+        is_row = selected is not None and selected[0] == "userdata_row"
+        row = self._browser_nodes.get(selected) if is_row else None
         self.btn_rename.setEnabled(
             (is_dataset and not is_backup)
             or (is_folder and not is_root)
+            or (row is not None and bool(row.flags() & Qt.ItemFlag.ItemIsEditable))
         )
-        self.btn_display.setEnabled(is_dataset)
+        self.btn_display.setEnabled(is_dataset or is_row)
         self.btn_make_stack.setEnabled(can_make_stack)
         # On a folder, Show metadata opens its note.
         self.btn_metadata.setEnabled(is_dataset or is_folder)
@@ -2023,7 +2130,8 @@ class WorkspaceDock(QWidget):
             selected_item is not None
             and not is_backup
         )
-        self.btn_remove.setEnabled(is_dataset or (is_folder and not is_root))
+        of_user_data = selected is not None and selected[0].startswith("userdata")
+        self.btn_remove.setEnabled(is_dataset or (is_folder and not is_root) or of_user_data)
         self.action_new_folder.setEnabled(True)
         self.action_set_current_folder.setEnabled(is_folder)
         self.action_rename.setEnabled(self.btn_rename.isEnabled())
@@ -2097,8 +2205,16 @@ class WorkspaceDock(QWidget):
             and node_id != self._experiment.root_folder_id
         ):
             self.rename_folder_requested.emit(node_id)
+        elif node_type == "userdata_row":
+            row = self._browser_nodes.get(selected)
+            if row is not None and row.flags() & Qt.ItemFlag.ItemIsEditable:
+                self.data_tree.editItem(row, 0)
 
     def _emit_display_selected(self) -> None:
+        selected = self.selected_node()
+        if selected is not None and selected[0] == "userdata_row":
+            self.user_data_open_requested.emit(selected[1])
+            return
         self._emit_for_selected_item(self.display_requested)
 
     def _emit_metadata_selected(self) -> None:
@@ -2263,6 +2379,12 @@ class WorkspaceDock(QWidget):
                 self.remove_items_requested.emit(item_ids)
         elif node_type == "folder":
             self.remove_folder_requested.emit(node_id)
+        elif node_type == "userdata":
+            self.user_data_remove_requested.emit("")
+        elif node_type == "userdata_row":
+            rows = [node for node in map(self._node_of, self.data_tree.selectedItems()) if node is not None]
+            keys = [key for kind, key in rows if kind == "userdata_row"]
+            self.user_data_remove_requested.emit("\n".join(keys or [node_id]))
 
     def _on_rows_selected_now(self) -> Callable[[Callable[[], None]], Callable[[], None]]:
         """For a menu opened now: its entries act on the rows selected now.
@@ -2334,6 +2456,19 @@ class WorkspaceDock(QWidget):
             return
         node_type, node_id = selected
         on_these_rows = self._on_rows_selected_now()
+        if node_type in ("userdata", "userdata_row"):
+            entries = [DataBrowserMenuAction(f"Remove {USER_DATA}…", lambda: self.user_data_remove_requested.emit(""))]
+            if node_type == "userdata_row":
+                entries = [
+                    DataBrowserMenuAction("Open", lambda: self.user_data_open_requested.emit(node_id)),
+                    *([DataBrowserMenuAction("Rename", self._emit_rename_selected)]
+                      if item.flags() & Qt.ItemFlag.ItemIsEditable else []),
+                    DataBrowserMenuAction("Remove…", self._emit_remove_selected, separator_before=True),
+                ]
+            populate_menu(menu, entries, self._menu_shortcut_hints(), on_these_rows)
+            menu.exec(self.data_tree.viewport().mapToGlobal(position))
+            menu.deleteLater()
+            return
         if node_type == "folder":
             if (
                 self._experiment is None

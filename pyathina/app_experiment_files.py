@@ -18,8 +18,9 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEventLoop, Qt
 from PyQt6.QtWidgets import QApplication, QColorDialog, QFileDialog, QMessageBox
 
-from pyathina import example_experiment, file_formats
+from pyathina import example_experiment, file_formats, saved_graphs
 from pyathina.app_alignment import ALIGNMENT_EXPERIMENT_METADATA_KEY
+from pyathina.app_scan_notes import add_scan_notes, kept_scan_notes
 from pyathina.autosave import AutosaveManager, delete_recovery, find_recoverable
 from pyathina.browser_tree import ExperimentBrowserWindow
 from pyathina.cursors import wait_cursor
@@ -98,6 +99,9 @@ class ExperimentFilesMixin:
         """Put pending edits into the experiment (Save and autosave)."""
         self._commit_open_notebooks()
         self._commit_open_notes(ask=False)
+        if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
+            for window in list(self.figure_windows.values()):
+                window.look_again(at_once=True)
         self._store_current_workspace_layout()
         self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
             self._alignment_settings_payload()
@@ -565,6 +569,13 @@ class ExperimentFilesMixin:
                 "The dragged experiment data is no longer available.",
             )
             return
+        def written() -> dict[str, int]:
+            return {
+                "notebook": len(self.experiment.notebooks()), "figure": len(self.experiment.figures()),
+                "saved graph": len(saved_graphs.graph_records(self.experiment.metadata)),
+            }
+
+        before = written()
         try:
             imported = load_browsable_experiment(source_path)
             added_ids = self._merge_imported_experiment_nodes(
@@ -581,12 +592,15 @@ class ExperimentFilesMixin:
                 str(exc),
             )
             return
+        brought = [f"{len(added_ids)} dataset(s)"]
+        for what, count in ((what, count - before[what]) for what, count in written().items()):
+            brought += [f"{count} {what}{'' if count == 1 else 's'}"] if count else []
         self._refresh_browser(
             select_id=added_ids[-1] if added_ids else target_folder_id
         )
         self._show_browser_if_alone()
         self.statusBar().showMessage(
-            f"Imported {len(added_ids)} dataset(s) from {source_path.name}."
+            f"Imported {', '.join(brought)} from {source_path.name}."
         )
 
     def _merge_imported_experiment_nodes(
@@ -745,6 +759,25 @@ class ExperimentFilesMixin:
             )
             item.full_stack.name = item.original_stack.name = item.name
         self.experiment.release_lone_backups(added_ids)
+        if imported.root_folder_id in top_folders:  # all of it: with what was written
+            note, target = imported.get_folder(imported.root_folder_id).note, self.experiment.get_folder(str(target_folder_id))
+            if note.strip() and target is not None and note not in target.note:
+                self.experiment.set_folder_note(target.folder_id, f"{target.note}\n\n{note}" if target.note.strip() else note)
+            for notebook in imported.notebooks():
+                own = self.experiment.add_notebook(notebook.title, notebook.text)
+                own.created_utc, own.modified_utc = notebook.created_utc, notebook.modified_utc
+            for folder, notes in kept_scan_notes(imported).items():
+                add_scan_notes(self.experiment, folder, notes)
+            named = {}
+            for graph in saved_graphs.graph_records(imported.metadata):
+                taken = [one["name"] for one in saved_graphs.graph_records(self.experiment.metadata)]
+                name, number = graph["name"], 0
+                while saved_graphs.existing_name(name, taken) is not None:
+                    name, number = f"{graph['name']}_{number}", number + 1
+                named[saved_graphs.name_key(graph["name"])] = name
+                saved_graphs.add_graph(self.experiment.metadata, {**with_new_ids(graph, item_map), "name": name})
+            for figure in imported.figures():  # its panels are of the datasets that came along
+                self._bring_figure(figure, imported, item_map, named)
         if added_ids or folder_map:
             self._mark_experiment_dirty("imported_experiment_nodes")
         return added_ids
@@ -1015,6 +1048,7 @@ class ExperimentFilesMixin:
             return False
         self._commit_open_notebooks()
         self._commit_open_notes()
+        self._settle_figures()
         self._store_current_workspace_layout()
         self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
             self._alignment_settings_payload()
@@ -1233,6 +1267,12 @@ class ExperimentFilesMixin:
                     window.shut_down()  # the threads of IPython
             if kind not in STAY_LISTED:
                 forget_windows(self, kind)
+        self.macro_file.forget()  # its functions know the console, which knows the experiment
+        for dialog in self._scan_notes_dialogs.values():
+            dialog.close()
+            dialog.deleteLater()
+        self._scan_notes_dialogs.clear()
+        self._scan_notes_let_go.clear()
         # What the windows that stay made of the data.
         if self.angle_histogram_window is not None:
             self.angle_histogram_window.close_series()

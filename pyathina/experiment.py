@@ -172,9 +172,10 @@ def with_new_ids(value, new_ids: dict[str, str]):
     measured on, a backup's source, the images that a stack unpacks to, the
     history) follows it."""
     if isinstance(value, str):
-        return new_ids.get(value, value)
+        # (Also as a part: "curve:<id>" is a word typed in a figure, "profile:<id>" a window.)
+        return ":".join(new_ids.get(part, part) for part in value.split(":"))
     if isinstance(value, dict):
-        return {key: with_new_ids(item, new_ids) for key, item in value.items()}
+        return {with_new_ids(key, new_ids): with_new_ids(item, new_ids) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return type(value)(with_new_ids(item, new_ids) for item in value)
     return value
@@ -418,6 +419,24 @@ class ExperimentNotebook:
         self.title = composed(self.title)  # of an older experiment
 
 
+# Where the figures are kept: in the metadata, beside the saved graphs, and not
+# in a part of the file of their own as the notebooks are. An older athina,
+# which knows no figures, keeps them there when it saves the experiment.
+FIGURES_METADATA_KEY = "pyathina_figures"
+
+
+@dataclass
+class ExperimentFigure:
+    """A figure of the experiment (View > New Figure): its name, and what is on
+    its page (:meth:`pyathina.figure_page.Page.record`). As it was when it was
+    asked for: change one with :meth:`Experiment.update_figure`."""
+    figure_id: str
+    title: str
+    record: dict = field(default_factory=dict)
+    created_utc: str = field(default_factory=_utc_now_iso)
+    modified_utc: str = field(default_factory=_utc_now_iso)
+
+
 def arrays_in_memory(item: ExperimentItem) -> dict[int, int]:
     """The arrays a dataset keeps: its data, and its original when that is a
     separate copy. Where each is in memory (two datasets may share one: a
@@ -481,7 +500,7 @@ def format_size(nbytes: int) -> str:
 # Jupyter kernel's thread adds and removes datasets while the GUI thread
 # saves or autosaves ("OrderedDict mutated during iteration").
 class Experiment:
-    """Own folders, datasets, notebooks, and experiment-wide metadata.
+    """Own folders, datasets, notebooks, figures and experiment-wide metadata.
 
     This class has no Qt dependency and is shared by the GUI, CLI, and
     scripting interfaces.
@@ -689,6 +708,90 @@ class Experiment:
         notebook_id: str,
     ) -> ExperimentNotebook | None:
         return self._notebooks.pop(str(notebook_id), None)
+
+    # ........................................................... figures
+    def _figure_entries(self) -> list[dict]:
+        """The figures as the metadata hold them."""
+        entries = self.metadata.get(FIGURES_METADATA_KEY)
+        return [
+            entry for entry in (entries if isinstance(entries, (list, tuple)) else ())
+            if isinstance(entry, dict) and entry.get("id") and isinstance(entry.get("page"), dict)
+        ]
+
+    def figures(self) -> list[ExperimentFigure]:
+        """The figures in the order they were made."""
+        return [
+            ExperimentFigure(
+                str(entry["id"]), str(entry.get("title") or "Figure"), entry["page"],
+                str(entry.get("created_utc") or ""), str(entry.get("modified_utc") or ""),
+            )
+            for entry in self._figure_entries()
+        ]
+
+    def get_figure(self, figure_id: str) -> ExperimentFigure | None:
+        return next((figure for figure in self.figures() if figure.figure_id == str(figure_id)), None)
+
+    def add_figure(
+        self, title: str = "", record: dict | None = None, *, created_utc: str = "", modified_utc: str = ""
+    ) -> ExperimentFigure:
+        """Keep a figure under a name of its own: "Figure 1", "Figure 2" …
+        without a ``title``. The times: of one from another experiment."""
+        entry = {
+            "id": uuid4().hex,
+            "title": self.unique_figure_title(title),
+            "created_utc": created_utc or _utc_now_iso(),
+            "modified_utc": modified_utc or _utc_now_iso(),
+            "page": deepcopy(record or {}),
+        }
+        entries = self.metadata.get(FIGURES_METADATA_KEY)
+        if not isinstance(entries, list):
+            entries = self.metadata[FIGURES_METADATA_KEY] = list(entries) if isinstance(entries, tuple) else []
+        entries.append(entry)
+        return self.get_figure(entry["id"])
+
+    def update_figure(
+        self,
+        figure_id: str,
+        *,
+        title: str | None = None,
+        record: dict | None = None,
+    ) -> ExperimentFigure:
+        """Give a figure another name or page (None: as it is)."""
+        entry = next((entry for entry in self._figure_entries() if entry["id"] == str(figure_id)), None)
+        if entry is None:
+            raise KeyError(figure_id)
+        if title is not None:
+            entry["title"] = self.unique_figure_title(title, exclude_id=str(figure_id))
+        if record is not None:
+            entry["page"] = deepcopy(record)
+        entry["modified_utc"] = _utc_now_iso()
+        return self.get_figure(figure_id)
+
+    def remove_figure(self, figure_id: str) -> ExperimentFigure | None:
+        figure = self.get_figure(figure_id)
+        if figure is not None:
+            entries = self.metadata[FIGURES_METADATA_KEY]
+            self.metadata[FIGURES_METADATA_KEY] = [
+                entry for entry in entries if not (isinstance(entry, dict) and entry.get("id") == figure.figure_id)
+            ]
+            if not self.metadata[FIGURES_METADATA_KEY]:
+                del self.metadata[FIGURES_METADATA_KEY]
+        return figure
+
+    def unique_figure_title(self, proposed: str, *, exclude_id: str | None = None) -> str:
+        """``proposed`` as the name of a figure, with a number where another
+        one has it (case ignored)."""
+        used = {
+            figure.title.casefold() for figure in self.figures() if figure.figure_id != exclude_id
+        }
+        base = " ".join(composed(storable(proposed)).split())
+        if base and base.casefold() not in used:
+            return base
+        number = 2 if base else 1
+        base = base or "Figure"
+        while f"{base} {number}".casefold() in used:
+            number += 1
+        return f"{base} {number}"
 
     def folder_path(self, folder_id: str) -> str:
         folder = self.get_folder(folder_id)

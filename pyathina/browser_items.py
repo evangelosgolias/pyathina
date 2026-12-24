@@ -323,12 +323,12 @@ _TYPE_ICONS: dict[tuple[str, str], QIcon] = {}
 atexit.register(_TYPE_ICONS.clear)
 
 
-def _set_type_icon(tree_item: QTreeWidgetItem, name: str) -> None:
-    color = theme_tokens().muted
+def _set_type_icon(tree_item: QTreeWidgetItem, name: str, *, column: int | None = None, accent: bool = False) -> None:
+    color = theme_tokens().accent if accent else theme_tokens().muted
     shown = _TYPE_ICONS.get((name, color))
     if shown is None:
         shown = _TYPE_ICONS[(name, color)] = icon(name, color=color, size=14)
-    tree_item.setIcon(_TYPE_COLUMN, shown)
+    tree_item.setIcon(_TYPE_COLUMN if column is None else column, shown)
 
 
 # A long folder note is cut in tooltips and the preview; the note window
@@ -462,6 +462,18 @@ def _metadata_dict(item: ExperimentItem) -> dict:
     return metadata
 
 
+def _with_steps_named(value):
+    """What a step says of its other datasets, their histories by the names of
+    the steps: written out they hid the step itself. (Show metadata has all.)"""
+    if isinstance(value, dict):
+        named = {key: _with_steps_named(one) for key, one in value.items() if key != "history" or not isinstance(one, (list, tuple))}
+        if len(named) < len(value):
+            steps = [str(one.get("operation") or "step") for one in value["history"] if isinstance(one, dict)]
+            named["history"] = ", ".join(steps) or "none"
+        return named
+    return [_with_steps_named(one) for one in value] if isinstance(value, list) else value
+
+
 def _history_text(item: ExperimentItem) -> str:
     dataset = item.stack.data_array if item.stack is not None else item.profile
     if dataset is None:
@@ -511,7 +523,7 @@ def _history_text(item: ExperimentItem) -> str:
                 + (f" of {made_from}" if made_from else "")
             )
             details = {
-                key: value
+                key: _with_steps_named(value)
                 for key, value in operation.items()
                 if key not in {"operation", "function", "source"}
             }
