@@ -750,8 +750,9 @@ class AppTests(MainWindowTestCase):
         super().tearDown()
 
     def wait(self, seconds: float = 0.3) -> None:
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
+        # And until the window has followed a change: on a busy computer that comes later.
+        start = time.monotonic()
+        while (past := time.monotonic() - start) < seconds or (past < 30 and self.window._sum_rules_timer.isActive()):
             self.app.processEvents()
             time.sleep(0.01)
 
