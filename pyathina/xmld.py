@@ -1011,6 +1011,65 @@ def doubts_about_the_waves(
     return found
 
 
+def wave_significance(
+    data: np.ndarray, angles: np.ndarray, result: XMLDFitResult, fit_function: str
+) -> np.ndarray | None:
+    """How surely each pixel has a wave, in %: 100 % less the share of pixels
+    in which noise alone makes one as strong (the F test of the wave against a
+    constant). With n values, chi the sum of squares about the wave and chi0
+    that about their mean: 100 (1 - (chi/chi0)^((n - 3)/2)). NaN with three
+    values, which a wave always fits, and where nothing was fitted. None: the
+    function is no wave, or no pixel has a fourth value."""
+    if _two_fold_model_form(*compile_fit_function(fit_function)) is None:
+        return None
+    angles = np.asarray(angles, dtype=np.float64)
+    shape = result.chi_square.shape
+    count, mean, about_mean = np.zeros(shape), np.zeros(shape), np.zeros(shape)
+    for layer, there in zip(data, np.isfinite(angles)):  # Welford: no copy of the stack
+        if not there:
+            continue
+        finite = np.isfinite(layer)
+        count += finite
+        apart = np.where(finite, layer - mean, 0.0)
+        mean += apart / np.maximum(count, 1.0)
+        about_mean += apart * np.where(finite, layer - mean, 0.0)
+    spare = count - 3.0
+    known = (spare > 0) & result.success & np.isfinite(result.chi_square) & (about_mean > 0)
+    if not known.any():
+        return None
+    left = np.clip(result.chi_square[known] / about_mean[known], 0.0, 1.0)
+    significance = np.full(shape, np.nan)
+    significance[known] = 100.0 * (1.0 - left ** (0.5 * spare[known]))
+    return significance
+
+
+def light_in_region(data: np.ndarray, region) -> np.ndarray:
+    """The mean of each layer in ``region`` (x, y, width, height in pixels),
+    over the pixels there that have a value in every layer: to divide by, when
+    the light changed from image to image. ValueError when that cannot be."""
+    rows, columns = data.shape[1:]
+    x, y, width, height = (int(value) for value in region)
+    if width < 1 or height < 1 or x < 0 or y < 0 or x + width > columns or y + height > rows:
+        raise ValueError(
+            f"The reference region {x}, {y}, {width}, {height} is not inside the image of {columns} × {rows} pixels."
+        )
+    part = np.asarray(data[:, y:y + height, x:x + width], dtype=np.float64)
+    whole = np.isfinite(part).all(axis=0)
+    if np.count_nonzero(whole) < 0.1 * whole.size:
+        raise ValueError("The reference region holds almost no pixels with a value in every layer.")
+    light = part[:, whole].mean(axis=1)
+    if not (light > 0).all():
+        raise ValueError(
+            f"Layer {int(np.argmin(light))} is zero or negative in the reference region: it cannot be divided by its mean there."
+        )
+    return light
+
+
+def divided_by_light(data: np.ndarray, light) -> np.ndarray:
+    """``data`` with each layer divided by its ``light`` (light_in_region)."""
+    return np.asarray(data, dtype=np.float64) / np.asarray(light, dtype=np.float64)[:, None, None]
+
+
 def fixes_a_wave(angles: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
     """Whether samples at ``angles`` (radians) fix a wave in 2x, its height
     and its phase: it takes three different angles within 180° (0° and 180°

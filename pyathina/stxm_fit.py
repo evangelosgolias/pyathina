@@ -224,6 +224,7 @@ class ReferenceFit:
     references: list[Reference] = field(default_factory=list)
     nonnegative: bool = True
     pixels_without_value: int = 0
+    errors: np.ndarray | None = None  # as maps: the standard error of each amount
 
 
 def design_matrix(energies, references: list[Reference]) -> tuple[np.ndarray, np.ndarray]:
@@ -279,13 +280,15 @@ def fit_references(
     nonnegative: bool = True,
     offset: bool = False,
     energy_range: tuple[float, float] | None = None,
+    errors: bool = False,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> ReferenceFit:
     """Fit every pixel of ``od`` (energies × rows × columns) with the
     references (see the module). ``energy_range`` limits the energies
-    fitted. ``progress(done, total)`` follows the pixels; ``cancelled()``
-    true stops the work (InterruptedError)."""
+    fitted; ``errors`` adds the standard error of each amount
+    (:func:`amount_errors`). ``progress(done, total)`` follows the pixels;
+    ``cancelled()`` true stops the work (InterruptedError)."""
     stack = np.asarray(od)
     if stack.ndim != 3:
         raise ValueError("The OD stack needs energies, rows and columns.")
@@ -299,6 +302,7 @@ def fit_references(
     layers = np.flatnonzero(used)
     amounts = np.full((design.shape[1], pixels), np.nan)
     residual = np.full(pixels, np.nan)
+    uncertain = np.full((len(references), pixels), np.nan) if errors else None
     without_value = 0
     for start in range(0, pixels, PIXELS_PER_BLOCK):
         if cancelled is not None and cancelled():
@@ -316,6 +320,8 @@ def fit_references(
             amounts[:, start:stop][:, good] = solved
             misfit = design @ solved - block
             residual[start:stop][good] = np.sqrt(np.mean(misfit * misfit, axis=0))
+            if uncertain is not None:
+                uncertain[:, start:stop][:, good] = amount_errors(design, solved, misfit)[: len(references)]
         if progress is not None:
             progress(stop, pixels)
     maps = amounts[: len(references)].reshape(len(references), rows, cols)
@@ -327,7 +333,23 @@ def fit_references(
         references=list(references),
         nonnegative=bool(nonnegative),
         pixels_without_value=without_value,
+        errors=None if uncertain is None else uncertain.reshape(len(references), rows, cols),
     )
+
+
+def amount_errors(design: np.ndarray, amounts: np.ndarray, misfit: np.ndarray) -> np.ndarray:
+    """The standard errors of ``amounts``, from how far the points lie from
+    the fit (``misfit``). Counted light has a noise that grows with the OD, its
+    variance as e^OD: the noise at each energy is taken in that proportion.
+    (As even as least squares takes it, the errors came out up to 2.7 times too
+    small at a strong edge.) Of the fit without a limit at 0: how far noise
+    alone moves an amount, one cut to 0 too."""
+    inverse = np.linalg.pinv(design)
+    left = np.clip(1.0 - np.einsum("ij,ji->i", design, inverse), 0.0, None)
+    fitted = design @ amounts
+    share = np.exp(fitted - fitted.max(axis=0))
+    scale = np.sum(misfit * misfit, axis=0) / (left @ share)
+    return np.sqrt(scale * (inverse**2 @ share))
 
 
 def _nonnegative(design: np.ndarray, values: np.ndarray, *, free_last: bool) -> np.ndarray:
@@ -387,10 +409,24 @@ def _nonnegative_one(design: np.ndarray, values: np.ndarray, *, free_last: bool)
 def _map_names(fit: ReferenceFit) -> list[str]:
     """A dataset name per reference, none twice and none the name of the
     offset or residual map."""
-    taken = {"residual"} | ({"offset"} if fit.offset is not None else set())
-    names = []
-    for reference in fit.references:
-        base = _map_name(reference.name)
+    return _free_names([_map_name(reference.name) for reference in fit.references], _other_names(fit))
+
+
+def _error_names(fit: ReferenceFit) -> list[str]:
+    """A dataset name per map of errors: ``<map>_error``, or with a number
+    where a map has that name."""
+    names = _map_names(fit)
+    return _free_names([f"{name}_error" for name in names], _other_names(fit) | set(names))
+
+
+def _other_names(fit: ReferenceFit) -> set[str]:
+    return {"residual"} | ({"offset"} if fit.offset is not None else set())
+
+
+def _free_names(bases: list[str], taken: set[str]) -> list[str]:
+    """``bases`` with a number where a name is taken, none twice."""
+    taken, names = set(taken), []
+    for base in bases:
         name, number = base, 2
         while name in taken:
             name, number = f"{base}_{number}", number + 1
@@ -403,13 +439,18 @@ def _map_name(name: str) -> str:
     return name_part(name) or "reference"
 
 
+def _long_name(reference: Reference) -> str:
+    return "thickness" if reference.units == "nm" else f"amount of {reference.name}"
+
+
 def reference_fit_stacks(
     stack: ImageStack, fit: ReferenceFit, *, source: dict | None = None
 ) -> list[ImageStack]:
     """The maps as one-layer stacks: one per reference (``<name>``, in nm
-    or as a share of the reference), the offset, and ``residual``; each
-    remembers the fit under ``STXM_METADATA_KEY`` (``source``: what the
-    OD stack was, by default its name)."""
+    or as a share of the reference), its error (``<name>_error``) when the
+    fit has them, the offset, and ``residual``; each remembers the fit under
+    ``STXM_METADATA_KEY`` (``source``: what the OD stack was, by default its
+    name)."""
     energies = np.asarray(stack.z_coords, dtype=np.float64)
     fitted = energies[fit.used]
     record = {
@@ -419,6 +460,7 @@ def reference_fit_stacks(
         "references": [reference.record() for reference in fit.references],
         "nonnegative": fit.nonnegative,
         "offset": fit.offset is not None,
+        "errors": fit.errors is not None,
         "energies_fitted": int(fit.used.sum()),
         "energy_range": [float(fitted.min()), float(fitted.max())],
         "z_units": str(stack.axis_units("z") or ""),
@@ -447,8 +489,13 @@ def reference_fit_stacks(
 
     stacks = []
     for reference, values, name in zip(fit.references, fit.maps, _map_names(fit)):
-        long_name = "thickness" if reference.units == "nm" else f"amount of {reference.name}"
-        stacks.append(one(values, name, long_name, reference.units, reference.name))
+        stacks.append(one(values, name, _long_name(reference), reference.units, reference.name))
+    if fit.errors is not None:
+        for reference, values, name in zip(fit.references, fit.errors, _error_names(fit)):
+            stacks.append(one(
+                values, name, f"standard error of the {_long_name(reference)}", reference.units,
+                f"error of {reference.name}",
+            ))
     if fit.offset is not None:
         stacks.append(one(fit.offset, "offset", "OD offset", "", "offset"))
     stacks.append(one(fit.residual, "residual", "OD residual (RMS)", "", "residual"))

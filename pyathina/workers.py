@@ -17,7 +17,7 @@ from pyathina.processing import (
     suggest_alignment_rois,
     whole_pixel_alignment,
 )
-from pyathina.xmld import XMLDFitCancelled, fit_xmld_map
+from pyathina.xmld import XMLDFitCancelled, divided_by_light, fit_xmld_map
 
 
 LOGGER = logging.getLogger(__name__)
@@ -204,6 +204,9 @@ class XMLDFitWorker(QObject):
                 if self._cancel_event.is_set():
                     raise XMLDFitCancelled("XMLD fit aborted.")
                 self.data = np.asarray(self.turned_stack.data, dtype=np.float64)
+            if self.settings.get("reference_light") is not None:
+                # After the turn: what is kept of the stack is not divided.
+                self.data = divided_by_light(self.data, self.settings["reference_light"])
             result = fit_xmld_map(
                 self.data,
                 self.angles_radians,

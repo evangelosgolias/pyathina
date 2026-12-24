@@ -20,7 +20,8 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox, QProgressDialog
 
-from pyathina.analysis import source_metadata
+from pyathina.analysis import mask_pixel_bounds, source_metadata
+from pyathina.angle_histogram import area_selection
 from pyathina.experiment import DRAWING_METADATA_KEY, ExperimentItem
 from pyathina.formatting import short_number
 from pyathina.image_frame import (
@@ -48,9 +49,12 @@ from pyathina.xmld import (
     XMLDFitResult,
     XMLDInteractiveFitWindow,
     compile_fit_function,
+    divided_by_light,
     doubts_about_the_waves,
     fixes_a_wave,
+    light_in_region,
     parse_constraints,
+    wave_significance,
 )
 from pyathina.xmld_angle import is_wave, signal_at_k2
 
@@ -96,7 +100,7 @@ class XMLDFitMixin:
                 "XMLD map fitting requires at least three stack layers.",
             )
             return
-        dialog = XMLDFitDialog(item.stack, self)
+        dialog = XMLDFitDialog(item.stack, self, region=self._drawn_region_of(item))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         settings = dialog.settings()
@@ -144,6 +148,12 @@ class XMLDFitMixin:
                 "180° (0° and 180° are the same polarization).",
             )
             return
+        if settings.get("reference_region_pixel") is not None:
+            try:  # on the stack as it is: a turn leaves each layer's light as it was
+                settings["reference_light"] = light_in_region(item.stack.data, settings["reference_region_pixel"]).tolist()
+            except ValueError as exc:
+                QMessageBox.warning(self, "Fit XMLD map", str(exc))
+                return
         turn = settings.get("lab_turn")
         self._capture_xmld_fit_source(item, turn)
         self._xmld_fit_settings = {
@@ -202,6 +212,20 @@ class XMLDFitMixin:
             f"Fitting XMLD map for {item.name} using "
             f"{settings['num_workers']} worker threads."
         )
+
+    def _drawn_region_of(self, item: ExperimentItem) -> tuple[int, int, int, int] | None:
+        """The rectangle drawn on a window of ``item`` (on the one in front
+        before the others) as x, y, width and height of its pixels, or None."""
+        displays = self._stack_displays_for_item(item.item_id)
+        displays.sort(key=lambda display: display is not self._active_stack_display_window)
+        for display in displays:
+            geometry = area_selection(display.viewer)
+            if geometry is None or geometry.get("type") != "rectangle":
+                continue
+            mask = np.asarray(display.viewer.selection_mask(), dtype=bool)
+            if mask.shape == tuple(item.stack.shape2d) and (region := mask_pixel_bounds(mask)) is not None:
+                return region
+        return None
 
     def _on_xmld_fit_progress(self, done: int, total: int) -> None:
         source = self.experiment.get(self._xmld_fit_source_id or "")
@@ -461,6 +485,13 @@ class XMLDFitMixin:
             k2_item or maps[0],
             on_source=source is shown,
         )
+        light = operation.get("reference_light")
+        if light is not None:  # the window shows the points as they were fitted
+            array = source.stack.data_array.copy(data=divided_by_light(source.stack.data, light))
+            array.attrs["units"] = ""  # a share of the light, no counts
+            source = replace(
+                source, stack=ImageStack.from_xarray(array, name=source.stack.name), original_stack=None
+            )
         self._start_interactive_xmld_fit(
             display, source, result, angles, operation, maps
         )
@@ -677,10 +708,14 @@ class XMLDFitMixin:
             "constraints": str(operation.get("constraints", "")),
             "angles_degrees": [float(value) for value in fit["angles_degrees"]],
             # What the fit's record keeps beside these (the rotation only
-            # fits of athina until 1.33, the chunk those of 4D data).
+            # fits of athina until 1.33, the chunk those of 4D data, the light
+            # those divided by the mean of a region).
             **{
                 key: operation[key]
-                for key in ("signal_at_angle", "fov_rotation_degrees", "chunks")
+                for key in (
+                    "signal_at_angle", "fov_rotation_degrees", "chunks",
+                    "reference_region_pixel", "reference_light",
+                )
                 if key in operation
             },
             "pixel": {
@@ -820,8 +855,11 @@ class XMLDFitMixin:
         # K2 is the light's angle with the largest or the smallest signal
         # when the formula says so; else it is a phase, and named so.
         signal = signal_at_k2(settings["fit_function"], settings["constraints"])
+        light, fitted_data = settings.get("reference_light"), source.stack.data
+        if light is not None:
+            fitted_data = divided_by_light(fitted_data, light)
         doubts = settings["doubts"] = doubts_about_the_waves(
-            source.stack.data, np.deg2rad(settings["angles_degrees"]), result, settings["fit_function"]
+            fitted_data, np.deg2rad(settings["angles_degrees"]), result, settings["fit_function"]
         )
         output_items = []
         for index, parameter_name in enumerate(result.parameter_names):
@@ -882,6 +920,26 @@ class XMLDFitMixin:
                 signal=signal,
             )
         )
+        notes = []
+        if settings.get("save_significance"):
+            significance = wave_significance(
+                fitted_data, np.deg2rad(settings["angles_degrees"]), result, settings["fit_function"]
+            )
+            if significance is None:
+                notes.append(
+                    "no significance: the function is no wave" if not is_wave(settings["fit_function"])
+                    else "no significance with 3 angles" if source.stack.n_images == 3
+                    else "no significance: no pixel with a value at 4 angles"
+                )
+        else:
+            significance = None
+        if significance is not None:
+            output_items.append(
+                self._save_xmld_fit_map(
+                    source, significance, name=f"{source.name}_xmld_significance", kind="xmld fit quality",
+                    quantity="XMLD significance", units="%", result=result, settings=settings, signal=signal,
+                )
+            )
         self._mark_experiment_dirty("xmld_map_fit")
         self._refresh_browser(select_id=output_items[0].item_id)
         self.task_center.update_task(
@@ -891,7 +949,6 @@ class XMLDFitMixin:
             1,
             state="finished",
         )
-        notes = []
         if result.left_out_count:
             notes.append(f"{result.left_out_count} pixels with nothing to fit left out")
         if result.error_count:
@@ -905,11 +962,16 @@ class XMLDFitMixin:
         if shared := doubts.get("shared_wave"):
             said.append(
                 f"all pixels share a wave of {short_number(shared['amplitude'])} at {shared['angle_degrees']:.0f}° "
-                f"(median amplitude {short_number(shared['median_amplitude'])}), from the sample as a whole or from light "
-                "that changed between the images"
+                f"(median amplitude {short_number(shared['median_amplitude'])}), from the sample as a whole"
+                + (" or from light that changed between the images" if light is None
+                   else " or from a magnetic signal in the reference region")
             )
         if doubts.get("mostly_noise"):
             said.append("half of the pixels show no more than noise, bin the stack before the fit")
+        if light is not None:  # after the doubts: the status bar cuts the end of a long line
+            change = 100.0 * float(np.ptp(light) / np.mean(light))
+            change = "less than 0.01" if change < 0.01 else f"{change:.2g}" if change < 99.5 else f"{change:.0f}"
+            said.append(f"the light in the reference region changed by {change} %, divided out")
         if said:  # not as a toast: so long a one would widen the window
             self.statusBar().showMessage(f"XMLD fit of {source.name}: {'; '.join([*notes, *said])}.")
 
@@ -1038,6 +1100,10 @@ class XMLDFitMixin:
             left_out_pixel_count=result.left_out_count,
             closed_form_pixel_count=result.closed_form_pixels,
             **settings.get("doubts", {}),
+            **({
+                "reference_region_pixel": list(settings["reference_region_pixel"]),
+                "reference_light": list(settings["reference_light"]),
+            } if settings.get("reference_light") is not None else {}),
             source_shape=list(source.stack.data.shape),
             **self._xmld_fit_chunk,
             # The turn the image did not get: the wheel and arrows have it.

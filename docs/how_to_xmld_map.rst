@@ -257,6 +257,15 @@ The rest of the dialog
    when it is in degrees. For uneven steps tick ``List each angle`` and give
    one angle for each layer. ``Fit angles`` shows the angles the fit uses.
 
+``Reference region`` (off)
+   Divides each layer by its mean in a rectangle with light but without magnetic
+   signal, for light that changed from image to image
+   (:ref:`xmld-reference-region`).
+
+``Also save`` > ``Significance of the wave (%)`` (on)
+   One more map, for leaving out the pixels that show only noise
+   (:ref:`below <xmld-maps>`).
+
 ``Fit function`` and ``Constraints``
    The choice above writes the function. You can type your own function of x,
    with the parameters K0, K1, K2…; x and K2 are in radians there, while the
@@ -267,6 +276,8 @@ The rest of the dialog
    dialog says where 0° of the lab is on it then. Any
    function that is one wave in 2x is solved exactly; other functions are
    fitted step by step, which takes much longer.
+
+.. _xmld-maps:
 
 The maps
 --------
@@ -288,11 +299,14 @@ The maps
      - The sum of the squared differences between the points and the wave.
    * - ``_xmld_success``
      - 1 where the fit worked, 0 where it failed.
+   * - ``_xmld_significance``
+     - How surely the pixel has a wave, in %. 99 means that noise alone makes
+       so strong a wave in 1 of 100 pixels.
 
 **Pixels with nothing to fit are left out**, such as the empty corners the turn
 leaves. A pixel needs values at three different light angles within 180°, and
 they must not all be the same, as in a region filled with zeros: any angle would
-fit that. Pixels left out stay empty in all five maps, and the message at the
+fit that. Pixels left out stay empty in all maps, and the message at the
 end says how many there were. (A drift correction repeats the outermost pixels
 along the edges. Those are fitted like the others: do not read domains there.)
 
@@ -305,26 +319,60 @@ by it, and the angle histogram can leave weak pixels out (**Only where**).
   1.25 × noise × √(2 / number of angles) with angles over the whole 180°, and more with
   angles over a part of it. A mean amplitude of that size is no XMLD. When
   half of the pixels show no more than that, the status bar says so.
+* **The significance leaves out what noise makes.** In the angle histogram take
+  ``XMLD significance`` under **Only where**: it starts at 99 %. In an empty area the
+  values are spread evenly from 0 to 100, so 1 of 100 empty pixels stays, on the bright and
+  on the dark side of the image alike. The amplitude tells better how strong the signal is; the
+  significance cannot make weak data better. It needs four angles, and few tell little about the
+  noise: half of the pixels reach 99 % with a wave of 1.5 times the noise at 12 angles, of 4 times
+  at 6, and of 50 times at 4. It cannot tell XMLD from light that changed
+  (:ref:`xmld-reference-region`).
 * **Take the light's angles evenly over 180°.** With angles from 0° to 90° only, noise
   prefers two directions, 45° and −45°, and the histogram shows two axes that are not in the
   sample. The dialog says when the angles leave out so much.
 * **Bin the stack before the fit**, not the map after it (**Binning**): the angles of weak
   pixels cannot be averaged back to the right one.
 
+**Inspect XMLD Fit** shows the points and the wave of one pixel at a time: the
+quickest way to see whether an angle is real. It gives the errors of the parameters, from
+how far the points lie from the wave. An angle whose K1 is less than three times its error
+is called uncertain.
+
+.. _xmld-reference-region:
+
+Light that changes from image to image
+--------------------------------------
+
 **Light that changes from image to image looks like XMLD.** When the ring current falls
 during the series, or the flux differs a little between the images, all pixels rise and
 fall together, and the fit finds one direction for the whole image. A decay of 5 % over 12
 angles makes an amplitude of 1.8 %. The status bar says when all pixels share such a wave,
 and the History keeps it: it can also be the sample, when one kind of domain prevails.
-Remove it before the fit: fit (w1 − w2)/(w1 + w2), where a change that both images of a pair
+Remove it: fit (w1 − w2)/(w1 + w2), where a change that both images of a pair
 share cancels, or divide each layer by the mean of a
-region without magnetic signal, or by I0 (**Normalise by line**). Do not divide by the mean of
+region without magnetic signal (below), or by I0 (**Normalise by line**). Do not divide by the mean of
 the whole image. That takes away the sample's own mean XMLD as well.
 
-**Inspect XMLD Fit** shows the points and the wave of one pixel at a time: the
-quickest way to see whether an angle is real. It gives the errors of the parameters, from
-how far the points lie from the wave. An angle whose K1 is less than three times its error
-is called uncertain.
+**The reference region.** Draw a rectangle (**ROI Draw**) where there is light but no magnetic
+signal, open **Fit XMLD Map…** and tick **Reference region**: the rectangle is filled in, as x, y,
+width and height in pixels of your stack; you can also type it. athina divides each layer by its
+mean there before the fit. The offset and the amplitude are then shares of the light in the region:
+an amplitude of 0.018 is 1.8 %. A limit in **Constraints** such as ``K1 >= 5`` must be one too. The
+status bar says by how much the light changed.
+
+* **Never take a region inside a domain.** Its XMLD would be put, with the opposite sign, on the
+  whole image. athina cannot see this.
+* **Take a large region.** Its own noise goes to every pixel: at 5000 counts, 10 × 10 pixels
+  can make a false amplitude of 0.1 %, 60 × 60 pixels one of 0.02 %.
+* **Subtract the camera's dark level first**, or a part of the change stays wherever the image is
+  brighter or darker than the region.
+* It is for intensities. In (w1 − w2)/(w1 + w2) the mean of a region without signal is about 0:
+  nothing to divide by.
+
+The tick is off again at the next fit. The History keeps the region (``reference_region_pixel``, in
+pixels of your stack, also when the maps are flipped or turned) and the light in it
+(``reference_light``), ``<stack>_lab`` and ``<stack>_flipped`` are saved
+undivided, and **Inspect XMLD Fit** shows the points as they were fitted.
 
 Color wheel, arrows and histogram
 ---------------------------------

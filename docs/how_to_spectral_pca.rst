@@ -56,18 +56,22 @@ subtracted mean. **Subtract fitted mean spectrum** enables conventional centered
 PCA, using the fitting area's mean. No per-layer variance scaling is applied.
 
 Choose **Significant components** after inspecting the log-scree plot,
-cumulative fraction, eigenspectra and spatial structure. The initial
-suggestion, the components before the log-scree elbow (the first eigenvalue
-of the noise), is a starting point, not a classification of signal versus
-noise: it can be one or more too small, mostly with fewer than about 20 layers
-or for small areas. Look at the next eigenimages: one that shows structure must
-be kept, or the reconstruction and the clusters lose it, such as an XMCD of a few
-per cent. The captured fraction does not tell this: it can be 99.5 % without it.
-The line at the bottom names the components (of the first 25) whose eigenimage
-shows structure over more than a few pixels and that are not among the
-significant ones; it can miss a small area with a spectrum of its own, and domains among many
-flickering hot pixels. The
-metadata of a reconstruction keeps their numbers.
+cumulative fraction, eigenspectra and spatial structure. The suggestion is a
+starting point. It counts the components (of the first 25) up to the last one
+whose eigenimage shows structure over more than a few pixels, or those before the
+elbow of the log-scree plot (the first eigenvalue of the noise) when these are
+more. The line at the bottom says which of the two it was, and the number of the
+scree when it is another: athina suggested that one until version 1.63. The saved
+results keep both numbers.
+
+The suggestion can still miss a small area with a spectrum of its own, and
+domains among many flickering hot pixels; with a few hot pixels, or drift left
+in the stack, it can be too large. Look at the next eigenimages before you
+accept it: one that shows structure must be kept, or the reconstruction and the
+clusters lose it, such as an XMCD of a few per cent. The captured fraction does
+not tell this: it can be 99.5 % without it. When you type a smaller number, the
+line at the bottom names the components with structure that are left out, and
+the metadata of a reconstruction keeps their numbers.
 
 Each eigenspectrum's largest absolute entry is made positive for stable
 signs; degenerate components may still rotate within their shared subspace.

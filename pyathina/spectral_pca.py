@@ -128,8 +128,16 @@ class SpectralPCAResult:
         return self.scores.T.reshape((-1, *self.source.shape2d))
 
     @property
-    def suggested_components(self) -> int:
+    def suggested_by_scree(self) -> int:
+        """The components before the elbow of the scree, the suggestion until 1.63."""
         return suggest_components(self.eigenvalues)
+
+    @property
+    def suggested_components(self) -> int:
+        """As many as reach the last component with structure in its
+        eigenimage; more when the scree says so (a grain finer than 5 pixels
+        shows none)."""
+        return max(self.suggested_by_scree, *self.structured, 1)
 
     @cached_property
     def structured(self) -> list[int]:
@@ -367,7 +375,9 @@ def pca_outputs(result: SpectralPCAResult, count: int, *, source_metadata: dict,
         "pyathina_version": __version__, "source": deepcopy(source_metadata),
         "parameters": {**deepcopy(result.settings), "retained_components": count},
         "result": {"eigenvalues": result.eigenvalues.tolist(),
-                   "fractions": result.fractions.tolist()},
+                   "fractions": result.fractions.tolist(),
+                   "suggested_components": result.suggested_components,
+                   "suggested_by_scree": result.suggested_by_scree},
     }
     if reconstruction and result.structured_beyond(count):
         metadata["result"]["components_with_structure_left_out"] = result.structured_beyond(count)

@@ -265,6 +265,15 @@ class ReferenceFitWindow(QMainWindow):
         )
         options.addWidget(self.chk_nonnegative, 0, 1)
         options.addWidget(self.chk_offset, 0, 2, 1, 3)
+        self.chk_errors = QCheckBox("Error maps")
+        self.chk_errors.setToolTip(
+            "One more map for each reference, in the same folder: the standard "
+            "error of its amount in every pixel, from how far the pixel's OD "
+            "lies from the fit. An amount below twice its error may be noise. "
+            "Only for optical densities: for intensities it is wrong"
+        )
+        # The Mac lays check boxes out by a narrower rectangle than they draw in.
+        self.chk_errors.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
         options.addWidget(QLabel("Energies"), 1, 0)
         self.spin_low = CompactDoubleSpinBox(significant_digits=9)
         self.spin_high = CompactDoubleSpinBox(significant_digits=9)
@@ -286,7 +295,8 @@ class ReferenceFitWindow(QMainWindow):
         self.edit_folder = QLineEdit()
         self.edit_folder.setToolTip("The new folder that gets the maps")
         self.edit_folder.textEdited.connect(self._folder_text_edited)
-        options.addWidget(self.edit_folder, 2, 1, 1, 4)
+        options.addWidget(self.edit_folder, 2, 1, 1, 3)
+        options.addWidget(self.chk_errors, 2, 4)
         options.setColumnStretch(5, 1)
         left.addLayout(options)
         middle.addLayout(left, stretch=3)
@@ -296,7 +306,7 @@ class ReferenceFitWindow(QMainWindow):
         self.plot_widget = pg.PlotWidget()
         apply_plot_theme(self.plot_widget)
         add_corner_copy_button(self.plot_widget)
-        self.plot_widget.setMinimumSize(300, 260)
+        self.plot_widget.setMinimumSize(300, 226)
         plot = self.plot_widget.getPlotItem()
         show_grid(plot)
         plot.setLabel("left", "OD")
@@ -307,8 +317,14 @@ class ReferenceFitWindow(QMainWindow):
         self.lbl_try = plain_label()
         set_label_role(self.lbl_try, "hint")
         wrap_without_widening(self.lbl_try)
+        # Two lines have room: in a low window they lay over the axis title.
+        self.lbl_try.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        line = self.lbl_try.fontMetrics().lineSpacing()
+        self.lbl_try.setMinimumHeight(2 * line)
         plot_layout.addWidget(self.lbl_try)
         middle.addWidget(self.plot_box, stretch=2)
+        # And one line for the text below, which takes two in a narrow window.
+        middle.addStrut(self.plot_box.minimumSizeHint().height() + line)
         outer.addLayout(middle, stretch=1)
 
         self.lbl_maps = plain_label()
@@ -340,8 +356,10 @@ class ReferenceFitWindow(QMainWindow):
         settings = app_settings()
         self.chk_nonnegative.setChecked(_setting_bool(settings, "nonnegative", True))
         self.chk_offset.setChecked(_setting_bool(settings, "offset", False))
+        self.chk_errors.setChecked(_setting_bool(settings, "errors", False))
         self.chk_nonnegative.toggled.connect(lambda on: self._option_changed("nonnegative", on))
         self.chk_offset.toggled.connect(lambda on: self._option_changed("offset", on))
+        self.chk_errors.toggled.connect(lambda on: self._option_changed("errors", on))
         self.btn_add_file.clicked.connect(lambda _checked=False: self.choose_files())
         self.btn_from_roi.clicked.connect(lambda _checked=False: self.add_from_roi())
         self.btn_from_dataset.clicked.connect(lambda _checked=False: self._show_dataset_menu())
@@ -503,6 +521,7 @@ class ReferenceFitWindow(QMainWindow):
         return {
             "nonnegative": self.chk_nonnegative.isChecked(),
             "offset": self.chk_offset.isChecked(),
+            "errors": self.chk_errors.isChecked(),
             "energy_range": self.energy_range(),
         }
 
@@ -838,9 +857,10 @@ class ReferenceFitWindow(QMainWindow):
                 # The units of the stack it was fitted on.
                 units=str(record.get("z_units") or "").strip() or None,
             )
-        with signals_blocked(self.chk_nonnegative), signals_blocked(self.chk_offset):
+        with signals_blocked(self.chk_nonnegative), signals_blocked(self.chk_offset), signals_blocked(self.chk_errors):
             self.chk_nonnegative.setChecked(bool(record.get("nonnegative", True)))
             self.chk_offset.setChecked(bool(record.get("offset", False)))
+            self.chk_errors.setChecked(bool(record.get("errors", False)))
         span = record.get("energy_range")
         if isinstance(span, (list, tuple)) and len(span) == 2:
             with signals_blocked(self.spin_low), signals_blocked(self.spin_high), suppress(ValueError):
@@ -1033,6 +1053,8 @@ class ReferenceFitWindow(QMainWindow):
         if share:
             parts.append(f"{_joined(share)} (amount)")
         text = "Maps of " + ", ".join(parts)
+        if self.chk_errors.isChecked():
+            text += ", the error of each" if len(used) > 1 else ", its error"
         if self.chk_offset.isChecked():
             text += ", the offset"
         text += (
@@ -1045,7 +1067,8 @@ class ReferenceFitWindow(QMainWindow):
     def _option_changed(self, key: str, on: bool) -> None:
         app_settings().setValue(f"{SETTINGS_PREFIX}/{key}", bool(on))
         self._update_maps_text()
-        self.schedule_try()
+        if key != "errors":  # the try is the same with them
+            self.schedule_try()
 
 
 def _setting_bool(settings, key: str, default: bool) -> bool:

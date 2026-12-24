@@ -53,12 +53,12 @@ from pyathina.color_wheel import lut_colors, wheel_values
 from pyathina.direction_maps import is_direction_map
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.export_dialogs import save_csv
-from pyathina.image_operations import DEGREE_UNITS, RADIAN_UNITS
+from pyathina.image_operations import DEGREE_UNITS, IMAGE_OPERATIONS_METADATA_KEY, RADIAN_UNITS
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.plain_text import html_text, plain_label
-from pyathina.ui_features import RefreshingComboBox, say_in_window, wrap_without_widening
+from pyathina.ui_features import RefreshingComboBox, say_in_window, set_spin_box_width, wrap_without_widening
 from pyathina.window_titles import OwnTitle
 from pyathina.qt_signals import signals_blocked
 
@@ -67,6 +67,8 @@ DEFAULT_BIN_WIDTH = 5.0
 DEGREE_LABELS = tuple(f"{angle}°" for angle in range(0, 360, 45))
 _SETTINGS_PREFIX = "angle_histogram"
 _LIMIT = 1.45  # view half-width: the rose has radius 1, labels sit at 1.2
+# The map of an XMLD fit (Fit XMLD Map) that says where noise alone makes the wave.
+SIGNIFICANCE = "XMLD significance"
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,13 @@ class AngleHistogram:
         if radius == "pixels":
             return np.asarray(self.counts, dtype=np.float64)
         return self.percent
+
+
+def fit_of(stack) -> str:
+    """The id of the XMLD fit whose map ``stack`` is, unchanged since, or ""."""
+    records = stack.data_array.attrs.get(IMAGE_OPERATIONS_METADATA_KEY)
+    last = records[-1] if isinstance(records, (list, tuple)) and records else None
+    return str(last.get("fit_id") or "") if isinstance(last, dict) and last.get("operation") == "xmld_map_fit" else ""
 
 
 def count_angles(
@@ -550,6 +559,13 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self._connections: list[tuple[Any, Callable]] = []
         self.histogram: AngleHistogram | None = None
         self._pixel_note = ""
+        # Of Only where, while a significance is chosen: the number before.
+        self._threshold_before: float | None = None
+        # The significance was chosen as that of the fit in front: with another
+        # fit in front, or in a series, it is that one's (by the first fit's
+        # another series showed the angles of noise), and after a look at the
+        # map itself it is chosen again.
+        self._own_significance = False
         self.series_windows: list[AngleSeriesWindow] = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -694,6 +710,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self.setCentralWidget(central)
 
         self._restore_settings()
+        self.cmb_only.currentIndexChanged.connect(self._only_where_chosen)
         for combo in (self.cmb_pixels, self.cmb_only, self.cmb_unit, self.cmb_period,
                       self.cmb_radius, self.cmb_labels):
             combo.currentIndexChanged.connect(self._options_changed)
@@ -745,6 +762,27 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         settings.setValue(f"{key}/first", self.edit_first.text().strip())
         settings.setValue(f"{key}/second", self.edit_second.text().strip())
 
+    def _only_where_chosen(self, *_args) -> None:
+        """The significance of an XMLD fit starts at 99 % (0 keeps every
+        pixel); the next map has the number again that was there before."""
+        item = self._item_for(str(self.cmb_only.currentData() or ""))
+        chosen = (
+            item is not None and item.stack is not None
+            and item.stack.data_array.attrs.get("quantity") == SIGNIFICANCE
+        )
+        window = self.target
+        self._own_significance = (
+            chosen and window is not None and bool(fit_of(item.stack)) and fit_of(item.stack) == fit_of(window.stack)
+        )
+        with signals_blocked(self.spin_threshold):
+            if chosen:
+                if self._threshold_before is None:
+                    self._threshold_before = self.spin_threshold.value()
+                self.spin_threshold.setValue(99.0)
+            elif self._threshold_before is not None:
+                self.spin_threshold.setValue(self._threshold_before)
+                self._threshold_before = None
+
     def _options_changed(self, *_args) -> None:
         self._update_option_visibility()
         self._store_settings()
@@ -756,6 +794,9 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             widget.setVisible(crystal)
         self.spin_threshold.setEnabled(bool(self.cmb_only.currentData()))
         self._fit_threshold_decimals()
+        # As wide as its number: the names of the maps need the room.
+        number = self.spin_threshold.fontMetrics().horizontalAdvance(self.spin_threshold.text())
+        set_spin_box_width(self.spin_threshold, max(110, number + 30))
 
     def _fit_threshold_decimals(self) -> None:
         """Decimals that show a millionth of the Only where map's range (four
@@ -862,11 +903,23 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 self.cmb_period.setCurrentIndex(self.cmb_period.findData(180))
                 self._select(self.cmb_period, app_settings().value(f"{_SETTINGS_PREFIX}/period", 180), int)
 
+    def _significance_of(self, stack):
+        """The significance of the XMLD fit whose map ``stack`` is, or None."""
+        fit = fit_of(stack)
+        return next((
+            item for item in self._image_items()
+            if fit and fit_of(item.stack) == fit
+            and item.stack.data_array.attrs.get("quantity") == SIGNIFICANCE
+        ), None)
+
     def _fill_only_where(self) -> None:
         """The maps that can pick pixels: same size as the image, one layer
         or as many layers as it has."""
         current = str(self.cmb_only.currentData() or "")
         window = self.target
+        if self._own_significance and window is not None:
+            own = self._significance_of(window.stack)
+            current = own.item_id if own is not None else current
         candidates = []
         if window is not None and window.viewer.current_image is not None:
             shape = tuple(window.viewer.current_image.shape)
@@ -882,10 +935,20 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 ):
                     continue
                 candidates.append(item)
+        # The other maps of this map's XMLD fit first, by what they are: their
+        # names begin alike, and only the end tells them apart.
+        fit = fit_of(window.stack) if candidates else ""
+        own = [item for item in candidates if fit and fit_of(item.stack) == fit]
+        candidates = [*own, *(item for item in candidates if not any(item is one for one in own))]
+        names = self._list_names(candidates)
+        kinds = [str(item.stack.data_array.attrs.get("quantity") or "") for item in own]
+        for index, kind in enumerate(kinds):
+            if kind and kinds.count(kind) == 1:  # a map and its copy have their names
+                names[index] = kind
         with signals_blocked(self.cmb_only):
             self.cmb_only.clear()
             self.cmb_only.addItem("All pixels", "")
-            for item, name in zip(candidates, self._list_names(candidates)):
+            for item, name in zip(candidates, names):
                 self.cmb_only.addItem(name, item.item_id)
             index = self.cmb_only.findData(current)
             self.cmb_only.setCurrentIndex(max(0, index))
@@ -926,9 +989,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self.lbl_error.setToolTip(text)
         self.lbl_error.setVisible(bool(text))
 
-    def _pixel_mask(self, window, shape, layer: int):
+    def _pixel_mask(self, window, shape, layer: int, counted=None):
         """Which pixels count on one layer of the image (None: all), and a
-        note when none can: no ROI, a map of another size."""
+        note when none can: no ROI, a map of another size. ``counted``: the
+        dataset of a series the image is of."""
         mask = None
         if self.cmb_pixels.currentData() == "roi":
             viewer = window.viewer
@@ -945,6 +1009,13 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             item = self._item_for(item_id)
             if item is None or item.stack is None:
                 raise LookupError("The map for Only where is no longer in the experiment.")
+            if self._own_significance and counted is not None and fit_of(counted.stack) not in ("", fit_of(item.stack)):
+                item = self._significance_of(counted.stack)
+                if item is None:
+                    raise LookupError(
+                        f"{counted.name} has no map of its significance: fit its stack again, "
+                        "or choose another map for Only where."
+                    )
             stack = item.stack.along(window.stack)
             if tuple(stack.shape2d) != tuple(shape):
                 raise LookupError(f"{item.name} has another size than the image.")
@@ -1013,10 +1084,11 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             return self.unit  # "°" and "deg" are one unit
         return named
 
-    def count(self, image, window, layer: int, unit: str | None = None) -> AngleHistogram:
+    def count(self, image, window, layer: int, unit: str | None = None, counted=None) -> AngleHistogram:
         """The histogram of one layer's image, counted as the window says
-        (``unit``: in this unit instead of the window's)."""
-        mask = self._pixel_mask(window, np.shape(image), layer)
+        (``unit``: in this unit instead of the window's; ``counted``: the
+        dataset, of a series of them)."""
+        mask = self._pixel_mask(window, np.shape(image), layer, counted)
         return count_angles(
             image,
             period=self.period,
@@ -1246,7 +1318,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 # from high y to low was counted in other pixels.
                 image = np.asarray(item.stack.along(window.stack).data[0])
                 entries.append(
-                    (name, self.count(image, window, 0, self._dataset_unit(item)))
+                    (name, self.count(image, window, 0, self._dataset_unit(item), item))
                 )
             shown = self.count(window.viewer.current_image, window, int(window.current_index))
         except LookupError as exc:
@@ -1284,6 +1356,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._timer.stop()
+        self._own_significance = False
         self.set_target(None)
         self.set_own_title("")  # this window is shown again
         super().closeEvent(event)

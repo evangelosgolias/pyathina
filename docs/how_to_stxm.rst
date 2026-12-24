@@ -158,6 +158,18 @@ References
    All when the stack's energies change (a new energy scale, a layer added).
 ``Save in``
    The new folder for the maps.
+``Error maps``
+   Saves the standard error of each amount beside it, as ``<name>_error`` in the
+   same unit. It comes from how far the pixel's OD lies from the fit, and takes
+   the noise as that of counted light, which grows with the OD: it is only for
+   optical densities, and of a stack of intensities it can be 0 or many times too
+   large. An amount below twice its error may be noise. With few energies (below
+   about 10) the error is itself uncertain. With **Not negative** it is the error of
+   the fit without that limit: how far noise alone moves the amount.
+   The error says nothing about a missing or shifted reference, which can move the
+   amounts by more, about I₀, or about the OD that is too high at few
+   counts. For the average of an area use **Try ROI**; do not divide the error
+   by the root of the number of pixels.
 
 **Try ROI** fits the ROI on the stack at once and draws its OD, each
 reference's part and the fit, with the amounts and the residual below. It
@@ -166,7 +178,7 @@ change them; with no ROI, press Try ROI and draw one.
 
 **Fit all** fits every pixel in the background (**Window > Background
 Tasks**) and saves in a new folder a map per reference, named after it, the
-offset if asked, and ``residual``: the RMS OD the fit leaves in each pixel.
+errors and the offset if asked, and ``residual``: the RMS OD the fit leaves in each pixel.
 The residual holds the noise too, which grows where little light comes through,
 so with few photons it looks like the thickness. A material is missing from the
 references, or one is off, where the residual is higher than in other places of

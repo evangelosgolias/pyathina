@@ -140,7 +140,7 @@ class ComponentsLeftOutTests(MainWindowTestCase):
     def test_domains_that_a_reconstruction_loses(self) -> None:
         source, domains, sign = self.stack(0.03)
         result = fit_spectral_pca(source)
-        self.assertEqual(result.suggested_components, 1)  # as before
+        self.assertEqual((result.suggested_components, result.suggested_by_scree), (2, 1))
 
         def contrast(data) -> float:
             return float((np.tensordot(sign, data, 1) / data.sum(axis=0) * domains).mean())
@@ -206,6 +206,9 @@ class ComponentsLeftOutTests(MainWindowTestCase):
 
         window.calculate_pca()
         finish()
+        self.assertEqual(window.retained.value(), 2)  # nothing is left out with the number suggested
+        self.assertNotIn("left out", window.status.text())
+        window.retained.setValue(1)
         self.assertIn("PC2 shows structure in the eigenimage and is left out with 1", window.status.text())
         window.save_results(reconstruction=True)
         finish()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from copy import deepcopy
+from pathlib import Path
 from threading import Event
 
 import numpy as np
@@ -24,6 +25,7 @@ from pyathina.viewer import FiniteLevelsImageItem, image_axis_items, put_x_axis_
 from pyathina.icons import set_icon
 from pyathina.plain_text import plain_label
 from pyathina.toolbar import ToolButton
+from pyathina.ui_features import ElidedLabel
 
 
 LOGGER = logging.getLogger(__name__)
@@ -124,8 +126,10 @@ class SpectralPCAWindow(QMainWindow):
         row.addWidget(QLabel("through"))
         row.addWidget(self.last_layer)
         right.addRow("Layer indices (inclusive)", row)
-        self.i0_label = plain_label("I₀ can come from the captured ROI or a two-column coordinate/intensity text file.")
-        self.i0_label.setWordWrap(True)
+        # On one line, the tooltip has it whole: wrapped in a narrow window it
+        # was cut off at the top and bottom.
+        self.i0_label = ElidedLabel("I₀ can come from the captured ROI or a two-column coordinate/intensity text file.")
+        self.i0_label.setToolTip(self.i0_label.text())
         right.addRow(self.i0_label)
         layout.addWidget(self.settings_widget)
         actions = QHBoxLayout()
@@ -339,7 +343,8 @@ class SpectralPCAWindow(QMainWindow):
             return
         self.i0 = reference.copy()
         self.i0_source.setCurrentIndex(1)
-        self.i0_label.setText(f"Loaded I₀: {path}")
+        self.i0_label.setText(f"Loaded I₀: {Path(path).name}")
+        self.i0_label.setToolTip(str(path))
         self._invalidate_pca()
 
     def pca_parameters(self):
@@ -439,6 +444,14 @@ class SpectralPCAWindow(QMainWindow):
         self._show_component()
         self._retained_changed()
 
+    def _suggested_by(self) -> str:
+        """Where the suggested number comes from, and that of the scree."""
+        count, scree = self.result.suggested_components, self.result.suggested_by_scree
+        if not self.result.structured or count > max(self.result.structured):
+            return "before the elbow of the scree"
+        return "up to the last eigenimage with structure" + (
+            f"; before the elbow of the scree: {scree}" if scree != count else "")
+
     def _left_out_note(self, count: int) -> str:
         """A word on the components with structure that ``count`` leaves out."""
         left = self.result.structured_beyond(count)
@@ -471,8 +484,8 @@ class SpectralPCAWindow(QMainWindow):
                 result = self.result
                 self.status.setText(
                     f"PCA complete: {result.valid.sum()} valid pixels, {result.training.sum()} fitting pixels; "
-                    f"{len(result.valid) - result.valid.sum()} excluded. Suggested components (before the elbow): "
-                    f"{result.suggested_components}; inspect before accepting."
+                    f"{len(result.valid) - result.valid.sum()} excluded. Suggested components: "
+                    f"{result.suggested_components} ({self._suggested_by()}); inspect before accepting."
                     + self._left_out_note(self.retained.value())
                 )
 

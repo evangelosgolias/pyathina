@@ -232,6 +232,7 @@ class STXMFitMixin:
                 nonnegative=options["nonnegative"],
                 offset=options["offset"],
                 energy_range=options["energy_range"],
+                errors=options["errors"],
                 progress=lambda done, total: progress.changed.emit(int(done), int(total)),
                 # Another experiment opened: stop, nothing will be saved.
                 cancelled=lambda: self.experiment is not experiment,
@@ -275,6 +276,7 @@ class STXMFitMixin:
                 return
             self.task_center.update_task(task_id, label, 1, 1, state="finished")
             count = len(fit.references) + (1 if fit.offset is not None else 0) + 1
+            count += 0 if fit.errors is None else len(fit.references)
             message = f"Saved {count} maps of {item.name} in {self.experiment.folder_path(folder.folder_id)}"
             if fit.pixels_without_value:
                 message += (
