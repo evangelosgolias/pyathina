@@ -1,0 +1,595 @@
+"""Stitch Spectra: the matching against made-up spectra whose truth is known,
+the joining, and the window with the layers of a stack and with spectra of the
+Data Browser."""
+
+from __future__ import annotations
+
+import math
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pyathina.settings import use_isolated_settings
+
+use_isolated_settings()
+
+import numpy as np
+import xarray as xr
+from scipy.ndimage import gaussian_filter1d
+from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from pyathina import stitch_spectra as st
+from pyathina.analysis import get_analysis_metadata
+from pyathina.energy_calibration import energy_axis_kind
+from pyathina.models import ImageStack
+from pyathina.stitch_window import StartVoltagesDialog, with_error
+from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
+
+WIDTH = 6.5  # eV in one window
+
+
+def line(energy, centre, fwhm):
+    return np.exp(-4.0 * math.log(2.0) * ((energy - centre) / fwhm) ** 2)
+
+
+def spectrum(energy):
+    """Fe 2p, say: lines on a sloping background, in counts."""
+    return (
+        700.0 + 900.0 * line(energy, 707.3, 1.4) + 600.0 * line(energy, 711.0, 3.0) + 800.0 * line(energy, 720.3, 2.5)
+        + 15.0 * (energy - 700.0)
+    )
+
+
+def many_lines(energy):
+    return 700.0 + 5.0 * (energy - 700.0) + sum(500.0 * line(energy, c, 1.0) for c in np.arange(701.0, 740.0, 3.3))
+
+
+def flat(energy):
+    return np.full(np.shape(energy), 700.0)
+
+
+def measured(
+    rng, shape=spectrum, count=5, overlap=0.4, g=None, b=None, shifts=None, points=1100, response=None, spread=0.0
+):
+    """Windows with counting noise: y = R · (g · S(E + s) + b). ``spread``: over
+    how many pixels (its σ) the detector spreads the light of an electron."""
+    g = np.ones(count) if g is None else np.asarray(g, dtype=float)
+    b, shifts = (np.zeros(count) if one is None else np.asarray(one, dtype=float) for one in (b, shifts))
+    place = np.linspace(-1.0, 1.0, points)
+    seen = np.ones(points) if response is None else response(place) / np.mean(response(place))
+    windows = []
+    for i in range(count):
+        energy = 700.0 + i * WIDTH * (1.0 - overlap) + np.linspace(0.0, WIDTH, points)
+        true = seen * (g[i] * shape(energy + shifts[i]) + b[i])
+        counted = rng.poisson(true).astype(float) if rng is not None else true
+        if spread:
+            counted = gaussian_filter1d(counted, spread, mode="nearest")
+        windows.append(st.Window(energy, counted, f"w{i}", place))
+    return windows
+
+
+def truth(result, g, b):
+    """The factors and offsets that match the windows to the fixed one."""
+    g, b = np.asarray(g, dtype=float), np.asarray(b, dtype=float)
+    f = result.fixed
+    return g[f] / g, b[f] - b * g[f] / g
+
+
+class MatchingTests(unittest.TestCase):
+    def pulls(self, rounds=12, match="both", **options):
+        """(found − true) / error of all factors and offsets."""
+        rng = np.random.default_rng(4)
+        factors, offsets = [], []
+        for _round in range(rounds):
+            count = options.get("count", 5)
+            g = rng.uniform(0.7, 1.4, count) if match != "offset" else np.ones(count)
+            b = rng.uniform(-60.0, 60.0, count) if match != "factor" else np.zeros(count)
+            with patch.object(st, "UNEVEN", 0.0):
+                result = st.stitch(measured(rng, g=g, b=b, **options), match=match)
+            f, o = truth(result, g, b)
+            others = np.arange(count) != result.fixed
+            if match != "offset":
+                factors.extend(((result.factors - f) / np.where(others, result.factor_errors, 1.0))[others])
+            if match != "factor":
+                offsets.extend(((result.offsets - o) / np.where(others, result.offset_errors, 1.0))[others])
+        return np.array(factors), np.array(offsets)
+
+    def test_without_noise_the_truth_comes_out(self) -> None:
+        g, b = [0.8, 1.2, 1.0, 1.1, 0.9], [20.0, -30.0, 5.0, 40.0, 0.0]
+        with patch.object(st, "UNEVEN", 0.0):
+            result = st.stitch(measured(None, g=g, b=b), match="both")
+        f, o = truth(result, g, b)
+        self.assertEqual(result.fixed, 2)
+        np.testing.assert_allclose(result.factors, f, rtol=1e-4)
+        np.testing.assert_allclose(result.offsets, o, atol=0.1)
+        np.testing.assert_allclose(result.values, spectrum(result.energy) + 5.0, rtol=2e-4)
+        self.assertFalse(np.isnan(result.values).any())
+        np.testing.assert_allclose(np.diff(result.energy), WIDTH / 1099, rtol=1e-6)
+
+    def test_the_errors_are_those_of_the_scatter(self) -> None:
+        for match in ("both", "factor", "offset"):
+            for pulls in self.pulls(match=match):
+                if pulls.size:
+                    with self.subTest(match):  # (of an even detector)
+                        self.assertLess(abs(pulls.mean()), 0.6)  # (the windows of one round go together)
+                        self.assertGreater(pulls.std(), 0.6)
+                        self.assertLess(pulls.std(), 1.4)
+
+    def test_noise_does_not_make_the_factors_small(self) -> None:
+        # A fit of one window against the other, whose noise is as large as its
+        # line here, takes the factor 25 % too small.
+        rng = np.random.default_rng(2)
+
+        def weak(energy):
+            return 100.0 + 14.0 * line(energy, 705.0, 2.5)
+
+        found = [
+            st.stitch(measured(rng, weak, count=2, overlap=0.9, g=[1.0, 1.3], points=4000), fixed=0).factors[1] * 1.3
+            for _ in range(25)
+        ]
+        self.assertLess(abs(np.mean(found) - 1.0), 0.05)
+
+    def test_factors_do_not_shrink_and_the_unit_does_not_matter(self) -> None:
+        rng = np.random.default_rng(3)
+        windows = measured(rng, g=[1.0, 0.8, 1.3, 1.1, 0.9])
+        result = st.stitch(windows)
+        self.assertGreater(result.factors.min(), 0.5)
+        for size in (1e-7, 1e6):
+            scaled = st.stitch([st.Window(one.energy, size * one.values) for one in windows])
+            np.testing.assert_allclose(scaled.factors, result.factors, rtol=1e-4)
+            np.testing.assert_allclose(scaled.values, size * result.values, rtol=1e-3)
+
+    def test_a_flat_overlap_is_said(self) -> None:
+        rng = np.random.default_rng(5)
+        result = st.stitch(measured(rng, flat, count=3, g=[1.0, 1.0, 1.2]), match="both")
+        self.assertEqual(result.flat, {0: "factor", 2: "factor"})
+        self.assertAlmostEqual(result.factors[2], 1 / 1.2, delta=0.01)
+        self.assertEqual(list(result.offsets), [0.0] * 3)
+        good, said = st.agreement(result)
+        self.assertFalse(good)
+        self.assertIn("varies too little in the overlap", " ".join(said))
+        self.assertIn("match by Factor", " ".join(said))
+
+    def test_the_noise_of_pixels_that_are_not_independent(self) -> None:
+        # The scatter from pixel to pixel is less: a tenth of the noise, here.
+        rng = np.random.default_rng(11)
+        for points, spread in ((1100, 0.0), (1100, 2.0), (500, 1.2), (300, 0.8)):
+            energy = 700.0 + np.linspace(0.0, WIDTH, points)
+            ones = gaussian_filter1d(np.eye(1, 41, 20)[0], spread) if spread else np.ones(1)
+            noise = np.sqrt(spectrum(energy) * np.sum(ones**2))
+            found = [
+                np.sqrt(st.noise_variance(energy, gaussian_filter1d(
+                    rng.poisson(spectrum(energy)).astype(float), spread) if spread else rng.poisson(spectrum(energy))
+                )[0]) / noise for _ in range(20)
+            ]
+            with self.subTest(points=points, spread=spread):
+                self.assertAlmostEqual(float(np.median(found)), 1.0, delta=0.2)
+
+    def test_good_windows_of_a_camera_agree(self) -> None:
+        rng = np.random.default_rng(12)
+        for points in (1100, 400):
+            result = st.stitch(measured(rng, g=[1.0, 0.8, 1.2, 1.1, 0.9], points=points, spread=1.2), match="factor")
+            self.assertTrue(st.agreement(result)[0], st.agreement(result)[1])
+            self.assertLess(result.worst().apart, 1.7)
+
+    def test_a_flat_overlap_of_a_camera(self) -> None:
+        # Its noise, taken for lines, gave factors that were wrong by 100 %.
+        rng = np.random.default_rng(13)
+        for _round in range(6):
+            result = st.stitch(measured(rng, flat, count=3, g=[1.0, 1.0, 1.3], points=400, spread=1.2), match="both")
+            self.assertEqual(result.flat, {0: "factor", 2: "factor"})
+            np.testing.assert_allclose(result.factors, [1.0, 1.0, 1 / 1.3], rtol=0.02)
+
+    def test_a_slope_and_a_detector_that_is_not_even(self) -> None:
+        # Only the background varies in the overlaps, by some percent, and the
+        # detector is 3 % darker at its ends: that was taken for a factor (2.1
+        # times the right one, and all overlaps agreed).
+        def sloping(energy):
+            return 700.0 + 25.0 * (energy - 700.0) + 900.0 * line(energy, 703.2, 1.0) + 600.0 * line(energy, 707.7, 1.0)
+
+        def dome(place):
+            return 1.0 - 0.03 * place**2
+
+        rng = np.random.default_rng(14)
+        result = st.stitch(measured(rng, sloping, count=2, overlap=0.25, response=dome, spread=1.0, points=600), match="both")
+        self.assertEqual(result.flat, {1: "factor"})
+        self.assertAlmostEqual(result.factors[1], 1.0, delta=0.02)
+        self.assertFalse(st.agreement(result)[0])
+
+    def test_the_errors_count_the_detector_beside_an_offset(self) -> None:
+        rng = np.random.default_rng(15)
+        windows = measured(rng, many_lines, response=lambda place: 1.0 - 0.03 * place**2, points=1100)
+        result = st.stitch(windows, match="both")
+        others = np.arange(5) != result.fixed
+        self.assertEqual(result.flat, {})
+        self.assertLess(np.abs((result.factors - 1.0)[others] / result.factor_errors[others]).max(), 3.0)
+        self.assertLess(result.factor_errors.max(), 0.15)
+        self.assertGreater(result.factor_errors[others].min(), 0.02)
+        with patch.object(st, "UNEVEN", 0.0):
+            alone = st.stitch(windows, match="both")
+        self.assertLess(alone.factor_errors[1], 0.6 * result.factor_errors[1])
+        np.testing.assert_allclose(result.factors, alone.factors)
+
+    def test_an_uneven_detector_is_told(self) -> None:
+        rng = np.random.default_rng(16)
+        for match in ("both", "factor"):
+            even = st.stitch(measured(rng, many_lines), match=match)
+            self.assertIsNone(even.uneven)
+            windows = measured(rng, many_lines, response=lambda place: 1.0 - 0.05 * place**2)
+            result = st.stitch(windows, match=match)
+            np.testing.assert_allclose(result.uneven, (0.967, 1.017), atol=0.02)
+            good, said = st.agreement(result)
+            self.assertFalse(good)
+            self.assertIn("Tick Correct the detector's sensitivity", " ".join(said))
+            corrected = st.stitch(windows, match=match, correct_sensitivity=True)
+            self.assertIsNone(corrected.uneven)
+            np.testing.assert_allclose(corrected.factors, 1.0, atol=0.06)
+
+    def test_the_sensitivity_of_noisy_windows_is_found(self) -> None:
+        # It was refused for one in six: every round made a tenth of its way.
+        for seed in range(20):
+            windows = measured(
+                np.random.default_rng(seed), lambda energy: 0.05 * spectrum(energy), points=400, spread=1.0
+            )
+            self.assertIsNotNone(st.stitch(windows, match="factor", correct_sensitivity=True).bends)
+
+    def test_three_windows_in_one_place_and_any_order(self) -> None:
+        rng = np.random.default_rng(6)
+        g = rng.uniform(0.7, 1.4, 12)
+        windows = measured(rng, count=12, overlap=0.7, g=g)
+        result = st.stitch(windows, match="factor", fixed=0)
+        pulls = (result.factors * g / g[0] - 1.0)[1:] * result.factors[1:] / result.factor_errors[1:]
+        self.assertLess(np.abs(pulls).max(), 4.0)
+        turned = [st.Window(one.energy[::-1], one.values[::-1]) for one in windows[::-1]]
+        again = st.stitch(turned, match="factor", fixed=11)
+        np.testing.assert_allclose(again.factors[::-1], result.factors, rtol=1e-6)
+        np.testing.assert_allclose(again.values, result.values, rtol=1e-6)
+
+    def test_a_gap_keeps_the_parts_apart(self) -> None:
+        rng = np.random.default_rng(7)
+        windows = measured(rng, g=[1.0, 1.2, 0.8, 1.3, 0.9])
+        result = st.stitch(windows, use=[True, True, False, False, True])
+        self.assertEqual(result.parts, [[0, 1], [2]])
+        self.assertEqual(result.factors[2], 1.0)
+        (low, high), = result.gaps
+        inside = (result.energy > low) & (result.energy < high)
+        self.assertTrue(np.isnan(result.values[inside]).all())
+        self.assertFalse(np.isnan(result.values[~inside]).any())
+        good, said = st.agreement(result)
+        self.assertFalse(good)
+        self.assertIn("no values there", " ".join(said))
+
+    def test_points_without_a_number_are_not_filled(self) -> None:
+        windows = measured(None, count=2)
+        values = windows[0].values.copy()
+        values[200:300] = np.nan  # where the other one measured nothing
+        result = st.stitch([st.Window(windows[0].energy, values), windows[1]])
+        lost = np.isnan(result.values)
+        self.assertAlmostEqual(lost.sum(), 100, delta=2)
+        self.assertGreater(result.energy[lost].min(), windows[0].energy[198])
+
+    def test_windows_that_do_not_agree(self) -> None:
+        rng = np.random.default_rng(8)
+        windows = measured(rng)
+        windows[3] = st.Window(windows[3].energy, windows[3].values + 400.0 * line(windows[3].energy, 713.5, 0.8))
+        good, said = st.agreement(st.stitch(windows))
+        self.assertFalse(good)
+        self.assertIn("do not agree at 711.7–714.3 eV", said[0])
+
+    def test_a_window_without_light(self) -> None:
+        # It was made 35 times brighter, and all overlaps agreed.
+        rng = np.random.default_rng(18)
+        windows = measured(rng)
+        dark = st.Window(windows[3].energy, rng.normal(20.0, 3.0, 1100), "dark")
+        good, said = st.agreement(st.stitch([*windows[:3], dark, windows[4]], match="factor"))
+        self.assertFalse(good)
+        self.assertIn("× as noisy as the others. Untick it if there was no light", " ".join(said))
+        # The dark level of the camera, and nothing but background in the overlaps.
+        windows = measured(rng, flat, count=3)
+        self.assertTrue(st.agreement(st.stitch(windows, match="factor"))[0])
+        windows[2] = st.Window(windows[2].energy, rng.normal(100.0, 2.0, 1100), "dark", windows[2].position)
+        good, said = st.agreement(st.stitch(windows, match="factor"))
+        self.assertFalse(good)
+        self.assertIn("7 × weaker than the others. Untick it if there was no light", " ".join(said))
+        # Without any noise, a line is none.
+        self.assertTrue(st.agreement(st.stitch(measured(None, many_lines, count=3), match="factor"))[0])
+        windows = measured(rng)
+        windows[3] = st.Window(windows[3].energy, np.zeros(1100), "Layer 3")
+        with self.assertRaisesRegex(ValueError, "Layer 3 has the same value everywhere"):
+            st.stitch(windows)
+
+    def test_a_slow_difference_under_the_noise(self) -> None:
+        rng = np.random.default_rng(19)
+        windows = measured(rng, lambda energy: 0.05 * spectrum(energy), count=2, spread=1.0)
+        self.assertTrue(st.agreement(st.stitch(windows, match="factor"))[0])
+        bent = windows[1].values + 0.1 * np.mean(windows[1].values) * np.sin(3.0 * windows[1].energy)
+        result = st.stitch([windows[0], st.Window(windows[1].energy, bent)], match="factor")
+        self.assertLess(result.worst().apart, st.DISAGREE)
+        good, said = st.agreement(result)
+        self.assertFalse(good)
+        self.assertIn("a slow difference of", said[0])
+
+    def test_a_hot_pixel_is_not_the_detectors_sensitivity(self) -> None:
+        rng = np.random.default_rng(20)
+        windows = measured(rng, many_lines)
+        windows[3].values[100] = 20000.0
+        result = st.stitch(windows, match="factor")
+        self.assertIsNone(result.uneven)
+        self.assertIn("do not agree at 711.7–714.3 eV", st.agreement(result)[1][0])
+
+    def test_shifts_only_where_a_line_shows_them(self) -> None:
+        rng = np.random.default_rng(9)
+        shifts = np.array([0.2, -0.15, 0.0, 0.25, -0.3])
+        result = st.stitch(measured(rng, many_lines, shifts=shifts), correct_shifts=True)
+        self.assertEqual(result.shift_states, ["found", "found", "", "found", "found"])
+        self.assertLess(np.abs(result.shifts - shifts).max(), 0.03)
+        still = st.stitch(measured(rng, many_lines), correct_shifts=True)
+        self.assertEqual(list(still.shifts), [0.0] * 5)
+        smooth = st.stitch(measured(rng, lambda e: 500.0 + 40.0 * (e - 690.0), shifts=shifts), correct_shifts=True)
+        self.assertEqual(list(smooth.shifts), [0.0] * 5)
+        self.assertIn("not found", smooth.shift_states)
+
+    def test_no_shift_where_there_is_none_with_the_noise_of_a_camera(self) -> None:
+        # One window in eight was moved, by up to 0.05 eV.
+        pulls = []
+        for seed in range(6):
+            rng = np.random.default_rng(seed)
+            windows = measured(rng, lambda energy: 3.0 * spectrum(energy), overlap=0.5, points=600, spread=1.2)
+            self.assertEqual(list(st.stitch(windows, match="factor", correct_shifts=True).shifts), [0.0] * 5)
+            shifts = np.array([0.2, -0.15, 0.0, 0.25, -0.3])
+            windows = measured(rng, many_lines, shifts=shifts, points=600, spread=1.2)
+            result = st.stitch(windows, match="factor", correct_shifts=True)
+            found = [k for k in range(5) if result.shift_states[k] == "found"]
+            pulls += [(result.shifts[k] - shifts[k]) / result.shift_errors[k] for k in found]
+        self.assertGreater(len(pulls), 12)
+        self.assertLess(np.sqrt(np.mean(np.square(pulls))), 2.0)
+
+    def test_the_detectors_sensitivity(self) -> None:
+        def dome(place):
+            return 1.0 - 0.12 * place**2
+
+        rng = np.random.default_rng(10)
+        g = [1.1, 0.9, 1.0, 1.2, 0.8]
+        windows = measured(rng, overlap=0.6, g=g, response=dome)
+        result = st.stitch(windows, match="factor", correct_sensitivity=True)
+        place = np.linspace(-1.0, 1.0, 1100)
+        true = dome(place) / dome(place).mean()
+        np.testing.assert_allclose(st.sensitivity(place, result.bends), true, atol=0.01)
+        np.testing.assert_allclose(result.factors, 1.0 / np.array(g), rtol=0.03)
+        self.assertIn("three windows", st.no_sensitivity(windows[:2]))
+        self.assertIn("40 %", st.no_sensitivity(measured(rng, overlap=0.3)))
+        self.assertIn("layers of a stack", st.no_sensitivity([st.Window(w.energy, w.values) for w in windows]))
+
+    def test_how_the_overlaps_are_joined(self) -> None:
+        energy = np.arange(0.0, 10.05, 0.1)
+        rng = np.random.default_rng(11)
+        noise = rng.normal(0.0, 1.0, (2, energy.size))
+        windows = [st.Window(energy + start, 100.0 + one + start / 6.0) for start, one in zip((0.0, 6.0), noise)]
+        at = {join: st.stitch(windows, match="nothing", join=join) for join in st.JOINS}
+        middle, mean, soft = (at[join].values for join in ("middle", "mean", "soft"))
+        here = at["mean"].energy
+        first, second = (lambda e: np.interp(e, energy, windows[0].values)), (
+            lambda e: np.interp(e, energy + 6.0, windows[1].values)
+        )
+        inside = (here > 6.05) & (here < 9.95)
+        np.testing.assert_allclose(mean[inside], (first(here) + second(here))[inside] / 2.0)
+        np.testing.assert_allclose(middle[here < 7.95], first(here)[here < 7.95])
+        np.testing.assert_allclose(middle[here > 8.05], second(here)[here > 8.05])
+        share = (soft - first(here))[inside] / (second(here) - first(here))[inside]
+        variance = [float(np.median(window.variance)) for window in windows]
+        weights = [(10.0 - here[inside]) / variance[0], (here[inside] - 6.0) / variance[1]]
+        np.testing.assert_allclose(share, weights[1] / (weights[0] + weights[1]), atol=0.03)
+
+    def test_the_ends_left_out(self) -> None:
+        windows = measured(None)
+        result = st.stitch(windows, leave_out=0.1)
+        self.assertAlmostEqual(result.energy[0], 700.0 + 0.1 * WIDTH, delta=0.01)
+        self.assertAlmostEqual(result.overlaps[0].high - result.overlaps[0].low, 0.2 * WIDTH, delta=0.02)
+
+    def test_a_number_with_its_error(self) -> None:
+        for value, error, text in (
+            (0.97234, 0.0034, "0.972 ± 0.003"), (0.97234, 0.0014, "0.9723 ± 0.0014"), (-13.6, 4.0, "−14 ± 4"),
+            (1.0, 0.0, "1"), (512.3, 130.0, "512 ± 130"),
+        ):
+            self.assertEqual(with_error(value, error), text)
+
+
+class StitchWindowTests(MainWindowTestCase):
+    CLEAR_SETTINGS = ("stitch",)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.window._suppress_close_save_prompt = True
+
+    def stack(self, voltages=(702.0, 704.6, 707.2), g=(1.0, 0.8, 1.2), recorded=True):
+        """Kinetic energies along x, 0.02 eV per pixel, STV at pixel 160."""
+        rng = np.random.default_rng(1)
+        energy = (np.arange(321) - 160) * 0.02
+        rows = [one * spectrum(voltage + energy) for one, voltage in zip(g, voltages)]
+        data = rng.poisson(np.repeat(np.array(rows)[:, None, :], 9, axis=1)).astype(float)
+        array = ImageStack(data, name="Fe").data_array
+        if recorded:
+            array = array.assign_coords(z=("z", np.array(voltages), {"long_name": "Start Voltage", "units": "V"}))
+        stack = ImageStack.from_xarray(array, name="Fe")
+        return self.window.experiment.add_stack(stack, name="Fe")
+
+    def profile(self, item, mode="KE"):
+        self.window._refresh_browser()
+        self.window.display_experiment_item(item.item_id)
+        display = self.window._active_stack_display_window
+        self.window.launch_xps_profile()
+        profile = self.window.xps_profile_windows[item.item_id]
+        profile.spin_epp.setValue(0.02)
+        profile.spin_hv.setValue(1000.0)
+        profile.set_xps_scale((40.0, 4.0), (280.0, 4.0))
+        display.viewer._set_line_roi_points(QPointF(0.0, 4.0), QPointF(320.0, 4.0))
+        display.viewer.set_line_profile_defined(True)
+        if mode == "BE":
+            profile.cmb_energy_mode.setCurrentIndex(1)
+        self.window.plot_xps_profile(window=profile, source_display=display, show_errors=False)
+        return profile
+
+    def add_spectrum(self, name, low, high, step=0.05, label="Binding energy", units="eV", turn=False, factor=1.0):
+        energy = np.arange(low, high, step)
+        values = factor * spectrum(energy * {"keV": 1000.0}.get(units, 1.0))
+        energy, values = (one[::-1] if turn else one for one in (energy, values))
+        return self.window.experiment.add_profile(
+            xr.DataArray(values.copy(), dims=("x",), coords={
+                "x": ("x", energy.copy(), {"long_name": label, "units": units})
+            }, attrs={"long_name": "Counts"}),
+            name=name, kind="profile",
+        ).item_id
+
+    def stitch(self, ids):
+        self.window._refresh_browser()
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=ids), \
+                patch.object(QMessageBox, "information") as told:
+            self.window.open_stitch_spectra()
+        if self.window.stitch_windows:
+            return self.window.stitch_windows[-1]
+        return told.call_args.args[2]
+
+    def test_the_layers_along_the_line_of_an_xps_profile(self) -> None:
+        item = self.stack()
+        profile = self.profile(item)
+        profile.btn_stitch.click()
+        window, = self.window.stitch_windows
+        np.testing.assert_allclose([w.low for w in window.source.windows], [698.8, 701.4, 704.0], atol=1e-6)
+        self.assertEqual(window.source.axis, "Kinetic Energy (eV)")
+        np.testing.assert_allclose(window.result.factors, [0.8, 1.0, 0.8 / 1.2], rtol=0.15)
+        self.assertIn("Not in the errors: a detector that is evenly brighter", window.lbl_notes.text())
+        profile.btn_stitch.click()  # the same window again
+        self.assertEqual(len(self.window.stitch_windows), 1)
+        before = {one.item_id for one in self.window.experiment.items()}
+        window.btn_save.click()
+        saved, = (one for one in self.window.experiment.items() if one.item_id not in before)
+        self.assertEqual(saved.name, "Fe_stitched")
+        np.testing.assert_array_equal(saved.profile.values, window.result.values)
+        found = self.window._set_spectrum(saved.item_id)
+        self.assertEqual((energy_axis_kind(found.x_label), found.photon_energy), ("kinetic", 1000.0))
+        record = get_analysis_metadata(saved)["parameters"]["profile_operation"]
+        self.assertEqual(record["start_voltages_V"], [702.0, 704.6, 707.2])
+        self.assertEqual(record["windows"][0]["factor"], float(window.result.factors[0]))
+        # The line goes on, and the window with it.
+        display = self.window._active_stack_display_window or self.window._display_for_profile_window(profile)
+        display.viewer._set_line_roi_points(QPointF(10.0, 4.0), QPointF(320.0, 4.0))
+        self.window.plot_xps_profile(window=profile, source_display=display, show_errors=False)
+        self.assertTrue(window.refresh())
+        self.assertAlmostEqual(window.source.windows[0].low, 699.0, places=6)
+
+    def test_binding_energies_as_an_xps_profile_keeps_them(self) -> None:
+        profile = self.profile(self.stack(), mode="BE")
+        self.window.open_stitch_layers(profile)
+        window, = self.window.stitch_windows
+        window.save()
+        saved = next(i for i in self.window.experiment.items() if i.name == "Fe_stitched")
+        energy = saved.profile.coords["distance"].values
+        self.assertGreater(energy[0], energy[-1])
+        self.assertAlmostEqual(energy[0], 1000.0 - 4.27 - 698.8, places=6)
+        self.assertEqual(energy_axis_kind(self.window._set_spectrum(saved.item_id).x_label), "binding")
+
+    def test_start_voltages_that_nobody_recorded_are_asked_for(self) -> None:
+        profile = self.profile(self.stack(recorded=False))
+        with patch("pyathina.app_stitch.run_dialog", return_value=False) as asked:
+            self.window.open_stitch_layers(profile)
+        self.assertEqual((asked.call_count, self.window.stitch_windows), (1, []))
+
+        def answer(dialog) -> bool:
+            self.assertFalse(dialog.voltages())
+            dialog.edit_first.setText("702")
+            dialog.edit_step.setText("2.6")
+            return True
+
+        with patch("pyathina.app_stitch.run_dialog", side_effect=answer):
+            self.window.open_stitch_layers(profile)
+        window, = self.window.stitch_windows
+        self.assertAlmostEqual(window.source.windows[2].low, 704.0, places=6)
+        self.assertIn("typed", window.lbl_notes.text())
+        # Another STV in the XPS profile moves nothing here: that is said.
+        profile.spin_stv.setValue(702.0 + 2.6 * profile.spin_layer.value())
+        window.refresh()
+        self.assertNotIn("does not count here", window.lbl_notes.text())
+        profile.spin_stv.setValue(703.5)
+        self.assertTrue(window.refresh())
+        self.assertIn("(703.5 V): it does not count here", window.lbl_notes.text())
+        self.assertAlmostEqual(window.source.windows[2].low, 704.0, places=6)
+
+    def test_the_dialog_for_start_voltages(self) -> None:
+        dialog = StartVoltagesDialog(3, None)
+        self.addCleanup(dispose, dialog)
+        ok = dialog.buttons.button(dialog.buttons.StandardButton.Ok)
+        for first, step, right in (("", "", False), ("100", "", False), ("100", "0", False), ("100", "4", True)):
+            dialog.edit_first.setText(first)
+            dialog.edit_step.setText(step)
+            self.assertEqual(ok.isEnabled(), right, (first, step))
+        dialog.radio_list.setChecked(True)
+        for text, right in (("1 2", False), ("5, 5, 5", False), ("108, 112, 118", True)):
+            dialog.edit_list.setText(text)
+            self.assertEqual(ok.isEnabled(), right, text)
+        self.assertEqual(dialog.voltages(), [108.0, 112.0, 118.0])
+
+    def test_spectra_of_the_data_browser(self) -> None:
+        ids = [
+            self.add_spectrum("a", 700.0, 708.0, turn=True), self.add_spectrum("b", 705.0, 713.0, 0.04, factor=2.0),
+            self.add_spectrum("c", 0.710, 0.722, 5e-5, units="keV"),
+        ]
+        window = self.stitch(ids)
+        np.testing.assert_allclose(window.result.factors, [2.0, 1.0, 2.0], rtol=1e-2)
+        self.assertFalse(window.chk_sensitivity.isVisibleTo(window))
+        window.cmb_fixed.setCurrentIndex(1)  # a, which goes down in energy
+        window.save()
+        saved = next(i for i in self.window.experiment.items() if i.name == "a_stitched").profile
+        energy = saved.coords["x"]
+        self.assertGreater(float(energy[0]), float(energy[-1]))
+        self.assertEqual(dict(energy.attrs), {"long_name": "Binding energy", "units": "eV"})
+        np.testing.assert_allclose(saved.values, spectrum(energy.values), rtol=3e-3)
+        # Changed since: looked at first, then saved.
+        self.window.experiment.get(ids[1]).profile.values[:] *= 3.0
+        window.save()
+        names = [i.name for i in self.window.experiment.items() if "stitched" in i.name]
+        self.assertEqual(names, ["a_stitched"])
+        self.assertAlmostEqual(window.result.factors[1], 1 / 6, delta=0.01)
+
+    def test_what_cannot_be_stitched_is_refused_in_words(self) -> None:
+        binding = self.add_spectrum("binding", 700.0, 708.0)
+        kinetic = self.add_spectrum("kinetic", 705.0, 712.0, label="Kinetic energy")
+        length = self.add_spectrum("length", 705.0, 712.0, label="Distance", units="µm")
+        self.assertIn("binding has binding energies, kinetic has kinetic energies", self.stitch([binding, kinetic]))
+        self.assertIn("length has no energy axis", self.stitch([binding, length]))
+        self.assertIn("Select two or more spectra", self.stitch([binding]))
+        self.assertIn("41 spectra are selected", self.stitch([binding] * 41))
+
+    def test_a_tick_the_fixed_window_and_the_settings(self) -> None:
+        window = self.stitch([self.add_spectrum(n, a, a + 8.0) for n, a in (("a", 700.0), ("b", 705.0), ("c", 710.0))])
+        self.assertEqual(window.table.item(1, 1).text(), "1 (fixed)")
+        window._row_double_clicked(0, 1)
+        self.assertEqual(window.table.item(0, 1).text(), "1 (fixed)")
+        window.table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+        self.assertEqual((window.result.used, window.table.item(1, 1).text()), ([0, 2], "—"))
+        self.assertIn("Nothing was measured from 707.95 to 710.00 eV", window.lbl_agreement.text())
+        window.table.item(2, 0).setCheckState(Qt.CheckState.Unchecked)
+        self.assertEqual(window.lbl_agreement.text(), "Tick two windows or more.")
+        self.assertFalse(window.btn_save.isEnabled())
+        window.cmb_match.setCurrentIndex(window.cmb_match.findData("offset"))
+        window.close()
+        QApplication.processEvents()
+        self.assertEqual(self.window.stitch_windows, [])
+        again = self.stitch([self.add_spectrum(n, a, a + 8.0) for n, a in (("d", 700.0), ("e", 705.0))])
+        self.assertEqual(again.cmb_match.currentData(), "offset")
+
+    def test_no_text_makes_the_window_wider(self) -> None:
+        window = self.stitch([self.add_spectrum(f"{n}" * 80, a, a + 8.0) for n, a in (("a", 700.0), ("b", 705.0))])
+        width = window.minimumSizeHint().width()
+        window.lbl_agreement.setText("word " * 200)
+        window.lbl_source.setText("w" * 400)
+        QApplication.processEvents()
+        self.assertLessEqual(window.minimumSizeHint().width(), width)
+        self.assertLess(width, 620)
+
+
+if __name__ == "__main__":
+    unittest.main()

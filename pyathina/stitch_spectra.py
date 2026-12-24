@@ -1,0 +1,976 @@
+"""Stitching spectra whose energy ranges overlap into one wide spectrum: the
+calculation of the window Stitch Spectra (:mod:`pyathina.stitch_window`).
+
+A dispersive image shows only some eV at a time; the next one, at another start
+voltage, shows the next part. Every window *i* has measured the same spectrum S:
+
+    y_i(E) = g_i · S(E + s_i) + b_i + noise,
+
+with a brightness g_i, a level b_i and, if asked for, a small energy shift s_i of
+its own. **S is an unknown of the fit too** (a cubic spline in the overlaps), and
+each window is compared with it in its own counts, divided by its own noise. So
+no window is taken for the true one (a fit of one window against another gives
+factors that are too small, by the noise of the other), and factors that shrink
+to zero gain nothing. All windows and overlaps are fitted together. One window is
+fixed: factor 1, offset 0, shift 0. The matched window is
+f_i · y_i + o_i with f = 1/g and o = −b/g.
+
+The noise is that of the data: the scatter from point to point (third
+differences, in which lines cancel), as a level that may grow with the signal, as
+that of counts does. The errors are those of the fit, made larger where the
+differences left in the overlaps are more than that noise: also where they are
+smooth, as those of neighbouring pixels that are not independent, or of an uneven
+detector.
+
+The detector's sensitivity along the line, R(position), is the same in every
+window of a stack. Where asked for, it is an unknown of the same fit: the
+logarithm of R as a smooth curve (Legendre polynomials 2 to 4). **Its slope
+cannot be found**: a detector that is brighter at one end, and a spectrum and
+factors that grow by as much from window to window, give the same data. It is
+taken as 0. (Nor could a ripple as long as the step between the windows be, in
+even steps; no such curve is tried.)
+
+Energies are in eV here.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+MATCHES = {
+    "factor": "Factor", "both": "Factor and offset", "offset": "Offset", "nothing": "Nothing",
+}
+JOINS = {
+    "soft": "Soft crossover", "middle": "At the middle of the overlap", "mean": "Mean",
+}
+MOST_WINDOWS = 40
+# The noise is that of points up to this many, and this many eV, apart: further
+# as long as the variance grows by so much from one distance to the next.
+MOST_APART, WIDEST_APART, STILL_GROWS = 8, 0.1, 1.15
+# An overlap needs this many points of each window to be matched.
+FEWEST_POINTS = 8
+# A factor less certain than this, with an offset beside it: the overlap is flat.
+UNCERTAIN_FACTOR = 0.1
+# No detector, corrected or not, and no energy scale is better than this. Beside an
+# offset that is much: where the signal varies by 10 % in an overlap, it is a tenth
+# of the factor.
+UNEVEN = 0.01
+# Where the layers of a stack show that it is more uneven than this, that is said.
+UNEVEN_SAID = 0.025
+LARGEST_SHIFT = 0.5  # eV
+CLEAR_CHI = 40.0  # by which χ² must be less for one of two ways to be the clear one
+CLEAR_SHIFT = 4.0  # standard errors
+# When a factor alone, or an offset alone, is all that a flat overlap needs.
+RIGHT_ALONE = {
+    "factor": "right if the windows have no offset of their own, as after a dark image was subtracted. If so, "
+    "match by Factor.",
+    "offset": "right if all windows are equally bright. If so, match by Offset.",
+}
+# Differences in an overlap above this many times the noise: they do not agree.
+DISAGREE = 2.0
+# The detector's sensitivity needs this many windows, that overlap this much.
+SENSITIVITY_WINDOWS = 3
+SENSITIVITY_OVERLAP = 0.38
+_BENDS = (2, 3, 4)  # the Legendre polynomials of its logarithm
+# Slow differences of more than this many times their noise are told; of more than
+# this share of the signal, the windows do not agree.
+SLOW, SLOW_SHARE = 2.0, 0.02
+# A layer that is so many times weaker than the others, or a spectrum so many
+# times noisier (and by this share of the signal), may have been without light.
+WEAKER, NOISIER, NOISY = 3.0, 5.0, 0.03
+
+
+@dataclass
+class Window:
+    """One spectrum: its energies (any order) and values, sorted and without
+    the points that are no numbers."""
+
+    energy: np.ndarray
+    values: np.ndarray
+    name: str = ""
+    # Where on the line each point was measured, from −1 to 1: where all windows
+    # were measured by the same pixels.
+    position: np.ndarray | None = None
+    # Whether points that are no numbers lie between a point and the next one.
+    broken: np.ndarray = field(init=False)
+    variance: np.ndarray = field(init=False)  # the noise at each point, squared
+    together: float = field(init=False)  # how many neighbouring points share their noise
+
+    def __post_init__(self) -> None:
+        energy = np.asarray(self.energy, dtype=np.float64).ravel()
+        values = np.asarray(self.values, dtype=np.float64).ravel()
+        if energy.shape != values.shape:
+            raise ValueError(f"{self.name or 'A spectrum'}: energies and values differ in number.")
+        known = np.isfinite(energy)
+        order = np.argsort(energy[known], kind="stable")
+        energy, values = energy[known][order], values[known][order]
+        finite = np.isfinite(values)
+        lost = np.cumsum(~finite)[finite]
+        energy, values = energy[finite], values[finite]
+        # Points at the same energy: their mean.
+        at, first, back, count = np.unique(energy, return_index=True, return_inverse=True, return_counts=True)
+        if at.size < 4:
+            raise ValueError(f"{self.name or 'A spectrum'} has fewer than four points.")
+        self.energy, self.values = at, np.bincount(back.ravel(), values) / count
+        if self.position is not None:
+            self.position = np.asarray(self.position, dtype=np.float64)[known][order][finite][first]
+        self.broken = np.diff(lost[first]) > 0
+        self.variance, self.together = noise_variance(self.energy, self.values)
+
+    @property
+    def low(self) -> float:
+        return float(self.energy[0])
+
+    @property
+    def high(self) -> float:
+        return float(self.energy[-1])
+
+    @property
+    def step(self) -> float:
+        """The spacing of its closest points (a tenth of them may be closer)."""
+        return float(np.percentile(np.diff(self.energy), 10))
+
+    def without_ends(self, share: float) -> Window:
+        """Without the points in ``share`` of its range at each end."""
+        margin = float(share) * (self.high - self.low)
+        keep = (self.energy >= self.low + margin) & (self.energy <= self.high - margin)
+        keep |= share <= 0.0
+        first, last = np.flatnonzero(keep)[[0, -1]] if keep.any() else (0, -1)
+        if last - first < 3:
+            raise ValueError(f"{self.name or 'A spectrum'}: too few points are left without its ends.")
+        kept = slice(first, last + 1)
+        position = None if self.position is None else self.position[kept]
+        cut = Window(self.energy[kept], self.values[kept], self.name, position)
+        cut.broken, cut.variance, cut.together = self.broken[first:last], self.variance[kept], self.together
+        return cut
+
+    def divided(self, bends: np.ndarray) -> Window:
+        """Its values divided by the detector's sensitivity."""
+        by = sensitivity(self.position, bends)
+        divided = replace(self, values=self.values / by)
+        divided.broken, divided.variance, divided.together = self.broken, self.variance / by**2, self.together
+        return divided
+
+
+def _bends_at(position: np.ndarray) -> np.ndarray:
+    return np.polynomial.legendre.legvander(position, _BENDS[-1])[:, _BENDS[0]:]
+
+
+def sensitivity(position: np.ndarray, bends: np.ndarray) -> np.ndarray:
+    """R at places of the line (−1 to 1), 1 on average over the line."""
+    whole = np.exp(_bends_at(np.linspace(-1.0, 1.0, 201)) @ bends)
+    return np.exp(_bends_at(position) @ bends) / float(np.mean(whole))
+
+
+def noise_variance(energy: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, float]:
+    """The noise of a spectrum at each of its points, squared, by the scatter of
+    the points: a level, and a part that grows with the signal; and how many
+    neighbouring points share it (1: none). By the third
+    differences, in which lines cancel, of points so far apart that their noise is
+    independent. The pixels of a camera are not, as an electron lights several,
+    nor are the points of a line that runs between pixels: neighbours scatter by
+    less than the noise, and by more and more until they are far enough apart. (A
+    noise too small made of every scatter in a flat overlap a line to match by.)"""
+    step = float(np.median(np.diff(energy)))
+    span = float(np.ptp(values)) or abs(float(values[0])) or 1.0
+    least = (1e-5 * span) ** 2
+    (found, levels), independent = _scatter(values, 1), 1
+    for apart in range(2, MOST_APART + 1):
+        if apart * step > WIDEST_APART or values.size < 12 * apart:
+            break
+        wider, levels_there = _scatter(values, apart)
+        # In most of the groups: those of a sharp line grow for another reason.
+        if wider.size != found.size or np.median(wider / np.maximum(found, least)) < STILL_GROWS:
+            break
+        found, levels, independent = wider, levels_there, apart
+    constant, slope = float(np.mean(found)), 0.0
+    if found.size > 2 and np.ptp(levels) > 0.0:
+        # In proportion: each group knows its variance to the same percentage.
+        weights = 1.0 / np.maximum(found, 0.05 * found.max() + least)
+        slope, constant = np.polyfit(levels, found, 1, w=weights)
+        if slope <= 0.0:
+            slope, constant = 0.0, float(np.average(found, weights=weights))
+    width = max(3, 2 * (values.size // 50) + 1)
+    smooth = np.convolve(np.pad(values, width // 2, mode="edge"), np.ones(width) / width, mode="valid")
+    variance = np.maximum(constant + slope * smooth, max(0.5 * float(found.min()), least))
+    # Spread by a Gaussian, they are independent 3 σ apart, and 3.5 σ of them share.
+    return variance, 1.2 * independent if independent > 1 else 1.0
+
+
+def _scatter(values: np.ndarray, apart: int) -> tuple[np.ndarray, np.ndarray]:
+    """The variance by the third differences of points ``apart`` from each other,
+    in groups by the size of the signal, and this size."""
+    parts = [values[i * apart : values.size - (3 - i) * apart] for i in range(4)]
+    third = (parts[0] - 3.0 * parts[1] + 3.0 * parts[2] - parts[3]) / math.sqrt(20.0)
+    level = sum(parts) / 4.0
+    groups = np.array_split(np.argsort(level, kind="stable"), int(np.clip(third.size // 25, 1, 8)))
+    return (
+        np.array([_robust_variance(third[group]) for group in groups]),
+        np.array([level[group].mean() for group in groups]),
+    )
+
+
+def _robust_variance(differences: np.ndarray) -> float:
+    """The variance without the few points on a sharp line, or a spike."""
+    spread = 1.4826 * float(np.median(np.abs(differences)))
+    if spread == 0.0:
+        return float(np.mean(differences**2))
+    for _round in range(4):
+        kept = differences[np.abs(differences) <= 3.5 * spread]
+        spread = math.sqrt(float(np.mean(kept**2)) / 0.9943)
+    return spread**2
+
+
+@dataclass
+class Overlap:
+    """Two windows where both measured, after the matching."""
+
+    first: int
+    second: int
+    low: float
+    high: float
+    matched: bool  # long enough to match by
+    energy: np.ndarray
+    difference: np.ndarray  # the second minus the first, both matched
+    noise: np.ndarray  # expected of the difference
+    apart: float  # the rms of the difference, in units of the noise
+    slow: float  # that of its means over a tenth of the overlap or so, in units of theirs
+    together: float  # how many neighbouring points share their noise
+    slow_share: float  # how large these means are, of the signal
+
+
+@dataclass
+class Stitched:
+    windows: list[Window]  # those used, without their ends
+    used: list[int]  # which ones of all
+    match: str
+    join: str
+    fixed: int  # as the others: a number among those used
+    factors: np.ndarray
+    offsets: np.ndarray
+    shifts: np.ndarray
+    factor_errors: np.ndarray  # 0 where it is fixed
+    offset_errors: np.ndarray
+    shift_errors: np.ndarray
+    flat: dict[int, str]  # windows with a flat overlap: "factor" or "offset", what was matched alone
+    shift_states: list[str]  # "" (not asked for) | "found" | "none" | "not found"
+    parts: list[list[int]]  # windows matched to each other
+    kept: list[int]  # the window of each part that keeps its values
+    gaps: list[tuple[float, float]]  # nothing was measured here
+    overlaps: list[Overlap]
+    energy: np.ndarray
+    values: np.ndarray
+    interpolated: float  # the scatter of the points, as a share of that without interpolation
+    bends: np.ndarray | None = None  # of the detector's sensitivity, which the windows are divided by
+    uneven: tuple[float, float] | None = None  # its lowest and highest, where it is not corrected and should be
+
+    def matched(self, index: int) -> tuple[np.ndarray, np.ndarray]:
+        window = self.windows[index]
+        return (
+            window.energy + self.shifts[index], self.factors[index] * window.values + self.offsets[index]
+        )
+
+    def worst(self) -> Overlap | None:
+        return max((one for one in self.overlaps if one.matched), key=lambda one: one.apart, default=None)
+
+
+# ---------------------------------------------------------------- the matching
+def _pairs(windows: list[Window], shifts) -> list[tuple[int, int, float, float, bool]]:
+    """Which windows overlap: (first, second, from, to, long enough)."""
+    found = []
+    for i, first in enumerate(windows):
+        for j in range(i + 1, len(windows)):
+            second = windows[j]
+            low = max(first.low + shifts[i], second.low + shifts[j])
+            high = min(first.high + shifts[i], second.high + shifts[j])
+            if high <= low:
+                continue
+            points = [
+                np.count_nonzero((one.energy + shift >= low) & (one.energy + shift <= high))
+                for one, shift in ((first, shifts[i]), (second, shifts[j]))
+            ]
+            found.append((i, j, low, high, min(points) >= FEWEST_POINTS))
+    return found
+
+
+def _parts(count: int, pairs) -> list[list[int]]:
+    part = list(range(count))
+    for i, j, _low, _high, enough in pairs:
+        if enough and part[i] != part[j]:
+            old = part[j]
+            part = [part[i] if one == old else one for one in part]
+    return [[i for i in range(count) if part[i] == one] for one in dict.fromkeys(part)]
+
+
+@dataclass
+class _Free:
+    """Which of its numbers each window has free."""
+
+    factor: np.ndarray
+    offset: np.ndarray
+    bends: bool = False  # and the sensitivity, which all share
+
+    def columns(self) -> list[tuple[str, int]]:
+        own = [(name, int(i)) for name in ("factor", "offset") for i in np.flatnonzero(getattr(self, name))]
+        return own + [("bend", k) for k in range(len(_BENDS) * self.bends)]
+
+
+def _basis(at: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """The four cubic B-splines on knots at whole numbers that are not 0 at each
+    of ``at``: the number of the first one, and their values."""
+    first = np.clip(np.floor(at).astype(int), 0, count - 4)
+    t = at - first
+    return first, np.column_stack(
+        ((1 - t) ** 3 / 6, (3 * t**3 - 6 * t**2 + 4) / 6, (-3 * t**3 + 3 * t**2 + 3 * t + 1) / 6, t**3 / 6)
+    )
+
+
+class _Fit:
+    """The windows of one part, and the spectrum in their overlaps. It is fitted
+    to the points that lie in the overlaps at the start: the same ones wherever
+    the ``room`` (eV) lets the windows move (a fit that loses points while it
+    moves a window takes that for a better one)."""
+
+    def __init__(self, windows: list[Window], pairs, shifts, room: float = 0.0) -> None:
+        self.windows = windows
+        # For each window and each place (overlaps run together): its points,
+        # the lower end, the knot spacing, the first spline and how many.
+        self.places: list[list[tuple]] = [[] for _ in windows]
+        ranges = sorted((low, high) for _i, _j, low, high, enough in pairs if enough)
+        joined: list[list[float]] = []
+        for low, high in ranges:
+            if joined and low <= joined[-1][1]:
+                joined[-1][1] = max(joined[-1][1], high)
+            else:
+                joined.append([low, high])
+        self.count = 0
+        for low, high in joined:
+            steps = []
+            for window, shift in zip(windows, shifts):
+                inside = window.energy[(window.energy + shift >= low) & (window.energy + shift <= high)]
+                if inside.size >= FEWEST_POINTS:
+                    steps.append(float(np.median(np.diff(inside))))
+            step = max(steps)
+            spacing = max(2.5 * step, min(8.0 * step, 0.08))
+            knots = max(1, int((high - low) / spacing))
+            spacing, more = (high - low) / knots, 0
+            if room:
+                more = math.ceil(room / spacing)
+            for places, window, shift in zip(self.places, windows, shifts):
+                inside = np.flatnonzero((window.energy + shift >= low) & (window.energy + shift <= high))
+                places.append((inside, low - more * spacing, spacing, self.count, knots + 2 * more + 3))
+            self.count += knots + 2 * more + 3
+
+    def points(self, index: int, shift: float):
+        """The points of a window that lie in the overlaps: which ones, their
+        first spline and the values of four there."""
+        chosen, firsts, splines = [], [], []
+        for inside, low, spacing, start, count in self.places[index]:
+            energy = self.windows[index].energy[inside] + shift
+            first, values = _basis((energy - low) / spacing, count)
+            chosen.append(inside)
+            firsts.append(first + start)
+            splines.append(values)
+        return np.concatenate(chosen), np.concatenate(firsts), np.concatenate(splines)
+
+    def solve(self, g, b, s, free: _Free, rounds: int = 60):
+        """Fit from these numbers on, at the shifts ``s``. Returns g, b, the
+        bends of the sensitivity, the covariance of all in the order of
+        ``free.columns()``, and χ². The bends are small: what the windows, already
+        divided by a sensitivity, are still off by (:func:`_match_part`)."""
+        from scipy.linalg import solveh_banded  # here: loading scipy takes ~0.5 s
+        g, b = (np.array(one, dtype=np.float64) for one in (g, b))
+        at = [self.points(i, shift) for i, shift in enumerate(s)]
+        columns = free.columns()
+        c = np.zeros(len(_BENDS))
+        turns = [
+            _bends_at(window.position[places[0]]) if free.bends else np.zeros((places[0].size, len(_BENDS)))
+            for window, places in zip(self.windows, at)
+        ]
+        spectrum, chi, damping = None, math.inf, 0.0
+        covariance = np.zeros((len(columns), len(columns)))
+
+        def normal(g, b, c, spectrum):
+            """The normal equations: bands of the splines, the mixed part, that
+            of the windows' numbers, and the right-hand sides."""
+            bands = np.zeros((4, self.count))
+            mixed = np.zeros((self.count, len(columns)))
+            own = np.zeros((len(columns), len(columns)))
+            right, own_right, total = np.zeros(self.count), np.zeros(len(columns)), 0.0
+            for i in range(len(self.windows)):
+                chosen, first, splines = at[i]
+                if not chosen.size:
+                    continue
+                weight = 1.0 / self.windows[i].variance[chosen]
+                shown = np.zeros(chosen.size)
+                if spectrum is not None:
+                    shown = np.einsum("ij,ij->i", splines, spectrum[first[:, None] + np.arange(4)])
+                bent = 1.0 + turns[i] @ c
+                level, gain = g[i] * shown + b[i], g[i] * bent
+                left = self.windows[i].values[chosen] - level * bent
+                total += float(np.sum(weight * left**2))
+                for k in range(4):
+                    np.add.at(right, first + k, weight * gain * splines[:, k] * left)
+                    for m in range(k, 4):
+                        np.add.at(bands[m - k], first + k, weight * gain**2 * splines[:, k] * splines[:, m])
+                slopes = {}
+                for column, (name, index) in enumerate(columns):
+                    if spectrum is None or (name != "bend" and index != i):
+                        continue
+                    if name == "bend":
+                        slopes[column] = level * turns[i][:, index]
+                    elif name == "factor":
+                        slopes[column] = shown * bent
+                    else:
+                        slopes[column] = bent
+                for column, slope in slopes.items():
+                    own_right[column] += float(np.sum(weight * slope * left))
+                    for k in range(4):
+                        np.add.at(mixed[:, column], first + k, weight * gain * splines[:, k] * slope)
+                    for other, second in slopes.items():
+                        own[column, other] += float(np.sum(weight * slope * second))
+            # Splines that no point tells anything of stay at 0.
+            bands[0] += 1e-9 * (bands[0].max() or 1.0)
+            return bands, mixed, own, right, own_right, total
+
+        for _round in range(rounds):
+            # The spectrum for these numbers, then a step of both together.
+            bands, _mixed, _own, right, _own_right, _total = normal(g, b, c, None)
+            spectrum = solveh_banded(bands, right, lower=True)
+            bands, mixed, own, right, own_right, now = normal(g, b, c, spectrum)
+            if not columns:
+                return g, b, c, covariance, now
+            if now > chi * (1.0 + 1e-12):  # too far: from the last place, a smaller step
+                damping = max(4.0 * damping, 1e-3)
+                if damping > 1e6:
+                    break
+            else:
+                finished = chi - now < 1e-6 * max(now, 1.0)
+                last, chi, damping = (g, b, c), now, 0.25 * damping if damping > 1e-6 else 0.0
+                known = solveh_banded(bands, np.column_stack([mixed, right]), lower=True)
+                inner = own - mixed.T @ known[:, :-1]
+                force = own_right - mixed.T @ known[:, -1]
+                scale = np.sqrt(np.maximum(np.diag(own), 1e-300))
+                shape = inner / np.outer(scale, scale)
+                covariance = np.linalg.pinv(shape, rcond=1e-13, hermitian=True) / np.outer(scale, scale)
+                if finished:
+                    break
+            step = np.linalg.lstsq(
+                shape + damping * np.eye(len(columns)), force / scale, rcond=1e-13
+            )[0] / scale
+            g, b, c = (np.array(one) for one in last)
+            for value, (name, index) in zip(step, columns):
+                {"factor": g, "offset": b, "bend": c}[name][index] += value
+        return *last, covariance, chi
+
+
+def _ratio_errors(windows, pair, shifts) -> tuple[float, float]:
+    """How well the overlap of two windows tells a factor from an offset: the
+    relative error of their factor by the noise, and by the detector (``UNEVEN``),
+    for the signal that varies there in both alike. (What only one of them shows,
+    its noise or the edge of the detector, is no line. And not the error of the
+    fit, which in a flat overlap can take the noise of one window for lines.)"""
+    i, j, low, high, _enough = pair
+    if windows[i].step < windows[j].step:
+        i, j = j, i
+    inside = _inside(windows[i], shifts[i], low, high)
+    theirs, their_noise, _share = _at(
+        windows[j], windows[j].values, windows[i].energy[inside] + shifts[i] - shifts[j]
+    )
+    known = np.isfinite(theirs)
+    if np.count_nonzero(known) < FEWEST_POINTS:
+        return math.inf, math.inf
+    ours, theirs = windows[i].values[inside][known], theirs[known]
+    a, b = ours - ours.mean(), theirs - theirs.mean()
+    noise = math.sqrt(float(np.mean(windows[i].variance[inside][known])) * float(np.mean(their_noise[known])))
+    common = float(np.sum(a * b)) / noise
+    if common <= 4.0 * math.sqrt(ours.size):
+        return math.inf, math.inf
+    ratio = float(np.std(ours) / np.std(theirs)) * math.sqrt(
+        float(np.mean(their_noise[known])) / float(np.mean(windows[i].variance[inside][known]))
+    )
+    varies = math.sqrt(float(np.mean(a * b)) / max(abs(ours.mean() * theirs.mean()), 1e-300))
+    return math.sqrt((ratio + 1.0 / ratio) / common), UNEVEN / varies
+
+
+def _inside(window: Window, shift: float, low: float, high: float) -> np.ndarray:
+    return (window.energy + shift >= low) & (window.energy + shift <= high)
+
+
+def _outwards(windows, pairs, shifts, fixed: int) -> list[tuple[int, int, float, float]]:
+    """Every window of a part but the fixed one after a neighbour nearer to it,
+    that whose overlap tells the most: (window, neighbour, the relative error of
+    their factor, what of it is the detector's)."""
+    enough = []
+    for pair in pairs:
+        if pair[4]:
+            errors = _ratio_errors(windows, pair, shifts)
+            enough.append((math.hypot(*errors), pair[2] - pair[3], *pair[:2], errors[1]))
+    reached, order = [fixed], []
+    while len(reached) < len(windows):
+        error, _length, i, j, detector = min(one for one in enough if (one[2] in reached) != (one[3] in reached))
+        window, neighbour = (i, j) if j in reached else (j, i)
+        reached.append(window)
+        order.append((window, neighbour, error, detector))
+    return order
+
+
+def _by_the_detector(windows, pairs, shifts, order, factors, offsets, flat) -> np.ndarray:
+    """What an uneven detector adds to the errors of factors and of offsets that
+    are matched together (two rows): each overlap on the way from the fixed window
+    adds a part of its own, and stretches all windows beyond it about the level
+    that is there."""
+    limits = {frozenset((i, j)): (low, high) for i, j, low, high, enough in pairs if enough}
+    parts = np.zeros((2, len(windows), len(windows)))
+    for window, neighbour, _error, detector in order:
+        ours, theirs = (
+            float(np.mean(windows[k].values[_inside(windows[k], shifts[k], *limits[frozenset((window, neighbour))])]))
+            for k in (window, neighbour)
+        )
+        level = parts[0, neighbour] * theirs + parts[1, neighbour]
+        if flat.get(window) == "factor":
+            parts[0, window] = level / ours if ours else 0.0
+        elif flat.get(window) == "offset":
+            parts[1, window] = level
+        else:
+            parts[0, window] = factors[window] / factors[neighbour] * parts[0, neighbour]
+            parts[0, window, window] = factors[window] * detector
+            parts[1, window] = level - ours * parts[0, window]
+    return np.sqrt(np.sum(parts**2, axis=2))
+
+
+def _first_numbers(windows, pairs, fixed, free: _Free, shifts):
+    """Numbers to begin with: each window by the means and the scatter of its
+    values in the overlap with the neighbour matched before."""
+    count = len(windows)
+    g, b = np.ones(count), np.zeros(count)
+    limits = {frozenset((i, j)): (low, high) for i, j, low, high, enough in pairs if enough}
+    for window, neighbour, _error, _detector in _outwards(windows, pairs, shifts, fixed):
+        low, high = limits[frozenset((window, neighbour))]
+        ours, theirs = (
+            windows[k].values[_inside(windows[k], shifts[k], low, high)] for k in (window, neighbour)
+        )
+        theirs = (theirs - b[neighbour]) / g[neighbour]
+        if free.factor[window]:
+            if free.offset[window]:
+                spread = float(np.std(theirs))
+                ratio = float(np.std(ours)) / spread if spread > 0.0 else 1.0
+            else:
+                mean = float(np.mean(theirs))
+                ratio = float(np.mean(ours)) / mean if mean else 1.0
+            g[window] = ratio if ratio > 0.0 and math.isfinite(ratio) else 1.0
+        if free.offset[window]:
+            b[window] = float(np.mean(ours)) - g[window] * float(np.mean(theirs))
+    return g, b
+
+
+def _match_part(windows: list[Window], match: str, fixed: int, correct_shifts: bool, bends: bool = False):
+    """The numbers of windows that all overlap: g, b, what is left of the
+    ``bends`` of the detector's sensitivity, the covariance, the
+    columns of that, what was matched alone where an overlap is flat, what the
+    detector adds to the errors, and the shifts, their errors and what was found
+    of them."""
+    count = len(windows)
+    others = np.arange(count) != fixed
+    free = _Free(others & (match in ("both", "factor")), others & (match in ("both", "offset")), bends)
+    shifts, errors, states = np.zeros(count), np.zeros(count), [""] * count
+    if correct_shifts:
+        for window, neighbour, *_errors in _outwards(windows, _pairs(windows, shifts), shifts, fixed):
+            found = _shift(windows, window, neighbour, shifts, match)
+            states[window] = "not found"
+            if found is not None:
+                shift, error = found[0], math.hypot(found[1], errors[neighbour])
+                states[window] = "none"
+                if CLEAR_SHIFT * error < abs(shift) <= LARGEST_SHIFT:
+                    shifts[window], errors[window], states[window] = shift, error, "found"
+    pairs = _pairs(windows, shifts)
+
+    def solved(free: _Free):
+        g, b = _first_numbers(windows, pairs, fixed, free, shifts)
+        return _Fit(windows, pairs, shifts).solve(g, b, shifts, free)
+
+    order = _outwards(windows, pairs, shifts, fixed)
+    # Where factor and offset cannot be told apart: one of them alone. The same
+    # exposure differs by a factor: that one, unless the data say otherwise or there
+    # is no signal to multiply.
+    alone = [window for window, _neighbour, error, _detector in order if match == "both" and error > UNCERTAIN_FACTOR]
+    free.offset[alone] = False
+    result = solved(free)
+    turned = [k for k in range(count) if match == "both" and k not in alone and result[0][k] <= 0.0]
+    if turned:
+        alone += turned
+        free.offset[turned] = False
+        result = solved(free)
+    flat = dict.fromkeys(alone, "factor")
+    for window in alone:
+        by_offset = _Free(free.factor.copy(), free.offset.copy(), bends)
+        by_offset.factor[window], by_offset.offset[window] = False, True
+        second = solved(by_offset)
+        clear = CLEAR_CHI * _grown(windows, (*second[:2], shifts, second[3]))
+        if result[-1] >= second[-1] + clear or result[0][window] <= 0.0:
+            free, result, flat[window] = by_offset, second, "offset"
+    more = np.zeros((2, count))
+    if match == "both" and np.all(result[0] > 0.0):
+        more = _by_the_detector(windows, pairs, shifts, order, 1.0 / result[0], -result[1] / result[0], flat)
+    return *result[:-1], free.columns(), flat, more, shifts, errors, states
+
+
+def _shift(windows, window: int, neighbour: int, shifts, match: str) -> tuple[float, float] | None:
+    """The shift of a window by its overlap with its neighbour, and its error:
+    where χ² is least for the numbers it is matched by. None where others, more
+    than a little away, do nearly as well: only a line tells a shift, a slope can
+    also be a factor or an offset."""
+    pair = [windows[neighbour], windows[window]]
+    at = np.array([shifts[neighbour], 0.0])
+    pairs = _pairs(pair, at)
+    if not pairs or not pairs[0][4]:
+        return None
+    fit = _Fit(pair, pairs, at, 2.0 * LARGEST_SHIFT)
+    free = _Free(*(np.array([False, on]) for on in (match in ("both", "factor"), match in ("both", "offset"))))
+    g, b = _first_numbers(pair, pairs, 0, free, at)
+
+    def chi_at(tried):
+        return np.array([fit.solve(g, b, (shifts[neighbour], shift), free, rounds=6)[-1] for shift in tried])
+
+    spacing = max(0.03, max(one.step for one in pair))
+    count = int(LARGEST_SHIFT / spacing)
+    tried = spacing * np.arange(-count, count + 1)
+    chi = chi_at(tried)
+    best = int(np.argmin(chi))
+    away = np.abs(tried - tried[best]) > max(0.1, 1.5 * spacing)
+    # Fewer points than there are, where neighbours share their noise.
+    grown = max(1.0, float(chi[best]) / sum(places[0][0].size for places in fit.places))
+    grown *= max(one.together for one in pair)
+    if best in (0, chi.size - 1) or not away.any() or np.min(chi[away]) < chi[best] + CLEAR_CHI * grown:
+        return None
+    # χ² is rough, as the spectrum follows some of the noise: the least of a
+    # parabola through many, not the least of them.
+    near = tried[best] + np.linspace(-1.0, 1.0, 21) * max(0.08, 1.5 * spacing)
+    chi = chi_at(near)
+    (curved, slope, _least), covariance = np.polyfit(near - tried[best], chi, 2, cov=True)
+    if curved <= 0.0:
+        return None
+    turned = np.array([slope / (2.0 * curved**2), -1.0 / (2.0 * curved), 0.0])
+    error = math.sqrt(grown / curved + float(turned @ covariance @ turned))
+    return float(tried[best] - slope / (2.0 * curved)), error
+
+
+# -------------------------------------------------------- what the overlaps say
+def _at(window: Window, values: np.ndarray, energy: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``values`` of a window at other energies, by straight lines between its
+    points: NaN outside it and where it has no numbers; the noise there,
+    squared; and how much of that of a point (½ midway between two)."""
+    own = window.energy
+    index = np.clip(np.searchsorted(own, energy, side="right") - 1, 0, own.size - 2)
+    part = (energy - own[index]) / (own[index + 1] - own[index])
+    near = 1e-6
+    lost = (part < -near) | (part > 1.0 + near) | (window.broken[index] & (part > near) & (part < 1.0 - near))
+    part = np.clip(part, 0.0, 1.0)
+    found = (1.0 - part) * values[index] + part * values[index + 1]
+    variance = (1.0 - part) ** 2 * window.variance[index] + part**2 * window.variance[index + 1]
+    return np.where(lost, np.nan, found), variance, (1.0 - part) ** 2 + part**2
+
+
+def _overlap(windows, factors, offsets, shifts, pair) -> Overlap:
+    i, j, low, high, enough = pair
+    # At the points of the one with fewer: the noise of each counts once.
+    a, c = (i, j) if windows[i].step >= windows[j].step else (j, i)
+    energy = windows[a].energy + shifts[a]
+    inside = (energy >= low) & (energy <= high)
+    energy = energy[inside]
+    ours = factors[a] * windows[a].values[inside] + offsets[a]
+    theirs, variance, _share = _at(windows[c], windows[c].values, energy - shifts[c])
+    theirs = factors[c] * theirs + offsets[c]
+    difference = (theirs - ours) if c == j else (ours - theirs)
+    noise = np.sqrt(factors[a] ** 2 * windows[a].variance[inside] + factors[c] ** 2 * variance)
+    known = np.isfinite(difference)
+    energy, difference, noise = energy[known], difference[known], noise[known]
+    apart = slow = share = 0.0
+    together = max(windows[a].together, windows[c].together * windows[c].step / windows[a].step, 1.0)
+    if difference.size:
+        units = difference / noise
+        apart = math.sqrt(float(np.mean(units**2)))
+        blocks = _blocks(units)
+        if blocks:
+            slow = math.sqrt(float(np.mean([one.size * one.mean() ** 2 for one in blocks])) / together)
+            means = [one.mean() for one in np.array_split(difference, len(blocks))]
+            size = float(np.mean(np.abs(ours)))
+            share = math.sqrt(float(np.mean(np.square(means)))) / size if size > 0.0 else 0.0
+    return Overlap(i, j, low, high, enough, energy, difference, noise, apart, slow, together, share)
+
+
+def _blocks(units: np.ndarray) -> list[np.ndarray]:
+    """A curve in ten pieces, or fewer of ten points."""
+    count = min(10, units.size // 10)
+    return np.array_split(units, count) if count >= 3 else []
+
+
+def _grown(windows, result) -> float:
+    """How many times larger the variances are than the noise from point to
+    point makes them, by the differences left in the overlaps."""
+    g, b, s, covariance = result
+    pairs = [pair for pair in _pairs(windows, s) if pair[4]]
+    if not pairs or np.any(g <= 0.0):
+        return 1.0
+    overlaps = [_overlap(windows, 1.0 / g, -b / g, s, pair) for pair in pairs]
+    points = sum(one.difference.size for one in overlaps)
+    free = covariance.shape[0]
+    fast = sum(one.apart**2 * one.difference.size for one in overlaps) / max(points - free, 1)
+    pieces = [len(_blocks(one.difference)) for one in overlaps]
+    slow = sum(one.slow**2 * one.together * count for one, count in zip(overlaps, pieces)) / max(sum(pieces) - free, 1)
+    return max(1.0, fast, slow)
+
+
+# ------------------------------------------------------------------ the whole
+def stitch(
+    windows: list[Window],
+    *,
+    use: list[bool] | None = None,
+    match: str = "factor",
+    join: str = "soft",
+    fixed: int | None = None,
+    leave_out: float = 0.0,
+    correct_shifts: bool = False,
+    correct_sensitivity: bool = False,
+) -> Stitched:
+    """Match the windows ticked in ``use`` and join them. ``fixed``: the window
+    (its number among all) that keeps its values, else the one in the middle.
+    ``leave_out``: the share of each window left out at each end."""
+    if match not in MATCHES or join not in JOINS:
+        raise ValueError(f"Unknown way to match or to join: {match}, {join}.")
+    used = [i for i in range(len(windows)) if use is None or use[i]]
+    if len(used) < 2:
+        raise ValueError("Tick two windows or more.")
+    chosen = [windows[i].without_ends(leave_out) for i in used]
+    for window in chosen:
+        if match != "nothing" and not np.ptp(window.values):
+            raise ValueError(f"{window.name or 'A spectrum'} has the same value everywhere: untick it.")
+    count = len(chosen)
+    by_energy = sorted(range(count), key=lambda i: chosen[i].low + chosen[i].high)
+    fixed_one = used.index(fixed) if fixed in used else by_energy[(count - 1) // 2]
+
+    factors, offsets, shifts = np.ones(count), np.zeros(count), np.zeros(count)
+    errors = {name: np.zeros(count) for name in ("factor", "offset", "shift")}
+    flat: dict[int, str] = {}
+    states = [""] * count
+    pairs = _pairs(chosen, shifts)
+    bends = None
+    if correct_sensitivity:
+        why_not = no_sensitivity([windows[i] for i in used])
+        if why_not or match == "nothing":
+            raise ValueError(why_not or "The detector's sensitivity needs windows that are matched.")
+        chosen, bends = _without_sensitivity(chosen, match, fixed_one, correct_shifts)
+    uneven = None
+    parts = _parts(count, pairs) if match != "nothing" else [[i] for i in range(count)]
+    kept = []
+    for part in parts:
+        if len(part) < 2:
+            kept += part
+            continue
+        # In a part without the fixed window, the one nearest to it stays.
+        middle = chosen[fixed_one].low + chosen[fixed_one].high
+        own = min(part, key=lambda i: (i != fixed_one, abs(chosen[i].low + chosen[i].high - middle)))
+        kept.append(own)
+        members = [chosen[i] for i in part]
+        g, b, _bends, covariance, columns, alone, detector, s, shift_errors, found = _match_part(
+            members, match, part.index(own), correct_shifts, bends is not None
+        )
+        if np.any(g <= 0.0) or not np.all(np.isfinite([g, b, s])):
+            raise ValueError("These windows cannot be matched by a factor: it would be negative. Match by the offset.")
+        grown = _grown(members, (g, b, s, covariance))
+        if bends is None and not no_sensitivity([windows[i] for i in used]):  # so all are in this part
+            uneven = _uneven(members, g, b, s, columns)
+        for k, i in enumerate(part):
+            factors[i], offsets[i], shifts[i] = 1.0 / g[k], 0.0 - b[k] / g[k], s[k]
+            states[i], errors["shift"][i] = found[k], shift_errors[k]
+            if k in alone:
+                flat[i] = alone[k]
+            slopes = {
+                "factor": {("factor", k): -1.0 / g[k] ** 2},
+                "offset": {("factor", k): b[k] / g[k] ** 2, ("offset", k): -1.0 / g[k]},
+            }
+            for (name, slope), more in zip(slopes.items(), detector[:, k]):
+                vector = np.array([slope.get(column, 0.0) for column in columns])
+                errors[name][i] = math.sqrt(max(float(vector @ covariance @ vector), 0.0) * grown + more**2)
+
+    overlaps = [_overlap(chosen, factors, offsets, shifts, pair) for pair in _pairs(chosen, shifts)]
+    energy, values, interpolated = _joined(chosen, factors, offsets, shifts, join)
+    return Stitched(
+        chosen, used, match, join, fixed_one, factors, offsets, shifts, errors["factor"], errors["offset"],
+        errors["shift"], flat, states, parts if match != "nothing" else _parts(count, pairs), kept,
+        _gaps(chosen, shifts), overlaps, energy, values, interpolated, bends, uneven,
+    )
+
+
+def no_sensitivity(windows: list[Window]) -> str:
+    """Why the detector's sensitivity cannot be found from these windows; ""
+    where it can."""
+    if any(window.position is None for window in windows):
+        return "Only for the layers of a stack, measured by the same pixels."
+    if len(windows) < SENSITIVITY_WINDOWS:
+        return "It needs three windows or more."
+    ordered = sorted(windows, key=lambda one: one.low)
+    if any(
+        first.high - second.low < SENSITIVITY_OVERLAP * min(first.high - first.low, second.high - second.low)
+        for first, second in zip(ordered, ordered[1:])
+    ):
+        return "It needs windows that overlap by about 40 % or more."
+    return ""
+
+
+def _uneven(windows, g, b, shifts, columns) -> tuple[float, float] | None:
+    """The lowest and the highest sensitivity along the line, if the detector is
+    uneven, and with that corrected the windows, matched already, agree. (Else
+    something else is wrong with them: a hot pixel, the energy per pixel.)"""
+    own = [np.array([(name, k) in columns for k in range(len(windows))]) for name in ("factor", "offset")]
+    pairs = _pairs(windows, shifts)
+    g, b, bends, *_rest = _Fit(windows, pairs, shifts).solve(g, b, shifts, _Free(*own, True))
+    along = sensitivity(np.linspace(-1.0, 1.0, 101), bends)
+    if np.ptp(along) <= UNEVEN_SAID or np.any(g <= 0.0):
+        return None
+    divided = [window.divided(bends) for window in windows]
+    overlaps = [_overlap(divided, 1.0 / g, -b / g, shifts, pair) for pair in pairs if pair[4]]
+    agree = max(one.apart for one in overlaps) <= DISAGREE
+    return (float(along.min()), float(along.max())) if agree else None
+
+
+def _without_sensitivity(windows, match: str, fixed: int, correct_shifts: bool) -> tuple[list[Window], np.ndarray]:
+    """The windows divided by the detector's sensitivity, and its bends."""
+    bends, divided = np.zeros(len(_BENDS)), windows
+    for _round in range(20):
+        more = _match_part(divided, match, fixed, correct_shifts, True)[2]
+        bends = bends + more
+        if not np.all(np.abs(bends) < 0.5):
+            break
+        divided = [window.divided(bends) for window in windows]
+        if np.max(np.abs(more)) < 1e-3:
+            return divided, bends
+    raise ValueError("The detector's sensitivity cannot be found from these windows: untick it.")
+
+
+def _gaps(windows, shifts) -> list[tuple[float, float]]:
+    """Between the first and the last energy, where no window measured."""
+    ends = sorted((window.low + shift, window.high + shift) for window, shift in zip(windows, shifts))
+    gaps, reached = [], ends[0][1]
+    for low, high in ends[1:]:
+        if low > reached:
+            gaps.append((reached, low))
+        reached = max(reached, high)
+    return gaps
+
+
+def _joined(windows, factors, offsets, shifts, join: str) -> tuple[np.ndarray, np.ndarray, float]:
+    """The matched windows on one even grid of energies: each interpolated once,
+    NaN where none measured."""
+    low = min(window.low + shift for window, shift in zip(windows, shifts))
+    high = max(window.high + shift for window, shift in zip(windows, shifts))
+    step = min(window.step for window in windows)
+    if (high - low) / step > 4 * sum(window.energy.size for window in windows):
+        step = min(float(np.median(np.diff(window.energy))) for window in windows)
+    energy = low + step * np.arange(int((high - low) / step + 1e-6) + 1)
+    total, weights, noise, own_noise = (np.zeros(energy.size) for _ in range(4))
+    ramps, columns = [], []
+    for window, factor, offset, shift in zip(windows, factors, offsets, shifts):
+        found, variance, share = _at(window, window.values, energy - shift)
+        columns.append((factor * found + offset, factor**2 * variance / share, share))
+        to_end = np.minimum(energy - window.low - shift, window.high + shift - energy)
+        # Not quite 0 at the very end, where a window can be the only one.
+        ramps.append(np.where(np.isfinite(found), np.maximum(to_end, 0.0) + 1e-6 * step, 0.0))
+    if join == "middle":
+        # At the middle of an overlap both ends are equally far away.
+        first = np.argmax(ramps, axis=0)
+        ramps = [np.where((first == i) & (ramp > 0.0), 1.0, 0.0) for i, ramp in enumerate(ramps)]
+    elif join == "mean":
+        ramps = [(ramp > 0.0).astype(float) for ramp in ramps]
+    for ramp, (values, variance, share) in zip(ramps, columns):
+        weight = ramp / variance if join == "soft" else ramp
+        total += np.where(weight > 0.0, weight * np.nan_to_num(values), 0.0)
+        weights += weight
+        noise += weight**2 * variance * share
+        own_noise += weight**2 * variance
+    measured = weights > 0.0
+    joined = np.full(energy.size, np.nan)
+    joined[measured] = total[measured] / weights[measured]
+    return energy, joined, float(np.sqrt(np.mean(noise[measured] / own_noise[measured])))
+
+
+# ------------------------------------------------------------------- in words
+def range_text(low: float, high: float) -> str:
+    return f"{low:.1f}–{high:.1f}"
+
+
+def _without_light(result: Stitched) -> list[tuple[int, str]]:
+    """The windows that may have been measured without light, and why."""
+    noise = np.array([f * math.sqrt(float(np.median(w.variance))) for f, w in zip(result.factors, result.windows)])
+    found = []
+    for index, window in enumerate(result.windows):
+        others = np.arange(noise.size) != index
+        weaker = float(result.factors[index] / np.median(result.factors[others]))
+        noisier = float(noise[index] / np.median(noise[others]))
+        if window.position is not None and weaker > WEAKER:
+            found.append((index, f"{weaker:.0f} × weaker than"))
+        elif noisier > NOISIER and noise[index] > NOISY * float(np.mean(np.abs(result.matched(index)[1]))):
+            found.append((index, f"{noisier:.0f} × as noisy as"))
+    return found
+
+
+def agreement(result: Stitched) -> tuple[bool, list[str]]:
+    """Whether the stitched spectrum can be used as it is, and the sentences
+    that say how well the overlaps agree."""
+    good, said = True, []
+    for low, high in result.gaps:
+        good = False
+        said.append(f"Nothing was measured from {low:.2f} to {high:.2f} eV: the spectrum has no values there.")
+    short = [one for one in result.overlaps if not one.matched]
+    parts = len(result.parts)
+    if parts > 1 and result.match != "nothing":
+        good = False
+        if short and not result.gaps:
+            said.append(f"The overlap at {range_text(short[0].low, short[0].high)} eV is too short to match by.")
+        said.append("The parts on both sides are not matched to each other.")
+    worst = result.worst()
+    if worst is None:
+        return good, said
+    where = range_text(worst.low, worst.high)
+    if worst.apart > DISAGREE:
+        good = False
+        said.insert(0, f"The windows do not agree at {where} eV: they differ by {worst.apart:.1f} × the noise there.")
+    else:
+        said.insert(0, f"All overlaps agree within {max(worst.apart, 0.1):.1f} × the noise.")
+        slow = max((one for one in result.overlaps if one.matched), key=lambda one: one.slow)
+        if slow.slow > SLOW and slow.slow_share > SLOW_SHARE:
+            good = False
+            said[0] = (
+                f"The windows do not agree at {range_text(slow.low, slow.high)} eV: under the noise, a slow difference "
+                f"of {100 * slow.slow_share:.2g} % of the signal stays."
+            )
+        elif slow.slow > SLOW:
+            said.append(
+                f"A slow difference of {100 * slow.slow_share:.2g} % of the signal stays at "
+                f"{range_text(slow.low, slow.high)} eV; the errors count it."
+            )
+    for index, how in _without_light(result) if result.match != "nothing" else ():
+        good = False
+        window = result.windows[index]
+        said.append(
+            f"{range_text(window.low, window.high)} eV: this window is {how} the others. Untick it if there was no light."
+        )
+    if result.uneven is not None:
+        good = False
+        said.append(
+            f"The detector is uneven: its sensitivity goes from {result.uneven[0]:.2f} to {result.uneven[1]:.2f} "
+            "along the line. Tick Correct the detector's sensitivity."
+        )
+    for alone, right in RIGHT_ALONE.items():
+        flat = [result.windows[index] for index in sorted(result.flat) if result.flat[index] == alone]
+        if flat:
+            good = False
+            ranges = " and ".join(range_text(window.low, window.high) for window in flat)
+            said.append(
+                f"{ranges} eV: the signal varies too little in the overlap to tell a factor from an offset. "
+                f"Only the {alone} is matched there: {right}"
+            )
+    return good, said
