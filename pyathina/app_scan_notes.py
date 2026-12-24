@@ -13,10 +13,12 @@ from __future__ import annotations
 import os
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QHBoxLayout,
+    QHeaderView,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -26,11 +28,12 @@ from PyQt6.QtWidgets import (
 from pyathina.app_user_data import UserDataRow
 from pyathina.file_checks import name_of
 from pyathina.plain_text import plain_label
-from pyathina.scans import NOTES_NAME, key_of
+from pyathina.scans import NOTES_NAME, YES, key_of
+from pyathina.theme import tokens
 from pyathina.ui_features import wrap_without_widening
 
 SCAN_NOTES_METADATA_KEY = "pyathina_scan_notes"
-_PARTS = ("path", "session", "scan_id", "started", "files", "text")
+_PARTS = ("path", "session", "scan_id", "started", "files", "text", "marked")  # (marked: "yes", or nothing)
 
 
 def kept_scan_notes(experiment) -> dict[str, list[dict[str, str]]]:
@@ -54,12 +57,22 @@ def keep_scan_notes(experiment, folder: str, notes: list[dict[str, str]]) -> Non
 
 
 def add_scan_notes(experiment, folder: str, notes: list[dict[str, str]]) -> None:
-    """Those of another experiment; on a scan with a note here that stays."""
+    """Those of another experiment; on a scan with a note here that stays, and
+    so does each mark."""
     own = kept_scan_notes(experiment).get(folder, [])
-    there = {key_of(note["path"], note["session"], note["scan_id"]) for note in own}
-    more = [note for note in notes if key_of(note["path"], note["session"], note["scan_id"]) not in there]
-    if more:
-        keep_scan_notes(experiment, folder, sorted(own + more, key=lambda note: (note["started"], note["path"])))
+
+    def which(note: dict[str, str]):
+        # (Without a session a ScanID can be any text: 0012 and 12 are two.)
+        is_text = bool(note["scan_id"]) and not note["session"]
+        return key_of(note["path"], note["session"], note["scan_id"], is_text)
+
+    found = {which(note): note for note in own}
+    for note in notes:
+        here = found.get(which(note), note)
+        found[which(note)] = {**here, **{part: here[part] or note[part] for part in ("text", "marked")}}
+    now = sorted(found.values(), key=lambda note: (note["started"], note["path"]))
+    if now != own:
+        keep_scan_notes(experiment, folder, now)
 
 
 class ScanNotesDialog(QDialog):
@@ -77,14 +90,19 @@ class ScanNotesDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setHeaderLabels(["ScanID", "Started", "Path", "Notes"])
+        self.table.setHeaderLabels(["ScanID", "Started", "Path", "Notes", "Marked"])
+        self.table.header().setStretchLastSection(False)
+        self.table.header().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         for note in notes:
-            row = QTreeWidgetItem([note["scan_id"], note["started"][:16], note["path"], note["text"]])
-            for column in range(4):
+            row = QTreeWidgetItem([note[part] for part in ("scan_id", "started", "path", "text", "marked")])
+            row.setText(1, note["started"][:16])
+            for column in range(5):
                 row.setTextAlignment(column, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+                if note["marked"]:
+                    row.setBackground(column, QColor(tokens().row_marked))
             row.setToolTip(3, note["text"])
             self.table.addTopLevelItem(row)
-        for column in range(3):
+        for column in (0, 1, 2, 4):
             self.table.resizeColumnToContents(column)
         layout.addWidget(self.table, 1)
         buttons = QHBoxLayout()
@@ -120,8 +138,8 @@ class ScanNotesMixin:
         elif kept is None or folder in self._scan_notes_let_go:
             return
         now = [
-            {part: str(getattr(note, part) or "") for part in _PARTS}
-            for note in sorted(notes, key=lambda note: (note.started, note.path)) if note.text
+            {part: str(getattr(note, part) or "") for part in _PARTS[:-1]} | {"marked": YES if note.marked else ""}
+            for note in sorted(notes, key=lambda note: (note.started, note.path)) if note.text or note.marked
         ]
         # (Without any the file is gone, or was emptied: the copy stays.)
         if now == kept or not now and not (emptied and kept):
@@ -133,7 +151,8 @@ class ScanNotesMixin:
     def _scan_note_rows(self) -> list[UserDataRow]:
         rows = []
         for folder, notes in kept_scan_notes(self.experiment).items():
-            count = f"{len(notes)} scan note{'' if len(notes) == 1 else 's'}"
+            texts, marks = sum(bool(note["text"]) for note in notes), sum(bool(note["marked"]) for note in notes)
+            count = f"{texts} scan note{'' if texts == 1 else 's'}" + (f", {marks} marked" if marks else "")
             rows.append(UserDataRow(
                 f"scans:{folder}", name_of(folder), "scan notes", "page",
                 open=lambda key=folder: self.show_scan_notes(key),

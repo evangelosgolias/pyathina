@@ -26,8 +26,10 @@ from pyathina import scans
 from pyathina.experiment import Experiment
 from pyathina.models import ImageStack
 from pyathina.project_io import save_experiment_hdf5
+from pyathina.scan_patterns import MAXPEEM, MAXPEEM_LINES, Rules, ScanLine, numbers_of, series_in, why_wrong
 from pyathina.scans import (
     COLUMNS,
+    IN_THE_FOLDER,
     NOTES_NAME,
     Finder,
     Going,
@@ -55,6 +57,7 @@ from pyathina.scans import (
 )
 from tests.cloud_drive import CloudDrive
 
+COLUMNS_THERE = LocalNotes.COLUMNS
 START = datetime(2026, 6, 12, 10, 15, 30)
 SESSION = "20260610"
 
@@ -110,9 +113,9 @@ class FolderCase(unittest.TestCase):
 
 class NamesTests(unittest.TestCase):
     def test_what_a_name_says(self) -> None:
-        self.assertEqual(scan_name("20260612_101530-20260610-0390.dat"), (START, SESSION, "0390", -1))
+        self.assertEqual(scan_name("20260612_101530-20260610-0390.dat")[:4], (START, SESSION, "0390", -1))
         self.assertEqual(
-            scan_name("20260428_092010-20260428-0019-000032.dat"), (datetime(2026, 4, 28, 9, 20, 10), "20260428", "0019", 32)
+            scan_name("20260428_092010-20260428-0019-000032.dat")[:4], (datetime(2026, 4, 28, 9, 20, 10), "20260428", "0019", 32)
         )
         for name in (
             "overview FOV 50.dat", "20260612_101530-20260610-0390_1.dat", "20261321_101530-20260610-0390.dat",
@@ -158,6 +161,264 @@ class NamesTests(unittest.TestCase):
         self.assertEqual(path_text(scan), "(this folder)")
         single = Scan("/f", "a/b.dat", (ImageFile("b.dat", 1, 0.0),))
         self.assertEqual((state_text(single), state_text(single, 1), path_text(single)), ("", "imported", "a/b.dat"))
+
+
+def rules(*patterns: str, folders: bool = False) -> Rules:
+    return Rules(tuple(ScanLine("", pattern) for pattern in patterns), folders)
+
+
+class PatternTests(unittest.TestCase):
+    """What the user writes in Preferences > Scan List."""
+
+    def read(self, pattern: str, name: str):
+        """The ScanID, the running number and whether the ScanID is a text."""
+        self.assertEqual(why_wrong(pattern), "")
+        said = scan_name(name, rules(pattern))
+        return said and (said.scan_id, said.number, said.is_text)
+
+    def test_what_a_pattern_reads(self) -> None:
+        for pattern, name, said in (
+            ("{name}_{number}", "Co_scan12_0001.tif", ("Co_scan12", 1, True)),
+            ("{name}_{number}_*", "Fe_L3_0012_avg.tif", ("Fe_L3", 12, True)),
+            ("run{scan} image {number}", "run7 image 003.tif", ("7", 3, False)),
+            ("*_scan{scan}", "Co_scan12.tif", ("12", -1, False)),
+            ("{scan}", "0390.tif", ("0390", -1, False)),
+            ("Fe[1]({scan})", "Fe[1](5).tif", ("5", -1, False)),  # all the rest is literal
+            ("Fe[1]({scan})", "Fe1(5).tif", None),
+            ("Run{scan}", "run7.tif", None),  # Co_1 and CO_1 can be two scans
+            ("Co?{scan}", "Co_7.tif", ("7", -1, False)),
+            ("Co?{scan}", "Co7.tif", None),
+            ("{name}", "Co film (2).ome.tif", ("Co film (2).ome", -1, True)),
+            ("{name}", "a\u030a.tif", ("å", -1, True)),
+            ("{date} {name}", "20260231 Co.tif", None),  # no such day
+        ):
+            with self.subTest(pattern, name=name):
+                self.assertEqual(self.read(pattern, name), said)
+
+    def test_digits_are_read_whole(self) -> None:
+        """"Co0012" as "Co001" and image 2 would tear scans apart, and join others."""
+        for pattern, name, said in (
+            ("{name}{number}", "Co0012.tif", ("Co", 12, True)),
+            ("*{scan}", "run12.tif", ("12", -1, False)),
+            ("*{scan}*", "run12a3.tif", ("12", -1, False)),
+            ("?{scan}", "312.tif", None),
+            ("{scan}?", "312.tif", None),
+            ("{name}0{number}", "Co00012.tif", ("Co", 12, True)),
+            ("2026*_{scan}", "20260612_12.tif", ("12", -1, False)),  # but these are literal
+            ("run1?_{scan}", "run12_3.tif", ("3", -1, False)),
+            ("{name}{number}", "LEED SV=28.5.tif", None),  # the end of a decimal number counts nothing
+            ("*{scan}", "Co 28,5.tif", None),
+            ("{name}.{number}", "run28.0005.tif", ("run28", 5, True)),  # with the point in the pattern it does
+        ):
+            with self.subTest(pattern, name=name):
+                self.assertEqual(self.read(pattern, name), said)
+
+    def test_the_time_and_the_session(self) -> None:
+        said = scan_name("Co 7 101530 20260612 s20260610.tif", rules("Co {scan} {time} {date} s{session}"))
+        self.assertEqual((said.taken, said.session), (START, SESSION))
+        self.assertIsNone(scan_name("7_101530.tif", rules("{scan}_{time}")).taken)  # of no day
+        self.assertIsNone(scan_name("7_251530.tif", rules("{scan}_{time}")))
+
+    def test_the_first_ticked_line_that_fits_counts(self) -> None:
+        lines = ScanLine("off", "{name}", False), ScanLine("one", "Co{scan}"), ScanLine("two", "{name}")
+        found = [Rules(lines).read(name) for name in ("Co7.tif", "Fe7.tif")]
+        self.assertEqual([(line.name, said.scan_id) for line, said in found], [("one", "7"), ("two", "Fe7")])
+
+    def test_what_is_wrong_is_told(self) -> None:
+        for pattern, said in (
+            ("", "empty"), ("  ", "empty"), ("{scna}", "no word {scna}"), ("{}{scan}", "no word {}"), ("{scan", "on both sides"),
+            ("scan}_{scan}", "on both sides"), ("{number}", "ScanID is missing"), ("{scan}{scan}", "twice"), ("{scan}_{name}", "only one"),
+            ("{scan}{number}", "no digit"), ("{scan}0{number}", "no digit"), ("{scan}{time}{number}", "no digit"),
+            ("{name}_{number}.tif", "ending .tif"), ("{name}.DAT", "ending .DAT"), ("run/{name}", "without its folders"),
+        ):
+            with self.subTest(pattern):
+                self.assertIn(said, why_wrong(pattern))
+                self.assertIsNone(scan_name("Co_1.tif", rules(pattern)))
+        for line in MAXPEEM_LINES:
+            self.assertEqual(why_wrong(line.pattern), "")
+
+    def test_a_long_name_takes_no_time(self) -> None:
+        """Every further * multiplied the steps by the length of the name: this
+        would not end."""
+        for pattern in ("*a*a*a*a*a*a*a*a*{scan}b", "*a*a*a*{name}a*a*a*a*{number}b", "*?*?*?*?*?*?{scan}?*?*?b"):
+            for name in ("a" * 250, "1a" * 125, "1" * 250):
+                self.assertIsNone(self.read(pattern, f"{name}.tif"))
+
+
+class SeriesTests(unittest.TestCase):
+    """The names in a folder that differ only in a number."""
+
+    def order(self, *names: str) -> list[str]:
+        numbers = numbers_of(series_in(names), names)
+        return sorted(numbers, key=numbers.get)
+
+    def test_what_is_a_series(self) -> None:
+        for names in (
+            ("scan101", "scan102"), ("scan9", "scan10"), ("Fe SV=58.6 1s", "Fe SV=59 1s"), ("Fe T=-5", "Fe T=10"), ("1", "02"),
+            ("a 2026-06-12 1", "a 2026-06-12 2"), ("one 7",), ("a 1", "a 2", "over 2"), ("SV -1", "SV 0"), ("U_-1", "U_1"),
+        ):
+            self.assertTrue(series_in(names), names)
+        for names in (
+            (), ("over",), ("over", "under"), ("scan1", "Scan2"), ("a 1", "over 2"), ("a 1", "a 2", "b", "c"),
+            ("20260612_101530", "20260612_101533", "20260613_101530"), ("a1 b1", "a1 b2", "a2 b1", "a2 b2"),
+            ("a1 b1", "a1 b2", "a2 b1"),  # (either could be the one that counts)
+            ("Fe3p hn=150 SV=58.6 ES200um", "LEED 28.5", "Co2p hn=850 SV=61 ES200um", "XAS 1"),
+        ):
+            self.assertEqual(series_in(names), "", names)
+        self.assertEqual(series_in(["one 7"], alone=False), "")
+
+    def test_one_more_image_changes_nothing(self) -> None:
+        names = [f"scan{number}" for number in range(76)]
+        self.assertEqual({series_in(names[:count]) for count in range(1, 77)}, {series_in([*names, "over 3"])})
+
+    def test_the_order_of_the_numbers(self) -> None:
+        for names in (
+            ("a2", "a10", "a100"), ("SV=58.6", "SV=58.65", "SV=58.7", "SV=59", "SV=60.1"), ("T=-10", "T=-9.5", "T=0", "T=3"),
+            ("x 5,5", "x 6", "x 10,25"), ("run 1.1", "run 1.2", "run 1.9", "run 1.10", "run 1.11", "run 2.1"),
+            ("v 58.09", "v 58.1", "v 58.9"), ("Co-1", "Co-2", "Co-10"), ("Co -1", "Co -2", "Co -10"),
+            ("SV -10 V", "SV -0.5 V", "SV 0 V", "SV 2 V"), ("-2", "-1", "0", "+1"),
+        ):
+            self.assertEqual(self.order(*reversed(names)), list(names))
+
+
+class OtherNamesCase(FolderCase):
+    """Folders where the files are called in another way than at MAXPEEM."""
+
+    def save(self, name: str, minutes: float = 0.0, size: int = 100) -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+        at = START.timestamp() + 60 * minutes
+        os.utime(path, (at, at))
+        return path
+
+    def read_with(self, *patterns: str, folders: bool = False) -> dict[str, Scan]:
+        self.finder = Finder(str(self.root), rules(*patterns, folders=folders), clock=self.clock, before=self.finder)
+        return self.look()
+
+
+class OtherNamesTests(OtherNamesCase):
+    def test_the_order_without_a_time(self) -> None:
+        for at, number in enumerate((10, 2, 1)):  # written the other way round
+            self.save(f"Co_{number}.tif", at)
+            self.save(f"Fe {number}.tif", 5)  # copied in one moment
+        found = self.read_with("{name}_{number}", "{name} *")
+        self.assertEqual([file.name for file in found["Co"].files], ["Co_1.tif", "Co_2.tif", "Co_10.tif"])
+        self.assertEqual([file.name for file in found["Fe"].files], ["Fe 1.tif", "Fe 2.tif", "Fe 10.tif"])
+        found = self.read_with("{name}_*")
+        self.assertEqual([file.name for file in found["Co"].files], ["Co_10.tif", "Co_2.tif", "Co_1.tif"])
+        self.assertEqual((found["Co"].started, found["Co"].session), (START, ""))
+        self.assertEqual(found["Co"].missing, [])
+
+    def test_what_is_one_scan(self) -> None:
+        for name in ("a/run7_1.tif", "a/run07_2.tif", "b/run7_1.tif"):
+            self.save(name)
+        self.read_with("run{scan}_{number}")
+        self.assertEqual(sorted((scan.path, len(scan.files)) for scan in self.finder.look().scans), [("a", 2), ("b", 1)])
+        texts = self.read_with("{name}_{number}")
+        self.assertEqual(sorted((scan.path, scan.scan_id) for scan in self.finder.look().scans), [("a", "run07"), ("a", "run7"), ("b", "run7")])
+        self.assertEqual(len({scan.key for scan in self.finder.look().scans}), 3)
+        self.assertEqual(texts["run07"].name, "Scan run07")
+        self.read_with("run{name}_{number}")
+        self.assertEqual(len({scan.key for scan in self.finder.look().scans}), 3)  # 7 and 07 are two texts
+
+    def test_running_and_finished_without_a_session(self) -> None:
+        """A higher ScanID that began later says nothing: it can be of another
+        instrument."""
+        for number in range(4):
+            self.save(f"a/run1_{number}.tif", number / 20)
+        self.read_with("run{scan}_{number}")
+        self.save("b/run2_0.tif", 1)
+        self.assertEqual(self.states(3), {"1": "running?", "2": "running?"})
+        self.save("a/run1_4.tif", 4 / 20)
+        self.assertEqual(self.states(3)["1"], "running")
+        self.assertEqual(self.states(14)["1"], "running")
+        self.assertEqual(self.states(2)["1"], "finished")
+
+    def rows(self) -> dict[str, tuple[str, int]]:
+        return {name: (scan.path, len(scan.files)) for name, scan in self.look(30).items()}
+
+    def test_a_folder_with_a_series_is_a_scan(self) -> None:
+        """The others keep their rows, and so do files that a line fits."""
+        for number in (10, 9, 101):
+            self.save(f"deep/Co {number}.tif", 200 - number)
+            self.save(f"deep/Co {number}.png")
+        for name in ("deep/over 1.tif", "deep/run7_1.tif", "PES Fe3p hn=150 SV=58.6.tif", "LEED 28.5.tif"):
+            self.save(name)
+        (self.root / "deep" / "log 1.txt").write_text("no image")
+        found = self.read_with("run{scan}_{number}", folders=True)
+        singles = {name: (name, 1) for name in ("deep/over 1.tif", "PES Fe3p hn=150 SV=58.6.tif", "LEED 28.5.tif")}
+        self.assertEqual(self.rows(), {"deep": ("deep", 3), "7": ("deep", 1), **singles})
+        self.assertEqual([file.name for file in found["deep"].files], ["Co 9.tif", "Co 10.tif", "Co 101.tif"])
+        self.assertEqual((found["deep"].left_out, found["deep"].missing), (3, []))
+        self.assertEqual(scan_now(found["deep"]).files, found["deep"].files)
+        self.assertEqual(sum(not scan.is_scan for scan in self.read_with("run{scan}_{number}").values()), 9)
+
+    def test_the_chosen_folder_is_a_scan_until_it_has_a_folder(self) -> None:
+        """Hidden ones and those of the system are none."""
+        for number in (1, 2, 4):
+            self.save(f"scan{number}.tif")
+        for hidden in (".cache", "@eaDir"):
+            (self.root / hidden).mkdir()
+        self.assertEqual(self.read_with(folders=True)["data"].missing, [3])
+        (self.root / "analysis").mkdir()
+        self.assertEqual(self.rows(), {f"scan{number}.tif": (f"scan{number}.tif", 1) for number in (1, 2, 4)})
+        (self.root / "analysis").rmdir()
+        self.assertEqual(self.rows(), {"data": (".", 3)})
+
+    def test_a_series_from_its_first_image_on(self) -> None:
+        self.read_with(folders=True)
+        self.save("a/scan1.tif")
+        self.assertEqual(self.rows(), {"a": ("a", 1)})
+        self.save("a/scan2.tif", 1)
+        self.save("a/scan3.tif", 2, size=0)
+        self.assertEqual(self.rows(), {"a": ("a", 2)})
+        self.assertEqual(self.states(), {"a": "running"})
+        self.assertEqual([file.name for file in self.look()["a"].empty], ["scan3.tif"])
+        self.save("a/scan3.tif", 2)
+        self.save("a/over 7.tif", 2)
+        self.assertEqual(self.rows(), {"a": ("a", 3), "a/over 7.tif": ("a/over 7.tif", 1)})
+        self.save("a/scan4.tif", 3)  # since the last look
+        self.assertEqual([file.name for file in scan_now(self.look()["a"]).files], [f"scan{number}.tif" for number in range(1, 5)])
+        self.assertEqual(self.states(1e4), {"a": "finished"})
+
+    def test_an_image_beside_a_scan_with_a_line_is_no_series(self) -> None:
+        scan_files(self.root / "a", "0390", 3)
+        self.save("a/over FOV 50.tif")
+        self.finder = Finder(str(self.root), clock=self.clock)
+        self.assertEqual(self.rows(), {"0390": ("a", 3), "a/over FOV 50.tif": ("a/over FOV 50.tif", 1)})
+
+    def test_a_line_that_reads_the_name_of_the_folder(self) -> None:
+        """Two scans would have one ScanID, and their images be mixed."""
+        for name in ("Co/Co_1.tif", "Co/Co_2.tif", "Co/over 1.tif", "Co/over 2.tif", "Co/over 3.tif"):
+            self.save(name)
+        found = self.read_with("{name}_{number}", folders=True)
+        self.assertEqual([file.name for file in found["Co"].files], ["Co_1.tif", "Co_2.tif"])
+        self.assertEqual(len(found), 4)
+
+    def test_energies_are_not_missing(self) -> None:
+        for name in ("a/hn=700.tif", "a/hn=702.tif", "a/hn=704.tif", "b/hn=1.tif", "b/hn=1.5.tif", "b/hn=2.tif", "b/hn=4.tif"):
+            self.save(name)
+        found = self.read_with(folders=True)
+        self.assertEqual((found["a"].missing, found["b"].missing), ([], []))
+
+    def test_a_folder_of_other_files_is_none(self) -> None:
+        """Files that have only the folder in common are looked at one by one."""
+        for number in range(3):
+            self.save(f"table {number}.dat")
+        self.assertEqual(self.read_with(folders=True), {})
+        for number in range(2):  # they do not count beside images
+            self.save(f"scan{number}.dat").write_bytes(b"UKSOFT2001")
+        self.save("scan2.dat")
+        found = self.look(30)
+        self.assertEqual([(name, len(scan.files), len(scan.no_image)) for name, scan in found.items()], [("data", 2, 1)])
+        self.assertEqual([file.name for file in scan_now(found["data"]).no_image], ["scan2.dat"])
+
+    def test_the_rows_of_all_kinds_have_an_order(self) -> None:
+        for name in ("Co.tif", "12.tif", "a b.tif"):
+            self.save(name)
+        found = self.read_with("{scan}", "C{name}").values()
+        self.assertEqual([scan.scan_id for scan in sorted(found, key=lambda scan: (scan.is_scan, scan.rank))], ["", "12", "o"])
 
 
 class FindingTests(FolderCase):
@@ -447,6 +708,7 @@ class FindingTests(FolderCase):
             path = self.root / "a" / f"image {number}.tif"
             path.write_bytes(b"x")
             os.utime(path, (1e9 + number, 1e9 + number))
+        self.finder = Finder(str(self.root), Rules(folders=False), clock=self.clock)
         for _ in range(3):
             self.look(30)
         old, new = self.root / "a" / "image 0.tif", self.root / "a" / "image 29.tif"
@@ -692,6 +954,232 @@ class NotesCase(FolderCase):
             self.assertTrue(notes.write(), notes.problem)
 
 
+class OtherNotesTests(OtherNamesCase):
+    """Notes on scans whose ScanID is any text, and where the settings change."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.local = LocalNotes(self.root.parent / "local" / NOTES_NAME)
+        self.file = self.root / NOTES_NAME
+
+    def notes(self) -> tuple[Notes, dict]:
+        """As the window has them, for the scans that were found last."""
+        notes = Notes(str(self.root), self.local, self.finder.rules)
+        notes.read()
+        found = {scan.key: scan for scan in self.look().values()}
+        notes.set_series(found.values())
+        return notes, found
+
+    def texts(self) -> dict[str, str]:
+        notes, found = self.notes()
+        texts = notes.texts(found, lambda key: scans.started_of(found[key]))
+        return {found[key].scan_id or found[key].path: text for key, text in texts.items()}
+
+    def nowhere(self) -> list[str]:
+        notes, found = self.notes()
+        return [note.text for note in notes.of_nothing(found, lambda key: scans.started_of(found[key]))]
+
+    def type(self, name: str, text: str) -> None:
+        notes, found = self.notes()
+        shown = notes.texts(found, lambda key: scans.started_of(found[key]))
+        scan = next(scan for scan in found.values() if name == (scan.scan_id or scan.path))
+        self.assertEqual(notes.type(scan, text, shown.get(scan.key, "")), "")
+        self.assertTrue(notes.write())
+
+    def test_every_text_is_a_scan_id(self) -> None:
+        names = ["12", "0012", "1E5", "=Co", "3-4", "MAR1", "+1", "TRUE", "Co, Fe; \"L3\"", "Å 5 µm", "co", "CO x", "@a"]
+        names = [name for name in names if os.name != "nt" or '"' not in name]
+        for at, name in enumerate(names):
+            self.save(f"{name}_1.tif", at)
+        self.read_with("{name}_{number}")
+        for name in names:
+            self.type(name, f"on {name}")
+        self.assertEqual(self.texts(), {name: f"on {name}" for name in names})
+        cells = [line[1] for line in lines(self.file.read_bytes())[1:]]
+        self.assertEqual(cells, [f"\t{name}" for name in names])  # by which it stays a text to Excel
+        self.local.path.unlink()
+        self.assertEqual(self.texts(), {name: f"on {name}" for name in names})  # from the folder alone
+
+    def test_what_excel_makes_of_it(self) -> None:
+        """Somebody took the tab away: 0012 is found as 12 in its folder, a day
+        by the time of the scan. And a new note goes into the same line."""
+        self.save("a/0012_1.tif")
+        self.save("a/3-4_1.tif", 5)
+        self.read_with("{name}_{number}")
+        self.type("0012", "good")
+        self.type("3-4", "bad")
+        raw = self.file.read_bytes().replace(b"\t0012", b"12").replace(b"\t3-4", b"03. Apr")
+        self.file.write_bytes(raw)
+        self.assertEqual(self.texts(), {"0012": "good", "3-4": "bad"})
+        self.assertEqual((self.nowhere(), self.file.read_bytes()), ([], raw))  # nothing was gone
+        self.type("0012", "very good")
+        self.type("3-4", "")
+        self.assertEqual([line[1:3] + line[5:6] for line in lines(self.file.read_bytes())[1:]], [["\t0012", "a", "very good"]])
+
+    def test_a_scan_of_the_same_name_elsewhere_has_no_note(self) -> None:
+        self.save("a/run1_1.tif")
+        self.save("b/run1_1.tif", 9)
+        for pattern in ("run{scan}_{number}", "{name}_{number}"):
+            found = self.read_with(pattern)
+            self.file.unlink(missing_ok=True)
+            self.local.path.unlink(missing_ok=True)
+            name = next(iter(found))
+            notes, by_key = self.notes()
+            notes.type(next(scan for scan in by_key.values() if scan.path == "a"), "good", "")
+            notes.write()
+            moved = {key: scan for key, scan in by_key.items() if scan.path == "b"}
+            self.assertEqual(notes.texts(moved, lambda key: scans.started_of(moved[key])), {}, name)
+
+    def test_a_renamed_folder(self) -> None:
+        self.save("Co film/a1.tif")
+        self.save("Co film/a2.tif", 1)
+        self.read_with(folders=True)
+        self.type("Co film", "good")
+        (self.root / "Co film").rename(self.root / "Co film 5 nm")
+        self.assertEqual(self.texts(), {"Co film 5 nm": "good"})
+        self.type("Co film 5 nm", "very good")
+        self.assertEqual(len(lines(self.file.read_bytes())), 2)
+
+    def test_notes_when_the_settings_change_and_change_back(self) -> None:
+        scan_files(self.root / "a", "0390", 3)
+        self.save("a/over 1.tif", 50)
+        self.save("a/over 2.tif", 51)
+        without = Rules(folders=False)
+        self.finder = Finder(str(self.root), without, clock=self.clock)
+        self.type("0390", "a scan")
+        self.type("a/over 1.tif", "an image")
+        # The same scan, whose ScanID is a text now.
+        self.read_with("{date}_{time}-{session}-{name}", folders=True)
+        self.assertEqual(self.texts(), {"0390": "a scan"})
+        self.assertEqual(self.nowhere(), ["an image"])  # told: it is on an image in a scan
+        self.type("0390", "a good scan")
+        self.type("a", "a folder")
+        self.finder = Finder(str(self.root), without, clock=self.clock)
+        self.assertEqual(self.texts(), {"0390": "a good scan", "a/over 1.tif": "an image"})
+        self.assertEqual(self.nowhere(), ["a folder"])
+        self.assertEqual(len(lines(self.file.read_bytes())), 4)
+        self.read_with(folders=True)
+        self.assertEqual(self.texts(), {"a": "a folder", "a/over 1.tif": "an image"})  # the three of 0390 are its series
+
+    def test_notes_when_a_folder_is_a_scan_no_longer(self) -> None:
+        """They are told, and there again when it is one again."""
+        self.read_with(folders=True)
+        self.save("a/scan1.tif")
+        self.type("a", "good")
+        for number in range(2, 5):
+            self.save(f"a/scan{number}.tif", number)
+        self.assertEqual((self.texts(), self.nowhere()), ({"a": "good"}, []))
+        (self.root / "a" / "analysis").mkdir()
+        self.assertEqual((self.texts(), self.nowhere()), ({}, ["good"]))
+        self.type("a/scan3.tif", "sharp")
+        self.save("over.tif", 3)  # of the same second: it gets neither
+        (self.root / "a" / "analysis").rmdir()
+        self.assertEqual((self.texts(), self.nowhere()), ({"a": "good"}, ["sharp"]))
+        self.type("a", "very good")
+        self.assertEqual(sorted(line[5] for line in lines(self.file.read_bytes())[1:]), ["sharp", "very good"])
+
+    def test_a_folder_with_the_old_name_of_another(self) -> None:
+        """The series was put aside, and a new one begun: each has its own note."""
+        self.save("Co/scan1.tif")
+        self.save("Co/scan2.tif", 1)
+        self.read_with(folders=True)
+        self.type("Co", "bad focus")
+        (self.root / "Co").rename(self.root / "Co first")
+        self.assertEqual(self.texts(), {"Co first": "bad focus"})
+        self.save("Co/scan1.tif", 9)
+        self.assertEqual(self.texts(), {"Co first": "bad focus"})
+        self.type("Co", "sharp")
+        self.assertEqual((self.texts(), self.nowhere()), ({"Co first": "bad focus", "Co": "sharp"}, []))
+        self.assertEqual(self.texts(), {"Co first": "bad focus", "Co": "sharp"})
+        self.local.path.unlink()
+        self.assertEqual(self.texts(), {"Co first": "bad focus", "Co": "sharp"})  # from the folder alone
+        self.type("Co", "")
+        self.type("Co first", "bad")
+        self.assertEqual([self.texts(), self.texts()], [{"Co first": "bad"}] * 2)  # nothing is put back on the new one
+
+    def test_a_series_that_is_measured_downwards(self) -> None:
+        """Its first image is another one each time."""
+        self.read_with(folders=True)
+        for at, energy in enumerate((702, 701, 700)):
+            self.save(f"Co/hn={energy}.tif", at)
+            self.look(30)
+            if not at:
+                self.type("Co", "good")
+            self.assertEqual((self.texts(), self.nowhere()), ({"Co": "good"}, []))
+            self.assertEqual(self.finder.look().scans[0].started, START)
+        (self.root / "Co").rename(self.root / "Co first")
+        self.save("Co/hn=700.tif", 9)
+        self.assertEqual(self.texts(), {"Co first": "good"})
+
+    def test_a_star_on_a_folder_that_was_renamed(self) -> None:
+        self.save("Co/scan1.tif")
+        self.read_with(folders=True)
+        self.type("Co", "bad focus")
+        (self.root / "Co").rename(self.root / "Co first")
+        self.save("Co/scan1.tif", 9)
+        notes, found = self.notes()
+        shown = notes.texts(found, lambda key: scans.started_of(found[key]))
+        notes.mark([(scan, "", shown[key]) for key, scan in found.items() if key in shown], True)
+        self.assertTrue(notes.write())
+        self.assertEqual([self.texts(), self.texts()], [{"Co first": "bad focus"}] * 2)
+
+    def test_a_copy_of_a_folder(self) -> None:
+        """Its note does not go to the other when it is a scan no longer."""
+        for folder in ("Co", "Co copy"):
+            self.save(f"{folder}/scan1.tif")
+        self.read_with(folders=True)
+        self.type("Co copy", "drift corrected")
+        (self.root / "Co copy" / "analysis").mkdir()
+        self.assertEqual((self.texts(), self.nowhere()), ({}, ["drift corrected"]))
+
+    def test_a_note_in_a_folder_with_an_umlaut(self) -> None:
+        """A Mac can have it in two signs, and the table has it in one."""
+        self.save("Gru\u0308n/scan1.tif")
+        self.save("Gru\u0308n/over.tif", 1)
+        self.read_with(folders=True)
+        self.type("Gru\u0308n/scan1.tif", "the first")
+        self.save("Gru\u0308n/scan2.tif", 2)
+        notes, found = self.notes()
+        self.assertEqual([notes.is_in_a_scan(note) for note in notes.of_nothing(found)], [True])
+
+    def test_files_of_one_second(self) -> None:
+        """Copied, they can all have one time. A note on an image that is part of
+        a scan now went to the only other image of that second, and one on a scan
+        that is none now to another scan."""
+        for name in ("Co_1.tif", "Co_2.tif", "over.tif"):
+            self.save(name)
+        self.read_with()
+        self.type("Co_1.tif", "on Co")
+        self.read_with("{name}_{number}")
+        self.assertEqual((self.texts(), self.nowhere()), ({}, ["on Co"]))
+        self.save("Fe 1.tif")
+        self.type("Co", "the scan Co")
+        self.read_with("{name} {number}")
+        self.assertEqual((self.texts(), self.nowhere()), ({"Co_1.tif": "on Co"}, ["the scan Co"]))
+        self.read_with("{name}_{number}")
+        self.assertEqual((self.texts(), self.nowhere()), ({"Co": "the scan Co"}, ["on Co"]))
+
+    def test_an_older_athina_leaves_the_waiting_ones_alone(self) -> None:
+        """It takes such a ScanID for none, and would put two notes into one."""
+        self.save("Co_1.tif")
+        self.read_with("{name}_{number}")
+        notes, found = self.notes()
+        [scan] = found.values()
+        notes.type(scan, "good", "")
+        [waiting] = self.local.of(str(self.root))
+        self.assertEqual((waiting.state, waiting.is_text), ("", True))
+        self.assertNotIn(lines(self.local.path.read_bytes())[1][COLUMNS_THERE.index("State")], ("", IN_THE_FOLDER))
+        notes.write()
+        [kept] = self.local.of(str(self.root))
+        self.assertEqual((kept.state, kept.text), (IN_THE_FOLDER, "good"))
+
+    def test_a_word_beside_an_image_is_no_scan_id(self) -> None:
+        self.save("over.tif")
+        self.look()
+        self.file.write_text("Session,ScanID,Path,Started,Files,Notes\n,overview,over.tif,,1,good\n", "utf-8")
+        self.assertEqual(self.texts(), {"over.tif": "good"})
+
+
 class NotesTests(NotesCase):
     def test_a_note_is_a_line_of_a_table(self) -> None:
         self.assertFalse(self.file.exists())  # nothing is written before a note is typed
@@ -699,8 +1187,8 @@ class NotesTests(NotesCase):
         self.type("overview.dat", "where the flakes are: 5 µm, åäö")
         raw = self.file.read_bytes()
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))  # by which Excel knows UTF-8
-        self.assertEqual(lines(raw)[0], ["Session", "ScanID", "Path", "Started", "Files", "Notes"])
-        self.assertEqual(lines(raw)[1], ["20260610", "0390", "#0 XAS LH/raw", "2026-06-12 10:15:30", "3", "good, small drift"])
+        self.assertEqual(lines(raw)[0], ["Session", "ScanID", "Path", "Started", "Files", "Notes", "Marked"])
+        self.assertEqual(lines(raw)[1], ["20260610", "0390", "#0 XAS LH/raw", "2026-06-12 10:15:30", "3", "good, small drift", ""])
         self.assertEqual([lines(raw)[2][at] for at in (0, 1, 2, 4, 5)], ["", "", "overview.dat", "1", "where the flakes are: 5 µm, åäö"])
         self.assertEqual(self.texts(self.open()), {"0390": "good, small drift", "overview.dat": "where the flakes are: 5 µm, åäö"})
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), sorted(["#0 XAS LH", "#1 XAS LV", "overview.dat", NOTES_NAME]))
@@ -734,7 +1222,7 @@ class NotesTests(NotesCase):
             ("710.2 eV", "710.2 eV"), ("5", "5"), ("126 images", "126 images"), ("?", "?"),
         ):
             self.type("0390", text)
-            self.assertEqual(lines(self.file.read_bytes())[1][-1], cell)
+            self.assertEqual(lines(self.file.read_bytes())[1][5], cell)
             self.assertEqual(self.texts(self.open()), {"0390": text})
 
     def test_it_is_read_as_excel_saves_it(self) -> None:
@@ -919,7 +1407,7 @@ class MoreNotesTests(NotesCase):
         ))
 
     def test_a_note_that_can_be_kept_nowhere_is_told(self) -> None:
-        with patch.object(LocalNotes, "keep", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+        with patch.object(LocalNotes, "keep_all", side_effect=OSError(errno.ENOSPC, "No space left on device")):
             self.assertEqual(self.notes.type(self.found["0390"], "good", ""), "No space left on device")
         self.assertEqual(self.notes.nowhere, {self.found["0390"].key})
         self.assertEqual(self.texts(), {"0390": "good"})
@@ -1055,7 +1543,7 @@ class MoreNotesTests(NotesCase):
         for notes in (self.notes, other, self.open()):
             notes.read()
             self.assertEqual((notes.put_back, notes.gone, notes.waiting), ([], [], {}))
-        self.assertEqual([line[2:3] + line[5:] for line in lines(self.file.read_bytes())[1:]], [["XAS", "good, small drift"]])
+        self.assertEqual([line[2:3] + line[5:6] for line in lines(self.file.read_bytes())[1:]], [["XAS", "good, small drift"]])
         self.assertEqual([(note.path, note.text) for note in self.local.of(str(self.root))], [("XAS", "good, small drift")])
         self.excel_saves(b"")  # lost there, it is put back there
         self.assertEqual([(note.path, note.text) for note in self.notes.put_back], [("XAS", "good, small drift")])
@@ -1166,21 +1654,21 @@ class MoreNotesTests(NotesCase):
         for number in range(12):
             self.type(f"05{number:02d}", "good", write=False)
         self.assertTrue(self.notes.write())
-        real, begun, kept, held = LocalNotes.keep, threading.Event(), [], []
+        real, begun, kept, held = LocalNotes.keep_all, threading.Event(), [], []
 
-        def keep(local, folder, note, own=""):
+        def keep(local, folder, notes):
             if threading.current_thread() is thread:
-                kept.append(note.text)
+                kept.extend(note.text for note, _own in notes)
                 begun.set()
                 time.sleep(0.05)
-            return real(local, folder, note, own)
+            return real(local, folder, notes)
 
         def lost(table, look_for=self.notes._lost):
             held.append(self.notes._memory.locked())
             return look_for(table)
 
         thread = threading.Thread(target=self.excel_saves, args=(b"",))
-        with patch.object(LocalNotes, "keep", keep), patch.object(self.notes, "_lost", lost):
+        with patch.object(LocalNotes, "keep_all", keep), patch.object(self.notes, "_lost", lost):
             thread.start()
             self.assertTrue(begun.wait(10))
             self.type("0390", "blurred", write=False)
@@ -1599,6 +2087,184 @@ class MoreNotesTests(NotesCase):
             self.look(1, everything=True)
         after = state()
         self.assertEqual(before, after)
+
+
+
+class MarksTests(NotesCase):
+    """The star on a scan: a column of its own in the same file."""
+
+    def seen(self, notes: Notes) -> tuple[list[Scan], dict[str, str], dict[str, str]]:
+        """What the list shows after a look: the scans, the notes, the marks."""
+        notes.read()
+        found = {scan.key: scan for scan in self.finder.look(everything=True).scans}
+        texts, marks = (
+            {found[key].scan_id or found[key].path: text for key, text in one.texts(found, lambda key: scans.started_of(found[key])).items()}
+            for one in (notes, notes.marks)
+        )
+        return {scan.scan_id or scan.path: scan for scan in found.values()}, texts, marks
+
+    def mark(self, notes: Notes, name: str, on: bool = True) -> None:
+        found, texts, marks = self.seen(notes)
+        self.assertEqual(notes.mark([(found[name], marks.get(name, ""), texts.get(name, ""))], on), "")
+        self.assertTrue(notes.write())
+
+    def note(self, notes: Notes, name: str, text: str) -> None:
+        found, texts, _marks = self.seen(notes)
+        notes.type(found[name], text, texts.get(name, ""))
+        self.assertTrue(notes.write())
+
+    def other(self) -> Notes:
+        """athina on another computer."""
+        return Notes(str(self.root), LocalNotes(self.local.path.parent / "other" / NOTES_NAME))
+
+    def cells(self, *columns: str) -> list[list[str]]:
+        titles, *rest = lines(self.file.read_bytes())
+        return [[line[titles.index(column)] if titles.index(column) < len(line) else "" for column in columns] for line in rest]
+
+    def test_a_mark_with_and_without_a_note(self) -> None:
+        notes = self.open()
+        self.mark(notes, "0390")
+        self.assertEqual(self.cells("ScanID", "Notes", "Marked"), [["0390", "", "yes"]])
+        self.note(notes, "0390", "good")
+        self.mark(notes, "overview.dat")
+        self.assertEqual(self.cells("ScanID", "Path", "Notes", "Marked"), [
+            ["0390", "#0 XAS LH/raw", "good", "yes"], ["", "overview.dat", "", "yes"],
+        ])
+        self.assertEqual(self.seen(self.other())[1:], ({"0390": "good"}, {"0390": "yes", "overview.dat": "yes"}))
+        self.note(notes, "0390", "")
+        self.assertEqual(self.seen(notes)[1:], ({}, {"0390": "yes", "overview.dat": "yes"}))
+        self.mark(notes, "0390", False)
+        self.assertEqual(self.seen(self.other())[2], {"0390": "no", "overview.dat": "yes"})
+        self.assertEqual({note.path: (note.text, note.marked) for note in notes.all() if note.marked}, {"overview.dat": ("", True)})
+
+    def test_set_and_cleared_before_it_was_written(self) -> None:
+        notes = self.open()
+        found, *_ = self.seen(notes)
+        notes.mark([(found["0390"], "", "")], True)
+        notes.mark([(found["0390"], "yes", "")], False)
+        self.assertTrue(notes.write())
+        self.assertFalse(self.file.exists())
+        self.assertFalse(notes.waits())
+
+    def test_a_file_without_the_column_stays_as_it_is_until_the_first_mark(self) -> None:
+        self.file.write_text("Session,ScanID,Path,Notes,Mine\n20260610,0390,#0 XAS LH/raw,good,x\n", "utf-8")
+        notes = self.open()
+        self.note(notes, "0391", "dark")
+        self.assertEqual(lines(self.file.read_bytes())[0], ["Session", "ScanID", "Path", "Notes", "Mine"])
+        self.mark(notes, "0390")
+        self.assertEqual(lines(self.file.read_bytes())[0], ["Session", "ScanID", "Path", "Notes", "Mine", "Marked"])
+        self.assertEqual(self.cells("ScanID", "Notes", "Mine", "Marked"), [["0390", "good", "x", "yes"], ["0391", "dark", "", ""]])
+
+    def test_what_a_person_writes_there(self) -> None:
+        notes = self.open()
+        for cell, mark in (("x", "yes"), ("★", "yes"), ("1", "yes"), ("YES", "yes"), ("No", "no"), ("0", "no"), ("FALSE", "no"), (" ", None)):
+            self.file.write_text(f"Session,ScanID,Path,Notes,Marked\n20260610,390,#0 XAS LH/raw,good,{cell}\n", "utf-8")
+            with self.subTest(cell):
+                self.assertEqual(self.seen(notes)[1:], ({"0390": "good"}, {"0390": mark} if mark else {}))
+        self.file.write_text("Session,ScanID,Path,Notes,Marked\n20260610,390,#0 XAS LH/raw,good,best!\n", "utf-8")
+        self.note(notes, "0390", "very good")
+        self.assertEqual(self.cells("Notes", "Marked"), [["very good", "best!"]])
+
+    def test_a_mark_and_a_note_at_the_same_time_from_two_computers(self) -> None:
+        for name in ("0390", "0391"):
+            with self.subTest(name):
+                here, there = self.open(), self.other()
+                found, *_ = self.seen(here)
+                self.seen(there)
+                if name == "0391":  # with a line there already
+                    self.note(here, name, "dark")
+                    self.seen(there)
+                here.mark([(found[name], "", "dark" if name == "0391" else "")], True)
+                there.type(found[name], "good", "dark" if name == "0391" else "")
+                writing = [threading.Thread(target=one.write) for one in (here, there)]
+                for thread in writing:
+                    thread.start()
+                for thread in writing:
+                    thread.join()
+                for one in (here, there):  # (written over in the same moment: the next look sees it)
+                    self.seen(one)
+                    self.assertTrue(one.write())
+                _found, texts, marks = self.seen(self.other())
+                self.assertEqual((texts[name], marks[name]), ("good", "yes"))
+
+    def test_an_old_copy_is_put_back_and_who_takes_it_away_is_heard(self) -> None:
+        notes, there = self.open(), self.other()
+        self.note(notes, "0390", "good")
+        before = self.file.read_bytes()
+        self.mark(notes, "0390")
+        self.file.write_bytes(before)  # as Excel had it
+        self.assertEqual(self.seen(notes)[2], {"0390": "yes"})
+        self.assertEqual(len(notes.marks.put_back), 1)
+        notes.write()
+        self.assertEqual(self.cells("Notes", "Marked"), [["good", "yes"]])
+        self.mark(there, "0390", False)
+        for one in (notes, there, notes):
+            self.assertEqual(self.seen(one)[2], {"0390": "no"})
+            one.write()
+        self.mark(notes, "0390")
+        self.assertEqual(self.seen(there)[2], {"0390": "yes"})
+
+    def test_a_folder_that_was_renamed(self) -> None:
+        notes = self.open()
+        self.note(notes, "0390", "good")
+        self.mark(notes, "0391")
+        (self.root / "#0 XAS LH").rename(self.root / "first")
+        (self.root / "#1 XAS LV").rename(self.root / "second")
+        self.assertEqual(self.seen(notes)[1:], ({"0390": "good"}, {"0391": "yes"}))
+        self.mark(notes, "0390")  # beside its note, whose line has the old path
+        self.note(notes, "0391", "dark")
+        self.mark(notes, "0391", False)
+        self.assertEqual(self.cells("Path", "Notes", "Marked"), [["first/raw", "good", "yes"], ["second/raw", "dark", "no"]])
+        self.assertEqual(self.seen(notes)[1:], ({"0390": "good", "0391": "dark"}, {"0390": "yes", "0391": "no"}))
+
+    def test_a_folder_that_cannot_be_written(self) -> None:
+        notes = self.open()
+        found, *_ = self.seen(notes)
+        with patch.object(scans, "rewrite", side_effect=PermissionError(errno.EACCES, "no")) as rewrite:
+            rewrite.side_effect = lambda path, change: (
+                (_ for _ in ()).throw(PermissionError(errno.EACCES, "no")) if path == self.file else self.rewrite(path, change)
+            )
+            notes.mark([(found["0390"], "", "")], True)
+            self.assertFalse(notes.write())
+        self.assertTrue(notes.waits() and notes.trouble() and not notes.is_nowhere())
+        again = self.open()  # athina was closed meanwhile
+        self.assertEqual(self.seen(again)[2], {"0390": "yes"})
+        self.assertTrue(again.write())
+        self.assertEqual(self.cells("ScanID", "Marked"), [["0390", "yes"]])
+
+    rewrite = staticmethod(scans.rewrite)
+
+    def test_notes_and_marks_have_a_table_each_on_this_computer(self) -> None:
+        """An athina without marks takes out all lines of a scan whose note is typed."""
+        notes = self.open()
+        self.mark(notes, "0390")
+        self.assertFalse(self.local.path.exists())
+        self.note(notes, "0390", "good")
+        self.assertEqual(sorted(path.name for path in self.local.path.parent.glob("*.csv")), ["ScanMarks.csv", NOTES_NAME])
+        self.assertNotIn(b"yes", self.local.path.read_bytes())
+
+    def test_hundreds_at_once(self) -> None:
+        """Each line is looked at a few times, not once for each scan: 1200 stars
+        took 4 seconds, in which the window did not answer, and 20 to write."""
+        many = [
+            Scan(f"{number:04} Fe", f"{number:04} Fe", (ImageFile("a.dat", 1, 1e9 + number),), SESSION, f"{number:04}")
+            for number in range(300)
+        ]
+        looked_at = 0
+        note = NotesTable.note
+
+        def counted(table, line):
+            nonlocal looked_at
+            looked_at += 1
+            return note(table, line)
+
+        with patch.object(NotesTable, "note", counted):
+            for on, before in ((True, ""), (False, "yes")):
+                looked_at = 0
+                self.assertEqual(self.notes.mark([(scan, before, "") for scan in many], on), "")
+                self.assertTrue(self.notes.write())
+                self.assertLess(looked_at, 30 * len(many))
+        self.assertEqual(self.cells("Marked"), [["no"]] * len(many))
 
 
 if __name__ == "__main__":

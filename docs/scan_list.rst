@@ -4,8 +4,9 @@ Scan list
 =========
 
 The scans in your data folder while you measure: which one is running, how many
-images it has, what they look like, and a note of yours on each. One click makes a
-stack of a scan.
+images it has, what they look like, and a note of yours on each. A star marks the good
+ones, a curve grows while a scan runs, and one click makes a stack of a scan. At the end of
+the week the list is a summary of your beamtime.
 
 **File > Scan List…** opens it. Choose the folder with your data once; athina
 remembers it.
@@ -19,26 +20,36 @@ remembers it.
 1. **Folder**: type it, or **Choose…**. All folders in it are looked through, however
    deep.
 2. **Refresh** looks at once. **Look every 30 s** does it by itself while the window is
-   open. The time is in **Preferences > Workspace > Folder Monitoring** (5 s to an hour).
-3. **Filter** shows the rows with all the words you type, in any column.
-4. **The list**, the newest scan first. Click a title to sort by it.
+   open. The time is in **Preferences > Scan List** (5 s to an hour).
+3. **Show**: all scans, only those with a note, or only those with a star. **Filter** shows
+   the rows with all the words you type, in any column. The line below the list says how many
+   rows are hidden. Each time athina starts, the list shows all scans again.
+4. **The list**, the newest scan first. Click a title to sort by it, and the star before a
+   scan to mark it.
 5. **The images** of the scan you click, with a slider, and what the header of the image
-   says: field of view, exposure, start voltage.
-6. **Run Macro ▾** and **Import as Stack**.
+   says: field of view, exposure, start voltage. Draw a rectangle on the image for the curve
+   below it.
+6. **Run Macro ▾**, **Export ▾** and **Import as Stack**.
 
 What is a scan
 --------------
 
-The files of one folder that have the same session and ScanID in their names:
+The files of one folder that have the same session and ScanID in their names. athina knows
+the names of the beamline MAXPEEM:
 
 .. code-block:: text
 
    20260612_101530-20260610-0390.dat           time of the image, session, ScanID
    20260428_092010-20260428-0019-000032.dat    time of the series, session, ScanID, number
 
+Are your files called in another way? Tell athina how: see :ref:`scan-names`.
+
 Two scans in one folder are two rows, and the same ScanID in another session is
-another scan. What your folders are called does not matter: athina shows it and reads
+another scan. What these folders are called does not matter: athina shows it and reads
 nothing into it.
+
+A folder with a series of other images, ``scan101.dat``, ``scan102.dat`` and so on, is a scan, too, and
+the name of the folder is its ScanID: see :ref:`scan-folders`.
 
 Every other image has a row of its own, by its name: a single image you saved, in any
 format athina imports (:doc:`file_formats`). Text files, athina experiments, hidden files
@@ -46,6 +57,84 @@ and downloads that go on are left out, also when they have the name of a scan. S
 pictures or TIFF files beside the ``.dat`` files of a scan with the same names. Files that
 are empty are not counted, nor those that are no image inside, a damaged one for example; and
 a missing running number is noticed. Point at the number of files to see which.
+
+.. _scan-names:
+
+File names of a scan
+--------------------
+
+**Preferences > Scan List** has a table with a line for each kind of file name. **Add** makes a new
+line. Its pattern is the name of a file without its ending, with words in braces in place of
+what changes:
+
+.. list-table::
+   :widths: 24 76
+
+   * - ``{scan}``
+     - The ScanID, digits only. 0390 and 390 are the same scan.
+   * - ``{name}``
+     - A ScanID of any text, as long as possible. 0012 and 12 are two scans.
+   * - ``{number}``
+     - Digits that count the images of a scan.
+   * - ``{date}`` ``{time}``
+     - When the image was taken: 20260612 and 101530. Use both.
+   * - ``{session}``
+     - The date of the session: 20260610.
+   * - ``*``
+     - Any text, or none.
+   * - ``?``
+     - Exactly one character.
+
+Some examples. **Guide** shows them, too, and a click there adds the line:
+
+.. code-block:: text
+
+   20260612_101530-20260610-0390.dat    {date}_{time}-{session}-{scan}
+   Co_scan12_0001.tif                   {name}_{number}
+   Fe_L3_0012_avg.tif                   {name}_{number}_*
+   run7 image 003.tif                   run{scan} image {number}
+
+* ``{scan}`` or ``{name}`` is needed, and only one of them. Each word can be there once.
+* All the rest must be the same in the name, large and small letters too.
+* The lines are tried from the top. The first ticked one that fits a file counts.
+* **Careful with** ``*``: what it covers is not looked at. With ``*_scan{scan}`` the files
+  Co_scan12 and Fe_scan12 in one folder become one scan.
+* Without ``{date}`` and ``{time}`` the images are in the order of ``{number}``; without that, in
+  the order of the times of the files.
+
+**Try it**: type the name of a file, or choose one, and athina says which line fits and what it reads.
+The file itself is not opened.
+
+A scan list that is open changes with **Apply** or **OK**. **Restore Defaults** brings the lines of
+MAXPEEM back.
+
+.. _scan-folders:
+
+A folder that is a scan
+-----------------------
+
+Some instruments make a folder for each scan and only count the images in it. With the tick **A folder
+with a series of images is a scan** in the same tab, which is on at first, such a folder is one row,
+and its name is the ScanID:
+
+.. code-block:: text
+
+   Co film 5 nm/scan101.dat, scan102.dat, scan103.dat …
+   Fe edge/Fe SV=58.6.dat, Fe SV=58.8.dat, Fe SV=59.dat …
+
+* The names fit no line of the table, and are the same except for **one number**. The images are in the
+  order of that number: 2 comes before 10, 58.6 is one number, and SV -2 comes before SV 1. But when all have
+  a minus and no "=" before it, Co -1, Co -2 and so on, it is taken for a dash: 1 comes before 2.
+* **The folder has no other folders in it.** The folder you chose counts, too.
+* **The series is more than half of the images there** that fit no line. The others keep a row of their
+  own, so an overview you save beside a scan of two or more images changes nothing.
+* The first image alone in its folder is already the scan, so your note on it stays when the second comes.
+* Names in which more than one number changes, a date and a time for example, are no series: each image
+  has a row of its own. Add a line for them.
+
+When the folder is no such scan any more, because you made a folder in it, for example, each image has a
+row of its own again. Your note and star on the scan are kept in ``ScanNotes.csv``, and the line below the
+list tells you of the note. They are back as soon as it is a scan again.
 
 Running or finished
 -------------------
@@ -57,7 +146,8 @@ Running or finished
      - New images still come.
    * - **finished**
      - A newer scan of the session has begun, or no image has come for five times as long
-       as usual between two images of this scan.
+       as usual between two images of this scan. (Without a session in the names, or with
+       ``{name}``, only the second.)
    * - **running?**
      - athina has not watched it for long enough. This takes one or two looks, and more
        where the images come slowly.
@@ -77,14 +167,23 @@ Select a row and type: that is its note. **Return** and a double-click on the no
 it, too. What you type goes after what is there. **Return** ends it, **Esc** takes it
 back, **Tab** goes on to the next row.
 
+.. _scan-stars:
+
+**The star** in the first column marks a scan or an image: click it, or press **⌘E**
+(**Ctrl+E** on Windows and Linux) for all selected rows. The row turns yellow. Do it again to
+take the star away.
+
 The notes are saved as you type: on your computer at every pause, and with **Return** in the
 file ``ScanNotes.csv`` in the folder you chose:
 
-* **It is a table for Excel**: session, ScanID, path, start, number of files, note. Add
+* **It is a table for Excel**: session, ScanID, path, start, number of files, note, mark. Add
   lines and columns of your own; athina keeps them.
+* **The stars are in the column "Marked"**: *yes*, or *no* where a star was taken away. You can
+  write there, too: *x* or anything else is a star, *no* or *0* is none. A file from an older
+  athina gets this column with the first star. Older versions of athina leave it as it is.
 * **Others can write in it, too**, on another computer or in Excel. athina reads it at
   every look and again before it writes. When two people have changed the same note, both
-  texts stay, with a semicolon between them.
+  texts stay, with a semicolon between them. Of a star the last change counts.
 * **When Excel saves an old copy** over newer notes of yours, athina puts them back, once.
   When they go a second time somebody means it: athina tells you, and they stay only on your
   computer.
@@ -102,14 +201,23 @@ file ``ScanNotes.csv`` in the folder you chose:
   - Windows: ``%LOCALAPPDATA%\pyathina\ScanNotes.csv``
   - Linux: ``~/.local/share/pyathina/ScanNotes.csv``
 
+  The stars are in ``ScanMarks.csv`` beside it.
+
 * The notes belong to the folder you chose. When there are others in a folder in it, or
   around it, the line below the list tells you which one to choose.
 * A scan or an image keeps its note when you rename its folder, and an image also when you
   rename it, also when you save a new one under the old name. athina knows a scan by its
-  session and ScanID, and an image by its time. Where it does not,
+  session and ScanID, and an image by its time. A scan without a session it knows by its time, too.
+  Where it does not,
   the line below the list says that there are notes on files that are not here now.
+* **When you change the file names of a scan** in the Preferences, no note is lost. A note on an
+  image that is part of a scan now has no row; the line below the list says so. It is back
+  when you change the Preferences back. The same is true when an image becomes part of a
+  :ref:`folder that is a scan <scan-folders>`.
+* A ScanID that is any text (``{name}``, or a folder) has a tab before it in the table. So
+  Excel does not make 12 of 0012, or a date of 3-4. Leave the tab there.
 
-This is the only file athina writes there. Your data files are never changed, renamed or
+This is the only file athina writes there by itself. Your data files are never changed, renamed or
 deleted.
 
 The images
@@ -127,11 +235,31 @@ preview says so.
 An image that a cloud drive keeps *online only* is not downloaded for this; the preview
 says so (:ref:`cloud-files`).
 
+.. _scan-curve:
+
+The curve of a region
+---------------------
+
+Is the edge there, and can you stop? Draw a rectangle on the image with the mouse. The curve
+below it is the mean in the rectangle for each image of the scan. While the scan runs, new points
+come with the new images.
+
+* It is the mean of the measured pixels, not of the small picture on the screen. Point at the
+  text below the curve to see which pixels.
+* **A gap** is an image that is not read yet, or cannot be read. The text says how many are there:
+  *Mean in the rectangle, 40 of 88 images*. Of a scan with more than about 750 images only a part
+  is read, and those near the slider.
+* **Click on the curve** to see that image.
+* **The rectangle stays** when you click another scan, as long as its images have the same size.
+  **✕** removes it.
+
+The curve is there to look at. To work with a spectrum, import the scan.
+
 Import a scan
 -------------
 
 **Import as Stack**, or a double-click on the row, makes one dataset in the current data
-folder: ``w0390`` for the scan 0390. Its images are in the order of time, and your note goes
+folder: ``w0390`` for the scan 0390, ``Co_scan12`` for the scan Co_scan12. Its images are in the order of time, and your note goes
 into the dataset's note.
 
 * **Several rows** become a dataset each. A single image has **Import Image**.
@@ -161,6 +289,22 @@ of them. They are the files that are there now, as for an import:
 Select two scans for a macro with two such arguments, ``plus_files`` and ``minus_files``:
 the older scan goes into the first one. An argument ``flat_file`` beside ``files`` stays
 free for you to fill in.
+
+.. _scan-export:
+
+A summary of the beamtime
+-------------------------
+
+**Export ▾** writes the rows that are shown, in their order. When you have selected more than one
+row, it writes only these, and the menu says so. **Show** and **Filter** choose for you: only the
+scans with a star, for example.
+
+* **PDF…** is a summary to print or to send: pages of A4 with the name of the folder, the days and
+  the number of scans. Each scan has its middle image, ScanID, start, path, number of files, size,
+  state, star, and the whole note. In place of an image that cannot be read, or is online only,
+  there is a frame that says why. **Cancel** stops it, and nothing is written.
+* **Table (CSV)…** has all columns, with whole dates and the sizes in bytes, for Excel. 0390 has a
+  tab before it there, so that Excel does not make 390 of it.
 
 When the drive is slow, or goes
 -------------------------------

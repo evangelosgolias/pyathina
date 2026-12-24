@@ -1,7 +1,9 @@
 """File > Scan List…: the scans in a data folder, with notes and their images
 (:mod:`pyathina.scans`, :mod:`pyathina.scan_window`); and what is done with a
-scan that is chosen there: importing it as a stack, and giving its files to one
-of the user's macros. MainWindow takes these methods from :class:`ScansMixin`.
+scan that is chosen there: importing it as a stack, giving its files to one of
+the user's macros, and exporting the rows of the list
+(:mod:`pyathina.scan_export`). MainWindow takes these methods from
+:class:`ScansMixin`.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from PyQt6.QtCore import QLocale
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from pyathina import file_formats
@@ -23,14 +26,27 @@ from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.console_steps import Stopped
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import USER_NOTE_METADATA_KEY
-from pyathina.file_checks import whole_path
+from pyathina.export_dialogs import EXPORT_FOLDER_KEY, export_folder, file_name, in_folder, may_export_to
+from pyathina.file_checks import name_of, whole_path
 from pyathina.io import import_remarks, load_stack_auto, load_stacks_from_files, reading_error
 from pyathina.macros import file_arguments
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
-from pyathina.scan_window import ScanContext, ScanWindow
-from pyathina.scans import LocalNotes, Scan, Unreachable, holds_image, local_notes_path, scan_now, some_of, why_not
+from pyathina.scan_export import pictures_of, summary_of, table_of
+from pyathina.scan_window import Row, ScanContext, ScanWindow
+from pyathina.scans import (
+    NOTES_NAME,
+    LocalNotes,
+    Scan,
+    Unreachable,
+    holds_image,
+    local_notes_path,
+    scan_now,
+    some_of,
+    why_not,
+)
 from pyathina.source_files import source_data_paths
+from pyathina.tiff_export import replaced_when_whole
 from pyathina.window_placement import show_remembered
 
 # The main window's log, not one of this file's own.
@@ -76,6 +92,7 @@ class ScansMixin:
 
     def show_scan_list(self) -> None:
         if self.scan_window is None:
+            preferences = Preferences.load(self.settings)
             self.scan_window = ScanWindow(
                 ScanContext(
                     import_scans=self.import_scans,
@@ -89,9 +106,11 @@ class ScansMixin:
                     profile=self._active_hdf5_import_profile,
                     local_notes=LocalNotes(local_notes_path()),
                     notes_are=self._follow_scan_notes,
+                    export=self._export_scans,
                 ),
-                Preferences.load(self.settings).scan_look_seconds,
+                preferences.scan_look_seconds,
                 self,
+                rules=preferences.scan_rules,
             )
         show_remembered(self.scan_window, "scan_list", self, activate=True)
 
@@ -201,7 +220,8 @@ class ScansMixin:
             return
         attrs = stack.data_array.attrs
         attrs["load_id"] = scan.scan_id
-        attrs["load_id_pattern"] = f"*-{scan.session}-{scan.scan_id}*"
+        if scan.session and not scan.is_text:
+            attrs["load_id_pattern"] = f"*-{scan.session}-{scan.scan_id}*"
         attrs["load_id_search_root"] = str(whole_path(scan.folder))
         attrs["load_id_search_scope"] = "root_only"
         self._put_note(attrs, note)
@@ -289,8 +309,59 @@ class ScansMixin:
         self.scan_window.tell(said)  # (it may have taken long)
 
 
+    # ............................................................... export
+    def _export_scans(self, kind: str, folder: str, rows: list[Row], of: int) -> None:
+        """These rows of the scan list as a PDF or as a table."""
+        name, suffix, offered = name_of(folder), f".{kind.lower()}", export_folder()
+        chosen, _filter = QFileDialog.getSaveFileName(
+            self.scan_window, f"Export scan list as {kind}", str(offered / f"{file_name(f'{name} scans')}{suffix}"),
+            f"{kind} files (*{suffix})",
+        )
+        if not chosen:
+            return
+        asked = path = Path(chosen).expanduser()
+        if path.suffix.lower() != suffix:
+            path = path.with_name(path.name + suffix)
+        if path.name.casefold() == NOTES_NAME.casefold():
+            QMessageBox.warning(
+                self.scan_window, TITLE, f"athina keeps your notes in {NOTES_NAME}. Choose another name."
+            )
+            return
+        if not may_export_to(self.scan_window, path, source_data_paths(self.experiment), asked=asked):
+            return
+        try:
+            data = self._scans_exported(kind, name, rows, of)
+            if data is None:
+                self.scan_window.tell("Cancelled: nothing was exported.")
+                return
+            with replaced_when_whole(path) as beside:
+                beside.write_bytes(data)
+        except Exception as error:
+            logger.exception("Export of the scan list failed")
+            why = getattr(error, "strerror", None) or error
+            QMessageBox.warning(self.scan_window, TITLE, f"{path.name} could not be written in {path.parent}: {why}.")
+            return
+        self.settings.setValue(EXPORT_FOLDER_KEY, str(path.parent))
+        count = f"{len(rows)} row{'' if len(rows) == 1 else 's'}"
+        self.scan_window.tell(f"Exported {path.name}{in_folder(path, offered)}: {count}.")
+
+    def _scans_exported(self, kind: str, name: str, rows: list[Row], of: int) -> bytes | None:
+        """What the file holds, None after Cancel."""
+        if kind == "CSV":  # (Excel wants a semicolon where the comma is the decimal sign.)
+            return table_of(rows, ";" if QLocale.system().decimalPoint() == "," else ",")
+        profile = self._active_hdf5_import_profile()
+        with self._reading_scans() as together:
+            together.dialog.setLabelText("Reading the images…")
+            together.dialog.setMaximum(len(rows))
+            pictures = self._read_scans(together, lambda progress: pictures_of(rows, profile, progress))
+        return None if together.cancelled else summary_of(name, rows, pictures, of)
+
+
 def _name(scan: Scan) -> str:
-    return f"w{scan.scan_id}" if scan.is_scan else scan.name
+    """As it is called in athina: w0390, or as its ScanID where that is a word."""
+    if not scan.is_scan:
+        return scan.name
+    return f"w{scan.scan_id}" if scan.scan_id[0].isdecimal() else scan.scan_id
 
 
 def _as_it_is_now(scan: Scan) -> tuple[Scan, _FilesToLoad, list[Path]]:

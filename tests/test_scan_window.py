@@ -24,20 +24,24 @@ import h5py
 import numpy as np
 import tifffile
 from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer, qInstallMessageHandler
+from PyQt6.QtGui import QStandardItemModel
 from PyQt6.QtTest import QAbstractItemModelTester, QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PyQt6.QtWidgets import QApplication, QHeaderView, QMessageBox, QPushButton
 
 from pyathina import app_scans, command_search, io as pyathina_io, scan_window
+from pyathina.app_scan_notes import add_scan_notes, kept_scan_notes
 from pyathina.background_run import WorkProgressDialog
 from pyathina.experiment import USER_NOTE_METADATA_KEY, Experiment
 from pyathina.image_export import export_image_item
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences, PreferencesDialog
 from pyathina.scan_window import (
+    COLUMNS_BEFORE_KEY,
     COLUMNS_KEY,
     FILES,
     FOLDER_KEY,
     LOOK_KEY,
+    MARK,
     NOTES,
     PATH,
     SCAN_ID,
@@ -45,6 +49,7 @@ from pyathina.scan_window import (
     STARTED,
     STATE,
     TITLES,
+    Box,
     Looker,
     OneAtATime,
     Preview,
@@ -54,9 +59,21 @@ from pyathina.scan_window import (
     header_text,
     small_image,
 )
-from pyathina.scans import BEING_TYPED, IN_THE_FOLDER, NOTES_NAME, ImageFile, LocalNotes, Notes, Scan, scan_name, scans_of
+from pyathina.scan_patterns import ScanLine
+from pyathina.scans import (
+    BEING_TYPED,
+    IN_THE_FOLDER,
+    NOTES_NAME,
+    ImageFile,
+    LocalNotes,
+    Notes,
+    NotesTable,
+    Scan,
+    scan_name,
+    scans_of,
+)
 from pyathina.settings import app_settings
-from pyathina.theme import apply_appearance
+from pyathina.theme import apply_appearance, tokens
 from pyathina.ui_features import CommandPaletteDialog
 from tests.cloud_drive import CloudDrive
 from tests.main_window_case import MainWindowTestCase
@@ -283,7 +300,7 @@ class WindowTests(ScanCase):
         os.utime(self.root / "overview FOV 50.dat", (long_ago, long_ago))
         (self.root / "log.txt").write_text("no image")
         self.open()
-        self.assertEqual([self.model.headerData(at, Qt.Orientation.Horizontal) for at in range(7)], list(TITLES))
+        self.assertEqual([self.model.headerData(at, Qt.Orientation.Horizontal) for at in range(8)], list(TITLES))
         year = "" if datetime.now().year == 2026 else " 2026"
         self.assertEqual(
             [[self.model.index(row, column).data() for column in range(7)] for row in range(3)],
@@ -333,7 +350,7 @@ class WindowTests(ScanCase):
         before = qInstallMessageHandler(lambda _kind, _context, text: said.append(text))
         try:
             for some in (scans[:3], scans, scans[5:25], [], scans[::-1]):
-                model.show(some, {scans[7].key: "good"})
+                model.show(some, {scans[7].key: "good"}, {scans[3].key: "yes"})
                 for text in ("run 1", "good", ""):
                     model.set_filter(text)
                 for column in range(len(TITLES)):
@@ -950,6 +967,61 @@ class NotesTests(ScanCase):
         self.assertEqual(self.said(), "A note is on files that are not here now, renamed perhaps. (Point here to see it.)")
         self.assertIn("overview.dat: the flakes", self.scans.lbl_state.toolTip())
 
+    def test_other_patterns_while_a_note_is_typed(self) -> None:
+        """The list follows the Preferences at once, with one look; the note that
+        is being typed goes on, and is on the same scan after it."""
+        for number in range(2):
+            write_dat(self.root / "a" / f"over {number}.dat")
+        self.window._apply_preferences(Preferences(scan_series=False))
+        scans = self.open()
+        self.type("a/over 0.dat", "the flakes")
+        self.choose("0390")
+        self.key(Qt.Key.Key_Return)
+        QTest.keyClicks(self.list.cells.editor, "good")
+        scans.chk_look.setChecked(False)
+        looks = []
+        scans.looker.looked.connect(looks.append)
+        lines = (ScanLine("text", "{date}_{time}-{session}-{name}"),)
+        self.window._apply_preferences(Preferences(scan_lines=lines))
+        self.until(lambda: looks and scans.looker.going is None)
+        self.assertEqual((len(looks), scans.looker._asked), (1, None))
+        self.assertTrue(self.list.is_typing())
+        QTest.keyClicks(self.list.cells.editor, ", sharp")
+        QTest.keyClick(self.list.cells.editor, Qt.Key.Key_Return)
+        self.until(lambda: not self.list.is_typing() and not scans._writer.running)
+        self.look()
+        self.assertEqual(self.notes(), {"0390": "good, sharp"})
+        self.assertEqual(sorted(self.names()), ["0390", "0391", "a"])
+        self.assertIn("read in another way now (Preferences > Scan List)", self.said())
+        self.assertIn("a/over 0.dat: the flakes", scans.lbl_state.toolTip())
+        self.window._apply_preferences(Preferences(scan_series=False))
+        self.until(lambda: len(looks) == 3 and scans.looker.going is None)
+        self.assertEqual(self.notes(), {"0390": "good, sharp", "a/over 0.dat": "the flakes"})
+        self.window._apply_preferences(Preferences(scan_series=False))  # nothing has changed: no look
+        self.assertIsNone(scans.looker.going)
+
+    def test_a_folder_that_becomes_a_scan(self) -> None:
+        """A series that was measured beside an image: the note on its first image
+        is told, and the star and the note on the scan stay."""
+        (self.root / "Fe film").mkdir()
+        for name in ("scan1.dat", "over.dat"):
+            write_dat(self.root / "Fe film" / name)
+        self.open()
+        self.type("Fe film/scan1.dat", "the first")
+        write_dat(self.root / "Fe film" / "scan2.dat")
+        self.look()
+        self.assertEqual(sorted(self.names()), ["0390", "0391", "Fe film", "Fe film/over.dat"])
+        self.assertIn("part of a scan now", self.said())
+        self.assertIn("Fe film/scan1.dat: the first", self.scans.lbl_state.toolTip())
+        self.type("Fe film", "good")
+        self.choose("Fe film")
+        self.scans.list.mark_chosen()
+        self.look()
+        write_dat(self.root / "Fe film" / "scan3.dat")
+        self.look()
+        self.assertEqual(self.notes(), {"Fe film": "good"})
+        self.assertEqual([scan.scan_id for scan in self.scans.model.scans if self.scans.model.is_marked(scan)], ["Fe film"])
+
     def test_a_folder_that_cannot_be_written(self) -> None:
         self.open()
         with patch("pyathina.scans.Notes._why_not", return_value="this folder cannot be written"), patch(
@@ -993,7 +1065,7 @@ class NotesTests(ScanCase):
             return 0
 
         full = OSError(errno.ENOSPC, "No space left on device")
-        with patch.object(LocalNotes, "keep", side_effect=full), patch("pyathina.scans.rewrite", side_effect=full), patch.object(
+        with patch.object(LocalNotes, "keep_all", side_effect=full), patch("pyathina.scans.rewrite", side_effect=full), patch.object(
             QMessageBox, "exec", answer
         ):
             self.type("0390", "good")
@@ -1018,7 +1090,7 @@ class NotesTests(ScanCase):
             return 0
 
         full = OSError(errno.ENOSPC, "No space left on device")
-        with patch.object(LocalNotes, "keep", side_effect=full), patch("pyathina.scans.rewrite", side_effect=full), patch.object(
+        with patch.object(LocalNotes, "keep_all", side_effect=full), patch("pyathina.scans.rewrite", side_effect=full), patch.object(
             QMessageBox, "exec", answer
         ):
             scans = self.open()
@@ -1121,6 +1193,303 @@ class NotesTests(ScanCase):
         QTest.keyClick(self.list.cells.editor, Qt.Key.Key_Return)  # nothing was changed
         self.until(lambda: not self.list.is_typing())
         self.assertIn("first line\nsecond line", self.file.read_text())
+
+
+class MarkTests(ScanCase):
+    """The star, and which rows are shown."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for number, scan_id in enumerate(("0390", "0391", "0392", "0393")):
+            write_scan(self.root / f"{scan_id} Fe", scan_id, 2, minutes=number * 5)
+
+    def marked(self) -> list[str]:
+        return [scan.scan_id for scan in self.model.rows if self.model.is_marked(scan)]
+
+    def click(self, name: str, *, double: bool = False) -> None:
+        place = self.list.visualRect(self.model.index(self.row(name), MARK)).center()
+        (QTest.mouseDClick if double else QTest.mouseClick)(self.list.viewport(), Qt.MouseButton.LeftButton, pos=place)
+        self.until(lambda: not self.scans._writer.running)
+
+    def key(self) -> None:
+        QTest.keyClick(self.list, Qt.Key.Key_E, Qt.KeyboardModifier.ControlModifier)
+        self.until(lambda: not self.scans._writer.running)
+
+    def in_the_file(self) -> dict[str, tuple[str, str]]:
+        table = NotesTable((self.root / NOTES_NAME).read_bytes())
+        return {table.cell(line, "ScanID"): (table.cell(line, "Notes"), table.cell(line, "Marked")) for line in table.lines}
+
+    def test_a_click_on_the_star(self) -> None:
+        self.open()
+        self.assertEqual(self.list.header().visualIndex(MARK), 0)
+        self.choose("0393")
+        self.click("0391")
+        self.assertEqual((self.marked(), self.in_the_file()), (["0391"], {"0391": ("", "yes")}))
+        self.assertEqual([scan.scan_id for scan in self.list.chosen()], ["0393"])  # as it was
+        row = self.row("0391")
+        for column in range(len(TITLES)):
+            self.assertEqual(self.model.index(row, column).data(Qt.ItemDataRole.BackgroundRole).name(), tokens().row_marked.lower())
+        self.assertIsNone(self.model.index(self.row("0392"), PATH).data(Qt.ItemDataRole.BackgroundRole))
+        self.type("0391", "good")
+        self.assertEqual((self.marked(), self.in_the_file()), (["0391"], {"0391": ("good", "yes")}))
+        self.click("0391")
+        self.assertEqual((self.marked(), self.in_the_file()), ([], {"0391": ("good", "no")}))
+        with patch.object(self.scans.context, "import_scans") as imported:
+            self.click("0392", double=True)
+        imported.assert_not_called()
+
+    def test_the_key_for_the_selected_rows(self) -> None:
+        self.open()
+        self.click("0391")
+        self.choose("0391", "0393")
+        self.key()
+        self.assertEqual(self.marked(), ["0393", "0391"])
+        self.key()
+        self.assertEqual((self.marked(), self.list.is_typing()), ([], False))
+        self.list.clearSelection()
+        self.key()
+        self.assertEqual(self.marked(), [])
+
+    def test_a_mark_of_another_computer_comes_with_the_next_look(self) -> None:
+        self.open()
+        self.type("0391", "good")
+        (self.root / NOTES_NAME).write_text(f"ScanID,Session,Path,Notes,Marked\n391,{SESSION},0391 Fe,good,x\n", "utf-8")
+        self.look()
+        self.assertEqual(self.marked(), ["0391"])
+
+    def test_while_a_note_is_typed(self) -> None:
+        self.open()
+        self.type("0392", "dark")
+        self.scans.cmb_show.setCurrentText("With notes")
+        self.choose("0392")
+        QTest.keyClick(self.list, Qt.Key.Key_Return)
+        self.list.cells.editor.selectAll()
+        QTest.keyClick(self.list.cells.editor, Qt.Key.Key_Delete)
+        self.scans.cmb_show.setCurrentText("Marked")
+        self.look()
+        self.assertEqual((self.names(), self.list.is_typing()), (["0392"], True))
+        QTest.keyClicks(self.list.cells.editor, "bright")
+        QTest.keyClick(self.list.cells.editor, Qt.Key.Key_Return)
+        self.until(lambda: not self.list.is_typing() and self.names() == [] and not self.scans._writer.running)
+        self.assertEqual(self.in_the_file(), {"0392": ("bright", "")})
+
+    def test_show(self) -> None:
+        self.open()
+        self.type("0391", "good")
+        self.click("0393")
+        self.click("0391")
+        show = self.scans.cmb_show
+        self.assertEqual([show.itemText(at) for at in range(show.count())], ["All scans", "With notes", "Marked"])
+        self.assertEqual(self.said(), ScanList.HINT)
+        for which, words, expected in (
+            ("With notes", "", ["0391"]), ("Marked", "", ["0393", "0391"]), ("Marked", "good", ["0391"]), ("All scans", "", None),
+        ):
+            show.setCurrentText(which)
+            self.scans.edit_filter.setText(words)
+            self.assertEqual(self.names(), expected or ["0393", "0392", "0391", "0390"])
+            hidden = "" if expected is None else f"{len(expected)} of 4 rows are shown, {4 - len(expected)} hidden by Show or Filter."
+            self.assertEqual(self.said(), hidden or ScanList.HINT)
+        show.setCurrentText("Marked")
+        write_scan(self.root / "0394 Fe", "0394", 2, minutes=30)
+        self.look()
+        self.assertEqual((self.names(), self.said()), (["0393", "0391"], "2 of 5 rows are shown, 3 hidden by Show or Filter."))
+        self._close_scans()
+        self.window.scan_window = None
+        self.open()
+        self.assertEqual((self.scans.cmb_show.currentText(), len(self.names())), ("All scans", 5))
+
+    def test_the_widths_of_an_older_athina_stay(self) -> None:
+        header = QHeaderView(Qt.Orientation.Horizontal, self.window)
+        header.setModel(QStandardItemModel(0, 7, header))
+        header.resizeSection(PATH, 321)
+        app_settings().setValue(COLUMNS_BEFORE_KEY, bytes(header.saveState().toHex()).decode("ascii"))
+        dispose(header)
+        scans = self.open()
+        self.assertEqual((self.list.columnWidth(PATH), self.list.header().visualIndex(MARK)), (321, 0))
+        self.list.setColumnWidth(PATH, 222)
+        scans.close()
+        self.window.scan_window = None
+        self.open()
+        self.assertEqual((self.list.columnWidth(PATH), self.list.header().visualIndex(MARK)), (222, 0))
+        self.assertEqual(self.list.header().visualIndex(NOTES), 7)
+
+    def test_the_experiment_has_the_marks(self) -> None:
+        self.open()
+        self.click("0391")
+        self.type("0390", "good")
+        [notes] = kept_scan_notes(self.window.experiment).values()
+        self.assertEqual([(note["scan_id"], note["text"], note["marked"]) for note in notes], [("0390", "good", ""), ("0391", "", "yes")])
+        other = Experiment()
+        add_scan_notes(other, "/data", [{**notes[1], "text": "dark", "marked": ""}])
+        add_scan_notes(other, "/data", notes)
+        self.assertEqual([(note["text"], note["marked"]) for note in kept_scan_notes(other)["/data"]], [("good", ""), ("dark", "yes")])
+        self.click("0391")
+        self.assertEqual([note["scan_id"] for note in kept_scan_notes(self.window.experiment)[os.path.normpath(self.root)]], ["0390"])
+
+
+class SpectrumTests(ScanCase):
+    """The curve below the image: the mean in a rectangle drawn on it."""
+
+    SIDE = 700  # more than a preview has
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.random = np.random.default_rng(3)
+        self.measured: dict[str, list[np.ndarray]] = {}
+
+    def write(self, scan_id: str, count: int, *, first: int = 0, side: int | None = None, minutes: float = 0) -> list[Path]:
+        paths = write_scan(self.root / scan_id, scan_id, count, first=first, minutes=minutes)
+        side = side or self.SIDE
+        for path in paths:
+            image = self.random.integers(0, 60000, (side, side), dtype="<u2")
+            written = path.stat().st_mtime
+            path.write_bytes(_file_header(width=side, height=side, images=1) + _image_header(start_voltage=2.2) + image.tobytes())
+            os.utime(path, (written, written))
+            self.measured.setdefault(scan_id, []).append(image[::-1])  # (the file begins with the lowest row)
+        return paths
+
+    def by_hand(self, scan_id: str, box: Box) -> list[float]:
+        return [float(image[box.top : box.bottom, box.left : box.right].astype(float).mean()) for image in self.measured[scan_id]]
+
+    def draw(self, *corners: tuple[int, int]) -> Box | None:
+        picture = self.scans.preview.picture
+        one, other = (QPoint(*corner) for corner in corners)
+        QTest.mousePress(picture, Qt.MouseButton.LeftButton, pos=one)
+        QTest.mouseMove(picture, other)
+        QTest.mouseRelease(picture, Qt.MouseButton.LeftButton, pos=other)
+        return self.scans.preview.box
+
+    def curve(self) -> list[float]:
+        return list(self.scans.preview.curve.line.yData)
+
+    def all_read(self) -> None:
+        preview = self.scans.preview
+
+        def is_shown() -> bool:
+            fits = preview.box is not None and preview.previews.shape(preview.shown) == preview.box.shape
+            return not fits or np.array_equal(preview.previews.means(), self.curve(), equal_nan=True) and "…" not in self.said()
+
+        self.until(lambda: not preview.previews.waits() and preview.shown is not None and is_shown())
+
+    def said(self) -> str:
+        return self.scans.preview.lbl_curve.text()
+
+    def test_the_mean_of_the_measured_pixels(self) -> None:
+        self.write("0390", 9)
+        self.open()
+        self.scans.resize(750, 720)  # with room for the whole image and the curve
+        preview = self.scans.preview
+        self.choose("0390")
+        self.all_read()
+        self.assertEqual((preview.curve.isVisible(), preview.btn_no_box.isVisible()), (False, False))
+        self.assertEqual(self.said(), "Draw a rectangle to see its spectrum.")
+        size = self.scans.size()
+        self.assertIsNone(self.draw((50, 50), (51, 51)))  # a click
+        box = self.draw((128, 192), (64, 32))  # from any corner
+        self.assertEqual(box, Box(175, 87, 350, 525, 700, 700))
+        self.all_read()
+        self.assertTrue(preview.curve.isVisible())
+        np.testing.assert_allclose(self.curve(), self.by_hand("0390", box), rtol=1e-12)
+        self.assertEqual(list(preview.curve.line.xData), list(range(1, 10)))
+        self.assertEqual((self.said(), self.scans.size()), ("Mean in the rectangle", size))
+        box = self.draw((254, 254), (-9, -9))  # beyond the image
+        self.assertEqual(box, Box(0, 0, 695, 695, 700, 700))
+        self.all_read()
+        np.testing.assert_allclose(self.curve(), self.by_hand("0390", box), rtol=1e-12)
+        preview.curve.clicked.emit(4)
+        self.assertEqual(preview.lbl_image.text(), "Image 5 of 9")
+        preview.btn_no_box.click()
+        self.assertEqual((preview.box, preview.curve.isVisible()), (None, False))
+
+    def test_new_images_and_other_scans(self) -> None:
+        self.write("0390", 3)
+        self.write("0391", 4, minutes=5)
+        self.write("0392", 2, minutes=10, side=300)
+        self.open()
+        self.choose("0391")
+        self.all_read()
+        box = self.draw((20, 20), (100, 60))
+        self.all_read()
+        self.write("0391", 7, first=4, minutes=5)
+        self.look()
+        self.until(lambda: len(self.curve()) == 7)
+        self.all_read()
+        np.testing.assert_allclose(self.curve(), self.by_hand("0391", box), rtol=1e-12)
+        self.choose("0390")  # the rectangle stays
+        self.all_read()
+        np.testing.assert_allclose(self.curve(), self.by_hand("0390", box), rtol=1e-12)
+        self.choose("0392")
+        self.all_read()
+        self.assertEqual((self.said(), self.scans.preview.curve.isVisible()), ("The rectangle is for 700 × 700 pixels.", False))
+        self.choose("0391")
+        self.all_read()
+        np.testing.assert_allclose(self.curve(), self.by_hand("0391", box), rtol=1e-12)
+
+    def test_what_cannot_be_read_is_a_gap(self) -> None:
+        paths = self.write("0390", 8)
+        paths[2].write_bytes(paths[2].read_bytes()[:-5000])
+        CloudDrive(self, paths[5])
+        self.open()
+        self.choose("0390")
+        self.all_read()
+        box = self.draw((20, 20), (100, 60))
+        self.all_read()
+        curve, expected = np.array(self.curve()), np.array(self.by_hand("0390", box))
+        self.assertEqual(list(np.flatnonzero(np.isnan(curve))), [2, 5])
+        known = np.isfinite(curve)
+        np.testing.assert_allclose(curve[known], expected[known], rtol=1e-12)
+        self.assertEqual(self.said(), "Mean in the rectangle, 6 of 8 images")
+
+    def test_the_points_come_one_after_the_other(self) -> None:
+        self.write("0390", 20)
+        self.open()
+        self.choose("0390")
+        self.all_read()
+        reader = Reader(self)
+        with patch.object(Previews, "LONG_S", 0.0):
+            box = self.draw((20, 20), (100, 60))
+            self.until(lambda: len(reader.read) == 1)
+            reader.let(2)
+            self.until(lambda: int(np.isfinite(self.curve()).sum()) == 2)
+            self.assertEqual(self.said(), "Mean in the rectangle, 2 of 20 images …")
+            alone = self.scans.preview.curve.alone
+            self.assertEqual(list(alone.xData), [at + 1 for at in range(20) if np.isfinite(self.curve()[at])])  # to be seen, too
+            # Another rectangle while an image is being read for the first.
+            box = self.draw((40, 40), (90, 90))
+            reader.let(100)
+            self.all_read()
+        np.testing.assert_allclose(self.curve(), self.by_hand("0390", box), rtol=1e-12)
+        self.assertEqual(reader.most_at_once, 1)
+
+    def test_a_long_scan_is_read_in_part_and_says_so(self) -> None:
+        self.write("0390", 60, side=600)
+        with patch.object(Previews, "MOST_BYTES", 0):  # room for 32
+            self.open()
+            self.choose("0390")
+            self.all_read()
+            box = self.draw((20, 20), (100, 60))
+            self.all_read()
+            curve = np.array(self.curve())
+            known = np.isfinite(curve)
+            self.assertLess(known.sum(), 40)
+            np.testing.assert_allclose(curve[known], np.array(self.by_hand("0390", box))[known], rtol=1e-12)
+            self.assertEqual(self.said(), f"Mean in the rectangle, {known.sum()} of 60 images")
+
+    def test_the_images_of_one_file(self) -> None:
+        path = self.root / "stack.tif"
+        layers = self.random.normal(100, 5, (6, 40, 30)).astype(np.float32)
+        layers[3, 5:30, 5:20] = np.nan
+        tifffile.imwrite(path, layers, photometric="minisblack")
+        self.open()
+        self.choose("stack.tif")
+        self.all_read()
+        box = self.draw((100, 60), (140, 120))
+        self.assertEqual((box.width, box.height), (30, 40))
+        self.all_read()
+        part = layers[:, box.top : box.bottom, box.left : box.right].astype(float)
+        expected = [np.nan if np.isnan(one).all() else np.nanmean(one) for one in part]
+        self.assertTrue(np.isnan(expected[3]))
+        np.testing.assert_allclose(self.curve(), expected, rtol=1e-12)
 
 
 class PreviewTests(ScanCase):
@@ -1371,12 +1740,15 @@ class PreviewTests(ScanCase):
         self.until(lambda: self.image() == "Image 3 of 3")  # of one that is running the newest
         write_scan(self.root / "b", "0391", 5, first=3, minutes=5)
         self.look()
-        self.until(lambda: self.image() == "Image 5 of 5")  # and it follows
+        self.until(lambda: self.image() == "Image 5 of 5 (running)")  # and it follows
         preview.slider.setValue(1)
         write_scan(self.root / "b", "0391", 6, first=5, minutes=5)
         self.look()
-        self.until(lambda: self.image() == "Image 2 of 6")  # not when it was moved away
+        self.until(lambda: self.image() == "Image 2 of 6 (running)")  # not when it was moved away
         self.assertEqual((preview.slider.maximum(), preview.slider.value()), (5, 1))
+        write_scan(self.root / "c", "0392", 1, minutes=9)
+        self.look()
+        self.until(lambda: self.image() == "Image 2 of 6")  # finished
 
     def test_a_file_that_is_not_whole_yet(self) -> None:
         """The newest one of a scan that may be running is just being written: the
@@ -1392,7 +1764,7 @@ class PreviewTests(ScanCase):
             self.assertEqual(self.image(), "Image 3 of 4 (reading 4 …)")
             self.assertIsNotNone(scans.preview.picture.values)
             newest.write_bytes(whole)
-            self.until(lambda: self.image() == "Image 4 of 4")
+            self.until(lambda: self.image() == "Image 4 of 4 (running)")
             self.assertIsNotNone(scans.preview.picture.values)
 
     def test_an_image_that_stays_damaged(self) -> None:
@@ -1590,6 +1962,33 @@ class ImportTests(ScanCase):
         patcher = patch.object(QMessageBox, "critical", lambda *args: self.boxes.append(args[2]))
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_scans_with_a_text_for_a_scan_id(self) -> None:
+        """Imported, filtered, sorted, given to a macro, as those with a number."""
+        (self.root / "b").mkdir()
+        for name in ("Co_scan2_1", "Co_scan2_2", "Co_scan10_1", "0012_1", "plain"):
+            write_dat(self.root / "b" / f"{name}.dat")
+        self.window._apply_preferences(Preferences(scan_lines=(ScanLine("text", "{name}_{number}"),)))
+        self.addCleanup(app_settings().remove, "application/preferences")
+        self.open(self.root / "b")
+        self.list.sortByColumn(SCAN_ID, Qt.SortOrder.AscendingOrder)
+        self.assertEqual(self.names(), ["plain.dat", "0012", "Co_scan2", "Co_scan10"])
+        self.type("Co_scan2", "good")
+        self.choose("0012", "Co_scan2")
+        self.scans.import_chosen()
+        self.assertEqual(sorted(self.items()), ["Co_scan2", "w0012"])
+        item = next(item for item in self.window.experiment.items() if item.name == "Co_scan2")
+        self.assertEqual((item.stack.n_images, item.metadata[USER_NOTE_METADATA_KEY]["text"]), (2, "good"))
+        self.until(lambda: "imported" in self.texts(STATE)["Co_scan2"])
+        self.scans.edit_filter.setText("scan2")
+        self.assertEqual(self.names(), ["Co_scan2"])
+        self.window.macro_file.path = self.root.parent / "macros.py"
+        self.window.macro_file.path.write_text("def count(files):\n    print(len(files), 'files')\n", "utf-8")
+        self.window.macro_file._seen = None
+        self.choose("Co_scan2")
+        with patch.object(self.window, "run_macro") as run:
+            self.window._run_macro_for_scans("count", self.list.chosen())
+        self.assertEqual([path.name for path in run.call_args.kwargs["given"]["files"]], ["Co_scan2_1.dat", "Co_scan2_2.dat"])
 
     def test_a_scan_as_one_stack(self) -> None:
         self.open()

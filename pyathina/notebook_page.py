@@ -537,10 +537,8 @@ def fit_pictures(
 
 
 # ------------------------------------------------------------------------- PDF
-def pdf_of(title: str, text: str, pictures: Mapping[str, bytes], about: str = "") -> bytes:
-    """The notebook on pages of A4, with their numbers. ``about`` stands at
-    their foot, after the title."""
-    buffer = QBuffer()
+def a4_writer(buffer: QBuffer, title: str) -> QPdfWriter:
+    """What writes pages of A4 into ``buffer``, in dots of :data:`PDF_DPI`."""
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     writer = QPdfWriter(buffer)
     writer.setCreator("athina")
@@ -548,6 +546,14 @@ def pdf_of(title: str, text: str, pictures: Mapping[str, bytes], about: str = ""
     writer.setResolution(PDF_DPI)
     writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
     writer.setPageMargins(QMarginsF(0.0, 0.0, 0.0, 0.0))
+    return writer
+
+
+def pdf_of(title: str, text: str, pictures: Mapping[str, bytes], about: str = "") -> bytes:
+    """The notebook on pages of A4, with their numbers. ``about`` stands at
+    their foot, after the title."""
+    buffer = QBuffer()
+    writer = a4_writer(buffer, title)
     dots = PDF_DPI / 25.4  # of the file, for a millimetre
     wide, high = 210.0 - 2 * MARGIN_MM, 297.0 - 2 * MARGIN_MM
     size = QSizeF(int(wide * dots), int(high * dots))
@@ -586,13 +592,14 @@ def pdf_of(title: str, text: str, pictures: Mapping[str, bytes], about: str = ""
             context.clip = here.adjusted(0.0, 1.0, 0.0, 0.0)
             document.documentLayout().draw(painter, context)
             painter.restore()
-            _foot(painter, font, f"{title}{f'  ·  {about}' if about else ''}", f"{page + 1} / {pages}", dots)
+            foot(painter, font, f"{title}{f'  ·  {about}' if about else ''}", f"{page + 1} / {pages}", dots)
     finally:
         painter.end()
     return with_whole_words(bytes(buffer.data()))
 
 
-def _foot(painter: QPainter, font: QFont, left: str, right: str, dots: float) -> None:
+def foot(painter: QPainter, font: QFont, left: str, right: str, dots: float) -> None:
+    """The line below a page. ``dots``: of the file, for a millimetre."""
     small = QFont(font)
     small.setPointSizeF(8.5)
     painter.setFont(small)

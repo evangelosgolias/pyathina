@@ -11,6 +11,7 @@ athina, leaves one that hangs behind.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import shutil
@@ -20,14 +21,16 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
+from typing import NamedTuple
 
 import cv2
 import h5py
 import numpy as np
+import pyqtgraph as pg
 import tifffile
 from PyQt6 import sip
 from PyQt6.QtCore import (
@@ -40,27 +43,44 @@ from PyQt6.QtCore import (
     QObject,
     QPersistentModelIndex,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
+    QSize,
     Qt,
     QTimer,
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QFontMetrics, QImage, QPainter
+from PyQt6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QPen,
+    QPolygonF,
+    QStandardItemModel,
+)
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
+    QComboBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSlider,
+    QStyle,
     QStyledItemDelegate,
+    QToolButton,
     QTreeView,
     QVBoxLayout,
     QWidget,
@@ -72,8 +92,11 @@ from pyathina.file_checks import is_foreign, without_quotes
 from pyathina.formatting import composed
 from pyathina.io import _h5_import_profile_data_path, choose_h5_dataset, load_stack_auto, with_files_read_along
 from pyathina.qt_signals import signals_blocked
+from pyathina.scan_patterns import MAXPEEM, Rules
 from pyathina.scans import (
+    NO,
     NOTES_NAME,
+    YES,
     Finder,
     Going,
     ImageFile,
@@ -86,6 +109,7 @@ from pyathina.scans import (
     clean,
     imported_files,
     letters_of,
+    natural,
     path_text,
     size_text,
     some_of,
@@ -95,14 +119,15 @@ from pyathina.scans import (
     without_letters,
 )
 from pyathina.settings import app_settings
-from pyathina.theme import set_button_role, set_label_role, tokens
+from pyathina.theme import apply_plot_theme, set_button_role, set_label_role, tokens
 from pyathina.ui_features import ElidedLabel, add_menu_entry
 
 LOGGER = logging.getLogger(__name__)
 
 FOLDER_KEY = "scan_list/folder"
 LOOK_KEY = "scan_list/look"
-COLUMNS_KEY = "scan_list/columns"
+COLUMNS_KEY = "scan_list/columns_with_star"
+COLUMNS_BEFORE_KEY = "scan_list/columns"  # as long as there was no star
 
 
 @dataclass
@@ -117,8 +142,18 @@ class ScanContext:
     sources: Callable[[], Iterable[Path]]  # the files the datasets came from; called in a thread
     profile: Callable[[], dict | None]  # the HDF5 import profile in use
     local_notes: LocalNotes
+    export: Callable[[str, str, list[Row], int], None]  # ("PDF" or "CSV", the folder, the rows, of how many)
     # (the folder, its notes, whether one was typed): for the experiment's copy
     notes_are: Callable[[str, list, bool, bool], None] = lambda *_what: None
+
+
+class Row(NamedTuple):
+    """A row of the list as it is exported."""
+
+    scan: Scan
+    state: str
+    note: str
+    marked: bool
 
 
 def _hand_over(owner: QObject, signal: str, *values) -> None:
@@ -332,6 +367,9 @@ class Small:
 
     images: list[np.ndarray]
     said: list[str]
+    shape: tuple[int, int] = (0, 0)  # rows and columns as they were measured
+    count: int = 1  # images in the file, more perhaps than there are here
+    means: list[float] = field(default_factory=list)  # in the rectangle, of each
 
     @property
     def nbytes(self) -> int:
@@ -341,6 +379,31 @@ class Small:
 SMALL_SIDE = 512  # pixels: 256 points on a Retina screen
 LARGEST_READ = 250_000_000  # bytes of one file, which is read whole; and of its values
 MOST_LAYERS = 300
+
+
+class Box(NamedTuple):
+    """A rectangle on an image, in its measured pixels, and the size of that
+    image: on one of another size it says nothing."""
+
+    left: int
+    top: int
+    right: int  # (the first one that is not in it)
+    bottom: int
+    width: int
+    height: int
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return self.height, self.width
+
+
+def mean_in(values: np.ndarray, box: Box) -> float:
+    """The mean of the measured pixels in the rectangle, without those that have
+    no value; NaN where there is none."""
+    part = values[box.top : box.bottom, box.left : box.right]
+    part = np.asarray(np.abs(part) if np.iscomplexobj(part) else part, dtype=np.float64)
+    there = part[np.isfinite(part)]
+    return float(there.mean()) if there.size else float("nan")
 
 
 def small_image(values: np.ndarray) -> np.ndarray:
@@ -471,8 +534,12 @@ def _copied(files: Sequence[Path]):
         yield os.path.join(beside, files[0].name)
 
 
-def read_small(path: str, profile: dict | None, layers_wanted: int = MOST_LAYERS) -> Small:
-    """A file as the preview shows it, read as an import reads it."""
+MIDDLE = 0  # in place of how many images are wanted: only the middle one
+
+
+def read_small(path: str, profile: dict | None, layers_wanted: int = MOST_LAYERS, box: Box | None = None) -> Small:
+    """A file as the preview shows it, read as an import reads it, with the means
+    in the rectangle if there is one."""
     files = with_files_read_along([path])
     if any(cloud_files.is_online_only(one) for one in files):
         raise NotShown("online only")  # (reading it would download it)
@@ -481,26 +548,32 @@ def read_small(path: str, profile: dict | None, layers_wanted: int = MOST_LAYERS
         raise NotShown(f"{format_size(size)} is too large for a preview")
     if _is_hdf5(path):
         with _copied(files) as here:
-            return _small(here, profile, layers_wanted)
-    return _small(path, profile, layers_wanted)
+            return _small(here, profile, layers_wanted, box)
+    return _small(path, profile, layers_wanted, box)
 
 
 def _is_hdf5(name: str) -> bool:
     return os.path.splitext(name)[1].casefold() in file_formats.HDF5_SUFFIXES
 
 
-def _small(path: str, profile: dict | None, layers_wanted: int) -> Small:
+def _small(path: str, profile: dict | None, layers_wanted: int, box: Box | None) -> Small:
     size = _bytes_of_values(path, profile)
     if size > LARGEST_READ:
         raise NotShown(f"{format_size(size)} is too large for a preview")
     stack = load_stack_auto(path, import_profile=profile)  # (which only HDF5 files need)
     layers = np.asarray(stack.data)
-    layers = layers.reshape(-1, *layers.shape[-2:])[:layers_wanted]
+    layers = layers.reshape(-1, *layers.shape[-2:])
     if not layers.size:
         raise NotShown("no image in it")
-    attrs = stack.data_array.attrs
-    pixels = f"{layers.shape[2]} × {layers.shape[1]} pixels"
-    return Small([small_image(layer) for layer in layers], [header_text(attrs, at) or pixels for at in range(len(layers))])
+    count, first = len(layers), len(layers) // 2 if layers_wanted == MIDDLE else 0
+    layers = layers[first : first + max(1, layers_wanted)]
+    attrs, shape = stack.data_array.attrs, layers.shape[1:]
+    pixels = f"{shape[1]} × {shape[0]} pixels"
+    return Small(
+        [small_image(layer) for layer in layers],
+        [header_text(attrs, at) or pixels for at in range(first, first + len(layers))],
+        shape, count, [mean_in(layer, box) for layer in layers] if box is not None and box.shape == shape else [],
+    )
 
 
 class Previews(QObject):
@@ -509,7 +582,10 @@ class Previews(QObject):
     Every eighth image comes first, then those near the slider; the one under
     it before all others once the slider rests. One thread reads where a file
     takes long, for several would only share the drive, and up to three where it
-    does not. The images of the last scans stay in memory, up to a limit."""
+    does not. The images of the last scans stay in memory, up to a limit.
+
+    With a rectangle (:meth:`set_box`) each file that is read gives the means in
+    it, too. Only small images are kept, so for another one all are read again."""
 
     came = pyqtSignal(object, int)  # (the scan's key, which image) from a thread
     still_waits = pyqtSignal()  # now and then, while images wait
@@ -530,6 +606,8 @@ class Previews(QObject):
         self._profile: dict | None = None
         self._kept: OrderedDict[Key, dict[ImageFile, Small]] = OrderedDict()  # the scan looked at last is last
         self._problems: dict[tuple[str, ImageFile], Exception] = {}
+        self._box: Box | None = None
+        self._means: dict[Key, dict[ImageFile, list[float]]] = {}  # in this one
         self._waiting: set[int] = set()
         self._reading: set[str] = set()
         self._at, self._moved = 0, 0.0
@@ -553,17 +631,56 @@ class Previews(QObject):
                 return
             if profile != self._read_with:  # it says which images of an HDF5 file are read
                 self._read_with = profile
-                for own in self._kept.values():
+                for own in (*self._kept.values(), *self._means.values()):
                     for file in [file for file in own if _is_hdf5(file.name)]:
                         del own[file]
             kept = self._kept.setdefault(self._key, {})
             self._kept.move_to_end(self._key)
-            for file in set(kept) - set(scan.files):
-                del kept[file]  # another one has its name by now
+            for own in (kept, self._means.get(self._key, {})):
+                for file in set(own) - set(scan.files):
+                    del own[file]  # another one has its name by now
             self._at, self._moved = at, 0.0
-            self._waiting = {at for at in self._in_memory() if self._files[at][1] not in kept}
+            self._waiting = self._lacking()
             self._hire()
         self._again.start(max(20, int(250 * self.STUCK_S)))
+
+    def set_box(self, box: Box | None) -> None:
+        """The means in this rectangle are wanted from now on, or none."""
+        with self._lock:
+            self._box, self._means = box, {}
+            if self._key is None:
+                return
+            self._waiting = self._lacking()
+            self._hire()
+        self._again.start(max(20, int(250 * self.STUCK_S)))
+
+    def means(self) -> np.ndarray:
+        """The mean of each image in the rectangle, NaN where it is not known."""
+        found = np.full(self.count(), np.nan)
+        own = self._means.get(self._key, {})
+        if len(self._files) == 1:
+            means = own.get(self._files[0][1], ())
+            found[: len(means)] = means
+            return found
+        for at, (_path, file) in enumerate(self._files):
+            if means := own.get(file):
+                found[at] = means[0]
+        return found
+
+    def waits(self) -> bool:
+        """Whether images are still to be read."""
+        with self._lock:
+            return bool(self._waiting or self._reading)
+
+    def all_images(self) -> int:
+        """How many there are, also those of a file that has too many."""
+        small = self._small(0) if len(self._files) == 1 else None
+        return small.count if small is not None else len(self._files)
+
+    def shape(self, at: int) -> tuple[int, int] | None:
+        """The rows and columns of an image as it was measured."""
+        small = self._small(0 if len(self._files) == 1 else at)
+        return small.shape if small is not None else None
 
     def leave_folder(self) -> None:
         """Another folder with data was chosen: readers that hang in this one are
@@ -597,8 +714,7 @@ class Previews(QObject):
         with self._lock:
             self._at, self._moved = at, monotonic()
             if len(self._files) > self._most():  # those around it went, or never were there
-                kept = self._kept.get(self._key, {})
-                self._waiting = {at for at in self._in_memory() if self._files[at][1] not in kept}
+                self._waiting = self._lacking()
                 self._again.start()
             self._hire()
 
@@ -674,6 +790,17 @@ class Previews(QObject):
         around = (most - len(coarse)) // 2 - 1
         return coarse | set(range(max(0, self._at - around), min(count, self._at + around + 1)))
 
+    def _lacking(self) -> set[int]:
+        """The images to read: those that are not in memory, and those without
+        their mean. (With the lock.)"""
+        kept, means = self._kept.get(self._key, {}), self._means.get(self._key, {})
+        shape = self._box.shape if self._box is not None else None
+
+        def lacks(file: ImageFile) -> bool:
+            return file not in kept or kept[file].shape == shape and file not in means
+
+        return {at for at in self._in_memory() if lacks(self._files[at][1])}
+
     def _take(self, me: threading.Thread) -> int | None:
         """The image to read next. (With the lock.)"""
         others = sum(monotonic() - since < self.STUCK_S for one, (since, _folder) in self._readers.items() if one is not me)
@@ -694,14 +821,14 @@ class Previews(QObject):
                     return
                 self._waiting.discard(at)
                 key, (path, file), profile = self._key, self._files[at], self._profile
-                layers = MOST_LAYERS if len(self._files) == 1 else 1
+                layers, box = MOST_LAYERS if len(self._files) == 1 else 1, self._box
                 self._reading.add(path)
                 begun = monotonic()
                 self._readers[me] = begun, os.path.dirname(path)
                 readers = len(self._readers)
             small, problem = None, None
             try:
-                small = read_small(path, profile, layers)
+                small = read_small(path, profile, layers, box)
             except Exception as exc:
                 LOGGER.info("No preview of %s: %s", path, exc)
                 problem = exc
@@ -715,8 +842,10 @@ class Previews(QObject):
                     self._took = took if self._took is None else (self._took + took) / 2
                     if key in self._kept and (profile == self._read_with or not _is_hdf5(path)):
                         self._kept[key][file] = small
+                        if box == self._box and small.means:
+                            self._means.setdefault(key, {})[file] = small.means
                         self._make_room()
-                if key == self._key:  # (new files may have joined meanwhile)
+                if key == self._key and box == self._box:  # (new files may have joined meanwhile)
                     self._waiting -= {one for one in self._waiting if self._files[one] == (path, file)}
                 self._hire()
             _hand_over(self, "came", key, at)
@@ -735,20 +864,48 @@ class Previews(QObject):
 
 
 class Picture(QWidget):
-    """An image of the preview, sharp on every screen, or a word in its place."""
+    """An image of the preview, sharp on every screen, or a word in its place.
+    A rectangle can be drawn on it with the mouse."""
 
     SIDE = 256  # points
+    LEAST = 120  # in a low window, beside the curve
+    SMALLEST_BOX = 3  # points: less is a click
+
+    drawn = pyqtSignal(object)  # Box
 
     def __init__(self) -> None:
         super().__init__()
-        self.setFixedSize(self.SIDE, self.SIDE)
+        self.setFixedWidth(self.SIDE)
+        self.setMinimumHeight(self.LEAST)
+        self.setMaximumHeight(self.SIDE)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.setAccessibleName("Image")
         self.values: np.ndarray | None = None
+        self.shape = (0, 0)  # of the image as it was measured
         self.text = ""
+        self.box: Box | None = None
+        self._from: QPointF | None = None  # where the mouse was pressed
+        self._to = QPointF()
 
-    def show_image(self, values: np.ndarray | None, text: str = "") -> None:
-        self.values, self.text = values, text
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        return QSize(self.SIDE, self.SIDE)
+
+    def show_image(self, values: np.ndarray | None, text: str = "", shape: tuple[int, int] = (0, 0)) -> None:
+        self.values, self.text, self.shape = values, text, shape
+        self.setCursor(Qt.CursorShape.CrossCursor if values is not None else Qt.CursorShape.ArrowCursor)
         self.update()
+
+    def set_box(self, box: Box | None) -> None:
+        self.box = box
+        self.update()
+
+    def _place(self) -> QRectF:
+        """Where the image is."""
+        height, width = self.values.shape
+        scale = min(self.width() / width, self.height() / height)
+        place = QRectF(0, 0, width * scale, height * scale)
+        place.moveCenter(QRectF(self.rect()).center())
+        return place
 
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
         painter = QPainter(self)
@@ -761,11 +918,97 @@ class Picture(QWidget):
         painter.fillRect(self.rect(), QColor("black"))
         height, width = self.values.shape
         image = QImage(self.values.data, width, height, width, QImage.Format.Format_Grayscale8)
-        scale = self.SIDE / max(height, width)
-        place = QRectF(0, 0, width * scale, height * scale)
-        place.moveCenter(QRectF(self.rect()).center())
+        place = self._place()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(place, image)
+        painter.setPen(QPen(QColor(CURVE_COLOR), 2))
+        if self._from is not None:
+            painter.drawRect(QRectF(self._from, self._to).normalized().intersected(place))
+        elif self.box is not None and self.box.shape == self.shape:
+            box, across, down = self.box, place.width() / self.box.width, place.height() / self.box.height
+            painter.drawRect(QRectF(
+                place.left() + box.left * across, place.top() + box.top * down,
+                (box.right - box.left) * across, (box.bottom - box.top) * down,
+            ))
+
+    # ......................................................... the rectangle
+    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if event.button() == Qt.MouseButton.LeftButton and self.values is not None:
+            self._from = self._to = event.position()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if self._from is not None:
+            self._to = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if self._from is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        begun, self._from = self._from, None
+        self.update()
+        box = self._box_between(begun, event.position()) if self.values is not None else None
+        if box is not None:
+            self.drawn.emit(box)
+
+    def _box_between(self, one: QPointF, other: QPointF) -> Box | None:
+        """The measured pixels that the rectangle touches."""
+        place = self._place()
+        inside = QRectF(one, other).normalized().intersected(place)
+        if min(inside.width(), inside.height()) < self.SMALLEST_BOX:
+            return None
+        height, width = self.shape
+        across, down = width / place.width(), height / place.height()
+        left, top = int((inside.left() - place.left()) * across), int((inside.top() - place.top()) * down)
+        right = min(width, max(left + 1, math.ceil((inside.right() - place.left()) * across)))
+        bottom = min(height, max(top + 1, math.ceil((inside.bottom() - place.top()) * down)))
+        return Box(min(left, width - 1), min(top, height - 1), right, bottom, width, height)
+
+
+CURVE_COLOR = "#FF9500"
+
+
+class Curve(pg.PlotWidget):
+    """The mean in the rectangle for each image of the scan."""
+
+    clicked = pyqtSignal(int)  # near this image, from 0
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setAccessibleName("Mean in the rectangle for each image")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the keyboard stays with the list
+        self.setFixedWidth(Picture.SIDE)
+        self.setMinimumHeight(90)
+        self.setMaximumHeight(150)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.setMouseEnabled(x=False, y=False)
+        self.setMenuEnabled(False)
+        self.hideButtons()
+        for side in ("left", "bottom"):
+            self.getAxis(side).enableAutoSIPrefix(False)
+        self.setLabel("bottom", "Image")
+        self.getPlotItem().layout.setContentsMargins(0, 8, 8, 0)  # (for the outermost numbers)
+        apply_plot_theme(self)
+        pen = pg.mkPen(CURVE_COLOR, width=1.5)
+        self.line = self.plot([], [], pen=pen, connect="finite")
+        # A value between two that are not known has no line to anywhere.
+        self.alone = self.plot([], [], pen=None, symbol="o", symbolSize=3, symbolPen=None, symbolBrush=CURVE_COLOR)
+        self.scene().sigMouseClicked.connect(self._clicked)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        return QSize(Picture.SIDE, 150)
+
+    def show_means(self, means: np.ndarray) -> None:
+        images, known = np.arange(1, len(means) + 1), np.isfinite(means)
+        beside = np.concatenate(([False], known, [False]))
+        alone = known & ~beside[:-2] & ~beside[2:]
+        self.line.setData(images, means)
+        self.alone.setData(images[alone], means[alone])
+        self.setXRange(1, max(2, len(means)), padding=0.03)
+
+    def _clicked(self, event) -> None:
+        box = self.getPlotItem().getViewBox()
+        if event.button() == Qt.MouseButton.LeftButton and box.sceneBoundingRect().contains(event.scenePos()):
+            self.clicked.emit(round(box.mapSceneToView(event.scenePos()).x()) - 1)
 
 
 class Preview(QWidget):
@@ -784,6 +1027,11 @@ class Preview(QWidget):
         self._read_with: dict | None = None  # the HDF5 import profile
         self.previews = Previews(self)
         self.previews.came.connect(self._came)
+        self.box: Box | None = None
+        self._curve_timer = QTimer(self)  # not anew for each image that comes
+        self._curve_timer.setSingleShot(True)
+        self._curve_timer.setInterval(100)
+        self._curve_timer.timeout.connect(self._show_curve)
         self.previews.still_waits.connect(self._show)
         self._half_seen: tuple[Key, ImageFile] | None = None  # the image that is read again
         self._times = 0
@@ -799,10 +1047,28 @@ class Preview(QWidget):
         self.slider.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.lbl_image, self.lbl_header = ElidedLabel(), ElidedLabel()
         set_label_role(self.lbl_header, "hint")
-        for widget in (self.picture, self.slider, self.lbl_image, self.lbl_header):
+        self.curve = Curve()
+        self.lbl_curve = ElidedLabel()
+        set_label_role(self.lbl_curve, "hint")
+        self.btn_no_box = QToolButton()
+        self.btn_no_box.setText("✕")
+        self.btn_no_box.setAutoRaise(True)
+        self.btn_no_box.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.btn_no_box.setAccessibleName("Remove the rectangle")
+        self.btn_no_box.setToolTip("Remove the rectangle")
+        self.btn_no_box.setFixedHeight(self.lbl_curve.sizeHint().height())
+        for widget in (self.picture, self.slider, self.lbl_image, self.lbl_header, self.curve):
             layout.addWidget(widget)
+        below = QHBoxLayout()
+        below.addWidget(self.lbl_curve, 1)
+        below.addWidget(self.btn_no_box)
+        layout.addLayout(below)
         layout.addStretch()
         self.setFixedWidth(Picture.SIDE)
+        self.setMinimumHeight(self.minimumSizeHint().height())  # with the curve: the window does not grow for it
+        self.picture.drawn.connect(self.set_box)
+        self.curve.clicked.connect(self.slider.setValue)
+        self.btn_no_box.clicked.connect(lambda: self.set_box(None))
         self.slider.valueChanged.connect(self._moved)
         self._show()
 
@@ -810,7 +1076,9 @@ class Preview(QWidget):
         """Show this scan; the same one again with the files it has by now."""
         same = scan is not None and self.scan is not None and scan.key == self.scan.key
         if same and scan.files == self.scan.files and self._read_with == self._profile() and not self._waits():
-            self.scan = scan
+            is_as_before, self.scan = scan.finished is self.scan.finished, scan
+            if not is_as_before:
+                self._show()
             return
         self.scan = scan
         count = len(scan.files) if scan is not None else 0
@@ -827,6 +1095,13 @@ class Preview(QWidget):
         if count == 1 and self.previews.count() > 1:
             self._set_slider(self.previews.count(), self._place(self.previews.count(), at))  # the layers of a stack that is known
         self._show()
+
+    def set_box(self, box: Box | None) -> None:
+        """The curve is of the pixels in this rectangle; None: there is none."""
+        self.box = box
+        self.picture.set_box(box)
+        self.previews.set_box(box)
+        self._show_curve()
 
     def _place(self, count: int, default: int = 0) -> int:
         """Where the slider was left for this scan. At the end of a scan that is
@@ -894,8 +1169,43 @@ class Preview(QWidget):
         now = self.slider.value()
         if self.shown is None or at == now or abs(at - now) < abs(self.shown - now):
             self._show()
+        if self.box is not None and not self._curve_timer.isActive():
+            self._curve_timer.start()
+
+    def _show_curve(self) -> None:
+        """The curve as far as the images have been read. Where one is not, or
+        cannot be, there is a gap."""
+        if self.scan is not None and not self._reads:
+            return  # it stays while an import reads
+        shape = self.previews.shape(self.shown) if self.shown is not None else None
+        fits = self.box is not None and self.scan is not None and shape in (None, self.box.shape)
+        self.curve.setVisible(fits)
+        self.btn_no_box.setVisible(self.box is not None and self.scan is not None)
+        about = ""
+        if self.box is None:
+            said = "Draw a rectangle to see its spectrum." if self.picture.values is not None else ""
+        elif not fits:
+            said = f"The rectangle is for {self.box.width} × {self.box.height} pixels." if self.scan is not None else ""
+        else:
+            means = self.previews.means()
+            self.curve.show_means(means)
+            known, count = int(np.isfinite(means).sum()), self.previews.all_images()
+            said = "Mean in the rectangle"
+            if known < count:
+                said += f", {known} of {count} images" + (" …" if self.previews.waits() else "")
+            box = self.box
+            about = (
+                f"\nThe mean of the {box.right - box.left} × {box.bottom - box.top} measured pixels from x = {box.left}, "
+                f"y = {box.top}. A gap: not read, or it cannot be read. Click on the curve to see that image."
+            )
+        self.lbl_curve.setText(said)
+        self.lbl_curve.setToolTip(said + about)
 
     def _show(self) -> None:
+        self._show_image()
+        self._show_curve()
+
+    def _show_image(self) -> None:
         if self.scan is None:
             self.picture.show_image(None, "Choose a scan to see its images.")
             self.lbl_image.setText("")
@@ -912,8 +1222,9 @@ class Preview(QWidget):
         self.shown = nearest if found is not None else None
         if found is not None:
             image, said = found
-            self.picture.show_image(image)
-            waiting = "" if nearest == now else f" (reading {now + 1} …)"
+            self.picture.show_image(image, shape=self.previews.shape(nearest))
+            running = " (running)" if self.scan.is_scan and self.scan.finished is False else ""
+            waiting = running if nearest == now else f" (reading {now + 1} …)"
             self.lbl_image.setText(f"Image {nearest + 1} of {count}{waiting}")
             self._say_header(said)
         elif problem is not None:
@@ -932,14 +1243,12 @@ class Preview(QWidget):
 
 
 # -------------------------------------------------------------- the list
-SCAN_ID, STARTED, PATH, FILES, SIZE, STATE, NOTES = range(7)
-TITLES = ("ScanID", "Started", "Path", "Files", "Size", "State", "Notes")
+SCAN_ID, STARTED, PATH, FILES, SIZE, STATE, NOTES, MARK = range(8)
+TITLES = ("ScanID", "Started", "Path", "Files", "Size", "State", "Notes", "★")  # (the star is shown first)
+SHOW = ("All scans", "With notes", "Marked")
+ALL, WITH_NOTES, ONLY_MARKED = range(3)
+MARK_KEY = "Ctrl+E"
 _DISPLAY, _EDIT = Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole
-
-
-def _natural(text: str) -> list:
-    """#2 comes before #10."""
-    return [(0, int(part), "") if part.isdecimal() else (1, 0, part) for part in re.split(r"(\d+)", text.casefold())]
 
 
 class ScanModel(QAbstractTableModel):
@@ -949,27 +1258,48 @@ class ScanModel(QAbstractTableModel):
 
     typed = pyqtSignal(object, str, str)  # (scan, note, the note before)
     typing = pyqtSignal(object, str, str)  # the same, in the middle of it
+    marked = pyqtSignal(object, bool)  # ([(scan, what the mark was: "yes", "no" or "", its note)], on)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.scans: list[Scan] = []
         self.rows: list[Scan] = []
         self.notes: dict[Key, str] = {}
+        self.marks: dict[Key, str] = {}  # "yes", or "no" where one was taken away
         self.imported: dict[Key, int] = {}
         self.held: Key | None = None  # a note is being typed there: the row stays
         self._opened = ""  # what the note said then
         self._words: list[str] = []
+        self._show = ALL
         self._by, self._descending = STARTED, True
 
     # ................................................... what is in the list
-    def show(self, scans: Sequence[Scan], notes: dict[Key, str]) -> None:
-        self.scans, self.notes = list(scans), dict(notes)
+    def show(self, scans: Sequence[Scan], notes: dict[Key, str], marks: dict[Key, str]) -> None:
+        self.scans, self.notes, self.marks = list(scans), dict(notes), dict(marks)
         self._arrange()
 
-    def set_notes(self, notes: dict[Key, str]) -> None:
-        if notes != self.notes:
-            self.notes = dict(notes)
+    def set_notes(self, notes: dict[Key, str], marks: dict[Key, str]) -> None:
+        if (notes, marks) != (self.notes, self.marks):
+            self.notes, self.marks = dict(notes), dict(marks)
             self._arrange()
+
+    def is_marked(self, scan: Scan) -> bool:
+        return self.marks.get(scan.key) == YES
+
+    def mark(self, scans: Iterable[Scan], on: bool) -> None:
+        """Set or clear the star of these."""
+        changed = [
+            (scan, self.marks.get(scan.key, ""), self.notes.get(scan.key, "")) for scan in scans
+            if self.is_marked(scan) != on
+        ]
+        self.marks.update({scan.key: YES if on else NO for scan, _mark, _note in changed})
+        self.marked.emit(changed, on)
+        self._arrange()
+
+    def set_show(self, which: int) -> None:
+        """All scans, or only those with a note or a star."""
+        self._show = which
+        self._arrange()
 
     def set_imported(self, imported: dict[Key, int]) -> None:
         if imported != self.imported:
@@ -996,10 +1326,10 @@ class ScanModel(QAbstractTableModel):
             self.typing.emit(scan, clean(text), self._opened)
 
     def _arrange(self) -> None:
-        rows = [scan for scan in self.scans if self._fits(scan)] if self._words else list(self.scans)
+        rows = [scan for scan in self.scans if self._fits(scan)] if self._words or self._show else list(self.scans)
         if self.held is not None and all(scan.key != self.held for scan in rows):
             rows += [scan for scan in self.rows if scan.key == self.held]
-        rows.sort(key=lambda scan: (scan.started, scan.key[2] or 0, scan.path), reverse=True)
+        rows.sort(key=lambda scan: (scan.started, scan.rank, scan.path), reverse=True)
         if self._by != STARTED:
             rows.sort(key=self._sort_key, reverse=self._descending)
         elif not self._descending:
@@ -1022,16 +1352,22 @@ class ScanModel(QAbstractTableModel):
 
     def _sort_key(self, scan: Scan):
         if self._by == SCAN_ID:
-            return -1 if scan.key[2] is None else scan.key[2]
+            return scan.is_scan, scan.rank
         if self._by == PATH:
-            return _natural(path_text(scan))
+            return natural(path_text(scan))
         if self._by == FILES:
             return len(scan.files)
         if self._by == SIZE:
             return scan.size
+        if self._by == MARK:
+            return not self.is_marked(scan)  # (the first click brings them to the top)
         return self.text(scan, self._by).casefold()
 
     def _fits(self, scan: Scan) -> bool:
+        if self._show == WITH_NOTES and not self.notes.get(scan.key):
+            return False
+        if self._show == ONLY_MARKED and not self.is_marked(scan):
+            return False
         texts = composed("\n".join(self.text(scan, column) for column in range(len(TITLES)))).casefold()
         return all(word in texts for word in self._words)
 
@@ -1048,6 +1384,8 @@ class ScanModel(QAbstractTableModel):
             return size_text(scan.size)
         if column == STATE:
             return state_text(scan, self.imported.get(scan.key, 0))
+        if column == MARK:
+            return ""  # (the star is drawn)
         return " ".join(self.notes.get(scan.key, "").split())  # (Excel's line breaks)
 
     def row_of(self, key: Key | None) -> int:
@@ -1083,16 +1421,27 @@ class ScanModel(QAbstractTableModel):
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         if role == Qt.ItemDataRole.ForegroundRole and column == STATE and scan.is_scan:
             return QColor(tokens().success if scan.finished else tokens().warning)
+        if role == Qt.ItemDataRole.BackgroundRole and self.is_marked(scan):
+            return QColor(tokens().row_marked)
+        if role == Qt.ItemDataRole.ForegroundRole and self.is_marked(scan):
+            return QColor(tokens().text)
+        if role == Qt.ItemDataRole.AccessibleTextRole and column == MARK:
+            return "marked" if self.is_marked(scan) else "not marked"
         if role == Qt.ItemDataRole.ToolTipRole:
             return self._tooltip(scan, column) or None
         return None
 
     def _tooltip(self, scan: Scan, column: int) -> str:
+        if column == MARK:
+            keys = QKeySequence(MARK_KEY).toString(QKeySequence.SequenceFormat.NativeText)
+            return f"Click to {'take the mark away' if self.is_marked(scan) else 'mark it'} ({keys}: all selected rows)"
         if column in (SCAN_ID, STARTED):
             last = scan.files[-1].said
-            until = f" to {last.taken:%H:%M:%S}" if last is not None and last.taken > scan.started else ""
-            session = f"\nSession {scan.session}" if scan.is_scan else ""
-            return f"{scan.started:%Y-%m-%d %H:%M:%S}{until}{session}"
+            taken = last.taken if last is not None else None
+            until = f" to {taken:%H:%M:%S}" if taken is not None and taken > scan.started else ""
+            session = f"\nSession {scan.session}" if scan.session else ""
+            which = f"{scan.scan_id}\n" if scan.is_text else ""  # (it can be longer than its column)
+            return f"{which}{scan.started:%Y-%m-%d %H:%M:%S}{until}{session}"
         if column == PATH:
             return scan.folder if scan.is_scan else scan.paths[0]
         if column == FILES:
@@ -1132,6 +1481,18 @@ class ScanModel(QAbstractTableModel):
         return True
 
 
+def star(place: QRectF) -> QPolygonF:
+    """A star in the middle of ``place``. (Not every font has one.)"""
+    outer, middle = min(place.width(), place.height()) / 2, place.center()
+    return QPolygonF([
+        QPointF(
+            middle.x() + outer * (0.42 if point % 2 else 1) * math.sin(point * math.pi / 5),
+            middle.y() - outer * (0.42 if point % 2 else 1) * math.cos(point * math.pi / 5),
+        )
+        for point in range(10)
+    ])
+
+
 class _Cells(QStyledItemDelegate):
     """How the cells are drawn, and the field a note is typed in."""
 
@@ -1151,6 +1512,27 @@ class _Cells(QStyledItemDelegate):
         super().initStyleOption(option, index)
         if index.column() == PATH:  # both its ends tell something
             option.textElideMode = Qt.TextElideMode.ElideMiddle
+
+    def paint(self, painter, option, index) -> None:
+        super().paint(painter, option, index)
+        if index.column() != MARK:
+            return
+        model, side = self.view.model(), min(15, option.rect.height() - 4)
+        place = QRectF(0, 0, side, side)
+        place.moveCenter(QRectF(option.rect).center())
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        groups = QPalette.ColorGroup
+        group = groups.Active if option.state & QStyle.StateFlag.State_Active else groups.Inactive
+        on_selected = option.palette.color(group, QPalette.ColorRole.HighlightedText)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if model.is_marked(model.rows[index.row()]):
+            painter.setPen(QPen(on_selected, 1) if selected else Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(tokens().star))
+        else:
+            painter.setPen(QPen(on_selected if selected else QColor(tokens().muted), 1))
+        painter.drawPolygon(star(place))
+        painter.restore()
 
     def createEditor(self, parent, _option, index) -> QWidget:  # noqa: N802 (Qt API)
         self.editor = QLineEdit(parent)
@@ -1224,11 +1606,18 @@ class ScanList(QTreeView):
         header = self.header()
         header.setSectionsMovable(False)
         header.setStretchLastSection(True)
+        header.moveSection(header.visualIndex(MARK), 0)
+        self.fix_star_column()
         metrics = QFontMetrics(self.font())
         for column, sample in enumerate(("ScanID___", "28 May 2026 23:28", "#0 XAS LH Fe L-edge 700 730 0.2 1/raw_", "Files___", "1.06 GB___", "finished, partly imported")):
             self.setColumnWidth(column, metrics.horizontalAdvance(sample) + 8)
         self.sort_newest_first()
         self.setSortingEnabled(True)
+
+    def fix_star_column(self) -> None:
+        self.header().setMinimumSectionSize(24)
+        self.header().setSectionResizeMode(MARK, QHeaderView.ResizeMode.Fixed)
+        self.setColumnWidth(MARK, 30)
 
     def sort_newest_first(self) -> None:
         self.header().setSortIndicator(STARTED, Qt.SortOrder.DescendingOrder)
@@ -1238,11 +1627,12 @@ class ScanList(QTreeView):
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().paintEvent(event)
-        if self.empty_text and not self.model().rows:
+        text = "None of the scans is like this: see Show and Filter above." if self.model().scans else self.empty_text
+        if text and not self.model().rows:
             painter = QPainter(self.viewport())
             painter.setPen(QColor(tokens().muted))
             inside = self.viewport().rect().adjusted(20, 20, -20, -20)
-            painter.drawText(inside, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.empty_text)
+            painter.drawText(inside, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, text)
 
     def set_empty_text(self, text: str) -> None:
         self.empty_text = text
@@ -1253,7 +1643,7 @@ class ScanList(QTreeView):
         """The selected scans, the oldest first."""
         rows = self.model().rows
         found = [rows[index.row()] for index in self.selectionModel().selectedRows()]
-        return sorted(found, key=lambda scan: (scan.started, scan.key[2] or 0))
+        return sorted(found, key=lambda scan: (scan.started, scan.rank))
 
     def current(self) -> Scan | None:
         """The one whose images are shown: chosen last of those."""
@@ -1262,6 +1652,34 @@ class ScanList(QTreeView):
             return None
         row = index.row() if self.selectionModel().isRowSelected(index.row(), QModelIndex()) else rows[0].row()
         return self.model().rows[row]
+
+    # ................................................................ marks
+    def mark_chosen(self) -> None:
+        """The key: a star on all selected rows, or on none if all have one."""
+        model, chosen = self.model(), self.chosen()
+        if chosen:
+            with self.staying():
+                model.mark(chosen, not all(model.is_marked(scan) for scan in chosen))
+
+    def _is_star_clicked(self, event) -> bool:
+        """A click on a star is for that one alone. The selection stays."""
+        index = self.indexAt(event.position().toPoint())
+        plain = event.button() == Qt.MouseButton.LeftButton and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        if not (plain and index.isValid() and index.column() == MARK):
+            return False
+        scan = self.model().rows[index.row()]
+        self.take_typed()
+        with self.staying():
+            self.model().mark([scan], not self.model().is_marked(scan))
+        return True
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if not self._is_star_clicked(event):
+            super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if not self._is_star_clicked(event):
+            super().mouseDoubleClickEvent(event)
 
     # ................................................................ notes
     def is_typing(self) -> bool:
@@ -1301,6 +1719,9 @@ class ScanList(QTreeView):
         return opened
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if QKeySequence(event.keyCombination()) == QKeySequence(MARK_KEY):
+            self.mark_chosen()
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F2) and not self.is_typing():
             self.edit_note()
             return
@@ -1358,9 +1779,10 @@ class ScanWindow(QMainWindow):
 
     TOLD_MS = 20_000  # what was done stays to be read for so long
 
-    def __init__(self, context: ScanContext, look_seconds: int, parent=None) -> None:
+    def __init__(self, context: ScanContext, look_seconds: int, parent=None, *, rules: Rules = MAXPEEM) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.context, self.settings = context, app_settings()
+        self.rules = rules  # which files are a scan
         self.folder = ""
         self.notes: Notes | None = None
         self.setWindowTitle("Scan List")
@@ -1381,10 +1803,15 @@ class ScanWindow(QMainWindow):
         self.edit_filter.setAccessibleName("Filter")
         self.edit_filter.setToolTip("Rows with all these words, in whatever columns")
         self.edit_filter.setClearButtonEnabled(True)
-        self.edit_filter.setFixedWidth(130)
+        self.edit_filter.setMinimumWidth(70)
+        self.edit_filter.setMaximumWidth(130)
+        self.cmb_show = QComboBox()
+        self.cmb_show.addItems(SHOW)
+        self.cmb_show.setAccessibleName("Show")
+        self.cmb_show.setToolTip("All scans, only those with a note, or only those with a star")
         top.addWidget(QLabel("Folder"))
         top.addWidget(self.edit_folder, 1)
-        for widget in (self.btn_choose, self.btn_refresh, self.chk_look, self.edit_filter):
+        for widget in (self.btn_choose, self.btn_refresh, self.chk_look, QLabel("Show"), self.cmb_show, self.edit_filter):
             top.addWidget(widget)
         layout.addLayout(top)
 
@@ -1399,18 +1826,23 @@ class ScanWindow(QMainWindow):
         bottom = QHBoxLayout()
         self.btn_macro = QPushButton("Run Macro ▾")
         self.btn_macro.setToolTip("Give the files of the scan to one of your macros")
+        self.btn_export = QPushButton("Export ▾")
+        self.btn_export.setToolTip("The rows that are shown, as a summary to print or as a table")
         self.lbl_state = ElidedLabel()
         self.btn_import = QPushButton()
         set_button_role(self.btn_import, "primary", padding="3px 14px")
         self.btn_import.setToolTip("One dataset in the current data folder, its images in the order of time")
         bottom.addWidget(self.btn_macro)
+        bottom.addWidget(self.btn_export)
         bottom.addSpacing(6)
         bottom.addWidget(self.lbl_state, 1)
         bottom.addWidget(self.btn_import)
         layout.addLayout(bottom)
         self.setCentralWidget(central)
         # With a button in focus the next letters would be commands of athina.
-        for button in (self.btn_choose, self.btn_refresh, self.btn_macro, self.btn_import, self.chk_look):
+        for button in (
+            self.btn_choose, self.btn_refresh, self.btn_macro, self.btn_export, self.btn_import, self.chk_look, self.cmb_show,
+        ):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self._fix_widths()
 
@@ -1449,13 +1881,16 @@ class ScanWindow(QMainWindow):
         self.edit_folder.editingFinished.connect(self._folder_left)
         self.chk_look.toggled.connect(self._look_toggled)
         self.edit_filter.textChanged.connect(self._filter)
+        self.cmb_show.currentIndexChanged.connect(self._show_only)
         self.list.selectionModel().selectionChanged.connect(lambda *_: self._selection_changed())
         self.list.selectionModel().currentChanged.connect(lambda *_: self._selection_changed())
         self.list.doubleClicked.connect(self._double_clicked)
         self.list.ended_typing.connect(lambda: self.notes is not None and self.notes.typing_ended())
         self.model.typed.connect(self._note_typed)
         self.model.typing.connect(lambda scan, text, before: self.notes.being_typed(scan, text, before))
+        self.model.marked.connect(self._scans_marked)
         self.btn_import.clicked.connect(self.import_chosen)
+        self.btn_export.clicked.connect(self._show_export_menu)
         self.btn_macro.clicked.connect(self._show_macros_menu)
         self.set_folder(str(self.settings.value(FOLDER_KEY, "") or ""), look=False)
         self._selection_changed()
@@ -1515,12 +1950,26 @@ class ScanWindow(QMainWindow):
         # Excel wants a semicolon where the comma is the decimal sign.
         delimiter = ";" if QLocale.system().decimalPoint() == "," else ","
         letters = letters_of(QLocale.system().name())
-        self.notes = Notes(folder, self.context.local_notes, delimiter=delimiter, letters=letters) if folder else None
-        self.model.show([], {})
+        local = self.context.local_notes
+        self.notes = Notes(folder, local, self.rules, delimiter=delimiter, letters=letters) if folder else None
+        self.model.show([], {}, {})
         self._selection_changed()
         self.list.set_empty_text("Looking…" if folder else "Choose the folder with your data.")
-        self.looker.set_folder(Finder(folder) if folder else None, self.notes)
+        self.looker.set_folder(Finder(folder, self.rules) if folder else None, self.notes)
         if not look or not self.isVisible():
+            self.looker.stop()
+
+    def set_rules(self, rules: Rules) -> None:
+        """Preferences > Scan List > File names of a scan. The list stays until
+        the look with the new ones has ended; so does a note that is being typed."""
+        if rules == self.rules:
+            return
+        self.rules = rules
+        if self.notes is None:
+            return
+        self.notes.rules = self.notes.marks.rules = rules
+        self.looker.set_folder(Finder(self.folder, rules, before=self.looker.finder), self.notes)
+        if not self.isVisible():
             self.looker.stop()
 
     def refresh(self) -> None:
@@ -1534,9 +1983,9 @@ class ScanWindow(QMainWindow):
 
     # ........................................................... the looks
     def set_look_seconds(self, seconds: int) -> None:
-        """Preferences > Workspace > Look for new scans every."""
+        """Preferences > Scan List > Look for new scans every."""
         self.chk_look.setText(f"Look every {seconds} s")
-        self.chk_look.setToolTip("While this window is open. The time is in Preferences > Workspace.")
+        self.chk_look.setToolTip("While this window is open. The time is in Preferences > Scan List.")
         self.looker.set_seconds(seconds)
 
     def _look_toggled(self, on: bool) -> None:
@@ -1565,7 +2014,8 @@ class ScanWindow(QMainWindow):
             self.tell(f"{'A folder' if count == 1 else f'{count} folders'} could not be read. (Point at Refresh to see which.)")
         self._elsewhere = look.other_notes
         self._of_nothing = [] if look.unreadable else self.notes.of_nothing(*self._started(look.scans))
-        back, self.notes.put_back = self.notes.put_back, []
+        back, self.notes.put_back = self.notes.put_back + self.notes.marks.put_back, []
+        self.notes.marks.put_back, self.notes.marks.gone = [], []
         if any(without_letters(note.before, note.text) for note in back):
             self.tell(f"{NOTES_NAME} was saved without some letters, and yours are put back. From Excel, save it as “CSV UTF-8”.")
         elif back:
@@ -1579,13 +2029,13 @@ class ScanWindow(QMainWindow):
             )
         if self.notes.unreadable:
             self._trouble_notes = f"{NOTES_NAME} cannot be read: {self.notes.unreadable}."
-        elif not self.notes.waiting:
+        elif not self.notes.waits():
             self._trouble_notes = ""
         self._refresh_state()
         if not self.notes.unreadable:
             self.tell_notes()
         self._marker.ask("marks")
-        if self.notes.waiting:  # perhaps they can be written by now
+        if self.notes.waits():  # perhaps they can be written by now
             self._writer.ask(self.notes)
 
     @staticmethod
@@ -1594,10 +2044,17 @@ class ScanWindow(QMainWindow):
         by_key = {scan.key: scan for scan in scans}
         return list(by_key), lambda key: started_of(by_key[key])
 
+    def _texts(self, scans: Iterable[Scan]) -> tuple[dict[Key, str], dict[Key, str]]:
+        """The notes and the marks on these."""
+        which = self._started(scans)
+        return self.notes.texts(*which), self.notes.marks.texts(*which)
+
     def _show_look(self, look: Look) -> None:
+        self.notes.set_series(look.scans)
         with self.list.staying():
-            self.model.show(look.scans, self.notes.texts(*self._started(look.scans)))
+            self.model.show(look.scans, *self._texts(look.scans))
         self._selection_changed()
+        self._refresh_state()
 
     def _look_failed(self, why: str) -> None:
         """The list stays as it was, and looking goes on."""
@@ -1647,6 +2104,12 @@ class ScanWindow(QMainWindow):
     def _filter(self, text: str) -> None:
         self.model.set_filter(text)
         self._selection_changed()
+        self._refresh_state()
+
+    def _show_only(self, which: int) -> None:
+        self.model.set_show(which)
+        self._selection_changed()
+        self._refresh_state()
 
     def _selection_changed(self) -> None:
         chosen = self.list.chosen()
@@ -1658,6 +2121,7 @@ class ScanWindow(QMainWindow):
             self.btn_import.setText("Import as Stack" if scans or not chosen else "Import Image")
         self.btn_import.setEnabled(bool(chosen))
         self.btn_macro.setEnabled(bool(chosen))
+        self.btn_export.setEnabled(bool(self.model.rows))
         if self.looker.finder is not None:
             self.looker.finder.watched = tuple(scan.paths[0] for scan in chosen if not scan.is_scan)
         self.preview.choose(self.list.current())
@@ -1692,7 +2156,38 @@ class ScanWindow(QMainWindow):
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.btn_macro.mapToGlobal(QPoint(0, self.btn_macro.height())))
 
+    # .............................................................. export
+    def _export_menu(self) -> QMenu:
+        """For the rows that are shown, or for the selected ones where there are
+        several."""
+        menu, chosen = QMenu(self), {scan.key for scan in self.list.chosen()}
+        rows = [scan for scan in self.model.rows if len(chosen) < 2 or scan.key in chosen]
+        what = f" of {len(rows)} Selected Rows" if len(chosen) > 1 else ""
+        for kind, text in (("PDF", f"PDF{what}…"), ("CSV", f"Table{what} (CSV)…")):
+            add_menu_entry(menu, text).triggered.connect(lambda _on=False, kind=kind: self._export(kind, rows))
+        return menu
+
+    def _export(self, kind: str, scans: list[Scan]) -> None:
+        model = self.model
+        rows = [
+            Row(scan, model.text(scan, STATE), model.notes.get(scan.key, ""), model.is_marked(scan)) for scan in scans
+        ]
+        self.context.export(kind, self.folder, rows, len(model.scans))
+
+    def _show_export_menu(self) -> None:
+        self.list.take_typed()
+        menu = self._export_menu()
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.btn_export.mapToGlobal(QPoint(0, self.btn_export.height())))
+
     # ............................................................... notes
+    def _scans_marked(self, scans: list[tuple[Scan, str, str]], on: bool) -> None:
+        self.notes.mark(scans, on)
+        self.tell_notes(typed=True, emptied=not on)
+        self._say_of_notes()
+        self._selection_changed()
+        self._writer.ask(self.notes)
+
     def _note_typed(self, scan: Scan, text: str, before: str) -> None:
         self.notes.type(scan, text, before)
         self.tell_notes(typed=True, emptied=bool(before) and not text)
@@ -1701,14 +2196,14 @@ class ScanWindow(QMainWindow):
 
     def _notes_written(self, notes: Notes, _done: bool | None) -> None:
         if notes is not self.notes:  # of the folder before
-            if notes.waiting and notes.problem:
-                self.tell(f"The notes on {Path(notes.folder).name or notes.folder} stay on this computer: {notes.problem}.")
+            if notes.trouble():
+                self.tell(f"The notes on {Path(notes.folder).name or notes.folder} stay on this computer: {notes.trouble()}.")
             return
         both, notes.kept_both = notes.kept_both, []
         if both:
             self.tell(f"Somebody else has changed this note, too, and both texts are kept: {both[0].text}")
         with self.list.staying():
-            self.model.set_notes(notes.texts(*self._started(self.model.scans)))
+            self.model.set_notes(*self._texts(self.model.scans))
         self.tell_notes()
         self._say_of_notes()
 
@@ -1719,11 +2214,11 @@ class ScanWindow(QMainWindow):
 
     def _say_of_notes(self) -> None:
         """Where the notes are when they are not in the folder."""
-        notes, trouble = self.notes, ""
-        if notes.nowhere and notes.problem:
-            trouble = f"A note is not saved: {notes.problem}, and it cannot be kept on this computer. Leave this window open."
-        elif notes.waiting and notes.problem:
-            trouble = f"The notes stay on this computer: {notes.problem}."
+        trouble = why = self.notes.trouble()
+        if why and self.notes.is_nowhere():
+            trouble = f"A note is not saved: {why}, and it cannot be kept on this computer. Leave this window open."
+        elif why:
+            trouble = f"The notes stay on this computer: {why}."
         if trouble and not self._trouble_notes:
             self.tell("")
         self._trouble_notes = trouble
@@ -1740,8 +2235,8 @@ class ScanWindow(QMainWindow):
             # Nothing else has it: this is the one time to wait for the drive.
             self._writer.ask(self.notes)
             self._writer.running[self.notes].join(3.0)
-            return not self.notes.nowhere or self._leave_unsaved(elsewhere)
-        if self.notes.waiting and self.notes not in self._writer.running:
+            return not self.notes.is_nowhere() or self._leave_unsaved(elsewhere)
+        if self.notes.waits() and self.notes not in self._writer.running:
             self._writer.ask(self.notes)
         if quitting and self.notes in self._writer.running and not self._trouble_drive:
             # It is safe on this computer. But others see it only in the folder,
@@ -1777,8 +2272,17 @@ class ScanWindow(QMainWindow):
         elif self._of_nothing:
             count = len(self._of_nothing)
             some = "A note is" if count == 1 else f"{count} notes are"
-            elsewhere = f"{some} on files that are not here now, renamed perhaps. (Point here to see {'it' if count == 1 else 'them'}.)"
-        text = self._told or trouble or self._progress or elsewhere or ScanList.HINT
+            why = "that are not here now, renamed perhaps"
+            if self.rules != MAXPEEM or any(note.is_text or self.notes.is_in_a_scan(note) for note in self._of_nothing):
+                why = (
+                    "that are not in the list as such: renamed, part of a scan now, or read in another way now "
+                    "(Preferences > Scan List)"
+                )
+            elsewhere = f"{some} on files {why}. (Point here to see {'it' if count == 1 else 'them'}.)"
+        hidden = ""
+        if away := len(self.model.scans) - len(self.model.rows):
+            hidden = f"{len(self.model.rows)} of {len(self.model.scans)} rows are shown, {away} hidden by Show or Filter."
+        text = self._told or trouble or self._progress or hidden or elsewhere or ScanList.HINT
         set_label_role(self.lbl_state, "warning" if trouble and not self._told else "hint")
         self.lbl_state.setText(" ".join(text.split()))
         where = ""
@@ -1802,15 +2306,27 @@ class ScanWindow(QMainWindow):
         """The theme has changed."""
         self.list.viewport().update()
         self.preview.picture.update()
+        apply_plot_theme(self.preview.curve)
 
     def _save_columns(self) -> None:
         self.settings.setValue(COLUMNS_KEY, bytes(self.list.header().saveState().toHex()).decode("ascii"))
 
     def _restore_columns(self) -> None:
-        saved = QByteArray.fromHex(str(self.settings.value(COLUMNS_KEY, "") or "").encode("ascii", "replace"))
-        if not saved.isEmpty() and self.list.header().restoreState(saved):
+        def saved(key: str) -> QByteArray:
+            return QByteArray.fromHex(str(self.settings.value(key, "") or "").encode("ascii", "replace"))
+
+        state, before = saved(COLUMNS_KEY), saved(COLUMNS_BEFORE_KEY)
+        if not state.isEmpty() and self.list.header().restoreState(state):
             self.list.header().setStretchLastSection(True)
+            self.list.fix_star_column()
             self.list.sort_newest_first()
+        elif not before.isEmpty():  # the widths of an older athina, which had no star
+            header = QHeaderView(Qt.Orientation.Horizontal, self)
+            header.setModel(QStandardItemModel(0, MARK, header))
+            if header.restoreState(before):
+                for column in range(NOTES):
+                    self.list.setColumnWidth(column, header.sectionSize(column))
+            header.deleteLater()
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().showEvent(event)
@@ -1841,4 +2357,7 @@ class ScanWindow(QMainWindow):
         super().closeEvent(event)
 
 
-__all__ = ["Looker", "OneAtATime", "Preview", "Previews", "ScanContext", "ScanList", "ScanModel", "ScanWindow", "read_small", "small_image"]
+__all__ = [
+    "Looker", "OneAtATime", "Preview", "Previews", "Row", "ScanContext", "ScanList", "ScanModel", "ScanWindow", "read_small",
+    "small_image", "star",
+]
