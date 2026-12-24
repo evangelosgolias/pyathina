@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import weakref
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -408,21 +408,36 @@ ExperimentItem.full_stack = property(
 
 @dataclass
 class ExperimentNotebook:
-    """User-authored narrative notes stored with an experiment."""
+    """User-authored narrative notes stored with an experiment: Markdown, and
+    the PNG or JPEG files its text names, as ``![Picture 1](picture-1.png)``."""
     notebook_id: str
     title: str
     text: str = ""
     created_utc: str = field(default_factory=_utc_now_iso)
     modified_utc: str = field(default_factory=_utc_now_iso)
+    pictures: dict[str, bytes] = field(default_factory=dict)
+    markdown: bool = True  # False: plain text, whose signs stay as they are typed
 
     def __post_init__(self) -> None:
         self.title = composed(self.title)  # of an older experiment
+
+
+def named_pictures(pictures: Mapping[str, bytes], text: str) -> dict[str, bytes]:
+    """The pictures of a notebook whose names are in its ``text``. The others
+    stay for Undo while the experiment is open, and are not saved."""
+    return {name: data for name, data in pictures.items() if name in text}
 
 
 # Where the figures are kept: in the metadata, beside the saved graphs, and not
 # in a part of the file of their own as the notebooks are. An older athina,
 # which knows no figures, keeps them there when it saves the experiment.
 FIGURES_METADATA_KEY = "pyathina_figures"
+# There also the pictures of the notebooks, in the file: an older athina keeps
+# them, where it would leave out a new part of its "Notebooks". In the program
+# they are with their notebooks.
+NOTEBOOK_PICTURES_METADATA_KEY = "pyathina_notebook_pictures"
+# And which of them are Markdown: those of athina until 1.64 are plain text.
+NOTEBOOKS_IN_MARKDOWN_METADATA_KEY = "pyathina_notebooks_in_markdown"
 
 
 @dataclass
@@ -677,12 +692,17 @@ class Experiment:
         self,
         title: str = "Untitled Notebook",
         text: str = "",
+        pictures: Mapping[str, bytes] | None = None,
+        *,
+        markdown: bool = True,
     ) -> ExperimentNotebook:
         """Create a notebook with a unique title."""
         notebook = ExperimentNotebook(
             notebook_id=uuid4().hex,
             title=self._unique_notebook_title(title),
             text=str(text),
+            pictures=dict(pictures or {}),
+            markdown=bool(markdown),
         )
         self._notebooks[notebook.notebook_id] = notebook
         return notebook
@@ -693,6 +713,7 @@ class Experiment:
         *,
         title: str,
         text: str,
+        markdown: bool | None = None,
     ) -> ExperimentNotebook:
         notebook = self._notebooks[str(notebook_id)]
         notebook.title = self._unique_notebook_title(
@@ -700,6 +721,7 @@ class Experiment:
             exclude_id=notebook.notebook_id,
         )
         notebook.text = str(text)
+        notebook.markdown = notebook.markdown if markdown is None else bool(markdown)
         notebook.modified_utc = _utc_now_iso()
         return notebook
 

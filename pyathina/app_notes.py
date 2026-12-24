@@ -10,8 +10,10 @@ from datetime import datetime, timezone
 from PyQt6 import sip
 from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
-from pyathina.dataset_windows import FolderNoteDialog, MetadataDialog, NotebookWindow, stored_note
+from pyathina.app_layout import CURRENT_WORKSPACE_LAYOUT_METADATA_KEY
+from pyathina.dataset_windows import FolderNoteDialog, MetadataDialog, stored_note
 from pyathina.experiment import USER_NOTE_METADATA_KEY, ExperimentItem
+from pyathina.notebook_window import NotebookWindow
 from pyathina.ui_features import add_menu_entry
 from pyathina.window_placement import place_beside
 
@@ -170,10 +172,12 @@ class NotesMixin:
             return
         window = self.notebook_windows.get(notebook.notebook_id)
         if window is None:
-            window = NotebookWindow(notebook, self)
+            read = self._notebook_layout_state().get(notebook.notebook_id, {}).get("mode") == "read"
+            window = NotebookWindow(notebook, self, read=read)
             window.save_requested.connect(self.save_notebook)
             window.title_edit.textChanged.connect(self._window_view_changed)
             window.text_edit.textChanged.connect(self._window_view_changed)
+            window.chk_markdown.toggled.connect(self._window_view_changed)
             self.notebook_windows[notebook.notebook_id] = window
         place_beside(window, self)
         window.show()
@@ -186,17 +190,29 @@ class NotesMixin:
         title: str,
         text: str,
     ) -> None:
+        window = self.notebook_windows.get(notebook_id)
         notebook = self.experiment.update_notebook(
-            notebook_id,
-            title=title,
-            text=text,
+            notebook_id, title=title, text=text, markdown=None if window is None else window.markdown
         )
-        window = self.notebook_windows.get(notebook.notebook_id)
         if window is not None:
             window.update_notebook(notebook)
         self._mark_experiment_dirty("save_notebook")
         self._user_data_changed()
         self.statusBar().showMessage(f"Saved notebook {notebook.title}")
+
+    def _notebook_layout_state(self) -> dict:
+        """Whether each notebook with a text is seen under Write or Read: as
+        its window has it, or as it was left."""
+        layout = self.experiment.metadata.get(CURRENT_WORKSPACE_LAYOUT_METADATA_KEY)
+        left = layout.get("notebooks") if isinstance(layout, dict) else None
+        modes = {}
+        for notebook in self.experiment.notebooks():
+            window = self.notebook_windows.get(notebook.notebook_id)
+            if window is not None:
+                modes[notebook.notebook_id] = {"mode": "read" if window.reading else "write"}
+            elif isinstance(left, dict) and isinstance(left.get(notebook.notebook_id), dict):
+                modes[notebook.notebook_id] = left[notebook.notebook_id]
+        return modes
 
     def _commit_open_notebooks(self) -> None:
         changed = False
@@ -209,12 +225,8 @@ class NotesMixin:
             # another notebook has it. (The title as typed was another one at
             # every autosave, and the experiment saved counted as changed.)
             kept = self.experiment._unique_notebook_title(title, exclude_id=notebook_id)
-            if notebook.title != kept or notebook.text != text:
-                self.experiment.update_notebook(
-                    notebook_id,
-                    title=title,
-                    text=text,
-                )
+            if notebook.title != kept or notebook.text != text or notebook.markdown != window.markdown:
+                self.experiment.update_notebook(notebook_id, title=title, text=text, markdown=window.markdown)
                 self._mark_experiment_dirty("commit_open_notebook")
                 changed = True
             if notebook.title != title and not window.title_edit.hasFocus():

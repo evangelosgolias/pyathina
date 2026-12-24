@@ -11,7 +11,7 @@ import shutil
 import stat
 import time
 from datetime import date, datetime
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -21,12 +21,15 @@ import numpy as np
 import xarray as xr
 
 from pyathina.experiment import (
+    NOTEBOOK_PICTURES_METADATA_KEY,
+    NOTEBOOKS_IN_MARKDOWN_METADATA_KEY,
     ROOT_FOLDER_ID,
     Experiment,
     ExperimentFolder,
     ExperimentItem,
     ExperimentNotebook,
     format_size,
+    named_pictures,
 )
 from pyathina import ondemand
 from pyathina.file_checks import write_protected
@@ -342,7 +345,9 @@ def _check_free_space(experiment: Experiment, folder: Path) -> None:
     if not total:
         return  # not known, as on some network drives
     items = experiment.items()
-    data = sum(_payload_nbytes(item) for item in items)
+    # (Of text in the file: four letters for three bytes of a picture.)
+    pictures = sum(len(one) for notebook in experiment.notebooks() for one in notebook.pictures.values()) * 4 // 3
+    data = pictures + sum(_payload_nbytes(item) for item in items)
     # Besides the data: metadata, and the groups and attributes of each
     # dataset (about 20 kB).
     besides = min(50_000_000, 5_000_000 + data) + 25_000 * len(items)
@@ -350,7 +355,7 @@ def _check_free_space(experiment: Experiment, folder: Path) -> None:
         return
     # Now as the data are written: compressed (counts to a quarter), and an
     # unchanged original once with its dataset.
-    stored = 0
+    stored = pictures
     for item in items:
         if item.profile is not None:
             stored += compressed_nbytes(item.profile.values)
@@ -450,7 +455,7 @@ def save_experiment_hdf5(
             )
             h5.attrs[SAVE_ID] = uuid4().hex
             h5.attrs["current_folder_id"] = experiment.current_folder_id
-            _write_json(h5, "metadata", experiment.metadata)
+            _write_json(h5, "metadata", _metadata_with_pictures(experiment))
 
             notebooks_group = h5.create_group("Notebooks", track_order=True)
             for notebook in experiment.notebooks():
@@ -638,6 +643,44 @@ def _stand_in_folders(
             unread.append({"path": f"the folder of {record.name}", "reason": "it is not in the file"})
 
 
+def pictures_as_text(pictures: Mapping[str, bytes]) -> dict[str, str]:
+    """The pictures of a notebook as the experiment's metadata can hold them."""
+    return {name: base64.b64encode(data).decode("ascii") for name, data in pictures.items()}
+
+
+# The name of a picture is that of a file, too, when the notebook is exported:
+# of a file in the folder made for it, and nowhere else.
+_PICTURE_NAME = re.compile(r"\w[\w .-]*\.(png|jpe?g)", re.IGNORECASE)
+
+
+def pictures_from_text(record) -> dict[str, bytes]:
+    """The pictures of :func:`pictures_as_text`; what is none is left out."""
+    pictures = {}
+    for name, value in record.items() if isinstance(record, dict) else ():
+        if not _PICTURE_NAME.fullmatch(str(name)):
+            continue
+        try:
+            pictures[str(name)] = base64.b64decode(str(value), validate=True)
+        except ValueError:
+            continue
+    return pictures
+
+
+def _metadata_with_pictures(experiment: Experiment) -> dict:
+    """The metadata as the file has them, with the pictures that the texts of
+    the notebooks name, and which of these are Markdown."""
+    pictures, more = {}, {}
+    for notebook in experiment.notebooks():
+        named = named_pictures(notebook.pictures, notebook.text)
+        if named:
+            pictures[notebook.notebook_id] = pictures_as_text(named)
+    if pictures:
+        more[NOTEBOOK_PICTURES_METADATA_KEY] = pictures
+    if in_markdown := [notebook.notebook_id for notebook in experiment.notebooks() if notebook.markdown]:
+        more[NOTEBOOKS_IN_MARKDOWN_METADATA_KEY] = in_markdown
+    return {**experiment.metadata, **more} if more else experiment.metadata
+
+
 def _read_notebook(notebook_id: str, group: h5py.Group) -> ExperimentNotebook:
     text = group["text"][()]
     if isinstance(text, bytes):
@@ -740,6 +783,13 @@ def load_experiment_hdf5(
                     notebooks.append(_read_notebook(str(notebook_id), group))
                 except Exception as exc:  # noqa: BLE001 - noted, or raised again
                     failed("a notebook", exc)
+    # (An older athina may have changed or removed a notebook since.)
+    in_markdown = metadata.pop(NOTEBOOKS_IN_MARKDOWN_METADATA_KEY, None)
+    for notebook in notebooks:
+        notebook.markdown = isinstance(in_markdown, (list, tuple)) and notebook.notebook_id in in_markdown
+    pictures = metadata.pop(NOTEBOOK_PICTURES_METADATA_KEY, None)
+    for notebook in notebooks if isinstance(pictures, dict) else ():
+        notebook.pictures = pictures_from_text(pictures.get(notebook.notebook_id))
     experiment = Experiment.from_records(
         folders,
         items,

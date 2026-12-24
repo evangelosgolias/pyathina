@@ -6,8 +6,8 @@ The parts it is made of and the windows it opens are in their own modules,
 which this one imports back for the code that imports them from here:
 browser_items (how datasets and folders show: columns, icons, tooltips),
 browser_tree (the Data Browser's tree and the experiment browser),
-import_list (the Import list), dataset_windows (Show metadata, folder notes,
-the notebook), operation_dialogs, export_dialogs and experiment_dialogs,
+import_list (the Import list), dataset_windows (Show metadata, folder notes),
+operation_dialogs, export_dialogs and experiment_dialogs,
 operations_panels and panel_windows (the operations panels and their
 windows) and stack_display (the image windows).
 """
@@ -71,6 +71,7 @@ from pyathina.experiment import (
     ExperimentFolder,
     ExperimentItem,
     data_nbytes,
+    format_size,
 )
 from pyathina.analysis import get_analysis_metadata
 from pyathina.formatting import composed
@@ -109,6 +110,8 @@ from pyathina.browser_items import (
     profile_thumbnail,
     stack_thumbnail,
     SUPPORTED_FILE_PATTERNS,
+    _SIZE_COLUMN,
+    _SIZE_ROLE,
     _fill_folder_sizes,
     _folder_tooltip,
     _history_text,
@@ -136,7 +139,6 @@ from pyathina.browser_tree import ExperimentBrowserWindow, ExperimentSourceTree 
 from pyathina.dataset_windows import (  # noqa: F401 (re-exported)
     FolderNoteDialog,
     MetadataDialog,
-    NotebookWindow,
 )
 from pyathina.experiment_dialogs import (  # noqa: F401 (re-exported)
     CleanupExperimentDialog,
@@ -1507,9 +1509,16 @@ class WorkspaceDock(QWidget):
                 node.setText(_CREATED_COLUMN, _local_time_text(row.created))
             if row.modified:
                 node.setText(_MODIFIED_COLUMN, _local_time_text(row.modified))
+            if row.size:
+                node.setText(_SIZE_COLUMN, format_size(row.size))
+                node.setTextAlignment(_SIZE_COLUMN, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                node.setToolTip(_SIZE_COLUMN, "Its pictures")
             node.setToolTip(0, row.tooltip or "Double-click opens it")
             self._mark_user_data(node, "userdata_row", row.key, row.name, named=row.rename is not None)
             top.addChild(node)
+        size = sum(row.size for row in rows)
+        if size:
+            top.setData(_SIZE_COLUMN, _SIZE_ROLE, (size, {-1: size}, None))
         top.setExpanded(self._user_data_open)
 
     def _mark_user_data(self, node: QTreeWidgetItem, kind: str, key: str, name: str, *, named: bool = False) -> None:
@@ -1533,6 +1542,7 @@ class WorkspaceDock(QWidget):
             if old is not None:
                 root_item.removeChild(old)
             self._add_user_data(root_item)
+            _fill_folder_sizes(root_item)
             self.data_tree.clearSelection()
             current = self._browser_nodes.get(selected)
             if current is not None:

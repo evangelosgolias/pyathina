@@ -38,8 +38,7 @@ Where to look
    * - **Show metadata** (⌘I)
      - Everything, plus the editable **Dataset note**.
    * - **Notebooks**
-     - Experiment-wide notes: **Utilities > Notebooks > New notebook...**. They stand
-       in **UserData**, below.
+     - Experiment-wide notes with pictures (:ref:`notebooks`), in **UserData**, below.
 
 .. _user-data:
 
@@ -63,6 +62,80 @@ have the name of their data folder.)
 It cannot be lost by accident. athina asks before it removes a row. To remove the whole
 folder, select it, choose **Actions > Remove** and type its name: the window says what
 would be lost. The console and your macros cannot remove it, and it is no place for datasets.
+
+.. _notebooks:
+
+Notebooks
+---------
+
+A notebook is your lab book in the experiment: text, tables and pictures. **Utilities >
+Notebooks > New notebook...** makes one; a double-click in **UserData** opens it again.
+
+.. figure:: ../_static/manual/notebook.png
+   :alt: A notebook under Read, with a list, a table and a graph
+   :width: 75%
+
+   **Write** (1), **Read** (2), **Add Picture…** (3) and **Export** (4)
+
+**Write** is where you type. The text is Markdown, which is easy to read as it is:
+
+.. code-block:: text
+
+   # Heading
+   ## Smaller heading
+   - a point of a list
+   1. a numbered list
+   **bold**, *italic*, `code`
+   [the beamline](https://www.maxiv.lu.se)
+
+   | Sample | T (K) |
+   |--------|------:|
+   | Co     | 300   |
+
+**Guide** in the window shows all of this side by side: what you type, and what you get. A
+click on a name puts the example at the cursor.
+
+**Read** shows the finished page. A line ends where you ended it. Formulas in LaTeX stay as they are typed. A link opens in
+your browser when you click it.
+
+**Plain text.** Some signs of plain notes are signs of Markdown, too: ``5*3*2`` shows an italic 3
+without its stars, and a line that begins with ``+ 3 V`` becomes a point of a list. Untick
+**Markdown** beside the title, and the notebook is plain text: **Read** and both exports show it
+exactly as you typed it, with its pictures. athina keeps the tick for each notebook. Notebooks
+of athina 1.64 and older are plain text until you tick it. In a Markdown notebook, put a
+``\`` before such a sign, or write `` `5*3*2` `` as code. Your text itself is never changed.
+
+**Pictures.** Copy a graph or an image in athina (⌘C, Ctrl+C on Windows and Linux) or take a
+screenshot, then paste it under **Write**. You can also drop PNG, JPEG and TIFF files there, or
+choose them with **Add Picture…**. A line appears in the text:
+
+.. code-block:: text
+
+   ![Picture 1](picture-1.png)
+
+* The words in the square brackets are the caption. Change them as you like.
+* ``![Picture 1](picture-1.png "50%")`` makes the picture half as wide as the page.
+* Remove the line and the picture is gone from the page. It leaves the file at the next Save;
+  while the experiment is open, Undo still brings it back.
+* A picture wider or higher than 4000 pixels is made smaller, and athina says so. An image of
+  16 bits (TIFF of a camera) is shown from its darkest to its brightest pixel. It is a
+  picture for the eye: import the file to work with its values.
+* athina loads no picture from the web or from a file that the text names. It says so in its
+  place.
+* When you copy text with pictures to another notebook, its pictures come along. When you paste
+  from Word or Excel, you get the text.
+
+**Export** writes the notebook as a file:
+
+* **PDF…**: pages of A4 with page numbers, and text that you can select and search.
+* **Markdown…**: a ``.md`` file for other programs, and beside it a folder with the pictures,
+  for example ``Log.md`` and ``Log pictures``. Keep the two together.
+
+The pictures are saved in the experiment file. Large ones make it larger: the Data Browser
+shows their size in the row of the notebook. athina 1.63 and older show the text of the
+notebook, with the lines of the pictures. They keep the pictures when they save the
+experiment, but copying a whole experiment into another one (**Browse…**) leaves them behind
+there.
 
 .. _folder-notes:
 

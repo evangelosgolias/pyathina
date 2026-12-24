@@ -408,5 +408,5 @@ def text() -> str:
         "One thing that helps everywhere: ⌘K (Ctrl+K on Windows and Linux) finds a command by what you want to do.",
     ]
     for name in FOLDERS:
-        parts += ["", "", name.upper(), "", section(name)]
+        parts += ["", "", f"## {name}", "", section(name)]
     return "\n".join(parts) + "\n"

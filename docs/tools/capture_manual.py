@@ -1606,7 +1606,7 @@ capture_beside(
     "File > Open Example Experiment",
     [
         (0, QPoint(250, 179), "Folders", "One for each kind of work."),
-        (1, QPoint(610, 60), "Start here", "The steps, and what should come out."),
+        (1, QPoint(240, 50), "Start here", "The steps, and what should come out."),
     ],
 )
 notebook.close()
@@ -1902,6 +1902,50 @@ if not ONLY or "figure-page" in ONLY or "user-data" in ONLY:
     window.resize(560, 330)
     window.workspace.data_tree.expandAll()
     capture("user-data", window, "UserData", [(QPoint(190, 146), "UserData", "What you wrote.")])
+
+if not ONLY or "notebook" in ONLY:
+    from pyathina.figure_clipboard import copy_view_figure  # noqa: E402
+
+    window.open_example()
+    for one in window.notebook_windows.values():
+        one.close()
+    kept = window.experiment.add_notebook("Fe squares", """# Fe squares, first look
+Sample **Fe_07**, annealed at 420 K. Light at 45 degrees to the edges.
+
+- Flat field divided, 12 frames averaged
+- Next: the *same* place at 80 K
+
+| Edge | Energy (eV) | Frames |
+|:-----|------------:|-------:|
+| Fe L3 | 708.0 | 12 |
+| Fe L2 | 721.2 | 24 |
+
+""")
+    window.show_notebook(kept.notebook_id)
+    notes = window.notebook_windows[kept.notebook_id]
+    notes.resize(560, 720)
+    notes.text_edit.moveCursor(notes.text_edit.textCursor().MoveOperation.End)
+    window.display_experiment_item(example_item("Au_4f").item_id)
+    settle(300)
+    graph = next(one for one in window.saved_profile_windows.values() if one.item_id == example_item("Au_4f").item_id)
+    copy_view_figure(graph.plot_widget)
+    notes.text_edit.paste()
+    notes.text_edit.setPlainText(notes.text_edit.toPlainText().replace("![Picture 1]", "![Au 4f of the clean sample]"))
+    graph.close()
+    notes.btn_read.click()
+    settle(300)
+    capture(
+        "notebook",
+        notes,
+        "Notebook",
+        [
+            (notes.btn_write, "Write", "The text as you type it."),
+            (notes.btn_read, "Read", "The finished page."),
+            (notes.btn_picture, "Add Picture…", "Or paste it."),
+            (notes.btn_export, "Export", "PDF or Markdown."),
+        ],
+    )
+    notes.close()
 
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()

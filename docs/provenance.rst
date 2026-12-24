@@ -57,7 +57,10 @@ User-authored context
 
 Dataset notes use ``pyathina_user_note``. Experiment notebooks are stored in
 the dedicated ``Notebooks`` HDF5 group so narrative analysis context travels
-with the experiment.
+with the experiment. Their text is Markdown. The pictures it names are in the
+metadata of the experiment under ``pyathina_notebook_pictures`` (PNG or JPEG
+files as base64 text, by notebook and name), where older versions of athina
+keep them.
 
 Display annotations
 -------------------

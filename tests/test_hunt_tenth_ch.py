@@ -271,7 +271,7 @@ class DefaultButtonTests(MainWindowTestCase):
     Experiment "Tick all" (2026-12-22)."""
 
     # Dialogs whose fields are live or where Return is the field's: none.
-    NO_DEFAULT = {"ArrowMapDialog", "MetadataDialog", "SaveProgressDialog"}
+    NO_DEFAULT = {"ArrowMapDialog", "MarkdownGuide", "MetadataDialog", "SaveProgressDialog"}
     # They change or remove what is there: Return leaves it.
     CANCEL = {"LateralSizeDialog", "RemoveUserDataDialog"}
 
@@ -296,6 +296,7 @@ class DefaultButtonTests(MainWindowTestCase):
             "ExtractComplexDialog": (("s",), {}),
             "CombineComplexDialog": ((items,), {}),
             "PhaseRampDialog": (("s",), {}),
+            "MarkdownGuide": ((), {}),
             "MetadataDialog": ((items[0],), {}),
             "FolderNoteDialog": ((window.experiment.create_folder("scan"), "root/scan"), {}),
             "DomainPolarDialog": ((items,), {}),

@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import QMessageBox
 from pyathina.app_alignment import ALIGNMENT_EXPERIMENT_METADATA_KEY
 from pyathina.app_layout import CURRENT_WORKSPACE_LAYOUT_METADATA_KEY
 from pyathina.app_spaces import WORKPLACE_SPACES_METADATA_KEY
+from pyathina.experiment import named_pictures
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.project_io import _json_value
@@ -28,8 +29,9 @@ from pyathina.stack_display import StackDisplayWindow
 FINGERPRINT_BLOCK_BYTES = 32 * 1024 * 1024
 FINGERPRINT_WORKERS = max(1, min(8, os.cpu_count() or 1))
 # Of the window layout saved, what is no change: which image is in front (a
-# click on another one is nothing to save) and a list that nothing reads.
-LAYOUT_WITHOUT_CHANGES = ("active_item_id", "space_window_keys")
+# click on another one is nothing to save), a list that nothing reads, and
+# whether a notebook is seen under Write or Read.
+LAYOUT_WITHOUT_CHANGES = ("active_item_id", "space_window_keys", "notebooks")
 # After Open, until the windows put back are where they stay: twice so long.
 WINDOWS_SETTLE_MS = 250
 
@@ -246,8 +248,12 @@ class UnsavedChangesMixin:
                     text,
                     notebook.created_utc,
                     notebook.modified_utc,
+                    window.markdown if (window := self.notebook_windows.get(notebook.notebook_id)) else notebook.markdown,
                 )
             )
+            pictures = named_pictures(notebook.pictures, text)
+            if pictures:  # (what is kept under a name stays the same picture)
+                add_json({name: len(data) for name, data in pictures.items()})
         for owner, _window, text in self._typed_notes():
             add_json(("typed note", owner.name, text))
         for item in self.experiment.items():

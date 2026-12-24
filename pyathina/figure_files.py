@@ -13,6 +13,7 @@ import html
 import math
 import re
 import zlib
+from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -365,89 +366,121 @@ def pdf_file(laid: LaidPage, title: str = "", about: str = "") -> bytes:
         paint_page(laid, painter, pixels_in_file(25.4 / laid.unit))
     finally:
         painter.end()
-    data = _with_whole_words(bytes(buffer.data()))
+    data = with_whole_words(bytes(buffer.data()))
     # Qt's pages are whole points wide: this one is as wide as the figure.
     for box in reversed(list(re.finditer(rb"/(?:MediaBox|TrimBox|CropBox|BleedBox) ?\[ ?0 0 ([\d.]+) ", data))):
         old = box.group(1)
         new = f"{width:.9f}"[: max(len(old), 10)].encode()
-        data = _pdf_with(data, *box.span(1), new)
+        data = _pdf_with(data, (*box.span(1), new))
     info = re.search(rb"/Creator \(", data)
     if about and info is not None:
-        data = _pdf_with(data, info.start(), info.start(), b"/Subject <FEFF%s>\n" % about.encode("utf-16-be").hex().upper().encode())
+        subject = b"/Subject <FEFF%s>\n" % about.encode("utf-16-be").hex().upper().encode()
+        data = _pdf_with(data, (info.start(), info.start(), subject))
     return data
 
 
 _LETTERS = re.compile(rb"(?:[-\d.]+ 0 Td <[0-9A-F]{4}> Tj\s*)+")
+_TABS = re.compile(rb"\[[^\]]*\]|<0009>(?=\s*\n)")
 _LETTER = re.compile(rb"([-\d.]+) 0 Td <([0-9A-F]{4})> Tj")
 
 
-def _with_whole_words(data: bytes) -> bytes:
+def with_whole_words(data: bytes) -> bytes:
     """Qt places every letter by itself, and some readers then find "P h o t o
     n" and take each letter for a text of its own. Here a line of text is one
-    piece, its letters where they were. A file that is not as Qt writes it
+    piece, its letters where they were. A page that is not as Qt writes it
     stays as it is."""
+    widths: dict[bytes, dict[int, float]] = {}
+    changes = []
+    at = _pdf_objects(data)  # (a search through a file of many pictures takes long)
+
+    def part(pattern: bytes, number: bytes) -> re.Match:
+        return re.compile(rb"%s 0 obj" % number + pattern, re.S).match(data, at[int(number)])
+
+    def text(found: re.Match) -> bytes:
+        name, size = found.group(1), float(found.group(2))
+        return found.group(0)[: found.start(3) - found.start()] + _LETTERS.sub(lambda run: one_piece(run, widths[name], size), found.group(3))
+
+    def one_piece(run: re.Match, wide: dict[int, float], size: float) -> bytes:
+        pieces, shown, before, nearer = [], b"", None, 0.0
+        for step, letter in _LETTER.findall(run.group(0)):
+            # In thousandths of the size: how much nearer it stands than
+            # the widths of the letters before it say.
+            if before is not None:
+                nearer += wide[before] - float(step) / size * 1000.0
+            if abs(nearer) > 2.0:
+                pieces += [b"<" + shown + b">", b"%.2f" % nearer]
+                shown, nearer = b"", 0.0
+            shown, before = shown + letter, int(letter, 16)
+        first = _LETTER.match(run.group(0)).group(1)
+        return first + b" 0 Td [" + b" ".join([*pieces, b"<" + shown + b">"]) + b"] TJ\n"
+
     try:
-        page = re.search(rb"/Type /Page\s.*?/Contents (\d+) 0 R", data, re.S)
-        head = re.search(rb"\n%s 0 obj\s+<<\s+/Length (\d+) 0 R\s+/Filter /FlateDecode\s+>>\s+stream\r?\n" % page.group(1), data)
-        length = re.search(rb"\n%s 0 obj\s+(\d+)" % head.group(1), data)
-        content = zlib.decompress(data[head.end() : head.end() + int(length.group(1))])
-        widths = {}
-        for name, font in re.findall(rb"/(F\d+) (\d+) 0 R", data):
-            below = re.search(rb"\n%s 0 obj.*?/DescendantFonts \[(\d+) 0 R\]" % font, data, re.S).group(1)
-            table = re.search(rb"\n%s 0 obj.*?/W \[0 \[([^\]]*)\]" % below, data, re.S).group(1)
-            widths[name] = [float(width) for width in table.split()]
-
-        def text(found: re.Match) -> bytes:
-            name, size = found.group(1), float(found.group(2))
-            return found.group(0)[: found.start(3) - found.start()] + _LETTERS.sub(lambda run: one_piece(run, widths[name], size), found.group(3))
-
-        def one_piece(run: re.Match, wide: list[float], size: float) -> bytes:
-            pieces, shown, before, nearer = [], b"", None, 0.0
-            for step, letter in _LETTER.findall(run.group(0)):
-                # In thousandths of the size: how much nearer it stands than
-                # the widths of the letters before it say.
-                if before is not None:
-                    nearer += wide[before] - float(step) / size * 1000.0
-                if abs(nearer) > 2.0:
-                    pieces += [b"<" + shown + b">", b"%.2f" % nearer]
-                    shown, nearer = b"", 0.0
-                shown, before = shown + letter, int(letter, 16)
-            first = _LETTER.match(run.group(0)).group(1)
-            return first + b" 0 Td [" + b" ".join([*pieces, b"<" + shown + b">"]) + b"] TJ\n"
-
-        # (The first letter of a line has its height, too.)
-        content = re.sub(rb"( Tm\s+)([-\d.]+) ([-\d.]+) Td <", rb"\1 0 \3 Td \2 0 Td <", content)
-        content = re.sub(rb"BT\s+/(F\d+) ([\d.]+) Tf(.*?)(?=\nET)", text, content, flags=re.S)
-        packed = zlib.compress(content)
-    except (AttributeError, IndexError, KeyError, ValueError, zlib.error):
+        for name, font in set(re.findall(rb"/(F\d+) (\d+) 0 R", data)):
+            below = part(rb".*?/DescendantFonts \[(\d+) 0 R\]", font).group(1)
+            about = part(rb"(.*?)endobj", below).group(1)
+            table = re.search(rb"/W \[0 \[([^\]]*)\]", about)
+            # (In a font whose letters are all as wide only that width is told.)
+            same = re.search(rb"/DW ([\d.]+)", about)
+            widths[name] = dict(enumerate(map(float, table.group(1).split()))) if table else {}
+            if same:
+                widths[name] = defaultdict(lambda every=float(same.group(1)): every, widths[name])
+    except (AttributeError, KeyError, ValueError):
         return data
-    changes = [(length.start(1), length.end(1), b"%d" % len(packed)), (head.end(), head.end() + int(length.group(1)), packed)]
-    for start, end, new in sorted(changes, reverse=True):
-        data = _pdf_with(data, start, end, new)
+    for page in re.findall(rb"/Type /Page\s.*?/Contents (\d+) 0 R", data, re.S):
+        try:
+            head = part(rb"\s+<<\s+/Length (\d+) 0 R\s+/Filter /FlateDecode\s+>>\s+stream\r?\n", page)
+            length = part(rb"\s+(\d+)", head.group(1))
+            content = zlib.decompress(data[head.end() : head.end() + int(length.group(1))])
+            # (The first letter of a line has its height, too.)
+            content = re.sub(rb"( Tm\s+)([-\d.]+) ([-\d.]+) Td <", rb"\1 0 \3 Td \2 0 Td <", content)
+            content = re.sub(rb"BT\s+/(F\d+) ([\d.]+) Tf(.*?)(?=\nET)", text, content, flags=re.S)
+            packed = zlib.compress(content)
+        except (AttributeError, IndexError, KeyError, ValueError, zlib.error):
+            continue
+        changes += [(length.start(1), length.end(1), b"%d" % len(packed)), (head.end(), head.end() + int(length.group(1)), packed)]
+    if not changes:
+        return data
     # The space is a tab in Qt's table of the letters: copied text had tabs.
-    return re.sub(rb"beginbfrange.*?endbfrange", lambda table: table.group(0).replace(b"<0009>", b"<0020>"), data, flags=re.S)
+    # (Only where letters stand: before them is their number, which can be 9.)
+    for table in re.finditer(rb"beginbfrange.*?endbfrange", data, re.S):
+        changes.append((*table.span(), _TABS.sub(lambda tab: tab.group(0).replace(b"<0009>", b"<0020>"), table.group(0))))
+    return _pdf_with(data, *changes)
 
 
-def _pdf_with(data: bytes, start: int, end: int, new: bytes) -> bytes:
-    """The PDF file with other bytes from ``start`` to ``end``, and its table,
-    which says at which byte each object begins, put right."""
-    last = re.search(rb"startxref\s+(\d+)\s+%%EOF\s*\Z", data)
-    more = len(new) - (end - start)
-    if more and last is None:
+_PDF_END = re.compile(rb"startxref\s+(\d+)\s+%%EOF\s*\Z")
+
+
+def _pdf_objects(data: bytes) -> dict[int, int]:
+    """At which byte each object of a PDF file of Qt begins."""
+    last = _PDF_END.search(data, max(0, len(data) - 100))
+    if last is None:
+        return {}
+    entries = re.findall(rb"(\d{10}) \d{5} [nf]", data[int(last.group(1)) : last.start()])
+    return {number: int(at) for number, at in enumerate(entries)}
+
+
+def _pdf_with(data: bytes, *changes: tuple[int, int, bytes]) -> bytes:
+    """The PDF file with other bytes from a start to an end, for each of
+    ``changes``, and its table, which says at which byte each object begins,
+    put right."""
+    last = _PDF_END.search(data, max(0, len(data) - 100))
+    if last is None:
         return data  # not as Qt writes it: rather as it is
-    if not more:
-        return data[:start] + new + data[end:]
-    table_at = int(last.group(1))
+    changes, table_at = sorted(changes), int(last.group(1))
 
-    def moved(entry: re.Match) -> bytes:
-        at = int(entry.group(1))
-        return b"%010d %s n" % (at + more if at > start else at, entry.group(2))
+    def moved(at: int) -> int:
+        return at + sum(len(new) - (end - start) for start, end, new in changes if start < at)
 
-    table = re.sub(rb"(\d{10}) (\d{5}) n", moved, data[table_at : last.start()])
-    return (
-        data[:start] + new + data[end:table_at] + table
-        + data[last.start() : last.start(1)] + b"%d" % (table_at + more) + data[last.end(1) :]
+    table = re.sub(
+        rb"(\d{10}) (\d{5}) n", lambda entry: b"%010d %s n" % (moved(int(entry.group(1))), entry.group(2)),
+        data[table_at : last.start()],
     )
+    whole, pieces, before = memoryview(data), [], 0
+    for start, end, new in changes:
+        pieces += [whole[before:start], new]
+        before = end
+    pieces += [whole[before:table_at], table, whole[last.start() : last.start(1)], b"%d" % moved(table_at), whole[last.end(1) :]]
+    return b"".join(pieces)
 
 
 # ---------------------------------------------------------------------- an SVG

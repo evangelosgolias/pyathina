@@ -211,6 +211,7 @@ class ExperimentFilesMixin:
         self._refresh_browser(select_id=self.experiment.folders(self.experiment.root_folder_id)[0].folder_id)
         self.workspace.data_tree.expandAll()
         self.show_notebook(notebook.notebook_id)
+        self.notebook_windows[notebook.notebook_id].set_reading(True)
         page = self.notebook_windows[notebook.notebook_id].centralWidget()
         page.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         page.setFocus()  # no cursor in its title: an A typed as it says went there
@@ -764,7 +765,9 @@ class ExperimentFilesMixin:
             if note.strip() and target is not None and note not in target.note:
                 self.experiment.set_folder_note(target.folder_id, f"{target.note}\n\n{note}" if target.note.strip() else note)
             for notebook in imported.notebooks():
-                own = self.experiment.add_notebook(notebook.title, notebook.text)
+                own = self.experiment.add_notebook(
+                    notebook.title, notebook.text, notebook.pictures, markdown=notebook.markdown
+                )
                 own.created_utc, own.modified_utc = notebook.created_utc, notebook.modified_utc
             for folder, notes in kept_scan_notes(imported).items():
                 add_scan_notes(self.experiment, folder, notes)

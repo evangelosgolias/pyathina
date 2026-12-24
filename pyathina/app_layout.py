@@ -92,6 +92,7 @@ class WindowLayoutMixin:
             "profile_overviews": overview_windows,
             "live_profiles": self._live_profile_layout_state(),
             "figures": self._figure_layout_state(),
+            "notebooks": self._notebook_layout_state(),
             "processing_visible": self.processing_window.isVisible(),
             "one_d_operations_visible": (
                 self.one_d_operations_window.isVisible()

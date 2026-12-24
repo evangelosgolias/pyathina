@@ -149,6 +149,7 @@ from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.window_titles import OwnTitle
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
+from pyathina.notebook_window import NotebookWindow
 from pyathina.particle_analysis import ParticleAnalysisWindow
 from pyathina.app_band_tools import BandToolsMixin
 from pyathina.processing import available_worker_count
@@ -170,7 +171,6 @@ from pyathina.workspace import (
     IndividualProcessingWindow,
     FolderNoteDialog,
     MetadataDialog,
-    NotebookWindow,
     OneDOperationsPanel,
     OneDOperationsWindow,
     FourDProcessingWindow,

@@ -1,5 +1,5 @@
-"""Windows of one dataset, folder or experiment: Show metadata, a folder's
-note, and the experiment's notebook.
+"""Windows of one dataset or folder: Show metadata, and a folder's note.
+(A notebook's is in :mod:`pyathina.notebook_window`.)
 """
 
 from __future__ import annotations
@@ -9,22 +9,16 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QDialog,
     QDialogButtonBox,
-    QFormLayout,
     QGroupBox,
-    QLabel,
-    QLineEdit,
-    QMainWindow,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
-    QWidget,
 )
 
 from pyathina.browser_items import _metadata_dict
 from pyathina.experiment import (
     ExperimentFolder,
     ExperimentItem,
-    ExperimentNotebook,
     USER_NOTE_METADATA_KEY,
 )
 from pyathina.metadata_view import MetadataView
@@ -206,64 +200,3 @@ class FolderNoteDialog(_AsksBeforeLosingTheNote, QDialog):
         ):
             self.note_edit.setPlainText(folder.note)
             self.loaded_note = folder.note
-
-
-class NotebookWindow(QMainWindow):
-    save_requested = pyqtSignal(str, str, str)
-
-    def __init__(
-        self,
-        notebook: ExperimentNotebook,
-        parent=None,
-    ) -> None:
-        super().__init__(parent, Qt.WindowType.Window)
-        self.notebook_id = str(notebook.notebook_id)
-        self.resize(720, 600)
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        form = QFormLayout()
-        self.title_edit = QLineEdit(notebook.title)
-        self.text_edit = QPlainTextEdit(notebook.text)
-        self.text_edit.setPlaceholderText(
-            "Record the analysis, decisions, observations, and conclusions..."
-        )
-        self.timestamp_label = QLabel(
-            f"Created: {notebook.created_utc}\n"
-            f"Last modified: {notebook.modified_utc}"
-        )
-        self.timestamp_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        self.btn_save = QPushButton("Save notebook")
-        form.addRow("Title", self.title_edit)
-        layout.addLayout(form)
-        layout.addWidget(self.text_edit, stretch=1)
-        layout.addWidget(self.timestamp_label)
-        layout.addWidget(
-            self.btn_save,
-            alignment=Qt.AlignmentFlag.AlignRight,
-        )
-        self.setCentralWidget(central)
-        self.btn_save.clicked.connect(self._emit_save)
-        self._update_title()
-
-    def _update_title(self) -> None:
-        self.setWindowTitle(f"Notebook - {self.title_edit.text().strip()}")
-
-    def _emit_save(self) -> None:
-        self.save_requested.emit(
-            self.notebook_id,
-            self.title_edit.text(),
-            self.text_edit.toPlainText(),
-        )
-
-    def update_notebook(self, notebook: ExperimentNotebook) -> None:
-        self.title_edit.setText(notebook.title)
-        self.timestamp_label.setText(
-            f"Created: {notebook.created_utc}\n"
-            f"Last modified: {notebook.modified_utc}"
-        )
-        self._update_title()
-
-    def editor_values(self) -> tuple[str, str]:
-        return self.title_edit.text(), self.text_edit.toPlainText()

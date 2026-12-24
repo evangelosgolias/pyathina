@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QVBoxLayout
 
+from pyathina.experiment import named_pictures
 from pyathina.formatting import composed
 from pyathina.plain_text import plain_label
 from pyathina.ui_features import run_dialog, wrap_without_widening
@@ -37,6 +38,7 @@ class UserDataRow:
     created: str = ""  # UTC, as datasets keep it
     modified: str = ""
     tooltip: str = ""
+    size: int = 0  # bytes, of the pictures of a notebook
     counted: str = ""  # "12 scan notes", where a row holds several; else "1 notebook"
 
 
@@ -104,6 +106,7 @@ class UserDataMixin:
                 remove=lambda key=notebook.notebook_id: self._remove_notebook(key),
                 rename=lambda title, key=notebook.notebook_id: self._rename_notebook(key, title),
                 created=notebook.created_utc, modified=notebook.modified_utc,
+                size=sum(map(len, named_pictures(notebook.pictures, notebook.text).values())),
             )
             for notebook in self.experiment.notebooks()
         ] + [

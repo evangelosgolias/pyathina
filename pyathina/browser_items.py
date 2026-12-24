@@ -299,14 +299,14 @@ def _fill_folder_sizes(tree_item: QTreeWidgetItem) -> list[tuple]:
         if child.data(0, Qt.ItemDataRole.UserRole + 1) == "folder":
             held += _fill_folder_sizes(child)
         else:
-            sizes = child.data(_SIZE_COLUMN, _SIZE_ROLE)
+            sizes = child.data(_SIZE_COLUMN, _SIZE_ROLE)  # (UserData's too: of its pictures)
             if sizes:
                 held.append(sizes)
-    count = len(held)
+    count = sum(1 for _size, _arrays, backup in held if backup is not None)
     data = sum(size for size, _arrays, _backup in held)
     memory = arrays_nbytes(arrays for _size, arrays, _backup in held)
     backups = arrays_nbytes(arrays for _size, arrays, backup in held if backup)
-    tree_item.setText(_SIZE_COLUMN, format_size(memory) if count else "")
+    tree_item.setText(_SIZE_COLUMN, format_size(memory) if held else "")
     tree_item.setTextAlignment(
         _SIZE_COLUMN, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
     )
