@@ -518,12 +518,12 @@ class PhaseCorrelationTests(unittest.TestCase):
                     reference.astype(np.float32), moving.astype(np.float32)
                 )
                 np.testing.assert_allclose(shift, -np.array(drift), atol=0.15)
-                # The error says how well the regions match: an unrelated
-                # region matches worse.
+                # The error says how well the regions match; an unrelated
+                # region matches nowhere.
+                self.assertLess(error, 0.1)
                 unrelated = self._drifted(drift, seed=8)[1]
-                self.assertLess(
-                    error, estimate_shift_phase_correlation(reference, unrelated)[1]
-                )
+                with self.assertRaises(ValueError):
+                    estimate_shift_phase_correlation(reference, unrelated)
 
     def test_a_still_illumination_does_not_pull_the_match_to_no_shift(self) -> None:
         size, margin, drift = 128, 16, np.array([3.4, -2.6])

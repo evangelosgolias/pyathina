@@ -44,6 +44,7 @@ from pyathina import xmld_angle
 from pyathina.chunks import reduce_chunks
 from pyathina.models import ImageStack
 from pyathina.region_operations import format_region_statistics, partition_pixels, region_statistics
+from pyathina.shift_measurement import Measured
 from pyathina.xmcd import (
     _affine_matrix_from_point_pairs,
     _segment_domain_image,
@@ -471,17 +472,19 @@ class RegistrationNumbers(unittest.TestCase):
 
     def test_the_common_shift_of_several_areas(self) -> None:
         def combined(*measurements):
-            return processing._combine_roi_shift_measurements([(np.array(shift, float), score) for shift, score in measurements])
+            return processing._common_shift(
+                [Measured(np.array(shift, float), 1.0, error, 5.0, 64) for shift, error in measurements]
+            )
 
-        # One far off is left out; of the rest the median, by the scores.
-        shift, used, measured = combined(((1.0, -2.0), 0.9), ((1.2, -2.2), 0.9), ((1.4, -2.4), 0.9), ((9.0, 9.0), 0.99))
+        # One far off is left out; of the rest the mean, by their uncertainties.
+        shift, used, measured, error = combined(((1.0, -2.0), 0.1), ((1.2, -2.2), 0.1), ((1.4, -2.4), 0.1), ((9.0, 9.0), 0.01))
         np.testing.assert_allclose(shift, (1.2, -2.2))
         self.assertEqual((used, measured), (3, 4))
-        shift, used, _measured = combined(((1.0, 5.0), 0.2), ((1.5, 5.5), 0.9), ((1.9, 5.9), 0.3))
-        np.testing.assert_allclose(shift, (1.5, 5.5))
-        np.testing.assert_allclose(combined(((1.0, 5.0), 0.2), ((2.0, 4.0), 0.9))[0], (2.0, 4.0))  # the better of two
-        self.assertEqual(processing._weighted_median(np.array([3.0, 1.0, 2.0, 7.0]), np.array([1.0, 1.0, 5.0, 1.0])), 2.0)
-        self.assertEqual(processing._weighted_median(np.array([3.0, 1.0, 2.0]), np.zeros(3)), 2.0)
+        self.assertAlmostEqual(error, 0.2 / np.sqrt(3))  # by how far they are apart: more than their own
+        shift, *_counts, error = combined(((1.0, 5.0), 0.0), ((1.3, 5.6), np.sqrt(0.01)))
+        np.testing.assert_allclose(shift, (1.1, 5.2))
+        # Two that contradict each other are as good as none.
+        self.assertGreater(combined(((1.0, 5.0), 0.1), ((1.0, -15.0), 0.1))[3], processing.UNCERTAIN)
         with self.assertRaisesRegex(ValueError, "No valid ROI"):
             combined()
 

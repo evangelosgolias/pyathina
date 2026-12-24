@@ -10,10 +10,22 @@ import os
 import cv2
 import numpy as np
 from scipy.ndimage import label, map_coordinates, shift as nd_shift
-from scipy.fft import fft2, fftfreq, ifft2, irfftn, next_fast_len, rfftn
 
-from pyathina.models import PIXEL_ROUNDING
+from pyathina.models import PIXEL_ROUNDING, free_memory
 from pyathina.resampling import _GAP_WEIGHT, nearest_fill, resample_with_gaps
+from pyathina.shift_measurement import (
+    SMALLEST_REGION,
+    UNCERTAIN,
+    Measured,
+    Region,
+    measure_shift,
+    plain_correlation,
+    plain_phase_correlation,
+    prepared_correlation,
+    pulled,
+    refined_transform,
+    structure,
+)
 
 
 ROI = Tuple[int, int, int, int]
@@ -32,13 +44,6 @@ WARP_MODEL_NOT_MEASURED = f"{WARP_MODEL_TRANSLATION} [identity fallback]"
 ALIGNMENT_REFERENCE_GLOBAL = "global_reference"
 ALIGNMENT_REFERENCE_CUMULATIVE = "frame_to_frame_cumulative"
 AUTO_ALIGNMENT_ROI_METHOD = "auto_feature_roi_v1"
-# Phase correlation divides the cross-power spectrum by |F1 F2*| to this
-# power: 1 is pure phase correlation, 0 plain cross-correlation. Pure phase
-# correlation lets noise take over; a little of it keeps a still
-# illumination from pulling the match to no shift. 0.15 missed least in a
-# benchmark of 2320 drifted layers (smooth and real PEEM content, noise,
-# vignetting, contrast changes; December 2026).
-PHASE_CORRELATION_WHITENING = 0.15
 LOGGER = logging.getLogger(__name__)
 
 
@@ -47,6 +52,34 @@ def available_worker_count() -> int:
     process_cpu_count = getattr(os, "process_cpu_count", None)
     count = process_cpu_count() if process_cpu_count is not None else os.cpu_count()
     return max(1, int(count or 1))
+
+
+# What a method needs at most to measure one layer: so many copies of the region
+# (or the whole image) as float64; 1.3 GB for an image of 2048 x 2048 pixels.
+COPIES_TO_MEASURE = 40
+
+
+def threads_that_fit(wanted: int, region: Sequence[int], copies: int = COPIES_TO_MEASURE) -> int:
+    """How many of the ``wanted`` threads can work side by side, each with so
+    many ``copies`` of a region of this shape, in half of the free memory."""
+    free = free_memory()
+    if free is not None:
+        wanted = min(int(wanted), free // (2 * 8 * copies * max(1, int(region[0]) * int(region[1]))))
+    return max(1, int(wanted))
+
+
+@contextmanager
+def side_by_side(wanted: int, region: Sequence[int], copies: int = COPIES_TO_MEASURE):
+    """The threads that work on the layers of a stack (:func:`threads_that_fit`).
+    When the work is stopped, the layers that wait are not begun."""
+    with _single_threaded_opencv(), ThreadPoolExecutor(
+        threads_that_fit(wanted, region, copies), thread_name_prefix="pyathina-align"
+    ) as threads:
+        try:
+            yield threads
+        except BaseException:
+            threads.shutdown(wait=True, cancel_futures=True)
+            raise
 
 
 def _identity_transform_result(image: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
@@ -71,179 +104,65 @@ def _align_single_image(
     interpolation_order: int,
     mode: str,
     cval: float,
-    correlation_reference: Optional[dict] = None,
+    prepared: Optional[dict] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
-    if method == ALIGNMENT_METHOD_PHASE:
+    """A layer aligned to a reference (``prepared``: what
+    :func:`prepare_correlation_reference` made of it), its shift, its matrix
+    and its model. Phase correlation shifts it where a registration fails."""
+    if method not in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION, ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE):
+        raise ValueError(f"Unknown alignment method: {method}")
+    fallback = ""
+    if method in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE):
+        register = estimate_ecc_transform if method == ALIGNMENT_METHOD_ECC else estimate_feature_transform
         try:
-            shift_yx, _, _ = estimate_shift_phase_correlation(
-                reference,
-                moving,
-                roi=roi,
-                upsample_factor=upsample_factor,
-            )
-            transform = translation_transform_from_shift(shift_yx)
-            aligned = apply_shift(
-                moving,
-                shift_yx,
-                order=interpolation_order,
-                mode=mode,
-                cval=cval,
-            )
-            return aligned, np.asarray(shift_yx, dtype=np.float64), transform, WARP_MODEL_TRANSLATION
-        except Exception as exc:
-            LOGGER.debug(
-                "Phase-correlation alignment failed; using identity fallback.",
-                exc_info=True,
-            )
-            return (
-                np.asarray(moving).copy(),
-                np.zeros(2, dtype=np.float64),
-                np.eye(3, dtype=np.float32),
-                WARP_MODEL_NOT_MEASURED,
-            )
-
-    if method == ALIGNMENT_METHOD_CORRELATION:
-        try:
-            shift_yx, _ = estimate_shift_correlation(
-                reference,
-                moving,
-                roi=roi,
-                prepared=correlation_reference,
-            )
-            transform = translation_transform_from_shift(shift_yx)
-            aligned = apply_shift(
-                moving,
-                shift_yx,
-                order=interpolation_order,
-                mode=mode,
-                cval=cval,
-            )
-            return (
-                aligned,
-                np.asarray(shift_yx, dtype=np.float64),
-                transform,
-                WARP_MODEL_TRANSLATION,
-            )
-        except Exception as exc:
-            LOGGER.debug(
-                "Correlation alignment failed; using identity fallback.",
-                exc_info=True,
-            )
-            return (
-                np.asarray(moving).copy(),
-                np.zeros(2, dtype=np.float64),
-                np.eye(3, dtype=np.float32),
-                WARP_MODEL_NOT_MEASURED,
-            )
-
-    if method == ALIGNMENT_METHOD_ECC:
-        try:
-            full_warp, model_name, _ = estimate_ecc_transform(
+            full_warp, model, _score = register(
                 reference,
                 moving,
                 roi=roi,
                 allow_rotation=allow_rotation,
                 allow_scale=allow_scale,
                 allow_skew=allow_skew,
+                prepared=prepared,
             )
-            shift = _shift_from_transform(full_warp)
-            aligned = apply_warp(
-                moving,
-                full_warp,
-                mode=mode,
-                cval=cval,
-            )
-            return aligned, shift, full_warp.astype(np.float32), model_name
-        except Exception as exc:
-            LOGGER.debug(
-                "ECC alignment failed; trying phase-correlation fallback.",
-                exc_info=True,
-            )
-            try:
-                shift_yx, _, _ = estimate_shift_phase_correlation(
-                    reference,
-                    moving,
-                    roi=roi,
-                    upsample_factor=10,
-                )
-                transform = translation_transform_from_shift(shift_yx)
-                aligned = apply_shift(
-                    moving,
-                    shift_yx,
-                    order=1,
-                    mode=mode,
-                    cval=cval,
-                )
-                return aligned, np.asarray(shift_yx, dtype=np.float64), transform, f"{WARP_MODEL_TRANSLATION} [fallback]"
-            except Exception as fallback_exc:
-                LOGGER.debug(
-                    "ECC phase-correlation fallback failed; using identity.",
-                    exc_info=True,
-                )
-                return (
-                    np.asarray(moving).copy(),
-                    np.zeros(2, dtype=np.float64),
-                    np.eye(3, dtype=np.float32),
-                    WARP_MODEL_NOT_MEASURED,
-                )
+            aligned = apply_warp(moving, full_warp, mode=mode, cval=cval)
+            return aligned, _shift_from_transform(full_warp), full_warp.astype(np.float32), model
+        except Exception:
+            LOGGER.debug("Registration (%s) failed; trying phase correlation.", method, exc_info=True)
+        if method == ALIGNMENT_METHOD_ECC:
+            fallback, upsample_factor, interpolation_order = " [fallback]", 10, 1
+        else:
+            fallback = " [feature fallback]"
+    try:
+        if prepared is None:
+            prepared = prepare_correlation_reference(reference, roi)
+        by_phase = method != ALIGNMENT_METHOD_CORRELATION
+        found = measured_shift(prepared, moving, by_phase=by_phase)
+        shift = _to_a_fraction(found.shift, upsample_factor) if by_phase else np.asarray(found.shift, dtype=np.float64)
+        aligned = apply_shift(moving, shift, order=interpolation_order, mode=mode, cval=cval)
+        return aligned, shift, translation_transform_from_shift(shift), f"{WARP_MODEL_TRANSLATION}{fallback}{_doubt(found.error)}"
+    except Exception:
+        LOGGER.debug("The shift of a layer was not measured; it is left as it is.", exc_info=True)
+        return (
+            np.asarray(moving).copy(),
+            np.zeros(2, dtype=np.float64),
+            np.eye(3, dtype=np.float32),
+            WARP_MODEL_NOT_MEASURED,
+        )
 
-    if method == ALIGNMENT_METHOD_FEATURE:
-        try:
-            full_warp, model_name, _ = estimate_feature_transform(
-                reference,
-                moving,
-                roi=roi,
-                allow_rotation=allow_rotation,
-                allow_scale=allow_scale,
-                allow_skew=allow_skew,
-            )
-            shift = _shift_from_transform(full_warp)
-            aligned = apply_warp(
-                moving,
-                full_warp,
-                mode=mode,
-                cval=cval,
-            )
-            return aligned, shift, full_warp.astype(np.float32), model_name
-        except Exception as exc:
-            LOGGER.debug(
-                "Feature alignment failed; trying phase-correlation fallback.",
-                exc_info=True,
-            )
-            try:
-                shift_yx, _, _ = estimate_shift_phase_correlation(
-                    reference,
-                    moving,
-                    roi=roi,
-                    upsample_factor=max(1, int(upsample_factor)),
-                )
-                transform = translation_transform_from_shift(shift_yx)
-                aligned = apply_shift(
-                    moving,
-                    shift_yx,
-                    order=interpolation_order,
-                    mode=mode,
-                    cval=cval,
-                )
-                return (
-                    aligned,
-                    np.asarray(shift_yx, dtype=np.float64),
-                    transform,
-                    f"{WARP_MODEL_TRANSLATION} [feature fallback]",
-                )
-            except Exception as fallback_exc:
-                LOGGER.debug(
-                    "Feature phase-correlation fallback failed; using identity.",
-                    exc_info=True,
-                )
-                return (
-                    np.asarray(moving).copy(),
-                    np.zeros(2, dtype=np.float64),
-                    np.eye(3, dtype=np.float32),
-                    WARP_MODEL_NOT_MEASURED,
-                )
 
-    raise ValueError(f"Unknown alignment method: {method}")
+def _doubt(error: float) -> str:
+    """What is added to the model of a layer whose shift is uncertain by so
+    many pixels."""
+    return " [uncertain]" if error > UNCERTAIN else ""
+
+
+def drift_uncertain(model: str) -> bool:
+    """Whether a layer was moved by a shift that may be some pixels wrong."""
+    return "[uncertain]" in str(model)
+
+
+def _drift_certain(model: str) -> bool:
+    return drift_measured(model) and not drift_uncertain(model)
 
 
 def drift_measured(model: str) -> bool:
@@ -288,6 +207,12 @@ def _single_threaded_opencv():
         cv2.setNumThreads(previous)
 
 
+def _useful_workers(num_workers: int, side: int) -> int:
+    """Of so many threads those that make it faster: Python works on one small
+    region at a time, and more of them would only wait for each other."""
+    return max(1, min(int(num_workers), 3) if side < 500 else int(num_workers))
+
+
 def _align_stack_parallel(
     stack: np.ndarray,
     reference_index: int = 0,
@@ -320,14 +245,10 @@ def _align_stack_parallel(
     if n_images == 1:
         return aligned, shifts, transforms, transform_models
 
-    prepared = None
-    if method == ALIGNMENT_METHOD_CORRELATION:
-        try:
-            prepared = prepare_correlation_reference(
-                np.asarray(arr[reference_index]), roi
-            )
-        except Exception:
-            prepared = None  # each layer then reports its own failure
+    try:
+        prepared = prepare_correlation_reference(np.asarray(arr[reference_index]), roi)
+    except Exception:
+        prepared = None  # each layer then reports its own failure
 
     def align_into_output(
         index: int,
@@ -344,17 +265,15 @@ def _align_stack_parallel(
             interpolation_order=interpolation_order,
             mode=mode,
             cval=cval,
-            correlation_reference=prepared,
+            prepared=prepared,
         )
         aligned[index] = np.asarray(aligned_image, dtype=arr.dtype)
         return index, shift, transform, model_name
 
-    with _single_threaded_opencv(), ThreadPoolExecutor(
-        max_workers=min(max(1, int(num_workers)), n_images - 1),
-        thread_name_prefix="pyathina-align",
-    ) as executor:
+    region = arr.shape[1:] if roi is None else (roi[3], roi[2])
+    with side_by_side(min(_useful_workers(num_workers, min(region)), n_images - 1), region) as threads:
         futures = [
-            executor.submit(align_into_output, index)
+            threads.submit(align_into_output, index)
             for index in range(n_images)
             if index != reference_index
         ]
@@ -566,30 +485,26 @@ def _outside_field(image: np.ndarray) -> np.ndarray:
 
 def _more_drift(inner: list[ROI], rois: list[ROI], measured: dict[ROI, dict]) -> bool:
     """Whether the ROIs ``inner`` agree on a larger drift than ``rois`` find,
-    by what each ``measured`` in the sample layers, {layer: (shift, score)}.
+    by what each ``measured`` in the sample layers, {layer: Measured}.
 
     They agree on a layer when half of them are within a pixel of their
-    common shift and match better than noise does (a correlation of at most
-    9/√pixels), and two of those share no pixel: where an area has nothing
+    common shift, and two of those share no pixel: where an area has nothing
     but noise, ROIs that overlap have their noise, and so a shift, in common.
     They must agree on half of the layers."""
     layers = set().union(*(measured[roi] for roi in inner))
     agreed, gain = 0, 0.0
     for index in layers:
-        found = [(roi, *measured[roi][index]) for roi in inner if index in measured[roi]]
+        found = [(roi, measured[roi][index]) for roi in inner if index in measured[roi]]
         others = [measured[roi][index] for roi in rois if index in measured[roi]]
-        shift = _combine_roi_shift_measurements([(one, score) for _roi, one, score in found])[0]
-        near = [
-            roi for roi, one, score in found
-            if np.linalg.norm(one - shift) <= 1.0 and score > 9.0 / np.sqrt(roi[2] * roi[3])
-        ]
+        shift = _common_shift([one for _roi, one in found])[0]
+        near = [roi for roi, one in found if np.linalg.norm(one.shift - shift) <= 1.0]
         if 2 * len(near) < len(found) or all(
             _roi_overlap_fraction(first, second) for first in near for second in near
         ):
             continue
         agreed += 1
         if others:
-            other = _combine_roi_shift_measurements(others)[0]
+            other = _common_shift(others)[0]
             gain = max(gain, float(np.linalg.norm(shift) - np.linalg.norm(other)))
     return gain > 0.5 and 2 * agreed >= len(layers)
 
@@ -613,7 +528,47 @@ def suggest_alignment_rois(
     reach into dark surroundings are chosen, and others clear of them agree
     on a larger drift, those are taken. (The edge of a bright structure on
     dark ground drifts with the sample, and stays the better choice.)
+
+    Where the structure of the sample is too large for regions of a quarter
+    of the image (no ``roi_size`` given), larger ones are taken, if they
+    measure the drift better.
     """
+    if roi_size is not None:
+        return _suggested_rois(
+            stack, reference_index, roi_size, roi_count, max_candidates, sample_count, progress_callback
+        )[:2]
+    shape = np.shape(stack)[1:]
+    side = _auto_roi_shape(shape, None)[0]
+    rois, details, error = _suggested_rois(
+        stack, reference_index, None, roi_count, max_candidates, sample_count, progress_callback
+    )
+    still = None if progress_callback is None else lambda _done, total: progress_callback(total - 1, total)
+    while len(stack) > 1 and error > _REGIONS_TOO_SMALL and side < min(shape):
+        side = min(2 * side, min(shape))
+        try:
+            larger = _suggested_rois(stack, reference_index, side, roi_count, max_candidates, sample_count, still)
+        except ValueError:
+            break
+        if larger[2] < 0.7 * error:
+            rois, details, error = larger
+    return rois, details
+
+
+# Pixels: regions that measure a drift with less uncertainty are large enough.
+_REGIONS_TOO_SMALL = 0.1
+
+
+def _suggested_rois(
+    stack: np.ndarray,
+    reference_index: int,
+    roi_size: int | Sequence[int] | None,
+    roi_count: int,
+    max_candidates: int,
+    sample_count: int,
+    progress_callback: Optional[Callable[[int, int], None]],
+) -> tuple[list[ROI], dict, float]:
+    """:func:`suggest_alignment_rois` for one size of regions, and how
+    uncertain the drift is that they measure together (pixels)."""
     measured: dict[ROI, dict] = {}
     tried = 0
 
@@ -637,10 +592,31 @@ def suggest_alignment_rois(
             # Several, though fewer may be wanted: they have to agree.
             inner, _inner_details = choose(max(5, int(roi_count)), outside)
         except ValueError:  # none is clear of them
-            return rois, details
+            return rois, details, _together(rois, measured)
         if _more_drift(inner, rois, measured):
-            return choose(roi_count, outside)
-    return rois, details
+            rois, details = choose(roi_count, outside)
+    return rois, details, _together(rois, measured)
+
+
+def _together(rois: Sequence[ROI], measured: dict[ROI, dict]) -> float:
+    """The uncertainty (pixels) of the shift that ``rois`` measure together,
+    in the middle one of the sample layers."""
+    layers = set().union(*(found for found in measured.values()))
+    if not layers:
+        return np.inf
+    of_layers = []
+    for layer in layers:
+        errors = [measured[roi][layer].error for roi in rois if layer in measured.get(roi, {})]
+        of_layers.append(np.sum(1.0 / (np.square(errors) + 1e-6)) ** -0.5 if errors else np.inf)
+    return float(np.median(of_layers))
+
+
+def _structure_image(image: np.ndarray, smoothing: float = 3.0) -> np.ndarray:
+    """An image as the structure of its sample, from 0 to 1."""
+    rows, cols = np.shape(image)
+    side = min(rows, cols)
+    found, _known = structure(image, (0, 0, cols, rows), min(smoothing, side / 60), min(60.0, side / 4))
+    return _normalize_to_float32(found)
 
 
 def _choose_alignment_rois(
@@ -657,14 +633,16 @@ def _choose_alignment_rois(
 ) -> tuple[list[ROI], dict]:
     """The best ROIs by texture, features and stability, of those without a
     pixel of ``avoid``. ``measured`` keeps what each measures in the sample
-    layers, {layer: (shift, score)}, for a second choice and to compare.
-    ``trying`` is called before each is measured."""
+    layers, {layer: Measured}, for a second choice and to compare.
+    ``trying`` is called as each is measured, in two rounds."""
     n_images = _validate_alignment_inputs(stack, reference_index)
     arr = np.asarray(stack)
     ny, nx = int(arr.shape[1]), int(arr.shape[2])
     roi_h, roi_w = _auto_roi_shape((ny, nx), roi_size)
 
-    reference = _normalize_to_float32(arr[reference_index])
+    # The structure of the sample: the uneven light and the pixels of the
+    # camera are none.
+    reference = _structure_image(arr[reference_index])
     grad_x = cv2.Sobel(reference, cv2.CV_32F, 1, 0, ksize=3)
     grad_y = cv2.Sobel(reference, cv2.CV_32F, 0, 1, ksize=3)
     edge_energy = np.asarray(grad_x * grad_x + grad_y * grad_y, dtype=np.float32)
@@ -712,81 +690,116 @@ def _choose_alignment_rois(
         sample_count,
     )
 
-    best_candidate: dict | None = None
-    for candidate in top_candidates:
-        trying()
-        roi = candidate["roi"]
-        x, y, w, h = roi
-        feature_count = _corner_count(reference[y:y + h, x:x + w])
-        feature_bonus = min(1.0, feature_count / 50.0)
+    prepared = dict(_prepared_regions(arr[reference_index], [one["roi"] for one in top_candidates]))
 
-        if roi not in measured:
-            measured[roi] = {}
-            for index in sample_indices:
-                try:
-                    shift, score = estimate_shift_correlation(
-                        reference,
-                        arr[index],
-                        roi=roi,
-                    )
-                except Exception:
-                    LOGGER.debug(
-                        "Automatic ROI correlation check failed for ROI %s "
-                        "on frame %s.",
-                        roi,
-                        index,
-                        exc_info=True,
-                    )
-                    continue
-                if np.isfinite(score):
-                    measured[roi][index] = (np.asarray(shift), float(np.clip(score, 0.0, 1.0)))
-        correlation_scores = [score for _shift, score in measured[roi].values()]
+    def look(roi: ROI, index: int) -> Measured | None:
+        try:
+            return measured_shift(prepared[roi], arr[index], thorough=False)
+        except ValueError:
+            return None
 
-        if sample_indices:
-            stability = float(np.median(correlation_scores)) if correlation_scores else 0.0
-            valid_fraction = len(correlation_scores) / len(sample_indices)
+    def measure(rois: list[ROI], indices: list[int]) -> None:
+        """What each region measures in these layers, side by side."""
+        for roi in rois:
+            measured.setdefault(roi, {})
+        waiting = [
+            (roi, [index for index in indices if (roi, index) not in looked]) for roi in rois if roi in prepared
+        ]
+        # (Small regions take longer side by side: Python works on one at a time.)
+        workers = min(4, available_worker_count()) if min(roi_h, roi_w) >= 200 else 1
+        with side_by_side(workers, (roi_h, roi_w)) as threads:
+            looks = [(roi, [(index, threads.submit(look, roi, index)) for index in missing]) for roi, missing in waiting]
+            for roi, of_layers in looks:
+                trying()
+                for index, found in of_layers:
+                    looked.add((roi, index))
+                    if found.result() is not None:
+                        measured[roi][index] = found.result()
+
+    def judge(candidate: dict, indices: list[int]) -> float:
+        """The score of a candidate by what it measured in these layers."""
+        x, y, w, h = candidate["roi"]
+        feature_count = candidate.get("feature_count")
+        if feature_count is None:
+            feature_count = _corner_count(reference[y:y + h, x:x + w])
+        found = [measured[candidate["roi"]][index] for index in indices if index in measured[candidate["roi"]]]
+        stability = error = valid_fraction = 1.0
+        if found:
+            stability = float(np.median([abs(one.score) for one in found]))
+            error = float(np.median([one.error for one in found]))
+            valid_fraction = len(found) / len(indices)
+        elif indices:
+            stability = valid_fraction = 0.0
         else:
-            stability = 1.0
-            valid_fraction = 1.0
-
-        final_score = (
-            candidate["texture_score"]
-            * (0.75 + 0.75 * feature_bonus)
-            * (0.25 + 0.75 * stability)
-            * (0.5 + 0.5 * valid_fraction)
-        )
+            error = 0.0
         candidate["feature_count"] = int(feature_count)
         candidate["stability_score"] = stability
         candidate["valid_sample_fraction"] = float(valid_fraction)
-        candidate["score"] = float(final_score)
-        if best_candidate is None or final_score > best_candidate["score"]:
-            best_candidate = candidate
+        candidate["score"] = float(
+            candidate["texture_score"]
+            * (0.75 + 0.75 * min(1.0, feature_count / 50.0))
+            * (0.25 + 0.75 * stability)
+            * (0.5 + 0.5 * valid_fraction)
+            # A region that is uncertain by a tenth of a pixel counts a quarter.
+            / (1.0 + error / 0.1) ** 2
+        )
+        return candidate["score"]
 
-    if best_candidate is None:
-        raise ValueError("Could not validate an automatic drift-correction ROI.")
+    # All in three of the layers, then the better ones in the others too.
+    looked = {(roi, index) for roi, found in measured.items() for index in found}
+    first = sample_indices[:: max(1, len(sample_indices) // 3)][:3]
+    measure([one["roi"] for one in top_candidates], first)
+    top_candidates.sort(key=lambda candidate: judge(candidate, first), reverse=True)
+    better = top_candidates[: max(12, 3 * int(roi_count))]
+    measure([one["roi"] for one in better], sample_indices)
+    # What stands still (a shadow, a rim) pulls the region that holds it: one
+    # whose shifts are far off those of the others counts less.
+    common = {}
+    for index in sample_indices:
+        found = [measured[one["roi"]][index] for one in better if index in measured[one["roi"]]]
+        if len(found) >= 3:
+            common[index] = _common_shift(found)[0]
+    for candidate in better:
+        judge(candidate, sample_indices)
+        of_layers = measured[candidate["roi"]]
+        off = [
+            max(np.linalg.norm(of_layers[index].shift - shift) - 2 * of_layers[index].error, 0.0)
+            for index, shift in common.items() if index in of_layers
+        ]
+        if off:
+            candidate["score"] /= 1.0 + (float(np.median(off)) / 0.3) ** 2
+    best_candidate = max(better, key=lambda candidate: candidate["score"])
 
     selected: list[dict] = []
     requested_count = max(1, int(roi_count))
     ranked_candidates = sorted(
-        (candidate for candidate in top_candidates if "score" in candidate),
+        better,
         key=lambda candidate: candidate["score"],
         reverse=True,
     )
-    for candidate in ranked_candidates:
+    # The best one, then others that are good and far from those chosen: an
+    # image is a little distorted, and its middle shift is wanted.
+    left = [dict(candidate) for candidate in ranked_candidates]
+
+    def worth(candidate: dict) -> float:
+        x, y, w, h = candidate["roi"]
+        apart = min(
+            (np.hypot(x + w / 2 - one[0] - one[2] / 2, y + h / 2 - one[1] - one[3] / 2)
+             for one in (chosen["roi"] for chosen in selected)),
+            default=np.inf,
+        )
+        return candidate["score"] * min(1.0, apart / (0.5 * min(ny, nx)))
+
+    while left and len(selected) < requested_count:
+        candidate = max(left, key=worth)
+        left.remove(candidate)
         roi_candidate = normalize_alignment_roi(candidate["roi"], (ny, nx))
-        if roi_candidate is None:
-            continue
-        if any(
-            _roi_overlap_fraction(roi_candidate, selected_candidate["roi"])
-            > 0.25
-            for selected_candidate in selected
+        if roi_candidate is None or any(
+            _roi_overlap_fraction(roi_candidate, chosen["roi"]) > 0.25 for chosen in selected
         ):
             continue
-        candidate = dict(candidate)
         candidate["roi"] = roi_candidate
         selected.append(candidate)
-        if len(selected) >= requested_count:
-            break
 
     if not selected:
         roi = normalize_alignment_roi(best_candidate["roi"], (ny, nx))
@@ -858,51 +871,29 @@ def suggest_alignment_roi(
     return roi, single_details
 
 
-def _periodic_spectrum(image: np.ndarray) -> np.ndarray:
-    """The Fourier transform of the periodic component of ``image`` (its
-    mean taken away), by Moisan's periodic plus smooth decomposition (J.
-    Math. Imaging Vis. 39, 2011). The transform treats a region as if its
-    opposite edges met; the jumps there stay put while the sample drifts and
-    would be the strongest match, at no shift. The smooth component that
-    carries them is taken out, and nothing of the region is lost, as a
-    window would lose its sides."""
-    values = np.asarray(image, dtype=np.float64)
-    values = values - float(np.mean(values))
-    rows, cols = values.shape
-    jumps = np.zeros_like(values)
-    jumps[0, :] += values[-1, :] - values[0, :]
-    jumps[-1, :] += values[0, :] - values[-1, :]
-    jumps[:, 0] += values[:, -1] - values[:, 0]
-    jumps[:, -1] += values[:, 0] - values[:, -1]
-    laplacian = (
-        2.0 * np.cos(2.0 * np.pi * np.arange(rows) / rows)[:, None]
-        + 2.0 * np.cos(2.0 * np.pi * np.arange(cols) / cols)[None, :]
-        - 4.0
-    )
-    laplacian[0, 0] = 1.0
-    smooth = fft2(jumps) / laplacian
-    smooth[0, 0] = 0.0
-    return fft2(values) - smooth
+def _drift_region(image: np.ndarray, roi: Optional[ROI], what: str) -> Region:
+    """The region of a reference that a drift is measured in."""
+    whole = (0, 0, int(image.shape[1]), int(image.shape[0]))
+    region = Region.of(image, whole if roi is None else roi)
+    _refuse_one_value(image, roi, what)
+    return region
 
 
-def _upsampled_correlation_peak(
-    spectrum: np.ndarray,
-    peak: np.ndarray,
-    upsample_factor: int,
-) -> tuple[np.ndarray, complex]:
-    """The correlation whose spectrum is ``spectrum`` on a grid
-    1/``upsample_factor`` px apart spanning 1.5 px around the whole-pixel
-    ``peak`` (an upsampled DFT, as scikit-image's phase_cross_correlation
-    does): the (dy, dx) of its largest magnitude and the value there."""
-    size = int(np.ceil(1.5 * upsample_factor))
-    offsets = (np.arange(size) - size // 2) / upsample_factor
-    ys = peak[0] + offsets
-    xs = peak[1] + offsets
-    kernel_y = np.exp(2j * np.pi * np.outer(ys, fftfreq(spectrum.shape[0])))
-    kernel_x = np.exp(2j * np.pi * np.outer(xs, fftfreq(spectrum.shape[1])))
-    fine = kernel_y @ spectrum @ kernel_x.T / spectrum.size
-    row, col = np.unravel_index(int(np.argmax(np.abs(fine))), fine.shape)
-    return np.array([ys[row], xs[col]], dtype=np.float64), complex(fine[row, col])
+def _refuse_one_value(image: np.ndarray, roi: Optional[ROI], what: str) -> None:
+    """Raise ValueError for a region of one value (up to the rounding of
+    float32), or of none."""
+    values = np.asarray(crop_to_roi(image, roi), dtype=np.float32)
+    if values.size == 0:
+        raise ValueError("Empty image provided")
+    known = np.isfinite(values)
+    if not known.any():
+        raise ValueError("Alignment region contains no finite pixels")
+    if not known.all():
+        values = values[known]
+    # Judged by the region's own values: a current in A is all below 1e-6.
+    spread = float(values.std(dtype=np.float64))
+    if spread <= np.finfo(np.float32).eps * float(np.sqrt(np.mean(np.square(values, dtype=np.float64)))):
+        raise ValueError(f"{what} region must contain intensity variation")
 
 
 def estimate_shift_phase_correlation(
@@ -916,104 +907,34 @@ def estimate_shift_phase_correlation(
     Returns the shift (dy, dx) that registers ``moving`` with
     ``reference`` (what the moving layer's content must be moved by, as
     :func:`apply_shift` takes it), an error from 0 (a perfect match) to 1
-    (none: one minus the height of the correlation peak relative to a
-    perfect match) and the phase of the peak. The periodic components of the
-    two regions are compared (:func:`_periodic_spectrum`), with their
-    cross-power spectrum divided by ``|F1 F2*|`` to the power
-    :data:`PHASE_CORRELATION_WHITENING`; the largest magnitude counts, so a
-    layer whose contrast is inverted is found as well, refined to
-    1/``upsample_factor`` px.
+    (none) and the phase of the match: 0, or π for a layer whose contrast is
+    inverted, which is found as well. Phase correlation finds the place, and
+    the structure of the sample there gives the shift
+    (:func:`~pyathina.shift_measurement.measure_shift`) to
+    1/``upsample_factor`` px. Raises ValueError where there is no shift that
+    can be trusted.
     """
     roi = normalize_alignment_roi(roi, reference.shape)
-    ref = _sanitize_alignment_image(crop_to_roi(reference, roi))
-    mov = _sanitize_alignment_image(crop_to_roi(moving, roi))
+    ref, mov = crop_to_roi(reference, roi), crop_to_roi(moving, roi)
     if ref.shape != mov.shape:
         raise ValueError("Reference and moving phase-correlation regions must match")
-
-    spectrum = _periodic_spectrum(ref) * np.conj(_periodic_spectrum(mov))
-    magnitude = np.abs(spectrum)
-    total = float(np.sum(magnitude))
-    if not np.isfinite(total) or total <= np.finfo(np.float64).tiny:
-        raise ValueError("Phase-correlation region must contain intensity variation")
-    tiny = np.finfo(np.float64).tiny
-    spectrum /= np.maximum(magnitude, tiny) ** PHASE_CORRELATION_WHITENING
-
-    correlation = ifft2(spectrum)
-    index = int(np.argmax(np.abs(correlation)))
-    peak = np.array(np.unravel_index(index, correlation.shape), dtype=np.float64)
-    shape = np.array(correlation.shape, dtype=np.float64)
-    wrapped = peak > np.trunc(shape / 2.0)
-    peak[wrapped] -= shape[wrapped]  # beyond half the region: the other way
-    value = complex(correlation.flat[index])
-    if int(upsample_factor) > 1:
-        peak, value = _upsampled_correlation_peak(spectrum, peak, int(upsample_factor))
-    for axis, size in enumerate(spectrum.shape):
-        if size == 1:  # no shift to measure along a single row or column
-            peak[axis] = 0.0
-
-    quality = abs(value) * spectrum.size / float(np.sum(np.abs(spectrum)))
-    error = 1.0 - min(1.0, quality)
-    return (float(peak[0]), float(peak[1])), float(error), float(np.angle(value))
+    if min(ref.shape) < SMALLEST_REGION:
+        return plain_phase_correlation(_sanitize_alignment_image(ref), _sanitize_alignment_image(mov), upsample_factor)
+    region = _drift_region(reference, roi, "Phase-correlation")
+    _refuse_one_value(moving, roi, "Phase-correlation")
+    found = measure_shift(region, moving, by_phase=True)
+    shift = _to_a_fraction(found.shift, upsample_factor)
+    return (float(shift[0]), float(shift[1])), 1.0 - abs(found.score), 0.0 if found.score > 0 else np.pi
 
 
-def _parabolic_peak_offset(
-    value_before: float,
-    peak_value: float,
-    value_after: float,
-) -> float:
-    denominator = value_before - 2.0 * peak_value + value_after
-    if not np.isfinite(denominator) or abs(denominator) <= np.finfo(float).eps:
-        return 0.0
-    offset = 0.5 * (value_before - value_after) / denominator
-    return float(np.clip(offset, -1.0, 1.0))
-
-
-def _overlap_ranges(size: int, *, of_reference: bool) -> tuple[np.ndarray, np.ndarray]:
-    """Along an axis of ``size`` pixels, for every lag ``k`` of
-    ``correlate(reference, moving, "full")`` (``-(size - 1)`` to ``size - 1``,
-    the sum of ``reference[n + k] * moving[n]``): the first and the last plus
-    one of the pixels that overlap, in the reference's or the moving region's
-    own indices."""
-    lags = np.arange(-(size - 1), size)
-    if of_reference:
-        return np.maximum(0, lags), np.minimum(size, size + lags)
-    return np.maximum(0, -lags), np.minimum(size, size - lags)
-
-
-def _overlap_sums(image: np.ndarray, *, of_reference: bool) -> np.ndarray:
-    """The sum of ``image`` over the overlap at every lag of the full
-    correlation, from a table of cumulative sums."""
-    rows, cols = image.shape
-    table = np.zeros((rows + 1, cols + 1), dtype=np.float64)
-    table[1:, 1:] = np.cumsum(np.cumsum(image, axis=0), axis=1)
-    y0, y1 = _overlap_ranges(rows, of_reference=of_reference)
-    x0, x1 = _overlap_ranges(cols, of_reference=of_reference)
-    return (
-        table[y1[:, None], x1[None, :]]
-        - table[y0[:, None], x1[None, :]]
-        - table[y1[:, None], x0[None, :]]
-        + table[y0[:, None], x0[None, :]]
-    )
-
-
-def _full_correlation(first: np.ndarray, second: np.ndarray, prepared: dict) -> np.ndarray:
-    """``scipy.signal.correlate(a, b, "full")`` from the spectra of ``a`` and
-    ``b``: the circular correlation of the zero-padded regions, with the
-    negative lags moved to the front."""
-    rows, cols = prepared["shape"]
-    circular = irfftn(first * np.conj(second), prepared["fft_shape"])
-    return np.roll(circular, (rows - 1, cols - 1), axis=(0, 1))[
-        : 2 * rows - 1, : 2 * cols - 1
-    ]
-
-
-# A lag at which less than this share of the region overlaps is left out of
-# the correlation: a few pixels can match by chance.
-CORRELATION_MIN_OVERLAP = 0.3
+def _to_a_fraction(shift: np.ndarray, upsample_factor: int) -> np.ndarray:
+    """A shift to 1/``upsample_factor`` px."""
+    steps = max(1, int(upsample_factor))
+    return np.round(shift * steps) / steps + 0.0
 
 
 def _correlation_region(image: np.ndarray, roi: ROI) -> tuple[np.ndarray, np.ndarray]:
-    """The region of ``image`` for :func:`estimate_shift_correlation`: its
+    """The region of ``image`` for :func:`plain_correlation`: its
     values (rounded to float32, as alignment always takes them) centred on
     the mean of the pixels that have a value, 0 at the others (NaN, INF),
     and the mask of the pixels that have a value. Raises ValueError for a
@@ -1037,99 +958,13 @@ def prepare_correlation_reference(
     reference: np.ndarray,
     roi: Optional[ROI] = None,
 ) -> dict:
-    """Prepare the reference once for :func:`estimate_shift_correlation`.
-
-    The reference's Fourier transform and its sums over the overlap at every
-    lag are the same for every moving layer, so alignment runs compute them
-    only once.
-    """
+    """Prepare the reference once for :func:`estimate_shift_correlation`:
+    what is worked out of it is the same for every moving layer."""
     roi = normalize_alignment_roi(roi, reference.shape)
-    ref, valid = _correlation_region(reference, roi)
-    # Full linear correlation needs at least 2N-1 points per axis.
-    fft_shape = tuple(next_fast_len(2 * n - 1, real=True) for n in ref.shape)
-    prepared = {
-        "roi": roi,
-        "shape": ref.shape,
-        "fft_shape": fft_shape,
-        "values": ref,
-        "valid": valid,
-        "spectrum": rfftn(ref, fft_shape),
-    }
-    if valid.all():
-        # Every pixel has a value: the sums over the overlap come from
-        # tables of cumulative sums (see _masked_correlation_terms otherwise).
-        rows, cols = ref.shape
-        y0, y1 = _overlap_ranges(rows, of_reference=True)
-        x0, x1 = _overlap_ranges(cols, of_reference=True)
-        prepared.update(
-            count=(y1 - y0)[:, None].astype(np.float64) * (x1 - x0)[None, :],
-            sum=_overlap_sums(ref, of_reference=True),
-            square_sum=_overlap_sums(ref * ref, of_reference=True),
-        )
-    return prepared
-
-
-def _masked_correlation_terms(
-    prepared: dict,
-    mov: np.ndarray,
-    mov_valid: np.ndarray,
-    mov_spectrum: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The covariance, the product of the variances and the usable lags of
-    the masked normalized cross-correlation when a region has pixels without
-    a value: at every lag the sums run over the pixels that have a value in
-    both regions (Padfield's masked correlation, every sum from one FFT
-    product), so such pixels are left out instead of comparing a stand-in
-    value that stays in place."""
-    fft_shape = prepared["fft_shape"]
-    # The reference's own spectra, made the first time a layer needs them.
-    ref_mask_spectrum = prepared.get("mask_spectrum")
-    if ref_mask_spectrum is None:
-        ref_mask_spectrum = rfftn(prepared["valid"].astype(np.float64), fft_shape)
-        prepared["mask_spectrum"] = ref_mask_spectrum
-    ref_square_spectrum = prepared.get("square_spectrum")
-    if ref_square_spectrum is None:
-        ref = prepared["values"]
-        ref_square_spectrum = rfftn(ref * ref, fft_shape)
-        prepared["square_spectrum"] = ref_square_spectrum
-    mov_mask_spectrum = rfftn(mov_valid.astype(np.float64), fft_shape)
-
-    def correlate(first: np.ndarray, second: np.ndarray) -> np.ndarray:
-        return _full_correlation(first, second, prepared)
-
-    # The number of pixels with a value in both regions is a whole number.
-    count = np.rint(correlate(ref_mask_spectrum, mov_mask_spectrum))
-    ref_sum = correlate(prepared["spectrum"], mov_mask_spectrum)
-    ref_square_sum = correlate(ref_square_spectrum, mov_mask_spectrum)
-    mov_sum = correlate(ref_mask_spectrum, mov_spectrum)
-    mov_square_sum = correlate(ref_mask_spectrum, rfftn(mov * mov, fft_shape))
-    cross = correlate(prepared["spectrum"], mov_spectrum)
-
-    minimum = CORRELATION_MIN_OVERLAP * min(
-        int(np.count_nonzero(prepared["valid"])), int(np.count_nonzero(mov_valid))
-    )
-    enough = count >= max(minimum, 2.0)
-    covariance = np.zeros(count.shape)
-    ref_spread = np.zeros(count.shape)
-    mov_spread = np.zeros(count.shape)
-    if enough.any():
-        pixels = count[enough]
-        covariance[enough] = cross[enough] - ref_sum[enough] * mov_sum[enough] / pixels
-        ref_spread[enough] = ref_square_sum[enough] - ref_sum[enough] ** 2 / pixels
-        mov_spread[enough] = mov_square_sum[enough] - mov_sum[enough] ** 2 / pixels
-    # Each FFT sum carries a rounding error of about 1e-16 of the largest, so
-    # an overlap whose own spread is not well above that is flat: left out.
-    usable = (
-        enough
-        & (ref_spread > _MASKED_SPREAD_TOLERANCE * max(float(np.max(ref_spread)), 0.0))
-        & (mov_spread > _MASKED_SPREAD_TOLERANCE * max(float(np.max(mov_spread)), 0.0))
-    )
-    return covariance, ref_spread * mov_spread, usable
-
-
-# Relative spread below which an overlap counts as flat in the masked
-# correlation (far above the FFT's rounding, far below any real contrast).
-_MASKED_SPREAD_TOLERANCE = 1e-9
+    shape = crop_to_roi(reference, roi).shape
+    if min(shape) < SMALLEST_REGION:
+        return {"roi": roi, "small": prepared_correlation(*_correlation_region(reference, roi))}
+    return {"roi": roi, "region": _drift_region(reference, roi, "Correlation"), "shape": shape}
 
 
 def estimate_shift_correlation(
@@ -1138,78 +973,46 @@ def estimate_shift_correlation(
     roi: Optional[ROI] = None,
     prepared: Optional[dict] = None,
 ) -> tuple[tuple[float, float], float]:
-    """Estimate translation by normalized cross-correlation in real space.
+    """Estimate translation by normalized cross-correlation in real space, of
+    the structure of the sample
+    (:func:`~pyathina.shift_measurement.measure_shift`); a region with a side
+    below :data:`~pyathina.shift_measurement.SMALLEST_REGION` pixels by its
+    values as they are. Pixels without a value (NaN, INF) in either region
+    are left out at every shift, as if outside it.
 
-    At every shift the two regions are compared only where they overlap,
-    each centred and scaled by its own mean and spread there (a masked
-    normalized cross-correlation, as Padfield's): no window weighs the
-    middle, so nothing pulls the match towards no shift. Pixels without a
-    value (NaN, INF) in either region are left out at every shift, as if
-    outside it. The best shift is refined independently in x and y with a
-    three-point parabolic fit. Returns the shift (dy, dx) that registers
-    ``moving`` with ``reference`` and the correlation coefficient there (1
-    for a perfect match). Shifts at which less than
-    :data:`CORRELATION_MIN_OVERLAP` of the region's pixels overlap are not
-    considered. ``prepared`` (from :func:`prepare_correlation_reference`)
-    skips redoing the reference for every layer of a stack.
+    Returns the shift (dy, dx) that registers ``moving`` with ``reference``
+    and the correlation coefficient there (1 for a perfect match, negative for
+    a layer whose contrast is inverted). Shifts at
+    which less than :data:`~pyathina.shift_measurement.CORRELATION_MIN_OVERLAP`
+    of the region's pixels overlap are not considered. Raises ValueError
+    where there is no shift that can be trusted. ``prepared`` (from
+    :func:`prepare_correlation_reference`) skips redoing the reference for
+    every layer of a stack.
     """
-    from scipy.signal import correlation_lags
     if prepared is None:
         prepared = prepare_correlation_reference(reference, roi)
+    found = measured_shift(prepared, moving)
+    return (float(found.shift[0]), float(found.shift[1])), float(found.score)
+
+
+def measured_shift(prepared: dict, moving: np.ndarray, *, by_phase: bool = False, thorough: bool = True) -> Measured:
+    """The shift of a region (:func:`prepare_correlation_reference`) with its
+    uncertainty."""
     roi = prepared["roi"]
-    mov, mov_valid = _correlation_region(moving, roi)
-    if prepared["shape"] != mov.shape:
+    if "small" in prepared:
+        ref = prepared["small"]
+        mov, known = _correlation_region(moving, roi)
+        if by_phase:
+            shift, error, _phase = plain_phase_correlation(ref["values"], mov, 10)
+            score = 1.0 - error
+        else:
+            shift, score = plain_correlation(ref, mov, known)
+        # (How uncertain it is is not known: more, the less they are alike.)
+        return Measured(np.array(shift), score, 1.02 - min(score, 1.0), 0.0, 0)
+    if crop_to_roi(moving, roi).shape != prepared["shape"]:
         raise ValueError("Reference and moving correlation regions must match")
-
-    rows, cols = prepared["shape"]
-    mov_spectrum = rfftn(mov, prepared["fft_shape"])
-    if "count" in prepared and mov_valid.all():
-        count = prepared["count"]
-        mov_sum = _overlap_sums(mov, of_reference=False)
-        mov_square_sum = _overlap_sums(mov * mov, of_reference=False)
-        cross = _full_correlation(prepared["spectrum"], mov_spectrum, prepared)
-        ref_sum = prepared["sum"]
-        covariance = cross - ref_sum * mov_sum / count
-        variance = (prepared["square_sum"] - ref_sum**2 / count) * (
-            mov_square_sum - mov_sum**2 / count
-        )
-        usable = (count >= CORRELATION_MIN_OVERLAP * rows * cols) & (
-            variance > np.finfo(np.float64).eps * max(float(np.max(variance)), 0.0)
-        )
-    else:
-        covariance, variance, usable = _masked_correlation_terms(
-            prepared, mov, mov_valid, mov_spectrum
-        )
-    if not usable.any():
-        raise ValueError("Correlation region must contain intensity variation")
-    correlation = np.full(covariance.shape, -np.inf)
-    correlation[usable] = covariance[usable] / np.sqrt(variance[usable])
-    peak_y, peak_x = np.unravel_index(int(np.argmax(correlation)), correlation.shape)
-    y_lags = correlation_lags(rows, mov.shape[0], mode="full")
-    x_lags = correlation_lags(cols, mov.shape[1], mode="full")
-    shift_y = float(y_lags[peak_y])
-    shift_x = float(x_lags[peak_x])
-
-    def refined(before: float, peak: float, after: float) -> float:
-        if not (np.isfinite(before) and np.isfinite(after)):
-            return 0.0  # at the edge of the shifts considered
-        return _parabolic_peak_offset(before, peak, after)
-
-    if 0 < peak_y < correlation.shape[0] - 1:
-        shift_y += refined(
-            correlation[peak_y - 1, peak_x],
-            correlation[peak_y, peak_x],
-            correlation[peak_y + 1, peak_x],
-        )
-    if 0 < peak_x < correlation.shape[1] - 1:
-        shift_x += refined(
-            correlation[peak_y, peak_x - 1],
-            correlation[peak_y, peak_x],
-            correlation[peak_y, peak_x + 1],
-        )
-
-    score = float(correlation[peak_y, peak_x])
-    return (shift_y, shift_x), score
+    _refuse_one_value(moving, roi, "Correlation")
+    return measure_shift(prepared["region"], moving, by_phase=by_phase, thorough=thorough)
 
 
 def apply_shift(
@@ -1273,13 +1076,11 @@ def estimate_ecc_transform(
     max_iterations: int = 500,
     termination_eps: float = 1e-6,
     gaussian_filter_size: int = 5,
+    prepared: Optional[dict] = None,
 ) -> tuple[np.ndarray, str, float]:
     roi = normalize_alignment_roi(roi, reference.shape)
     ref_roi = crop_to_roi(reference, roi)
     mov_roi = crop_to_roi(moving, roi)
-
-    ref_norm = _normalize_to_float32(ref_roi)
-    mov_norm = _normalize_to_float32(mov_roi)
 
     motion_type, warp_model_name = _ecc_motion_model(
         allow_rotation,
@@ -1295,19 +1096,30 @@ def estimate_ecc_transform(
 
     # ECC refines a transform from where it starts. From no shift, a drift
     # of more than a few pixels could end in a wrong transform without an
-    # error, so it starts from the translation phase correlation measures
-    # (and from no shift only if that start fails).
+    # error, so it starts from the translation that is measured on the
+    # structure of the sample (and from no shift only if that start fails).
     starts = []
+    found = None
+    small = min(ref_roi.shape) < SMALLEST_REGION
     try:
-        (shift_y, shift_x), _error, _phase = estimate_shift_phase_correlation(
-            ref_roi,
-            mov_roi,
-        )
+        found = measured_shift(prepared or prepare_correlation_reference(reference, roi), moving, by_phase=True)
         # The matrix maps reference coordinates to the moving layer's: the
         # opposite of the shift that moves the layer onto the reference.
-        starts.append((-float(shift_x), -float(shift_y)))
+        starts.append((-float(found.shift[1]), -float(found.shift[0])))
     except ValueError:
-        pass
+        # Turned or scaled, it can match nowhere as it is.
+        if motion_type == cv2.MOTION_TRANSLATION:
+            raise
+    if motion_type == cv2.MOTION_TRANSLATION and not small:
+        # Nothing is left to refine: ECC would only be pulled by what is
+        # still in the images of what stands still.
+        full_warp = np.eye(3, dtype=np.float32)
+        full_warp[:2, 2] = starts[0]
+        return full_warp, warp_model_name + _doubt(found.error), abs(float(found.score))
+    if small:
+        ref_norm, mov_norm = _normalize_to_float32(ref_roi), _normalize_to_float32(mov_roi)
+    else:
+        ref_norm, mov_norm = _structure_pair(reference, moving, roi, found)
     if not starts or max(abs(value) for value in starts[0]) >= 0.5:
         starts.append((0.0, 0.0))
 
@@ -1354,7 +1166,39 @@ def estimate_ecc_transform(
         from_roi = np.array([[1.0, 0.0, x], [0.0, 1.0, y], [0.0, 0.0, 1.0]], dtype=np.float32)
         full_warp = from_roi @ full_warp @ to_roi
 
+    if not small:
+        refined = _refined(reference, moving, roi, full_warp, allow_rotation, allow_scale, allow_skew)
+        if refined is None:
+            raise ValueError("The images do not match where the registration ends.")
+        full_warp, cc = refined
     return full_warp.astype(np.float32), warp_model_name, float(cc)
+
+
+def _refined(reference, moving, roi, matrix, rotation: bool, scale: bool, skew: bool) -> tuple[np.ndarray, float] | None:
+    """:func:`~pyathina.shift_measurement.refined_transform` with the motion
+    that a registration allows."""
+    x, y, width, height = roi or (0, 0, int(reference.shape[1]), int(reference.shape[0]))
+    found = refined_transform(
+        reference, moving, (x, y, width, height), matrix, rotation=rotation, affine=scale or skew,
+        tile=256 if min(width, height) >= 512 else None,
+    )
+    if found is not None and scale and not skew:
+        # As ECC's: the scale of the whole affine transform.
+        found[0][:2] = _without_skew(found[0][:2], (x + 0.5 * (width - 1), y + 0.5 * (height - 1)), rotation=rotation)
+    return found
+
+
+def _structure_pair(
+    reference: np.ndarray, moving: np.ndarray, roi: Optional[ROI], found: Measured | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Two images as the structure of their sample, for a registration, freed
+    of a background as smooth as the shift ``found`` allowed."""
+    roi = roi or (0, 0, int(reference.shape[1]), int(reference.shape[0]))
+    side = min(roi[2:])
+    background = side / 8 if found is None else found.tile / 3
+    if found is None or found.error > 0.15:  # (a smooth sample that is turned)
+        background = max(background, side / 8)
+    return tuple(structure(image, roi, min(2.0, side / 60), background)[0] for image in (reference, moving))
 
 
 def _without_skew(warp: np.ndarray, centre, *, rotation: bool) -> np.ndarray:
@@ -1399,40 +1243,17 @@ def _uint8_feature_image(image: np.ndarray) -> np.ndarray:
     return np.asarray(np.round(arr * 255.0), dtype=np.uint8)
 
 
-def estimate_feature_transform(
-    reference: np.ndarray,
-    moving: np.ndarray,
-    roi: Optional[ROI] = None,
-    allow_rotation: bool = True,
-    allow_scale: bool = True,
-    allow_skew: bool = False,
-    max_features: int = 2000,
-    keep_matches: int = 200,
-    ransac_reprojection_threshold: float = 3.0,
+def _features_in_common(
+    ref_picture: np.ndarray, mov_picture: np.ndarray, *, step: int, fewest: int, weakest: int, max_features: int, keep_matches: int,
+    ransac_reprojection_threshold: float, allow_rotation: bool, allow_scale: bool, allow_skew: bool,
 ) -> tuple[np.ndarray, str, float]:
-    """Estimate an affine transform from local ORB features and RANSAC.
-
-    The returned matrix follows the same convention as :func:`apply_warp`: it
-    maps output/reference coordinates to source/moving coordinates.
-    """
-    roi = normalize_alignment_roi(roi, reference.shape)
-    x_offset = y_offset = 0
-    if roi is not None:
-        x_offset, y_offset, _, _ = clip_roi_to_shape(roi, reference.shape)
-    ref_roi = crop_to_roi(reference, roi)
-    mov_roi = crop_to_roi(moving, roi)
-    if min(ref_roi.shape) < 8 or min(mov_roi.shape) < 8:
-        raise ValueError("Feature registration requires images at least 8 px wide.")
-
-    detector = cv2.ORB_create(nfeatures=max(32, int(max_features)))
-    ref_keypoints, ref_descriptors = detector.detectAndCompute(
-        _uint8_feature_image(ref_roi),
-        None,
-    )
-    mov_keypoints, mov_descriptors = detector.detectAndCompute(
-        _uint8_feature_image(mov_roi),
-        None,
-    )
+    """The transform (2 x 3) between two pictures in 8 bits that most of
+    their ORB features agree on, at least ``fewest``, its model and the share
+    of the features. ``step``: pixels of the images to one of the pictures; ``weakest``: the
+    contrast of a feature that counts."""
+    detector = cv2.ORB_create(nfeatures=max(32, int(max_features)), fastThreshold=weakest)
+    ref_keypoints, ref_descriptors = detector.detectAndCompute(ref_picture, None)
+    mov_keypoints, mov_descriptors = detector.detectAndCompute(mov_picture, None)
     if (
         ref_descriptors is None
         or mov_descriptors is None
@@ -1455,6 +1276,8 @@ def estimate_feature_transform(
     mov_points = np.float32(
         [mov_keypoints[match.trainIdx].pt for match in matches]
     )
+    if step > 1:  # to the pixels of the images
+        ref_points, mov_points = ((points + 0.5) * step - 0.5 for points in (ref_points, mov_points))
     if allow_skew:
         matrix_2x3, inliers = cv2.estimateAffine2D(
             ref_points,
@@ -1491,18 +1314,69 @@ def estimate_feature_transform(
         deltas = mov_points - ref_points
         if len(deltas) < 3:
             raise ValueError("Not enough feature matches for translation.")
-        shift_x, shift_y = np.median(deltas, axis=0)
+        # Many matches are wrong: the shift that most of them share.
+        near = np.linalg.norm(deltas[:, None] - deltas[None], axis=2) <= float(ransac_reprojection_threshold)
+        agreeing = near[int(np.argmax(near.sum(axis=1)))]
+        shift_x, shift_y = np.median(deltas[agreeing], axis=0)
         matrix_2x3 = np.array(
             [[1.0, 0.0, shift_x], [0.0, 1.0, shift_y]],
             dtype=np.float32,
         )
-        inliers = np.ones((len(deltas), 1), dtype=np.uint8)
+        inliers = agreeing.astype(np.uint8)[:, None]
         model_name = WARP_MODEL_TRANSLATION
     if matrix_2x3 is None:
         raise ValueError("Feature transform estimation failed.")
     inlier_count = int(np.count_nonzero(inliers)) if inliers is not None else 0
-    if inlier_count < 3:
-        raise ValueError("Feature transform had too few RANSAC inliers.")
+    if inlier_count < fewest:
+        raise ValueError("Too few features agree on one transform.")
+    return matrix_2x3, model_name, float(inlier_count / max(1, len(matches)))
+
+
+def estimate_feature_transform(
+    reference: np.ndarray,
+    moving: np.ndarray,
+    roi: Optional[ROI] = None,
+    allow_rotation: bool = True,
+    allow_scale: bool = True,
+    allow_skew: bool = False,
+    max_features: int = 2000,
+    keep_matches: int = 200,
+    ransac_reprojection_threshold: float = 3.0,
+    prepared: Optional[dict] = None,
+) -> tuple[np.ndarray, str, float]:
+    """Estimate an affine transform from local ORB features and RANSAC.
+
+    The returned matrix follows the same convention as :func:`apply_warp`: it
+    maps output/reference coordinates to source/moving coordinates.
+    """
+    roi = normalize_alignment_roi(roi, reference.shape)
+    x_offset = y_offset = 0
+    if roi is not None:
+        x_offset, y_offset, _, _ = clip_roi_to_shape(roi, reference.shape)
+    ref_roi = crop_to_roi(reference, roi)
+    mov_roi = crop_to_roi(moving, roi)
+    if min(ref_roi.shape) < 8 or min(mov_roi.shape) < 8:
+        raise ValueError("Feature registration requires images at least 8 px wide.")
+
+    options = {
+        "max_features": max_features, "keep_matches": keep_matches,
+        "ransac_reprojection_threshold": ransac_reprojection_threshold,
+        "allow_rotation": allow_rotation, "allow_scale": allow_scale, "allow_skew": allow_skew,
+    }
+    small = min(ref_roi.shape) < SMALLEST_REGION
+    try:
+        if small:
+            raise ValueError("Too small a region for its structure.")
+        # The features of the sample: not the noise, the pixels of the camera
+        # or the uneven light. (Weak corners are left, so more of them count.)
+        step = 2 if min(ref_roi.shape) >= 600 else 1
+        matrix_2x3, model_name, score = _features_in_common(
+            *(_feature_picture(image, roi, step) for image in (reference, moving)), step=step, fewest=5, weakest=10, **options
+        )
+    except ValueError:
+        matrix_2x3, model_name, score = _features_in_common(
+            _uint8_feature_image(ref_roi), _uint8_feature_image(mov_roi), step=1, fewest=3, weakest=20, **options
+        )
 
     full_warp = np.eye(3, dtype=np.float32)
     full_warp[:2, :] = np.asarray(matrix_2x3, dtype=np.float32)
@@ -1524,8 +1398,39 @@ def estimate_feature_transform(
             dtype=np.float32,
         )
         full_warp = from_roi @ full_warp @ to_roi
-    score = float(inlier_count / max(1, len(matches)))
+    if small:
+        if score < 0.1:  # of matches that are all chance, a few always agree
+            raise ValueError("The feature matches do not agree on one transform.")
+        return full_warp.astype(np.float32), model_name, score
+    # The features give the place; the structure of the sample there gives
+    # the transform to a part of a pixel, or shows that they are wrong.
+    if model_name == WARP_MODEL_TRANSLATION:
+        found = measured_shift(prepared or prepare_correlation_reference(reference, roi), moving, by_phase=True)
+        if np.linalg.norm(found.shift[::-1] + full_warp[:2, 2]) > 2 * float(ransac_reprojection_threshold):
+            raise ValueError("The features match at another place than the structure of the images.")
+        full_warp[:2, 2] = -found.shift[::-1]
+        model_name += _doubt(found.error)
+    else:
+        refined = _refined(reference, moving, roi, full_warp, allow_rotation, allow_scale, allow_skew)
+        if refined is None:
+            raise ValueError("The images do not match where their features do.")
+        full_warp = refined[0]
     return full_warp.astype(np.float32), model_name, score
+
+
+def _feature_picture(image: np.ndarray, roi: Optional[ROI], step: int) -> np.ndarray:
+    """The structure of the sample in a region, ``step`` pixels taken as one,
+    in 8 bits (a few pixels may be off the scale) for the search for features."""
+    roi = roi or (0, 0, int(image.shape[1]), int(image.shape[0]))
+    side = min(roi[2:])
+    found, known = structure(image, roi, min(3.0, side / 120), min(60.0, side / 4))
+    if step > 1:
+        found = cv2.resize(found, (roi[2] // step, roi[3] // step), interpolation=cv2.INTER_AREA)
+        known = known[: found.shape[0] * step : step, : found.shape[1] * step : step]
+    low, high = np.percentile(found[known], (0.5, 99.5)) if known.any() else (0.0, 0.0)
+    if not high > low:
+        raise ValueError("Feature registration requires intensity variation.")
+    return np.round(np.clip((found - low) / (high - low), 0.0, 1.0) * 255).astype(np.uint8)
 
 
 def apply_warp(
@@ -1695,7 +1600,7 @@ def align_stack_correlation(
                     interpolation_order=interpolation_order,
                     mode=mode,
                     cval=cval,
-                    correlation_reference=prepared,
+                    prepared=prepared,
                 )
             )
 
@@ -1761,7 +1666,7 @@ def whole_pixel_alignment(
         [translation_transform_from_shift(shift) for shift in shifts]
     ) if len(shifts) else np.zeros((0, 3, 3), dtype=np.float32)
     return aligned, shifts, transforms, [
-        str(model) if "fallback" in str(model) else WARP_MODEL_TRANSLATION
+        str(model) if "fallback" in str(model) or drift_uncertain(model) else WARP_MODEL_TRANSLATION
         for model in (models or [WARP_MODEL_TRANSLATION] * len(shifts))
     ]
 
@@ -1802,96 +1707,89 @@ def whole_pixel_shifts_from_transforms(transforms) -> np.ndarray:
     return round_to_whole_pixels(np.reshape(shifts, (-1, 2)))
 
 
-def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
-    values = np.asarray(values, dtype=np.float64)
-    weights = np.asarray(weights, dtype=np.float64)
-    valid = np.isfinite(values) & np.isfinite(weights) & (weights > 0)
-    if not np.any(valid):
-        return float(np.median(values[np.isfinite(values)]))
-    values = values[valid]
-    weights = weights[valid]
-    order = np.argsort(values)
-    values = values[order]
-    weights = weights[order]
-    cumulative = np.cumsum(weights)
-    cutoff = 0.5 * float(cumulative[-1])
-    return float(values[min(int(np.searchsorted(cumulative, cutoff)), values.size - 1)])
-
-
-def _combine_roi_shift_measurements(
-    measurements: list[tuple[np.ndarray, float]],
-) -> tuple[np.ndarray, int, int]:
-    if not measurements:
-        raise ValueError("No valid ROI drift measurements were available.")
-
-    shifts = np.asarray([shift for shift, _score in measurements], dtype=np.float64)
-    weights = np.asarray(
-        [max(float(score), 1e-6) for _shift, score in measurements],
-        dtype=np.float64,
-    )
-    if shifts.shape[0] >= 3:
-        center = np.median(shifts, axis=0)
-        distances = np.linalg.norm(shifts - center, axis=1)
+def _in_agreement(shifts: np.ndarray) -> np.ndarray:
+    """Which of several shifts are not far off the others."""
+    if len(shifts) >= 3:
+        distances = np.linalg.norm(shifts - np.median(shifts, axis=0), axis=1)
         median_distance = float(np.median(distances))
         mad = float(np.median(np.abs(distances - median_distance)))
-        threshold = median_distance + max(1.0, 3.0 * 1.4826 * mad)
-        inliers = distances <= threshold
+        inliers = distances <= median_distance + max(1.0, 3.0 * 1.4826 * mad)
         if np.count_nonzero(inliers) >= 2:
-            shifts = shifts[inliers]
-            weights = weights[inliers]
+            return inliers
+    return np.ones(len(shifts), dtype=bool)
 
-    combined = np.array(
-        [
-            _weighted_median(shifts[:, 0], weights),
-            _weighted_median(shifts[:, 1], weights),
-        ],
-        dtype=np.float64,
-    )
-    return combined, int(shifts.shape[0]), int(len(measurements))
+
+def _common_shift(measurements: Sequence[Measured]) -> tuple[np.ndarray, int, int, float]:
+    """The mean of what several regions measured, those far off left out, with
+    the weights of their uncertainties (at least a tenth of a pixel, as an
+    image is a little distorted); of how many, how many there were, and the
+    uncertainty of the mean: more, where they disagree."""
+    if not measurements:
+        raise ValueError("No valid ROI drift measurements were available.")
+    shifts = np.stack([one.shift for one in measurements])
+    weights = np.array([1.0 / (one.error**2 + 0.1**2) for one in measurements])
+    inliers = _in_agreement(shifts)
+    shifts, weights = shifts[inliers], weights[inliers]
+    shift = np.average(shifts, axis=0, weights=weights)
+    apart = np.sum(weights @ (shifts - shift) ** 2) / 2 / max(len(shifts) - 1, 1)
+    return shift, len(shifts), len(measurements), float(np.sqrt(max(apart, 1.0) / weights.sum()))
+
+
+def _prepared_regions(reference: np.ndarray, rois: Sequence[ROI]) -> list[tuple[ROI, dict]]:
+    """The regions of a reference that can be measured in."""
+    prepared = []
+    for roi in rois:
+        try:
+            prepared.append((roi, prepare_correlation_reference(reference, roi)))
+        except ValueError:
+            LOGGER.debug("Nothing to measure a drift by in ROI %s.", roi, exc_info=True)
+    return prepared
 
 
 def _estimate_shift_multi_roi(
-    reference: np.ndarray,
+    regions: Sequence[tuple[ROI, dict]],
     moving: np.ndarray,
-    rois: Sequence[ROI],
     *,
     method: str,
     upsample_factor: int,
-) -> tuple[np.ndarray, int, int]:
-    measurements: list[tuple[np.ndarray, float]] = []
-    for roi in rois:
+) -> tuple[np.ndarray, int, int, float]:
+    """The shift that ``regions`` (:func:`_prepared_regions`) have in common,
+    of how many of them, how many measured one, and its uncertainty."""
+    by_phase = method == ALIGNMENT_METHOD_PHASE
+    measurements = []
+    for roi, prepared in regions:
         try:
-            if method == ALIGNMENT_METHOD_PHASE:
-                shift_yx, error, _phasediff = estimate_shift_phase_correlation(
-                    reference,
-                    moving,
-                    roi=roi,
-                    upsample_factor=upsample_factor,
-                )
-                score = 1.0 / (1.0 + max(0.0, float(error)))
-            else:
-                shift_yx, score = estimate_shift_correlation(
-                    reference,
-                    moving,
-                    roi=roi,
-                )
+            measurements.append(measured_shift(prepared, moving, by_phase=by_phase, thorough=len(regions) == 1))
         except Exception:
             LOGGER.debug(
                 "Multi-ROI shift measurement failed for ROI %s.",
                 roi,
                 exc_info=True,
             )
-            continue
-        shift = np.asarray(shift_yx, dtype=np.float64)
-        if shift.shape == (2,) and np.all(np.isfinite(shift)) and np.isfinite(score):
-            measurements.append((shift, float(np.clip(score, 0.0, 1.0))))
-    return _combine_roi_shift_measurements(measurements)
+    shift, inliers, count, error = _common_shift(measurements)
+    if 2 * inliers < len(regions):  # chance, or what stands still, in a few of them
+        raise ValueError("Most regions show no shift that can be trusted.")
+    if len(regions) > 1 and "region" in regions[0][1] and not any(one.ridge for one in measurements):
+        image = regions[0][1]["region"].image.values
+        whole = regions[0][1].get("whole")
+        if whole is None:
+            whole = regions[0][1]["whole"] = Region.of(image, (0, 0, image.shape[1], image.shape[0]))
+        if pulled(whole, moving, shift, error) and not _nearly(whole, moving, shift):
+            error = max(error, 1.01 * UNCERTAIN)
+    return _to_a_fraction(shift, upsample_factor) if by_phase else shift, inliers, count, error
+
+
+def _nearly(region: Region, moving: np.ndarray, shift: np.ndarray) -> bool:
+    """Whether a region gives this ``shift`` to a pixel."""
+    try:
+        return bool(np.linalg.norm(measure_shift(region, moving).shift - shift) < 1.0)
+    except ValueError:
+        return False
 
 
 def _align_single_multi_roi_translation(
-    reference: np.ndarray,
+    regions: Sequence[tuple[ROI, dict]],
     moving: np.ndarray,
-    rois: Sequence[ROI],
     *,
     method: str,
     upsample_factor: int,
@@ -1900,10 +1798,9 @@ def _align_single_multi_roi_translation(
     cval: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
     try:
-        shift, inlier_count, measurement_count = _estimate_shift_multi_roi(
-            reference,
+        shift, inlier_count, measurement_count, error = _estimate_shift_multi_roi(
+            regions,
             moving,
-            rois,
             method=method,
             upsample_factor=upsample_factor,
         )
@@ -1929,7 +1826,7 @@ def _align_single_multi_roi_translation(
     transform = translation_transform_from_shift(shift)
     model = (
         f"multi_roi_{method}"
-        f" ({inlier_count}/{measurement_count} ROI inliers)"
+        f" ({inlier_count}/{measurement_count} ROI inliers){_doubt(error)}"
     )
     return aligned, shift, transform, model
 
@@ -1964,7 +1861,7 @@ def _align_stack_multi_roi_global(
     n_images = _validate_alignment_inputs(stack, reference_index)
     arr = np.asarray(stack)
     rois = _normalize_alignment_rois(rois, arr.shape[1:])
-    reference = arr[reference_index]
+    regions = _prepared_regions(arr[reference_index], rois)
     aligned = np.empty_like(arr)
     shifts = np.zeros((n_images, 2), dtype=np.float64)
     transforms = np.repeat(
@@ -1987,46 +1884,27 @@ def _align_stack_multi_roi_global(
         return aligned, shifts, transforms, transform_models
 
     def align_index(index: int) -> tuple[int, np.ndarray, np.ndarray, str]:
-        aligned_image, shift, transform, model = _align_single_multi_roi_translation(
-            reference,
+        image, shift, transform, model = _align_single_multi_roi_translation(
+            regions,
             arr[index],
-            rois,
             method=method,
             upsample_factor=upsample_factor,
             interpolation_order=interpolation_order,
             mode=mode,
             cval=cval,
         )
-        return index, aligned_image, shift, transform, model
+        aligned[index] = np.asarray(image, dtype=arr.dtype)
+        return index, shift, transform, model
 
-    worker_count = min(max(1, int(num_workers)), max(1, n_images - 1))
-    if worker_count <= 1:
-        with _single_threaded_opencv():
-            for index in range(n_images):
-                if index == reference_index:
-                    continue
-                idx, aligned_image, shift, transform, model = align_index(index)
-                aligned[idx] = np.asarray(aligned_image, dtype=arr.dtype)
-                shifts[idx] = np.asarray(shift, dtype=np.float64)
-                transforms[idx] = np.asarray(transform, dtype=np.float32)
-                transform_models[idx] = str(model)
-                done += 1
-                if progress_callback is not None:
-                    progress_callback(done, n_images)
-        return aligned, shifts, transforms, transform_models
-
-    with _single_threaded_opencv(), ThreadPoolExecutor(
-        max_workers=worker_count,
-        thread_name_prefix="pyathina-align-multi-roi",
-    ) as executor:
+    largest = max(rois, key=lambda roi: roi[2] * roi[3])
+    with side_by_side(min(_useful_workers(num_workers, min(rois[0][2:])), n_images - 1), largest[2:]) as threads:
         futures = [
-            executor.submit(align_index, index)
+            threads.submit(align_index, index)
             for index in range(n_images)
             if index != reference_index
         ]
         for future in as_completed(futures):
-            idx, aligned_image, shift, transform, model = future.result()
-            aligned[idx] = np.asarray(aligned_image, dtype=arr.dtype)
+            idx, shift, transform, model = future.result()
             shifts[idx] = np.asarray(shift, dtype=np.float64)
             transforms[idx] = np.asarray(transform, dtype=np.float32)
             transform_models[idx] = str(model)
@@ -2045,28 +1923,29 @@ def _step_from_measured(
     the layer ``base``: the last one that could be measured or, where that
     fails, the neighbour, as the last one (the reference, say) can be the
     blank one itself. Returns the step's matrix, its model and its base."""
+    doubtful = None
     for base in dict.fromkeys((last, neighbour)):
         _aligned, _shift, transform, model = align(base)
-        if drift_measured(model):
+        if _drift_certain(model):
             return transform, model, base
-    return transform, model, last
+        if drift_measured(model) and doubtful is None:
+            doubtful = transform, model, base
+    return doubtful or (transform, model, last)
 
 
 def _align_stack_multi_roi_cumulative(
     stack: np.ndarray,
     reference_index: int,
-    rois: Sequence[ROI],
+    align: Callable[[int, int], tuple],
     *,
-    method: str,
-    upsample_factor: int,
     interpolation_order: int,
     mode: str,
     cval: float,
     progress_callback: Optional[Callable[[int, int], None]],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Each layer aligned to its neighbour by ``align(base, index)``."""
     n_images = _validate_alignment_inputs(stack, reference_index)
     arr = np.asarray(stack)
-    rois = _normalize_alignment_rois(rois, arr.shape[1:])
     aligned = np.empty_like(arr)
     shifts = np.zeros((n_images, 2), dtype=np.float64)
     transforms = np.repeat(
@@ -2085,19 +1964,10 @@ def _align_stack_multi_roi_cumulative(
     if progress_callback is not None:
         progress_callback(done, n_images)
 
-    last = reference_index  # the last layer that could be measured
+    last = reference_index  # the last layer that was measured for certain
     for index in range(reference_index + 1, n_images):
         step_transform, step_model, base = _step_from_measured(
-            lambda base: _align_single_multi_roi_translation(
-                arr[base],
-                arr[index],
-                rois,
-                method=method,
-                upsample_factor=upsample_factor,
-                interpolation_order=interpolation_order,
-                mode=mode,
-                cval=cval,
-            ),
+            lambda base: align(base, index),
             last,
             index - 1,
         )
@@ -2105,7 +1975,7 @@ def _align_stack_multi_roi_cumulative(
             np.asarray(step_transform, dtype=np.float32)
             @ transforms[base]
         )
-        if drift_measured(step_model):
+        if _drift_certain(step_model):
             last = index
         shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
@@ -2120,19 +1990,10 @@ def _align_stack_multi_roi_cumulative(
         if progress_callback is not None:
             progress_callback(done, n_images)
 
-    last = reference_index  # the last layer that could be measured
+    last = reference_index  # the last layer that was measured for certain
     for index in range(reference_index - 1, -1, -1):
         step_transform, step_model, base = _step_from_measured(
-            lambda base: _align_single_multi_roi_translation(
-                arr[base],
-                arr[index],
-                rois,
-                method=method,
-                upsample_factor=upsample_factor,
-                interpolation_order=interpolation_order,
-                mode=mode,
-                cval=cval,
-            ),
+            lambda base: align(base, index),
             last,
             index + 1,
         )
@@ -2140,7 +2001,7 @@ def _align_stack_multi_roi_cumulative(
             np.asarray(step_transform, dtype=np.float32)
             @ transforms[base]
         )
-        if drift_measured(step_model):
+        if _drift_certain(step_model):
             last = index
         shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
@@ -2199,127 +2060,98 @@ def align_stack_multi_roi_translation(
     if method_key not in (ALIGNMENT_METHOD_CORRELATION, ALIGNMENT_METHOD_PHASE):
         method_key = ALIGNMENT_METHOD_CORRELATION
 
-    reference_mode_key = str(reference_mode).strip().casefold()
-    if reference_mode_key == ALIGNMENT_REFERENCE_CUMULATIVE:
+    arr = np.asarray(stack)
+    moving = {"interpolation_order": interpolation_order, "mode": mode, "cval": cval}
+    options = {"method": method_key, "upsample_factor": upsample_factor, **moving}
+
+    def aligner(regions: Sequence[ROI]) -> Callable[[int, int], tuple]:
+        prepared: dict[int, list] = {}  # of the last base
+
+        def align(base: int, index: int) -> tuple:
+            if base not in prepared:
+                prepared.clear()
+                prepared[base] = _prepared_regions(arr[base], regions)
+            return _align_single_multi_roi_translation(prepared[base], arr[index], **options)
+
+        return align
+
+    in_regions = aligner(_normalize_alignment_rois(rois, arr.shape[1:]))
+    in_whole = aligner([(0, 0, arr.shape[2], arr.shape[1])])
+
+    def align_step(base: int, index: int) -> tuple:
+        found = in_regions(base, index)
+        if not _drift_certain(found[3]):
+            whole = in_whole(base, index)
+            if _drift_certain(whole[3]) or not drift_measured(found[3]):
+                return whole
+        return found
+
+    if str(reference_mode).strip().casefold() == ALIGNMENT_REFERENCE_CUMULATIVE:
         return _align_stack_multi_roi_cumulative(
-            stack,
-            reference_index,
-            rois,
-            method=method_key,
-            upsample_factor=upsample_factor,
-            interpolation_order=interpolation_order,
-            mode=mode,
-            cval=cval,
-            progress_callback=progress_callback,
+            stack, reference_index, align_step, progress_callback=progress_callback, **moving
         )
-    return _align_stack_multi_roi_global(
-        stack,
-        reference_index,
-        rois,
-        method=method_key,
-        upsample_factor=upsample_factor,
-        interpolation_order=interpolation_order,
-        mode=mode,
-        cval=cval,
+    result = _align_stack_multi_roi_global(
+        stack, reference_index, rois, num_workers=num_workers, progress_callback=progress_callback, **options
+    )
+    return _aligned_another_way(
+        arr, reference_index, result, in_regions, in_whole=in_whole,
+        move=lambda image, matrix, _model: apply_shift(
+            image, _shift_from_transform(matrix), order=interpolation_order, mode=mode, cval=cval
+        ),
         num_workers=num_workers,
         progress_callback=progress_callback,
     )
 
 
-def align_stack_image_registration(
+def _aligned_another_way(
     stack: np.ndarray,
-    reference_index: int = 0,
-    roi: Optional[ROI] = None,
-    allow_rotation: bool = False,
-    allow_scale: bool = False,
-    allow_skew: bool = False,
-    mode: str = "nearest",
-    cval: float = 0.0,
+    reference_index: int,
+    result: tuple[np.ndarray, np.ndarray, np.ndarray, list[str]],
+    align: Callable[[int, int], tuple],
+    *,
+    move: Callable[[np.ndarray, np.ndarray, str], np.ndarray],
+    in_whole: Optional[Callable[[int, int], tuple]] = None,
+    num_workers: int = 1,
     progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    n_images = _validate_alignment_inputs(stack, reference_index)
+    """The ``result`` of an alignment to one layer, with the layers that could
+    not be measured on it, or not for certain, aligned another way: ``in_whole``, by the whole
+    image instead of regions of it; then on the nearest layer that was
+    measured, as the contrast of a layer can fade or change with the energy
+    until it is like the reference's no more. ``align(base, index)`` aligns
+    the layer ``index`` to the layer ``base``, ``move`` moves a layer by the
+    matrix that this makes."""
+    aligned, shifts, transforms, models = result
 
-    roi = normalize_alignment_roi(roi, stack.shape[1:])
-    reference = stack[reference_index]
-    aligned = np.empty_like(stack)
-    shifts = np.zeros((n_images, 2), dtype=np.float64)
-    transforms = np.repeat(np.eye(3, dtype=np.float32)[None, :, :], n_images, axis=0)
-    transform_models = [WARP_MODEL_TRANSLATION for _ in range(n_images)]
+    def away(index: int) -> int:
+        return abs(index - reference_index)
 
-    for i in range(n_images):
-        if i == reference_index:
-            aligned[i], shifts[i], transforms[i], transform_models[i] = _identity_transform_result(stack[i])
-        else:
-            aligned[i], shifts[i], transforms[i], transform_models[i] = _align_single_image(
-                reference,
-                stack[i],
-                roi=roi,
-                method=ALIGNMENT_METHOD_ECC,
-                upsample_factor=10,
-                allow_rotation=allow_rotation,
-                allow_scale=allow_scale,
-                allow_skew=allow_skew,
-                interpolation_order=1,
-                mode=mode,
-                cval=cval,
-            )
-
+    def still() -> None:  # at the end of the bar, but Cancel is heard
         if progress_callback is not None:
-            progress_callback(i + 1, n_images)
+            progress_callback(len(models), len(models))
 
-    return aligned, shifts, transforms, transform_models
-
-
-def align_stack_feature_registration(
-    stack: np.ndarray,
-    reference_index: int = 0,
-    roi: Optional[ROI] = None,
-    allow_rotation: bool = True,
-    allow_scale: bool = True,
-    allow_skew: bool = False,
-    mode: str = "nearest",
-    cval: float = 0.0,
-    progress_callback: Optional[Callable[[int, int], None]] = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    n_images = _validate_alignment_inputs(stack, reference_index)
-
-    roi = normalize_alignment_roi(roi, stack.shape[1:])
-    reference = stack[reference_index]
-    aligned = np.empty_like(stack)
-    shifts = np.zeros((n_images, 2), dtype=np.float64)
-    transforms = np.repeat(
-        np.eye(3, dtype=np.float32)[None, :, :],
-        n_images,
-        axis=0,
-    )
-    transform_models = [WARP_MODEL_TRANSLATION for _ in range(n_images)]
-
-    for i in range(n_images):
-        if i == reference_index:
-            aligned[i], shifts[i], transforms[i], transform_models[i] = (
-                _identity_transform_result(stack[i])
-            )
-        else:
-            aligned[i], shifts[i], transforms[i], transform_models[i] = (
-                _align_single_image(
-                    reference,
-                    stack[i],
-                    roi=roi,
-                    method=ALIGNMENT_METHOD_FEATURE,
-                    upsample_factor=10,
-                    allow_rotation=allow_rotation,
-                    allow_scale=allow_scale,
-                    allow_skew=allow_skew,
-                    interpolation_order=1,
-                    mode=mode,
-                    cval=cval,
-                )
-            )
-
-        if progress_callback is not None:
-            progress_callback(i + 1, n_images)
-
-    return aligned, shifts, transforms, transform_models
+    missing = sorted((index for index in range(len(models)) if not _drift_certain(models[index])), key=away)
+    if missing and in_whole is not None:
+        in_whole(reference_index, missing[0])  # what is worked out of the reference, once
+        with side_by_side(_useful_workers(num_workers, min(stack.shape[1:])), stack.shape[1:]) as threads:
+            for index, found in zip(missing, threads.map(lambda index: in_whole(reference_index, index), missing)):
+                still()
+                if drift_measured(found[3]) and not (drift_uncertain(found[3]) and drift_measured(models[index])):
+                    aligned[index], shifts[index], transforms[index], models[index] = found
+    with _single_threaded_opencv():
+        for index in missing:
+            still()
+            good = [other for other in range(len(models)) if _drift_certain(models[other]) and other != reference_index]
+            if _drift_certain(models[index]) or not good:
+                continue
+            base = min(good, key=lambda other: (abs(other - index), away(other)))
+            _image, _shift, step, model = align(base, index)
+            if drift_measured(model) and not (drift_uncertain(model) and drift_measured(models[index])):
+                transforms[index] = np.asarray(step, dtype=np.float32) @ transforms[base]
+                shifts[index] = _shift_from_transform(transforms[index])
+                models[index] = f"{model} through layer {base}"
+                aligned[index] = move(stack[index], transforms[index], model)
+    return result
 
 
 def _align_stack_cumulative(
@@ -2353,7 +2185,7 @@ def _align_stack_cumulative(
     if progress_callback is not None:
         progress_callback(done, n_images)
 
-    last = reference_index  # the last layer that could be measured
+    last = reference_index  # the last layer that was measured for certain
     for index in range(reference_index + 1, n_images):
         step_transform, step_model, base = _step_from_measured(
             lambda base: _align_single_image(
@@ -2376,7 +2208,7 @@ def _align_stack_cumulative(
             np.asarray(step_transform, dtype=np.float32)
             @ transforms[base]
         )
-        if drift_measured(step_model):
+        if _drift_certain(step_model):
             last = index
         shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
@@ -2399,7 +2231,7 @@ def _align_stack_cumulative(
         if progress_callback is not None:
             progress_callback(done, n_images)
 
-    last = reference_index  # the last layer that could be measured
+    last = reference_index  # the last layer that was measured for certain
     for index in range(reference_index - 1, -1, -1):
         step_transform, step_model, base = _step_from_measured(
             lambda base: _align_single_image(
@@ -2422,7 +2254,7 @@ def _align_stack_cumulative(
             np.asarray(step_transform, dtype=np.float32)
             @ transforms[base]
         )
-        if drift_measured(step_model):
+        if _drift_certain(step_model):
             last = index
         shifts[index] = _shift_from_transform(transforms[index])
         transform_models[index] = f"{step_model} cumulative"
@@ -2473,7 +2305,7 @@ def _apply_alignment_to_complex(
         shift = np.asarray(shifts[index], dtype=np.float64)
         matrix = np.asarray(transforms[index], dtype=np.float32)
         model = str(models[index])
-        use_shift = shift_only or (not cumulative and model.endswith("[fallback]"))
+        use_shift = shift_only or (not cumulative and _only_shifted("", model, matrix))
         if index == int(reference_index) or (use_shift and not np.any(shift)):
             aligned[index] = values[index]
         elif use_shift:
@@ -2561,69 +2393,38 @@ def align_stack_to_reference(
             progress_callback=progress_callback,
         )
 
-    if int(num_workers) > 1:
-        return _align_stack_parallel(
-            stack,
-            reference_index=reference_index,
-            roi=roi,
-            method=method,
-            upsample_factor=upsample_factor,
-            interpolation_order=interpolation_order,
-            mode=mode,
-            cval=cval,
-            allow_rotation=allow_rotation,
-            allow_scale=allow_scale,
-            allow_skew=allow_skew,
-            num_workers=int(num_workers),
-            progress_callback=progress_callback,
-        )
+    allowed = {"allow_rotation": allow_rotation, "allow_scale": allow_scale, "allow_skew": allow_skew}
+    options = {"upsample_factor": upsample_factor, "interpolation_order": interpolation_order, "mode": mode, "cval": cval}
+    result = _align_stack_parallel(
+        stack,
+        reference_index=reference_index,
+        roi=roi,
+        method=method,
+        num_workers=int(num_workers),
+        progress_callback=progress_callback,
+        **options,
+        **allowed,
+    )
 
-    if method == ALIGNMENT_METHOD_PHASE:
-        return align_stack_phase_correlation(
-            stack,
-            reference_index=reference_index,
-            roi=roi,
-            upsample_factor=upsample_factor,
-            interpolation_order=interpolation_order,
-            mode=mode,
-            cval=cval,
-            progress_callback=progress_callback,
-        )
-    if method == ALIGNMENT_METHOD_CORRELATION:
-        return align_stack_correlation(
-            stack,
-            reference_index=reference_index,
-            roi=roi,
-            interpolation_order=interpolation_order,
-            mode=mode,
-            cval=cval,
-            progress_callback=progress_callback,
-        )
-    if method == ALIGNMENT_METHOD_ECC:
-        return align_stack_image_registration(
-            stack,
-            reference_index=reference_index,
-            roi=roi,
-            allow_rotation=allow_rotation,
-            allow_scale=allow_scale,
-            allow_skew=allow_skew,
-            mode=mode,
-            cval=cval,
-            progress_callback=progress_callback,
-        )
-    if method == ALIGNMENT_METHOD_FEATURE:
-        return align_stack_feature_registration(
-            stack,
-            reference_index=reference_index,
-            roi=roi,
-            allow_rotation=allow_rotation,
-            allow_scale=allow_scale,
-            allow_skew=allow_skew,
-            mode=mode,
-            cval=cval,
-            progress_callback=progress_callback,
-        )
-    raise ValueError(f"Unknown alignment method: {method}")
+    def align(base: int, index: int) -> tuple:
+        return _align_single_image(np.asarray(stack[base]), np.asarray(stack[index]), roi=roi, method=method, **options, **allowed)
+
+    def move(image: np.ndarray, matrix: np.ndarray, model: str) -> np.ndarray:
+        if _only_shifted(method, model, matrix):
+            return apply_shift(image, _shift_from_transform(matrix), order=interpolation_order, mode=mode, cval=cval)
+        return apply_warp(image, matrix, mode=mode, cval=cval)
+
+    return _aligned_another_way(
+        np.asarray(stack), reference_index, result, align, move=move, progress_callback=progress_callback
+    )
+
+
+def _only_shifted(method: str, model: str, matrix: np.ndarray) -> bool:
+    """Whether a layer is moved by its shift (:func:`apply_shift`): with phase
+    and plain correlation, and where a registration fell back to one."""
+    return method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION) or (
+        "fallback]" in model and np.array_equal(np.asarray(matrix)[:2, :2], np.eye(2))
+    )
 
 
 def average_stack(stack: np.ndarray) -> np.ndarray:

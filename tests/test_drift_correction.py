@@ -174,6 +174,9 @@ class DriftCorrectionTests(MainWindowTestCase):
             self.assertIn("1 layer(s) could not be registered and were only shifted, by phase correlation: 2.", message)
             self.assertNotIn("unshifted", message)
             self.assertEqual((record["unaligned_layers"], record["layers_by_phase_correlation"]), ([], [2]))
+        message, record = finished(["translation", "translation [uncertain]", "translation [uncertain] through layer 1"])
+        self.assertIn("but the shift of 2 layer(s) is uncertain by more than a pixel: 1, 2.", message)
+        self.assertEqual((record["unaligned_layers"], record["uncertain_layers"]), ([], [1, 2]))
         self.assertEqual(finished(["translation", "euclidean", "affine"])[0], "Drift correction finished.")
 
     def test_drift_finish_always_clears_running_state(self) -> None:
@@ -1373,7 +1376,7 @@ class DriftCorrectionTests(MainWindowTestCase):
     def test_saved_drift_composition_is_the_order_apply_warp_reads(self) -> None:
         """A turn, then a shift: warping once by the composed matrix gives
         what warping by one and then the other gave."""
-        from pyathina.app_alignment import composed_saved_drift
+        from pyathina.drift import composed_saved_drift
         from scipy.ndimage import gaussian_filter
 
         image = gaussian_filter(np.random.default_rng(3).random((60, 70)), 4.0)
