@@ -39,7 +39,8 @@ from pyathina.models import ImageStack
 DIRECTION_MAP_KEY = "pyathina_direction_map"
 DIRECTION, SIZE = "direction", "size"
 WHOLE_TURN = 360
-LAB, FIRST_IMAGE = "lab", "first image"
+# (Maps of the magnetization until 1.65.0 could count from the "first image".)
+LAB, FIRST_IMAGE, IMAGE = "lab", "first image", "image"
 # Where the values of a map can start: it goes on for one turn from there.
 _STARTS = (-180.0, 0.0, -90.0, 90.0, -270.0, -360.0)
 # Steps after which every value is still an angle: they move, cut
@@ -83,7 +84,7 @@ def mark_direction_map(
     lab, -FoVRot on one that was only flipped, None when it is not known.
     ``anticlockwise``: False on an image that shows the sample mirrored.
     ``of``: what the values count from, the right of the "lab", or that of the
-    "first image" where no FoVRot is known. ``map_id``: any text that the maps
+    "image" that they were found on. ``map_id``: any text that the maps
     of one calculation share, to find each other. Later steps are read from the
     history, so the mark is made when the pixels are made; whether the record of
     the calculation is written before or after it does not matter."""
@@ -106,8 +107,8 @@ def mark_size_map(
 def _mark(attrs: dict, holds: str, zero: float | None, anticlockwise: bool, of: str, map_id: str) -> None:
     if zero is not None and not math.isfinite(float(zero)):
         raise ValueError("The direction of 0° on the image must be a number.")
-    if of not in (LAB, FIRST_IMAGE):
-        raise ValueError(f"Directions count from the '{LAB}' or the '{FIRST_IMAGE}'.")
+    if of not in (LAB, FIRST_IMAGE, IMAGE):
+        raise ValueError(f"Directions count from the '{LAB}' or the '{IMAGE}'.")
     attrs[DIRECTION_MAP_KEY] = {
         "holds": holds,
         "period": WHOLE_TURN,
@@ -378,6 +379,6 @@ def place_note(stack: ImageStack) -> str:
     zero = f"0° {'of the lab ' if mark_of(stack).get('of') == LAB else ''}"
     where = "to the right" if abs(offset) < NEGLIGIBLE_TURN else f"at {degrees_text(offset)}"
     note = f"{zero}is {where} on this image" + ("." if anticlockwise else ", and it shows the sample mirrored.")
-    if mark_of(stack).get("of") != LAB:
+    if mark_of(stack).get("of") == FIRST_IMAGE:
         note += " It counts from the first image: no FoVRot was known."
     return note

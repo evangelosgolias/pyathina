@@ -4,8 +4,8 @@ It has a folder for each kind of work, with data whose answers are known because
 they were put in (:class:`Truth`): images of a magnetic pattern with the drift,
 the detector's pattern and the noise of a measurement, energy stacks with chosen
 moments, an XMLD series with three directions, an XPS line, an STXM stack with
-its reference spectra, a band map, and images of two magnetic squares at five
-azimuths. The notebook **Start here** gives the steps and what should come out.
+its reference spectra, a band map, and XMCD images of two magnetic squares with
+the light from five directions. The notebook **Start here** gives the steps and what should come out.
 
 The data are calculated when the example is opened (a fraction of a second), so
 athina carries no file for them. ``tests/test_example_experiment.py`` makes the
@@ -67,7 +67,7 @@ def fill(experiment: Experiment) -> ExperimentNotebook:
     """Put the example into an empty experiment; gives its notebook."""
     rng = np.random.default_rng(2026)
     root = experiment.root_folder_id
-    makers = (_xmcd_image, _sum_rules, _xmld_map, _xps, _stxm, _band_map, _azimuth_series)
+    makers = (_xmcd_image, _sum_rules, _xmld_map, _xps, _stxm, _band_map, _xmcd_series)
     for name, maker in zip(FOLDERS, makers):
         folder = experiment.create_folder(name, parent_id=root)
         for data in maker(rng):
@@ -285,7 +285,6 @@ def _band_map(rng) -> list[ImageStack]:
 # ----------------------------------------------------------- 7 magnetization map
 # (centre x, centre y, half a side in µm, which way it turns: 1 is anticlockwise), from the middle, y up
 _TWO_SQUARES = ((-2.0, 0.7, 1.5, 1), (2.1, -0.7, 1.5, -1))
-_MARKS = ((-0.1, 2.7, 0.16), (0.4, -3.1, 0.13), (-3.9, -1.5, 0.14), (3.6, 1.9, 0.17), (0.2, 0.3, 0.12), (-1.6, -2.4, 0.13), (1.9, 3.4, 0.12))
 
 
 def two_squares(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -301,40 +300,19 @@ def two_squares(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, n
     return where, along, up
 
 
-def _azimuth_series(rng) -> list[ImageStack]:
-    """The light goes to the right in the lab, and the sample is turned under
-    it, anticlockwise. The camera shows the lab upside down (as image_frame has it)."""
+def _xmcd_series(rng) -> list[ImageStack]:
+    """The finished XMCD of the sample at AZIMUTHS: turned anticlockwise by
+    each of them under light that goes to the right, and the images turned back
+    and laid on each other, so the light goes round clockwise on them."""
     size, width, counts = 224, 10.0, 12000.0
     x, y = _pixels(size, size, width)
-    lab_x, lab_y = x - x.mean(), y - y.mean()  # (the first row is the lowest one of the lab)
-    grains = list(zip(rng.uniform(0, np.pi, 24), rng.uniform(0.25, 0.7, 24), rng.uniform(0, 6.28, 24)))  # of the film
-    plus, minus = [], []
-    for azimuth in AZIMUTHS:
-        turn = np.deg2rad(azimuth + (rng.normal(0.0, 0.4) if azimuth else 0.0))
-        shift = rng.uniform(-0.25, 0.25, 2) if azimuth else np.zeros(2)
-
-        def on_sample(px, py):
-            px, py = px - shift[0], py - shift[1]
-            return px * np.cos(turn) + py * np.sin(turn), py * np.cos(turn) - px * np.sin(turn)
-
-        def marks(px, py):
-            px, py = on_sample(px, py)
-            return sum(_smooth(radius - np.hypot(px - a, py - b), 0.04) for a, b, radius in _MARKS)
-
-        u, v = on_sample(lab_x, lab_y)
-        where, along, up = two_squares(u, v)
-        film = 1.0 + 0.01 * sum(np.cos(2 * np.pi * (u * np.cos(a) + v * np.sin(a)) / period + phase) for a, period, phase in grains)
-        xmcd = Truth.MAGNETIZATION * np.cos(np.deg2rad(Truth.GRAZING)) * (along * np.cos(turn) - up * np.sin(turn))
-        # Behind each mark lies its shadow, along the light.
-        shadow = np.max([marks(lab_x - step, lab_y) for step in np.arange(0.08, 0.41, 0.08)], axis=0)
-        bright = counts * film * (0.6 + 0.4 * where) * (1.0 - 0.25 * shadow) * (1.0 - 0.6 * marks(lab_x, lab_y))
-        for images, sign, flux in ((plus, 1.0, 1.0), (minus, -1.0, 1.0 + rng.normal(0.0, 0.01))):
-            expected = flux * bright * (1.0 + sign * xmcd)
-            images.append(expected + rng.normal(0.0, 1.0, expected.shape) * np.sqrt(expected))
-    return [
-        _dataset(name, images, AZIMUTHS, "Azimuth", "deg", x=x[0], y=x[0], polarization=polarization, FoVRot=0.0)
-        for name, images, polarization in (("Co_plus", plus, "C+"), ("Co_minus", minus, "C-"))
+    where, along, up = two_squares(x - x.mean(), y.mean() - y)  # (the first row is at the top)
+    noise = 1.0 / np.sqrt(2.0 * counts * (0.6 + 0.4 * where))  # of two images with so many electrons
+    images = [
+        Truth.MAGNETIZATION * np.cos(np.deg2rad(Truth.GRAZING)) * (along * np.cos(way) + up * np.sin(way)) + rng.normal(0.0, noise)
+        for way in np.deg2rad(-AZIMUTHS)
     ]
+    return [_dataset("Co_xmcd", images, -AZIMUTHS + 0.0, "Light on the image", "deg", x=x[0], y=x[0])]
 
 
 # ------------------------------------------------------------------- the notebook
@@ -380,14 +358,14 @@ a) Double-click band_map, then View > Slice Viewer. Drag the lines in the three 
 b) Draw path makes a cut along any line.
 
 Answer: a sharp band that opens downwards, with its top at {Truth.BAND_TOP:.2f} eV; the Fermi level is at 0. (A second, broad band lies deeper.)""",
-    FOLDERS[6]: f"""The direction of the magnetization in every pixel, from XMCD images at {AZIMUTHS.size} azimuths of the sample. Co_plus and Co_minus hold the images of the two helicities, one layer for each azimuth. The light comes in {Truth.GRAZING:.0f} degrees above the surface and goes to the right.
+    FOLDERS[6]: f"""The direction of the magnetization in every pixel, from XMCD images with the light from {AZIMUTHS.size} directions. Co_xmcd holds the finished XMCD images, one layer for each direction. The sample was turned under the light, and the images were turned back and laid on each other. The z axis says where the light goes on each image. It comes in {Truth.GRAZING:.0f} degrees above the surface.
 
-a) Click Co_plus, then ⌘-click Co_minus (Ctrl-click on Windows and Linux), and choose Magnetism > Magnetization Map… w1 is Co_plus.
-b) Step through the images with the arrow keys: the sample stands still, and only the light turns. The orange arrow lies along the shadows of the dark specks.
-c) Hold Shift and drag a rectangle beside the two squares, where nothing is magnetic, then a second one on the other side of them. All four answers have a green tick now. Save Maps.
-d) Double-click Co_plus_m_angle in the new folder, then Magnetism > Arrow Map…
+a) Click Co_xmcd and choose Magnetism > Magnetization Map…
+b) Step through the layers with the arrow keys: the squares stand still, and the orange arrow, the light, goes round. A triangle is bright where the light goes along its magnetization.
+c) All three answers have a green tick. Look at the maps under Show, then Save Maps.
+d) Double-click Co_xmcd_m_angle in the new folder, then Magnetism > Arrow Map…
 
-Answer: in both squares the magnetization goes round, anticlockwise in the left one and clockwise in the right one. In the left square it points to 0 degrees in the lowest triangle, to 90 in the right, to 180 in the uppermost and to -90 in the left one. Co_plus_m_inplane is {Truth.MAGNETIZATION:.2f} there.""",
+Answer: in both squares the magnetization goes round, anticlockwise in the left one and clockwise in the right one. In the left square it points to 0 degrees in the lowest triangle, to 90 in the right, to 180 in the uppermost and to -90 in the left one. Co_xmcd_m_inplane is {Truth.MAGNETIZATION:.2f} there.""",
 }
 
 

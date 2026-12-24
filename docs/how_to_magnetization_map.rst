@@ -4,303 +4,209 @@ Magnetization maps: its direction in every pixel
 ================================================
 
 One XMCD image shows only the part of the magnetization that lies along the light. A
-domain that points across the light looks like one without magnetism. Turn the sample
-under the light, take the XMCD again, and you see another part. From three or more
-azimuths athina calculates the whole vector in every pixel: its direction, its size in
-the plane of the surface, and the part that points out of it.
+domain that points across the light looks like one without magnetism. With the light from
+three or more directions athina calculates the whole vector in every pixel: its direction,
+its size in the plane of the surface, and the part that points out of it.
 
-.. admonition:: The one idea
+You prepare the XMCD images, as for an XMLD map (:doc:`how_to_xmld_map`), and athina fits
+them:
 
-   **The light's arrow is glued to each image. Turn the image back, and its arrow turns
-   with it.**
-
-   Lay all images on the first one. The sample then stands still, and the light goes round
-   it. The XMCD of a pixel rises and falls once in a turn: it is largest where the light
-   goes along the magnetization. This wave gives the direction, the size in the plane, and
-   the part out of the plane.
-
-.. admonition:: Before a map goes into a paper
-
-   So far this tool was tried only on made-up images, whose answer is known, and not on
-   measured ones. Check your map against a domain whose direction you know
-   (:ref:`magnetization-unchecked`).
-
-**In short**
-
-1. Make two stacks, one for each helicity, with one layer for each azimuth
-   (:ref:`magnetization-stacks`).
-2. Select both, then **Magnetism > Magnetization Map…** athina lays the images on each
-   other and calculates the map.
-3. Step through the images: the sample must stand still, and the arrow must lie along the
-   shadows. Shift-drag a rectangle on a place without magnetism.
-4. When the four answers have a green tick: **Save Maps**.
+1. Make one stack of finished XMCD images that lie on each other, with one layer for each
+   direction of the light (:ref:`magnetization-stack`).
+2. Select it, then **Magnetism > Magnetization Map…**
+3. Give the direction of the light on each image, and its angle above the surface.
+4. Look at the three answers, then **Save Maps**.
 
 Try it with made-up data whose answer is known: **File > Open Example Experiment**, folder
 7 (:doc:`first_steps`).
 
-What to measure
----------------
+.. _magnetization-stack:
 
-**Light at a small angle to the surface.** At 16°, as at many microscopes, the plane of the
-surface shows with 96 % of the contrast, and what points out of it with 28 %. With light
-from straight above every azimuth gives the same image, and there is no map: athina refuses
-light at 80° or more above the surface.
+What you prepare
+----------------
 
-**Which azimuths.** Three at least. Five, evenly round the circle (0°, 72°, 144°, 216°,
-288°), are better:
+**Measure** both helicities with the light from at least three directions, at a small angle
+to the surface. Most often the sample is turned under the light, which stands still. Five
+directions evenly round the circle (0°, 72°, 144°, 216°, 288°) are a good choice:
+
+* two are not enough: a domain that points out of the surface would look like one in the
+  plane;
+* three give a map, but nothing can check it;
+* with four a mistake shows, with five athina can also say in which layer it is.
+
+**Then, in athina:**
+
+1. Calculate the XMCD of each direction (:doc:`basics/xmcd`). Take the two helicities in the
+   same order each time. The XMCD must be zero where nothing is magnetic: **Zero in ROI** in
+   **Interactive XMC(L)D…** does that.
+2. When the sample was turned, turn each image back by the same angle: **Image > Rotate Image…**, or
+   ``RotateImage`` in the console. The images must be mirrored alike, all or none.
+3. A turned image is larger. Give all images the same size: **Data > Set Equal Lateral
+   Dimensions…** with **Both ends**.
+4. Put them into one stack: **Actions > Make stack**.
+5. Lay the layers on each other. Marks such as dust show in the brightness, but not in the
+   XMCD. So make a second stack, of the brightness, with the same turns and the same size.
+   Correct its shifts with **Drift > Manual Drift…** on one mark. Then click this stack in the
+   Data Browser, bring the XMCD stack to the front, and press **Apply saved**
+   (:doc:`how_to_operations`). **View > Overlay** shows whether two images lie on each other.
+6. A layer that was moved repeats its edge pixels: that rim shows no sample, and the map can
+   be wrong there. Crop it: draw a region, then **Image > Partition > Every Layer**.
+
+You can do any of these steps elsewhere. athina needs only the finished stack. A pixel that an
+image does not show, such as the corners of a turned one, must be empty (NaN). athina leaves them
+empty; other programs often write 0, which counts as an XMCD of zero.
+
+.. _magnetization-light:
+
+The direction of the light on each image
+----------------------------------------
+
+athina needs the direction in which the light **travels, as you see it on the image**: 0° is
+to the right, 90° up, 180° to the left. It counts anticlockwise. Shadows help: the light goes
+from a particle to the dark end of its shadow.
+
+**The sample was turned, and the images were turned back.** The light's direction is glued to
+the image and turns with it. So add the angle by which you turned the image back. In this
+example the light goes to 30° on the images as they were taken, and the sample was turned
+anticlockwise:
 
 .. list-table::
    :header-rows: 1
-   :widths: 18 82
+   :widths: 10 28 32 30
 
-   * - Azimuths
-     - What you get
+   * - Layer
+     - Sample turned to
+     - Image turned back by
+     - Light on the image
+   * - 1
+     - 0°
+     - 0°
+     - 30°
    * - 2
-     - No map. A domain that points out of the surface would look like one in the plane.
+     - 72°
+     - −72°
+     - 30° − 72° = −42°
    * - 3
-     - A map, but nothing can check it: three images always fit.
+     - 144°
+     - −144°
+     - 30° − 144° = −114°
    * - 4
-     - A mistake shows, but mostly not in which image it is.
+     - 216°
+     - −216°
+     - 30° − 216° = −186°
    * - 5
-     - athina can name the image that is wrong, and four are left without it.
+     - 288°
+     - −288°
+     - 30° − 288° = −258°
 
-How far apart they are counts more than how many there are. Five azimuths between 0° and
-90° know the part out of the plane 7 times worse than five round the circle.
+In the window this is **First direction** 30° and **step** −72°. When the sample turns
+clockwise on the images, the images are turned back anticlockwise, and the step is +72°.
+The angle of the sample stage is not the direction of the light: it often counts the other way.
 
-**For each azimuth both helicities**, all at the same photon energy, of the same place and
-in focus. The map is made from these images, not from finished XMCD images: only their sum
-shows the sample without its domains, by which athina lays them on each other.
+**The light itself was turned**, and sample and camera stood still: the direction in each
+image is that of the light, and no image is turned.
 
-**The first azimuth once more at the end.** It shows whether the domains have changed during
-the hours of the series. It may stay in the stack as one more layer.
-
-**In the field of view** you need
-
-* some marks that are not magnetic: edges, dust, scratches. They tell how the images lie;
-* if possible two or more places without magnetism, far from each other. There the XMCD must
-  be zero (:ref:`magnetization-zero`);
-* an object with a left and a right, or a domain whose direction you know. It is the only
-  check of some things (:ref:`magnetization-unchecked`).
-
-**A flat field** for each helicity: a slope or a spot in the light that stays with the camera
-looks like a vortex once the images are turned back.
-
-.. _magnetization-stacks:
-
-From the raw files to two stacks
---------------------------------
-
-This macro does it. Copy it into **Macros > My Macros…** (:doc:`macros`), then choose
-**Macros > azimuth_series…**
+In the console, with the images ``x0`` … ``x288`` of 1000 × 1000 pixels, which lie on each other
+once they are turned:
 
 .. code-block:: python
 
-   def azimuth_series(plus_files, minus_files, azimuths="0, 72, 144, 216, 288", flat_plus=None, flat_minus=None):
-       """Raw stacks of an azimuth series: two stacks for Magnetization Map, one layer for each azimuth.
-
-       plus_files: a file for each azimuth, of one helicity.
-       minus_files: those of the other helicity, in the same order.
-       azimuths: in degrees, in the order of the files.
-       flat_plus: the flat field of the first helicity, a dataset; it may stay empty.
-       flat_minus: that of the other one.
-       """
-       def image(file, flat):
-           stack = Load(file)
-           return Average(Drift(stack if flat is None else Normalise(stack, flat)))
-       angles = [float(one) for one in azimuths.split(",")]
-       return {"plus": MakeStack([image(file, flat_plus) for file in plus_files], angles, "deg"),
-               "minus": MakeStack([image(file, flat_minus) for file in minus_files], angles, "deg")}
-
-For each file it divides by the flat field, corrects the drift between the frames and
-averages them. Look at the order of the files in the window: it must be that of the
-azimuths. ``MakeStack`` puts the azimuths on the z axis, where Magnetization Map finds them.
-athina does not know what a macro did to the images, so the window then says **How the images
-lie is not known: check the turn**. After this macro they lie as the camera took them, and
-the FoVRot and the flip that it offers are right.
-
-With averages that you have already, **Make Stack** does the same; type the azimuths in the
-window then. Do not turn the images before: athina needs them as the camera took them.
+   angles = [0, 72, 144, 216, 288]
+   back = [RotateImage(x, -a) for x, a in zip([x0, x72, x144, x216, x288], angles)]
+   same = [Crop(b, (b.shape[-1] - 700) // 2, (b.shape[-2] - 700) // 2, 700, 700) for b in back]
+   Co_xmcd = MakeStack(same, [30 - a for a in angles], "deg")
+   MagnetizationMap(Co_xmcd, grazing=16)
 
 The window
 ----------
 
-Click the stack of one helicity, then ⌘-click the other one (Ctrl-click on Windows and
-Linux), and choose **Magnetism > Magnetization Map…** athina asks which is **w1** and
-which is **w2**: the one that you clicked first is w1. After **OK** the window starts by
-itself. You can change every setting while it works, and
-nothing is kept in the experiment before you save.
-
 .. figure:: _static/manual/magnetization-map.png
-   :alt: The window Magnetization Map with its table, the picture with arrow and rectangle, and the four answers.
+   :alt: The window Magnetization Map with its table, the settings, a layer with the arrow of the light, and the three answers.
    :width: 100%
 
-   (1) The images, (2) the light, (3) how the image lies in the lab, (4) what is shown,
-   (5) the light's arrow, (6) a place without magnetism, (7) the four answers,
-   (8) what no image can check.
+   (1) The layers, (2) the directions of the light, (3) its angle, (4) what is shown,
+   (5) the light on this image, (6) the three answers.
 
-**The table** has a row for each image. ↑ and ↓ step through them.
+**The table** has a row for each layer. Its tick says whether the layer is used. ↑ and ↓ step
+through the layers: the orange arrow shows the light on each. ``Contrast`` compares the XMCD of
+a layer with what the others ask for. 1.00 is right. −1.00 means that the two helicities were
+exchanged in it. It needs four layers or more.
 
-``Image``
-   Its tick says whether it is used. A right-click has more: exchange w1 and w2 in this
-   image, or lay it by hand.
+``First direction``, ``step``
+   The light on the first image, and what is added from layer to layer. They start from the z
+   axis of the stack when it is in degrees. Check that it holds the direction of the light, and
+   not the angle of the sample.
 
-``Azimuth``
-   How far the sample was turned, from the z axis. Double-click to type it. It may stay
-   empty.
-
-``Found``
-   The azimuth that the images themselves say. **The map always takes this one**, so a
-   mistyped azimuth does no harm.
-
-``Apart``
-   How far the image lies from where all the others ask for it, in pixels.
-
-``Contrast``
-   The XMCD of the image against the others. 1.00 is right. −1.00 means that w1 and w2 are
-   exchanged in it.
-
-**The settings**
-
-``Light goes to``
-   The direction in which the light travels, seen from above in the lab: 0° to the right,
-   90° up. You need not calculate it: show the **Sum** and drag the orange arrow onto a
-   shadow. It must point from the mark to the dark end of its shadow. It then lies along the
-   shadows of every image. This number is the same for all your samples at one microscope,
-   and athina remembers it.
+``List each``
+   One direction for each layer, when they are not evenly spaced. You can also double-click a
+   direction in the table.
 
 ``Above surface``
-   The angle between the light and the surface.
+   The angle between the light and the surface, above 0° and below 80°.
 
 ``Bright: m points``
-   Where w1 is brighter than w2, does the magnetization point along the light, or against
-   it? That depends on the helicity of w1, and it is the other way round at the L₂ edge than
-   at the L₃ edge. The choice turns every arrow round.
-
-``FoVRot`` and ``Flip y-axis``
-   As for XMLD maps (:doc:`how_to_xmld_map`): athina flips the images, does not turn the
-   first one, and turns the color wheel and the arrows by −FoVRot instead. Without a FoVRot,
-   directions count from image 1 as it lies, and the window says so.
-
-``XMCD is zero``
-   What is used as zero (:ref:`magnetization-zero`).
+   Where the XMCD is positive, does the magnetization point along the light, or against it?
+   That depends on the order of the helicities, and it is the other way round at the L₂ edge
+   than at the L₃ edge. The choice turns every arrow round, and up into down.
 
 ``Leave out``
-   Pixels whose direction is known worse than this stay empty. Without a limit, places that
-   are not magnetized in the plane would be full of colors that mean nothing.
+   Pixels whose direction is known worse than this stay empty.
 
-**Show** has the sum of both helicities, the XMCD of each image, and the maps.
+**Show** has the XMCD layers, the direction, the size in the plane, the part out of the plane,
+and the misfit: how far the layers of a pixel are from the fit, in units of the noise.
 
-.. _magnetization-zero:
+**The three answers.** A green tick is good, orange means look at it, and black means that
+nothing can check it. Saving with an orange answer asks once.
 
-Where the XMCD is zero
-~~~~~~~~~~~~~~~~~~~~~~
+* **Do the directions suffice?** Orange when they cover only a part of the circle, so that the
+  noise becomes more than twice as large as all round.
+* **Does the wave fit?** The misfit in units of the noise: 1 is right, more than 1.5 is orange. An
+  orange answer names the layer that does not fit, if that can be told.
+* **How well is the direction known?** The error of the usual pixel. That of every pixel is in
+  the map ``angle_error``. With four layers or more it follows the misfit. With three it comes from
+  the fine structure of the images alone, and is too small for smoothed images.
 
-The two helicities are never quite equally bright. That adds a false XMCD, which would turn
-the directions and look like magnetization out of the plane.
+What is not checked
+-------------------
 
-* **Shift-drag a rectangle on every place without magnetism**: bare ground, a pad. The
-  XMCD becomes zero there in each image. With two rectangles or more, athina also takes off
-  a slope that stays with the camera. Drag a rectangle to move it; ⌫ takes it away.
-* **A film without bare ground**: draw none. When all domains lie in the plane, are equally
-  strong, and point in three directions or more, that alone gives the zero. athina
-  uses this only when the images agree with it. The fourth answer is then black: whether
-  your domains are equally strong, only you know.
-* **Neither**: the zero is not known, and the fourth answer is orange.
+**athina takes the images as they are.** The map can look fine and still be wrong when
 
-There is a map of the part out of the plane only with a rectangle.
+* **the images do not lie on each other**: then the domain walls get a false magnetization;
+* **a constant is added to all XMCD images**, because the zero is off: it looks like
+  magnetization out of the plane. At 16° above the surface 1 % XMCD too much looks like 3.6 %;
+* **all directions of the light are wrong by the same angle**: it turns all arrows;
+* **they count the wrong way round**, or some step mirrored the images and not the directions: up and
+  down on the image are exchanged in every arrow, and all fits. A vortex no longer goes round;
+* **bright is along the light, and not against it**, or the other way round: it turns every arrow round;
+* **every second layer has the helicities exchanged, with a layer every 90°**: that gives a mirrored
+  map which fits, when nothing points out of the plane. A layer at another angle, such as 45°,
+  shows the mistake.
 
-The four answers
-----------------
+Before a map goes into a paper, check it against a domain whose direction you know. In a square
+with a closed flux the arrows must go round: along all four edges, each on from the one before. Arrows
+along the edges that meet head to head in a corner mean that the directions count the wrong way
+round. Whether bright is along the light or against it, the square does not show.
 
-A green tick means that athina has checked it. Black means that nothing can check it here.
-Orange means: look at it. Saving then asks once, and the history of the maps keeps the
-doubt. Point at an answer to read all of it.
+How it is calculated
+--------------------
 
-1. **Do the images lie on each other?** How far the worst image is off. Step through the images as well: your eye is the best
-   check.
+The light goes along φ on the image and comes in at the angle γ above the surface. In every pixel
+athina fits the XMCD of all layers by linear least squares:
 
-   * **image 4 lies nowhere**: it is left out. Is it of another place, or out of focus? If it
-     is right, use **Lay by Hand…**
-   * **cannot be told**: there are too few marks on the film. Look whether the sample stands
-     still.
-   * **the pattern repeats**: on an array of equal elements an image may lie one element
-     beside its place. Look at the dirt and the marks: do they stand still, too?
-   * **0.8 px apart**: walls between domains get a false part out of the plane. Lay the image
-     by hand, or leave it out.
-   * Black, **shadows can hide a shift**: the shadows turn with the light and can pull all images
-     apart by the same amount. Only domain walls tell it, and here they do not, as with three
-     images.
+.. math::
 
-   **Lay by Hand…** opens the Warp window. Put the three cursors on three marks of image 1 and
-   press **Reference**. Put them on the same marks of the other image and press **Apply
-   Warping**. athina refines from there. If it cannot, it takes your three places as they
-   are, and says so.
+   \mathrm{XMCD}_i = m_x \cos\gamma \cos\varphi_i + m_y \cos\gamma \sin\varphi_i - m_z \sin\gamma
 
-2. **Do the azimuths agree?** How far the typed azimuths are from those found.
-
-   * **image 4: 217°, not 261°**: correct what you typed. The map is right either way.
-   * **both ways round fit**: the pattern looks the same after the turn. athina then counts
-     anticlockwise. Check it with a mark that has a left and a right.
-   * **the other way than the last time**: is **Flip y-axis** right? On mirrored images every
-     vortex turns the wrong way.
-   * **0° to 90° only**: the map is right, but its errors are large.
-
-3. **Does the fit describe them?** What the waves leave, compared with the noise.
-
-   * **contrast −1.00, w1 and w2 exchanged?**: press **Exchange**. It counts for this
-     calculation only; your datasets stay as they are. With four azimuths in steps of 90° two
-     images can fit equally well. Then look up in your notes which one it was.
-   * **contrast 0.80**: the polarization or the photon energy was another one, or the image is
-     out of focus. Leave it out when you have enough others.
-   * **7 × the noise** without a name: did the domains change in between?
-   * **no check** (black): three images always fit.
-
-4. **How well is the direction known?** The error of the usual pixel. That of every pixel is in the map
-   ``angle_error``.
-
-   * **zero not known**: draw a rectangle on a place without magnetism.
-   * **a domain in the rectangle?**: move it, or make it smaller. Also a part of it on a
-     domain is too much.
-   * Black, **nothing checks one rectangle, two check each other**: draw a second one, far from
-     the first.
-   * **not known**: the third answer is orange, or hardly any pixel is magnetized in the
-     plane.
-
-.. _magnetization-unchecked:
-
-What no program can check
--------------------------
-
-With these mistakes the images fit as well as without them. The four answers stay green, and
-the map looks fine:
-
-* **the light's direction**. A wrong one turns all arrows by the same angle. Look at the
-  shadows.
-* **bright = along the light, or against it**. A wrong one turns all arrows round. You need
-  one domain whose direction you know, for example after a field was applied.
-* **FoVRot**. A wrong one turns the color wheel and the arrows against the image.
-* **the mirror**. With a wrong **Flip y-axis** every vortex turns the wrong way. A letter or
-  another mark with a left and a right must read correctly in the picture.
-* **the angle above the surface**, for the size and the part out of the plane.
-* **the helicities, with an azimuth every 90°**. When you measure them in turn (+ −, − +, + −,
-  − +), w1 and w2 are exchanged in every second image. That gives a mirrored map. One more
-  azimuth between two of them, such as 45°, shows the mistake.
-* **rectangles on domains that point out of the surface**. The XMCD there is the same at every
-  azimuth, as on bare ground. The part out of the plane is then wrong everywhere.
-* **with one rectangle only**, a slope of the light that stays with the camera: it looks like
-  a vortex.
-
-The window writes in its last line what it took from you, and the history keeps it. The best
-check is a sample with a known answer, once for each microscope: in a square with a closed
-flux the arrows must run along the edges.
-
-The map strictly shows the XMCD vector. It is the magnetization where the XMCD of your
-material is proportional to it, as it is in Co and Fe.
+:math:`m_x` is to the right, :math:`m_y` up on the image, and plus :math:`m_z` points out of the
+surface. For "against it" the right side changes its sign. A pixel without a value (NaN) in some
+layers is fitted from the others, as long as three different directions are left. The map is in
+units of the XMCD. It shows the magnetization where the XMCD is proportional to it, as in Co and
+Fe.
 
 What is saved
 -------------
 
-**Save Maps** makes a folder, for w1 = ``Co_plus`` the folder ``Co_plus_magnetization``:
+**Save Maps** makes a folder, for the stack ``Co_xmcd`` the folder ``Co_xmcd_magnetization``:
 
 .. list-table::
    :header-rows: 1
@@ -308,41 +214,31 @@ What is saved
 
    * - Dataset
      - What it holds
-   * - ``Co_plus_m_angle``
-     - The direction in the lab, −180° to 180°, anticlockwise from the right. Empty where it is
+   * - ``Co_xmcd_m_angle``
+     - The direction on the image, −180° to 180°, anticlockwise from the right. Empty where it is
        not known
-   * - ``Co_plus_m_inplane``
+   * - ``Co_xmcd_m_inplane``
      - The size in the plane, as XMCD: 0.05 is 5 %
-   * - ``Co_plus_m_out``
-     - The part out of the plane, plus is out of the surface. Only with a rectangle
-   * - ``Co_plus_m_angle_error``
+   * - ``Co_xmcd_m_out``
+     - The part out of the plane, plus is out of the surface
+   * - ``Co_xmcd_m_angle_error``
      - How well the direction is known, in degrees
-   * - ``Co_plus_m_xmcd``
-     - The XMCD images laid on each other. The z axis is the light's direction seen from the
-       sample. Draw an area in a domain and press **Z** to see its wave
-   * - ``Co_plus_m_sum``
-     - The sums laid on each other, with the light's arrow on each
 
-The angle map opens in colors that go once round the circle. **Magnetism > Arrow Map…** draws
-its directions, longer where ``m_inplane`` is larger, and the drawing tools (**⌘T > Color
-wheel…**) add the key to its colors. Both start turned by −FoVRot, and follow when you turn or
-flip the map later (:doc:`how_to_xmcd_domains`).
+**Magnetism > Arrow Map…** draws the directions, longer where ``m_inplane`` is larger, and the
+drawing tools (**⌘T > Color wheel…**) add the key to the colors (:doc:`how_to_xmcd_domains`).
 
-The history of each map holds both stacks, the azimuths typed and found, how each image was
-laid, the light, the rectangles, the four answers, and what nobody checked. **Select a saved
-map and choose Magnetization Map… again**: the window opens with these settings.
+The history of each map keeps the stack, the settings and the answers. **Select a saved map and
+choose Magnetization Map… again**: the window opens with these settings. Maps of athina 1.63.0 to
+1.65.0 were made from two stacks, one for each helicity. They stay as they are, but their window
+does not open any more.
 
-Many series
------------
-
-**To Console** writes the command for the map you see. It calculates the same without the
-window, also in a macro:
+**To Console** writes the command for the map you see:
 
 .. code-block:: python
 
-   MagnetizationMap(Co_plus, Co_minus, light=0, grazing=16, zero=(100, 175, 25, 25))
+   MagnetizationMap(Co_xmcd, [30, -42, -114, -186, -258], grazing=16)
 
-It prints the four answers and stops when one is orange, unless you add ``anyway=True``
+It prints the three answers and stops when one is orange, unless you add ``anyway=True``
 (:doc:`console_guide`).
 
 See also: :doc:`basics/xmcd` · :doc:`how_to_xmld_map` · :doc:`macros`

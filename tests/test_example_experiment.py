@@ -265,20 +265,14 @@ class RecipeTests(MainWindowTestCase):
         self.assertAlmostEqual(float(top), Truth.BAND_TOP, delta=0.02)
 
     def test_7_the_magnetization_goes_round_in_the_squares(self) -> None:
-        self.click("Co_plus", "Co_minus")
-        with patch.object(XMCDSourceDialog, "exec", return_value=QDialog.DialogCode.Accepted):
-            self.choose("Magnetism > Magnetization Map…")
+        self.click("Co_xmcd")
+        self.choose("Magnetism > Magnetization Map…")
         (window,) = self.window.magnetization_windows
-        ready = lambda: window._result is not None and window._result.settings == window.settings()
-        self.wait(ready)
-        self.assertEqual([box.answer.state for box in window.answers], ["good", "good", "good", "orange"])
-        for place in ((4.4, 0.9, 1.1, 1.1), (4.2, 8.6, 0.9, 0.9)):  # beside the squares, as Shift-drag does it
-            window._zero_drawn(*place)
-        self.wait(ready)
-        self.assertEqual([box.answer.state for box in window.answers], ["good"] * 4)
-        self.assertEqual((window.settings().light, window.settings().grazing), (0.0, Truth.GRAZING))
+        self.wait(lambda: window._result is not None)
+        self.assertEqual([box.answer.state for box in window.answers], ["good"] * 3)
+        self.assertEqual((window.settings().directions[1], window.settings().grazing), (-72.0, Truth.GRAZING))
         self.assertTrue(window.save_maps())
-        angle, size = (self.item(f"Co_plus_m_{name}").stack for name in ("angle", "inplane"))
+        angle, size = (self.item(f"Co_xmcd_m_{name}").stack for name in ("angle", "inplane"))
         x, y = angle.x_coords - angle.x_coords.mean(), angle.y_coords.mean() - angle.y_coords  # y up, as seen
         x, y = np.meshgrid(x, y)
         for (centre_x, centre_y, _half, turn), beside in zip(example._TWO_SQUARES, ("left", "right")):
@@ -290,7 +284,7 @@ class RecipeTests(MainWindowTestCase):
                     off = (angle.data[0][there] - wanted - (0.0 if turn > 0 else 180.0) + 180.0) % 360.0 - 180.0
                     self.assertAlmostEqual(float(np.mean(off)), 0.0, delta=1.0)
                     self.assertAlmostEqual(float(np.mean(size.data[0][there])), Truth.MAGNETIZATION, delta=0.0015)
-        display = self.open("Co_plus_m_angle")
+        display = self.open("Co_xmcd_m_angle")
         self.choose("Magnetism > Arrow Map…")
         self.assertEqual(display.arrow_map_settings["period"], 360)
 
@@ -348,7 +342,7 @@ class OpeningTests(MainWindowTestCase):
         window = self.window
 
         def words() -> None:
-            next(iter(window.notebook_windows.values())).text_edit.appendPlainText("my own words")
+            next(iter(window.notebook_windows.values())).text_edit.append("my own words")
 
         def title() -> None:
             item = next(item for item in window.experiment.items() if item.name == "CL_raw")
