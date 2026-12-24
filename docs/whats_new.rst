@@ -7,6 +7,44 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.70.0 — 25 December 2026
+-------------------------
+
+athina has **stable** versions now, and this is the first one: until the next one, 1.70.1, 1.70.2 and
+so on bring corrections only. New features come first in experimental versions, for those who choose
+them (:ref:`stable or experimental <stable-experimental>`).
+
+New
+~~~
+
+* **Scan List: a star for the good scans.** Click the star before a scan, or press ⌘E (Ctrl+E) for all
+  selected rows: the row turns yellow. The stars are saved like your notes, in the column "Marked" of
+  ``ScanNotes.csv`` in the data folder, so your colleagues see them, and Excel can read and write them.
+  An older athina leaves them as they are. See :ref:`the notes and stars <scan-stars>`.
+* **Scan List: Show.** All scans, only those with a note, or only those with a star. The line below the
+  list says how many rows are hidden.
+* **Scan List: the spectrum grows while you measure.** Draw a rectangle on the image: the curve below it is
+  the mean of the measured pixels in it for each image of the scan, and new points come with the new
+  images. An image that cannot be read is a gap. See :ref:`scan-curve`.
+* **Scan List: a summary of the beamtime.** **Export ▾** writes the rows that are shown, or the selected
+  ones, as a PDF to print (a small picture, the facts and the whole note of each scan) or as a table for
+  Excel. See :ref:`scan-export`.
+* **The scan list reads your file names.** It knew only the names of the beamline MAXPEEM. Now **Preferences > Scan
+  List** has a table where you say what your files are called: ``{name}_{number}`` for Co_scan12_0001.tif, for example,
+  or ``run{scan} image {number}``. ``*`` stands for any text and ``?`` for one character. **Guide** explains the
+  words and has examples to click, and **Try it** shows at once what athina reads in the name of a file of yours. The
+  names of MAXPEEM are there from the start, and with them nothing changes (:ref:`scan-names`).
+* **A folder can be a scan.** A folder with a series of images, scan101.dat, scan102.dat and so on, is one row now,
+  and its name is the ScanID. The names differ only in one number and fit no line of the table, and there are no other
+  folders in it. Other images beside them keep a row of their own. A tick in the same tab turns this off
+  (:ref:`scan-folders`).
+* **Look for new scans every** is in the new tab, too. It was in **Preferences > Workspace**.
+* **Notes stay with their scans** when you change these settings, and when Excel makes 12 of the ScanID 0012. A note whose
+  image is part of a scan now is told below the list, and comes back when you change the settings back.
+* **Stable or experimental updates.** **Preferences** has a new tab **General**, where you choose which versions
+  athina offers: stable ones, as before, or experimental ones, too, which have the newest features first
+  (:ref:`stable or experimental <stable-experimental>`). **Check for updates when athina starts** is there now.
+
 1.66.0 — 24 December 2026
 -------------------------
 
