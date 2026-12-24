@@ -32,6 +32,7 @@ from scipy import ndimage
 from scipy.fft import irfft2, next_fast_len, rfft2
 
 from pyathina.processing import available_worker_count
+from pyathina.thread_limits import one_matrix_thread
 
 SEARCHED = 128  # px: the images that the turns are looked for in are no larger
 TURNS = np.arange(-180.0, 180.0, 2.0)  # degrees: those tried
@@ -106,7 +107,7 @@ def in_blocks(work: Callable[[int, int], None], shape: tuple[int, int]) -> None:
         work(0, rows)
         return
     size = max(16, -(-rows // (4 * workers)))
-    with ThreadPoolExecutor(workers) as pool:
+    with one_matrix_thread(), ThreadPoolExecutor(workers) as pool:
         for _ in pool.map(lambda first: work(first, min(first + size, rows)), range(0, rows, size)):
             pass
 
@@ -406,7 +407,7 @@ class _Table:
             self.found[:j, j, k] = self.matches.of(TURNS[k], j, range(j))
 
         jobs = [(j, k) for j in range(1, self.count) for k in range(TURNS.size)]
-        with ThreadPoolExecutor(min(8, available_worker_count())) as pool:
+        with one_matrix_thread(), ThreadPoolExecutor(min(8, available_worker_count())) as pool:
             for first in range(0, len(jobs), 64):  # (Cancel is heard between them)
                 tell()
                 list(pool.map(one, jobs[first:first + 64]))

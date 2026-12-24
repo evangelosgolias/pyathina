@@ -60,6 +60,9 @@ Other numbers than before
 Also changed
 ~~~~~~~~~~~~
 
+* **Drift correction on Windows and Linux** took about six times longer than needed, and with
+  other programs at work much more: 42 s instead of 7 s for 20 images of 512 pixels. The
+  results are the same. The Mac was not affected.
 * **Flatten** and **Background** of a stack show their progress and can be cancelled.
   (athina did not answer until all layers were done.) A large array in Flatten takes less
   time, with the same numbers.

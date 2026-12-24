@@ -26,6 +26,7 @@ from pyathina.shift_measurement import (
     refined_transform,
     structure,
 )
+from pyathina.thread_limits import one_matrix_thread
 
 
 ROI = Tuple[int, int, int, int]
@@ -72,7 +73,7 @@ def threads_that_fit(wanted: int, region: Sequence[int], copies: int = COPIES_TO
 def side_by_side(wanted: int, region: Sequence[int], copies: int = COPIES_TO_MEASURE):
     """The threads that work on the layers of a stack (:func:`threads_that_fit`).
     When the work is stopped, the layers that wait are not begun."""
-    with _single_threaded_opencv(), ThreadPoolExecutor(
+    with one_matrix_thread(), _single_threaded_opencv(), ThreadPoolExecutor(
         threads_that_fit(wanted, region, copies), thread_name_prefix="pyathina-align"
     ) as threads:
         try:
@@ -2138,7 +2139,7 @@ def _aligned_another_way(
                 still()
                 if drift_measured(found[3]) and not (drift_uncertain(found[3]) and drift_measured(models[index])):
                     aligned[index], shifts[index], transforms[index], models[index] = found
-    with _single_threaded_opencv():
+    with one_matrix_thread(), _single_threaded_opencv():
         for index in missing:
             still()
             good = [other for other in range(len(models)) if _drift_certain(models[other]) and other != reference_index]

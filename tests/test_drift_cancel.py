@@ -13,6 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 from scipy.ndimage import gaussian_filter
+from threadpoolctl import threadpool_info
 
 from pyathina import drift, processing
 from pyathina.experiment import Experiment
@@ -107,6 +108,21 @@ class MemoryTests(unittest.TestCase):
                 one = drift.corrected(stack, **options)
             np.testing.assert_array_equal(many.stack.data, one.stack.data)
             np.testing.assert_array_equal(many.shifts, one.shifts)
+
+    def test_the_matrix_library_has_one_thread_for_each_of_ours(self) -> None:
+        """On Windows and Linux they waited for each other, for minutes."""
+        seen = []
+        real = processing.measured_shift
+
+        def looked_at(*args, **options):
+            seen.extend(one["num_threads"] for one in threadpool_info() if one["user_api"] == "blas")
+            return real(*args, **options)
+
+        before = [one["num_threads"] for one in threadpool_info() if one["user_api"] == "blas"]
+        with mock.patch.object(processing, "measured_shift", looked_at):
+            drift.corrected(_drifting(4))
+        self.assertLessEqual(set(seen), {1})  # (none at all with the Mac's own library)
+        self.assertEqual([one["num_threads"] for one in threadpool_info() if one["user_api"] == "blas"], before)
 
     def test_a_layer_corrected_is_kept_once(self) -> None:
         """With several regions each layer also stayed in memory beside the result."""

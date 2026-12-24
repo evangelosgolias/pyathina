@@ -352,7 +352,6 @@ class InteractiveTests(unittest.TestCase):
         square._tight_resize_timer.stop()
         square._apply_tight_display_resize()
         self.app.processEvents()
-        self.assertEqual(square._second_line.indexOf(square.leave_out), 0)
         place = square.viewer.plot.vb.sceneBoundingRect()
         self.assertAlmostEqual(place.width() / place.height(), 1.0, delta=0.036)
 

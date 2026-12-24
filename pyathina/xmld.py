@@ -27,6 +27,7 @@ from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import ElidedLabel
+from pyathina.thread_limits import one_matrix_thread
 
 
 LOGGER = logging.getLogger(__name__)
@@ -1298,7 +1299,7 @@ def fit_xmld_map(
 
     remaining_rows = [row for row in range(rows) if not solved[row].all()]
     workers = max(1, min(int(num_workers), max(1, len(remaining_rows))))
-    with ThreadPoolExecutor(max_workers=workers) as executor:
+    with one_matrix_thread(), ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [
             executor.submit(fit_row, row)
             for row in remaining_rows
