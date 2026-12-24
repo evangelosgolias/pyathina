@@ -7,6 +7,69 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.64.0 — 24 December 2026
+-------------------------
+
+New
+~~~
+
+* **XMC(L)D** and **Normalise By Image**: **Leave out dark pixels** empties the places
+  without light, where the ratio is only noise. The tick is in Interactive XMC(L)D, in the
+  window that asks for w1 and w2, and in the Operations Panel for the commands that have no
+  window. Off at the start. In the console: ``XMCD(a, b, leave_out=5)`` and
+  ``Normalise(w, by, leave_out=5)``.
+* **Segment**: a mode for images with only + and − domains, nothing neutral: **Two kinds
+  +/-, nothing neutral**. The first mode is now called **Signed +/-, with a neutral
+  area**; it calculates as before.
+* **Fit XMLD Map** saves one more map, the **significance of the wave** in %. 99 % means
+  that noise alone makes so strong a wave in 1 of 100 pixels. Take it under **Only where**
+  in the angle histogram, and the pixels that show only noise are left out. Untick it in
+  the dialog for the five maps as before (:ref:`xmld-maps`).
+* **Fit XMLD Map** can divide each layer by its mean in a **reference region**, for light
+  that changed from image to image: a decay of 5 % looks like an XMLD of 1.8 % in every
+  pixel. Draw a rectangle where there is light but no magnetic signal, never inside a
+  domain. Off at the start (:ref:`xmld-reference-region`).
+* **Only where** in the angle histogram lists the other maps of the same XMLD fit first,
+  and by what they are, such as "XMLD amplitude".
+* **XMCD Sum Rules on a sloping background**: tick **Subtract a line through the
+  pre-edge** and drag the blue region. It works for the moment maps, too, and needs a
+  scan that starts 12 eV or more before the edge (:ref:`pre-edge-line`).
+* **Moment maps with less noise**: match w2 once for the whole image, when the light is
+  even. The message at the end says when it is not (:ref:`moment-maps`).
+* **Normalize: edge step = 1** in Peak fitting can take a flat pre-edge level, for scans
+  that start only a few eV before the edge (:ref:`peak_fitting`).
+* **Shirley (data) and Tougaard (data) in Peak fitting** have **Edge average**, as
+  **Background…** has: more points at the ends for noisy spectra.
+* **Reference fit** of optical densities can save a map of the standard error of each
+  amount: **Error maps**, off at the start (:ref:`stxm-reference-fit`).
+
+Other numbers than before
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Peak fitting: larger ± for strong lines.** From 40 points on, the ± take the noise as
+  it is at each point. For a strong line in counts the ± of position and height are about
+  twice as large as before, which is what repeated measurements give. The fitted values
+  are the same, and a saved fit keeps the old ± beside the new one. The ± of a
+  **Fermi edge** in **Calibrate** is found in the same way.
+* **Spectral PCA** suggests as many components as show structure in their eigenimages: in
+  short series often 2 or 3 instead of 1, so that a reconstruction keeps an XMCD of a few
+  per cent. Results made with the suggested number can differ from earlier ones. The number
+  of the scree stands in the line at the bottom: type it to have them as before
+  (:doc:`how_to_spectral_pca`).
+
+Also changed
+~~~~~~~~~~~~
+
+* **Flatten** and **Background** of a stack show their progress and can be cancelled.
+  (athina did not answer until all layers were done.) A large array in Flatten takes less
+  time, with the same numbers.
+* **Peak fitting, Normalize**: a drag of the blue or the green region moves that region.
+  (It moved the whole fit range.)
+* **Run fit**, **Fit all** and **Fit maps** in Peak fitting take a number that was typed
+  without Return. (The fit was made with the one before.)
+* In small windows no line is cut off or lies over another in **Moment maps**, **Fit XMLD
+  Map**, **Spectral PCA** and **Reference fit**.
+
 1.63.0 — 24 December 2026
 -------------------------
 
