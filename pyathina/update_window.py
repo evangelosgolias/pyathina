@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 from pyathina.qt_signals import signals_blocked
 from pyathina.theme import set_button_role, set_label_role
 from pyathina.ui_features import ElidedLabel, wrap_without_widening
-from pyathina.updates import PIP_COMMAND
+from pyathina.updates import is_experimental, pip_command
 
 WIDTH = 440
 
@@ -78,9 +78,9 @@ class UpdateWindow(QDialog):
         else:
             text = (
                 f"You have {current}. Update athina the way it was installed, "
-                f"for example with {PIP_COMMAND} (in its environment)."
+                f"for example with {pip_command(version)} (in its environment)."
             )
-        self._state("offer", f"athina {version} is out", text)
+        self._state("offer", f"athina {version}{' (experimental)' if is_experimental(version) else ''} is out", text)
         with signals_blocked(self.chk_at_start):
             self.chk_at_start.setChecked(bool(check_at_start))
         self.chk_at_start.show()
@@ -146,8 +146,15 @@ class UpdateWindow(QDialog):
             ("Try again", QDialogButtonBox.ButtonRole.AcceptRole, self._update, True),
         )
 
-    def show_up_to_date(self, current: str) -> None:
-        self._state("up to date", "athina is up to date", f"{current} is the newest version.")
+    def show_up_to_date(self, current: str, ahead: bool = False) -> None:
+        """``ahead``: this one is newer than all that are offered, an
+        experimental one for example when only stable ones are asked for."""
+        experimental = ahead and is_experimental(current)
+        self._state(
+            "up to date", "athina is up to date",
+            f"{current} is experimental. No stable version is newer yet." if experimental
+            else f"{current} is the newest version.",
+        )
         self._buttons(("Close", QDialogButtonBox.ButtonRole.AcceptRole, self.close, True))
 
     def show_check_failed(self, message: str) -> None:

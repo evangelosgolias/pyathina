@@ -45,6 +45,9 @@ from pyathina import __version__
 
 PYPI_URL = "https://pypi.org/pypi/pyathina/json"
 PIP_COMMAND = "pip install --upgrade pyathina"
+# Which releases are offered (Preferences > General): the experimental ones are
+# the pre-releases on PyPI, 1.71.0b1 say, which pip leaves out by itself, too.
+STABLE, EXPERIMENTAL = "stable", "experimental"
 UPDATE_ARGUMENT = "--athina-update"
 STANDALONE_ENV = "PYATHINA_STANDALONE"
 UPDATES_DIR_ENV = "PYATHINA_UPDATES_DIR"
@@ -53,7 +56,7 @@ BUNDLE_ENV = "PYATHINA_APP_BUNDLE"
 RUNNING_UPDATE_ENV = "PYATHINA_RUNNING_UPDATE"
 UPDATE_FAILED_ENV = "PYATHINA_UPDATE_FAILED"
 # Set to skip the check at start (beamline computers without internet
-# can also turn it off in Preferences > Workspace).
+# can also turn it off in Preferences > General).
 NO_CHECK_ENV = "PYATHINA_NO_UPDATE_CHECK"
 CURRENT_FILE = "current.json"
 PARTIAL_SUFFIX = ".partial"
@@ -121,6 +124,17 @@ def is_newer(candidate, current) -> bool:
     return new is not None and old is not None and new > old
 
 
+def is_experimental(version) -> bool:
+    known = _version(version)
+    return known is not None and known.is_prerelease
+
+
+def pip_command(version: str) -> str:
+    """What installs this release. An experimental one by its number: with
+    --pre, pip could take pre-releases of other packages, too."""
+    return f"pip install pyathina=={version}" if is_experimental(version) else PIP_COMMAND
+
+
 def _python_fits(requires: str | None, python: str) -> bool:
     if not requires:
         return True
@@ -132,16 +146,18 @@ def _python_fits(requires: str | None, python: str) -> bool:
         return True
 
 
-def newest_release(payload: dict, python: str | None = None) -> str | None:
+def newest_release(payload: dict, python: str | None = None, *, experimental: bool = False) -> str | None:
     """The newest release in PyPI's answer (its JSON) that this Python can
-    run: no pre-releases, nothing yanked. None when there is none."""
+    run: nothing yanked, and pre-releases only when ``experimental`` ones are
+    wanted, too (never a development build). None when there is none."""
     python = python or platform.python_version()
+    left_out = lambda version: version.is_devrelease or (version.is_prerelease and not experimental)
     best = None
     releases = payload.get("releases") if isinstance(payload, dict) else None
     if isinstance(releases, dict) and releases:
         for text, files in releases.items():
             version = _version(text)
-            if version is None or version.is_prerelease:
+            if version is None or left_out(version):
                 continue
             files = [
                 entry for entry in (files or [])
@@ -157,7 +173,7 @@ def newest_release(payload: dict, python: str | None = None) -> str | None:
         version = _version(info.get("version"))
         if (
             version is not None
-            and not version.is_prerelease
+            and not left_out(version)
             and not info.get("yanked")
             and _python_fits(info.get("requires_python"), python)
         ):
@@ -312,8 +328,9 @@ class UpdateCheck(QObject):
 
     finished = pyqtSignal(object, str)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None, *, experimental: bool = False) -> None:
         super().__init__(parent)
+        self._experimental = experimental
         self._manager = QNetworkAccessManager(self)
         self._reply: QNetworkReply | None = None
 
@@ -340,7 +357,7 @@ class UpdateCheck(QObject):
         except (UnicodeDecodeError, ValueError):
             self.finished.emit(None, "PyPI's answer could not be read.")
             return
-        version = newest_release(payload)
+        version = newest_release(payload, experimental=self._experimental)
         self.finished.emit(version, "" if version else "PyPI lists no release of athina.")
 
 

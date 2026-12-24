@@ -1,4 +1,4 @@
-"""Updates in the main window: the check at start (Preferences > Workspace),
+"""Updates in the main window: the check at start (Preferences > General),
 Help > Check for Updates…, the install in the standalone app (in the
 background, listed in Background Tasks) and Restart now (see
 :mod:`pyathina.updates`)."""
@@ -109,7 +109,8 @@ class UpdatesMixin:
         self._update_check_manual = self._update_check_manual or manual
         if self._update_check is not None:  # one is on its way
             return
-        check = updates.UpdateCheck(self)
+        experimental = Preferences.load(self.settings).update_channel == updates.EXPERIMENTAL
+        check = updates.UpdateCheck(self, experimental=experimental)
         check.finished.connect(self._update_check_done)
         self._update_check = check
         check.start()
@@ -129,7 +130,7 @@ class UpdatesMixin:
             return
         if not updates.is_newer(version, current):
             if manual:
-                self._ensure_update_window().show_up_to_date(current)
+                self._ensure_update_window().show_up_to_date(current, updates.is_newer(current, version))
                 self._show_update_window()
             return
         installable = updates.can_install()

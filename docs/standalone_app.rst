@@ -82,7 +82,7 @@ Updates
    day.
 3. **Update** — downloads and installs it in the background.
 4. **Check for updates when athina starts** — also in **Preferences >
-   Workspace**.
+   General**.
 
 * **At start**, a few seconds after athina opens, it asks PyPI for the
   newest release. Only the version number is asked for: nothing about you
@@ -97,6 +97,20 @@ Updates
 * **Restart now** closes athina, asking to save the open experiment first,
   and once it has quit starts the new release. **Later** keeps the running
   one until athina starts again.
+
+.. _stable-experimental:
+
+**Stable or experimental.** **Preferences > General > Updates** chooses which versions
+athina offers:
+
+* **Stable versions** (at the start): features that have proved themselves, and corrections.
+* **Experimental versions, too**: the newest features first. Their numbers have a *b*,
+  ``1.71.0b1`` for example. They can still have faults, so check important results.
+
+When you go back to stable versions, athina does not install an older one: it waits for the
+next stable version that is newer than yours. With pip, ``pip install --upgrade pyathina``
+always gives the newest stable version, and ``pip install pyathina==1.71.0b1`` an
+experimental one.
 
 An update never changes the app itself. It goes to athina's own folder:
 

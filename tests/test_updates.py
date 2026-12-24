@@ -72,6 +72,19 @@ class NewestReleaseTests(unittest.TestCase):
         self.assertIsNone(updates.newest_release({}, "3.13.0"))
         self.assertIsNone(updates.newest_release([], "3.13.0"))
 
+    def test_experimental_releases_are_the_pre_releases(self) -> None:
+        names = ("1.67.0", "1.67.1", "1.68.0b1", "1.68.0b2", "1.68.0b10", "1.69.0.dev3", "1.70.0b1.dev1")
+        payload = {"releases": {name: release() for name in names}}
+        newest = lambda **which: updates.newest_release(payload, "3.13.0", **which)
+        self.assertEqual((newest(), newest(experimental=True)), ("1.67.1", "1.68.0b10"))
+        payload["releases"]["1.68.0b10"] = release(yanked=True)
+        self.assertEqual(newest(experimental=True), "1.68.0b2")
+        payload["releases"]["1.68.0"] = release()  # it has proved itself
+        self.assertEqual((newest(), newest(experimental=True)), ("1.68.0", "1.68.0"))
+        self.assertTrue(updates.is_newer("1.68.0", "1.68.0b10"))
+        self.assertEqual(updates.pip_command("1.68.0"), "pip install --upgrade pyathina")
+        self.assertEqual(updates.pip_command("1.68.0b2"), "pip install pyathina==1.68.0b2")
+
     def test_newer(self) -> None:
         self.assertTrue(updates.is_newer("1.10.0", "1.9.1"))
         self.assertTrue(updates.is_newer("1.10.0.post1", "1.10.0"))
@@ -160,9 +173,11 @@ class _FakeCheck(QObject):
     finished = pyqtSignal(object, str)
     answer: tuple[object, str] = ("1.11.0", "")
     started = 0
+    experimental = False
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, experimental: bool = False) -> None:
         super().__init__(parent)
+        _FakeCheck.experimental = experimental
 
     def start(self) -> None:
         _FakeCheck.started += 1
@@ -297,6 +312,37 @@ class UpdateWindowTests(MainWindowTestCase):
         self.assertEqual(dialog.check_updates.text(), "Check for updates when athina starts")
         dialog.check_updates.setChecked(True)
         self.assertTrue(dialog.preferences().check_updates)
+
+    def test_stable_or_experimental(self) -> None:
+        from pyathina.preferences import PreferencesDialog
+
+        self.assertEqual(Preferences().update_channel, updates.STABLE)
+        self.window.check_for_updates()
+        self.assertFalse(_FakeCheck.experimental)
+        dialog = PreferencesDialog(Preferences.load())
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.update_channel.stable.isChecked())
+        dialog.update_channel.experimental.click()
+        dialog.preferences().save()
+        self.assertEqual(Preferences.load().update_channel, updates.EXPERIMENTAL)
+        _FakeCheck.answer = ("1.11.0b1", "")
+        self.window.check_for_updates()
+        self.assertTrue(_FakeCheck.experimental)
+        window = self.window.update_window
+        self.assertEqual(window.lbl_title.text(), "athina 1.11.0b1 (experimental) is out")
+        self.assertIn("pip install pyathina==1.11.0b1 ", window.lbl_text.text())
+        # Back to the stable ones, with an experimental athina: nothing older is offered.
+        dialog.restore_defaults()
+        dialog.preferences().save()
+        self.assertEqual(Preferences.load().update_channel, updates.STABLE)
+        _FakeCheck.answer = ("1.10.0", "")
+        with patch("pyathina.updates.current_version", return_value="1.11.0b1"):
+            self.window.check_for_updates()
+        self.assertEqual(window.state, "up to date")
+        self.assertEqual(window.lbl_text.text(), "1.11.0b1 is experimental. No stable version is newer yet.")
+        # Settings edited by hand.
+        app_settings().setValue(PREFERENCES_KEY, json.dumps({"update_channel": "nightly"}))
+        self.assertEqual(Preferences.load().update_channel, updates.STABLE)
 
     def test_an_update_that_did_not_start_is_said(self) -> None:
         os.environ[updates.UPDATE_FAILED_ENV] = "ImportError: no module named scipy._lib"
