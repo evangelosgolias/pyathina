@@ -36,6 +36,7 @@ import numpy as np
 import xarray as xr
 from scipy import ndimage
 
+from pyathina.image_operations import rename_quantity
 from pyathina.models import ImageStack, is_uneven
 
 METHODS = {
@@ -127,6 +128,74 @@ def _in_mean_steps(coords) -> np.ndarray | None:
     return None if np.min(steps) < 0.1 else np.r_[0.0, np.cumsum(steps)]
 
 
+def _squared_slopes(values, axes: tuple[int, ...], coords, width: int, times: int) -> np.ndarray:
+    """f′² (one axis, in its units) or fa² + fb² (two, per pixel) after the
+    smoothing, as :func:`sharpen_array` takes them."""
+    if len(axes) == 1:
+        # An axis with a value twice gives Inf here, quietly: sharpen_array
+        # then refuses it in words.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return smoothed_derivative(first_derivative, values, axes, axes[0], coords[0], width, times) ** 2
+    # Smoothed before or after the slopes as sharpen_array does it.
+    along = [_in_mean_steps(places) for places in coords]
+    uneven = any(places is not None for places in along)
+    smooth = np.asarray(values, dtype=np.float64) if uneven else box_smooth(values, axes, width, times)
+    slopes = [first_derivative(smooth, axis, places) for axis, places in zip(axes, along)]
+    if uneven:
+        slopes = [box_smooth(slope, axes, width, times) for slope in slopes]
+    return slopes[0] ** 2 + slopes[1] ** 2
+
+
+def one_place(values: np.ndarray, axes: tuple[int, ...], coords, squares, width: int, times: int):
+    """The pixel (its indices) that alone makes the largest of ``squares``
+    (:func:`_squared_slopes` of ``values``), as a hot pixel does: with the
+    median of its neighbours in its place the largest is less than a quarter.
+    None when there is no such pixel."""
+    if not np.any(np.isfinite(squares)):
+        return None
+    top = np.unravel_index(int(np.nanargmax(squares)), squares.shape)
+    # How far one pixel reaches through the smoothing and the derivative.
+    reach = [(int(width) // 2) * max(1, int(times)) + 1 if axis in axes else 0 for axis in range(values.ndim)]
+    near = tuple(
+        slice(max(0, at - 2 * far - 1), at + 2 * far + 2) if far else slice(at, at + 1) for at, far in zip(top, reach)
+    )
+    part = np.array(values[near], dtype=np.float64)
+    calm = ndimage.median_filter(part, size=[3 if far else 1 for far in reach], mode="nearest")
+    off = np.nan_to_num(np.abs(part - calm))
+    odd = np.unravel_index(int(np.argmax(off)), part.shape)
+    if off[odd] == 0.0:
+        return None
+    part[odd] = calm[odd]
+    pixel = tuple(int(cut.start + at) for cut, at in zip(near, odd))
+    # The squares it reaches, without it; all others as they are.
+    touched = tuple(slice(max(0, at - far), at + far + 1) for at, far in zip(pixel, reach))
+    inside = tuple(slice(cut.start - whole.start, cut.stop - whole.start) for cut, whole in zip(touched, near))
+    places = tuple(None if along is None else np.asarray(along)[near[axis]] for along, axis in zip(coords, axes))
+    others = np.array(squares, dtype=np.float64)
+    others[touched] = 0.0
+    without = _squared_slopes(part, axes, places, width, times)[inside]
+    rest = max(float(np.nanmax(others, initial=0.0)), float(np.nanmax(without, initial=0.0)))
+    return pixel if float(squares[top]) > 4.0 * rest else None
+
+
+def hot_pixel_remark(
+    values: np.ndarray, axes: tuple[int, ...], coords, squares, *, width: int, times: int, per_layer: bool
+) -> str:
+    """A word when one pixel sets the C₀ of a curvature ("" when none does)."""
+    found = []
+    for layer in range(values.shape[0] if per_layer else 1):
+        cut = slice(layer, layer + 1) if per_layer else slice(None)
+        pixel = one_place(values[cut], axes, coords, squares[cut], width, times)
+        if pixel is not None:
+            found.append(((layer,) if per_layer else pixel[:-2]) + pixel[-2:])
+    if not found:
+        return ""
+    *layer, y, x = found[0]
+    where = f"x {x}, y {y}" + (f", layer {layer[0]}" if layer and np.shape(values)[0] > 1 else "")
+    more = f" (and in {len(found) - 1} more layers)" if len(found) > 1 else ""
+    return f"C₀ is set by one pixel ({where}){more}, probably a hot or dead one: remove it first."
+
+
 def _flat_layers_kept(c0):
     """A layer that does not change has no curvature (0, as its derivatives
     are): any C₀ gives that; only when every layer is flat there is nothing
@@ -147,12 +216,14 @@ def sharpen_array(
     factor: float = 0.05,
     negate: bool = True,
     c0: float | None = None,
+    remarks: list[str] | None = None,
 ) -> np.ndarray:
     """``method`` of ``values`` along ``axes`` (one axis, or two for the 2D
     methods; ``coords`` are those axes' coordinates, which the 2D methods
     count in mean steps when they are uneven). ``negate`` gives −result: bands bright. ``c0``, if given, is
     the curvature's C₀ instead of the one of ``values`` (a preview of one
-    plane takes that of its dataset)."""
+    plane takes that of its dataset). ``remarks``, if given, gets a word when
+    one hot pixel sets that C₀."""
     if method not in METHODS:
         raise ValueError(f"Unknown method {method!r}.")
     if len(axes) != METHODS[method][1]:
@@ -178,7 +249,13 @@ def sharpen_array(
 
     def largest_of(squares):
         found = np.nanmax(squares, axis=over, keepdims=per_layer, initial=0.0)
+        if remarks is not None:
+            along = coords or (None,) * len(axes)
+            said = hot_pixel_remark(values, axes, along, squares, width=width, times=times, per_layer=per_layer)
+            if said:
+                remarks.append(said)
         return np.where(np.isfinite(found), found, 0.0) if per_layer else float(found)
+
     if method in ("second", "curvature"):
         axis = axes[0]
         along = coords[0] if coords else None
@@ -217,6 +294,11 @@ def sharpen_array(
     return -result if negate else result
 
 
+def quantity(method: str) -> str:
+    """What the values are that ``method`` gives."""
+    return "curvature" if method.startswith("curvature") else "Laplacian" if method == "laplacian" else "second derivative"
+
+
 def sharpen_stack(
     stack: ImageStack,
     method: str,
@@ -226,10 +308,11 @@ def sharpen_stack(
     times: int = 1,
     factor: float = 0.05,
     negate: bool = True,
+    remarks: list[str] | None = None,
 ) -> ImageStack:
     """``method`` along the stack's ``axes`` ("x", "y", "z"), as a stack with
     the same axes. Its values are no longer in the data's units (nor
-    angles), so the units go."""
+    angles), so the units go. ``remarks``: as in :func:`sharpen_array`."""
     coords = tuple(getattr(stack, f"{axis}_coords") for axis in axes)
     data = sharpen_array(
         np.asarray(stack.data),
@@ -240,10 +323,12 @@ def sharpen_stack(
         times=times,
         factor=factor,
         negate=negate,
+        remarks=remarks,
     )
     da = stack.data_array
     attrs = deepcopy(dict(da.attrs))
     attrs.pop("units", None)
+    rename_quantity(attrs, quantity(method))
     result = xr.DataArray(
         data, dims=da.dims, coords={axis: da.coords[axis].copy(deep=True) for axis in da.dims}, attrs=attrs, name=da.name
     )
@@ -251,30 +336,23 @@ def sharpen_stack(
 
 
 def largest_squared_slope(
-    stack: ImageStack, axes: tuple[str, ...], *, width: int = 1, times: int = 1
+    stack: ImageStack, axes: tuple[str, ...], *, width: int = 1, times: int = 1,
+    remarks: list[str] | None = None,
 ) -> float:
     """The largest f′² (one axis, in its units) or fx² + fy² (two, per
     pixel) of the whole of ``stack`` after the smoothing: C₀ / factor of a
     curvature through the layers, as :func:`sharpen_array` takes it. A
-    preview of one plane needs it to show the lines the result has."""
+    preview of one plane needs it to show the lines the result has.
+    ``remarks``: as in :func:`sharpen_array`."""
     dimensions = tuple(_DIMENSION[axis] for axis in axes)
     values = np.asarray(stack.data)
     values = np.abs(values) if np.iscomplexobj(values) else values
-    if len(axes) == 1:
-        # An axis with a value twice gives Inf here, quietly: sharpen_array
-        # then refuses it in words.
-        with np.errstate(divide="ignore", invalid="ignore"):
-            along = getattr(stack, f"{axes[0]}_coords")
-            squares = smoothed_derivative(first_derivative, values, dimensions, dimensions[0], along, width, times) ** 2
-    else:
-        # Smoothed before or after the slopes as sharpen_array does it.
-        along = [_in_mean_steps(getattr(stack, f"{axis}_coords")) for axis in axes]
-        uneven = any(places is not None for places in along)
-        smooth = np.asarray(values, dtype=np.float64) if uneven else box_smooth(values, dimensions, width, times)
-        slopes = [first_derivative(smooth, dimension, places) for dimension, places in zip(dimensions, along)]
-        if uneven:
-            slopes = [box_smooth(slope, dimensions, width, times) for slope in slopes]
-        squares = slopes[0] ** 2 + slopes[1] ** 2
+    coords = tuple(getattr(stack, f"{axis}_coords") for axis in axes)
+    squares = _squared_slopes(values, dimensions, coords, width, times)
+    if remarks is not None and np.all(np.isfinite(squares) | np.isnan(squares)):
+        said = hot_pixel_remark(values, dimensions, coords, squares, width=width, times=times, per_layer=False)
+        if said:
+            remarks.append(said)
     return float(np.nanmax(squares, initial=0.0))
 
 

@@ -71,6 +71,12 @@ class MomentMaps:
     # The layers of w1 and of w2 without any value, which were left out.
     empty_layers: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
 
+    @property
+    def against_the_step(self) -> int:
+        """The kept pixels whose r is negative: the white lines point against
+        the edge step (a background that falls), and the moments mean nothing."""
+        return int(np.count_nonzero(self.r[self.kept] < 0))
+
     def get(self, key: str) -> np.ndarray:
         return getattr(self, key)
 
@@ -355,6 +361,7 @@ def maps_record(maps: MomentMaps, settings: sr.SumRuleSettings, sources: dict) -
         "leave_out": float(maps.leave_out),
         "kept_pixels": int(np.count_nonzero(maps.kept)),
         "pixels": int(maps.kept.size),
+        **({"pixels_with_negative_r": maps.against_the_step} if maps.against_the_step else {}),
         **(
             {"layers_without_values": {"w1": list(maps.empty_layers[0]), "w2": list(maps.empty_layers[1])}}
             if any(maps.empty_layers) else {}

@@ -392,6 +392,69 @@ def noise_sigma(y) -> float:
     return _robust_deviation(core) / math.sqrt(1.0 - centre)
 
 
+def looks_smoothed(y) -> bool:
+    """Whether neighbouring points of a spectrum share their noise: it was
+    smoothed, or interpolated onto finer energies. Told by the fourth
+    differences where the spectrum changes least (the lines count little
+    there): one and the next go against each other (−0.8) for a spectrum as
+    measured, much less (−0.3) after a single pass of a binomial smoothing.
+    False for a spectrum with hardly any noise."""
+    values = np.asarray(y, dtype=np.float64).reshape(-1)
+    values = values[np.isfinite(values)]
+    if values.size < 21:
+        return False
+    fourth = np.diff(values, 4)
+    slope = np.abs(np.gradient(np.convolve(np.pad(values, 3, mode="edge"), np.ones(7) / 7.0, mode="valid")))[2:-2]
+    quiet = slope <= np.quantile(slope, 0.35)
+    size = 1.4826 * float(np.median(np.abs(fourth[quiet])))
+    if size <= 5e-5 * float(np.ptp(values)):
+        return False
+    # Smaller where it is flattest: the lines themselves (coarse steps, little noise).
+    flattest = slope <= np.quantile(slope, 0.175)
+    if np.median(np.abs(fourth[flattest])) < 0.4 * np.median(np.abs(fourth[quiet & ~flattest])):
+        return False
+    fourth = np.clip(fourth, -3.0 * size, 3.0 * size)
+    pairs = quiet[1:] & quiet[:-1]
+    count = int(np.count_nonzero(pairs))
+    if count < 8:
+        return False
+    alike = float(np.mean((fourth[1:] * fourth[:-1])[pairs]) / np.mean(fourth[quiet] ** 2))
+    return alike > max(-0.45, -0.8 + 2.5 / math.sqrt(count))
+
+
+def remarks(x, w1, w2, settings: SumRuleSettings, result: SumRuleResult) -> list[str]:
+    """What stands against the numbers of ``result``, in words (none for
+    spectra as they should be): white lines that point against the edge
+    step, an edge step lost in its noise, smoothed spectra."""
+    said = []
+    if result.r <= 0:
+        # (Not a step below zero alone: transmitted intensities have one, with
+        # dips for lines, and their moments are right.)
+        said.append(
+            "r is negative: the white lines point against the edge step, so these moments "
+            "mean nothing. Does the light or the background fall over the scan?"
+        )
+    x = np.asarray(x, dtype=np.float64)
+    first, second = noise_sigma(w1), noise_sigma(w2)
+    if settings.match:  # both have the edge step of μ+
+        sigma = second if settings.swap else first
+    else:
+        sigma = 0.5 * math.hypot(first, second)
+    points = [
+        max(1, int(np.count_nonzero(np.abs(x - at) <= settings.steps.average + 1e-12)))
+        for at in (settings.steps.pre, settings.steps.post)
+    ]
+    error = sigma * math.sqrt(1.0 / points[0] + 1.0 / points[1])
+    if abs(result.jump) < 5.0 * error:
+        said.append(
+            f"The edge step ({result.jump:.3g}) is hardly more than its noise (± {error:.2g}): "
+            "the moments are divided by it and mean little."
+        )
+    if looks_smoothed(w1) or looks_smoothed(w2):
+        said.append("The spectra look smoothed or interpolated: the ± are too small.")
+    return said
+
+
 def noise_uncertainty(
     x, w1, w2, settings: SumRuleSettings, *, runs: int = NOISE_RUNS, seed: int = 0
 ) -> dict | None:
@@ -485,8 +548,10 @@ def result_record(
     sources: dict | None = None,
     stable: dict | None = None,
     uncertainty: dict | None = None,
+    said: list[str] | None = None,
 ) -> dict:
-    """How the moments were found, for the saved curves."""
+    """How the moments were found, for the saved curves (``said``: the
+    :func:`remarks`)."""
     used = settings_record(settings)
     # The steps through the levels they were drawn with.
     used["steps"]["levels"] = [float(v) for v in result.levels]
@@ -526,8 +591,11 @@ def result_record(
             "r": uncertainty["r"],
             "noise_sigma_w1_w2": list(uncertainty["sigma"]),
             "runs": uncertainty["runs"],
-            "note": "standard deviation over copies of the spectra with their own noise added",
+            "note": "standard deviation over copies of the spectra with their own noise added; "
+            "point-to-point noise only: slow changes of the light are not in it",
         }
+    if said:
+        record["remarks"] = list(said)
     return record
 
 

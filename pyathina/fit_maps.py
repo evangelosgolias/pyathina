@@ -51,6 +51,25 @@ class FitMaps:
     linear: bool
     failed: int = 0
     labels: dict[str, str] = field(default_factory=dict)
+    at_end: int = 0  # pixels with a position (left empty) or width at an end of what it may be
+    position_window: float = 0.0
+    unsure_background: int = 0  # pixels whose background from the data cannot be trusted
+
+    def remarks(self, unit: str = "eV") -> list[str]:
+        """What to say of the pixels that were fitted, but not well."""
+        said = []
+        if self.failed:
+            said.append(f"{self.failed} did not converge or had too few points")
+        if self.at_end and self.position_window:
+            said.append(
+                f"in {self.at_end} a position reached the end of its ± {self.position_window:g} {unit} "
+                "window (left empty) or a width its limit"
+            )
+        elif self.at_end:
+            said.append(f"in {self.at_end} a width reached its limit")
+        if self.unsure_background:
+            said.append(f"in {self.unsure_background} the background from the data hangs on noise")
+        return said
 
 
 def pixel_template(model: pf.FitModel, options: FitMapOptions) -> pf.FitModel:
@@ -103,7 +122,9 @@ def _signal(data) -> np.ndarray:
 def kept_pixels(signal, leave_out: float) -> np.ndarray:
     """The pixels with enough signal: finite and at least ``leave_out`` of
     the brightest; every finite pixel when none is above zero (a share of
-    the brightest means nothing in a stack of negative values)."""
+    the brightest means nothing in a stack of negative values). A hot pixel
+    is not the brightest: one more than twice as bright as 99.5 % of the
+    pixels stay below, which is taken instead."""
     signal = np.asarray(signal, dtype=np.float64)
     finite = np.isfinite(signal)
     if not np.any(finite):
@@ -111,6 +132,9 @@ def kept_pixels(signal, leave_out: float) -> np.ndarray:
     brightest = float(np.max(signal[finite]))
     if brightest <= 0:
         return finite
+    most = float(np.percentile(signal[finite], 99.5))
+    if 0 < most < 0.5 * brightest:  # (0: a small spot on nothing)
+        brightest = most
     return finite & (signal >= float(leave_out) * brightest)
 
 
@@ -157,10 +181,11 @@ def fit_maps(
     areas = {c.uid: np.full(pixels, np.nan) for c in peaks}
     linear = is_linear(template)
     failed = 0
+    flags = {"at_end": np.zeros(pixels, dtype=bool), "unsure": np.zeros(pixels, dtype=bool)}
     grid = _area_grid(template)
     if linear:
         unit_areas = {c.uid: pf.trapezoid(grid, _unit_lines(template, c, grid)) for c in peaks}
-        alone = _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, progress, cancelled)
+        alone = _linear_fit(template, x, xs, flat, inside, kept, heights, residual, flags, block, progress, cancelled)
         for component in template.components:
             positions[component.uid][kept] = float(component.position.value)
         for component in peaks:
@@ -170,14 +195,14 @@ def fit_maps(
             # fits such a spectrum; too few points left: no value, counted.
             failed = _pixel_fits(
                 template, options, x, flat, alone, heights, positions, areas,
-                residual, grid, progress, cancelled,
+                residual, flags, grid, progress, cancelled,
             )
             for uid in positions:
                 positions[uid][alone & ~np.isfinite(residual)] = np.nan
     else:
         failed = _pixel_fits(
             template, options, x, flat, kept, heights, positions, areas,
-            residual, grid, progress, cancelled,
+            residual, flags, grid, progress, cancelled,
         )
     total = sum(np.nan_to_num(areas[c.uid]) for c in peaks) if peaks else np.zeros(pixels)
     maps: dict[str, np.ndarray] = {}
@@ -195,7 +220,12 @@ def fit_maps(
     maps["residual"] = residual
     labels["residual"] = "Residual standard error"
     shaped = {key: np.where(kept, values, np.nan).reshape(rows, columns) for key, values in maps.items()}
-    return FitMaps(shaped, kept.reshape(rows, columns), max(int(options.binning), 1), linear, failed, labels)
+    return FitMaps(
+        shaped, kept.reshape(rows, columns), max(int(options.binning), 1), linear, failed, labels,
+        at_end=int(np.count_nonzero(flags["at_end"])),
+        position_window=float(options.position_window) if options.positions else 0.0,
+        unsure_background=int(np.count_nonzero(flags["unsure"])),
+    )
 
 
 def _component_names(template: pf.FitModel) -> dict[str, str]:
@@ -258,11 +288,13 @@ def _design(template: pf.FitModel, xs) -> tuple[np.ndarray, list[tuple[str, str]
     return matrix, keys
 
 
-def _data_backgrounds(template: pf.FitModel, x, xs, inside, spectra) -> np.ndarray:
+def _data_backgrounds(template: pf.FitModel, x, xs, inside, spectra) -> tuple[np.ndarray, list[dict]]:
     """The background of each pixel's own spectrum (columns of ``spectra``,
     all energies ``x``) on ``xs`` (the energies ``inside`` the fit range),
-    as :func:`peak_fit.fit_model` makes it."""
+    as :func:`peak_fit.fit_model` makes it, and how each was found (empty
+    for edge steps)."""
     result = np.zeros((xs.size, spectra.shape[1]))
+    found: list[dict] = [{} for _ in range(spectra.shape[1])]
     if template.background == "edge_steps":
         steps = template.edge_steps
         if steps is None:
@@ -271,17 +303,19 @@ def _data_backgrounds(template: pf.FitModel, x, xs, inside, spectra) -> np.ndarr
             levels = xe.levels_from_data(x, spectra[:, index], steps)  # all energies
             if np.all(np.isfinite(levels)):
                 result[:, index] = xe.edge_step_curve(xs, steps, levels)
-        return result
+        return result, found
     for index in range(spectra.shape[1]):
         in_range = spectra[inside, index]
         if np.all(np.isfinite(in_range)):
-            background = pf.data_background(template, xs, in_range)
+            background, found[index] = pf.data_background_details(template, xs, in_range)
             if background is not None:
                 result[:, index] = background
-    return result
+    return result, found
 
 
-def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, progress, cancelled) -> np.ndarray:
+def _linear_fit(
+    template, x, xs, flat, inside, kept, heights, residual, flags, block, progress, cancelled
+) -> np.ndarray:
     """Every kept pixel at once. Returns the pixels it left alone: those
     with a point without a value in the fit range, which need the fit of
     their own finite points (one NaN in the product made the whole pixel
@@ -297,6 +331,8 @@ def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, p
     free = matrix.shape[1]
     dof = max(xs.size - free, 1)
     pseudo = np.linalg.pinv(matrix) if free else np.zeros((0, xs.size))
+    shares = pf.area_shares(xs)
+    felt = shares @ matrix @ pseudo
     # The bounds of the window's fit (peak_fit._bounds): a height stays on
     # the side of 0 it starts on; the offset and slope are free.
     lower = np.full(free, -np.inf)
@@ -320,7 +356,8 @@ def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, p
             target = flat[np.ix_(inside, chosen)].astype(np.float64) - fixed[:, None]
             if per_pixel_background:
                 spectra = flat[:, chosen].astype(np.float64)
-                target = target - _data_backgrounds(template, x, xs, inside, spectra)
+                backgrounds, found = _data_backgrounds(template, x, xs, inside, spectra)
+                target = target - backgrounds
             coefficients = pseudo @ target
             crossed = np.flatnonzero(
                 np.any((coefficients < lower[:, None]) | (coefficients > upper[:, None]), axis=0)
@@ -335,6 +372,13 @@ def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, p
                     ).x
             remainder = target - matrix @ coefficients
             residual[chosen] = np.sqrt(np.sum(remainder**2, axis=0) / dof)
+            if per_pixel_background and template.background in pf.DATA_BACKGROUNDS:
+                areas = np.abs(shares @ (matrix @ coefficients + fixed[:, None]))
+                for column, details in enumerate(found):
+                    details["area_uncertainty"] = pf.area_uncertainty(
+                        backgrounds[:, column], details["end_error"], felt, areas[column]
+                    )
+                    flags["unsure"][chosen[column]] = pf.background_unsure(details)
             for row, (kind, uid) in enumerate(keys):
                 if kind == "height":
                     heights[uid][chosen] = coefficients[row]
@@ -344,13 +388,16 @@ def _linear_fit(template, x, xs, flat, inside, kept, heights, residual, block, p
 
 
 def _pixel_fits(
-    template, options, x, flat, kept, heights, positions, areas, residual, grid,
+    template, options, x, flat, kept, heights, positions, areas, residual, flags, grid,
     progress, cancelled,
 ) -> int:
     failed = 0
     chosen = np.flatnonzero(kept)
     window = float(options.position_window) if options.positions else None
     moving = bool(options.positions or options.widths)
+    low, high = template.fit_range
+    in_range = x[(x >= min(low, high)) & (x <= max(low, high))]
+    widest = 0.999 * pf._bounds("fwhm_g", 0.0, float(in_range.min()), float(in_range.max()))[1]
     fit = pf.fit_model
     if moving:
         # Ten times brighter than the window's spectrum, a pixel's widths
@@ -371,9 +418,21 @@ def _pixel_fits(
         if not result.success:
             failed += 1
         residual[pixel] = result.rse
+        flags["unsure"][pixel] = pf.background_unsure(result.background_details)
         for component in result.model.components:
             heights[component.uid][pixel] = float(component.height.value)
             positions[component.uid][pixel] = float(component.position.value)
+            if window is not None and not component.position.fixed:
+                start = float(template.find(component.uid).position.value)
+                if abs(component.position.value - start) >= 0.999 * window:
+                    # It ran to the end of its window: no line found there.
+                    flags["at_end"][pixel] = True
+                    positions[component.uid][pixel] = np.nan
+            if any(
+                not getattr(component, name).fixed and getattr(component, name).value >= widest
+                for name in ("fwhm_g", "fwhm_l") if name in component.parameter_names()
+            ):
+                flags["at_end"][pixel] = True
             if component.uid in areas:
                 # The lines of this pixel may be elsewhere, or narrower.
                 own_grid = pf.area_grid(result.model) if moving else grid

@@ -50,6 +50,7 @@ from scipy.special import erf, voigt_profile
 
 from pyathina import xas_edges as xe
 from pyathina.models import fit_unit, is_flat
+from pyathina.sum_rules import noise_sigma
 
 PEAK_FIT_METADATA_KEY = "pyathina_peak_fit"
 FIT_KIND = "peak fit"
@@ -504,12 +505,19 @@ def background_curve(model: FitModel, x, peaks=None, data_background=None) -> np
 def data_background(model: FitModel, x, y) -> np.ndarray | None:
     """The Shirley or Tougaard background of the data in the fit range, for
     the backgrounds that come from the data; None for the others."""
+    return data_background_details(model, x, y)[0]
+
+
+def data_background_details(model: FitModel, x, y) -> tuple[np.ndarray | None, dict]:
+    """:func:`data_background`, and how it was found: the details of
+    :func:`xps_background.xps_background`, with ``end_error``, the error of
+    its two ends, each the mean of three points."""
     method = DATA_BACKGROUNDS.get(model.background)
     if method is None:
-        return None
+        return None, {}
     from pyathina.xps_background import xps_background
 
-    background, _details = xps_background(
+    background, details = xps_background(
         x,
         y,
         method=method,
@@ -518,7 +526,32 @@ def data_background(model: FitModel, x, y) -> np.ndarray | None:
         integrate_to_high_x=not model.binding_energy,
         ev_per_unit=model.ev_per_unit,
     )
-    return np.asarray(background, dtype=np.float64)
+    details["end_error"] = noise_sigma(np.asarray(y)[np.argsort(x, kind="stable")]) / math.sqrt(3.0)
+    return np.asarray(background, dtype=np.float64), details
+
+
+def area_shares(x) -> np.ndarray:
+    """What each point adds to the area over ``x`` (the trapezoids)."""
+    gaps = np.abs(np.diff(np.asarray(x, dtype=np.float64)))
+    return 0.5 * (np.r_[gaps, 0.0] + np.r_[0.0, gaps])
+
+
+def area_uncertainty(background, end_error, felt, area) -> float:
+    """The share of the ``area`` of the lines that is uncertain because the
+    ends of a ``background`` from the data hang on noise (``end_error``).
+    ``felt``: how much a change of the background at each point changes the
+    area that the fit finds."""
+    step = float(background[0] - background[-1])
+    first = (background - background[-1]) / step if step else np.linspace(1.0, 0.0, background.size)
+    error = float(end_error) * math.hypot(float(felt @ first), float(felt @ (1.0 - first)))
+    return error / area if area > 0.0 else (math.inf if error > 0.0 else 0.0)
+
+
+def background_unsure(details: dict) -> bool:
+    """Whether a background from the data (its ``details``) cannot be
+    trusted: the iteration did not converge, or the noise of the ends changes
+    the areas by more than a tenth."""
+    return not details.get("converged", True) or details.get("area_uncertainty", 0.0) > 0.1
 
 
 # -------------------------------------------------------------------- fit
@@ -537,6 +570,57 @@ class FitResult:
     success: bool
     message: str
     data_background: np.ndarray | None = None
+    background_details: dict = field(default_factory=dict)
+    # How much larger the errors of the lines are when the residuals of each
+    # place count there (the noise of counts is larger on a strong line).
+    uneven_noise: float = 1.0
+
+    def remarks(self) -> list[str]:
+        """What stands against the numbers of this fit, in words."""
+        said = []
+        if not self.background_details.get("converged", True):
+            said.append(
+                "The Shirley background of the data did not converge (a weak line, noisy ends): "
+                "choose Shirley, which is fitted with the peaks."
+            )
+        elif background_unsure(self.background_details):
+            share = self.background_details["area_uncertainty"]
+            size = f"about ± {100.0 * share:.0f} %" if share < 1.0 else "more than their size"
+            said.append(
+                f"The areas are uncertain by {size} from the noise at the ends of the "
+                "background: choose Shirley, which is fitted with the peaks."
+            )
+        if self.rse <= 1e-4 * float(np.ptp(self.y)):
+            return said  # no noise to speak of (a calculated spectrum)
+        if self._residuals_alike():
+            said.append(
+                "Neighbouring residuals are alike (smoothed data, or something missing in the "
+                "model): the ± are too small."
+            )
+        elif self.uneven_noise > 1.5 and self._scatter_on_lines():
+            said.append(
+                "The scatter is larger on the lines than beside them: some ± are about "
+                f"{self.uneven_noise:.1f} times too small."
+            )
+        return said
+
+    def _scatter_on_lines(self) -> bool:
+        """Whether the residuals are clearly larger on the lines than beside
+        them (four times the variance: more than chance gives)."""
+        height = np.abs(self.evaluation.total - self.evaluation.background)
+        on = height > 0.3 * np.max(height)
+        beside = height < 0.05 * np.max(height)
+        if np.count_nonzero(on) < 5 or np.count_nonzero(beside) < 5:
+            return False
+        squares = np.asarray(self.residuals, dtype=np.float64) ** 2
+        return float(np.mean(squares[on])) > 4.0 * float(np.mean(squares[beside]))
+
+    def _residuals_alike(self) -> bool:
+        """Whether one residual tells the next (their correlation is beyond
+        what noise gives)."""
+        left = np.asarray(self.residuals, dtype=np.float64)[np.argsort(self.x, kind="stable")]
+        total = float(np.sum(left**2))
+        return self.points >= 10 and float(np.sum(left[1:] * left[:-1])) / total > 3.0 / math.sqrt(self.points)
 
 
 def in_range(model: FitModel, x, y) -> tuple[np.ndarray, np.ndarray]:
@@ -607,6 +691,21 @@ def covariance_of(jacobian, variance: float) -> np.ndarray:
     return covariance
 
 
+def _uneven_noise(jacobian, left, covariance, lines) -> float:
+    """How much larger the largest error of the parameters ``lines`` is when
+    each residual ``left`` counts where it is, (JᵀJ)⁻¹ Σ e²ggᵀ (JᵀJ)⁻¹,
+    instead of one noise for all points. From 40 points on: fewer do not
+    tell."""
+    even = np.diag(covariance)
+    lines = [index for index in lines if np.isfinite(even[index]) and even[index] > 0.0]
+    if left.size < 40 or not lines or not np.all(np.isfinite(even)):
+        return 1.0
+    inverse = np.linalg.pinv(jacobian)
+    leverage = np.clip(np.einsum("ij,ji->i", jacobian, inverse), 0.0, 0.9)
+    own = np.sum((inverse * (left / np.sqrt(1.0 - leverage))) ** 2, axis=1)
+    return max(1.0, float(np.sqrt(np.max(own[lines] / even[lines]))))
+
+
 def fit_model(
     model: FitModel, x, y, *, max_evaluations: int = 4000, position_window: float | None = None
 ) -> FitResult:
@@ -626,7 +725,7 @@ def fit_model(
     if work.fit_range is None:
         work.fit_range = (float(xs.min()), float(xs.max()))
     low, high = float(xs.min()), float(xs.max())
-    fixed_background = data_background(work, xs, ys)
+    fixed_background, background_details = data_background_details(work, xs, ys)
     entries = _free_entries(work)
     for holder, name in entries:
         getattr(holder, name).error = None
@@ -644,6 +743,7 @@ def fit_model(
         return (evaluate(work, xs, fixed_background).total - ys) / unit
 
     evaluations = 1
+    uneven_noise = 1.0
     success = True
     message = "Nothing to fit: every parameter is fixed."
     if entries:
@@ -677,6 +777,14 @@ def fit_model(
             covariance = covariance_of(result.jac, variance)
         except (np.linalg.LinAlgError, ValueError):
             covariance = np.full((len(entries), len(entries)), np.nan)
+        lines = [index for index, (holder, _name) in enumerate(entries) if holder is not work]
+        uneven_noise = _uneven_noise(result.jac, result.fun, covariance, lines)
+        if fixed_background is not None:
+            felt = area_shares(xs) @ result.jac @ np.linalg.pinv(result.jac)
+            curves = evaluate(work, xs, fixed_background).total - fixed_background
+            background_details["area_uncertainty"] = area_uncertainty(
+                fixed_background, background_details["end_error"], felt, abs(float(area_shares(xs) @ curves))
+            )
         errors = np.sqrt(np.diag(covariance)) * units
         # Nor is one determined that could be anywhere between its bounds.
         errors[errors > bounds[:, 1] - bounds[:, 0]] = np.nan
@@ -711,6 +819,8 @@ def fit_model(
         success=success,
         message=message,
         data_background=fixed_background,
+        background_details=background_details,
+        uneven_noise=uneven_noise,
     )
 
 
@@ -1245,14 +1355,49 @@ def _line_through(x, y, region: tuple[float, float]) -> np.ndarray:
     return np.polyfit(x[keep], y[keep], 1)
 
 
-def default_normalization_regions(x) -> dict:
+def default_normalization_regions(x, y=None, *, ev_per_unit: float = 1.0) -> dict:
+    """The pre-edge region: the first 15 % of the range, but with the
+    spectrum ``y`` no further than 1.5 eV before its steepest rise (in a
+    short scan the line went through the edge itself, and the step came out
+    at a third of its size). The post-edge region: the last quarter."""
     x = np.asarray(x, dtype=np.float64)
     finite = np.sort(x[np.isfinite(x)])
     if finite.size < 4:
         raise ValueError("Too few points to normalize.")
     low, high = float(finite[0]), float(finite[-1])
     span = high - low
-    return {"pre": (low, low + 0.15 * span), "post": (high - 0.25 * span, high)}
+    end = low + 0.15 * span
+    rise = None if y is None else _steepest_rise(x, y, low + 3.0 / ev_per_unit)
+    if rise is not None:
+        end = min(end, max(rise - 1.5 / ev_per_unit, float(finite[3])))
+    return {"pre": (low, end), "post": (high - 0.25 * span, high)}
+
+
+def _steepest_rise(x, y, begun: float) -> float | None:
+    """Where the spectrum rises fastest after ``begun`` (a scan can still
+    settle in its first 3 eV), a single bad point left out; None when it
+    rises nowhere."""
+    xs, ys = xe._sorted(x, y)
+    if xs.size < 5:
+        return None
+    beside = np.pad(ys, 1, mode="edge")
+    steady = np.median([beside[:-2], ys, beside[2:]], axis=0)
+    slope = np.where(xs >= begun, xe.smoothed_slope(xs, steady)[1], -np.inf)
+    at = int(np.argmax(slope))
+    return float(xs[at]) if slope[at] > 0 else None
+
+
+def _line_error(x, y, region: tuple[float, float], line, at: float) -> float:
+    """The error at ``at`` of the ``line`` through a region, from the
+    scatter of the points about it (0 with only two points)."""
+    low, high = sorted(float(v) for v in region)
+    keep = np.isfinite(x) & np.isfinite(y) & (x >= low) & (x <= high)
+    xs, left = x[keep], y[keep] - np.polyval(line, x[keep])
+    spread = float(np.sum((xs - xs.mean()) ** 2))
+    if xs.size < 3 or spread <= 0.0:
+        return 0.0
+    variance = float(np.sum(left**2)) / (xs.size - 2)
+    return math.sqrt(variance * (1.0 / xs.size + (at - xs.mean()) ** 2 / spread))
 
 
 def normalize_xas(
@@ -1277,6 +1422,7 @@ def normalize_xas(
     if not np.isfinite(step) or is_flat(min(levels), max(levels)):
         raise ValueError("The edge step is zero: check the pre- and post-edge regions.")
     normalized = (y - np.polyval(pre_line, x)) / step
+    error = math.hypot(_line_error(x, y, pre, pre_line, e0), _line_error(x, y, post, post_line, e0))
     return normalized, {
         "pre_edge": [float(v) for v in sorted(pre)],
         "post_edge": [float(v) for v in sorted(post)],
@@ -1284,6 +1430,8 @@ def normalize_xas(
         "post_line": [float(v) for v in post_line],
         "e0": float(e0),
         "edge_step": step,
+        "edge_step_error": error,
+        **xe.step_remarks(x, normalized, min(pre), max(post), step, error, pre_line=True),
     }
 
 
@@ -1406,6 +1554,7 @@ def fit_record(
             "converged": result.success,
             "message": result.message,
         },
+        **({"remarks": said} if (said := result.remarks()) else {}),
         "components": [
             dict(row, position_error=_finite_or_none(row["position_error"]))
             for row in component_table(result.model)

@@ -7,7 +7,7 @@ replaces its source or becomes a new experiment item.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 import re
 from typing import Any
@@ -23,7 +23,7 @@ from pyathina.experiment import (
     STACKED_IMAGES_METADATA_KEY,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
 )
-from pyathina.formatting import same_unit, unit_inverted
+from pyathina.formatting import pixels_and_share, same_unit, unit_inverted
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
 from pyathina.console_lines import step_moves_nothing
@@ -34,6 +34,7 @@ from pyathina.models import (
     physical_memory,
     recorded_ev_in,
     runs_one_way,
+    without_strays,
 )
 from pyathina.resampling import nearest_fill, resample_with_gaps
 
@@ -249,12 +250,21 @@ def _ratio_stack(stack: ImageStack, ratio: np.ndarray) -> ImageStack:
     return result
 
 
-def _without_unit(result: ImageStack) -> ImageStack:
-    """``result``, whose values are not in the unit of its source any more. A
-    mask or the edges of a map of angles kept "rad": athina took circular
-    means of them (Binning, Average, a wide line profile)."""
+def _without_unit(result: ImageStack, quantity: str) -> ImageStack:
+    """``result``, whose values are not in the unit of its source any more, and
+    not that quantity. A mask or the edges of a map of angles kept "rad":
+    athina took circular means of them (Binning, Average, a wide line
+    profile)."""
     result.data_array.attrs["units"] = ""
+    rename_quantity(result.data_array.attrs, quantity)
     return result
+
+
+def rename_quantity(attrs: dict[str, Any], quantity: str) -> None:
+    """Values that had a name are ``quantity`` now: the color bar of a mask
+    said "optical density"."""
+    if "long_name" in attrs:
+        attrs["long_name"] = quantity
 
 
 def normalize_stack_by_image(
@@ -281,6 +291,26 @@ def normalize_stack_by_image(
         where=denominator[np.newaxis, :, :] != 0.0,
     )
     return _ratio_stack(stack, result)
+
+
+DARK_FLAT = 0.05  # of its median
+
+
+def dark_flat_note(reference: ImageStack, name: str) -> str:
+    """For the status line: where an image to divide by is negative or almost
+    zero, as beside a round field of view once a dark image was subtracted,
+    the result takes any value. "" where it is not, nor where it has no
+    negative pixel: a dark corner in the light of the image is no noise."""
+    values = np.asarray(reference.data)
+    if np.iscomplexobj(values):
+        return ""
+    values = values[np.isfinite(values)]
+    if not values.size or values.mean() <= 0:
+        return ""
+    if not (values < 0).any():
+        return ""
+    dark = int(np.count_nonzero((values < max(0.0, DARK_FLAT * float(np.median(values)))) & (values != 0)))
+    return f"; {name} is almost 0 or negative in {pixels_and_share(dark, values.size)}: the result is noise there"
 
 
 def normalize_stack_by_line(
@@ -452,6 +482,56 @@ def gaussian_histogram_centre(
     if not np.isfinite(centre) or not low <= centre <= high:
         return fallback, False
     return centre, True
+
+
+def histogram_has_two_peaks(image: np.ndarray, *, bins: int = HISTOGRAM_CENTRE_BINS) -> bool:
+    """Whether the histogram of ``image`` has two peaks, as that of two kinds
+    of domains: two Gaussians of one width fit it at least five times better
+    than one, with a dip between them. :func:`gaussian_histogram_centre`
+    finds the higher one."""
+    from scipy.optimize import curve_fit
+
+    values = np.asarray(image, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if values.size < 100:
+        return False
+    values = values[:: 1 + values.size // 500_000]  # enough for the shape
+    low, high = np.percentile(values, [0.05, 99.95])  # not over a stray pixel
+    if is_flat(low, high):
+        return False
+    counts, edges = np.histogram(values, bins=int(bins), range=(low, high))
+    centres = 0.5 * (edges[:-1] + edges[1:])
+    spread = float(values.std() if values.std() < high - low else 0.25 * (high - low))
+
+    def one(x, height, middle, width):
+        return height * np.exp(-(((x - middle) / width) ** 2))
+
+    def two(x, first, second, middle, apart, width):
+        return one(x, first, middle - apart, width) + one(x, second, middle + apart, width)
+
+    def misfit(function, start):
+        found, _ = curve_fit(function, centres, counts, p0=start, maxfev=2000)
+        return found, float(((function(centres, *found) - counts) ** 2 / np.maximum(counts, 1)).sum())
+
+    middle, height = float(np.median(values)), float(counts.max())
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            _found, single = misfit(one, (height, middle, 1.4 * spread))
+        except (RuntimeError, ValueError):
+            return False
+        for apart in (0.5 * spread, spread, 1.5 * spread):
+            for first, second in ((height, 0.5 * height), (0.5 * height, height)):
+                try:
+                    found, double = misfit(two, (first, second, middle, apart, 0.7 * spread))
+                except (RuntimeError, ValueError):
+                    continue
+                heights = np.array([two(place, *found) for place in (found[2] - found[3], found[2] + found[3])])
+                between = two(np.linspace(found[2] - found[3], found[2] + found[3], 51), *found).min()
+                if single > 5.0 * double and heights.min() > 0.03 * heights.max() and between < 0.9 * heights.min():
+                    return True
+    return False
 
 
 def centre_stack_histograms(
@@ -631,10 +711,10 @@ def _k2_quantity(stack: ImageStack) -> str:
     return next((name for name in names if name in XMLD_K2_QUANTITIES), "")
 
 
-def shared_value_attrs(stacks: Sequence[ImageStack]) -> tuple[dict[str, str], str]:
+def shared_value_attrs(stacks: Sequence[ImageStack]) -> tuple[dict[str, Any], str]:
     """(attrs, why not): what a dataset joined from ``stacks`` says of its
-    values: their unit, and the quantity that makes the angles of XMLD fits
-    axes. Only when they share it, else the mean of some layers would be a
+    values: their unit, the quantity that makes the angles of XMLD fits
+    axes, and the mark of maps of directions. Only when they share it, else the mean of some layers would be a
     mean of degrees and radians, or of axes and directions; ``why not`` is
     for the user, "" when none has a unit."""
     units = [str(stack.data_array.attrs.get("units", "") or "").strip() for stack in stacks]
@@ -653,7 +733,10 @@ def shared_value_attrs(stacks: Sequence[ImageStack]) -> tuple[dict[str, str], st
     # only, as other directions do (its fit's record, which says so, stays).
     quantities = [_k2_quantity(stack) if k2_period(stack) == 180 else "" for stack in stacks]
     if not any(quantities):
-        return {"units": units[0]}, ""
+        from pyathina.direction_maps import DIRECTION_MAP_KEY, joined_mark
+
+        mark = joined_mark(stacks)
+        return {"units": units[0], **({} if mark is None else {DIRECTION_MAP_KEY: mark})}, ""
     if not all(quantities):
         return {}, "it mixes XMLD angles (axes) with other angles (directions)"
     # Angles and phases are axes all, but lie differently on the image.
@@ -845,21 +928,28 @@ def rotate_image_from_metadata(
 
 def _fitted_directions(stack: ImageStack) -> tuple[bool, float] | None:
     """(anticlockwise, offset) along which the light's angles of an XMLD fit's
-    map lie on its image (xmld_angle.value_directions); None for other data."""
+    map lie on its image (xmld_angle.value_directions), or the directions of a
+    map of directions (direction_maps); None for other data."""
+    from pyathina.direction_maps import directions_on_image, is_direction_map
     from pyathina.xmld_angle import k2_meaning, value_directions
 
+    if is_direction_map(stack):
+        return directions_on_image(stack)
     return value_directions(stack) if k2_meaning(stack) == "angle" else None
 
 
 def _turn_color_wheels(
-    attrs: dict[str, Any], angle: float, flip_y: bool, flip_x: bool, shown: tuple[bool, float] | None = None
+    attrs: dict[str, Any], angle: float, flip_y: bool, flip_x: bool, shown: tuple[bool, float] | None = None,
+    *, whole: bool = False,
 ) -> None:
     """A color wheel that shows how the map's angles lie on the image turns
     with it: one of lab angles on the camera's image (athina 1.25 to 1.33 drew
     them, mirrored), which in the lab is an ordinary one, and one at the
     rotation that an XMLD fit's angles have on the image before the turn
     (``shown``: _fitted_directions), or 90° from it. The others show the map's
-    values as they are, and stay."""
+    values as they are, and stay. ``whole``: of a map of directions, where only
+    the rotation itself is right, and where any wheel turns along when the
+    history does not say which is."""
     records = attrs.get(DRAWING_METADATA_KEY)
     for record in records if isinstance(records, (list, tuple)) else ():
         if not isinstance(record, dict) or record.get("kind") != "colorwheel":
@@ -868,8 +958,12 @@ def _turn_color_wheels(
         if mirrored:
             turn += float(record.get("fov_rotation", 0.0))
         else:
-            apart = 45.0 if shown is None or not shown[0] else (turn - shown[1]) % 90.0
-            if min(apart, 90.0 - apart) > 0.0051:
+            period = 360.0 if whole else 90.0
+            if shown is None:
+                apart = 0.0 if whole else 45.0
+            else:
+                apart = (turn - shown[1]) % period if shown[0] else 45.0
+            if min(apart, period - apart) > 0.0051:
                 continue
         # A value φ lies along turn + φ, or turn - φ on a mirrored wheel; a
         # flip makes one the other.
@@ -998,8 +1092,10 @@ def rotate_stack(
     flip_y: bool = False,
     flip_x: bool = False,
     interpolation: str = "linear",
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
     """Rotate every layer by ``angle`` degrees counter-clockwise as displayed.
+    ``progress(done, total)`` is told before each and may raise to cancel.
 
     Displayed means row 0 at the top, as in the image windows (Igor's
     ``ImageRotate/A=(-angle)`` on an image shown with ``NewImage``), or at
@@ -1087,6 +1183,8 @@ def rotate_stack(
 
     rotated = np.empty((source.shape[0], output_ny, output_nx), dtype=np.float64)
     for index, image in enumerate(source):
+        if progress is not None:
+            progress(index, len(source))
         layer = rotated[index]
         if np.isfinite(image).all():
             # Straight into the result, without a copy of the layer.
@@ -1140,7 +1238,11 @@ def rotate_stack(
         # unturned, Apply saved on the partner stack doubled the drift.
         for key in ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY):
             result.attrs.pop(key, None)
-    _turn_color_wheels(result.attrs, angle, flip_y, flip_x, _fitted_directions(stack))
+    from pyathina.direction_maps import is_direction_map
+
+    _turn_color_wheels(
+        result.attrs, angle, flip_y, flip_x, _fitted_directions(stack), whole=is_direction_map(stack)
+    )
     return ImageStack.from_xarray(
         result,
         name=stack.name,
@@ -1343,6 +1445,7 @@ def fft_magnitude_stack(stack: ImageStack, *, source_name: str) -> ImageStack:
     for key in _IMAGE_SPACE_METADATA_KEYS:
         attrs.pop(key, None)
     attrs["signal_name"] = "FFT magnitude"
+    rename_quantity(attrs, "FFT magnitude")
     if is_angle_map(stack):
         attrs["units"] = ""  # sums of angles are no angles (_without_unit)
     attrs["fft"] = {
@@ -1578,8 +1681,10 @@ def remove_background(
     apply_all_layers: bool = True,
     current_index: int = 0,
     fit_roi: tuple[int, int, int, int] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
-    """Remove a fitted background from selected stack layers."""
+    """Remove a fitted background from selected stack layers.
+    ``progress(done, total)`` is told before each and may raise to cancel."""
     """Subtract a fitted surface or representative directional profile."""
     method_key = str(method).strip().casefold()
     if method_key not in BACKGROUND_REMOVAL_METHODS:
@@ -1601,7 +1706,9 @@ def remove_background(
         apply_all_layers=apply_all_layers,
         current_index=current_index,
     )
-    for index in layers_with_values(data, indices):
+    for done, index in enumerate(layers_with_values(data, indices)):
+        if progress is not None:
+            progress(done, len(indices))
         image = data[index]
         if method_key == "surface":
             background = _polynomial_surface(
@@ -1703,6 +1810,32 @@ def median_filter(image: np.ndarray, size: int) -> np.ndarray:
     return ndimage.median_filter(image, size=size, mode="nearest")
 
 
+def dark_surround(image: np.ndarray) -> float:
+    """The share of ``image`` that surrounds a field of view: dark, joined to
+    the border, with all four corners, less than half as bright as the rest,
+    and the rest one round piece (domains and islands have bays). A single
+    bright island on a dark ground looks the same. 0 for any other image."""
+    from pyathina.processing import _outside_field
+
+    image = np.asarray(image, dtype=np.float64)
+    if min(image.shape) < 9 or not np.isfinite(image).any():
+        return 0.0
+    values = image[np.isfinite(image)]
+    if is_flat(float(values.min()), float(values.max())):
+        return 0.0
+    outside = _outside_field(image) & np.isfinite(image)
+    if outside.all() or not outside[[0, 0, -1, -1], [0, -1, 0, -1]].all():
+        return 0.0
+    if not np.median(image[outside]) < 0.5 * np.nanmedian(image[~outside]):
+        return 0.0
+    pieces, _hierarchy = cv2.findContours((~outside).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    field = max(pieces, key=cv2.contourArea)
+    area = cv2.contourArea(field)
+    whole = sum(cv2.contourArea(piece) for piece in pieces)
+    round_ = area >= 0.9 * whole and area >= 0.85 * cv2.contourArea(cv2.convexHull(field)) > 0.0
+    return float(np.mean(outside)) if round_ else 0.0
+
+
 def remove_background_by_flattening(
     stack: ImageStack,
     *,
@@ -1712,8 +1845,10 @@ def remove_background_by_flattening(
     apply_all_layers: bool = True,
     current_index: int = 0,
     kind: str = "additive",
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
     """Flatten slowly varying image background using a local filter.
+    ``progress(done, total)`` follows each layer and may raise to cancel.
 
     The background of each selected layer is the layer smoothed ``passes``
     times by a size x size filter, as Igor athina's Flatten: ``gaussian`` is
@@ -1744,7 +1879,9 @@ def remove_background_by_flattening(
         apply_all_layers=apply_all_layers,
         current_index=current_index,
     )
-    for index in indices:
+    for done, index in enumerate(indices):
+        if progress is not None:
+            progress(done, len(indices))
         image = data[index]
         finite = np.isfinite(image)
         if not finite.any():
@@ -1803,8 +1940,10 @@ def apply_image_filter(
     apply_all_layers: bool = True,
     current_index: int = 0,
     gaussian_by_sigma: bool = False,
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
     """Apply a configured spatial filter to one or all stack layers.
+    ``progress(done, total)`` follows each layer and may raise to cancel.
 
     ``gaussian`` is Igor's ``MatrixFilter gauss`` (:func:`igor_gauss_filter`),
     as Igor athina's Filter: its width follows from ``size``. ``sigma`` is
@@ -1890,6 +2029,7 @@ def apply_image_filter(
     # Of angles their unit vectors are smoothed, as Binning averages them.
     period = angle_period(stack) if method_key in AVERAGING_IMAGE_FILTERS else None
     positive = period is not None and not np.any(data[np.isfinite(data)] < 0.0)
+    done = 0
     for index in indices:
         original = data[index]
         finite = np.isfinite(original)
@@ -1902,6 +2042,9 @@ def apply_image_filter(
             filtered = mean_direction(c, s, period, positive=positive)
         filtered[~finite] = np.nan
         data[index] = filtered
+        done += 1
+        if progress is not None:
+            progress(done, len(indices))
     return _stack_with_replaced_data(stack, data)
 
 
@@ -2012,12 +2155,16 @@ def detect_image_edges(
         data[index] = edges
     result = _stack_with_replaced_data(stack, data)
     if len(indices) == stack.n_images and (method_key == "canny" or is_angle_map(stack)):
-        return _without_unit(result)  # 0 or 255; the steps between angles are no angles
+        return _without_unit(result, "edges")  # 0 or 255; the steps between angles are no angles
+    if len(indices) == stack.n_images:
+        rename_quantity(result.data_array.attrs, "edges")
     return result
 
 
-def _otsu_threshold(values: np.ndarray, *, dark: bool = False) -> float:
-    finite = np.asarray(values, dtype=np.float64)
+def _otsu_threshold(image: np.ndarray, *, dark: bool = False, strays: list[int] | None = None) -> float:
+    finite, count = without_strays(image)
+    if strays is not None and count:
+        strays.append(count)
     finite = finite[np.isfinite(finite)]
     if finite.size == 0:
         raise ValueError("Thresholding requires at least one finite pixel.")
@@ -2035,8 +2182,11 @@ def threshold_image_stack(
     output: str = "binary",
     apply_all_layers: bool = True,
     current_index: int = 0,
+    strays: list[int] | None = None,
 ) -> ImageStack:
-    """Apply manual or automatic thresholding to one or all stack layers."""
+    """Apply manual or automatic thresholding to one or all stack layers.
+    ``strays`` takes the number of stray pixels Otsu left out of its scale
+    (:func:`~pyathina.models.without_strays`), of each layer that had any."""
     method_key = str(method).strip().casefold()
     polarity_key = str(polarity).strip().casefold()
     output_key = str(output).strip().casefold()
@@ -2067,7 +2217,7 @@ def threshold_image_stack(
         if method_key == "manual":
             limit = manual_threshold
         elif method_key == "otsu":
-            limit = _otsu_threshold(values, dark=polarity_key == "dark")
+            limit = _otsu_threshold(image, dark=polarity_key == "dark", strays=strays)
         elif method_key == "mean":
             limit = float(np.mean(values))
         else:
@@ -2087,7 +2237,7 @@ def threshold_image_stack(
         data[index] = thresholded
     result = _stack_with_replaced_data(stack, data)
     if output_key == "binary" and (apply_all_layers or stack.n_images == 1):
-        return _without_unit(result)  # 0 or 1
+        return _without_unit(result, "mask")  # 0 or 1
     return result
 
 
@@ -2139,6 +2289,8 @@ def insert_stack_data(
     )
     da = target.data_array
     assert da is not None
+    from pyathina.direction_maps import take_joined_mark
+
     attrs = deepcopy(dict(da.attrs))
     order = list(range(target.n_images))
     order[insertion_index:insertion_index] = range(target.n_images, expected_metadata)
@@ -2151,12 +2303,15 @@ def insert_stack_data(
         attrs.pop("units", None)
     elif "quantity" in (joined := shared_value_attrs([target, *additions])[0]):
         attrs["quantity"] = joined["quantity"]
+    take_joined_mark(attrs, [target, *additions])
     marks = attrs.get(MEASUREMENT_METADATA_KEY)
     if isinstance(marks, (list, tuple)):
         # The marks of one layer go with it; the new layers (-1) have none.
         layers = list(range(target.n_images))
         layers[insertion_index:insertion_index] = [-1] * inserted_count
         attrs[MEASUREMENT_METADATA_KEY] = marks_on_layers(marks, layers)
+    if isinstance(attrs.get(DRAWING_METADATA_KEY), (list, tuple)):  # what athina drew on one layer goes with it, too
+        attrs[DRAWING_METADATA_KEY] = marks_on_layers(attrs[DRAWING_METADATA_KEY], order)
     result = xr.DataArray(
         data,
         dims=("z", "y", "x"),
@@ -3100,9 +3255,10 @@ def subset_layer_metadata(
         for field in fields:
             entry[field] = [deepcopy(entry[field][index]) for index in indices]
 
-    marks = attrs.get(MEASUREMENT_METADATA_KEY)
-    if isinstance(marks, (list, tuple)):
-        result[MEASUREMENT_METADATA_KEY] = marks_on_layers(marks, indices)
+    for key in (DRAWING_METADATA_KEY, MEASUREMENT_METADATA_KEY):
+        records = attrs.get(key)
+        if isinstance(records, (list, tuple)):
+            result[key] = marks_on_layers(records, indices)
 
     saved = _saved_drift_on_layers(attrs.get(SAVED_DRIFT_METADATA_KEY), indices, n_images)
     if saved is not None:
@@ -3133,9 +3289,9 @@ def keep_every_layer_marks(attrs: dict) -> None:
 
 
 def marks_on_layers(marks, indices: list[int]) -> list:
-    """Measurement marks after the stack keeps the layers ``indices``: a
-    mark on one layer goes with it (to its new place), and goes when its
-    layer goes; a mark on every layer stays."""
+    """Measurement marks (and what else is drawn on one layer) after the stack
+    keeps the layers ``indices``: a mark on one layer goes with it (to its new
+    place), and goes when its layer goes; a mark on every layer stays."""
     new_place: dict[int, int] = {}
     for new_index, old_index in enumerate(indices):
         new_place.setdefault(int(old_index), new_index)

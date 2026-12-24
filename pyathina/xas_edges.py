@@ -186,6 +186,13 @@ def normalize_by_points(x, y, steps: EdgeSteps) -> tuple[np.ndarray, dict]:
             "The edge step is zero: the pre- and post-edge levels are equal."
         )
     normalized = (np.asarray(y, dtype=np.float64) - low) / jump
+    from pyathina.sum_rules import noise_sigma  # here: it imports this module
+
+    near = [
+        max(1, int(np.count_nonzero(np.abs(np.asarray(x, dtype=np.float64) - at) <= steps.average + 1e-12)))
+        for at in (float(steps.pre), float(steps.post))
+    ]
+    error = noise_sigma(_sorted(x, y)[1]) * math.sqrt(1.0 / near[0] + 1.0 / near[1])
     return normalized, {
         "method": "points",
         "pre_point": float(steps.pre),
@@ -194,7 +201,40 @@ def normalize_by_points(x, y, steps: EdgeSteps) -> tuple[np.ndarray, dict]:
         "pre_level": float(low),
         "post_level": float(high),
         "edge_step": float(jump),
+        "edge_step_error": error,
+        **step_remarks(x, normalized, float(steps.pre), float(steps.post), jump, error),
     }
+
+
+def step_remarks(
+    x, normalized, low: float, high: float, step: float, error: float, *, pre_line: bool = False
+) -> dict:
+    """What stands against a normalization to an edge step of 1, as
+    ``{"remarks": [...]}`` for its record (empty when nothing does): the
+    lines come out upside down between ``low`` and ``high``, a ``pre_line``
+    (one was subtracted) that is too steep takes the end below 0, or the step
+    is hardly more than its error."""
+    said = []
+    xs, ys = _sorted(x, normalized)
+    between = _smooth(ys[(xs > low) & (xs < high)])
+    # Deeper below 0 than any line stands above 1. (A step below zero alone
+    # is no fault: transmitted intensities have one, and their lines come
+    # out up.)
+    if between.size:
+        depth = -float(np.min(between))
+        if pre_line and between[-1] < 0.0:
+            said.append(
+                "The spectrum ends below 0: the line through the pre-edge region is too steep to go on "
+                "(a short region, or the foot of the edge in it)."
+            )
+        elif depth > 0.5 and depth > float(np.max(between)) - 1.0:
+            said.append(
+                f"Upside down: the level after the edge is {'below' if step < 0 else 'above'} the one "
+                "before it, against the lines (a sloping background?)."
+            )
+    if abs(step) < 5.0 * error:
+        said.append("The edge step is hardly more than its noise.")
+    return {"remarks": said} if said else {}
 
 
 # ----------------------------------------------------------------- finding

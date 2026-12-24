@@ -10,6 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cached_property
 from typing import Callable
 from uuid import uuid4
 
@@ -43,6 +44,69 @@ def suggest_components(eigenvalues: np.ndarray) -> int:
     return max(1, int(np.argmax(distances)))
 
 
+def _likeness(image: np.ndarray, down: int, right: int) -> tuple[float, int]:
+    """How alike the pixels ``down`` rows and ``right`` columns apart are (0
+    not at all, 1 the same; NaN pixels left out), and the number of pairs."""
+    image = image - np.nanmean(image)
+    rows, columns = image.shape
+    pairs = image[:rows - down, :columns - right] * image[down:, right:]
+    count = int(np.count_nonzero(np.isfinite(pairs)))
+    spread = np.nanvar(image)
+    if not count or not spread > 0:
+        return 0.0, 0
+    return float(np.nansum(pairs) / count / spread), count
+
+
+def _of_hot_pixels(image: np.ndarray) -> bool:
+    """Whether a few pixels far out hold most of the image's variance."""
+    step = max(1, int(np.sqrt(image.size / 1e5)))
+    some = image[::step, ::step]
+    middle = np.nanmedian(some)
+    far = 5.0 * 1.4826 * np.nanmedian(np.abs(some - middle))
+    if not far > 0:
+        return False
+    return bool(np.nanvar(np.clip(image, middle - far, middle + far)) < 0.5 * np.nanvar(image))
+
+
+def structured_components(eigenimages: np.ndarray, limit: int = 25) -> list[int]:
+    """The components (from 1, at most ``limit``) after the first whose
+    eigenimage shows structure, not noise only: pixels 5 apart, beyond the
+    blur of a detector, are alike, by far more than in the images of the
+    noise, the last ones."""
+    count, rows, columns = eigenimages.shape
+    apart = 5
+    if count < 3 or min(rows, columns) < 4 * apart:
+        return []
+    tested = range(1, min(count, limit))
+    alike, pairs = {}, {}
+    for index in (*tested, *range(max(len(tested) + 1, count - limit), count)):
+        down, n_down = _likeness(eigenimages[index], apart, 0)
+        right, n_right = _likeness(eigenimages[index], 0, apart)
+        alike[index], pairs[index] = 0.5 * (down + right), n_down + n_right
+    # Smoothed noise is alike over some pixels too, and has fewer independent
+    # ones. PCA sorts it by that: the first above the middle as the last below.
+    # (Of a few layers most components may be materials: the lower third.)
+    part, times = (2, 3.0) if len(alike) > 12 else (3, 5.0)
+    noise = sorted(alike.values())[(len(alike) - 1) // part]
+    slope = times * max(0.0, noise - alike[count - 1])
+    blur = 1.0
+    for step in ((1, 0), (0, 1)):
+        blur *= 1.0 + 2.0 * sum(
+            _likeness(eigenimages[-1], lag * step[0], lag * step[1])[0] ** 2
+            for lag in range(1, 2 * apart)
+        )
+    found, without = [], 0
+    for index in tested:
+        if pairs[index] and alike[index] > max(noise, 0.0) + slope + 6.0 * np.sqrt(blur / pairs[index]):
+            found.append(index + 1)
+            without = 0
+        elif not _of_hot_pixels(eigenimages[index]):
+            without += 1
+            if without == 3:  # the noise: a trace of the others in it is none of its own
+                break
+    return found
+
+
 @dataclass
 class SpectralPCAResult:
     source: ImageStack
@@ -66,6 +130,17 @@ class SpectralPCAResult:
     @property
     def suggested_components(self) -> int:
         return suggest_components(self.eigenvalues)
+
+    @cached_property
+    def structured(self) -> list[int]:
+        """The components with structure in their eigenimage (none of the
+        rounding errors of data without noise)."""
+        real = self.eigenvalues > 1e-12 * self.eigenvalues[0]
+        return [component for component in structured_components(self.eigenimages) if real[component - 1]]
+
+    def structured_beyond(self, count: int) -> list[int]:
+        """Those a reconstruction with ``count`` components leaves out."""
+        return [component for component in self.structured if component > count]
 
 
 def fit_spectral_pca(
@@ -294,6 +369,8 @@ def pca_outputs(result: SpectralPCAResult, count: int, *, source_metadata: dict,
         "result": {"eigenvalues": result.eigenvalues.tolist(),
                    "fractions": result.fractions.tolist()},
     }
+    if reconstruction and result.structured_beyond(count):
+        metadata["result"]["components_with_structure_left_out"] = result.structured_beyond(count)
     if clusters is not None:
         metadata["cluster_parameters"] = deepcopy(clusters.settings)
     spatial = {a: result.source.data_array.coords[a].copy(deep=True) for a in ("y", "x")}

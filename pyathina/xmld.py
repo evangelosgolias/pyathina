@@ -241,10 +241,34 @@ class XMLDInteractiveFitWindow(QMainWindow):
                 name: float(value)
                 for name, value in zip(self.result.parameter_names, coefficients)
             },
+            "errors": self._errors(row, column, coefficients),
             "chi_square": float(self.result.chi_square[row, column]),
             "success": bool(np.asarray(self.result.success)[row, column]),
             "left_out": self._left_out(row, column),
         }
+
+    def _errors(self, row: int, column: int, coefficients: np.ndarray) -> dict[str, float]:
+        """The standard errors of the coefficients of one pixel, from how far
+        its points lie from the curve. {} where that does not tell: with as
+        many parameters as points, or points on the curve."""
+        signal = np.asarray(self.source.data[:, row, column], dtype=np.float64)
+        used = np.isfinite(signal) & np.isfinite(self.angles)
+        spare = int(np.count_nonzero(used)) - coefficients.size
+        if spare < 1 or not np.isfinite(coefficients).all():
+            return {}
+        columns = []
+        for index, value in enumerate(coefficients):
+            step = np.zeros(coefficients.size)
+            step[index] = 1e-5 * max(abs(value), 1e-3 * float(np.ptp(signal[used])), 1e-30) if index < 2 else 1e-5
+            curves = [self.model(self.angles[used], coefficients + side * step) for side in (1.0, -1.0)]
+            columns.append((curves[0] - curves[1]) / (2.0 * step[index]))
+        slopes = np.column_stack(columns)
+        sizes = np.maximum(np.linalg.norm(slopes, axis=0), 1e-300)
+        spread = np.diag(np.linalg.pinv((slopes / sizes).T @ (slopes / sizes))) / sizes**2
+        errors = np.sqrt(float(self.result.chi_square[row, column]) / spare * spread)
+        if not np.isfinite(errors).all() or errors[1:2].sum() <= 1e-6 * np.abs(coefficients[1:2]).sum():
+            return {}
+        return {name: float(error) for name, error in zip(self.result.parameter_names, errors)}
 
     def _left_out(self, row: int, column: int) -> str:
         """Why the fit left a pixel out (it has no values there then), or ""."""
@@ -261,17 +285,21 @@ class XMLDInteractiveFitWindow(QMainWindow):
 
     @staticmethod
     def line_text(fit: dict) -> str:
-        """p and q of the pixel, the parameters (K2 in degrees) and
-        chi-square."""
+        """p and q of the pixel, the parameters (K2 in degrees) with their
+        errors, and chi-square. K2 has none when K1 is below three of its
+        own: the angle can be any then."""
         parts = [f"p {fit['column']}, q {fit['row']}"]
         if fit["left_out"]:
             parts.append(f"nothing to fit here ({fit['left_out']})")
             return "   ·   ".join(parts)
+        errors = fit.get("errors", {})
+        clear = "K1" in errors and abs(fit["coefficients"]["K1"]) >= 3.0 * errors["K1"]
         for name, value in fit["coefficients"].items():
+            error = f" ± {np.rad2deg(errors[name]) if name == 'K2' else errors[name]:.2g}" if name in errors else ""
             if name == "K2":
-                parts.append(f"K2 = {np.rad2deg(value):.6g}°")
+                parts.append(f"K2 = {np.rad2deg(value):.6g}°" + (f"{error}°" if clear else " (uncertain)" if error else ""))
             else:
-                parts.append(f"{name} = {value:.6g}")
+                parts.append(f"{name} = {value:.6g}{error}")
         parts.append(f"χ² = {fit['chi_square']:.4g}")
         if not fit["success"]:
             parts.append("fit failed")
@@ -915,6 +943,72 @@ def nothing_to_fit(values: np.ndarray, angles: np.ndarray, needed: int) -> np.nd
             np.minimum(low, layer, out=low, where=finite)
             np.maximum(high, layer, out=high, where=finite)
     return (count < needed) | (low == high)
+
+
+def uneven_directions(angles: np.ndarray) -> float:
+    """How much better light at ``angles`` (radians) fixes a wave in 2x along
+    one direction than along the other, as the ratio of the two errors: 1 for
+    angles all round 180°, 2 for 0° to 90°. Noise prefers directions by it."""
+    doubled = 2.0 * np.asarray(angles, dtype=np.float64)
+    design = np.column_stack([np.cos(doubled), np.sin(doubled)])
+    least, most = np.linalg.svd(design - design.mean(axis=0), compute_uv=False)[::-1]
+    return float(most / least) if least > 1e-9 * most else np.inf
+
+
+def widest_gap(angles: np.ndarray) -> float:
+    """The widest gap in degrees between neighbours of ``angles`` (radians)
+    round the 180° after which light is polarized as before."""
+    there = np.unique(np.round(np.mod(np.rad2deg(np.asarray(angles, dtype=np.float64)), 180.0), 6) % 180.0)
+    return float(np.max(np.diff(np.append(there, there[0] + 180.0))))
+
+
+def shared_wave(data: np.ndarray, angles: np.ndarray, pixels: np.ndarray) -> tuple[float, float]:
+    """(amplitude, angle in degrees of the largest signal) of the wave
+    K0 + K1*cos(2*(x - K2)) in the mean of each layer over ``pixels`` (a
+    mask), those with a value in every layer. Light that falls or changes
+    from image to image makes one in every pixel."""
+    whole = pixels.copy()
+    for layer in data:
+        whole &= np.isfinite(layer)
+    if not whole.any():
+        return 0.0, 0.0
+    means = np.array([layer[whole].mean() for layer in data])
+    if not fixes_a_wave(angles)[0]:
+        return 0.0, 0.0
+    x = 2.0 * np.asarray(angles, dtype=np.float64)
+    design = np.column_stack([np.ones(x.size), np.cos(x), np.sin(x)])
+    _offset, cosine, sine = np.linalg.lstsq(design, means, rcond=None)[0]
+    return float(np.hypot(cosine, sine)), float(0.5 * np.rad2deg(np.arctan2(sine, cosine)))
+
+
+def doubts_about_the_waves(
+    data: np.ndarray, angles: np.ndarray, result: XMLDFitResult, fit_function: str
+) -> dict[str, object]:
+    """For the message at the end of a fit and the history: ``shared_wave``
+    when all pixels have a wave in common that is not small against that of
+    the median pixel, and ``mostly_noise`` when half of the pixels have none
+    larger than noise makes. {} for a function that is no wave."""
+    form = _two_fold_model_form(*compile_fit_function(fit_function))
+    fitted = np.isfinite(result.coefficients).all(axis=0)
+    if form is None or not fitted.any():
+        return {}
+    median = float(np.median(np.abs(form.beta * result.coefficients[1][fitted])))
+    found: dict[str, object] = {}
+    amplitude, angle = shared_wave(data, angles, fitted)
+    if amplitude > 0.3 * median and amplitude > 0.0:
+        found["shared_wave"] = {"amplitude": amplitude, "angle_degrees": angle, "median_amplitude": median}
+    if (spare := len(angles) - 3) > 0:
+        from scipy.stats import chi2
+
+        # The error of a component of the wave, the mean of the two: noise
+        # makes 1.2 times it. Angles over a part of 180° make it larger.
+        x = 2.0 * np.asarray(angles, dtype=np.float64)
+        design = np.column_stack([np.cos(x), np.sin(x)])
+        design -= design.mean(axis=0)
+        variance = float(np.median(result.chi_square[fitted])) / chi2.median(spare)
+        noise = np.sqrt(variance * 0.5 * np.trace(np.linalg.pinv(design.T @ design)))
+        found.update({"mostly_noise": True} if median < 2.0 * noise else {})
+    return found
 
 
 def fixes_a_wave(angles: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:

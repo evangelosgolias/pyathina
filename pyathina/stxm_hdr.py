@@ -157,7 +157,12 @@ def is_stxm_header(path: str | Path) -> bool:
             head = handle.read(256)
     except OSError:
         return False
-    return head.lstrip().startswith(b"ScanDefinition")
+    return head_is_stxm(head)
+
+
+def head_is_stxm(head: bytes) -> bool:
+    """The same of the first bytes of a file."""
+    return head[:256].lstrip().startswith(b"ScanDefinition")
 
 
 @dataclass

@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from pyathina.resampling import nearest_fill, resample_with_gaps
-from pyathina.theme import set_label_role
+from pyathina.theme import label_style, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import CompactDoubleSpinBox, defer_call, set_spin_box_width
 from scipy import ndimage as ndi
@@ -30,10 +30,12 @@ from skimage import filters, measure, morphology
 
 from pyathina import complex_data
 from pyathina.analysis import area_mask
+from pyathina.formatting import pixels_and_share, short_number
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
-from pyathina.image_frame import image_frame
+from pyathina.image_frame import image_frame, reversed_axes
 from pyathina.image_operations import layers_with_values, shared_value_attrs
-from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory, yen_border
+from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory, strays_note, without_strays, yen_border
+from pyathina.operands import history_in
 from pyathina.plain_text import html_text
 from pyathina.processing import apply_shift
 from pyathina.signals import PEEMSignals
@@ -199,13 +201,14 @@ def calculate_xmcd_stack(
     w1: ImageStack,
     w2: ImageStack,
     *,
-    factor: float = 1.0,
+    factor: float | list[float] = 1.0,
     name: str = "xmcd",
 ) -> ImageStack:
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
     first = np.asarray(w1.data, dtype=np.float64)
-    second = float(factor) * np.asarray(w2.along(w1, layers=True).data, dtype=np.float64)
+    factors = np.asarray(factor, dtype=np.float64)  # one for all layers, or one for each
+    second = factors.reshape(-1, 1, 1) * np.asarray(w2.along(w1, layers=True).data, dtype=np.float64)
     denominator = first + second
     result = np.full(first.shape, np.nan, dtype=np.float64)
     np.divide(
@@ -227,6 +230,105 @@ def calculate_xmcd_stack(
         name="xmcd",
     )
     return ImageStack.from_xarray(data_array, name=name)
+
+
+def beyond_one(result: ImageStack | np.ndarray) -> int:
+    """How many pixels of an XMC(L)D (with a positive factor) lie beyond ±1,
+    which no two intensities give: one of them, or their sum, was negative
+    there, as in a dark surround once a dark image was subtracted. It takes
+    any value then, up to millions, and spoils the contrast and every mean."""
+    data = np.asarray(result.data_array.data if isinstance(result, ImageStack) else result)
+    images = data.reshape(-1, *data.shape[-2:]) if data.ndim > 2 else data[None]  # one by one: a stack may be large
+    return sum(int(np.count_nonzero(np.abs(image) > 1.0 + 1e-9)) for image in images)
+
+
+def beyond_one_text(count: int, size: int) -> str:
+    """"1234 pixels (5.6 %) beyond ±1: …", "" for none."""
+    if not count:
+        return ""
+    return f"{pixels_and_share(count, size)} beyond ±1: one of the images is negative there, as without light"
+
+
+def beyond_one_note(result: ImageStack) -> str:
+    """The same for the status line."""
+    text = beyond_one_text(beyond_one(result), result.data_array.size)
+    return f"; {text}" if text else ""
+
+
+FACTOR_KNOWN_TO = 0.05  # of itself: a factor from noise is refused
+ZERO_KNOWN_TO = 0.003  # of the XMC(L)D: an error of the factor that makes more is told
+
+
+def _error_of_mean(values: np.ndarray, both: np.ndarray) -> float:
+    """The standard error of the mean of ``values`` (of mean 0) where ``both``
+    is True. The detector spreads an electron over neighbouring pixels, which
+    are not independent then: with what they have in common up to three pixels
+    away, looked for in at most 512 × 512 of them. Without it the error came
+    out two to three times too small."""
+    alone = float(values[both].std() / np.sqrt(np.count_nonzero(both)))
+    part, counted = np.where(both, values, 0.0)[:512, :512], both[:512, :512]
+    own = float((part * part).sum())
+    if not own or not counted.any():
+        return alone
+    shared = 0.0
+    for down in range(4):
+        for right in range(-3, 4):
+            if (down, right) > (0, 0):  # each pair of pixels once
+                rows, columns = part.shape
+                if down < rows and abs(right) < columns:
+                    one = part[down:, max(right, 0):columns + min(right, 0)]
+                    other = part[:rows - down, max(-right, 0):columns - max(right, 0)]
+                    shared += 2.0 * float((one * other).sum())
+    return alone * float(np.sqrt(max(1.0, 1.0 + shared / own)))
+
+
+def factors_for_zero(w1: ImageStack, w2: ImageStack, region, *, left_out: np.ndarray | None = None) -> list[float]:
+    """The factors of :func:`factors_and_errors`."""
+    return [factor for factor, _error in factors_and_errors(w1, w2, region, left_out=left_out)]
+
+
+def factors_and_errors(
+    w1: ImageStack, w2: ImageStack, region, *, left_out: np.ndarray | None = None
+) -> list[tuple[float, float]]:
+    """For every layer the factor and its standard error: the factor with which w2 is as bright as w1 on average
+    in ``region`` (x, y, width, height in pixels of w1), a place without
+    magnetic signal: the XMC(L)D is zero there. It makes up for a different
+    photon flux, which is the same all over the image; not for light that is
+    uneven across it. ``left_out``: pixels of the image that do not count."""
+    x, y, width, height = (int(value) for value in region)
+    if w1.data.shape != w2.data.shape:
+        raise ValueError("w1 and w2 must have identical dimensions.")
+    rows, columns = w1.shape2d
+    if width < 1 or height < 1 or x < 0 or y < 0 or x + width > columns or y + height > rows:
+        raise ValueError(f"The region {(x, y, width, height)} is not inside the image of {columns} × {rows} pixels.")
+    inside = np.s_[y:y + height, x:x + width]
+    second = w2.along(w1, layers=True)
+    factors = []
+    for layer in range(w1.n_images):
+        of = f"layer {layer}: " if w1.n_images > 1 else ""
+        one, other = (np.asarray(stack.data[layer][inside], dtype=np.float64) for stack in (w1, second))
+        both = np.isfinite(one) & np.isfinite(other)
+        if left_out is not None:
+            both &= ~left_out[inside]
+        if np.count_nonzero(both) < 0.1 * both.size:
+            raise ValueError(f"{of}The region holds almost no pixels with a value in both images.")
+        apart = one, other
+        one, other = one[both], other[both]
+        if one.mean() * other.mean() <= 0:
+            raise ValueError(f"{of}The images are zero or negative in the region: no factor makes them equal.")
+        factor = float(one.mean() / other.mean())
+        # What the pixels differ by with it, against how bright they are.
+        unsure = float((one - factor * other).std() / np.sqrt(one.size) / abs(one.mean()))
+        if unsure > FACTOR_KNOWN_TO:
+            raise ValueError(f"{of}There is too little light in the region: the factor would be known to {100 * unsure:.0f} % only.")
+        error = _error_of_mean(apart[0] - factor * apart[1], both) / abs(float(other.mean()))
+        factors.append((factor, error))
+    return factors
+
+
+def factor_for_zero(w1: ImageStack, w2: ImageStack, region, *, left_out: np.ndarray | None = None) -> float:
+    """:func:`factors_for_zero` of two images."""
+    return factors_for_zero(w1, w2, region, left_out=left_out)[0]
 
 
 def _finite_threshold_values(image: np.ndarray) -> np.ndarray:
@@ -334,6 +436,13 @@ def _segment_domain_image(
         smoothed_input = nearest_fill(working, ~finite)
         working = ndi.gaussian_filter(smoothed_input, float(smoothing_sigma))
         working[~finite] = np.nan
+    # Otsu and Yen have a histogram, which one hot pixel spoils.
+    scale, strays = without_strays(source) if str(method).casefold() in ("otsu", "yen") else (source, 0)
+    if not strays:
+        scale = working
+    elif smoothing_sigma > 0:
+        scale = ndi.gaussian_filter(nearest_fill(scale, ~finite), float(smoothing_sigma))
+        scale[~finite] = np.nan
 
     mode = str(mode).casefold()
     labels = np.zeros(source.shape, dtype=np.uint32)
@@ -343,11 +452,11 @@ def _segment_domain_image(
         "smoothing_sigma": float(smoothing_sigma),
         "min_size": int(min_size),
         "fill_holes": bool(fill_holes),
+        **({"stray_pixels": strays} if strays else {}),
     }
     if mode == "signed":
-        magnitude = np.abs(working)
         threshold = _domain_threshold(
-            magnitude,
+            np.abs(scale),
             method=method,
             manual_threshold=abs(float(manual_threshold)),
         )
@@ -381,7 +490,7 @@ def _segment_domain_image(
         )
     elif mode in {"bright", "dark"}:
         threshold = _domain_threshold(
-            working,
+            scale,
             method=method,
             manual_threshold=float(manual_threshold),
             dark=mode == "dark",
@@ -406,7 +515,7 @@ def _segment_domain_image(
         )
     elif mode == "connected":
         threshold = _domain_threshold(
-            working,
+            scale,
             method=method,
             manual_threshold=float(manual_threshold),
         )
@@ -429,7 +538,54 @@ def _segment_domain_image(
         int(label): int(np.count_nonzero(labels == label))
         for label in np.unique(labels)
     }
+    counts = np.bincount(np.minimum(labels[finite], 2), minlength=3)  # of pixels with a value
+    details["pixels_by_class"] = [int(count) for count in counts]
     return labels, details
+
+
+_CLASSES = {  # by mode: what the labels 0, 1 and 2 are called
+    "signed": ("neutral", "negative", "positive"),
+    "bright": ("background", "bright"),
+    "dark": ("background", "dark"),
+    "connected": ("background", "domains"),
+}
+
+
+def segmentation_found(result: ImageStack) -> dict:
+    """The thresholds :func:`segment_domains` found, by layer, and the share
+    of the pixels with a value in each class, for the history. A threshold
+    cut through the noise of the domains took half of them as neutral, and
+    nothing said so."""
+    layers = [
+        layer
+        for layer in result.data_array.attrs[DOMAIN_SEGMENTATION_METADATA_KEY]["layers"]
+        if "threshold" in layer  # an empty layer has none
+    ]
+    if not layers:
+        return {}
+    counts = np.sum([layer["pixels_by_class"] for layer in layers], axis=0)
+    names = _CLASSES[layers[0]["mode"]]
+    if len(names) == 2:  # connected: every number is a domain
+        counts = np.array([counts[0], counts[1:].sum()])
+    strays = sum(layer.get("stray_pixels", 0) for layer in layers)
+    return {
+        "thresholds": [layer["threshold"] for layer in layers],
+        "percent_of_pixels": {name: float(round(100.0 * count / counts.sum(), 2)) for name, count in zip(names, counts)},
+        **({"stray_pixels": strays} if strays else {}),
+    }
+
+
+def segmentation_note(result: ImageStack) -> str:
+    """The same for the status line: ": threshold ±0.041, 51 % negative …"."""
+    found = segmentation_found(result)
+    if not found:
+        return ""
+    shares = found["percent_of_pixels"]
+    sign = "±" if "neutral" in shares else ""
+    ends = dict.fromkeys(f"{sign}{short_number(end(found['thresholds']))}" for end in (min, max))
+    background = next(iter(shares))
+    parts = [f"{shares[name]:.0f} % {name}" for name in (*list(shares)[1:], background)]
+    return f": threshold {' to '.join(ends)}, {', '.join(parts)}{strays_note(found.get('stray_pixels', 0))}"
 
 
 def segment_domains(
@@ -833,15 +989,17 @@ def calculate_xmcd_combinations(
 
 
 class InteractiveWarpWindow(QMainWindow):
-    """Auxiliary w1/w2 landmark window for interactive affine alignment."""
+    """Three cursors on features of w1, then on the same ones of w2 (or of
+    other two images, by their ``names``), for an affine alignment."""
 
     closed = pyqtSignal()
     target_moved = pyqtSignal(int)
 
-    def __init__(self, points: np.ndarray, parent=None) -> None:
+    def __init__(self, points: np.ndarray, parent=None, *, names: tuple[str, str] = ("w1", "w2")) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle("Warp: reference on w1")
+        self.names = names
+        self.setWindowTitle(f"Warp: reference on {names[0]}")
         self.resize(760, 680)
         panel = QWidget(self)
         layout = QVBoxLayout(panel)
@@ -850,12 +1008,12 @@ class InteractiveWarpWindow(QMainWindow):
         self.btn_hist = ToolButton("Hist", "histogram", checkable=True)
         self.btn_restore = ToolButton(
             "Restore", "restore",
-            tooltip="Start afresh: the cursors at their first places on w1, and w2 not warped",
+            tooltip=f"Start afresh: the cursors at their first places on {names[0]}, and {names[1]} not warped",
         )
         self.btn_apply = ToolButton(
             "Apply Warping", "warp", primary=True,
-            tooltip="Keep w2 warped as it is now, and close this window. "
-            "Closed without it, the window leaves w2 as it was.",
+            tooltip=f"Keep {names[1]} warped as it is now, and close this window. "
+            f"Closed without it, the window leaves {names[1]} as it was.",
         )
         self.toolbar = Toolbar()
         self.toolbar.add_group(self.btn_reference)
@@ -905,17 +1063,18 @@ class InteractiveWarpWindow(QMainWindow):
 
     def show_image(self, stack: ImageStack, image: np.ndarray, stage: str) -> None:
         is_reference = str(stage) == "reference"
-        self.setWindowTitle("Warp: reference on w1" if is_reference else "Warp: w2")
+        first, second = self.names
+        self.setWindowTitle(f"Warp: reference on {first}" if is_reference else f"Warp: {second}")
         self.lbl_stage.setText(
-            "1. Put the three cursors on three features of w1, then press Reference."
+            f"1. Put the three cursors on three features of {first}, then press Reference."
             if is_reference
-            else "2. Move the cursors to the same features of w2, then press Apply Warping."
+            else f"2. Move the cursors to the same features of {second}, then press Apply Warping."
         )
         self.btn_reference.set_state("plain" if is_reference else "on")
         self.btn_reference.setToolTip(
-            "Take the places of the three cursors on w1 as the reference"
+            f"Take the places of the three cursors on {first} as the reference"
             if is_reference
-            else "Back to w1, to move the reference"
+            else f"Back to {first}, to move the reference"
         )
         self.viewer.set_image(
             np.asarray(image, dtype=np.float64),
@@ -981,6 +1140,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self.current_index = 0
         self._w1 = w1.copy(deep=True)
         self._w2_original = w2.along(w1).copy(deep=True)
+        self.w2_turned = reversed_axes(w2, self._w2_original)  # before it was moved
         self._w1_name = str(w1_name)
         self._w2_name = str(w2_name)
         # Align (click-to-align): w1 and w2 side by side with a crosshair
@@ -1038,7 +1198,7 @@ class InteractiveXMCDWindow(QMainWindow):
             tooltip="Save the result to the Data Browser",
         )
         self.btn_restore = ToolButton(
-            "Restore", "restore", tooltip="Undo the factor, drift and warp changes"
+            "Restore", "restore", tooltip="Undo the factor, drift and warp changes, and Zero in ROI"
         )
         self.btn_show_stats = ToolButton(
             "Stats", "stats", checkable=True,
@@ -1074,6 +1234,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self.spin_factor.setValue(1.0)
         self.spin_factor.setKeyboardTracking(False)
         set_spin_box_width(self.spin_factor, 50)
+        self.spin_factor.setMaximumWidth(self.spin_factor.minimumWidth() + 26)  # 1.088364, where there is room
         self.spin_drift = CompactDoubleSpinBox()
         self.spin_drift.setDecimals(6)
         self.spin_drift.setRange(0.000001, 1_000_000.0)
@@ -1083,6 +1244,13 @@ class InteractiveXMCDWindow(QMainWindow):
         set_spin_box_width(self.spin_drift, 50)
         view_controls.addWidget(QLabel("Factor"))
         view_controls.addWidget(self.spin_factor)
+        self.chk_zero = QCheckBox("Zero in ROI")
+        self.chk_zero.setToolTip(
+            "A blue rectangle for a place without magnetic signal: with the factor, w1 and w2 are equally bright there. "
+            "Drag it and its corners; the factor follows, also when w2 is moved or warped."
+        )
+        self.chk_zero.setMinimumWidth(22)  # in a narrow window its box alone
+        view_controls.addWidget(self.chk_zero)
         view_controls.addWidget(QLabel("Drift px"))
         view_controls.addWidget(self.spin_drift)
 
@@ -1220,7 +1388,18 @@ class InteractiveXMCDWindow(QMainWindow):
             signals.left_clicked.connect(
                 lambda x, y, viewer=viewer: self._align_clicked(viewer, x, y)
             )
-        self.spin_factor.valueChanged.connect(self.recalculate)
+        self.spin_factor.valueChanged.connect(self._factor_typed)
+        self._zero_roi: pg.ROI | None = None
+        self._zero_factor: float | None = None  # with all its digits
+        self._zero_error = 0.0
+        self._zero_size: tuple[float, float] = (0.0, 0.0)
+        self._zero_problem = ""
+        self._zero_left_out = 0  # pixels of the region that do not count
+        self._zero_timer = QTimer(self)  # (while it is dragged, not for every pixel)
+        self._zero_timer.setSingleShot(True)
+        self._zero_timer.setInterval(30)
+        self._zero_timer.timeout.connect(self.recalculate)
+        self.chk_zero.toggled.connect(self._zero_toggled)
         self.btn_lock_hist_sigma.clicked.connect(self._set_histogram_mean_sigma)
         self.chk_aspect_1_to_1.toggled.connect(
             self._set_viewer_aspect_locked
@@ -1512,7 +1691,164 @@ class InteractiveXMCDWindow(QMainWindow):
 
     @property
     def factor(self) -> float:
-        return float(self.spin_factor.value())
+        return float(self.spin_factor.value()) if self._zero_factor is None else self._zero_factor
+
+    # ------------------------------------------------ a region of no XMC(L)D
+    @property
+    def zero_region(self) -> tuple[int, int, int, int] | None:
+        """(x, y, width, height) in pixels, where the factor makes the result
+        zero; None when the factor is typed."""
+        if not self.chk_zero.isChecked() or self._zero_roi is None:
+            return None
+        place, size = self._zero_roi.pos(), self._zero_roi.size()
+        x, y, width, height = self._w1.physical_roi_to_pixel((place.x(), place.y(), size.x(), size.y()))
+        rows, columns = self._w1.shape2d
+        x0, y0 = max(x, 0), max(y, 0)
+        return x0, y0, min(x + width, columns) - x0, min(y + height, rows) - y0
+
+    def zero_record(self) -> dict:
+        """For the history: the region that the factor was found in."""
+        region = self.zero_region
+        if region is None or self._zero_problem:
+            return {}
+        return {"zero_region_pixel": list(region), **({"zero_left_out": self._zero_left_out} if self._zero_left_out else {})}
+
+    def _zero_toggled(self, on: bool) -> None:
+        if on and self._zero_roi is None:
+            place, size = self._zero_start()
+            pen = pg.mkPen(tokens().accent, width=2)
+            self._zero_roi = pg.ROI(place, size, rotatable=False, pen=pen, hoverPen=pen, handlePen=pen)
+            for corner, opposite in (((0, 0), (1, 1)), ((1, 1), (0, 0)), ((0, 1), (1, 0)), ((1, 0), (0, 1))):
+                self._zero_roi.addScaleHandle(corner, opposite)
+            self._zero_size = size
+            self._zero_roi.sigRegionChanged.connect(self._zero_dragged)
+            self.viewer.plot.addItem(self._zero_roi, ignoreBounds=True)
+            # Beside the ordinary ROI, and above it: that one caught the mouse.
+            self._zero_roi.setParentItem(self.viewer.roi.parentItem())
+            self._zero_roi.setZValue(30)
+        self.spin_factor.setEnabled(not on)
+        self.recalculate()  # (off again, the factor found stays, to go on from)
+
+    def _zero_bounds(self) -> tuple[float, float, float, float]:
+        """x0, x1, y0, y1 of the image."""
+        (x0, x1), (y0, y1) = (sorted((float(edges[0]), float(edges[-1]))) for edges in map(self._w1.axis_edges, "xy"))
+        return x0, x1, y0, y1
+
+    def _zero_start(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        """(corner, size) of a new rectangle: in the middle of what is seen of
+        the image, a fifth of it."""
+        x0, x1, y0, y1 = self._zero_bounds()
+        rows, columns = self._w1.shape2d
+        place, size = [], []
+        for low, high, seen, pixel in zip(
+            (x0, y0), (x1, y1), self.viewer.plot.vb.viewRange(), ((x1 - x0) / columns, (y1 - y0) / rows)
+        ):
+            first, last = max(low, min(seen)), min(high, max(seen))
+            first, last = (first, last) if last - first > pixel else (low, high)
+            length = max(0.2 * (last - first), pixel)
+            size.append(length)
+            place.append(min(max(first + (last - first - length) / 2, low), high - length))
+        return tuple(place), tuple(size)
+
+    def _zero_dragged(self, *_args) -> None:
+        """It stays on the image: moved, it is pushed back; a corner drawn
+        over the border is cut there."""
+        roi = self._zero_roi
+        x0, x1, y0, y1 = self._zero_bounds()
+        place, size = list(roi.pos()), list(roi.size())
+        moved = np.allclose(size, self._zero_size, rtol=1e-9)
+        for axis, (low, high) in enumerate(((x0, x1), (y0, y1))):
+            if moved:
+                place[axis] = min(max(place[axis], low), high - size[axis])
+            else:
+                first, last = max(place[axis], low), min(place[axis] + size[axis], high)
+                place[axis], size[axis] = first, max(last - first, 0.0)
+        if not np.allclose((*roi.pos(), *roi.size()), (*place, *size), rtol=1e-12, atol=0.0):
+            with signals_blocked(roi):
+                roi.setPos(place, finish=False)
+                roi.setSize(size, finish=False)
+        self._zero_size = tuple(size)
+        if not self._zero_timer.isActive():
+            self._zero_timer.start()
+
+    def _place_zero_roi(self) -> None:
+        if self._zero_roi is not None:
+            # (Not over a result that was turned by itself: it is a place of w1.)
+            as_w1 = self._result is None or all(
+                np.array_equal(getattr(self._result, axis), getattr(self._w1, axis)) for axis in ("x_coords", "y_coords")
+            ) and not self._turned_by_itself()
+            self._zero_roi.setVisible(self.chk_zero.isChecked() and not self._aligning and as_w1)
+
+    def _turned_by_itself(self) -> bool:
+        return any(record.get("operation") == "rotate_axes" for record in history_in(self._result.data_array.attrs))
+
+    def _outside_w2(self) -> np.ndarray | None:
+        """The pixels that no pixel of w2 lies on, once it was moved or warped:
+        they repeat its border, and count in no mean. None: there are none."""
+        shape = self._w1.shape2d
+        if not any(self._drift_yx) and self._no_warp(self._warp_matrix):
+            return None
+        rows, columns = np.indices(shape, dtype=np.float64)
+        matrix = np.asarray(self._warp_matrix, dtype=np.float64)
+        back = np.linalg.inv(matrix[:, :2])
+        x, y = back @ np.stack([(columns - matrix[0, 2]).ravel(), (rows - matrix[1, 2]).ravel()])
+        x, y = x - self._drift_yx[1], y - self._drift_yx[0]
+        near = 1e-6
+        outside = (x < -near) | (x > shape[1] - 1 + near) | (y < -near) | (y > shape[0] - 1 + near)
+        return outside.reshape(shape) if outside.any() else None
+
+    def _find_zero_factor(self, shifted: ImageStack) -> None:
+        """The factor for the region as it is now, with w2 as it lies now."""
+        region = self.zero_region
+        self._zero_problem, self._zero_left_out = "", 0
+        if region is not None:
+            outside = self._outside_w2()
+            try:
+                self._zero_factor, self._zero_error = factors_and_errors(self._w1, shifted, region, left_out=outside)[0]
+            except ValueError as error:  # the last one stays, and the window says so
+                self._zero_problem = str(error)
+            else:
+                x, y, width, height = region
+                self._zero_left_out = 0 if outside is None else int(outside[y:y + height, x:x + width].sum())
+                self._show_factor(self._zero_factor)
+        found = region is not None and not self._zero_problem
+        self.spin_factor.setToolTip(self._zero_problem or (f"{self._zero_text()}\nFrom the blue rectangle" if found else ""))
+        self.chk_zero.setStyleSheet(label_style("warning") if self._zero_problem or self.zero_doubt() else "")
+
+    def zero_errors(self) -> dict[str, float]:
+        """For the history: the standard error of the factor found in the
+        region, and that of the XMC(L)D's zero which follows from it, half
+        the factor's relative one."""
+        if self.zero_region is None or self._zero_problem or not self._zero_factor:
+            return {}
+        return {
+            "factor_error": self._zero_error,
+            "zero_error": 0.5 * self._zero_error / abs(self._zero_factor),
+        }
+
+    def _zero_text(self) -> str:
+        errors = self.zero_errors()
+        if not errors:
+            return f"{self._zero_factor:.8g}"
+        return f"factor {self._zero_factor:.6g} ± {errors['factor_error']:.2g}, XMC(L)D ± {100 * errors['zero_error']:.2g} %"
+
+    def zero_doubt(self) -> str:
+        """What is said when the zero is not well known, "" else."""
+        error = self.zero_errors().get("zero_error", 0.0)
+        return f"zero known to ± {100 * error:.2g} % only, make the blue rectangle larger" if error > ZERO_KNOWN_TO else ""
+
+    def _show_factor(self, factor: float) -> None:
+        """In the field, which holds as many digits as it needs."""
+        size = abs(factor)
+        with signals_blocked(self.spin_factor):
+            most = max(1e6, 10 * size)
+            self.spin_factor.setRange(-most, most)
+            self.spin_factor.setDecimals(6 if size >= 0.01 or not size else min(20, 6 - int(np.floor(np.log10(size)))))
+            self.spin_factor.setValue(factor)
+
+    def _factor_typed(self, *_args) -> None:
+        self._zero_factor = None
+        self.recalculate()
 
     # ---------------------------------------------------------------- Align
     @property
@@ -1575,6 +1911,7 @@ class InteractiveXMCDWindow(QMainWindow):
     def _show_align_panes(self, *, reset_levels: bool = False) -> None:
         """w1 and w2 (shifted and warped as the XMCD takes it), both on
         w1's axes: pixel for pixel, as the XMCD pairs them."""
+        self._place_zero_roi()
         axes = self._axes_of_w1()
         self.viewer.set_image(
             np.asarray(self._w1.data[0], dtype=np.float64),
@@ -1635,8 +1972,12 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def drift(self, direction_y: int, direction_x: int) -> None:
         step = float(self.spin_drift.value())
-        self._drift_yx[0] += int(direction_y) * step
-        self._drift_yx[1] += int(direction_x) * step
+        # As seen: the warp comes after the shift (as in apply_align).
+        linear_xy = np.asarray(self._warp_matrix, dtype=np.float64)[:, :2]
+        moved = (int(direction_x) * step, int(direction_y) * step)
+        step_x, step_y = moved if self._no_warp(self._warp_matrix) else np.linalg.solve(linear_xy, moved)
+        self._drift_yx[0] += float(step_y)
+        self._drift_yx[1] += float(step_x)
         self._resample_w2()
         self.recalculate()
 
@@ -1647,6 +1988,7 @@ class InteractiveXMCDWindow(QMainWindow):
             dtype=np.float64,
         )
         shifted.data = np.asarray(shifted.data_array.data)
+        self._find_zero_factor(shifted)
         self._sum_image = np.asarray(
             self._w1.data,
             dtype=np.float64,
@@ -1667,6 +2009,7 @@ class InteractiveXMCDWindow(QMainWindow):
         )
 
     def _show_result(self, *, reset_view: bool = False) -> None:
+        self._place_zero_roi()
         if self._aligning:
             self._show_align_panes()
             return
@@ -1741,7 +2084,7 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def _show_stats_toggled(self, visible: bool) -> None:
         self.lbl_stats.setVisible(bool(visible))
-        if visible:
+        if visible or self._zero_problem:
             self.update_stats()
 
     def _statistics_scope(self) -> dict:
@@ -1822,12 +2165,25 @@ class InteractiveXMCDWindow(QMainWindow):
             "w2_scaled": w2_summary,
             "mean_ratio_w1_to_w2_scaled": ratio,
             "xmcd": xmcd_summary,
+            "xmcd_of_the_means": (ratio - 1.0) / (ratio + 1.0) if np.isfinite(ratio) and ratio != -1.0 else np.nan,
+            "beyond_one": beyond_one(xmcd) if self.factor > 0 else 0,
         }
 
     def update_stats(self) -> None:
+        self.lbl_stats.setVisible(self.btn_show_stats.isChecked() or bool(self._zero_problem))
+        if self._zero_problem:
+            self.lbl_stats.setText(f"Zero in ROI: {self._zero_problem} The factor stays {self.factor:.6g}.")
+            return
         stats = self.statistics()
         ratio = stats["mean_ratio_w1_to_w2_scaled"]
         ratio_text = f"{ratio:.6g}" if np.isfinite(ratio) else "undefined"
+        lines = []
+        if self.zero_errors():
+            doubt = self.zero_doubt()
+            lines.append(f"Zero in ROI: {self._zero_text()}{f' ({doubt})' if doubt else ''}")
+        if stats["beyond_one"]:
+            lines.append(beyond_one_text(stats["beyond_one"], stats["xmcd"]["count"]))
+        of_means = stats["xmcd_of_the_means"]
         self.lbl_stats.setText(
             "\n".join(
                 (
@@ -1839,6 +2195,9 @@ class InteractiveXMCDWindow(QMainWindow):
                     ),
                     f"Ratio avg(W1) / avg(f x W2): {ratio_text}",
                     self._format_summary("XMCD", stats["xmcd"]),
+                    "(avg W1 - avg f x W2) / (avg W1 + avg f x W2): "
+                    + (f"{of_means:.6g}" if np.isfinite(of_means) else "undefined"),
+                    *lines,
                 )
             )
         )
@@ -2073,12 +2432,18 @@ class InteractiveXMCDWindow(QMainWindow):
             self._set_target_positions(self._warp_reference_points)
         self._resample_w2()
         self._warp_changed()
-        with signals_blocked(self.spin_factor, self.spin_drift):
-            self.spin_factor.setValue(1.0)
+        with signals_blocked(self.spin_factor, self.spin_drift, self.chk_zero):
+            self.chk_zero.setChecked(False)
+            self._show_factor(1.0)
+            self._zero_factor = None
+            self.spin_factor.setEnabled(True)
             self.spin_drift.setValue(1.0)
         self.recalculate()
 
     def result_stack(self) -> ImageStack:
+        if self._zero_timer.isActive():  # just dragged
+            self._zero_timer.stop()
+            self.recalculate()
         return self._result.copy(deep=True)
 
     def closeEvent(self, event) -> None:
@@ -2120,6 +2485,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self.btn_save.setText("Save calculation")
         self.chk_show_sum.setChecked(False)
         self.chk_show_sum.hide()
+        self.chk_zero.hide()
         self.btn_warp_image.hide()
         self.sum_viewer.hide()
 

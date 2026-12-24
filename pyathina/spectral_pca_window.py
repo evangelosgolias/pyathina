@@ -412,8 +412,13 @@ class SpectralPCAWindow(QMainWindow):
             return
         self._stale = True
         self._invalidate_clusters()
-        self._start_task(lambda cancelled: fit_spectral_pca(self.source, cancelled=cancelled, copy_source=False, **parameters),
-                         self._pca_finished, "Calculating spectral PCA…")
+
+        def analyze(cancelled):
+            result = fit_spectral_pca(self.source, cancelled=cancelled, copy_source=False, **parameters)
+            result.structured  # worked out here, not in the GUI thread
+            return result
+
+        self._start_task(analyze, self._pca_finished, "Calculating spectral PCA…")
 
     def _pca_finished(self, result):
         self.result = result
@@ -433,7 +438,16 @@ class SpectralPCAWindow(QMainWindow):
         self.cumulative.setLabel("bottom", "Component")
         self._show_component()
         self._retained_changed()
-        self.status.setText(f"PCA complete: {result.valid.sum()} valid pixels, {result.training.sum()} fitting pixels; {len(result.valid) - result.valid.sum()} excluded. Suggested components (before the elbow): {result.suggested_components}; inspect before accepting.")
+
+    def _left_out_note(self, count: int) -> str:
+        """A word on the components with structure that ``count`` leaves out."""
+        left = self.result.structured_beyond(count)
+        if not left:
+            return ""
+        names = ", ".join(f"PC{component}" for component in left[:4]) + ("…" if len(left) > 4 else "")
+        return (f" {names} {'shows' if len(left) == 1 else 'show'} structure in the eigenimage and "
+                f"{'is' if len(left) == 1 else 'are'} left out with {count}: a reconstruction loses it, "
+                "however high the captured fraction.")
 
     def _show_component(self, *_):
         if self.result is None:
@@ -453,6 +467,14 @@ class SpectralPCAWindow(QMainWindow):
         if self.result is not None:
             fraction = self.result.fractions[:self.retained.value()].sum()
             self.variance_label.setText(f"Captured: {100*fraction:.3g}%")
+            if not self._stale:
+                result = self.result
+                self.status.setText(
+                    f"PCA complete: {result.valid.sum()} valid pixels, {result.training.sum()} fitting pixels; "
+                    f"{len(result.valid) - result.valid.sum()} excluded. Suggested components (before the elbow): "
+                    f"{result.suggested_components}; inspect before accepting."
+                    + self._left_out_note(self.retained.value())
+                )
 
     def calculate_clusters(self):
         if self.result is None or self._stale:
@@ -504,7 +526,8 @@ class SpectralPCAWindow(QMainWindow):
         if self._closing:
             return
         self.save_requested.emit(self.source_id, outputs)
-        self.status.setText("Results prepared for the Data Browser.")
+        note = self._left_out_note(self.retained.value()) if "PCA reconstruction" in outputs else ""
+        self.status.setText("Results prepared for the Data Browser." + note)
 
     def set_dataset_name(self, name: str) -> None:
         """The dataset was renamed (the window works on it by its id)."""

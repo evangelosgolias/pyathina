@@ -293,6 +293,61 @@ def _otsu_split(values: np.ndarray, low: float, high: float, bins: int) -> float
     return float(edges[(first + last) // 2 + 1])
 
 
+def in_two_groups(image, level: float) -> bool:
+    """Whether the pixels lie in two groups with ``level`` between them, or
+    ``level`` far beyond the noise of the one they lie in (particles whose
+    thickness runs down to nothing).
+
+    Otsu's method splits every map, also one of noise alone: in halves. The
+    histogram has a dip at the level only where there are two groups. (How
+    far apart the means are, against the noise, does not tell: it grows when
+    the noise is smoothed.) A map of a few pixels, or of one or two values,
+    counts as two groups: nothing can be said of it."""
+    from scipy.ndimage import gaussian_filter1d  # here: loading scipy is slow
+
+    values = np.asarray(image, dtype=np.float64)
+    step = max(1, int(np.sqrt(values.size / 1e6)))
+    values = values[::step, ::step]  # a million pixels tell as much
+    values = values[np.isfinite(values)]
+    above = values >= level
+    if values.size < 500 or above.all() or not above.any():
+        return True
+    # Without the farthest pixels of either group: hot and dead ones.
+    low = float(np.percentile(values[~above], 0.1))
+    high = float(np.percentile(values[above], 99.9))
+    if is_flat(low, high):
+        return True
+    # Counts and other round numbers leave bins empty between them, which are
+    # no dip: spread evenly, each over its step.
+    some = np.unique(values[:: max(1, values.size // 10000)])
+    some = some[(some >= low) & (some <= high)]
+    if some.size < 3:
+        return True
+    apart = float(np.diff(some).min())
+    if apart > (high - low) / 64:
+        values = values + apart * (np.random.default_rng(0).random(values.size) - 0.5)
+    counts, edges = np.histogram(values, bins=64, range=(low, high))
+    counts = gaussian_filter1d(counts.astype(np.float64), 1.5)
+    split = int(np.clip(np.searchsorted(edges, level) - 1, 1, 62))
+    # A dip: the histogram rises again beyond it. Measured on maps of known
+    # shares: 0.63 to 0.99 where noise gave a wrong share, 0.5 at most where
+    # the share was right.
+    first = max(0, split - 4)
+    dip = first + int(np.argmin(counts[first:split + 5]))
+    if counts[dip] <= 0.6 * min(counts[:dip + 1].max(), counts[dip:].max()):
+        return True
+    # The noise of the largest group: its half width at half maximum, on the
+    # side of the level. (Amounts cut at zero are no group without noise.)
+    lowest = values == values.min()
+    if np.count_nonzero(lowest) > 0.05 * values.size:
+        counts = np.histogram(values[~lowest], bins=64, range=(low, high))[0].astype(np.float64)
+        counts = gaussian_filter1d(counts, 1.5)
+    peak = int(np.argmax(counts))
+    side = counts[peak:] if split > peak else counts[peak::-1]
+    width = int(np.argmax(side < 0.5 * counts[peak]))
+    return bool(width and abs(split - peak) > 3 * width)
+
+
 def overlap_codes(images, thresholds) -> np.ndarray:
     """The class of each pixel: bit 1 when the first map is at or above its
     threshold, 2 the second, 4 the third; -1 where a map has no value."""
@@ -1111,6 +1166,7 @@ class RGBCompositeWindow(QMainWindow):
             self._codes = overlap_codes(images, thresholds)
             rgb = class_rgb(self._codes)
             self._fill_table(self._codes, names)
+            self._show_error(" ".join(filter(None, (self._gone_note, self._one_group_note(images)))))
         else:
             rgb = compose_rgb(
                 images,
@@ -1146,6 +1202,26 @@ class RGBCompositeWindow(QMainWindow):
         self.lbl_status.setText(f"{columns} × {rows} px · " + " · ".join(parts))
         self.lbl_status.setToolTip(self.lbl_status.text())
         self._update_buttons()
+
+    def _one_group_note(self, images) -> str:
+        """What the table's shares are worth where Otsu had no two groups to
+        split."""
+        names = [
+            self._shown_names[index]
+            for index, image in enumerate(images)
+            if image is not None
+            and self.rows[index].method.currentData() == "otsu"
+            and not in_two_groups(image, self.threshold(index))
+        ]
+        if not names:
+            return ""
+        several = len(names) > 1
+        return (
+            f"{', '.join(names)}: the pixels do not fall into two groups. The "
+            f"share{'s' if several else ''} in the table depend{'' if several else 's'} on the "
+            "threshold and may be noise. Smooth or bin the "
+            f"map{'s' if several else ''}, or set the threshold by hand."
+        )
 
     @staticmethod
     def _image_rect(stack: ImageStack) -> QRectF:

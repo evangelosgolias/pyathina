@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox, QProgressDialog
 
 from pyathina.analysis import source_metadata
 from pyathina.experiment import DRAWING_METADATA_KEY, ExperimentItem
+from pyathina.formatting import short_number
 from pyathina.image_frame import (
     TURN_LEFT_KEY,
     Frame,
@@ -47,6 +48,7 @@ from pyathina.xmld import (
     XMLDFitResult,
     XMLDInteractiveFitWindow,
     compile_fit_function,
+    doubts_about_the_waves,
     fixes_a_wave,
     parse_constraints,
 )
@@ -693,6 +695,7 @@ class XMLDFitMixin:
             "coefficients": coefficients,
             "chi_square": float(fit["chi_square"]),
             "fit_success": bool(fit["success"]),
+            **({"coefficient_errors": fit["errors"]} if fit["errors"] else {}),
         }
         if "K2" in coefficients:
             record["K2_degrees"] = float(np.rad2deg(coefficients["K2"]))
@@ -817,6 +820,9 @@ class XMLDFitMixin:
         # K2 is the light's angle with the largest or the smallest signal
         # when the formula says so; else it is a phase, and named so.
         signal = signal_at_k2(settings["fit_function"], settings["constraints"])
+        doubts = settings["doubts"] = doubts_about_the_waves(
+            source.stack.data, np.deg2rad(settings["angles_degrees"]), result, settings["fit_function"]
+        )
         output_items = []
         for index, parameter_name in enumerate(result.parameter_names):
             values = np.asarray(result.coefficients[index])
@@ -895,6 +901,17 @@ class XMLDFitMixin:
             + (f" ({', '.join(notes)})" if notes else "")
             + ". Use Inspect XMLD fit to explore it."
         )
+        said = []
+        if shared := doubts.get("shared_wave"):
+            said.append(
+                f"all pixels share a wave of {short_number(shared['amplitude'])} at {shared['angle_degrees']:.0f}° "
+                f"(median amplitude {short_number(shared['median_amplitude'])}), from the sample as a whole or from light "
+                "that changed between the images"
+            )
+        if doubts.get("mostly_noise"):
+            said.append("half of the pixels show no more than noise, bin the stack before the fit")
+        if said:  # not as a toast: so long a one would widen the window
+            self.statusBar().showMessage(f"XMLD fit of {source.name}: {'; '.join([*notes, *said])}.")
 
     def _save_lab_stack(
         self, source: ExperimentItem, turned: ImageStack, turn, folder_id: str | None = None
@@ -1020,6 +1037,7 @@ class XMLDFitMixin:
             fit_error_count=result.error_count,
             left_out_pixel_count=result.left_out_count,
             closed_form_pixel_count=result.closed_form_pixels,
+            **settings.get("doubts", {}),
             source_shape=list(source.stack.data.shape),
             **self._xmld_fit_chunk,
             # The turn the image did not get: the wheel and arrows have it.

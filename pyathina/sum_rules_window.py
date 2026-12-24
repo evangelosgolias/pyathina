@@ -132,7 +132,8 @@ def _hint(text: str = "") -> QLabel:
 
 _TILE_TIP = (
     "± one standard deviation from the noise of the spectra: the spread over "
-    "copies of w1 and w2 with as much noise again"
+    "copies of w1 and w2 with as much noise again.\nPoint-to-point noise only: "
+    "slow changes of the light (ring current, beam position) are not in it"
 )
 
 
@@ -189,6 +190,7 @@ class SumRulesWindow(QMainWindow):
         self.result: sr.SumRuleResult | None = None
         self.stable: dict | None = None
         self.uncertainty: dict | None = None
+        self.remarks: list[str] = []  # what stands against the numbers
         self.error = ""
         self._undo: list[sr.SumRuleSettings] = []
         self._redo: list[sr.SumRuleSettings] = []
@@ -625,6 +627,10 @@ class SumRulesWindow(QMainWindow):
         self.lbl_summary = _hint()
         self.lbl_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         side.addWidget(self.lbl_summary)
+        self.lbl_remarks = wrap_without_widening(QLabel())
+        set_label_role(self.lbl_remarks, "warning")
+        self.lbl_remarks.setVisible(False)
+        side.addWidget(self.lbl_remarks)
         return side
 
     def refresh_look(self) -> None:
@@ -843,10 +849,11 @@ class SumRulesWindow(QMainWindow):
                 (x1, y1), (x2, y2) = spectra["curves"]
                 xs, first, second = sr.common_grid(x1, y1, x2, y2)
                 result = sr.analyse(xs, first, second, settings)
+                said = " ".join(sr.remarks(xs, first, second, settings, result))
             except ValueError as exc:
                 self._set_results[item_id] = (name, pixels, None, str(exc))
                 return
-            self._set_results[item_id] = (name, pixels, result, "")
+            self._set_results[item_id] = (name, pixels, result, said)
             made += 1
 
         self.set_bar.set_busy(True)
@@ -901,7 +908,7 @@ class SumRulesWindow(QMainWindow):
                 number(result.p),
                 number(result.q),
                 number(result.r),
-                self._swap_hint(moments) and "check w1/w2" or "",
+                "; ".join(filter(None, (self._swap_hint(moments) and "check w1/w2", error))),
             ]
             rows.append((item_id, cells))
         return header, rows
@@ -1390,6 +1397,7 @@ class SumRulesWindow(QMainWindow):
             self._x, self._w1, self._w2, self.settings, STABILITY_SHIFT / self._ev_per_unit()
         )
         self.uncertainty = sr.noise_uncertainty(self._x, self._w1, self._w2, self.settings)
+        self.remarks = sr.remarks(self._x, self._w1, self._w2, self.settings, self.result)
         self._draw()
         self._show_results()
 
@@ -1561,7 +1569,9 @@ class SumRulesWindow(QMainWindow):
         ]
         if self.uncertainty is not None:
             sigma = self.uncertainty["sigma"]
-            parts.append(f"± from the noise (σ ≈ {_fmt(sigma[0], 2)}, {_fmt(sigma[1], 2)})")
+            parts.append(
+                f"± from the point-to-point noise only (σ ≈ {_fmt(sigma[0], 2)}, {_fmt(sigma[1], 2)})"
+            )
         if self.stable is not None:
             parts.append(
                 f"post-edge point ± {_fmt(self.stable['shift'], 3)} {self._x_unit()}: "
@@ -1572,6 +1582,7 @@ class SumRulesWindow(QMainWindow):
         if hint:
             parts.append(hint)
         self.lbl_summary.setText(" · ".join(parts))
+        self._show_remarks(self.remarks)
         self.steps_editor.set_notes(
             [f"level {_fmt(result.levels[0])}", "step centre", "step centre",
              f"level {_fmt(result.levels[1])}"]
@@ -1594,10 +1605,15 @@ class SumRulesWindow(QMainWindow):
             return "a negative spin moment: are w1 and w2 the other way round (Swap)?"
         return ""
 
+    def _show_remarks(self, said: list[str]) -> None:
+        self.lbl_remarks.setText(" ".join(said))
+        self.lbl_remarks.setVisible(bool(said))
+
     def _show_message(self, text: str) -> None:
         for tile in (self.tile_orbital, self.tile_spin, self.tile_ratio, self.tile_total):
             tile.set_value("—")
         self.lbl_summary.setText(text)
+        self._show_remarks([])
 
     # --------------------------------------------------------------- output
     def results_rows(self) -> list[list[str]]:
@@ -1648,11 +1664,15 @@ class SumRulesWindow(QMainWindow):
         if self.uncertainty is not None:
             sigma = self.uncertainty["sigma"]
             settings_rows.append(["noise σ of w1, w2", f"{_fmt(sigma[0])}, {_fmt(sigma[1])}", ""])
+            settings_rows.append(
+                ["± (noise)", "point-to-point noise only, no slow changes of the light", ""]
+            )
         if self.stable is not None:
             settings_rows.append(
                 [f"post-edge ± {_fmt(self.stable['shift'], 3)}: m_orb, m_spin_eff change",
                  f"{_fmt(self.stable['orbital'], 3)}, {_fmt(self.stable['spin'], 3)}", "μB/atom"]
             )
+        settings_rows += [["remark", text, ""] for text in self.remarks]
         rows += [[name, value, "", row_unit] for name, value, row_unit in settings_rows]
         return rows
 
@@ -1722,7 +1742,7 @@ class SumRulesWindow(QMainWindow):
         sources.setdefault("w2", {"name": self._names[1]})
         return sr.result_record(
             self.settings, self.result, sources=sources, stable=self.stable,
-            uncertainty=self.uncertainty,
+            uncertainty=self.uncertainty, said=self.remarks,
         )
 
     def save(self) -> None:

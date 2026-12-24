@@ -21,7 +21,6 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from pyathina.analysis import source_metadata
 from pyathina.domain_polar import (
     DomainPolarDialog,
     DomainPolarPlotWindow,
@@ -37,6 +36,7 @@ from pyathina.image_operations import (
     layer_images,
 )
 from pyathina.models import ImageStack
+from pyathina.operands import operand_metadata
 from pyathina.operation_dialogs import DomainSegmentationDialog, XMCDSourceDialog
 from pyathina.ui_features import run_dialog
 from pyathina.window_placement import place_beside
@@ -44,12 +44,15 @@ from pyathina.xmcd import (
     XMCD_COMBINATION_PAIRS_METADATA_KEY,
     InteractiveImageCalculationWindow,
     InteractiveXMCDWindow,
+    beyond_one_note,
     calculate_averaged_xmcd,
     calculate_image_expression_stack,
     calculate_xmcd_combinations,
     calculate_xmcd_stack,
     random_sample_xmcd_indices,
     segment_domains,
+    segmentation_found,
+    segmentation_note,
     split_stack_xmcd_indices,
 )
 
@@ -166,7 +169,7 @@ class XMCDMixin:
             drawn_on=w1_item,
         )
         self.statusBar().showMessage(
-            f"Calculated XMCD as {saved.name}."
+            f"Calculated XMCD as {saved.name}{beyond_one_note(result)}."
         )
 
     def _calculate_active_two_layer_xmcd(self) -> bool:
@@ -217,7 +220,7 @@ class XMCDMixin:
             drawn_on=source,
         )
         images = "" if result.is_4d else f": w1 = {w1['images'][0]}, w2 = {w2['images'][0]}"
-        self.statusBar().showMessage(f"Calculated XMCD of {source.name} as {saved.name}{images}.")
+        self.statusBar().showMessage(f"Calculated XMCD of {source.name} as {saved.name}{images}{beyond_one_note(result)}.")
         return True
 
     def segment_active_domains(self) -> None:
@@ -272,6 +275,7 @@ class XMCDMixin:
                 "all_layers" if apply_all else "current_layer"
             ),
             current_layer=int(display.current_index),
+            **segmentation_found(result),
             **self._part_details(item, display),
         )
         saved = self._save_derived_image(
@@ -282,7 +286,7 @@ class XMCDMixin:
         )
         self.display_experiment_item(saved.item_id)
         self.statusBar().showMessage(
-            f"Saved domain segmentation as {saved.name}{empty.note()}."
+            f"Saved domain segmentation as {saved.name}{segmentation_note(result)}{empty.note()}."
         )
 
     def make_domain_polar_plot(self) -> None:
@@ -461,7 +465,7 @@ class XMCDMixin:
             drawn_on=source,
         )
         self.statusBar().showMessage(
-            f"Calculated split-stack XMCD as {saved.name}."
+            f"Calculated split-stack XMCD as {saved.name}{beyond_one_note(result)}."
         )
 
     def calculate_random_sample_xmcd(self) -> None:
@@ -476,7 +480,8 @@ class XMCDMixin:
             "XMCD using random sample",
             (
                 "Number of layers N in each average. Samples are disjoint "
-                "when N <= layers/2; otherwise overlap is allowed:"
+                "when N <= layers/2.\nAbove that, some layers are in both averages "
+                "and cancel:\nthe result is quieter than the real noise."
             ),
             max(1, source.stack.n_images // 2),
             1,
@@ -529,9 +534,14 @@ class XMCDMixin:
             kind="random sample xmcd",
             drawn_on=source,
         )
-        self.statusBar().showMessage(
-            f"Calculated random-sample XMCD as {saved.name}."
-        )
+        message = f"Calculated random-sample XMCD as {saved.name}{beyond_one_note(result)}."
+        if overlap:
+            several = len(overlap) > 1
+            message += (
+                f" Quieter than the real noise: {len(overlap)} layer{'s are' if several else ' is'} "
+                f"in both averages and cancel{'' if several else 's'}."
+            )
+        self.statusBar().showMessage(message)
 
     def calculate_xmcd_combinations(self) -> None:
         selected_ids = self.workspace.selected_item_ids()
@@ -605,7 +615,7 @@ class XMCDMixin:
             drawn_on=source,
         )
         self.statusBar().showMessage(
-            f"Calculated {pair_count} XMC(L)D combinations as {saved.name}."
+            f"Calculated {pair_count} XMC(L)D combinations as {saved.name}{beyond_one_note(result)}."
         )
 
     def set_combination_metadata_visible(self, visible: bool) -> None:
@@ -859,6 +869,7 @@ class XMCDMixin:
         w2_source: dict,
     ) -> None:
         result = window.result_stack()
+        doubt = window.zero_doubt()
         self._record_xmcd_operation(
             result,
             operation="interactive_xmcd",
@@ -867,6 +878,9 @@ class XMCDMixin:
             w2_source=w2_source,
             formula="(w1-f*w2)/(w1+f*w2)",
             factor=window.factor,
+            **window.zero_record(),
+            **window.zero_errors(),
+            w2_turned=window.w2_turned,
             drift_yx_px=window.drift_yx,
             warp=window.warp_state(),
             statistics=window.statistics(),
@@ -878,7 +892,8 @@ class XMCDMixin:
             drawn_on=self.experiment.get(str(w1_source.get("item_id", ""))),
         )
         self.statusBar().showMessage(
-            f"Saved interactive XMCD as {saved.name}."
+            f"Saved interactive XMCD as {saved.name}{f'; {doubt}' if doubt else ''}"
+            f"{beyond_one_note(result) if window.factor > 0 else ''}."
         )
 
     def save_interactive_image_calculation(
@@ -901,6 +916,7 @@ class XMCDMixin:
             w2_source=w2_source,
             formula=window.expression,
             factor=1.0,
+            w2_turned=window.w2_turned,
             drift_yx_px=window.drift_yx,
             statistics=window.statistics(),
         )
@@ -993,9 +1009,10 @@ class XMCDMixin:
 
     def _xmcd_source_metadata(self, item: ExperimentItem, *, every_chunk: bool = False) -> dict:
         """The record of w1 or w2, with how its images lie: the result has
-        none of their metadata, and Fit XMLD map asks for the FoVRot."""
+        none of their metadata, and Fit XMLD map asks for the FoVRot. Nor has
+        it their history: that is in the record, too."""
         return {
-            **source_metadata(
+            **operand_metadata(
                 item,
                 data_browser_path=self.experiment.item_path(item.item_id),
             ),

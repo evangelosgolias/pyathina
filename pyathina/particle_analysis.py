@@ -36,7 +36,9 @@ from pyathina.cursors import wait_cursor
 from pyathina.export_dialogs import save_csv
 from pyathina.formatting import same_unit
 from pyathina.image_operations import select_stack_layers
-from pyathina.models import ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, yen_border
+from pyathina.models import (
+    ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, strays_note, without_strays, yen_border,
+)
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
 from pyathina.resampling import nearest_fill
@@ -265,14 +267,22 @@ def analyze_particles(
         processed = processed - side * rolling_ball_background(
             side * processed, int(background_radius)
         )
+    method = str(threshold_method).casefold()
+    without, strays = without_strays(processed)
     if sigma > 0.0:
         processed = filters.gaussian(
             processed,
             sigma=sigma,
             preserve_range=True,
         )
+        if strays:
+            without = filters.gaussian(without, sigma=sigma, preserve_range=True)
+    if not strays:
+        without = processed
+    # These have a histogram, which one hot pixel spoils.
+    by_histogram = method in ("otsu", "yen", "triangle")
+    scale = without if by_histogram else processed
 
-    method = str(threshold_method).casefold()
     threshold_functions = {
         "otsu": otsu_border,
         "yen": yen_border,
@@ -297,11 +307,11 @@ def analyze_particles(
             offset=float(local_offset),
         )
     elif method in threshold_functions:
-        low, high = float(processed[finite].min()), float(processed[finite].max())
+        low, high = float(scale[finite].min()), float(scale[finite].max())
         if is_flat(low, high):  # no particle
             threshold = low if dark else high
         else:
-            threshold = float(threshold_functions[method](processed[finite]))
+            threshold = float(threshold_functions[method](scale[finite]))
     else:
         raise ValueError(f"Unsupported threshold method: {threshold_method}")
 
@@ -310,6 +320,7 @@ def analyze_particles(
     else:  # these lie between grey levels, or at the one of a flat image or area
         mask = processed < threshold if dark else processed > threshold
     mask &= finite
+    ground = finite & ~mask
     if int(opening_radius) > 0:
         mask = opened(mask, int(opening_radius))
     if int(closing_radius) > 0:
@@ -444,6 +455,8 @@ def analyze_particles(
         "watershed_compactness": float(watershed_compactness),
         "pixel_size": {"x": dx, "y": dy},
         "particle_count": len(measurements),
+        **_contrast_to_noise(without - threshold, labels, ground, dark=dark),
+        **({"stray_pixels": strays} if strays and by_histogram else {}),
     }
     return ParticleAnalysisResult(
         labels=np.asarray(labels, dtype=np.int32),
@@ -451,6 +464,39 @@ def analyze_particles(
         threshold=threshold,
         measurements=measurements,
         parameters=parameters,
+    )
+
+
+def _contrast_to_noise(above: np.ndarray, labels: np.ndarray, ground: np.ndarray, *, dark: bool) -> dict[str, float]:
+    """``contrast_to_noise``, how far a particle stands out (the median of
+    all): its mean ``above`` the threshold, less that of the pixels on the
+    other side of it (``ground``), over their standard deviation. (Above the
+    threshold, as a local one follows uneven light.) {} where there is
+    nothing to compare."""
+    count = int(labels.max(initial=0))
+    if not count or not ground.any():
+        return {}
+    around = above[ground]
+    means = ndi.mean(above, labels, np.arange(1, count + 1))
+    spread = float(around.std())
+    away = float(np.median(means) - around.mean()) * (-1.0 if dark else 1.0)
+    return {"contrast_to_noise": away / spread} if spread > 0.0 else {}
+
+
+# Pieces of plain noise stand out by 2.0 to 2.5, particles that are there by 4.7
+# and more, also when they cover a third of the image.
+CLEAR_CONTRAST_TO_NOISE = 3.5
+
+
+def doubtful_particles(parameters: dict) -> str:
+    """What the status line and the record say when the particles may be none:
+    every threshold cuts noise into hundreds of pieces. "" else."""
+    contrast = float(parameters.get("contrast_to_noise", np.nan))
+    if not contrast < CLEAR_CONTRAST_TO_NOISE:
+        return ""
+    return (
+        f"The particles hardly stand out ({contrast:.1f} times the noise): they may be noise or uneven light. "
+        "Try a larger Gaussian sigma or the rolling ball."
     )
 
 
@@ -719,6 +765,7 @@ class ParticleAnalysisWindow(QMainWindow):
             image = self.result.processed_image
             if np.ndim(self.result.threshold) == 0:  # Local has a level a pixel
                 used = float(self.result.threshold)
+        image, _strays = without_strays(image)
         finite = image[np.isfinite(image)]
         if finite.size:
             low, high = float(finite.min()), float(finite.max())
@@ -816,8 +863,9 @@ class ParticleAnalysisWindow(QMainWindow):
         )
         self.status.setText(
             ("The dataset changed: its current data are used. " if changed else "")
-            + f"Detected {len(areas)} particle(s){area_text}. Click a particle "
-            "or table row to highlight it."
+            + f"Detected {len(areas)} particle(s){area_text}"
+            f"{strays_note(self.result.parameters.get('stray_pixels', 0))}. "
+            + (doubtful_particles(self.result.parameters) or "Click a particle or table row to highlight it.")
         )
 
     def _update_images(self) -> None:
@@ -977,6 +1025,7 @@ class ParticleAnalysisWindow(QMainWindow):
         metadata = {
             "source_layer": int(self.current_layer),
             "parameters": self.result.parameters,
+            **({"note": note} if (note := doubtful_particles(self.result.parameters)) else {}),
             "measurements": self.result.measurements,
             "axis_units": {
                 "x": self.stack.axis_units("x"),

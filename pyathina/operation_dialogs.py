@@ -43,7 +43,10 @@ from pyathina.ui_features import ExactDoubleSpinBox, FormNoteLabel
 from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
+    fixes_a_wave,
     parse_angle_list,
+    uneven_directions,
+    widest_gap,
 )
 from pyathina.xmld_angle import (
     FIT_FUNCTIONS,
@@ -437,6 +440,17 @@ class ResamplingDialog(QDialog):
             set_label_role(self.lbl_angles, "hint")
             form.addRow(self.lbl_angles)
         layout.addLayout(form)
+        self.lbl_points = QLabel(
+            "Takes interpolated single points; Binning\n"
+            "averages all pixels and lowers the noise."
+        )
+        set_label_role(self.lbl_points, "hint")
+        layout.addWidget(self.lbl_points)
+        self._sizes = sizes
+        self._averages = interpolation_for(stack) != "nearest"  # there are means
+        for spin in self._spins.values():
+            spin.valueChanged.connect(self._update_points_note)
+        self._update_points_note()
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -445,6 +459,12 @@ class ResamplingDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _update_points_note(self, *_args) -> None:
+        self.lbl_points.setVisible(
+            self._averages
+            and any(2 * spin.value() < self._sizes[axis] for axis, spin in self._spins.items())
+        )
 
     def target_shape(self) -> tuple[int, int, int]:
         return tuple(
@@ -593,7 +613,13 @@ class FlattenBackgroundDialog(QDialog):
         self.cmb_scope.addItem("Current displayed layer only", False)
         if stack.n_images == 1:
             self.cmb_scope.setEnabled(False)
+        self.lbl_kept = QLabel()
+        set_label_role(self.lbl_kept, "hint")
+        for changed in (self.spin_size.valueChanged, self.spin_passes.valueChanged, self.cmb_method.currentIndexChanged):
+            changed.connect(self._say_what_is_kept)
+        self._say_what_is_kept()
         form.addRow("Array size (odd)", self.spin_size)
+        form.addRow("", self.lbl_kept)
         form.addRow("Number of passes", self.spin_passes)
         form.addRow("Method", self.cmb_method)
         form.addRow("Background", kind_row)
@@ -608,6 +634,18 @@ class FlattenBackgroundDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _say_what_is_kept(self, *_args) -> None:
+        """A spot a quarter of the array wide keeps nine tenths of its
+        contrast, one as wide as the array four tenths, and less where others
+        are near. (More passes smooth as a larger array does.) A median
+        leaves out a spot that fills less than half of the array."""
+        median = self.flattening_method() == "median"
+        kept = max(1, round(self.array_size() / 2 if median else self.array_size() * self.pass_count() ** 0.5 / 4))
+        self.lbl_kept.setText(
+            f"Keeps {'spots' if median else 'details'} up to about {kept} px across. Larger ones,\n"
+            "domains too, are taken away with the background."
+        )
 
     def array_size(self) -> int:
         return int(self.spin_size.value())
@@ -1369,8 +1407,14 @@ class XMLDFitDialog(QDialog):
         shown = [f"{value:.6g}" for value in angles]
         if len(shown) > 12:
             shown = shown[:6] + ["…"] + shown[-3:]
-        self.label_fit_angles.setText(f"{', '.join(shown)}° ({len(angles)} angles)")
-        set_label_role(self.label_fit_angles, "hint")
+        text, given = f"{', '.join(shown)}° ({len(angles)} angles)", np.deg2rad(angles)
+        # Beside three angles or more, all different: else the fit refuses.
+        uneven = bool(fixes_a_wave(given)[0]) and uneven_directions(given) > 1.5
+        self.label_fit_angles.setToolTip(text)
+        if uneven:  # one line, as below: on the Mac a second one is cut off
+            text = f"{len(angles)} angles, a gap of {widest_gap(given):.0f}°: noise prefers some directions."
+        self.label_fit_angles.setText(text)
+        set_label_role(self.label_fit_angles, "warning" if uneven else "hint")
 
     def accept(self) -> None:
         try:

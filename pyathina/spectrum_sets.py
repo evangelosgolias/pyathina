@@ -23,7 +23,9 @@ import numpy as np
 
 from pyathina import peak_fit as pf
 from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, stored_analysis_metadata
+from pyathina.console_lines import calculates_nothing, operation_key
 from pyathina.experiment import ROOT_FOLDER_ID, Experiment, ExperimentItem
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 
 # The geometry types of an area (a Z profile's region; not a line).
 AREA_TYPES = frozenset(
@@ -101,6 +103,41 @@ def profile_operation(item: ExperimentItem) -> dict | None:
     else:
         operation = item.profile.attrs.get(PROFILE_OPERATION_METADATA_KEY)
     return operation if isinstance(operation, dict) else None
+
+
+def _console_steps(item: ExperimentItem) -> list[dict]:
+    records = item.profile.attrs.get(IMAGE_OPERATIONS_METADATA_KEY)
+    records = records if isinstance(records, (list, tuple)) else [records]
+    return [record for record in records if isinstance(record, dict) and operation_key(record) == "console"]
+
+
+def quantity_known(item: ExperimentItem) -> bool:
+    """Whether a curve still is what its data say. The difference or the ratio
+    of two spectra (an expression, a line in the console) has the name and the
+    unit of the first one, and nobody knows what it is."""
+    if item.profile is None:
+        return False
+    steps, operation = _console_steps(item), profile_operation(item)
+    if operation is not None:
+        before = operation.get("console_steps_before")
+        steps = steps[before if isinstance(before, int) else 0 :]
+    if not all(map(calculates_nothing, steps)):
+        return False
+    if operation is None:
+        return True
+    name = operation.get("operation")
+    # (The sum rules give their curves names of their own.)
+    return name == "xmcd_sum_rules" or name != "expression" and operation.get("quantity_known") is not False
+
+
+def with_quantity(operation: dict, source: ExperimentItem) -> dict:
+    """The record of a 1D operation on ``source``, with what
+    :func:`quantity_known` has to know of that one: the result keeps only its
+    last operation."""
+    known, steps = quantity_known(source), len(_console_steps(source))
+    return {
+        **operation, **({} if known else {"quantity_known": False}), **({"console_steps_before": steps} if steps else {}),
+    }
 
 
 def is_result_curve(item: ExperimentItem) -> bool:

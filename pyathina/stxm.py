@@ -141,6 +141,25 @@ def optical_density(intensity, i0) -> tuple[np.ndarray, int]:
     return od, bad
 
 
+def layers_of_few_counts(intensity, i0) -> int:
+    """The number of layers on which more than a twentieth of the pixels
+    hold fewer than 25: photon counts so low that their mean OD is too high
+    by 1/(2N), 0.02 and more. Pixels at 0 have no OD (a masked border, or
+    corners cut off). Not those of a stack divided by its I₀ already (an I₀
+    below 5 is no count)."""
+    data = np.asarray(intensity)
+    data = data[None] if data.ndim == 2 else data
+    reference = broadcast_i0(i0, data.shape)
+    layers = 0
+    for layer, level in zip(data, reference):
+        known = np.isfinite(layer)
+        few = np.count_nonzero((layer > 0) & (layer < 25))
+        if few > 0.05 * np.count_nonzero(known):
+            level = level[np.isfinite(level)]
+            layers += bool(level.size and np.median(level) >= 5)
+    return layers
+
+
 def i0_from_mask(intensity, mask) -> np.ndarray:
     """I₀ from an empty area: the mean of the pixels in ``mask``, layer by
     layer."""

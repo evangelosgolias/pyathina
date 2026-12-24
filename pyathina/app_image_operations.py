@@ -14,7 +14,6 @@ from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 from pyathina.analysis import (
     line_roi_metadata,
     rectangular_roi_metadata,
-    source_metadata,
     stored_analysis_metadata,
 )
 from pyathina.cursors import wait_cursor
@@ -34,9 +33,12 @@ from pyathina.image_operations import (
     bin_stack,
     centre_stack_histograms,
     circular_mean_record,
+    dark_flat_note,
+    dark_surround,
     detect_image_edges,
     fft_magnitude_stack,
     fov_rotation_from_metadata,
+    histogram_has_two_peaks,
     interpolation_for,
     nearest_pixels_note,
     keep_every_layer_marks,
@@ -57,7 +59,8 @@ from pyathina.image_operations import (
     rotate_image_from_metadata,
     threshold_image_stack,
 )
-from pyathina.models import ImageStack, ev_in, is_uneven, runs_one_way, scanned_oppositely
+from pyathina.models import ImageStack, ev_in, is_uneven, runs_one_way, scanned_oppositely, strays_note
+from pyathina.operands import operand_metadata
 from pyathina.operation_dialogs import (
     BackgroundRemovalDialog,
     BinningDialog,
@@ -72,6 +75,16 @@ from pyathina.region_operations import partition_stack, region_pixels
 from pyathina.repeat_processing import history
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import match_i0_spectrum
+
+
+def _two_peaks_note(two_peaks: list[bool]) -> str:
+    """After Centre histogram: an image of two kinds of domains has the larger
+    one at zero now, and the other at twice its value."""
+    count = sum(two_peaks)
+    if not count:
+        return ""
+    which = "it has" if len(two_peaks) == 1 else f"{count} of them have"
+    return f" ({which} two peaks, and the higher one is at zero now)"
 
 
 class ImageOperationsMixin:
@@ -831,7 +844,7 @@ class ImageOperationsMixin:
             "normalise_by_image",
             function_name="normalize_stack_by_image",
             reference={
-                **source_metadata(
+                **operand_metadata(
                     reference,
                     data_browser_path=self.experiment.item_path(
                         reference.item_id
@@ -848,7 +861,7 @@ class ImageOperationsMixin:
             select_id=reference.item_id,
         )
         self.statusBar().showMessage(
-            f"Normalised {item.name} by {reference.name} as {saved.name}."
+            f"Normalised {item.name} by {reference.name} as {saved.name}{dark_flat_note(reference.stack, reference.name)}."
         )
 
     @staticmethod
@@ -922,9 +935,7 @@ class ImageOperationsMixin:
             QMessageBox.warning(self, "Cannot normalise by line", str(exc))
             return
         reference_metadata = {
-            "item_id": reference.item_id,
-            "name": reference.name,
-            "data_browser_path": self.experiment.item_path(reference.item_id),
+            **operand_metadata(reference, data_browser_path=self.experiment.item_path(reference.item_id)),
             "kind": reference.kind,
             "points": int(np.asarray(values).size),
         }
@@ -1005,7 +1016,7 @@ class ImageOperationsMixin:
             "normalise_by_stack",
             function_name="normalize_stack_by_stack",
             reference={
-                **source_metadata(
+                **operand_metadata(
                     reference,
                     data_browser_path=self.experiment.item_path(
                         reference.item_id
@@ -1052,6 +1063,7 @@ class ImageOperationsMixin:
             # chunk's as a flat list.
             every = item.is_4d and item.all_chunks
             part_by_chunk: dict[int, tuple[list, list]] = {}
+            part_two_peaks: list[bool] = []
 
             def centre_part(stack: ImageStack) -> ImageStack:
                 result, layer_shifts, failed = centre_stack_histograms(stack)
@@ -1059,6 +1071,7 @@ class ImageOperationsMixin:
                 part_by_chunk[info.index if info is not None else 0] = (
                     list(layer_shifts), list(failed)
                 )
+                part_two_peaks.extend(map(histogram_has_two_peaks, stack.data))
                 order = sorted(part_by_chunk)
                 part_shifts[:] = (
                     [part_by_chunk[i][0] for i in order] if every else list(layer_shifts)
@@ -1080,10 +1093,13 @@ class ImageOperationsMixin:
                     "shifts": part_shifts,
                     "unfitted_layers": part_unfitted,
                 },
+                note=lambda: _two_peaks_note(part_two_peaks),
             )
             return
         # Per chunk index: every chunk of 4D data runs the shown one first.
         by_chunk: dict[int, tuple[list[float], list[int]]] = {}
+        two_peaks: list[bool] = []
+        signed: list[bool] = []  # as an XMC(L)D, not the brightness of an image
 
         def centre(stack: ImageStack) -> ImageStack:
             result, layer_shifts, failed = centre_stack_histograms(stack)
@@ -1091,6 +1107,8 @@ class ImageOperationsMixin:
             by_chunk[info.index if info is not None else 0] = (
                 layer_shifts, failed
             )
+            two_peaks.extend(map(histogram_has_two_peaks, stack.data))
+            signed.append(bool((stack.data < 0).any() and (stack.data > 0).any()))
             return result
 
         try:
@@ -1118,13 +1136,15 @@ class ImageOperationsMixin:
         if single and len(shifts[0]) == 1:
             message = (
                 f"Centred the histogram of {item.name}: subtracted "
-                f"{shifts[0][0]:.6g}."
+                f"{shifts[0][0]:.6g}, the most frequent value{_two_peaks_note(two_peaks)}."
             )
         else:
             message = (
                 f"Centred the histograms of {item.name} layer by layer "
-                "(shifts in the History)."
+                f"(shifts in the History){_two_peaks_note(two_peaks)}."
             )
+        if any(signed):
+            message += " That need not be zero XMC(L)D."
         if failed:
             message += (
                 f" The Gaussian fit failed for {failed} layer(s); those "
@@ -1232,6 +1252,8 @@ class ImageOperationsMixin:
             )
 
         layer = display.current_index  # read here: the chunks may run in a worker thread
+        # (A line that was drawn, or a rectangle, is where the user wants it.)
+        surround = "" if fit_roi_pixel is not None or line_points is not None else self._surround_note(item, display)
         empty = EmptyLayers(item.full_stack.n_chunks if item.all_chunks else 1)
 
         def run(stack: ImageStack) -> ImageStack:
@@ -1267,7 +1289,7 @@ class ImageOperationsMixin:
                 item, display, run, title="Remove background", suffix="bgr",
                 kind="processed", record="remove_background",
                 details={"function_name": "remove_background", **details},
-                note=empty.note,
+                note=lambda: f"{empty.note()}{surround}",
             )
             return
         try:
@@ -1295,8 +1317,15 @@ class ImageOperationsMixin:
                 with signals_blocked(self.processing.chk_line_roi):
                     self.processing.chk_line_roi.setChecked(False)
         self.statusBar().showMessage(
-            f"Removed background from {item.name}{empty.note()}{self._backup_note(item)}."
+            f"Removed background from {item.name}{empty.note()}{surround}{self._backup_note(item)}."
         )
+
+    def _surround_note(self, item: ExperimentItem, display: StackDisplayWindow) -> str:
+        """For the status line of a background taken from the whole image."""
+        share = dark_surround(self._values_stack(item, display).data[display.current_index])
+        if share < 0.15:
+            return ""
+        return f"; the dark border ({100 * share:.0f} % of the image) bends it: leave that out if it is outside the field of view"
 
     def flatten_active_background(self) -> None:
         context = self._active_context(complex_ok=True)
@@ -1314,6 +1343,7 @@ class ImageOperationsMixin:
         apply_all = dialog.apply_all_layers()
 
         layer = display.current_index  # read here: the chunks may run in a worker thread
+        surround = self._surround_note(item, display)
 
         def run(stack: ImageStack) -> ImageStack:
             return remove_background_by_flattening(
@@ -1340,6 +1370,7 @@ class ImageOperationsMixin:
                     "apply_to": "all_layers" if apply_all else "current_layer",
                     "current_layer": int(layer),
                 },
+                note=lambda: surround,
             )
             return
         try:
@@ -1370,7 +1401,7 @@ class ImageOperationsMixin:
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
             f"Flattened background in {item.name}"
-            f"{' (divided by it)' if kind == 'multiplicative' else ''}{self._backup_note(item)}."
+            f"{' (divided by it)' if kind == 'multiplicative' else ''}{surround}{self._backup_note(item)}."
         )
 
     def filter_active_image(self) -> None:
@@ -1469,11 +1500,13 @@ class ImageOperationsMixin:
 
         layer = display.current_index  # read here: the chunks may run in a worker thread
         empty = EmptyLayers(item.full_stack.n_chunks if item.all_chunks else 1)
+        strays: list[int] = []
 
         def run(stack: ImageStack) -> ImageStack:
             return empty.run(
                 threshold_image_stack,
                 stack,
+                strays=strays,
                 method=method,
                 threshold=threshold,
                 polarity=polarity,
@@ -1497,7 +1530,7 @@ class ImageOperationsMixin:
                     "apply_to": "all_layers" if apply_all else "current_layer",
                     "current_layer": int(layer),
                 },
-                note=empty.note,
+                note=lambda: f"{empty.note()}{strays_note(sum(strays))}",
             )
             return
         try:
@@ -1523,7 +1556,7 @@ class ImageOperationsMixin:
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(
-            f"Applied {method} threshold to {item.name}{empty.note()}{self._backup_note(item)}."
+            f"Applied {method} threshold to {item.name}{empty.note()}{strays_note(sum(strays))}{self._backup_note(item)}."
         )
 
     def detect_active_edges(self) -> None:
