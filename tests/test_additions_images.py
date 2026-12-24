@@ -352,8 +352,8 @@ class InteractiveTests(unittest.TestCase):
         square._tight_resize_timer.stop()
         square._apply_tight_display_resize()
         self.app.processEvents()
-        place = square.viewer.plot.vb.sceneBoundingRect()
-        self.assertAlmostEqual(place.width() / place.height(), 1.0, delta=0.036)
+        place = square.viewer.plot.vb.sceneBoundingRect()  # (a line of text more or less, by the fonts)
+        self.assertAlmostEqual(place.width() / place.height(), 1.0, delta=0.07)
 
     def test_an_image_calculation_has_none(self) -> None:
         window = self.window(InteractiveImageCalculationWindow)
