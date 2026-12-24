@@ -1,0 +1,1605 @@
+"""The scans of a data folder (pyathina.scans): which files are one, whether it
+is finished, looking again and again on a drive that may go, and the notes. The
+window is in test_scan_window."""
+
+from __future__ import annotations
+
+import builtins
+import csv
+import errno
+import io
+import ntpath
+import os
+import posixpath
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+
+from pyathina import scans
+from pyathina.experiment import Experiment
+from pyathina.models import ImageStack
+from pyathina.project_io import save_experiment_hdf5
+from pyathina.scans import (
+    COLUMNS,
+    NOTES_NAME,
+    Finder,
+    Going,
+    ImageFile,
+    LocalNotes,
+    Note,
+    Notes,
+    NotesTable,
+    Scan,
+    Unreachable,
+    imported_files,
+    is_finished,
+    key_of,
+    match,
+    merged,
+    note_on,
+    path_text,
+    scan_name,
+    scan_now,
+    scans_of,
+    size_text,
+    started_text,
+    state_text,
+    usual_gap,
+)
+from tests.cloud_drive import CloudDrive
+
+START = datetime(2026, 6, 12, 10, 15, 30)
+SESSION = "20260610"
+
+
+def scan_files(
+    folder: Path, scan_id: str, count: int, *, start: datetime = START, gap: float = 3.0, session: str = SESSION,
+    numbered: bool = False, first: int = 0, size: int = 100, suffix: str = ".dat", clock_off: float = 0.0,
+) -> list[Path]:
+    """Files ``first`` to ``count`` of a scan as the instrument names them, with
+    their times by the drive's clock, which may be ``clock_off`` seconds off."""
+    folder.mkdir(parents=True, exist_ok=True)
+    made = []
+    for number in range(first, count):
+        at = start + timedelta(seconds=gap * number)
+        name = (
+            f"{start:%Y%m%d_%H%M%S}-{session}-{scan_id}-{number:06d}{suffix}" if numbered
+            else f"{at:%Y%m%d_%H%M%S}-{session}-{scan_id}{suffix}"
+        )
+        path = folder / name
+        path.write_bytes(b"UKSOFT2001".ljust(size, b"\0"))
+        written = at.timestamp() + clock_off
+        os.utime(path, (written, written))
+        made.append(path)
+    return made
+
+
+class Clock:
+    """athina's own clock, as a test sets it."""
+
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FolderCase(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(os.path.realpath(folder.name)) / "data"
+        self.root.mkdir()
+        self.clock = Clock()
+        self.finder = Finder(str(self.root), clock=self.clock)
+
+    def look(self, later: float = 0.0, **options) -> dict[str, Scan]:
+        """What a look finds so many seconds later, by ScanID or path."""
+        self.clock.now += later
+        return {scan.scan_id or scan.path: scan for scan in self.finder.look(**options).scans}
+
+    def states(self, later: float = 0.0) -> dict[str, str]:
+        return {name: state_text(scan) for name, scan in self.look(later).items() if scan.is_scan}
+
+
+class NamesTests(unittest.TestCase):
+    def test_what_a_name_says(self) -> None:
+        self.assertEqual(scan_name("20260612_101530-20260610-0390.dat"), (START, SESSION, "0390", -1))
+        self.assertEqual(
+            scan_name("20260428_092010-20260428-0019-000032.dat"), (datetime(2026, 4, 28, 9, 20, 10), "20260428", "0019", 32)
+        )
+        for name in (
+            "overview FOV 50.dat", "20260612_101530-20260610-0390_1.dat", "20261321_101530-20260610-0390.dat",
+            "20260612_252846-20260610-0390.dat", "20260612_101530-20260019-0390.dat", "20260612_101530-20260610-.dat",
+            "x20260612_101530-20260610-0390.dat", "20260612_101530-20260610-0390-1-2.dat", "20260612_101530-20260610-0390",
+            "٢٠٢٦٠٦١٢_101530-20260610-0390.dat", "",
+        ):
+            self.assertIsNone(scan_name(name), name)
+
+    def test_the_order_is_that_of_time(self) -> None:
+        """The time in the names, then the running number, then the name."""
+
+        def order(*names) -> list[str]:
+            files = [ImageFile(name, 1, 0.0, scan_name(name)) for name in names]
+            [scan] = scans_of("/f", "", files)
+            return [file.name for file in scan.files]
+
+        late, early = "20260613_000101-20260610-0390.dat", "20260612_235959-20260610-0390.dat"
+        self.assertEqual(order(late, early), [early, late])  # past midnight
+        numbered = [f"20260428_092010-20260428-0019-{number}.dat" for number in ("000009", "000010", "1000000", "999999")]
+        self.assertEqual(order(*reversed(numbered)), [numbered[0], numbered[1], numbered[3], numbered[2]])
+
+    def test_one_scan_is_of_one_kind_of_file(self) -> None:
+        """A picture beside each image is none of the scan: it came in twice."""
+        names = [f"20260612_10153{second}-20260610-0390{suffix}" for second in range(3) for suffix in (".dat", ".png", ".tif")]
+        [scan] = scans_of("/f", "run", [ImageFile(name, 5, 0.0, scan_name(name)) for name in names])
+        self.assertEqual((len(scan.files), scan.left_out, scan.size), (3, 6, 15))
+        self.assertTrue(all(file.name.endswith(".dat") for file in scan.files))
+        names = [name for name in names if not name.endswith(".dat")]
+        [scan] = scans_of("/f", "run", [ImageFile(name, 5, 0.0, scan_name(name)) for name in names])
+        self.assertTrue(all(file.name.endswith(".tif") for file in scan.files))
+
+    def test_how_the_list_writes_it(self) -> None:
+        self.assertEqual(started_text(START, 2026), "12 Jun 10:15")
+        self.assertEqual(started_text(START, 2027), "12 Jun 2026 10:15")
+        self.assertEqual([size_text(size) for size in (57 * 8391010, 126 * 8391010, 8391010, 0)], ["478 MB", "1.06 GB", "8.4 MB", "0 B"])
+        file = ImageFile("20260612_101530-20260610-0390.dat", 1, 0.0, scan_name("20260612_101530-20260610-0390.dat"))
+        for finished, imported, said in (
+            (None, 0, "running?"), (False, 0, "running"), (True, 0, "finished"), (True, 3, "finished, imported"), (False, 3, "running, imported"),
+        ):
+            scan = Scan("/f", ".", (file,), SESSION, "0390", finished=finished)
+            self.assertEqual(state_text(scan, imported), said)
+        self.assertEqual(path_text(scan), "(this folder)")
+        single = Scan("/f", "a/b.dat", (ImageFile("b.dat", 1, 0.0),))
+        self.assertEqual((state_text(single), state_text(single, 1), path_text(single)), ("", "imported", "a/b.dat"))
+
+
+class FindingTests(FolderCase):
+    def test_scans_and_single_images_at_any_depth(self) -> None:
+        scan_files(self.root / "#0 XAS LH" / "raw", "0390", 4)
+        scan_files(self.root / "#0 XAS LH" / "raw", "0391", 3, start=START + timedelta(minutes=5))  # two in one folder
+        scan_files(self.root / "a" / "b" / "c" / "d", "0390", 2, session="20260611")  # another session, the same ScanID
+        scan_files(self.root, "0001", 2, session="20260428", numbered=True)
+        for name in ("overview FOV 50.dat", "sample.tif", "two.TIFF", "h.h5", "array.npy"):
+            (self.root / name).write_bytes(b"UKSOFT2001 and so on")
+        found = self.finder.look()
+        self.assertEqual(
+            sorted((scan.session, scan.scan_id, scan.path, len(scan.files)) for scan in found.scans),
+            [
+                ("", "", "array.npy", 1), ("", "", "h.h5", 1), ("", "", "overview FOV 50.dat", 1), ("", "", "sample.tif", 1),
+                ("", "", "two.TIFF", 1), ("20260428", "0001", ".", 2), (SESSION, "0390", "#0 XAS LH/raw", 4),
+                (SESSION, "0391", "#0 XAS LH/raw", 3), ("20260611", "0390", "a/b/c/d", 2),
+            ],
+        )
+        self.assertEqual((found.folders, found.unreadable), (7, []))
+        scan = next(scan for scan in found.scans if scan.scan_id == "0391")
+        self.assertEqual((scan.started, scan.size), (START + timedelta(minutes=5), 300))
+        self.assertTrue(all(Path(path).is_file() for path in scan.paths))
+
+    def test_what_is_no_image_is_not_listed(self) -> None:
+        for name in (
+            "log.txt", "spectrum.csv", "scan.dat.part", "scan.dat.crdownload", "Unconfirmed 1.crdownload", ".hidden.dat",
+            "._scan.dat", "~$scan.dat", "movie.avi", "map_a.xim", "igor.pxp", NOTES_NAME, "no suffix",
+        ):
+            (self.root / name).write_bytes(b"UKSOFT2001")
+        (self.root / "nothing in it.dat").write_bytes(b"")
+        (self.root / "columns.dat").write_text("x y\n1 2\n")  # text
+        (self.root / "not stxm.hdr").write_text("something else")
+        experiment = Experiment()
+        experiment.add_stack(ImageStack(np.ones((1, 4, 4)), name="w1"))
+        save_experiment_hdf5(experiment, self.root / "my experiment.h5")
+        for folder in (".Trashes", "@eaDir", "#recycle", "$RECYCLE.BIN", "scan.dat.download"):
+            scan_files(self.root / folder, "0390", 2)
+        (self.root / "ptycho.hdf5").write_bytes(b"x")
+        (self.root / "ptycho_eiger.hdf5").write_bytes(b"x")  # read with the one before
+        (self.root / "map.hdr").write_text("ScanDefinition = {}")
+        self.assertEqual(sorted(self.look()), ["map.hdr", "ptycho.hdf5"])
+
+    def test_links_that_lead_in_circles(self) -> None:
+        scan_files(self.root / "z", "0390", 2)
+        elsewhere = Path(tempfile.mkdtemp(dir=self.root.parent))
+        scan_files(elsewhere / "in", "0391", 2)
+        try:
+            os.symlink(self.root, self.root / "a round", target_is_directory=True)
+            os.symlink(self.root / "z", self.root / "a link to z", target_is_directory=True)
+            os.symlink(elsewhere, self.root / "elsewhere", target_is_directory=True)
+            os.symlink(elsewhere, elsewhere / "in" / "itself", target_is_directory=True)
+            os.symlink(self.root / "nowhere", self.root / "broken", target_is_directory=True)
+        except OSError:
+            self.skipTest("no links on this computer")
+        found = [(scan.scan_id, scan.path) for scan in self.finder.look().scans]
+        self.assertEqual(sorted(found), [("0390", "z"), ("0391", "elsewhere/in")])  # each once, in its own place
+
+    def test_what_a_cloud_drive_keeps_is_not_read(self) -> None:
+        (self.root / "text.dat").write_text("x y\n1 2\n")
+        drive = CloudDrive(self, self.root / "text.dat")
+        self.assertEqual(sorted(self.look()), ["text.dat"])
+        self.assertEqual(drive.read_early, [])
+        drive.online.clear()
+        self.assertEqual(sorted(self.look()), [])  # it is here, and is text
+
+    def test_only_what_may_have_changed_is_listed_again(self) -> None:
+        old = scan_files(self.root / "old", "0389", 3, start=START - timedelta(hours=1))
+        now = scan_files(self.root / "now", "0390", 3)
+        long_ago = scan_files(self.root / "long ago", "0200", 3, start=START - timedelta(days=9))[0]
+        os.utime(long_ago.parent, (long_ago.stat().st_mtime,) * 2)
+        listed: list[str] = []
+        real = os.scandir
+
+        def scandir(path):
+            listed.append(os.path.basename(path))
+            return real(path)
+
+        def folders(**options) -> list[str]:
+            listed.clear()
+            self.look(1.0, **options)
+            return sorted(listed)
+
+        with patch("os.scandir", scandir):
+            everything = ["data", "long ago", "now", "old"]
+            self.assertEqual(folders(), everything)
+            # Once more: a file can have come in the same moment as the last one.
+            self.assertEqual(folders(), ["data", "now", "old"])
+            self.assertEqual(folders(), ["data", "now"])  # a scan that may be running
+            self.assertEqual(folders(everything=True), everything)
+            self.assertEqual(folders(), ["data", "now"])
+            old[0].with_name("one more.dat").write_bytes(b"UKSOFT2001")
+            self.assertEqual(folders(), ["data", "now", "old"])
+            self.assertEqual(folders(), ["data", "now", "old"])
+            self.clock.now += 100
+            self.assertEqual(folders(), ["data", "now"])
+            self.assertEqual(folders(), ["data"])  # it is finished
+            seen = [folders() for _ in range(scans.EVERYTHING_EACH)]
+            self.assertEqual(seen.count(everything), 1)  # for drives that do not keep when a folder changed
+        self.assertEqual(len(now), 3)
+
+    def test_a_folder_that_cannot_be_read_keeps_what_was_known(self) -> None:
+        scan_files(self.root / "a" / "in it", "0390", 3)
+        scan_files(self.root / "b", "0391", 3, start=START + timedelta(minutes=5))
+        self.assertEqual(sorted(self.look()), ["0390", "0391"])
+        real, broken = os.scandir, {}
+
+        def scandir(path):
+            if os.path.basename(path) in broken:
+                raise broken[os.path.basename(path)]
+            return real(path)
+
+        with patch("os.scandir", scandir):
+            broken["a"] = OSError(errno.EIO, "Input/output error")
+            look = self.finder.look()
+            self.assertEqual((sorted(scan.scan_id for scan in look.scans), look.unreadable), (["0390", "0391"], ["a"]))
+            broken["a"] = FileNotFoundError(errno.ENOENT, "gone")  # deleted just now, or the drive goes
+            look = self.finder.look()
+            self.assertEqual((len(look.scans), look.unreadable), (2, []))
+            for error, said in (
+                (OSError(errno.EIO, "Input/output error"), "The folder cannot be read: Input/output error."),
+                (FileNotFoundError(errno.ENOENT, "gone"), "The folder is not there now."),
+                (PermissionError(errno.EACCES, "no"), "The folder cannot be read: no permission."),
+            ):
+                broken["data"] = error
+                with self.assertRaises(Unreachable) as caught:
+                    self.finder.look()
+                self.assertEqual(str(caught.exception), said)
+            broken.clear()
+            self.assertEqual(sorted(self.look()), ["0390", "0391"])
+        for path in sorted((self.root / "a").rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        (self.root / "a").rmdir()
+        self.assertEqual(sorted(self.look()), ["0391"])  # it is really gone
+
+    def test_a_drive_that_leaves_an_empty_folder_behind(self) -> None:
+        scan_files(self.root / "a", "0390", 3)
+        self.look()
+        real = os.stat
+
+        def of_another_drive(path, *args, **options):
+            info = real(path, *args, **options)
+            if str(path) == str(self.root):
+                return SimpleNamespace(st_dev=info.st_dev + 1, st_ino=info.st_ino, st_mtime_ns=info.st_mtime_ns)
+            return info
+
+        empty = tempfile.mkdtemp(dir=self.root.parent)
+        with patch("os.stat", of_another_drive), patch("os.scandir", lambda _path, real=os.scandir: real(empty)):
+            with self.assertRaisesRegex(Unreachable, "is its drive connected"):
+                self.finder.look()
+        self.assertEqual(list(self.look()), ["0390"])
+
+    def test_a_look_stops_when_it_is_told_to(self) -> None:
+        scan_files(self.root / "a", "0390", 5)
+        going = Going()
+        going.stopped = True
+        self.assertIsNone(self.finder.look(going=going))
+        self.assertEqual(list(self.look()), ["0390"])
+
+    def test_the_first_look_tells_what_it_has_so_far(self) -> None:
+        for number in range(5):
+            scan_files(self.root / f"run {number}", f"039{number}", 2, start=START + timedelta(minutes=number))
+        parts, real = [], os.scandir
+
+        def slowly(path):
+            self.clock.now += 0.6
+            return real(path)
+
+        with patch("os.scandir", slowly):
+            look = self.finder.look(part=lambda part: parts.append(len(part.scans)))
+        self.assertEqual(parts, sorted(parts))
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(len(look.scans), 5)
+        parts.clear()
+        with patch("os.scandir", slowly):
+            self.finder.look(everything=True, part=lambda part: parts.append(part))
+        self.assertEqual(parts, [])  # the list is there
+
+    def test_the_files_that_are_there_now(self) -> None:
+        scan_files(self.root / "a", "0390", 3)
+        scan_files(self.root / "a", "0391", 3, start=START + timedelta(minutes=5))
+        scan = self.look()["0390"]
+        scan_files(self.root / "a", "0390", 5, first=3)
+        now = scan_now(scan)
+        self.assertEqual((len(now.files), now.path, now.scan_id), (5, "a", "0390"))
+        for path in (self.root / "a").iterdir():
+            path.unlink()
+        with self.assertRaisesRegex(Unreachable, "Its files are no longer there"):
+            scan_now(scan)
+
+    def test_a_scan_that_has_grown_since_is_running(self) -> None:
+        scan_files(self.root, "0390", 5)
+        self.look()
+        self.assertTrue((scan := self.look(20)["0390"]).finished)
+        self.assertTrue(scan_now(scan).finished)
+        scan_files(self.root, "0390", 7, first=5)
+        self.assertEqual((len(scan_now(scan).files), scan_now(scan).finished), (7, False))
+
+    def test_what_has_the_name_of_a_scan_and_is_no_image(self) -> None:
+        """An experiment saved beside the raw files, a table of the energies."""
+        experiment = Experiment()
+        experiment.add_stack(ImageStack(np.ones((3, 8, 8)), name="result"))
+        for suffix in (".h5", ".dat", ".tif"):
+            with self.subTest(suffix):
+                folder = self.root / suffix[1:]
+                files = scan_files(folder, "0390", 3, suffix=suffix)
+                if suffix == ".h5":
+                    for number, path in enumerate(files):
+                        path.write_bytes(b"\x89HDF\r\n" + b"\0" * number)  # packed: of different sizes
+                self.finder = Finder(str(folder), clock=self.clock)
+                self.assertEqual(self.states(), {"0390": "running?"})
+                other = folder / f"20260612_101530-{SESSION}-0390-000000{'.h5' if suffix == '.h5' else '.dat'}"
+                if suffix == ".h5":
+                    save_experiment_hdf5(experiment, other)
+                else:
+                    other.write_text("energy I0\n700 1.0\n")
+                scan = self.look(1)["0390"]
+                self.assertEqual(([file.name for file in scan.files], state_text(scan)), ([path.name for path in files], "running?"))
+                self.assertEqual(scan_now(scan).files, scan.files)
+                # Where there was no time to look inside it is seen at the next look.
+                self.finder = Finder(str(folder), clock=self.clock)
+                with patch("pyathina.scans.LOOK_INSIDE_S", -1.0):
+                    self.look()
+                scan = self.look(1)["0390"]
+                self.assertEqual((len(scan.files), state_text(scan)), (3, "running?"))
+
+    def test_a_damaged_image_is_told(self) -> None:
+        """Cut short and filled with zeros it is none; but it was one, and all
+        after it move up. Only of the same kind: beside a TIFF series a table is
+        a table."""
+        files = scan_files(self.root / "a", "0390", 6, numbered=True)
+        written = files[3].stat().st_mtime
+        files[3].write_bytes(bytes(40))
+        os.utime(files[3], (written, written))
+        scan_files(self.root / "b", "0391", 3, suffix=".tif")
+        (self.root / "b" / f"20260612_101530-{SESSION}-0391-000001.dat").write_text("energy I0\n700 1.0\n")
+        for found in (self.look(), self.look()):
+            for scan in (found["0390"], scan_now(found["0390"])):
+                self.assertEqual([file.said.number for file in scan.files], [0, 1, 2, 4, 5])
+                self.assertEqual([file.name for file in scan.no_image], [files[3].name])
+                self.assertEqual(scan.missing, [])  # it is there
+            for scan in (found["0391"], scan_now(found["0391"])):
+                self.assertEqual((len(scan.files), scan.no_image), (3, ()))
+
+    def test_a_drive_that_fails_while_a_file_is_looked_into(self) -> None:
+        """No answer is no answer: it is asked again."""
+        (self.root / "map.hdr").write_text("ScanDefinition = {}")
+        (self.root / "columns.dat").write_text("x y\n1 2\n")
+        real = open
+
+        def fails(path, *args, **options):
+            if str(path).startswith(str(self.root)):
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, *args, **options)
+
+        with patch("builtins.open", fails), patch("io.open", fails):
+            self.assertEqual(sorted(self.look()), ["columns.dat", "map.hdr"])
+        self.assertEqual(sorted(self.look()), ["map.hdr"])
+        self.assertEqual(sorted(self.look(everything=True)), ["map.hdr"])
+
+    def test_empty_files_and_numbers_that_are_missing(self) -> None:
+        files = scan_files(self.root, "0390", 7, numbered=True)
+        files[2].write_bytes(b"")
+        files[6].write_bytes(b"")
+        files[4].unlink()
+        for scan in (self.look()["0390"], scan_now(self.look()["0390"])):
+            self.assertEqual([file.said.number for file in scan.files], [0, 1, 3, 5])
+            self.assertEqual(([file.said.number for file in scan.empty], scan.missing), ([2, 6], [4]))
+        self.look()
+        files[6].write_bytes(b"UKSOFT2001".ljust(100, b"\0"))  # filled at last
+        os.utime(self.root, (1e9, 1e9))
+        self.assertEqual(len(self.look()["0390"].files), 5)
+        for path in files:
+            path.unlink(missing_ok=True)
+        scan_files(self.root, "0391", 9, numbered=True, first=8)[0].write_bytes(b"")
+        self.assertEqual(self.look(), {})
+        with self.assertRaisesRegex(Unreachable, "are no longer there"):
+            scan_now(scan)
+        self.assertEqual(scans_of("/f", "", [
+            ImageFile(name, 1, 0.0, scan_name(name)) for name in (f"20260612_101530-{SESSION}-0390-{10 * k}.dat" for k in range(9))
+        ])[0].missing, [])  # they do not count one by one
+
+    def test_a_single_image_that_changes_in_its_place(self) -> None:
+        """Written over, or with more images in it: the folder does not tell."""
+        (self.root / "a").mkdir()
+        for number in range(30):
+            path = self.root / "a" / f"image {number}.tif"
+            path.write_bytes(b"x")
+            os.utime(path, (1e9 + number, 1e9 + number))
+        for _ in range(3):
+            self.look(30)
+        old, new = self.root / "a" / "image 0.tif", self.root / "a" / "image 29.tif"
+        for path in (old, new):
+            path.write_bytes(b"more")
+            os.utime(path, (2e9, 2e9))
+        found = self.look(30)
+        self.assertEqual([found[f"a/image {number}.tif"].size for number in (0, 29)], [1, 4])  # the newest are asked
+        self.finder.watched = (str(old),)  # and those that are chosen
+        self.assertEqual(self.look(30)["a/image 0.tif"].size, 4)
+
+    def test_the_night_summer_time_ends(self) -> None:
+        """The names have the hour from two to three twice. (In whatever time zone
+        athina runs: the beamline may be in another one.)"""
+        ends = datetime(2026, 10, 25, 3)
+        for clock_off in (-7200.0, 0.0, 55.0, 36000.0):
+
+            def order(count: int, begun: float, gap: float, written=lambda real, _number: real) -> list[int]:
+                files = {}
+                for number in range(count):
+                    real = begun + gap * number  # from the moment the clocks go back
+                    name = f"{ends + timedelta(seconds=real - (3600 if real >= 0 else 0)):%Y%m%d_%H%M%S}-20261024-0012.dat"
+                    files[name] = number, ImageFile(name, 1, 1.8e9 + clock_off + written(real, number), scan_name(name))
+                self.assertEqual(len(files), count)
+                [scan] = scans_of("/f", "", [files[name][1] for name in sorted(files)])
+                return [files[file.name][0] for file in scan.files]
+
+            for count, begun, gap in ((9, -1800, 700), (300, -500, 3), (2, -30, 40), (20, 60, 100)):
+                self.assertEqual(order(count, begun, gap), list(range(count)))
+            by_name = [3, 4, 5, 0, 6, 1, 7, 2, 8]
+            self.assertEqual(order(9, -1800, 700, lambda _real, number: 5.0 * (number % 4)), by_name)  # copied: they tell nothing
+
+    def test_files_that_were_copied_an_hour_apart(self) -> None:
+        """Two images an hour apart whose files got their times the other way
+        round look like the end of summer time. Only then can it be that."""
+
+        def order(*names: str, written: tuple[float, ...]) -> list[str]:
+            files = [ImageFile(name, 1, 1.8e9 + at, scan_name(name)) for name, at in zip(names, written)]
+            return [file.name for file in scans_of("/f", "", files)[0].files]
+
+        for day in ("20260612", "20261025"):  # and the day of that night
+            one, two, three = (f"{day}_{clock}-{SESSION}-0390.dat" for clock in ("130000", "135930", "140000"))
+            self.assertEqual(order(one, three, written=(3, 0)), [one, three])
+            self.assertEqual(order(one, two, written=(3, 0)), [one, two])
+        one, two = (f"20261025_{clock}-{SESSION}-0390.dat" for clock in ("013000", "023000"))
+        self.assertEqual(order(one, two, written=(3, 0)), [one, two])  # not in one hour of the clock
+        numbered = [f"20261025_021500-{SESSION}-0390-{number:06d}.dat" for number in range(4)]  # one saved again later
+        self.assertEqual(order(*numbered, written=(0, 3600, 6, 9)), numbered)
+
+    def test_which_files_are_in_the_experiment(self) -> None:
+        files = scan_files(self.root / "a", "0390", 3)
+        scan_files(self.root / "b", "0390", 3)  # a copy: other files of the same names
+        found = self.finder.look().scans
+        self.assertEqual(imported_files(found, []), {})
+        real = {Path(os.path.realpath(path)) for path in files[:2]}
+        self.assertEqual(imported_files(found, real), {("a", 20260610, 390): 2})
+
+
+class FinishedTests(FolderCase):
+    """By athina's own clock from look to look, and by the times of the files
+    only among each other."""
+
+    def test_a_scan_that_runs_and_ends(self) -> None:
+        folder = self.root / "a"
+        scan_files(folder, "0390", 5)
+        self.assertEqual(self.states(), {"0390": "running?"})  # one look, and nothing to tell it by
+        self.assertEqual(self.states(10), {"0390": "running?"})
+        scan_files(folder, "0390", 6, first=5)
+        self.assertEqual(self.states(4), {"0390": "running"})
+        self.assertEqual(self.states(14), {"0390": "running"})  # five times 3 s are not over
+        self.assertEqual(self.states(1.5), {"0390": "finished"})
+        self.assertEqual(self.states(1), {"0390": "finished"})
+        scan_files(folder, "0390", 7, first=6)  # it had only paused
+        self.assertEqual(self.states(1), {"0390": "running"})
+        self.assertEqual(self.states(16), {"0390": "finished"})
+
+    def test_two_looks_are_enough_for_an_old_one(self) -> None:
+        scan_files(self.root / "a", "0390", 5)
+        self.states()
+        self.assertEqual(self.states(16), {"0390": "finished"})
+
+    def test_the_time_is_that_between_two_looks(self) -> None:
+        """Not what one of them takes, on a slow drive."""
+        scan_files(self.root / "a", "0390", 5)
+        real = os.scandir
+
+        def slowly(path):
+            self.clock.now += 40
+            return real(path)
+
+        with patch("os.scandir", slowly):
+            self.assertEqual(self.states(), {"0390": "running?"})
+            self.assertEqual(self.states(5), {"0390": "finished"})  # 40 s for the folder above it, and 5
+        self.finder = Finder(str(self.root / "a"), clock=self.clock)
+        with patch("os.scandir", slowly):
+            self.assertEqual(self.states(), {"0390": "running?"})
+            self.assertEqual(self.states(5), {"0390": "running?"})  # quiet for 5 s, as far as anyone knows
+
+    def test_a_newer_scan_of_the_session_ends_it(self) -> None:
+        scan_files(self.root / "a", "0390", 5)
+        scan_files(self.root / "b", "0391", 1, start=START + timedelta(seconds=13))
+        self.assertEqual(self.states(), {"0390": "finished", "0391": "running?"})
+
+    def test_the_counter_or_the_clock_was_set_back(self) -> None:
+        """A higher ScanID that began before says nothing, nor a lower one that
+        began later."""
+        start = START + timedelta(seconds=14)
+        scan_files(self.root / "a", "0391", 5)
+        scan_files(self.root / "b", "0001", 2, start=start)
+        self.assertEqual(self.states(), {"0391": "running?", "0001": "running?"})
+        scan_files(self.root / "c", "0002", 1, start=start + timedelta(seconds=4))
+        self.assertEqual(self.states(1), {"0391": "running?", "0001": "finished", "0002": "running?"})
+
+    def test_another_session_has_scans_of_the_same_numbers(self) -> None:
+        scan_files(self.root / "a", "0390", 5)
+        scan_files(self.root / "b", "0400", 5, session="20260611", start=START + timedelta(seconds=2))
+        self.assertEqual(self.states(), {"0390": "running?", "0400": "running?"})
+
+    def test_files_that_are_much_younger_tell_it_at_the_first_look(self) -> None:
+        scan_files(self.root / "a", "0019", 5, session="20260428", start=datetime(2026, 4, 28, 9, 20, 10))
+        scan_files(self.root / "b", "0390", 5)
+        self.assertEqual(self.states(), {"0019": "finished", "0390": "running?"})
+
+    def test_the_clocks_of_two_computers_that_write_there(self) -> None:
+        """One is minutes ahead: the scan of the other has just grown, and runs."""
+        scan_files(self.root / "a", "0390", 5)
+        scan_files(self.root / "b", "0007", 1, session="20260611", clock_off=300)
+        self.assertEqual(self.states()["0390"], "running?")
+        scan_files(self.root / "c", "0012", 1, session="20260401", clock_off=86400)  # and one by a day
+        for count in (15, 25, 35):
+            scan_files(self.root / "a", "0390", count, first=count - 10)
+            self.assertEqual(self.states(30)["0390"], "running")
+        self.assertEqual(self.states(16)["0390"], "finished")
+
+    def test_a_look_that_takes_long(self) -> None:
+        """What was written while it went on tells nothing of a folder that was
+        listed at its beginning."""
+        scan_files(self.root / "a", "0390", 5)
+        scan_files(self.root / "z", "0007", 5, session="20260611", clock_off=700)
+        real = os.scandir
+
+        def slowly(path):
+            self.clock.now += 900 if str(path).endswith("z") else 0
+            return real(path)
+
+        os.utime(self.root / "z", (1e9, 1e9))  # so it is looked at last
+        with patch("os.scandir", slowly):
+            self.assertEqual(self.states()["0390"], "running?")
+        self.finder = Finder(str(self.root), clock=self.clock)
+        self.assertEqual(self.states()["0390"], "finished")
+
+    def test_the_clocks_are_never_compared(self) -> None:
+        """The drive's clock is minutes, or years, away from this computer's."""
+        for off in (-3600.0, -200.0, 200.0, 3600.0, 4e8):
+            with self.subTest(off):
+                folder = Path(tempfile.mkdtemp(dir=self.root.parent))
+                self.finder = Finder(str(folder), clock=self.clock)
+                scan_files(folder / "a", "0390", 5, start=datetime.now(), clock_off=off)
+                self.assertEqual(self.states(), {"0390": "running?"})
+                scan_files(folder / "a", "0390", 6, first=5, start=datetime.now(), clock_off=off)
+                self.assertEqual(self.states(3), {"0390": "running"})
+                self.assertEqual(self.states(16), {"0390": "finished"})
+
+    def test_the_usual_gap(self) -> None:
+        def gap(*names_and_times) -> float:
+            files = [ImageFile(name, 1, written, scan_name(name)) for name, written in names_and_times]
+            return usual_gap(scans_of("/f", "", files)[0])
+
+        def own(seconds) -> str:
+            return f"{START + timedelta(seconds=seconds):%Y%m%d_%H%M%S}-{SESSION}-0390.dat"
+
+        def numbered(number) -> str:
+            return f"20260428_092010-20260428-0019-{number:06d}.dat"
+
+        self.assertEqual(gap(*((own(3 * k), 0.0) for k in range(9))), 3.0)
+        self.assertEqual(gap((own(0), 0), (own(3), 0), (own(1803), 0), (own(1806), 0), (own(1809), 0)), 3.0)  # a pause is not usual
+        self.assertEqual(gap(*((numbered(k), 100.0 + 20 * k) for k in range(5))), 20.0)  # one time in all names
+        self.assertEqual(gap(*((numbered(k), 100.0 + 0.1 * k) for k in range(5))), scans.SHORTEST_GAP_S)
+        self.assertEqual(gap((numbered(0), 5.0)), scans.UNKNOWN_GAP_S)
+        slow = [(numbered(k), 600.0 * k) for k in range(4)]
+        self.assertEqual(gap(*slow), 600.0)
+
+    def test_one_function_decides(self) -> None:
+        scan_files(self.root / "a", "0390", 5)
+        self.states()
+        with patch("pyathina.scans.is_finished", return_value=False) as asked:
+            self.assertEqual(self.states(1000), {"0390": "running"})
+        scan, seen, newer, _last = asked.call_args.args
+        self.assertEqual((scan.scan_id, scan.session, newer, seen.quiet), ("0390", SESSION, None, 1000.0))
+        with patch("pyathina.scans.is_finished", return_value=True):
+            self.assertEqual(self.states(1), {"0390": "finished"})
+        with patch("pyathina.scans.is_finished", return_value=False) as asked:  # and it can take that back
+            self.assertEqual((self.states(1), self.states(1)), ({"0390": "running"},) * 2)
+        self.assertEqual(asked.call_count, 2)
+        self.assertIs(is_finished(scan, scans.Seen(5, 1, 0.0), scan, 0.0), True)
+
+
+def lines(raw: bytes, delimiter: str = ",") -> list[list[str]]:
+    return list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), delimiter=delimiter))
+
+
+class NotesCase(FolderCase):
+    def setUp(self) -> None:
+        super().setUp()
+        scan_files(self.root / "#0 XAS LH" / "raw", "0390", 3)
+        scan_files(self.root / "#1 XAS LV" / "raw", "0391", 3, start=START + timedelta(minutes=5))
+        (self.root / "overview.dat").write_bytes(b"UKSOFT2001")
+        self.found = self.look()
+        self.local = LocalNotes(self.root.parent / "settings" / NOTES_NAME)
+        self.file = self.root / NOTES_NAME
+        self.notes = self.open()
+
+    def open(self) -> Notes:
+        """As another athina, or this one the next day."""
+        notes = Notes(str(self.root), self.local)
+        notes.read()
+        return notes
+
+    def elsewhere(self) -> Notes:
+        """An athina on another computer, which has written nothing here."""
+        notes = Notes(str(self.root), LocalNotes(Path(tempfile.mkdtemp(dir=self.root.parent)) / NOTES_NAME))
+        notes.read()
+        return notes
+
+    def waits(self) -> list[Note]:
+        """What waits on this computer for the folder."""
+        return [note for note in self.local.of(str(self.root)) if note.state == scans.WAITING]
+
+    def excel_saves(self, raw: bytes, notes: Notes | None = None) -> None:
+        """The file as it was before, and the next look."""
+        self.file.write_bytes(raw)
+        (notes or self.notes).read()
+
+    def texts(self, notes: Notes | None = None) -> dict[str, str]:
+        texts = (notes or self.notes).texts(scan.key for scan in self.found.values())
+        return {name: texts[scan.key] for name, scan in self.found.items() if scan.key in texts}
+
+    def type(self, name: str, text: str, *, notes: Notes | None = None, write: bool = True) -> None:
+        notes = notes or self.notes
+        scan = self.found[name]
+        self.assertEqual(notes.type(scan, text, self.texts(notes).get(name, "")), "")
+        if write:
+            self.assertTrue(notes.write(), notes.problem)
+
+
+class NotesTests(NotesCase):
+    def test_a_note_is_a_line_of_a_table(self) -> None:
+        self.assertFalse(self.file.exists())  # nothing is written before a note is typed
+        self.type("0390", "  good, small drift \n")
+        self.type("overview.dat", "where the flakes are: 5 µm, åäö")
+        raw = self.file.read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))  # by which Excel knows UTF-8
+        self.assertEqual(lines(raw)[0], ["Session", "ScanID", "Path", "Started", "Files", "Notes"])
+        self.assertEqual(lines(raw)[1], ["20260610", "0390", "#0 XAS LH/raw", "2026-06-12 10:15:30", "3", "good, small drift"])
+        self.assertEqual([lines(raw)[2][at] for at in (0, 1, 2, 4, 5)], ["", "", "overview.dat", "1", "where the flakes are: 5 µm, åäö"])
+        self.assertEqual(self.texts(self.open()), {"0390": "good, small drift", "overview.dat": "where the flakes are: 5 µm, åäö"})
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), sorted(["#0 XAS LH", "#1 XAS LV", "overview.dat", NOTES_NAME]))
+
+    def test_a_changed_note_stays_one_line_and_an_empty_one_goes(self) -> None:
+        for text in ("good", "very good", ""):
+            self.type("0390", text)
+            self.assertEqual(self.texts(), {"0390": text} if text else {})
+        self.assertEqual(lines(self.file.read_bytes()), [list(COLUMNS)])
+        self.type("0391", "")  # nothing to take out
+        self.assertEqual(self.texts(self.open()), {})
+
+    def test_a_note_that_is_none_makes_no_file(self) -> None:
+        self.type("0390", "")
+        self.assertFalse(self.file.exists())
+
+    def test_notes_that_wait_for_a_folder_typed_in_another_way(self) -> None:
+        self.local.keep("X:\\Data", Note("a", SESSION, "0390", text="good"))
+        with patch("os.path.normcase", posixpath.normcase):
+            self.assertEqual(self.local.of("x:/data"), [])
+        with patch("os.path.normcase", ntpath.normcase):  # as on Windows
+            self.assertEqual([note.text for note in self.local.of("x:/data")], ["good"])
+            self.local.forget("x:/DATA", [key_of("a", SESSION, "0390")])
+            self.assertEqual(self.local.of("X:\\Data"), [])
+
+    def test_what_begins_like_a_formula_is_text_in_excel(self) -> None:
+        for text, cell in (
+            ("-5 V bias", " -5 V bias"), ("=drift?", " =drift?"), ("+10 mT", " +10 mT"), ("@home", " @home"),
+            ("3/4", "\t3/4"), ("10-12", "\t10-12"), ("710.2", "\t710.2"),  # a day, to it
+            ("0389", "\t0389"), ("1,5", "\t1,5"), ("1e5", "\t1e5"), ("-5", "\t-5"),  # 389, 15, 1.00E+05
+            ("710.2 eV", "710.2 eV"), ("5", "5"), ("126 images", "126 images"), ("?", "?"),
+        ):
+            self.type("0390", text)
+            self.assertEqual(lines(self.file.read_bytes())[1][-1], cell)
+            self.assertEqual(self.texts(self.open()), {"0390": text})
+
+    def test_it_is_read_as_excel_saves_it(self) -> None:
+        """Zeros in front gone, dates in its own way, columns moved."""
+        plain = "Session;ScanID;Path;Started;Files;Notes\r\n20260610;390;#0 XAS LH/raw;12/06/2026 10:15;3;\"5 µm; \"\"good\"\"\"\r\n;;overview.dat;;1;åäö\r\n"
+        with_tabs = plain.replace(";", "\t").replace("5 µm\t", "5 µm;")
+        with_commas = plain.replace(";", ",").replace("5 µm,", "5 µm;")
+        for name, raw in {
+            "semicolons": plain.encode("utf-8-sig"), "tabs": with_tabs.encode(), "commas": with_commas.encode("utf-8-sig"),
+            "Windows letters": plain.encode("cp1252"), "UTF-16": with_tabs.encode("utf-16"), "sep=": f"sep=;\r\n{plain}".encode("utf-8"),
+            "sep= and its mark": f"sep=;\n{plain}".encode("utf-8-sig"), "a Mac's line ends": plain.replace("\r\n", "\r").encode(),
+            "title above": f"My beamtime;;;;;\r\n\r\n{plain}".encode(), "empty lines": f"{plain};;;;;\r\n;;;;;\r\n".encode(),
+        }.items():
+            with self.subTest(name):
+                self.file.write_bytes(raw)
+                notes = self.elsewhere()
+                self.assertEqual(self.texts(notes), {"0390": '5 µm; "good"', "overview.dat": "åäö"})
+                self.type("0391", "new", notes=notes)
+                again = self.elsewhere()
+                self.assertEqual(self.texts(again), {"0390": '5 µm; "good"', "0391": "new", "overview.dat": "åäö"})
+                letters = "cp1252" if name == "Windows letters" else "utf-8-sig"  # in which Excel shows it right
+                written = self.file.read_bytes().decode(letters)
+                self.assertEqual(written.startswith("sep=;"), name.startswith("sep"))
+                delimiter = {"tabs": "\t", "UTF-16": "\t", "commas": ","}.get(name, ";")
+                self.assertIn(f"ScanID{delimiter}Path", written)  # it stays as it was
+                self.type("0390", "changed", notes=again)
+                own = [line for line in written.splitlines() if "overview" in line]
+                self.assertEqual([line for line in self.file.read_text(letters).splitlines() if "overview" in line], own)
+                self.assertEqual(len([line for line in self.file.read_text(letters).splitlines() if "XAS LH/raw" in line]), 1)
+
+    def test_what_somebody_else_wrote_stays(self) -> None:
+        self.file.write_text(
+            "Our notes\n\nTemperature,ScanID,Session,Notes,Path\n83 K,0390,20260610,cold,#0 XAS LH/raw\n,7,20250101,of long ago,elsewhere\n"
+            "see page 12,,,,\n300 K,0391,20260610,,#1 XAS LV/raw\n", encoding="utf-8",
+        )
+        notes = self.open()
+        self.assertEqual(self.texts(notes), {"0390": "cold"})
+        self.type("0390", "cold, good", notes=notes)
+        self.type("0391", "warm", notes=notes)
+        self.type("overview.dat", "flakes", notes=notes)
+        self.type("0390", "", notes=notes)
+        self.assertEqual(lines(self.file.read_bytes()), [
+            ["Our notes"], [], ["Temperature", "ScanID", "Session", "Notes", "Path"],
+            ["83 K", "0390", "20260610", "", "#0 XAS LH/raw"],  # the note went, the temperature is not ours
+            ["", "7", "20250101", "of long ago", "elsewhere"], ["see page 12", "", "", "", ""],
+            ["300 K", "0391", "20260610", "warm", "#1 XAS LV/raw"], ["", "", "", "flakes", "overview.dat"],
+        ])
+
+    def test_another_table_of_the_same_name_stays(self) -> None:
+        self.file.write_text("a,b\n1,2\n")
+        notes = self.open()
+        self.type("0390", "good", notes=notes)
+        self.assertEqual(lines(self.file.read_bytes())[:3], [["a", "b"], ["1", "2"], list(COLUMNS)])
+        self.assertEqual(self.texts(self.open()), {"0390": "good"})
+
+    def test_a_quotation_mark_too_many(self) -> None:
+        """Typed in an editor, it took the lines after it for one cell."""
+        self.file.write_text('Session,ScanID,Path,Notes\n20260610,0390,#0 XAS LH/raw,"good\n20260610,0391,#1 XAS LV/raw,fine\n')
+        self.assertEqual(self.texts(self.open()), {"0390": '"good', "0391": "fine"})
+
+    def test_two_at_the_same_time(self) -> None:
+        mine, theirs = self.open(), self.open()
+        self.type("0391", "theirs", notes=theirs)
+        self.type("0390", "mine", notes=mine)
+        self.assertEqual(self.texts(self.open()), {"0390": "mine", "0391": "theirs"})
+        # Both at one scan, on two computers: both texts stay, and it is told.
+        other = self.elsewhere()
+        self.type("0390", "mine, small drift", notes=mine)
+        self.type("0390", "blurred", notes=other)
+        self.assertEqual(self.texts(self.open()), {"0390": "mine, small drift; blurred", "0391": "theirs"})
+        self.assertEqual([note.text for note in other.kept_both], ["mine, small drift; blurred"])
+        self.assertEqual(mine.kept_both, [])
+
+    def test_what_is_kept_of_two_texts(self) -> None:
+        def after(mine: str, theirs: str, before: str = "good") -> tuple[str, bool]:
+            return merged(Note("p", text=mine, before=before), theirs)
+
+        self.assertEqual(after("very good", "good"), ("very good", False))
+        self.assertEqual(after("very good", "very good"), ("very good", False))
+        self.assertEqual(after("very good", ""), ("very good", False))
+        self.assertEqual(after("", "good"), ("", False))
+        self.assertEqual(after("", "good, blurred"), ("good, blurred", True))  # taken out here, changed there
+        self.assertEqual(after("good, a drift", "good, a"), ("good, a; good, a drift", True))
+        self.assertEqual(after("bad", "a", ""), ("a; bad", True))  # no word of it
+        self.assertEqual(after("blurred", "bad"), ("bad; blurred", True))
+        # That one stands in the other says nothing: only whole parts are the same.
+        self.assertEqual(after("good", "not good", ""), ("not good; good", True))
+        self.assertEqual(after("not good", "good", ""), ("good; not good", True))
+        self.assertEqual(after("no need to repeat", "repeat", ""), ("repeat; no need to repeat", True))
+        self.assertEqual(after("good", "blurred; good", ""), ("blurred; good", True))
+        self.assertEqual(after("blurred;  good", "good", ""), ("blurred;  good", False))
+        self.assertEqual(after("good; sharp", "good; a drift"), ("good; a drift; sharp", True))
+
+    def test_it_is_written_whole_or_not_at_all(self) -> None:
+        self.type("0390", "good")
+        before = self.file.read_bytes()
+        real = builtins.open
+
+        def full(path, *args, **options):
+            handle = real(path, *args, **options)
+            if str(path).startswith(str(self.root)) and args[:1] == ("wb",):
+                handle.write(b"half a")
+                handle.close()
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return handle
+
+        self.type("0391", "blurred", write=False)
+        with patch("builtins.open", full):
+            self.assertFalse(self.notes.write())
+        self.assertIn("No space left", self.notes.problem)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith(".")], [])
+        self.assertEqual(self.texts(self.open()), {"0390": "good", "0391": "blurred"})  # on this computer
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.open()), {"0390": "good", "0391": "blurred"})
+        self.assertEqual(self.waits(), [])
+
+    def test_written_by_somebody_else_in_the_middle(self) -> None:
+        """Between the reading and the writing, several times: it is read again."""
+        self.type("0390", "good")
+        real, others = builtins.open, iter(["one", "two", "three"])
+
+        def open_(path, *args, **options):
+            mine = args[:1] == ("wb",) and Path(path).parent == Path(os.path.realpath(self.root))
+            text = next(others, None) if mine else None
+            if text is not None:  # this athina is about to write
+                with patch("builtins.open", real):
+                    other = self.elsewhere()
+                    self.type("overview.dat", text, notes=other)
+            return real(path, *args, **options)
+
+        self.type("0391", "blurred", write=False)
+        with patch("builtins.open", open_):
+            self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.open()), {"0390": "good", "0391": "blurred", "overview.dat": "three"})
+
+    def test_written_over_at_the_last_moment(self) -> None:
+        """After the last look at the file: the other athina puts its note back."""
+        other = Notes(str(self.root), LocalNotes(self.root.parent / "other" / NOTES_NAME))
+        real, done = os.replace, []
+
+        def replace_(source, target) -> None:
+            if Path(target).parent == Path(os.path.realpath(self.root)) and not done:
+                done.append(True)
+                self.type("overview.dat", "theirs", notes=other)
+            real(source, target)
+
+        self.type("0390", "good", write=False)
+        with patch("os.replace", replace_):
+            self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.open()), {"0390": "good"})
+        other.read()
+        self.assertEqual([note.text for note in other.put_back], ["theirs"])
+        self.assertTrue(other.write())
+        self.assertEqual(self.texts(self.open()), {"0390": "good", "overview.dat": "theirs"})
+
+    def test_a_folder_that_cannot_be_written(self) -> None:
+        self.type("0390", "good", write=False)
+        with patch("pyathina.scans.rewrite", side_effect=PermissionError(errno.EACCES, "Permission denied")):
+            self.assertFalse(self.notes.write())
+        self.assertEqual(self.notes.problem, "this folder cannot be written")
+        self.assertEqual((self.texts(), self.notes.nowhere), ({"0390": "good"}, set()))
+        self.assertFalse(self.file.exists())
+        later = self.open()  # the next day
+        self.assertEqual(self.texts(later), {"0390": "good"})
+        self.assertEqual(self.local.of("/another folder"), [])
+        self.assertTrue(later.write())  # it can be written now
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": "good"})
+        self.assertEqual((later.waiting, self.waits()), ({}, []))
+
+
+class MoreNotesTests(NotesCase):
+    def test_no_new_file_can_be_made_there(self) -> None:
+        """Straight into the old file it would be lost with a full disk."""
+        self.type("0390", "good")
+        before = self.file.read_bytes()
+        self.type("0391", "blurred", write=False)
+        with patch("pyathina.tiff_export.can_make", return_value=False):
+            self.assertFalse(self.notes.write())
+        self.assertEqual((self.file.read_bytes(), self.notes.problem), (
+            before, "ScanNotes.csv is protected, or open in another program" if os.name == "nt" else "this folder cannot be written",
+        ))
+
+    def test_a_note_that_can_be_kept_nowhere_is_told(self) -> None:
+        with patch.object(LocalNotes, "keep", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            self.assertEqual(self.notes.type(self.found["0390"], "good", ""), "No space left on device")
+        self.assertEqual(self.notes.nowhere, {self.found["0390"].key})
+        self.assertEqual(self.texts(), {"0390": "good"})
+        self.assertTrue(self.notes.write())
+        self.assertEqual((self.notes.nowhere, self.texts(self.open())), (set(), {"0390": "good"}))
+
+    def test_an_old_copy_is_saved_over_the_notes(self) -> None:
+        """Excel had the file open, and saves what it had read before."""
+        self.type("0390", "good")
+        old = self.file.read_bytes()
+        self.type("0390", "good, small drift")
+        self.type("0391", "blurred")
+        self.file.write_bytes(old)
+        self.notes.read()
+        self.assertEqual([note.text for note in self.notes.put_back], ["good, small drift", "blurred"])
+        self.assertEqual(self.texts(), {"0390": "good, small drift", "0391": "blurred"})
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.open()), {"0390": "good, small drift", "0391": "blurred"})
+        # Once: who takes a note out again means it.
+        self.notes.put_back.clear()
+        self.excel_saves(old)
+        self.assertEqual((self.notes.put_back, self.texts()), ([], {"0390": "good"}))
+        # But it is told, and what was gone is kept on this computer.
+        self.assertEqual([note.text for note in self.notes.gone], ["good, small drift", "blurred"])
+        kept = [note.text for note in self.local.of(str(self.root)) if note.state == scans.GONE]
+        self.assertEqual(kept, ["good, small drift", "blurred"])
+        self.notes.gone.clear()
+        self.notes.read()
+        self.assertEqual(self.notes.gone, [])  # once
+        # And what somebody has changed is no old copy.
+        self.type("0391", "sharp")
+        self.file.write_bytes(self.file.read_bytes().replace(b"sharp", b"rather sharp"))
+        self.notes.read()
+        self.assertEqual((self.notes.put_back, self.notes.gone, self.texts()["0391"]), ([], [], "rather sharp"))
+
+    def test_an_older_copy_than_the_last_one(self) -> None:
+        """The note was typed in two steps, and Excel had opened the file before
+        the first; or athina was closed since, or showed another folder."""
+        self.type("0391", "blurred")
+        old = self.file.read_bytes()
+        self.type("0390", "good")
+        self.type("0390", "good, but a drift after image 80")
+        self.excel_saves(old)
+        self.assertEqual([note.text for note in self.notes.put_back], ["good, but a drift after image 80"])
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": "good, but a drift after image 80", "0391": "blurred"})
+        self.type("overview.dat", "flakes")
+        self.file.write_bytes(old)
+        later = self.open()
+        self.assertEqual([note.text for note in later.put_back], ["flakes"])  # the other was put back once
+        self.assertEqual([note.text for note in later.gone], ["good, but a drift after image 80"])
+        self.assertTrue(later.write())
+        self.assertEqual(self.texts(self.elsewhere()), {"0391": "blurred", "overview.dat": "flakes"})
+
+    def test_the_drive_is_asked_while_nobody_waits_for_it(self) -> None:
+        """Whether a scan is still there: typing went on only when the drive had
+        answered, for every note that was lost."""
+        self.type("0390", "good")
+        self.type("overview.dat", "flakes")
+        asked, answers = threading.Event(), threading.Event()
+        self.addCleanup(answers.set)
+
+        def hangs(real):
+            def ask(path, *args, **options):
+                if threading.current_thread() is thread and str(path).startswith(str(self.root) + os.sep):
+                    asked.set()
+                    answers.wait(20)
+                return real(path, *args, **options)
+            return ask
+
+        thread = threading.Thread(target=self.excel_saves, args=(b"",))
+        with patch("os.listdir", hangs(os.listdir)), patch("os.stat", hangs(os.stat)):
+            thread.start()
+            self.assertTrue(asked.wait(10))
+            typing = threading.Thread(target=self.type, args=("0390", "good, typed anew"), kwargs={"write": False})
+            typing.start()
+            typing.join(5)
+            self.assertFalse(typing.is_alive())
+            self.assertTrue(self.notes.keep_again())  # as when the window is closed
+            answers.set()
+            thread.join(10)
+        self.assertEqual([note.text for note in self.notes.put_back], ["flakes"])
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": "good, typed anew", "overview.dat": "flakes"})
+
+    def test_letters_that_became_question_marks(self) -> None:
+        """Saved in letters that have no ∥: athina still has the whole text."""
+        whole = "E ∥ c, 300 K → 5 K, θ = 16°, 5 µm 👍 ok?"
+        self.type("0390", whole)
+        self.type("0391", "really? 5 µm")
+        spoilt = self.file.read_bytes().decode("utf-8-sig").encode("cp1252", errors="replace")
+        self.excel_saves(spoilt)
+        self.assertEqual([(note.text, note.before) for note in self.notes.put_back], [(whole, "E ? c, 300 K ? 5 K, ? = 16°, 5 µm ? ok?")])
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": whole, "0391": "really? 5 µm"})
+        # Typed on before the next look: no other person's text.
+        self.file.write_bytes(spoilt)
+        self.type("0390", f"{whole} blurred")
+        self.assertEqual((self.texts(self.elsewhere())["0390"], self.notes.kept_both), (f"{whole} blurred", []))
+
+    def test_a_path_with_letters_that_became_question_marks(self) -> None:
+        scan_files(self.root / "θ scan", "0392", 3, start=START + timedelta(minutes=9))
+        self.found = self.look(everything=True)
+        self.type("0392", "λ = 5")
+        self.excel_saves(self.file.read_bytes().decode("utf-8-sig").encode("cp1252", errors="replace"))
+        self.assertTrue(self.notes.write())
+        self.assertEqual([line[2] for line in lines(self.file.read_bytes()) if line[1] == "0392"], ["θ scan"])
+        self.assertEqual(self.texts(self.elsewhere())["0392"], "λ = 5")
+
+    def test_which_texts_are_without_letters(self) -> None:
+        for text, whole, expected in (
+            ("? c", "∥ c", True), ("?? ok", "👍 ok", True), ("? ok", "👍 ok", True), ("? 5 µm", "θ 5 µm", True),
+            ("∥ c", "∥ c", False), ("ok?", "ok?", False), ("?k", "ok", False), ("?", "", False), ("", "∥", False),
+            ("? c, sharp", "∥ c", False), ("why?", "why", False), ("?" * 60, "漢" * 60, True), ("?" * 60 + "x", "👍" * 60, False),
+        ):
+            self.assertEqual(scans.without_letters(text, whole), expected, (text, whole))
+
+    def test_a_scan_that_was_moved_to_another_folder(self) -> None:
+        """Its note goes along and is changed there: the old one is not put back,
+        neither here nor by an athina on another computer."""
+        other = self.elsewhere()
+        scan_files(self.root / "#0 XAS LH" / "raw", "0389", 2, start=START - timedelta(hours=1))  # the folder stays
+        self.type("0390", "good", notes=other)
+        self.notes.read()
+        self.type("0390", "good, sharp")
+        (self.root / "XAS").mkdir()
+        for path in self.found["0390"].paths:
+            Path(path).rename(self.root / "XAS" / os.path.basename(path))
+        self.found = self.look(everything=True)
+        self.notes.read()
+        self.assertEqual((self.found["0390"].path, self.texts()), ("XAS", {"0390": "good, sharp"}))
+        self.type("0390", "good, small drift")
+        for notes in (self.notes, other, self.open()):
+            notes.read()
+            self.assertEqual((notes.put_back, notes.gone, notes.waiting), ([], [], {}))
+        self.assertEqual([line[2:3] + line[5:] for line in lines(self.file.read_bytes())[1:]], [["XAS", "good, small drift"]])
+        self.assertEqual([(note.path, note.text) for note in self.local.of(str(self.root))], [("XAS", "good, small drift")])
+        self.excel_saves(b"")  # lost there, it is put back there
+        self.assertEqual([(note.path, note.text) for note in self.notes.put_back], [("XAS", "good, small drift")])
+
+    def _next_look(self, *some: Notes) -> None:
+        """What the window does at a look, with each of these athinas."""
+        self.found = self.look(everything=True)
+        started = {scan.key: scans.started_of(scan) for scan in self.found.values()}
+        for notes in some or (self.notes,):
+            notes.read()
+            notes.texts(started, started.get)
+
+    def _told(self, notes: Notes | None = None) -> tuple[dict[str, str], int]:
+        """The notes of the list, and how many were put back."""
+        started = {scan.key: scans.started_of(scan) for scan in self.found.values()}
+        texts = (notes or self.notes).texts(started, started.get)
+        return {name: texts[scan.key] for name, scan in self.found.items() if scan.key in texts}, len(self.notes.put_back)
+
+    def test_an_old_copy_after_a_scan_was_moved(self) -> None:
+        """Its note is on no other line: it is put back, wherever the scan is now."""
+        for stays in (True, False):  # the folder it was in
+            for changed in (False, True):  # the note, after the move
+                with self.subTest(stays=stays, changed=changed):
+                    here, there = self.root / f"today {stays}{changed}", self.root / f"XAS {stays}{changed}"
+                    number = f"04{int(stays)}{int(changed)}"
+                    files = scan_files(here, number, 2, start=START + timedelta(hours=1))
+                    if stays:
+                        scan_files(here, "0389", 2, start=START - timedelta(hours=1))
+                    self._next_look()
+                    before = self.file.read_bytes() if self.file.exists() else b""
+                    self.type(number, "good")
+                    there.mkdir()
+                    for path in files:
+                        path.rename(there / path.name)
+                    if not stays:
+                        here.rmdir()
+                    self._next_look()
+                    expected = "good"
+                    if changed:
+                        before, expected = self.file.read_bytes(), "good, small drift"
+                        self.type(number, expected)
+                    self.excel_saves(before)
+                    self.assertEqual(self._told(), ({**self._told()[0], number: expected}, 1))
+                    self.assertTrue(self.notes.write())
+                    self.notes.put_back.clear()
+                    self._next_look()
+                    self.assertEqual((self._told()[0][number], self._told()[1], self.notes.gone), (expected, 0, []))
+                    self.assertEqual([line[5] for line in lines(self.file.read_bytes()) if line[1] == number], [expected])
+
+    def test_an_old_copy_after_an_image_was_renamed(self) -> None:
+        """Also when another image has its old name by now, with its own note."""
+        def save(time: float) -> None:
+            (self.root / "overview.dat").write_bytes(b"UKSOFT2001")
+            os.utime(self.root / "overview.dat", (time, time))
+
+        save(1.7e9)
+        self._next_look()
+        self.type("overview.dat", "flakes")
+        before = self.file.read_bytes()
+        (self.root / "overview.dat").rename(self.root / "overview 1.dat")
+        self._next_look()
+        self.excel_saves(b"")
+        self.assertEqual(self._told(), ({"overview 1.dat": "flakes"}, 1))
+        self.assertTrue(self.notes.write())
+        save(1.7e9 + 600)
+        self._next_look()
+        self.type("overview.dat", "folds")
+        self.excel_saves(before)
+        both = {"overview 1.dat": "flakes", "overview.dat": "folds"}
+        self.assertEqual(self._told(), (both, 2))
+        self.assertTrue(self.notes.write())
+        self._next_look()
+        self.assertEqual(self._told(), (both, 2))
+        other = self.elsewhere()
+        self.assertEqual(self._told(other)[0], both)
+
+    def test_a_copy_of_a_scan_with_the_same_note(self) -> None:
+        """Each has its own line, also after one was lost."""
+        for folder in ("a", "b"):
+            scan_files(self.root / folder, "0395", 2, start=START + timedelta(hours=1))
+        for typed in (False, True):  # before the next look
+            with self.subTest(typed=typed):
+                notes = Notes(str(self.root), LocalNotes(self.root.parent / f"{typed}.csv"))
+                self.file.unlink(missing_ok=True)
+                notes.read()
+                one, two = [scan for scan in self.finder.look(everything=True).scans if scan.scan_id == "0395"]
+                keys = [one.key, two.key]
+                notes.texts(keys)
+                notes.type(one, "good", "")
+                self.assertTrue(notes.write())
+                before = self.file.read_bytes()
+                notes.type(two, "good", "")
+                self.assertTrue(notes.write())
+                self.file.write_bytes(before)
+                if typed:
+                    notes.type(two, "best", "good")
+                notes.read()
+                self.assertTrue(notes.write())
+                notes.read()
+                self.assertEqual(notes.texts(keys), {one.key: "good", two.key: "best" if typed else "good"})
+                self.assertEqual((len(notes.put_back), len(lines(self.file.read_bytes()))), (int(not typed), 3))
+
+    def test_a_note_is_typed_while_many_are_put_back(self) -> None:
+        """It waited for all of them: with hundreds that took seconds."""
+        for number in range(12):
+            scan_files(self.root / "many", f"05{number:02d}", 1, start=START + timedelta(hours=1, minutes=number))
+        self._next_look()
+        for number in range(12):
+            self.type(f"05{number:02d}", "good", write=False)
+        self.assertTrue(self.notes.write())
+        real, begun, kept, held = LocalNotes.keep, threading.Event(), [], []
+
+        def keep(local, folder, note, own=""):
+            if threading.current_thread() is thread:
+                kept.append(note.text)
+                begun.set()
+                time.sleep(0.05)
+            return real(local, folder, note, own)
+
+        def lost(table, look_for=self.notes._lost):
+            held.append(self.notes._memory.locked())
+            return look_for(table)
+
+        thread = threading.Thread(target=self.excel_saves, args=(b"",))
+        with patch.object(LocalNotes, "keep", keep), patch.object(self.notes, "_lost", lost):
+            thread.start()
+            self.assertTrue(begun.wait(10))
+            self.type("0390", "blurred", write=False)
+            self.assertLess(len(kept), 12)
+            thread.join(10)
+        self.assertEqual((held, len(self.notes.put_back)), ([False], 12))  # nor for the search
+        self.assertTrue(self.notes.write())
+        self.assertEqual(len(self.texts(self.elsewhere())), 13)
+
+    def test_a_look_with_many_notes_is_quick(self) -> None:
+        """For each note it went through all lines: 2 s for 800, at every look."""
+        for number in range(30):
+            scan_files(self.root / "many", f"05{number:02d}", 1, start=START + timedelta(hours=1, minutes=number))
+        self._next_look()
+        for number in range(30):
+            self.type(f"05{number:02d}", "good", write=False)
+        self.assertTrue(self.notes.write())
+        with patch.object(NotesTable, "note", autospec=True, side_effect=NotesTable.note) as asked:
+            self.notes.read()
+        self.assertLessEqual(asked.call_count, 5 * 30)
+
+    def test_typed_after_the_letters_were_lost_and_put_back(self) -> None:
+        """The list still showed the question marks: it is the same line."""
+        self.type("0390", "E ∥ c")
+        whole = self.file.read_bytes()
+        other = self.elsewhere()
+        (self.root / "#0 XAS LH").rename(self.root / "XAS")
+        self.found = self.look(everything=True)
+        self.file.write_bytes(whole.decode("utf-8-sig").encode("cp1252", errors="replace"))
+        other.read()
+        self.file.write_bytes(whole)  # put back by the other athina
+        self.type("0390", "E ? c, blurred", notes=other)
+        self.assertEqual([line[5] for line in lines(self.file.read_bytes())[1:]], ["E ∥ c; E ? c, blurred"])
+
+    def test_what_was_deleted_with_its_scan_does_not_come_back(self) -> None:
+        self.type("overview.dat", "flakes")
+        (self.root / "overview.dat").unlink()
+        self.excel_saves(b"")
+        self.assertEqual((self.notes.put_back, self.notes.gone, self.notes.waiting), ([], [], {}))
+
+    def test_two_athinas_on_this_computer(self) -> None:
+        """Both keep their notes in one table: neither takes the other's away."""
+        one, two = self.open(), self.open()
+        with patch("pyathina.scans.rewrite", self._only_here):  # the folder cannot be written
+            self.type("0390", "beam dump at image 40", notes=one, write=False)
+            self.type("0390", "good scan", notes=two, write=False)
+            both = "beam dump at image 40; good scan"
+            self.assertEqual(([note.text for note in self.waits()], [note.text for note in two.kept_both]), ([both], [both]))
+            self.type("0391", "blurred", notes=two, write=False)
+            self.assertFalse(two.write())
+            one.read()  # its next look
+            self.assertEqual(self.texts(one), {"0390": both, "0391": "blurred"})
+            self.type("0390", f"{both}, repeat", notes=one, write=False)
+            self.assertEqual([note.text for note in self.waits()], ["blurred", f"{both}, repeat"])  # its own text goes on
+        self.assertTrue(two.write())
+        self.assertTrue(one.write())
+        self.assertEqual(self.waits(), [])
+        self.assertIn("repeat", self.texts(self.elsewhere())["0390"])
+        self.assertIn("beam dump at image 40", self.texts(self.elsewhere())["0390"])
+
+    @unittest.skipIf(scans.fcntl is None, "Windows has another lock")
+    def test_they_wait_for_each_other(self) -> None:
+        self.type("0390", "good")
+        [lock] = self.local.path.parent.glob(".*.lock")
+        waits, real = threading.Event(), scans.fcntl.flock
+
+        def flock(handle, how) -> None:
+            waits.set()
+            real(handle, how)
+
+        thread = threading.Thread(target=self.notes.type, args=(self.found["0391"], "blurred", ""))
+        with open(lock, "ab") as handle:
+            real(handle, scans.fcntl.LOCK_EX)  # the other one is writing
+            with patch.object(scans.fcntl, "flock", flock):
+                thread.start()
+                self.assertTrue(waits.wait(10))
+                thread.join(0.1)
+                self.assertTrue(thread.is_alive())
+                self.assertNotIn(b"blurred", self.local.path.read_bytes())
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual([note.text for note in self.waits()], ["blurred"])
+
+    def _only_here(self, path, change, real=scans.rewrite) -> bytes:
+        if path == self.file:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path, change)
+
+    def test_the_drive_goes_and_leaves_an_empty_folder(self) -> None:
+        """What is written in that is out of sight as soon as the drive is back."""
+        self.type("0390", "good")
+        self.root.rename(self.root.with_name("elsewhere"))
+        self.root.mkdir()
+        (self.root / ".DS_Store").write_bytes(b"")
+        self.notes.read()
+        self.assertEqual((self.texts(), self.notes.put_back), ({"0390": "good"}, []))
+        self.type("0391", "blurred", write=False)
+        for notes in (self.notes, self.open()):  # or athina is started then
+            self.assertFalse(notes.write())
+            self.assertEqual(notes.problem, "the folder is empty, as if its drive were not connected")
+        self.assertEqual(([note.text for note in self.waits()], self.file.exists()), (["blurred"], False))
+        (self.root / ".DS_Store").unlink()
+        self.root.rmdir()
+        self.root.with_name("elsewhere").rename(self.root)
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": "good", "0391": "blurred"})
+
+    def test_half_a_note(self) -> None:
+        """athina ends while it is typed: it is there at the next start. With Esc
+        the note is as it was."""
+        self.type("0390", "good")
+        scan = self.found["0390"]
+        self.notes.being_typed(scan, "good, but a dr", "good")
+        self.notes.being_typed(scan, "good, but a drift", "good")
+        self.notes.read()  # a look meanwhile
+        self.assertEqual((self.texts(), self.notes.waiting), ({"0390": "good"}, {}))
+        self.notes.typing_ended()
+        self.assertEqual((self.texts(self.open()), self.waits()), ({"0390": "good"}, []))
+        self.assertEqual([note.state for note in self.local.of(str(self.root))], [scans.IN_THE_FOLDER])
+        self.notes.being_typed(scan, "good, but a drift", "good")
+        later = self.open()
+        self.assertEqual(self.texts(later), {"0390": "good, but a drift"})
+        self.assertTrue(later.write())
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": "good, but a drift"})
+        self.assertEqual([note.state for note in self.local.of(str(self.root))], [scans.IN_THE_FOLDER])
+
+    def test_the_table_on_this_computer_has_a_limit(self) -> None:
+        self.type("0390", "waits", write=False)
+        with patch("pyathina.scans.MOST_KEPT", 5):
+            for number in range(9):
+                self.local.keep("/f", Note(f"{number}.dat", text="good", state=scans.IN_THE_FOLDER))
+        self.assertEqual([note.path for note in self.local.of("/f")], [f"{number}.dat" for number in range(4, 9)])
+        self.assertEqual([note.text for note in self.waits()], ["waits"])
+
+    def test_a_file_that_somebody_is_about_to_write(self) -> None:
+        """Emptied first: replaced then, all that comes would have gone."""
+        self.type("0390", "good")
+        whole = self.file.read_bytes()
+        self.file.write_bytes(b"")
+        real, slept = time.sleep, []
+
+        def meanwhile(seconds: float) -> None:
+            slept.append(seconds)
+            if len(slept) == 2:
+                self.file.write_bytes(whole)
+            real(0.001)
+
+        self.type("0391", "blurred", write=False)
+        with patch("pyathina.scans.time.sleep", meanwhile):
+            self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.open()), {"0390": "good", "0391": "blurred"})
+        self.assertEqual(len(slept), 2)
+        self.file.write_bytes(b"")  # one that stays empty
+        self.type("0391", "sharp")
+        self.assertEqual(self.texts(self.elsewhere()), {"0391": "sharp"})
+
+    def test_the_notes_stay_when_the_folder_goes(self) -> None:
+        self.type("0390", "good")
+        self.root.rename(self.root.with_name("elsewhere"))
+        self.notes.read()
+        self.assertEqual(self.texts(), {"0390": "good"})
+        self.type("0391", "blurred", write=False)
+        self.assertFalse(self.notes.write())
+        self.assertEqual((self.notes.problem, self.texts()), ("the folder is not there now", {"0390": "good", "0391": "blurred"}))
+        self.root.with_name("elsewhere").rename(self.root)
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.open()), {"0390": "good", "0391": "blurred"})
+
+    def test_notes_in_the_file_of_another_folder(self) -> None:
+        """Of when that was the chosen one: the list tells where."""
+        self.assertEqual(self.finder.look().other_notes, [])
+        self.type("0390", "good")
+        self.assertEqual(self.finder.look().other_notes, [])  # its own
+        above = Finder(str(self.root.parent)).look()
+        self.assertIn("data", above.other_notes)
+        inside = Finder(str(self.root / "#0 XAS LH")).look()
+        self.assertEqual(inside.other_notes, [str(self.root)])
+
+    def test_a_note_typed_anew_while_the_first_is_written(self) -> None:
+        """Its first text in the file is no other person's."""
+        self.type("0390", "good", write=False)
+        real, typed = scans.rewrite, []
+
+        def meanwhile(path, change):
+            if path == self.file and not typed:
+                typed.append(True)
+                self.type("0390", "blurred", write=False)
+            return real(path, change)
+
+        with patch("pyathina.scans.rewrite", meanwhile):
+            self.notes.write()
+        self.assertEqual((self.texts(), list(self.notes.waiting)), ({"0390": "blurred"}, [self.found["0390"].key]))
+        self.assertEqual([(note.text, note.before) for note in self.waits()], [("blurred", "good")])
+        self.assertTrue(self.notes.write())
+        self.assertEqual((self.texts(self.elsewhere()), self.notes.kept_both, self.waits()), ({"0390": "blurred"}, [], []))
+
+    def test_a_folder_that_was_renamed_keeps_its_note(self) -> None:
+        self.type("0390", "good")
+        (self.root / "#0 XAS LH").rename(self.root / "#0 XAS LH, the good one")
+        self.found = self.look(everything=True)
+        self.assertEqual(self.texts(), {"0390": "good"})
+        self.type("0390", "very good")
+        [_titles, line] = lines(self.file.read_bytes())
+        self.assertEqual((line[2], line[5]), ("#0 XAS LH, the good one/raw", "very good"))
+
+    def test_a_copy_of_a_scan_has_a_note_of_its_own(self) -> None:
+        scan_files(self.root / "copy", "0390", 3)
+        self.type("0390", "good")
+        scans_now = self.finder.look(everything=True).scans
+        first, copy = (next(scan for scan in scans_now if scan.scan_id == "0390" and scan.path == path) for path in ("#0 XAS LH/raw", "copy"))
+        self.assertEqual(self.notes.texts([first.key, copy.key]), {first.key: "good"})
+        self.notes.type(copy, "the copy", "")
+        self.notes.write()
+        self.assertEqual(self.open().texts([first.key, copy.key]), {first.key: "good", copy.key: "the copy"})
+        # Two lines of one scan, typed by hand: the first counts, here and there.
+        self.file.write_text("Session,ScanID,Path,Notes\n20260610,0390,#0 XAS LH/raw,one\n20260610,390,#0 XAS LH/raw,two\n")
+        notes = self.elsewhere()
+        self.assertEqual(notes.texts([first.key]), {first.key: "one"})
+        notes.type(first, "one, changed", "one")
+        notes.write()
+        self.assertEqual([line[-1] for line in lines(self.file.read_bytes())], ["Notes", "one, changed", "two"])
+
+    def test_a_single_image_that_was_renamed_keeps_its_note(self) -> None:
+        """Its time tells that it is the same. Where that is another one, or two
+        could be meant, the note is shown nowhere, and it is told."""
+        def notes_now() -> tuple[dict[str, str], list[str]]:
+            self.found = self.look(everything=True)
+            started = {scan.key: scans.started_of(scan) for scan in self.found.values()}
+            texts = self.notes.texts(started, started.get)
+            return (
+                {name: texts[scan.key] for name, scan in self.found.items() if scan.key in texts},
+                [note.path for note in self.notes.of_nothing(started, started.get)],
+            )
+
+        os.utime(self.root / "overview.dat", (1.7e9, 1.7e9))
+        self.found = self.look(everything=True)
+        self.type("overview.dat", "flakes")
+        (self.root / "sample A").mkdir()
+        (self.root / "overview.dat").rename(self.root / "sample A" / "overview.dat")
+        self.assertEqual(notes_now(), ({"sample A/overview.dat": "flakes"}, []))
+        (self.root / "sample A" / "overview.dat").rename(self.root / "sample A" / "flakes.dat")
+        self.assertEqual(notes_now(), ({"sample A/flakes.dat": "flakes"}, []))
+        self.notes.type(self.found["sample A/flakes.dat"], "flakes, 5 µm", "flakes")
+        self.assertTrue(self.notes.write())
+        self.assertEqual([line[2] for line in lines(self.file.read_bytes())[1:]], ["sample A/flakes.dat"])  # one line still
+        (self.root / "sample A" / "copy.dat").write_bytes(b"UKSOFT2001")
+        os.utime(self.root / "sample A" / "copy.dat", (1.7e9, 1.7e9))
+        self.assertEqual(notes_now(), ({"sample A/flakes.dat": "flakes, 5 µm"}, []))
+        (self.root / "sample A" / "flakes.dat").rename(self.root / "overview.dat")
+        self.assertEqual(notes_now(), ({}, ["sample A/flakes.dat"]))  # one of two
+        (self.root / "sample A" / "copy.dat").unlink()
+        os.utime(self.root / "overview.dat", (1.7e9 + 60, 1.7e9 + 60))  # another image of the old name
+        self.assertEqual(notes_now(), ({}, ["sample A/flakes.dat"]))
+
+    def test_another_image_is_saved_under_the_old_name(self) -> None:
+        """The note stays with the image it was written for, by its time."""
+        def notes_now(notes=None) -> dict[str, str]:
+            self.found = self.look(everything=True)
+            started = {scan.key: scans.started_of(scan) for scan in self.found.values()}
+            texts = (notes or self.notes).texts(started, started.get)
+            self.assertEqual((notes or self.notes).of_nothing(started, started.get), [])
+            return {name: texts[scan.key] for name, scan in self.found.items() if scan.key in texts}
+
+        def save(name: str, time: float) -> None:
+            (self.root / name).write_bytes(b"UKSOFT2001")
+            os.utime(self.root / name, (time, time))
+
+        old, new = self.root / "overview.dat", self.root / "overview 1.dat"
+        for writable in (True, False):
+            with self.subTest(writable=writable), patch(
+                "pyathina.scans.rewrite", scans.rewrite if writable else self._only_here
+            ):
+                save("overview.dat", 1.7e9)
+                notes_now()
+                self.type("overview.dat", "flakes", write=False)
+                self.assertEqual(self.notes.write(), writable)
+                old.rename(new)
+                self.assertEqual(notes_now(), {"overview 1.dat": "flakes"})
+                save("overview.dat", 1.7e9 + 600)
+                self.assertEqual(notes_now(), {"overview 1.dat": "flakes"})
+                self.assertEqual(self.notes.type(self.found["overview.dat"], "folds", ""), "")
+                both = {"overview 1.dat": "flakes", "overview.dat": "folds"}
+                self.assertEqual(notes_now(), both)
+                self.assertEqual(self.notes.write(), writable)
+                self.assertEqual((notes_now(), notes_now(self.open()), self.notes.kept_both), (both, both, []))
+            self.assertTrue(self.notes.write())
+            self.assertEqual(notes_now(self.elsewhere()), both)
+            self.assertEqual(len(lines(self.file.read_bytes())), 3)
+            self.notes.read()
+            self.assertEqual((self.notes.put_back, self.notes.gone), ([], []))
+            save("overview.dat", 1.7e9 + 900)  # saved again in its place: it is the same image
+            self.assertEqual(notes_now(), both)
+            for name in both:
+                self.type(name, "")
+                (self.root / name).unlink()
+
+    def test_the_renamed_image_gets_another_note(self) -> None:
+        """Before anything is typed on the new one of its old name, and where the
+        folder cannot be written: that one still has none."""
+        os.utime(self.root / "overview.dat", (1.7e9, 1.7e9))
+        self.found = self.look(everything=True)
+        self.type("overview.dat", "flakes", write=False)
+        (self.root / "overview.dat").rename(self.root / "overview 1.dat")
+        (self.root / "overview.dat").write_bytes(b"UKSOFT2001")
+        self.found = self.look(everything=True)
+        started = {scan.key: scans.started_of(scan) for scan in self.found.values()}
+        image = self.found["overview 1.dat"].key
+        self.assertEqual(self.notes.texts(started, started.get), {image: "flakes"})
+        self.notes.type(self.found["overview 1.dat"], "flakes, 5 µm", "flakes")
+        self.assertEqual(self.notes.texts(started, started.get), {image: "flakes, 5 µm"})
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.notes.texts(started, started.get), {image: "flakes, 5 µm"})
+        self.assertEqual([line[2] for line in lines(self.file.read_bytes())[1:]], ["overview 1.dat"])
+        self.notes.read()
+        self.assertEqual((self.notes.put_back, self.notes.waiting), ([], {}))
+        self.assertEqual([note.path for note in self.local.of(str(self.root))], ["overview 1.dat"])
+
+    def test_a_line_in_other_letters(self) -> None:
+        """A script has added one: the µ and ° of the others stay what they are."""
+        self.type("0390", "10 µm, 45°")
+        self.file.write_bytes(self.file.read_bytes() + "20260610,0391,#1 XAS LV/raw,,,5 µm\r\n".encode("cp1252"))
+        self.notes.read()
+        self.assertEqual((self.texts(), self.notes.put_back), ({"0390": "10 µm, 45°", "0391": "5 µm"}, []))
+        self.type("overview.dat", "flakes, åäö")
+        expected = {"0390": "10 µm, 45°", "0391": "5 µm", "overview.dat": "flakes, åäö"}
+        self.assertEqual(self.texts(self.elsewhere()), expected)
+        self.type("0391", "5 µm, sharp")
+        self.assertEqual(lines(self.file.read_bytes())[2][-1], "5 µm, sharp")  # all in UTF-8 now
+        greek = "20250101,7,elsewhere,,,καλό\r\n".encode("cp1253")  # taken for others, but not written as such
+        self.file.write_bytes(self.file.read_bytes() + greek)
+        self.type("0391", "5 µm, blurred")
+        self.assertIn(greek, self.file.read_bytes())
+
+    def test_the_letters_of_another_language(self) -> None:
+        """Excel saves a plain CSV file in those of its computer. Whatever they
+        are taken for, lines that nobody has changed keep their bytes."""
+        titles = "Session;ScanID;Path;Started;Files;Notes\r\n"
+        for codec, text in (("cp1253", "καλό δείγμα"), ("cp1250", "próbka źle"), ("cp1251", "образец"), ("mac_roman", "Probe für 5° gedreht")):
+            with self.subTest(codec):
+                raw = f"{titles}20260610;390;#0 XAS LH/raw;;3;{text}\r\n".encode(codec)
+                self.file.write_bytes(raw)
+                notes = self.elsewhere()
+                self.type("0391", "5 µm", notes=notes)
+                self.assertTrue(self.file.read_bytes().startswith(raw))
+                self.type("overview.dat", "5 µm, Ω", notes=notes)  # not in all of them
+                self.assertTrue(self.file.read_bytes().startswith(raw))
+                notes = Notes(str(self.root), LocalNotes(self.root.parent / codec), letters=codec)
+                notes.read()
+                self.assertEqual(self.texts(notes)["0390"], text)
+                self.assertEqual(self.texts(notes)["overview.dat"], "5 µm, Ω")
+
+    def test_paths_as_they_come_back(self) -> None:
+        for path in ("a folder ", " begins with a blank.dat", "å stored in two.dat", "-5 V.dat", "back\\slash.dat"):
+            scan = Scan("/f", path, (ImageFile("x", 1, 0.0),))
+            table = NotesTable()
+            table.put(note_on(scan, "good"), "good")
+            self.assertEqual(match([scan.key], NotesTable(table.written()).notes())[scan.key].text, "good", path)
+
+    def test_many_threads(self) -> None:
+        """Typing, writing and reading at once lose nothing."""
+        names = ["0390", "0391", "overview.dat"]
+        stop = threading.Event()
+
+        def write_and_read() -> None:
+            while not stop.is_set():
+                self.notes.write()
+                self.notes.read()
+
+        thread = threading.Thread(target=write_and_read)
+        thread.start()
+        try:
+            for number in range(20):
+                for name in names:
+                    self.type(name, f"{name} {number}", write=False)
+        finally:
+            stop.set()
+            thread.join()
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.open()), {name: f"{name} 19" for name in names})
+        self.assertEqual(self.notes.kept_both, [])
+
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "permissions of a Unix user")
+    def test_a_folder_of_which_only_the_owner_may_write(self) -> None:
+        self.type("0390", "good")
+        before = self.file.read_bytes()
+        for mode, protected in ((0o555, self.root), (0o444, self.file)):
+            with self.subTest(protected.name):
+                old = protected.stat().st_mode
+                protected.chmod(mode)
+                self.addCleanup(protected.chmod, old)
+                self.type("0391", "blurred", write=False)
+                self.assertFalse(self.notes.write())
+                self.assertEqual((self.notes.problem, self.file.read_bytes()), ("this folder cannot be written", before))
+                self.assertEqual(self.texts(self.open()), {"0390": "good", "0391": "blurred"})
+                protected.chmod(old)
+                self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith(".")], [])
+
+    def test_a_file_that_cannot_be_read_is_told(self) -> None:
+        self.type("0390", "good")
+        with patch.object(Path, "read_bytes", side_effect=PermissionError(errno.EACCES, "Permission denied")):
+            self.notes.read()
+        self.assertEqual((self.notes.unreadable, self.texts()), ("Permission denied", {"0390": "good"}))
+        self.notes.read()
+        self.assertEqual(self.notes.unreadable, "")
+
+    def test_nothing_else_is_written_in_the_folder(self) -> None:
+        def state() -> dict:
+            return {
+                path.relative_to(self.root).as_posix(): (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else b"")
+                for path in self.root.rglob("*") if path.name != NOTES_NAME
+            }
+
+        before = state()
+        for text in ("good", "very good", ""):
+            self.type("0390", text)
+            self.look(1, everything=True)
+        after = state()
+        self.assertEqual(before, after)
+
+
+if __name__ == "__main__":
+    unittest.main()
