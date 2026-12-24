@@ -13,6 +13,8 @@ from __future__ import annotations
 import contextlib
 import re
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -66,7 +68,11 @@ _RULE = re.compile(r" {0,3}(=+|-+|([-*_][ \t]*){3,})\s*$")
 _TABLE_RULE = re.compile(r"\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 # (Only its end: a caption may have brackets, as in "Co on Fe [110]".)
 _LINK_TO_PICTURE = re.compile(r"(\]\(\s*)<?([^\s<>()]+)>?(?=[\s)])")
-_PICTURE_LINE = re.compile(r"!\[[^\n]*?\]\(([^()\s]+)(?:\s+\"[^\"\n]*\")?\)")
+# (Not over the beginning of the next one: ![no picture] ![A](picture-1.png).)
+_PICTURE_LINE = re.compile(
+    "!\\[((?:(?!!\\[)[^\n\r\u2028\u2029\ufdd0\ufdd1])*?)\\]"
+    "\\(([^()\\s]+)(?:[ \\t]+\"([^\"\n\r\u2028\u2029\ufdd0\ufdd1]*)\")?\\)"
+)
 _SIGN = re.compile(r"([!-/:-@\[-`{-~])")  # all that Markdown may read as one of its own
 _SPECIAL = re.compile(r"([\\`*_{}\[\]<>#|!~&])")
 
@@ -120,6 +126,7 @@ def _for_qt(text: str) -> str:
     for line, code, goes_on in _lines(text):
         if not code:
             line = line.rstrip().replace("![](", f"![{_LINE_ENDS}](")  # (Qt leaves out a picture without a caption)
+            line = line.replace(")![", f"){_LINE_ENDS}![")  # (and makes one of two that are the same)
         lines.append(f"{line.removesuffix(chr(92))} {_LINE_ENDS}" if goes_on else line)
     # (What stands between two lines of dashes at the start is no text for Qt.)
     return "\n" + "\n".join(lines)
@@ -136,7 +143,7 @@ def as_typed(text: str, pictures: Mapping[str, bytes]) -> str:
             continue
         blank, parts, end = False, [], 0
         for place in _PICTURE_LINE.finditer(line):
-            if place.group(1) in pictures:
+            if place.group(2) in pictures:
                 parts += [_plain(line[end : place.start()]), place.group(0)]
                 end = place.end()
         result.append("".join([*parts, _plain(line[end:])]))
@@ -234,8 +241,9 @@ def _end_lines(document: QTextDocument) -> None:
             cursor.insertText(_NEW_LINE if text[:start].strip() and text[end:].strip() else "")
 
 
-def _place_pictures(document: QTextDocument, pictures: Mapping[str, bytes], colors: ThemeTokens) -> None:
-    places: list[list] = []  # position, length, name, caption, title
+def _pictures_in(document: QTextDocument) -> list[list]:
+    """The pictures that Qt has read: position, length, name, caption, title."""
+    places: list[list] = []
     for block in _blocks(document):
         for at, length, look in _pieces(block):
             if not look.isImageFormat():
@@ -246,9 +254,68 @@ def _place_pictures(document: QTextDocument, pictures: Mapping[str, bytes], colo
             # Qt makes a picture of each part of a caption with *bold* words.
             if places and places[-1][0] + places[-1][1] == at and places[-1][2] == name:
                 places[-1][1] += length
-                places[-1][3] += caption
+                places[-1][3] += caption * length  # (one for each sign: \~\~ are two)
             else:
-                places.append([at, length, name, caption, title])
+                places.append([at, length, name, caption * length, title])
+    return places
+
+
+def share_of(title: str) -> int:
+    """The width in "50%", in % of the page; 0: none given."""
+    share = re.fullmatch(r"\s*(\d{1,3})\s*%\s*", title)
+    return min(100, int(share.group(1))) if share else 0
+
+
+@dataclass(frozen=True)
+class PictureLine:
+    """A picture's place in a text, such as ``![Picture 1](picture-1.png "50%")``."""
+
+    name: str
+    caption: str  # as the page shows it
+    share: int
+
+
+@lru_cache(maxsize=1000)
+def picture_line(line: str) -> PictureLine | None:
+    """What the page makes of ``line``, when that is one picture and nothing else."""
+    if _PICTURE_LINE.fullmatch(line) is None:
+        return None
+    document = PageDocument()
+    document.setMarkdown(_for_qt(line), _FEATURES)
+    places = _pictures_in(document)
+    if len(places) != 1 or document.toPlainText().strip(_PICTURE):
+        return None
+    _at, _length, name, caption, title = places[0]
+    return PictureLine(name, " ".join(caption.split()), share_of(title))
+
+
+def picture_lines(text: str, pictures: Mapping[str, bytes]) -> Iterator[re.Match]:
+    """The parts of ``text`` that show one of ``pictures``."""
+    return (
+        place for place in _PICTURE_LINE.finditer(text)
+        # (Qt reads "a%20b.png" as another name.)
+        if place.group(2) in pictures and (shown := picture_line(place.group(0))) and shown.name in pictures
+    )
+
+
+def changed_line(line: str, caption: str, share: int) -> str:
+    """``line`` with another caption and width; what is as before stays as it was typed."""
+    now = picture_line(line)
+    if (caption, share) == (now.caption, now.share):
+        return line
+    typed, name, title = _PICTURE_LINE.fullmatch(line).groups()
+    if caption != now.caption:
+        typed = caption
+        meant = picture_line(f"![{typed}]({name})")
+        if meant is None or meant.caption != caption:  # (signs of Markdown, as in 5*3*2)
+            typed = _SIGN.sub(r"\\\1", caption)
+    if share != now.share:
+        title = f"{share}%" if share else None
+    return f"![{typed}]({name}" + (")" if title is None else f' "{title}")')
+
+
+def _place_pictures(document: QTextDocument, pictures: Mapping[str, bytes], colors: ThemeTokens) -> None:
+    places = _pictures_in(document)
     muted = QTextCharFormat()
     muted.setForeground(QColor(colors.muted))
     for at, length, name, caption, title in reversed(places):
@@ -265,8 +332,7 @@ def _place_pictures(document: QTextDocument, pictures: Mapping[str, bytes], colo
         look.setProperty(_ASPECT, image.height() / max(1, image.width()))
         look.setProperty(_DOTS, image.width())
         look.setProperty(_CAPTION, " ".join(caption.split()))
-        share = re.fullmatch(r"\s*(\d{1,3})\s*%\s*", title)
-        look.setProperty(_SHARE, min(100, int(share.group(1))) if share else 0)
+        look.setProperty(_SHARE, share_of(title))
         cursor.insertImage(look)
         _on_its_own_line(document, at, caption, muted)
 

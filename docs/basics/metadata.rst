@@ -77,7 +77,8 @@ Notebooks > New notebook...** makes one; a double-click in **UserData** opens it
 
    **Write** (1), **Read** (2), **Add Picture…** (3) and **Export** (4)
 
-**Write** is where you type. The text is Markdown, which is easy to read as it is:
+**Write** is where you type, and where you see your pictures. The text is Markdown, which is
+easy to read as it is:
 
 .. code-block:: text
 
@@ -107,16 +108,26 @@ of athina 1.64 and older are plain text until you tick it. In a Markdown noteboo
 
 **Pictures.** Copy a graph or an image in athina (⌘C, Ctrl+C on Windows and Linux) or take a
 screenshot, then paste it under **Write**. You can also drop PNG, JPEG and TIFF files there, or
-choose them with **Add Picture…**. A line appears in the text:
+choose them with **Add Picture…**. You see the picture in the text, with its caption below it,
+with **Markdown** ticked or not.
 
-.. code-block:: text
+* A picture is like a letter: put the cursor before or after it, press Backspace to remove it,
+  or copy and paste it. A click selects it.
+* Double-click a picture, or right-click it and choose **Caption and Width…**, to change its
+  caption and how wide it is, in % of the page. With an empty width it has its own size.
+* In the text of the notebook a picture is a line such as
 
-   ![Picture 1](picture-1.png)
+  .. code-block:: text
 
-* The words in the square brackets are the caption. Change them as you like.
-* ``![Picture 1](picture-1.png "50%")`` makes the picture half as wide as the page.
-* Remove the line and the picture is gone from the page. It leaves the file at the next Save;
-  while the experiment is open, Undo still brings it back.
+     ![Picture 1](picture-1.png "50%")
+
+  with the caption in the square brackets, and the width. You can type such a line yourself for
+  a picture of this notebook: it becomes the picture when the cursor leaves the line. Another
+  program gets this line when you copy text with a picture.
+* To see and change these lines, right-click the text and tick **Show Pictures as Text**. athina
+  keeps the tick, for all notebooks.
+* When you remove a picture, it leaves the file at the next Save. While the experiment is open,
+  Undo still brings it back.
 * A picture wider or higher than 4000 pixels is made smaller, and athina says so. An image of
   16 bits (TIFF of a camera) is shown from its darkest to its brightest pixel. It is a
   picture for the eye: import the file to work with its values.

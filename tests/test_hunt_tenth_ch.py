@@ -297,6 +297,7 @@ class DefaultButtonTests(MainWindowTestCase):
             "CombineComplexDialog": ((items,), {}),
             "PhaseRampDialog": (("s",), {}),
             "MarkdownGuide": ((), {}),
+            "PictureDialog": (("![Picture 1](picture-1.png)",), {}),
             "MetadataDialog": ((items[0],), {}),
             "FolderNoteDialog": ((window.experiment.create_folder("scan"), "root/scan"), {}),
             "DomainPolarDialog": ((items,), {}),
@@ -342,6 +343,7 @@ class DefaultButtonTests(MainWindowTestCase):
                 ),
                 ["f"],
             ), {}),
+            "StartVoltagesDialog": ((3, [702.0, 706.0, 710.0]), {}),
             "RemoveUserDataDialog": (("2 notebooks",), {}),
             "ScanNotesDialog": (("/data/beamtime", []), {}),
             "MacroResults": (

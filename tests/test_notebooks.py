@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,16 +16,35 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import h5py
 import numpy as np
-from PyQt6.QtCore import QMimeData, QPointF, Qt, QUrl
-from PyQt6.QtGui import QColor, QDropEvent, QImage, QTextCursor, QTextDocument
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PyQt6.QtGui import QColor, QColorSpace, QDropEvent, QImage, QKeyEvent, QTextCursor, QTextDocument
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QLineEdit, QMessageBox, QPlainTextEdit
 
-from pyathina import notebook_page, notebook_window
+from pyathina import notebook_editor, notebook_page, notebook_window
 from pyathina.browser_items import _SIZE_COLUMN
 from pyathina.experiment import NOTEBOOK_PICTURES_METADATA_KEY, Experiment, named_pictures
 from pyathina.models import ImageStack
-from pyathina.notebook_page import PageDocument, as_typed, fill, markdown_of, pdf_of, write_markdown
-from pyathina.notebook_pictures import LONGEST_SIDE, image_of, is_picture, picture_of_file, picture_of_image
+from pyathina.notebook_editor import NotebookEditor, PictureDialog, show_pictures_as_text
+from pyathina.notebook_page import (
+    PageDocument,
+    as_typed,
+    changed_line,
+    fill,
+    markdown_of,
+    pdf_of,
+    picture_line,
+    write_markdown,
+)
+from pyathina.notebook_pictures import (
+    LONGEST_SIDE,
+    image_of,
+    is_picture,
+    picture_of_file,
+    picture_of_image,
+    shown_width,
+    size_of,
+)
 from pyathina.notebook_window import GUIDE, NotebookWindow
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.theme import DARK, LIGHT, tokens
@@ -83,6 +103,13 @@ class PageTests(unittest.TestCase):
         self.assertEqual(lines(page("---\nSample: Co\n---\nrest"))[0], "Sample: Co")
         self.assertIn("a <b>bold</b> x < 2", page("a <b>bold</b> x < 2").toPlainText())
         self.assertEqual(lines(page("one\r\ntwo\rthree")), ["one", "two", "three"])
+
+    def test_the_same_picture_twice(self) -> None:
+        for between in ("", " ", "\n", " and "):
+            shown = page(f"a ![P](picture-1.png){between}![P](picture-1.png) b", {"picture-1.png": png()})
+            self.assertEqual(shown.toPlainText().count("\ufffc"), 2)
+            self.assertEqual(lines(shown).count("P"), 2, lines(shown))
+            self.assertNotIn("\ue000", shown.toPlainText())
 
     def test_what_markdown_knows(self) -> None:
         shown = page("# Title\nwith _it_ and **bold**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nx = 1\n  y = 2\n```\n")
@@ -373,6 +400,14 @@ class NotebookWindowTests(MainWindowTestCase):
         ))
         self.assertIn("(picture-1.png)", editor.toPlainText())
         self.assertEqual(editor.pictures["picture-1.png"], file.read_bytes())
+        editor.setPlainText("one\ntwo")  # where it is dropped, not where the cursor is
+        second = editor.cursorRect(QTextCursor(editor.document().lastBlock())).center()
+        editor.dropEvent(QDropEvent(
+            QPointF(second), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+        ))
+        self.assertEqual(editor.toPlainText(), "one\n![Picture 2](picture-2.png)\ntwo")
+        editor.pictures.pop("picture-2.png")
+        editor.setPlainText("")
         editor.insertFromMimeData(clipboard(picture(), text="Co\t300"))
         self.assertIn("Co\t300", editor.toPlainText())
         self.assertEqual(len(editor.pictures), 1)
@@ -404,6 +439,38 @@ class NotebookWindowTests(MainWindowTestCase):
             ["a", "![Co [110]](picture-1.png)", "b", "![](picture-1.png)", "c"],
         )
         self.assertEqual(two.text_edit.pictures, one.text_edit.pictures)
+
+    def test_to_open_or_read_a_notebook_is_no_change(self) -> None:
+        text = f"a\r\nb\xa0c {LINE}\u2028d"
+        notebook = self.window.experiment.add_notebook("Log", text, {"picture-1.png": png()})
+        self.save()
+        self.window.show_notebook(notebook.notebook_id)
+        window = self.window.notebook_windows[notebook.notebook_id]
+        window.resize(480, 500)
+        window.set_reading(True)
+        window.set_reading(False)
+        self.assertFalse(self.window._experiment_has_unsaved_changes())
+        self.assertEqual(load_experiment_hdf5(self.save()).notebooks()[0].text, text)
+
+    def test_a_typed_line_is_a_picture_after_read(self) -> None:
+        _notebook, window = self.notebook("")
+        window.text_edit.pictures["picture-1.png"] = png()
+        QTest.keyClicks(window.text_edit, LINE)
+        QApplication.processEvents()
+        self.assertNotIn(SIGN, window.text_edit.document().toRawText())
+        window.btn_read.click()
+        window.btn_write.click()
+        self.assertEqual(window.text_edit.document().toRawText(), SIGN)
+        self.assertEqual(window.editor_values()[1], LINE)
+
+    def test_the_times_are_those_of_the_user(self) -> None:
+        notebook, window = self.notebook("a")
+        notebook.created_utc, notebook.modified_utc = "2026-12-24T19:36:00+00:00", "not known"
+        window.update_notebook(notebook)
+        here = datetime(2026, 12, 24, 19, 36, tzinfo=timezone.utc).astimezone()
+        self.assertEqual(
+            window.timestamp_label.text(), f"Created {here.day} December 2026, {here:%H:%M} · changed not known"
+        )
 
     def test_read_and_write(self) -> None:
         _notebook, window = self.notebook("# Heading")
@@ -556,6 +623,19 @@ class NotebookWindowTests(MainWindowTestCase):
             window.set_reading(read)
             self.assertLess(window.minimumSizeHint().width(), 480)
 
+    def test_a_screenshot_loses_the_color_profile_of_its_display(self) -> None:
+        shot = QImage(40, 30, QImage.Format.Format_RGB32)
+        shot.fill(QColor(200, 60, 40))
+        shot.setColorSpace(QColorSpace(QColorSpace.NamedColorSpace.DisplayP3))
+        usual = shot.convertedToColorSpace(QColorSpace(QColorSpace.NamedColorSpace.SRgb)).pixel(5, 5)
+        self.assertNotEqual(usual, shot.pixel(5, 5))
+        path = self.folder / "shot.png"
+        self.assertTrue(shot.save(str(path)))
+        self.assertIn(b"iCCP", path.read_bytes())
+        for data in (picture_of_image(shot)[0], picture_of_file(path)[0]):
+            self.assertNotIn(b"iCCP", data)
+            self.assertEqual(image_of(data).pixel(5, 5), usual)
+
     def test_plain_text_is_shown_as_typed(self) -> None:
         picture = picture_of_image(QImage(8, 8, QImage.Format.Format_RGB32))[0]
         lines = [
@@ -630,6 +710,320 @@ class NotebookWindowTests(MainWindowTestCase):
         self.assertEqual(window.text_edit.toPlainText(), "My notes")
         window.guide.page.anchorClicked.emit(QUrl(f"guide:{names.index('Link')}"))
         self.assertEqual(window.text_edit.toPlainText(), "My notes[the paper](https://doi.org/)")
+
+
+LINE = "![Picture 1](picture-1.png)"
+SIGN = "\ufffc"  # of a picture in the document
+
+
+class PicturesUnderWriteTests(unittest.TestCase):
+    """The editor alone: the pictures in its text, and its text with them."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.addCleanup(show_pictures_as_text, False)
+
+    def editor(self, text: str = "", size: tuple[int, int] = (500, 600)) -> NotebookEditor:
+        held = {"picture-1.png": png(), "picture-2.png": png(1600, 800, "blue")}
+        editor = NotebookEditor(text, held)
+        self.addCleanup(dispose, editor)
+        editor.resize(*size)
+        editor.show()
+        editor.setFocus()
+        QApplication.processEvents()
+        return editor
+
+    @staticmethod
+    def seen(editor: NotebookEditor) -> str:
+        """What stands in the document."""
+        QApplication.processEvents()
+        return editor.document().toRawText().replace("\u2029", "\n")
+
+    @staticmethod
+    def type_sign(editor: NotebookEditor, sign: str) -> None:
+        """One that QTest has no key for."""
+        QApplication.sendEvent(
+            editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, sign)
+        )
+
+    @staticmethod
+    def middle(editor: NotebookEditor, number: int = 0) -> QPoint:
+        """The middle of a picture in the view, found by its color."""
+        color = ("red", "blue")[number]
+        shown = editor.viewport().grab().toImage()
+        ratio = shown.devicePixelRatio()
+        spots = [
+            (x, y) for y in range(0, shown.height(), 3) for x in range(0, shown.width(), 3)
+            if shown.pixelColor(x, y) == QColor(color)
+        ]
+        return QPoint(*(round(sum(values) / len(values) / ratio) for values in zip(*spots)))
+
+    def test_any_text_comes_out_as_it_went_in(self) -> None:
+        parts = [
+            "\n", "\r\n", "\r", "\u2028", "\u2029", "\xa0", SIGN, "\ufdd0", "\ue000", "\U0001f600", "Fe\t", "- ", "| ", "`", "**",
+            "\\", '"', "![", "](", ")", LINE, "![](picture-1.png)", "![x](picture-9.png)", "![a\\]b](picture-1.png)",
+            '![Co *on* "Fe" [110] \U0001f600](picture-2.png "50%")', "![a [b](picture-1.png)", "",
+        ]
+        rng = np.random.default_rng(5)
+        editor, plain = self.editor(), QPlainTextEdit()
+        self.addCleanup(dispose, plain)
+        for _trial in range(400):
+            text = "".join(parts[index] for index in rng.integers(0, len(parts), rng.integers(0, 25)))
+            with self.subTest(text=text):
+                editor.setPlainText(text)
+                self.assertEqual(editor.toPlainText(), text)
+                # Typed or pasted, a text becomes what it was in a plain field.
+                editor.selectAll()
+                editor.insert(text)
+                plain.setPlainText(text)
+                self.assertEqual(editor.toPlainText(), plain.toPlainText())
+
+    def test_only_pictures_of_the_notebook_are_seen(self) -> None:
+        editor = self.editor(f"a {LINE}{LINE} b\n- ![x](picture-9.png)\n| ![Fe [110]](picture-2.png \"50%\") | *c* |")
+        self.assertEqual(self.seen(editor), f"a {SIGN}{SIGN} b\n- ![x](picture-9.png)\n| {SIGN} | *c* |")
+        editor.pictures["picture-3.png"] = b"no picture"
+        editor.setPlainText("![](picture-3.png)")
+        self.assertEqual(self.seen(editor), "![](picture-3.png)")
+        # What is no picture under Read is none here.
+        editor.setPlainText("![no picture] ![a [b](picture-1.png) ![B](picture-1.png)")
+        self.assertEqual(self.seen(editor), f"![no picture] ![a [b](picture-1.png) {SIGN}")
+
+    def test_the_size_of_a_file_is_that_of_its_picture(self) -> None:
+        for dots in (0, 3000, 12000):
+            image = picture(320, 200)
+            if dots:
+                image.setDotsPerMeterX(dots)
+                image.setDotsPerMeterY(dots)
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "a.jpg"
+                self.assertTrue(image.save(str(path)))
+                for data in (picture_of_image(image)[0], path.read_bytes()):
+                    self.assertEqual(size_of(data), (320, 200, shown_width(image_of(data))))
+        self.assertEqual(size_of(b"none"), (0, 0, 0.0))
+        self.assertEqual(size_of(png()[:30]), (0, 0, 0.0))
+
+    def test_keys_go_over_a_picture_as_over_a_letter(self) -> None:
+        editor = self.editor(f"a{LINE}b")
+        QTest.keyClick(editor, Qt.Key.Key_Right)
+        QTest.keyClick(editor, Qt.Key.Key_Right)
+        QTest.keyClicks(editor, "x")
+        self.assertEqual(editor.toPlainText(), f"a{LINE}xb")
+        QTest.keyClick(editor, Qt.Key.Key_Backspace)
+        QTest.keyClick(editor, Qt.Key.Key_Backspace)
+        self.assertEqual(editor.toPlainText(), "ab")
+        editor.undo()
+        while editor.toPlainText() != f"a{LINE}b" and editor.document().isUndoAvailable():
+            editor.undo()
+        self.assertEqual((editor.toPlainText(), self.seen(editor)), (f"a{LINE}b", f"a{SIGN}b"))
+        editor.moveCursor(QTextCursor.MoveOperation.Start)
+        QTest.keyClick(editor, Qt.Key.Key_Right)
+        QTest.keyClick(editor, Qt.Key.Key_Delete)
+        self.assertEqual(editor.toPlainText(), "ab")
+        QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        self.type_sign(editor, "\xa0")
+        self.assertEqual(editor.toPlainText(), "a\n b")  # as in a plain field
+
+    def test_cut_and_paste(self) -> None:
+        text = f"one {LINE}\ntwo"
+        editor, other, field = self.editor(text), self.editor(), QLineEdit()
+        self.addCleanup(dispose, field)
+        editor.selectAll()
+        editor.cut()
+        self.assertEqual(editor.toPlainText(), "")
+        self.assertEqual(QApplication.clipboard().text(), text)
+        other.pictures.clear()
+        other.paste()
+        self.assertEqual((other.toPlainText(), list(other.pictures)), (text, ["picture-1.png"]))
+        self.assertEqual(self.seen(other), f"one {SIGN}\ntwo")
+        editor.undo()
+        self.assertEqual(self.seen(editor), f"one {SIGN}\ntwo")
+        editor.redo()
+        editor.paste()
+        self.assertEqual(self.seen(editor), f"one {SIGN}\ntwo")
+        QApplication.clipboard().setText(LINE)
+        field.paste()
+        self.assertEqual(field.text(), LINE)
+        editor.paste()
+        self.assertEqual(self.seen(editor), f"one {SIGN}\ntwo{SIGN}")
+
+    def test_a_typed_line_becomes_the_picture_when_the_cursor_leaves_it(self) -> None:
+        editor = self.editor("first\n")
+        editor.moveCursor(QTextCursor.MoveOperation.End)
+        self.type_sign(editor, "\U0001f600")
+        QTest.keyClicks(editor, f" {LINE}")
+        QTest.keyClick(editor, Qt.Key.Key_Left)
+        self.assertEqual(self.seen(editor), f"first\n\U0001f600 {LINE}")
+        QTest.keyClick(editor, Qt.Key.Key_Up)
+        self.assertEqual(self.seen(editor), f"first\n\U0001f600 {SIGN}")
+        self.assertEqual(editor.toPlainText(), f"first\n\U0001f600 {LINE}")
+        after = editor.toPlainText()
+        steps = 0
+        while editor.document().isUndoAvailable() and steps < 200:
+            editor.undo()
+            self.seen(editor)
+            QTest.keyClick(editor, Qt.Key.Key_Down)  # (takes no Redo away)
+            self.seen(editor)
+            steps += 1
+        self.assertEqual(editor.toPlainText(), "first\n")
+        while editor.document().isRedoAvailable() and steps < 400:
+            editor.redo()
+            steps += 1
+        self.assertEqual((editor.toPlainText(), self.seen(editor)), (after, f"first\n\U0001f600 {SIGN}"))
+
+    def test_a_wider_window_is_no_change(self) -> None:
+        editor = self.editor('![](picture-2.png)\n![](picture-1.png "50%")')
+        changes = []
+        editor.textChanged.connect(lambda: changes.append(1))
+        for width in (300, 700):
+            editor.resize(width, 900)
+            editor.viewport().grab()
+            page = editor.document().textWidth() - 2 * editor.document().documentMargin()
+            sizes = [
+                editor._drawer.intrinsicSize(None, 0, notebook_editor._look_of(line)).width()
+                for line in editor.toPlainText().split("\n")
+            ]
+            self.assertAlmostEqual(sizes[0], page, delta=2.0)
+            self.assertAlmostEqual(sizes[1], page / 2, delta=2.0)
+            # That is what is seen, too.
+            self.assertLess(self.middle(editor, 1).x(), width / 2 + 5)
+            self.assertGreater(self.middle(editor, 1).x(), width / 2 - 25)
+        self.assertEqual(changes, [])
+        self.assertFalse(editor.document().isUndoAvailable())
+
+    def test_a_click_selects_a_picture(self) -> None:
+        editor = self.editor(f"a\n{LINE}\n\n![](picture-2.png \"30%\") b")
+        for number, line in ((0, LINE), (1, '![](picture-2.png "30%")')):
+            where = self.middle(editor, number)
+            for _again in range(2):
+                QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, pos=where)
+                QTest.qWait(QApplication.doubleClickInterval() + 20 if not _again else 0)
+                self.assertEqual(editor.createMimeDataFromSelection().text(), line)
+            QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(editor.viewport().width() - 5, where.y()))
+            self.assertFalse(editor.textCursor().hasSelection())
+        QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, pos=self.middle(editor, 0))
+        QTest.keyClick(editor, Qt.Key.Key_Delete)
+        self.assertEqual(editor.toPlainText(), 'a\n\n\n![](picture-2.png "30%") b')
+
+    def test_caption_and_width(self) -> None:
+        editor = self.editor(f"a\n{LINE}\n")
+
+        def answer(caption: str, width: str):
+            def asked(dialog: PictureDialog):
+                dialog.edit_caption.setText(caption)
+                dialog.edit_width.setText(width)
+                return QDialog.DialogCode.Accepted
+            return patch.object(PictureDialog, "exec", asked)
+
+        with answer("Fe [110], 5*3*2", "40"):
+            QTest.mouseDClick(editor.viewport(), Qt.MouseButton.LeftButton, pos=self.middle(editor))
+        line = editor.toPlainText().split("\n")[1]
+        self.assertEqual(picture_line(line), notebook_page.PictureLine("picture-1.png", "Fe [110], 5*3*2", 40))
+        self.assertEqual(self.seen(editor), f"a\n{SIGN}\n")
+        editor.undo()
+        self.assertEqual(editor.toPlainText(), f"a\n{LINE}\n")
+        self.assertFalse(editor.document().isUndoAvailable())  # one step
+        menu = editor.menu_at(self.middle(editor))
+        self.addCleanup(dispose, menu)
+        [entry] = [action for action in menu.actions() if action.text() == "Caption and Width…"]
+        with answer("Picture 1", ""):
+            entry.trigger()
+        self.assertFalse(editor.document().isUndoAvailable())  # nothing was changed
+        with patch.object(PictureDialog, "exec", return_value=QDialog.DialogCode.Rejected):
+            entry.trigger()
+        self.assertEqual(editor.toPlainText(), f"a\n{LINE}\n")
+        menu = editor.menu_at(QPoint(editor.viewport().width() - 5, 5))
+        self.addCleanup(dispose, menu)
+        self.assertNotIn("Caption and Width…", [action.text() for action in menu.actions()])
+
+    def test_a_changed_line_keeps_what_was_not_changed(self) -> None:
+        line = '![Co *on* Fe](picture-1.png  "at 80 K")'
+        self.assertEqual(changed_line(line, "Co on Fe", 0), line)
+        self.assertEqual(changed_line(line, "Co on Fe", 50), '![Co *on* Fe](picture-1.png "50%")')
+        self.assertEqual(changed_line('![a](p.png "50%")', "a", 0), "![a](p.png)")
+        for caption in ("", "a ] b", "a [ b", "![x](y)", "Fe_07 _so_", "`q` <b> &amp; \\ ~~z~~", 'said "so"', "http://a.b"):
+            with self.subTest(caption=caption):
+                self.assertEqual(picture_line(changed_line("![old](p.png)", caption, 25)).caption, caption)
+        self.assertEqual(changed_line("![old](p.png)", "Fe_07 [110]", 0), "![Fe_07 [110]](p.png)")
+
+    def test_width_takes_only_a_share_of_the_page(self) -> None:
+        dialog = PictureDialog('![a](picture-1.png "50%")')
+        self.addCleanup(dispose, dialog)
+        ok = dialog.buttons.button(dialog.buttons.StandardButton.Ok)
+        self.assertEqual(dialog.edit_width.text(), "50")
+        for typed, good in (("0", False), ("", True), ("100", True), ("101", False), ("7", True)):
+            dialog.edit_width.setText(typed)
+            self.assertEqual(ok.isEnabled(), good, typed)
+
+    def test_pictures_as_text(self) -> None:
+        text = f"\U0001f600 a {LINE}{LINE}\nb"
+        editor, other = self.editor(text), self.editor(LINE)
+        menu = editor.menu_at(QPoint(5, 5))
+        self.addCleanup(dispose, menu)
+        entry = menu.actions()[-1]
+        self.assertEqual((entry.text(), entry.isChecked()), ("Show Pictures as Text", False))
+        entry.trigger()
+        self.assertEqual((self.seen(editor), self.seen(other)), (text, LINE))
+        self.assertEqual(self.seen(self.editor(text)), text)  # one opened later
+        editor.moveCursor(QTextCursor.MoveOperation.End)
+        editor.add_image(picture())
+        self.assertNotIn(SIGN, self.seen(editor))
+        after = editor.toPlainText()
+        show_pictures_as_text(False)
+        self.assertEqual(self.seen(editor).count(SIGN), 3)
+        self.assertEqual(editor.toPlainText(), after)
+        editor.undo()
+        self.assertEqual(editor.toPlainText(), after)  # (it is a step of its own)
+
+    def test_undo_of_return_over_a_picture_gives_it_back(self) -> None:
+        # Where the selection went to an empty last line, the sign came back without its picture.
+        text = f"a\n{LINE}\n"
+        editor = self.editor(text)
+        editor.selectAll()
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        self.assertEqual(editor.toPlainText(), "\n")
+        editor.undo()
+        self.assertEqual((editor.toPlainText(), self.seen(editor)), (text, f"a\n{SIGN}\n"))
+        editor.redo()
+        self.assertEqual(editor.toPlainText(), "\n")
+
+    def test_a_new_line_in_the_text_of_another_program(self) -> None:
+        editor = self.editor("\r\nb")  # Return did nothing on such an empty line
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        self.assertEqual(editor.toPlainText(), "\r\n\r\nb")
+        editor.setPlainText("a\u2028b")
+        editor.setTextCursor(editor._selected(2, 2))
+        QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(editor.toPlainText(), "a\u2028\nb")
+
+    def test_as_text_keeps_the_spaces_of_a_caption(self) -> None:
+        text = "![80\xa0K](picture-1.png)"
+        editor = self.editor(text)
+        for on in (True, False):
+            show_pictures_as_text(on)
+            self.assertEqual(editor.toPlainText(), text)
+
+    def test_an_unreadable_picture_is_left_alone(self) -> None:
+        editor = NotebookEditor("![a](picture-1.png)", {"picture-1.png": b"no picture"})
+        self.addCleanup(dispose, editor)
+        editor.show_all_pictures()
+        self.assertFalse(editor.document().isUndoAvailable())
+
+    def test_a_name_that_qt_reads_as_another_one(self) -> None:
+        # Of a script: athina gives no such name.
+        editor = NotebookEditor("![a](co%20fe.png)", {"co%20fe.png": png()})
+        self.addCleanup(dispose, editor)
+        self.assertEqual(editor.document().toRawText(), "![a](co%20fe.png)")
+
+    def test_pictures_not_seen_for_long_are_made_again(self) -> None:
+        editor = self.editor('![](picture-1.png "10%") ![](picture-2.png "10%")')
+        with patch.object(notebook_editor, "DOTS_KEPT", 10):
+            editor.viewport().grab()
+        self.assertEqual(len(editor._drawer._drawn), 1)
+        self.middle(editor, 0), self.middle(editor, 1)
+        self.assertEqual(len(editor._drawer._drawn), 2)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """The window of a notebook of the experiment: its text is Markdown, typed
-under **Write** and seen as a finished page under **Read**
-(:mod:`pyathina.notebook_page`), with pictures that are pasted, dropped or
-chosen (:mod:`pyathina.notebook_pictures`).
+under **Write** (:mod:`pyathina.notebook_editor`) and seen as a finished page
+under **Read** (:mod:`pyathina.notebook_page`), with pictures that are pasted,
+dropped or chosen (:mod:`pyathina.notebook_pictures`).
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from html import escape
 from pathlib import Path
 
 from PyQt6.QtCore import QMimeData, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QImage, QTextCursor
+from PyQt6.QtGui import QDesktopServices, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -26,7 +26,6 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QStackedWidget,
     QTextBrowser,
@@ -45,6 +44,7 @@ from pyathina.export_dialogs import (
     may_export_to,
     source_files_above,
 )
+from pyathina.notebook_editor import NotebookEditor
 from pyathina.notebook_page import (
     PageDocument,
     as_typed,
@@ -55,17 +55,7 @@ from pyathina.notebook_page import (
     with_picture_lines,
     write_markdown,
 )
-from pyathina.notebook_pictures import (
-    SUFFIXES,
-    NotAPicture,
-    is_picture,
-    new_name,
-    picture_files,
-    picture_of_file,
-    picture_of_image,
-    pictures_along,
-    put_pictures,
-)
+from pyathina.notebook_pictures import SUFFIXES, put_pictures
 from pyathina.settings import app_settings
 from pyathina.theme import set_button_role, set_button_state, style_menu_button, tokens
 from pyathina.tiff_export import replaced_when_whole
@@ -84,8 +74,6 @@ HINT = (
     "| Co | 300 |\n\n"
     "Paste a picture or a copied graph, or drop its file here. Read shows the finished page."
 )
-
-
 PLAIN_HINT = (
     "Write down what you did, what you saw and what it means.\n\n"
     "Paste a picture or a copied graph, or drop its file here. Read shows the finished page."
@@ -109,6 +97,22 @@ GUIDE = (
     ("Line across", "---", "a line across the page"),
     ("The sign itself", r"5\*3\*2", "5*3*2"),
 )
+
+
+# (By hand: those of strftime are in the language of the computer.)
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def _own_time(utc: str) -> str:
+    """``24 December 2026, 20:36`` on the user's clock."""
+    try:
+        when = datetime.fromisoformat(utc).astimezone()
+    except ValueError:
+        return utc
+    return f"{when.day} {_MONTHS[when.month - 1]} {when:%Y, %H:%M}"
 
 
 class MarkdownGuide(QDialog):
@@ -147,87 +151,6 @@ class MarkdownGuide(QDialog):
         )
 
 
-class NotebookEditor(QPlainTextEdit):
-    """The text as it is typed. Pictures pasted or dropped go to the notebook,
-    and a line for each into the text."""
-
-    said = pyqtSignal(str)
-
-    def __init__(self, text: str, pictures: dict[str, bytes], parent=None) -> None:
-        super().__init__(text, parent)
-        self.pictures = pictures
-
-    def canInsertFromMimeData(self, source: QMimeData) -> bool:  # noqa: N802 (Qt API)
-        return source.hasImage() or bool(picture_files(source)) or super().canInsertFromMimeData(source)
-
-    def createMimeDataFromSelection(self) -> QMimeData:  # noqa: N802 (Qt API)
-        mime = super().createMimeDataFromSelection()
-        put_pictures(mime, named_pictures(self.pictures, mime.text()))
-        return mime
-
-    def insertFromMimeData(self, source: QMimeData) -> None:  # noqa: N802 (Qt API)
-        files = picture_files(source)
-        if files:
-            self.add_files(files)
-        elif is_picture(source):
-            self.add_image(QImage(source.imageData()))
-        else:
-            along = pictures_along(source)
-            if along:
-                self.textCursor().insertText(self._with_pictures(source.text(), along))
-            else:
-                super().insertFromMimeData(source)
-        self.ensureCursorVisible()
-
-    def _with_pictures(self, text: str, along: dict[str, bytes]) -> str:
-        """Text of a notebook, and its pictures; one whose name another
-        picture has here gets a new one, in the text too."""
-        renamed = {}
-        for name, data in along.items():
-            if self.pictures.get(name, data) != data:
-                renamed[name], _number = new_name(
-                    [*self.pictures, *along, *renamed.values()], self.toPlainText(), Path(name).suffix
-                )
-            self.pictures[renamed.get(name, name)] = data
-        for name, other in renamed.items():
-            text = text.replace(name, other)
-        return text
-
-    def add_image(self, image: QImage) -> bool:
-        """An image of the clipboard, at the cursor."""
-        return self._add(lambda: picture_of_image(image))
-
-    def add_files(self, paths: list[Path]) -> None:
-        for path in paths:
-            self._add(lambda path=path: picture_of_file(path))
-
-    def _add(self, picture) -> bool:
-        QApplication.setOverrideCursor(wait_cursor())
-        try:
-            data, suffix, word = picture()
-        except NotAPicture as error:
-            self.said.emit(str(error))
-            return False
-        finally:
-            QApplication.restoreOverrideCursor()
-        name, number = new_name(self.pictures, self.toPlainText(), suffix)
-        self.pictures[name] = data
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        cursor.removeSelectedText()
-        block, at = cursor.block().text(), cursor.positionInBlock()
-        before, after = block[:at], block[at:]
-        # On a line of its own, where the next one can be typed or pasted.
-        cursor.insertText(f"{chr(10) if before.strip() else ''}![Picture {number}]({name})\n")
-        if not after.strip():
-            cursor.movePosition(cursor.MoveOperation.EndOfBlock)
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        if word:
-            self.said.emit(word)
-        return True
-
-
 class NotebookReader(QTextBrowser):
     """The finished page. It loads nothing by itself, and a link opens in the
     browser when it is clicked."""
@@ -242,7 +165,7 @@ class NotebookReader(QTextBrowser):
         self._sharp = QTimer(self)
         self._sharp.setSingleShot(True)
         self._sharp.setInterval(120)
-        self._sharp.timeout.connect(lambda: self._fit(self.devicePixelRatioF()))
+        self._sharp.timeout.connect(self._fit_sharp)  # (no lambda: it crashed on a page that was closed)
 
     def loadResource(self, _kind, _name):  # noqa: N802 (Qt API)
         return None
@@ -259,6 +182,9 @@ class NotebookReader(QTextBrowser):
         self.document().setDefaultFont(self.font())
         fill(self.document(), text, self.pictures, tokens())
         self.moveCursor(QTextCursor.MoveOperation.Start)  # (it went along to the end, and the page with it)
+        self._fit(self.devicePixelRatioF())
+
+    def _fit_sharp(self) -> None:
         self._fit(self.devicePixelRatioF())
 
     def _fit(self, ratio: float) -> None:
@@ -290,6 +216,8 @@ class NotebookWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         form = QFormLayout()
+        # (The Mac's own way leaves the title short, in the middle.)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.title_edit = QLineEdit(notebook.title)
         self.text_edit = NotebookEditor(notebook.text, notebook.pictures)
         self.text_edit.said.connect(lambda message: say_in_window(self, message, 8000))
@@ -299,6 +227,7 @@ class NotebookWindow(QMainWindow):
         self.pages.addWidget(self.text_edit)
         self.pages.addWidget(self.reader)
         self.timestamp_label = QLabel()
+        self.timestamp_label.setWordWrap(True)
         self.timestamp_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
@@ -378,6 +307,8 @@ class NotebookWindow(QMainWindow):
         bars = self.text_edit.verticalScrollBar(), self.reader.verticalScrollBar()
         here = bars[self.reading]
         share = here.value() / here.maximum() if here.maximum() else 0.0
+        if self.reading and not read:
+            self.text_edit.show_all_pictures()
         if read:
             self.pages.setCurrentWidget(self.reader)
             self.reader.show_text(self._page_text(), self.text_edit.pictures)
@@ -422,8 +353,7 @@ class NotebookWindow(QMainWindow):
         if "\n" in text or text.startswith(("!", "-")):
             before = cursor.block().text()[:cursor.positionInBlock()]
             text = ("\n\n" if before.strip() else "") + text + "\n"
-        cursor.insertText(text)
-        self.text_edit.setTextCursor(cursor)
+        self.text_edit.insert(text)
         self.activateWindow()
         self.text_edit.setFocus()
 
@@ -532,8 +462,7 @@ class NotebookWindow(QMainWindow):
     def _show_times(self, notebook: ExperimentNotebook) -> None:
         self._modified_utc = notebook.modified_utc
         self.timestamp_label.setText(
-            f"Created: {notebook.created_utc}\n"
-            f"Last modified: {notebook.modified_utc}"
+            f"Created {_own_time(notebook.created_utc)} · changed {_own_time(notebook.modified_utc)}"
         )
 
     def _emit_save(self) -> None:

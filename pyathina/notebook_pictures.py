@@ -11,8 +11,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, Qt
-from PyQt6.QtGui import QImage, QImageIOHandler, QImageReader, QPainter
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QSize, Qt
+from PyQt6.QtGui import QColorSpace, QImage, QImageIOHandler, QImageReader, QPainter
 
 from pyathina.project_io import pictures_as_text, pictures_from_text
 
@@ -79,12 +79,24 @@ def _stretched(image: QImage) -> QImage:
     return QImage(gray.data, image.width(), image.height(), image.width(), QImage.Format.Format_Grayscale8).copy()
 
 
+def _in_usual_colors(image: QImage) -> QImage:
+    """In sRGB, without a color profile. A screenshot of the Mac has that of
+    the display: its colors were others elsewhere, and Qt complained about the
+    profile each time it read the picture."""
+    if not image.colorSpace().isValid():
+        return image
+    changed = image.convertedToColorSpace(QColorSpace(QColorSpace.NamedColorSpace.SRgb))
+    changed = QImage(image) if changed.isNull() else changed  # (gray values with a profile of colors)
+    changed.setColorSpace(QColorSpace())
+    return changed
+
+
 def picture_of_image(image: QImage) -> tuple[bytes, str, str]:
     """An image of the clipboard as it is kept: the bytes, their suffix and a
     word when it was made smaller."""
     if image.isNull():
         raise NotAPicture("There is no picture on the clipboard that athina can read.")
-    image, word = _fitted(image)
+    image, word = _fitted(_in_usual_colors(image))
     return _bytes_of(image, "PNG"), ".png", word
 
 
@@ -108,8 +120,10 @@ def picture_of_file(path: str | Path) -> tuple[bytes, str, str]:
     suffix = {"png": ".png", "jpeg": ".jpg"}.get(kind, "")
     if image.format() == QImage.Format.Format_Grayscale16:
         image, suffix = _stretched(image), ""
-    image, word = _fitted(image)
-    if suffix and not word and not turned:
+    # (A JPEG file is not written anew for its colors: it would lose a little.)
+    colored = suffix != ".jpg" and image.colorSpace().isValid() and b"iCCP" in data[:4096]
+    image, word = _fitted(_in_usual_colors(image))
+    if suffix and not word and not turned and not colored:
         return data, suffix, ""
     return _bytes_of(image, "JPEG" if suffix == ".jpg" else "PNG"), suffix or ".png", word
 
@@ -118,8 +132,40 @@ def shown_width(image: QImage) -> float:
     """How wide a picture stands where there is room for it, in pixels of a
     96 dpi page: a graph copied at 4 times its size as it was in its window,
     a photo not wider than its pixels."""
-    dpi = image.dotsPerMeterX() * 0.0254
-    return image.width() * min(1.0, 96.0 / dpi) if dpi > 0 else float(image.width())
+    return _shown_width(image.width(), image.dotsPerMeterX())
+
+
+def _shown_width(width: int, dots_per_meter: int) -> float:
+    dpi = dots_per_meter * 0.0254
+    return width * min(1.0, 96.0 / dpi) if dpi > 0 else float(width)
+
+
+def size_of(data: bytes) -> tuple[int, int, float]:
+    """Width and height in pixels, and :func:`shown_width`, without reading all
+    of the picture: a year of notes has many. Zeros when it is none."""
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
+    size = reader.size()
+    if size.isEmpty():
+        return 0, 0, 0.0
+    if bytes(reader.format()) == b"png":
+        dots = _dots_of_png(data)
+    else:
+        reader.setScaledSize(QSize(max(1, size.width() // 16), max(1, size.height() // 16)))
+        dots = reader.read().dotsPerMeterX()
+    return size.width(), size.height(), _shown_width(size.width(), dots)
+
+
+def _dots_of_png(data: bytes) -> int:
+    """The dots for a metre that a PNG file gives, or what Qt takes when it gives none."""
+    at = 8
+    while (kind := data[at + 4 : at + 8]) and kind != b"IDAT":
+        if kind == b"pHYs" and data[at + 16 : at + 17] == b"\x01":
+            return int.from_bytes(data[at + 8 : at + 12], "big")
+        at += 12 + int.from_bytes(data[at : at + 4], "big")
+    return QImage(1, 1, QImage.Format.Format_RGB32).dotsPerMeterX()
 
 
 # ----------------------------------------------------------------------- names
