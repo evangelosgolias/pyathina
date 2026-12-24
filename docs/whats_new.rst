@@ -7,6 +7,179 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.63.0 — 24 December 2026
+-------------------------
+
+New
+~~~
+
+* **A scan list for the beamline.** **File > Scan List…** shows the scans in your data
+  folder and all folders in it, and which one is running. It looks for new files by
+  itself, every 30 s. Click a scan to see its images, type a note on it, and
+  **Import as Stack** makes one dataset of it, with your note. The notes are a table in
+  that folder, which Excel opens. Your macros can take the files of a scan, too
+  (:ref:`scan-list`).
+* **Magnetism > Magnetization Map…** gives the direction and the size of the magnetization in
+  every pixel, from the images of both helicities at three or more azimuths of the sample, taken
+  with light at a small angle to the surface. athina lays the images on each other, finds their
+  azimuths by itself, and answers four questions: do the images lie on each other, do the
+  azimuths agree, does the fit describe them, how well is the direction known. What is doubtful
+  is orange, with a way to put it right. The maps come with their errors, with the images they
+  are made of, and with all of this in their history. A macro from the raw files to the two
+  stacks is in the manual (:ref:`magnetization-map`), and the example experiment has a series to
+  try it with. So far it was tried on made-up images only: check a map for a paper against a
+  domain whose direction you know. In the console: ``MakeStack`` and ``MagnetizationMap``.
+* **Maps of a direction** that goes round in 360°, as the angle map of the magnetization, open in
+  colors that go round with it. The color wheel, the arrows and the angle histogram start right
+  for them, and wheel and arrows follow when the map is turned or flipped.
+* **Macros: your own functions as commands.** A few lines of Python do a whole chain:
+  load a stack, correct its drift, and keep only the average. athina makes the window
+  that asks for the function's arguments, and runs it for as many files or datasets as
+  you choose, files also in pairs. A drift that looks too large is not applied: that file
+  is listed at the end. **Macros > My Macros…** has an editor and four examples, one of
+  them from raw files to XMCD (:ref:`macros`).
+* **athina writes the macro for you.** Do the steps once with the menus and panels, then
+  choose **Macros > From History…**. **Check** runs the macro and compares its result
+  with your dataset, value by value (:ref:`macro-from-history`).
+* **A page with panels (a), (b), (c) for a paper.** **View > New Figure** makes it from
+  the open images and graphs, at the width and with the text size of the journal you
+  choose. Each panel follows its window: change the colors or the zoom there, and the
+  page has it. Export it as PDF, SVG, TIFF or PNG at the exact size
+  (:ref:`figure-page`).
+* **Zero in ROI** in **Interactive XMC(L)D…**: drag a blue rectangle to a place without
+  magnetic signal, and the factor makes the result zero there, also while you shift or
+  warp w2. That makes up for a different photon flux of the two images. athina gives the
+  error of the factor and of the zero (:doc:`how_to_xmcd_domains`). In the console:
+  ``XMCD(a, b, zero=(x, y, width, height))``.
+* **UserData**, a folder at the top of the Data Browser, holds what you write yourself:
+  notebooks, figure pages and a copy of your scan notes. It is removed only by typing
+  its name, and never by a command or a macro (:ref:`user-data`).
+* **More commands in the console**, which calculate as the buttons do: ``Load``,
+  ``Scale``, ``Drift``, ``ApplyDrift``, ``Shift``, ``Warp``, ``Normalise``, ``Flatten``,
+  ``Background``, ``RotateImage``, ``Repeat``, ``XMCD``, ``Formula``, ``Spectrum``,
+  ``Run``, ``Keep`` and ``Export``. In one line:
+  ``avg = Average(Drift(Load("w034.h5")))``. ``Drift(minus, reference=plus)`` lays one
+  image onto another, also when domains are bright in one and dark in the other
+  (:doc:`console_guide`).
+
+Other numbers than before
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These gave a wrong result, or a worse one. Where one of them applies to you, do the step
+again.
+
+* **Drift correction of raw images with weak contrast** (a few per cent) found no drift, or
+  one some pixels too small, and said "finished". The uneven light and the pattern of the
+  camera's pixels stand still, and matched better than the sample. All methods now
+  measure the sample alone, also in a round field of view and where the contrast turns
+  round. **Correct raw series of weak contrast again**, from the raw images, and series
+  with only broad, soft structures; clear images with sharp ones were right, and change by
+  some hundredths of a pixel (:doc:`how_to_operations`).
+* **Drift correction** was led astray by single hot or dead pixels, rows and columns of the
+  camera, by cosmic rays, by a round field of view over dark counts, and by stripe
+  domains. Correct such series again, too.
+* **Feature** drift correction could throw single layers by up to hundreds of pixels: it
+  used matches that did not agree with each other. Now they have to.
+* **Threshold, Segment and Particle Analysis of an image with a few hot pixels.** One
+  pixel of 65535 was enough: **Otsu** could take a wrong half of the image, **Yen** none
+  of it, and **Triangle** went wrong, too. Such pixels are left out of the scale now, and
+  the message gives their number. Other images give the threshold they gave.
+* **Peak fitting, Normalize: edge step = 1**, on a short scan. The pre-edge region reached
+  into the edge, and the step came out too small (Mn L₂,₃ from 635 to 660 eV: 0.39
+  instead of 1, now 0.8). The region ends before the edge now.
+* **Fit maps.** A position that ran to the end of its ± window stood in the map like a
+  measured one; it is left empty. One hot pixel no longer decides which pixels **Leave
+  out** drops.
+* **Auto Drift with All chunks** (4D data) measured every chunk in the regions of the chunk
+  that is shown. Where another chunk had no feature there, its drift was wrong. Each chunk
+  has regions of its own now.
+* **Extract chunk** (4D data) gave the new stack the saved drift corrections of another
+  chunk, and **Apply Saved** moved other stacks by them.
+* **Slice viewer** and **FFT filter**: an area or shape dragged with Option (Alt) was
+  turned on the screen, but the mean or the mask was still that of the unturned one. They
+  no longer turn.
+* **Interactive XMC(L)D** with a warped w2: the arrow keys moved it along the direction of
+  the warp. They move it as you see it.
+* **Export graphics** as PNG, TIFF or JPEG, of an image with more pixels than the picture
+  has: some were left out, and fine lines came out as broad stripes that are not in the
+  data. Each pixel of the picture is now the mean of those it covers.
+
+A word where a result means less than it seems
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The calculations are the same. The message, the window or the dialog says it now, and the
+manual says what helps.
+
+* **Drift correction** says so when it cannot trust a shift: it names the layers that it
+  could not measure, and those that may be more than a pixel off.
+* **XMC(L)D**: how many pixels are beyond ±1. In a dark surround the result is anything, up
+  to millions, and spoils the contrast and every mean. **Stats** in **Interactive
+  XMC(L)D** also gives the XMCD of the mean values, which is right with few counts, where
+  the mean of the pixels is not. **Random sample** says when some layers are in both
+  averages: the result is quieter than the real noise.
+* **Centre Histogram** puts the most frequent value at zero. The manual promised that this
+  is zero XMCD, which is wrong with unequal domains. The message says when the histogram
+  has two peaks.
+* **Segment**: the threshold and the share of each class. **Signed** calls a third or more
+  of an image neutral when it has only + and − domains; the manual says which choice is
+  for which image.
+* **Particle Analysis**: when the particles hardly stand out from the noise. Plain noise
+  gives hundreds of them.
+* **Normalise By Image**: where the image it divides by is almost 0 or negative.
+  **Background** and **Flatten**: when a large dark border bends the background. The
+  **Flatten** dialog says up to which size details stay: with the array of 15, domains go.
+  **Resampling** to less than half the size: that it takes single points, while
+  **Binning** averages all pixels.
+* **ROI stats**: **V_sem** is marked "for independent pixels", which those of a camera are
+  not.
+* **Fit XMLD Map**: when all pixels share a wave (light that changed from image to image
+  looks like XMLD), when half of them show no more than noise, and, in the dialog, when
+  the light's angles leave out so much of 180° that noise prefers some directions.
+  **Inspect XMLD Fit** gives the errors of K0, K1 and K2.
+* **XMCD Sum Rules**: when a falling background turns the edge step round, so that the
+  moments mean nothing, when the step is lost in its noise, and when the spectra look
+  smoothed. The moment maps count the pixels with a step turned round. The ± is named for
+  what it is: point-to-point noise, without slow changes of the light.
+* **Peak fitting**: when a Shirley or Tougaard background taken from the data did not
+  converge, or how uncertain the noise at its ends makes the areas (on a weak line several
+  times too large); and when the ± are too small, for smoothed data and for strong lines
+  in counts. The edge step has its error, and the window says when a normalized spectrum
+  comes out upside down or ends below 0. **Fit maps** counts the pixels with such a
+  background, and those whose position or width ran to its limit.
+* **Curvature** of a band map: when one hot pixel sets ``C₀``, and which.
+* **Calculate OD**: when many pixels hold fewer than 25 counts, where the mean OD comes out
+  too high. The **Reference fit** page says how to read the residual, and what **Not
+  negative** does to an empty area.
+* **RGB Composite, overlap classes**: when a map does not fall into two groups. Otsu's
+  threshold also splits noise, and the table showed the element on half of the area.
+* **Spectral PCA**: which components are left out although their eigenimage shows
+  structure. A reconstruction could lose a real XMCD of 3 % at "Captured: 99.5 %".
+* **Plot z-profile** with **Summed ROI intensity**: when pixels without a value are missing
+  from the sum on some layers more than on others.
+
+Also changed
+~~~~~~~~~~~~
+
+* **The history says more of a second image.** An XMCD, a formula, a normalised or
+  drift-corrected stack keeps what had been done to the other dataset (w2, the flat field,
+  the stack whose drift was applied) until then, also when you change or remove that
+  dataset later. A saved z profile keeps the steps of its stack.
+* A command of the console that takes long, such as ``Smooth`` of a large stack, shows a
+  window with **Cancel**. (athina stood still until it was done.)
+* **A mask, edges, an FFT, a second derivative or a curvature** is named for what it is.
+  (It kept the name of the values it was made from, such as "optical density".)
+* A graph that shows the phase or another part of a complex curve has the title of that part
+  on its axis.
+* **Browse…**: a whole experiment that is copied brings its notebooks along, the note of its
+  top folder, and its figures and saved graphs. (Notebooks and note stayed behind without a
+  word.)
+* An experiment with many windows is not marked as changed as soon as it is open. (athina
+  asked to save it.)
+* A double-click on a folder of the Data Browser that holds something opens and closes it.
+  (Nothing happened.)
+* ``Undo()`` in the console names the new dataset that it takes back. (It said "changes".)
+* **Load ID…** did not find files whose name ends with the ID, such as ``scan-0123.h5``.
+
 1.62.0 — 23 December 2026
 -------------------------
 
