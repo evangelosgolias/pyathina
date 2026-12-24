@@ -48,6 +48,7 @@ class MomentMapOptions:
     leave_out: float  # a fraction of the median edge step
     maps: tuple[str, ...]  # moment_maps keys, in order
     folder: str
+    match_once: bool = False  # w2 to w1 with the levels of the whole image
 
 
 class MomentMapsDialog(QDialog):
@@ -58,6 +59,7 @@ class MomentMapsDialog(QDialog):
         split_text: str,
         *,
         folder: str,
+        match: bool = True,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -107,6 +109,21 @@ class MomentMapsDialog(QDialog):
         row.addWidget(QLabel("of the median"))
         row.addStretch(1)
 
+        # Always starts in each pixel: whether the light is even is a matter
+        # of the two stacks.
+        self.cmb_match = QComboBox()
+        self.cmb_match.addItem("in each pixel", False)
+        self.cmb_match.addItem("once, for the whole image", True)
+        self.cmb_match.setToolTip(
+            "In each pixel: also right where the light of w1 and w2 differs over the image,\n"
+            "but the noise of the pre- and post-edge points comes into the maps.\n"
+            "Once: one scale and one offset, from the mean of all pixels. Less noise,\n"
+            "but light that is not even over the image makes false domains."
+        )
+        if not match:  # (not matched in the window: not here)
+            self.cmb_match.setEnabled(False)
+            self.cmb_match.setItemText(0, "off in the window")
+
         chosen = settings.value(SETTINGS_PREFIX + "maps", None)
         if isinstance(chosen, str):  # a list of one may read back as its item
             chosen = [chosen] if chosen else None
@@ -136,6 +153,7 @@ class MomentMapsDialog(QDialog):
 
         form = QFormLayout()
         form.addRow("Binning", self.cmb_binning)
+        form.addRow("Match w2", self.cmb_match)
         form.addRow("Leave out", leave_out)
         form.addRow("Maps", maps)
         form.addRow("Save in", self.edit_folder)
@@ -157,6 +175,12 @@ class MomentMapsDialog(QDialog):
         # Return closed the dialog with nothing done.
         self.btn_make.setDefault(True)
         self._update_ok()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        """No lower than its rows need: a layout's own smallest height does
+        not count the lines a text wraps to, and the tick boxes were cut."""
+        super().resizeEvent(event)
+        self.setMinimumHeight(max(self.layout().minimumHeightForWidth(self.width()), 0))
 
     def _update_ok(self) -> None:
         self.btn_make.setEnabled(
@@ -186,4 +210,5 @@ class MomentMapsDialog(QDialog):
             leave_out=self.spin_leave_out.value() / 100.0,
             maps=tuple(maps),
             folder=self.edit_folder.text().strip(),
+            match_once=self.cmb_match.isEnabled() and bool(self.cmb_match.currentData()),
         )

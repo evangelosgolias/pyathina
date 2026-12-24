@@ -30,7 +30,9 @@ Work through it in this order:
    them; else w1 is the image in front and w2 another stack of its size,
    one of the same folder first. **Match w2 to w1** scales and shifts w2
    so its levels at the pre- and post-edge points are those of w1: it
-   removes a different I₀ or gain of the two helicities.
+   removes a different I₀ or gain of the two helicities. **Subtract a line
+   through the pre-edge** is for a background that falls over the scan
+   (:ref:`pre-edge-line`).
 2. **Edge.** The edge and the element are guessed from the energy range
    (again when spectra of another range come in),
    and n\ :sub:`h` from the element: ▾ lists the metal (Fe 3.39, Co 2.49
@@ -44,7 +46,8 @@ Work through it in this order:
    **edge** points are the centres of the steps: **Find inflection points**
    puts them on the steepest rise before each white line. Drag any point on
    the XAS graph, or type its value; **Find points** places all four again.
-   The background must be flat over the scan: a light or a background that
+   The background must be flat over the scan, or a straight line (see
+   :ref:`below <pre-edge-line>`): a light or a background that
    falls by a few per cent shifts m\ :sub:`spin` by 10 % or more when the
    edge step is small against it. Divide by I₀ first. When the level after
    the edge falls below the one before it, the white lines can point against
@@ -63,6 +66,39 @@ Work through it in this order:
    sum rule is known to be off (see below); 1 for metals.
 
 **Undo** and **Redo** (⌘Z, ⇧⌘Z) step through every change.
+
+.. _pre-edge-line:
+
+A line through the pre-edge
+---------------------------
+
+**Subtract a line through the pre-edge** takes a straight line through the
+blue region off both spectra before everything else, for a background or light
+that falls over the scan. Drag the region or its edges on the XAS graph, or
+type them; it stays before the first edge point.
+
+* The scan must start 12 eV or more before the first edge. With less, the line
+  does more harm than good, and the window says so.
+* The region must end 4 eV or more before the first edge (it starts out with 8
+  where there is room). The foot of the white line tilts the line, and the
+  window says that, too.
+* The grey line under the moments gives them without the line, too: a large
+  difference means that the background matters.
+* A light that falls by 13 % still leaves m\ :sub:`spin` some per cent too
+  small: dividing by I₀ is better where you have it. On a flat background the
+  line changes m\ :sub:`spin` by some per cent, too: leave it off there.
+* Both spectra lose a line with the same *relative* slope (the sum of the two
+  slopes over the sum of the two heights in the region). With a line of its
+  own for each, the foot of the dichroism in the region would tilt the XMCD
+  and change m\ :sub:`orb`.
+* So the heights must be those of the light: take off dark counts first (a
+  fixed difference between w1 and w2 spoils m\ :sub:`orb`), but no
+  background. Spectra near 0 before the edge have no line to share, and the
+  window says so.
+
+The ± count the noise of the line. The region is kept with the results
+(``pre_edge_line`` under ``settings``, in **Copy** and **Export** as "line
+subtracted, pre-edge region").
 
 The formulas
 ------------
@@ -104,8 +140,10 @@ Error bars and checks
    steps or the range need care.
 ``Remarks``
    A line in the warning colour says when r is negative, when the edge step is
-   hardly more than its noise, and when the spectra look smoothed. **Copy**,
-   **Export**, **Save** and the table of a set have it too.
+   hardly more than its noise, when the region of a line through the pre-edge
+   is too short or too near the edge, when that line is too steep, and when the
+   spectra look smoothed. **Copy**, **Export**, **Save** and the table of a set
+   have it too.
 
 A negative spin moment usually means w1 and w2 are the other way round:
 **Swap** them. For Ce, Pr, Nd and Sm the spin moment is opposite the orbital
@@ -152,7 +190,8 @@ every pixel of w1 and w2: maps of m\ :sub:`orb`, m\ :sub:`spin`\ :sup:`eff`
 and their ratio, and on request the edge step and p, q and r. Every pixel
 gets the settings of the window: the four points, the same L₃ | L₂ split
 (the one of the area's spectra), n\ :sub:`h`, P\ :sub:`c`, θ and the spin
-correction; w2 is matched to w1 in each pixel when **Match** is ticked. So
+correction, and the line through the pre-edge when it is ticked (each pixel
+its own, through the same region). So
 set the window up on the spectra of the whole image or of an area first,
 then make the maps.
 
@@ -160,9 +199,18 @@ In the dialog:
 
 ``Binning``
    The mean of b × b pixels before the sum rules: less noise, fewer
-   pixels (the size the maps will have is shown). Matching w2 to w1 in each
-   pixel adds the noise of its few pre- and post-edge points to the maps:
-   take a larger binning, or a wider **Average** at the two points.
+   pixels (the size the maps will have is shown).
+``Match w2``
+   When **Match w2 to w1** is ticked in the window. *In each pixel* is right
+   also where the light of the two helicities differs over the image, but it
+   adds the noise of the few pre- and post-edge points: take a larger binning,
+   or a wider **Average** at the two points. *Once, for the whole image* takes
+   one scale and one offset from the mean of all pixels: up to four times less
+   noise, for light that is even. A difference of 0.5 % from left to right
+   already makes false domains; the message at the end says so when it is
+   clear. With **Subtract a line through the pre-edge** ticked in the window
+   the maps stand such a difference much better. The dialog always starts with
+   *in each pixel*.
 ``Leave out``
    Pixels whose edge step is below this share of the median edge step (no
    sample, a shadow, a dead corner) come out empty (NaN) instead of as
@@ -170,7 +218,7 @@ In the dialog:
 ``Maps`` and ``Save in``
    Which maps, and the name of the new folder (in the current data folder)
    they go to. Each map keeps how it was made: w1 and w2, the settings,
-   the split, the binning and how many pixels were kept.
+   the split, the binning, how w2 was matched and how many pixels were kept.
 
 The maps are made in the background (**Window > Background Tasks** shows
 the progress); a 512 × 512 pair of 450 energies takes about a second. The

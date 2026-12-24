@@ -2,10 +2,10 @@
 
 On the left, from top to bottom: the two spectra (w1 = μ+, w2 = μ−, from two
 energy stacks and the ROI of the image window, or from two saved
-z-profiles), the edge and the holes n_h, the four points of the edge steps,
-the L₃ | L₂ split of the integrals and the corrections (P_c, the angle θ
-between the beam and the magnetization, a spin correction factor). On the
-right: the XAS with the edge steps and their points (drag them), the XMCD
+z-profiles) and the line through their pre-edge, the edge and the holes
+n_h, the four points of the edge steps, the L₃ | L₂ split of the integrals
+and the corrections (P_c, the angle θ between the beam and the
+magnetization, a spin correction factor). On the right: the XAS with the edge steps and their points (drag them), the XMCD
 with the two integrals and the split (drag it), and the moments. Every
 change updates the graphs and the moments; ⌘Z and ⇧⌘Z step through the
 changes. The maths is in :mod:`pyathina.sum_rules`.
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import csv
 import math
+from dataclasses import replace
 from typing import Callable
 
 import numpy as np
@@ -189,6 +190,8 @@ class SumRulesWindow(QMainWindow):
         self.settings: sr.SumRuleSettings | None = None
         self.result: sr.SumRuleResult | None = None
         self.stable: dict | None = None
+        self.without_line: dict | None = None  # the moments without the pre-edge line
+        self._line_kept: tuple[float, float] | None = None  # while it is off
         self.uncertainty: dict | None = None
         self.remarks: list[str] = []  # what stands against the numbers
         self.error = ""
@@ -338,8 +341,27 @@ class SumRulesWindow(QMainWindow):
             "of w1: removes a different I₀ or gain of the two helicities"
         )
         self.chk_swap = QCheckBox("Swap w1 and w2 (sign of the XMCD)")
-        grid.addWidget(self.chk_match, 4, 1, 1, 2)
-        grid.addWidget(self.chk_swap, 5, 1, 1, 2)
+        # A sloping background: a line through a region before the edge.
+        self.chk_line = QCheckBox("Subtract a line through the pre-edge")
+        self.chk_line.setToolTip(
+            "For a background or light that falls over the scan: a straight line through\n"
+            "the blue region is taken off w1 and w2 before everything else. Drag the\n"
+            "region or its edges. It needs a scan that starts 12 eV or more before the edge."
+        )
+        self.line_row = QWidget()
+        line_row = QHBoxLayout(self.line_row)
+        line_row.setContentsMargins(24, 0, 0, 0)
+        line_row.setSpacing(4)
+        self.spin_line_low = _spin(0.0, low=-1e9, high=1e9, step=0.1, width=86)
+        self.spin_line_high = _spin(0.0, low=-1e9, high=1e9, step=0.1, width=86)
+        for widget in (QLabel("from"), self.spin_line_low, QLabel("to"), self.spin_line_high):
+            line_row.addWidget(widget)
+        line_row.addStretch()
+        self.line_row.setVisible(False)
+        grid.addWidget(self.chk_line, 4, 1, 1, 2)
+        grid.addWidget(self.line_row, 5, 1, 1, 2)
+        grid.addWidget(self.chk_match, 6, 1, 1, 2)
+        grid.addWidget(self.chk_swap, 7, 1, 1, 2)
         grid.setColumnStretch(2, 1)
         layout.addWidget(spectra)
 
@@ -445,6 +467,9 @@ class SumRulesWindow(QMainWindow):
         self.cmb_w1.activated.connect(lambda _index: self.sources_changed.emit())
         self.cmb_w2.activated.connect(lambda _index: self.sources_changed.emit())
         self.cmb_region.activated.connect(lambda _index: self.sources_changed.emit())
+        self.chk_line.toggled.connect(self.set_line)
+        for end, spin in enumerate((self.spin_line_low, self.spin_line_high)):
+            spin.valueChanged.connect(lambda value, i=end: self._line_typed(i, value))
         self.chk_match.toggled.connect(lambda on: self._set_flag("match", on))
         self.chk_swap.toggled.connect(lambda on: self._set_flag("swap", on))
         self.cmb_edge.currentIndexChanged.connect(
@@ -543,6 +568,15 @@ class SumRulesWindow(QMainWindow):
             handle.sigPositionChangeFinished.connect(self._drag_finished)
             self.plot_xas.addItem(handle)
             self.handles.append(handle)
+        self.line_region = pg.LinearRegionItem(
+            brush=pg.mkBrush(47, 109, 181, 35), pen=pg.mkPen("#2f6db5", width=1.2),
+        )
+        self.line_region.setZValue(-6)
+        self.line_region.setVisible(False)
+        self.line_region.setToolTip("The line through this pre-edge region is taken off: drag the region or its edges")
+        self.line_region.sigRegionChanged.connect(self._line_dragged)
+        self.line_region.sigRegionChangeFinished.connect(self._drag_finished)
+        self.plot_xas.addItem(self.line_region, ignoreBounds=True)
         self.box_r = self._right_axis(self.plot_xas, "∫ (μ+ + μ− − steps) dE")
         self.curve_cum_r = pg.PlotCurveItem(
             [], [], pen=pg.mkPen(INTEGRAL_COLOR, width=1.6, style=Qt.PenStyle.DashLine)
@@ -790,6 +824,14 @@ class SumRulesWindow(QMainWindow):
             self._snapshot()
             self._guess_edge_into(self.settings)
             self._find_points_into(self.settings, keep_shape=True)
+            self._line_kept = None
+            if self.settings.line is not None:
+                self.settings.line = self._line_region_found()
+            self._show_settings()
+        elif self.settings.line is not None and not self._line_fits(self.settings.line):
+            # The points fit a scan that begins behind the pre-edge region.
+            self._snapshot()
+            self._keep_line_before(self.settings)
             self._show_settings()
         elif rescaled:
             self._show_settings()
@@ -815,6 +857,10 @@ class SumRulesWindow(QMainWindow):
             steps.width, steps.average = scale * steps.width, scale * steps.average
             if settings.split is not None:
                 settings.split = scale * settings.split
+            if settings.line is not None:
+                settings.line = tuple(scale * value for value in settings.line)
+        if self._line_kept is not None:
+            self._line_kept = tuple(scale * value for value in self._line_kept)
         return True
 
     # ---------------------------------------------------------------- sets
@@ -849,7 +895,7 @@ class SumRulesWindow(QMainWindow):
                 (x1, y1), (x2, y2) = spectra["curves"]
                 xs, first, second = sr.common_grid(x1, y1, x2, y2)
                 result = sr.analyse(xs, first, second, settings)
-                said = " ".join(sr.remarks(xs, first, second, settings, result))
+                said = " ".join(sr.remarks(xs, first, second, settings, result, self._ev_per_unit()))
             except ValueError as exc:
                 self._set_results[item_id] = (name, pixels, None, str(exc))
                 return
@@ -998,6 +1044,9 @@ class SumRulesWindow(QMainWindow):
         for handle in self.handles:
             handle.setVisible(on)
         self.split_line.setVisible(on)
+        self.chk_line.setEnabled(on)
+        self.line_row.setEnabled(on)
+        self.line_region.setVisible(on and self.settings is not None and self.settings.line is not None)
 
     # ------------------------------------------------------------- settings
     def _initial_settings(self) -> sr.SumRuleSettings | None:
@@ -1095,6 +1144,7 @@ class SumRulesWindow(QMainWindow):
             return
         widgets = (
             self.cmb_edge, self.cmb_element, self.spin_holes, self.chk_match,
+            self.chk_line, self.spin_line_low, self.spin_line_high,
             self.chk_swap, self.spin_split, self.chk_split_auto,
             self.spin_polarization, self.spin_angle, self.spin_spin_correction,
         )
@@ -1105,7 +1155,12 @@ class SumRulesWindow(QMainWindow):
             self.spin_holes.setValue(settings.holes)
             self.chk_match.setChecked(settings.match)
             self.chk_swap.setChecked(settings.swap)
+            self.chk_line.setChecked(settings.line is not None)
+            self.line_row.setVisible(settings.line is not None)
             step = xe.median_step(self._x) if self.has_spectra() else 0.1
+            for spin, value in zip((self.spin_line_low, self.spin_line_high), settings.line or (0.0, 0.0)):
+                spin.setSingleStep(step)
+                spin.setValue(value)
             self.steps_editor.set_steps(settings.steps, x_step=step)
             self.spin_split.setSingleStep(step)
             self.chk_split_auto.setChecked(settings.split is None)
@@ -1225,6 +1280,64 @@ class SumRulesWindow(QMainWindow):
         setattr(self.settings, name, bool(on))
         self._changed()
 
+    # ------------------------------------------------------ the pre-edge line
+    def set_line(self, on) -> None:
+        """Take a straight line through a pre-edge region off both spectra:
+        ``on`` True (the region it had, or the one athina finds), a region
+        (low, high), or False."""
+        if self.settings is None:
+            return
+        region = None
+        if isinstance(on, (tuple, list)):
+            # Inside the spectrum and before the first edge, as the points
+            # are kept between their neighbours.
+            step = xe.median_step(self._x)
+            most = float(self.settings.steps.edges[0]) - step
+            low, high = (min(max(float(value), float(self._x[0])), most) for value in sorted(on))
+            region = tuple(sorted((max(float(self._x[0]), min(low, high - 2.0 * step)), high)))
+        elif on:
+            region = self._line_kept if self._line_fits(self._line_kept) else self._line_region_found()
+        if region == self.settings.line:
+            self._show_settings()  # its boxes and its place on the graph
+            self._place_handles()
+            return
+        if not self._dragging or self._drag_undo:
+            self._snapshot()
+            self._drag_undo = False
+        self._line_kept = region or self.settings.line
+        self.settings.line = region
+        self._changed(show=True)
+
+    def _line_region_found(self, steps: xe.EdgeSteps | None = None) -> tuple[float, float]:
+        return sr.line_region(self._x, steps or self.settings.steps, self._ev_per_unit())
+
+    def _line_fits(self, region, steps: xe.EdgeSteps | None = None) -> bool:
+        """Whether a line can go through ``region``: three energies in it,
+        and the first edge behind it."""
+        if region is None or region[1] >= (steps or self.settings.steps).edges[0]:
+            return False
+        return int(np.count_nonzero((self._x >= region[0] - 1e-9) & (self._x <= region[1] + 1e-9))) >= 3
+
+    def _keep_line_before(self, settings: sr.SumRuleSettings) -> None:
+        """The pre-edge region found again when the points of ``settings``
+        were, and it no longer lies before the edge."""
+        if settings.line is not None and not self._line_fits(settings.line, settings.steps):
+            settings.line = self._line_region_found(settings.steps)
+
+    def _line_typed(self, end: int, value: float) -> None:
+        if self.settings is not None and self.settings.line is not None:
+            ends = list(self.settings.line)
+            ends[end] = float(value)
+            self.set_line(tuple(ends))
+
+    def _line_dragged(self, *_args) -> None:
+        if self._placing or self.settings is None:
+            return
+        if not self._dragging:
+            self._dragging = True
+            self._drag_undo = True
+        self.set_line(self.line_region.getRegion())
+
     def _set_number(self, name: str, value: float) -> None:
         if self.settings is None or float(getattr(self.settings, name)) == float(value):
             return
@@ -1288,6 +1401,8 @@ class SumRulesWindow(QMainWindow):
             return
         gap = xe.median_step(self._x) / 2.0
         low = float(self._x[0]) if index == 0 else points[index - 1] + gap
+        if index == 1 and self.settings.line is not None:  # behind the pre-edge region
+            low = max(low, self.settings.line[1] + gap)
         high = float(self._x[-1]) if index == len(points) - 1 else points[index + 1] - gap
         value = float(min(max(float(value), low), high))
         spin = self.steps_editor.spin_for(index)
@@ -1345,6 +1460,7 @@ class SumRulesWindow(QMainWindow):
         work = self.settings.copy()
         if not self._find_points_into(work, keep_shape=True):
             return
+        self._keep_line_before(work)
         self._snapshot()
         self.settings = work
         self._changed(show=True)
@@ -1365,6 +1481,7 @@ class SumRulesWindow(QMainWindow):
             return
         self._snapshot()
         steps.edges = edges
+        self._keep_line_before(self.settings)
         self._changed(show=True)
 
     # -------------------------------------------------------------- drawing
@@ -1396,8 +1513,16 @@ class SumRulesWindow(QMainWindow):
         self.stable = sr.stability(
             self._x, self._w1, self._w2, self.settings, STABILITY_SHIFT / self._ev_per_unit()
         )
+        self.without_line = None
+        if self.settings.line is not None:
+            try:
+                self.without_line = sr.analyse(
+                    self._x, self._w1, self._w2, replace(self.settings, line=None)
+                ).moments
+            except ValueError:
+                pass
         self.uncertainty = sr.noise_uncertainty(self._x, self._w1, self._w2, self.settings)
-        self.remarks = sr.remarks(self._x, self._w1, self._w2, self.settings, self.result)
+        self.remarks = sr.remarks(self._x, self._w1, self._w2, self.settings, self.result, self._ev_per_unit())
         self._draw()
         self._show_results()
 
@@ -1527,6 +1652,10 @@ class SumRulesWindow(QMainWindow):
             ys = [float(np.interp(p, self._x, mean)) for p in points]
         self._placing = True
         try:
+            self.line_region.setVisible(self.settings.line is not None)
+            if self.settings.line is not None:
+                with signals_blocked(self.line_region):  # (it says "finished" too: the end of a drag)
+                    self.line_region.setRegion(self.settings.line)
             for handle, x, y in zip(self.handles, points, ys):
                 handle.setPos(x, y)
         finally:
@@ -1577,6 +1706,11 @@ class SumRulesWindow(QMainWindow):
                 f"post-edge point ± {_fmt(self.stable['shift'], 3)} {self._x_unit()}: "
                 f"m<sub>orb</sub> ± {_fmt(self.stable['orbital'], 2)}, "
                 f"m<sub>spin</sub> ± {_fmt(self.stable['spin'], 2)}"
+            )
+        if self.without_line is not None:
+            parts.append(
+                f"without the line: m<sub>orb</sub> {_fmt(self.without_line['orbital'], 3)}, "
+                f"m<sub>spin</sub> {_fmt(self.without_line['spin'], 3)}"
             )
         hint = self._swap_hint(moments)
         if hint:
@@ -1658,6 +1792,10 @@ class SumRulesWindow(QMainWindow):
             ["average ±", _fmt(settings.steps.average, 6), unit],
             ["match w2 to w1", "yes" if settings.match else "no", ""],
             ["swap w1 and w2", "yes" if settings.swap else "no", ""],
+            *(
+                [["line subtracted, pre-edge region", " – ".join(_fmt(v, 8) for v in settings.line), unit]]
+                if settings.line is not None else []
+            ),
             ["w1", self._names[0], ""],
             ["w2", self._names[1], ""],
         ]

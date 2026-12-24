@@ -270,8 +270,11 @@ def fermi_edge(x, y, *, binding_energy: bool = True, sure: bool = True, fit_rang
     dof = max(xs.size - start.size, 1)
     variance = 2.0 * float(result.cost) / dof
     try:
-        error = float(math.sqrt(pf.covariance_of(result.jac, variance)[0, 0]))
-    except (np.linalg.LinAlgError, ValueError):
+        # As in Peak fitting: from 40 points on, the noise at each point (that
+        # of counts is larger on the occupied side), where that is more.
+        found = pf.error_covariances(result.jac, result.fun, variance)
+        error = float(math.sqrt(max(float(each[0, 0]) for each in found)))
+    except ValueError:
         error = None
     position, sigma, height, tilt, base = (float(v) for v in result.x * units)
     full = base + (height + tilt * (x - position)) * _step(

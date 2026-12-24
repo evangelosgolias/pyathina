@@ -33,6 +33,7 @@ import pyqtgraph as pg
 from PyQt6.QtCore import QSettings, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -51,6 +52,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -99,6 +101,11 @@ AXIS_LABELS = {
     "xas": "Photon energy (XAS)",
 }
 TEMPLATES_KEY = "peak_fit/templates"
+ERROR_TIP = (
+    f"One standard deviation. From {pf.UNEVEN_FROM} points on it takes the noise as it is at each\n"
+    "point (counts scatter more on a strong line than beside it), and is never smaller\n"
+    "than the usual least-squares error; with fewer points it is that one."
+)
 UNDO_LIMIT = 100
 
 
@@ -115,6 +122,7 @@ class _State:
     regions: dict = field(default_factory=dict)
     energy_shift: float = 0.0  # added to the measured energies
     calibration: int = 0  # the last calibration made from this window
+    flat: bool = False  # normalized with a flat pre-edge level
 
 
 @dataclass
@@ -136,6 +144,7 @@ class _SetFit:
     changed: Callable[[], bool] | None = None
     # What stands against its normalization.
     normalizing: tuple[str, ...] = ()
+    flat: bool = False  # normalized with a flat pre-edge level
 
     def outdated(self) -> bool:
         return self.result is not None and self.changed is not None and self.changed()
@@ -274,6 +283,7 @@ class ComponentCard(QFrame):
         header_error = QLabel("± error")
         for label in (header_fix, header_error):
             set_label_role(label, "hint")
+        header_error.setToolTip(ERROR_TIP)
         grid.addWidget(header_fix, 0, 2, Qt.AlignmentFlag.AlignCenter)
         grid.addWidget(header_error, 0, 3)
         self.rows: dict[str, _ParameterRow] = {}
@@ -595,6 +605,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._norm_regions = pf.default_normalization_regions(
             self._x_raw, self._y_raw, ev_per_unit=self._ev_per_unit()
         )
+        self._norm_flat = False  # the mean of the pre-edge region, not a line
         self._axis_mode = "binding"  # what the model and the plots are set for
         self._undo: list[_State] = []
         self._redo: list[_State] = []
@@ -765,6 +776,12 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             "and divide by the edge step at E0, from a line through the "
             "post-edge region (green); drag the regions on the graph."
         )
+        self.chk_norm_flat = QCheckBox("Flat pre-edge: take its mean, not a line")
+        self.chk_norm_flat.setToolTip(
+            "Subtract the mean of the pre-edge region (blue) instead of a sloping line\n"
+            "through it. For a short scan: a line through 2 or 3 eV is not sure enough to\n"
+            "go on over the whole scan. Not for a background that falls."
+        )
         self.lbl_norm = plain_label()
         self._norm_step_shown = False  # lbl_norm gives an edge step
         set_label_role(self.lbl_norm, "hint")
@@ -772,7 +789,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         spectrum_layout.addWidget(QLabel("Axis"), 0, 0)
         spectrum_layout.addWidget(self.cmb_axis, 0, 1)
         spectrum_layout.addWidget(self.chk_normalize, 1, 0, 1, 2)
-        spectrum_layout.addWidget(self.lbl_norm, 2, 0, 1, 2)
+        spectrum_layout.addWidget(self.chk_norm_flat, 2, 0, 1, 2)
+        spectrum_layout.addWidget(self.lbl_norm, 3, 0, 1, 2)
         layout.addWidget(spectrum)
 
         background = QGroupBox("Background")
@@ -805,6 +823,21 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self.edge_editor.set_hint("Drag the points on the graph; the steps stay fixed in the fit.")
         self.edge_editor.setVisible(False)
         background_layout.addWidget(self.edge_editor, 4, 0, 1, 4)
+        self.lbl_end_points = QLabel("Edge average")
+        self.spin_end_points = QSpinBox()
+        self.spin_end_points.setRange(1, 200)
+        self.spin_end_points.setSuffix(" points")
+        self.spin_end_points.setKeyboardTracking(False)
+        tip = (
+            "The background starts and ends at the mean of this many points at each end\n"
+            "of the fit range, as in Background…. More points: less noise, but they must\n"
+            "not reach the lines."
+        )
+        self.spin_end_points.setToolTip(tip)
+        self.lbl_end_points.setToolTip(tip)
+        self.spin_end_points.valueChanged.connect(self._end_points_changed)
+        background_layout.addWidget(self.lbl_end_points, 5, 0)
+        background_layout.addWidget(self.spin_end_points, 5, 1)
         self.edge_editor.point_edited.connect(self.set_edge_point)
         self.edge_editor.setting_edited.connect(self._edge_setting_edited)
         self.edge_editor.find_requested.connect(self.find_inflection_points)
@@ -859,6 +892,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             lambda: self.set_axis_mode(str(self.cmb_axis.currentData()))
         )
         self.chk_normalize.toggled.connect(self.set_normalized)
+        self.chk_norm_flat.toggled.connect(self.set_norm_flat)
         self.cmb_background.currentIndexChanged.connect(
             lambda: self.set_background(str(self.cmb_background.currentData()))
         )
@@ -899,6 +933,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             hoverBrush=pg.mkBrush(95, 107, 122, 20),
         )
         self.range_region.setZValue(-5)
+        for line in self.range_region.lines:  # its edges take a drag before the regions below
+            line.setZValue(3)
         self.range_region.setToolTip("The fit range: drag its edges")
         self.plot.addItem(self.range_region)
         self.range_region.sigRegionChanged.connect(self._range_changed)
@@ -912,7 +948,9 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             pen=pg.mkPen("#009e73", width=1.2),
         )
         for region in (self.pre_region, self.post_region):
-            region.setZValue(-6)
+            # Over the fit range, which takes in the whole spectrum at the start:
+            # a drag of one of them moved the fit range instead.
+            region.setZValue(-4)
             region.setVisible(False)
             region.sigRegionChangeFinished.connect(self._normalization_regions_changed)
             self.plot.addItem(region)
@@ -1012,6 +1050,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             regions=dict(self._norm_regions),
             energy_shift=self._energy_shift,
             calibration=self._calibration,
+            flat=self._norm_flat,
         )
 
     def _snapshot(self) -> None:
@@ -1072,6 +1111,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._fitted = state.fitted
         self.result = state.result
         self._norm_regions = dict(state.regions) or self._norm_regions
+        self._norm_flat = state.flat
         self._show_axis_mode(state.axis)
         for region, key in ((self.pre_region, "pre"), (self.post_region, "post")):
             with signals_blocked(region):
@@ -1167,7 +1207,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         normalized, in the unit the spectrum was measured in."""
         if self.result is None or not self.model.components:
             return None
-        self._take_names()
+        self._take_typed()
         model = self.model.copy()
         model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if self._normalization is not None:
@@ -1223,10 +1263,10 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
     def _clear_errors(self) -> None:
         for component in self.model.components:
             for name in ("position", "height", "fwhm_g", "fwhm_l", "asymmetry", "splitting", "ratio"):
-                getattr(component, name).error = None
+                getattr(component, name).error = getattr(component, name).even_error = None
             component.partner_error = None
         for name in ("offset", "slope", "shirley"):
-            getattr(self.model, name).error = None
+            getattr(self.model, name).error = getattr(self.model, name).even_error = None
 
     def _schedule_refresh(self) -> None:
         self._refresh_timer.start()
@@ -1356,7 +1396,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 raise ValueError("Place the edge-step points first.")
             return xe.normalize_by_points(x, y, steps)
         return pf.normalize_xas(
-            x, y, pre=self._norm_regions["pre"], post=self._norm_regions["post"]
+            x, y, pre=self._norm_regions["pre"], post=self._norm_regions["post"], flat=self._norm_flat
         )
 
     def _apply_normalization(self, on: bool, *, keep_fixed: bool = False) -> None:
@@ -1402,12 +1442,24 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if self._normalization is not None:
             self._apply_normalization(True, keep_fixed=True)
 
+    def set_norm_flat(self, on: bool) -> None:
+        """The pre-edge level flat (the mean of its region), or a line."""
+        if bool(on) == self._norm_flat:
+            return
+        self._snapshot()
+        self._norm_flat = bool(on)
+        if self._normalization is not None:
+            self._apply_normalization(True, keep_fixed=True)
+
     def _update_normalization_widgets(self) -> None:
         on = self._normalization is not None
         xas = self.axis_mode() == "xas"
         points = self.model.background == "edge_steps"
         for region in (self.pre_region, self.post_region):
             region.setVisible(xas and self.chk_normalize.isChecked() and not points)
+        self.chk_norm_flat.setVisible(xas and self.chk_normalize.isChecked() and not points)
+        with signals_blocked(self.chk_norm_flat):
+            self.chk_norm_flat.setChecked(self._norm_flat)
         self.e0_line.setVisible(on and self._normalization.get("method") != "points")
         if on and self._normalization.get("method") == "points":
             self.lbl_norm.setText(
@@ -1423,7 +1475,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             )
         elif xas and (self._norm_step_shown or not self.lbl_norm.text()):
             self.lbl_norm.setText("Off: the fit uses the spectrum as measured.")
-        self._norm_step_shown = on
+        if on or xas:  # (hidden on another axis, it still gives the old one)
+            self._norm_step_shown = on
         said = self._normalization.get("remarks", []) if on else []
         if said:
             self.lbl_norm.setText(" ".join([*said, self.lbl_norm.text()]))
@@ -1459,6 +1512,11 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 row.spin.setValue(float(parameter.value))
                 row.fix.setChecked(bool(parameter.fixed))
             row.error.setText("" if parameter.error is None else f"± {_fmt(parameter.error, 2)}")
+        from_data = self.model.background in pf.DATA_BACKGROUNDS
+        for widget in (self.lbl_end_points, self.spin_end_points):
+            widget.setVisible(from_data)
+        with signals_blocked(self.spin_end_points):
+            self.spin_end_points.setValue(int(self.model.end_points))
         self._refresh_edge_editor()
 
     def _refresh_edge_editor(self) -> None:
@@ -1604,6 +1662,13 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             return
         self._snapshot()
         parameter.value = float(number)
+        self._model_edited()
+
+    def _end_points_changed(self, count: int) -> None:
+        if int(count) == self.model.end_points:
+            return
+        self._snapshot()
+        self.model.end_points = int(count)
         self._model_edited()
 
     def _background_fix_changed(self, name: str, checked: bool) -> None:
@@ -1803,6 +1868,14 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         for card in list(self.cards.values()):
             card.take_names()
 
+    def _take_typed(self) -> None:
+        """Take the number still being typed, too: the fit was made with the
+        one before, and the box went back to that."""
+        box = self.focusWidget()
+        if isinstance(box, QAbstractSpinBox):
+            box.interpretText()
+        self._take_names()
+
     # ----------------------------------------------------------- templates
     def _fill_templates_menu(self) -> None:
         menu = self.templates_menu
@@ -1863,6 +1936,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         for component in record["components"]:
             for key in ("position", "height", "fwhm_g", "fwhm_l", "asymmetry", "splitting", "ratio"):
                 component[key].pop("error", None)
+                component[key].pop("error_even_noise", None)
         saved[name] = record
         settings: QSettings = app_settings()
         settings.setValue(TEMPLATES_KEY, json.dumps(saved))
@@ -1911,6 +1985,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         state.fitted = False
         state.model.components = template.components
         state.model.background = template.background
+        if template.background in pf.DATA_BACKGROUNDS:
+            state.model.end_points = template.end_points
         for key in ("offset", "slope", "shirley"):
             setattr(state.model, key, getattr(template, key))
         if template.background == "linear":
@@ -2004,7 +2080,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         return f"{self.fit_id}:{self.dataset_id or ''}"
 
     def run_fit(self) -> pf.FitResult | None:
-        self._take_names()
+        self._take_typed()
         self.model.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if not self.model.components and self.model.background in ("none",):
             self.lbl_stats.setText("Add a component first.")
@@ -2093,6 +2169,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             axis=self._axis_mode if fit is None else stored.axis,
             normalized=self._normalization is not None if fit is None else stored.normalized,
             regions=self._norm_regions if stored is None else stored.regions,
+            flat=self._norm_flat if stored is None else stored.flat,
             energy_shift=stored.offset if stored is not None else 0.0,
         )
         self._x_measured = x
@@ -2145,6 +2222,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             normalized=self._normalization is not None,
             axis=self._axis_mode,
             regions=dict(self._norm_regions),
+            flat=self._norm_flat,
             axis_shift=self._dataset_axis_now(),
             changed=self.dataset_changed,
             normalizing=tuple((self._normalization or {}).get("remarks", ())),
@@ -2186,7 +2264,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         spectrum_set = self.set_bar.current_set()
         if spectrum_set is None or self.spectrum_source is None:
             return 0
-        self._take_names()
+        self._take_typed()
         start = self.model.copy()
         start.fit_range = tuple(sorted(float(v) for v in self.range_region.getRegion()))
         if not start.components and start.background in ("none",):
@@ -2232,7 +2310,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 result, error = None, str(exc)
             self._set_fits[item_id] = _SetFit(
                 name, result, error, offset, normalized, axis, regions, self._axis_shift_of(item_id), changed,
-                normalizing,
+                normalizing, self._norm_flat,
             )
             reached.add(item_id)
 
@@ -2327,7 +2405,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             if not result.success:
                 notes.append(f"not converged: {result.message}")
             if entry.normalized:
-                notes.append("normalized")
+                flat = entry.flat and result.model.background != "edge_steps"  # (those: by points)
+                notes.append("normalized, flat pre-edge" if flat else "normalized")
             notes += [text.rstrip(".") for text in (*entry.normalizing, *result.remarks())]
             if entry.outdated():
                 notes.append("fitted before the spectrum was changed")
@@ -2569,7 +2648,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             )
             if not result.success:
                 text += f" Not converged: {result.message}"
-            text = " ".join([text, *result.remarks()])
+            text = " ".join(filter(None, [text, result.errors_text(), *result.remarks()]))
             self.lbl_stats.setText(text + self._axis_doubt())
         elif self.model.components:
             uid, placed, note = self._placed_note

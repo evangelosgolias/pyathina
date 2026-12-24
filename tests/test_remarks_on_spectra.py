@@ -293,8 +293,8 @@ class FitTests(unittest.TestCase):
                 self.assertGreater(said, 0.4 * np.std(areas) / np.mean(areas))
                 self.assertNotIn("The areas are uncertain", " ".join(sum((r.remarks() for r in results), [])))
 
-    def test_how_many_times_too_small(self) -> None:
-        # With one and the same noise everywhere there is nothing to add,
+    def test_even_noise_leaves_the_errors(self) -> None:
+        # With one and the same noise everywhere there is little to add,
         # also with few points.
         x = np.arange(280.0, 290.1, 0.25)
         model = line_model("constant", 1000.0, 3000.0)
@@ -303,26 +303,34 @@ class FitTests(unittest.TestCase):
         model.components[1].position.value = 286.0
         model.fit_range = (280.0, 290.0)
         clean = pf.evaluate(model, x).total
-        factors = [
-            pf.fit_model(model, x, clean + np.random.default_rng(seed).normal(0.0, 40.0, x.size)).uneven_noise
-            for seed in range(40)
-        ]
+        factors = []
+        for seed in range(40):
+            noise = np.random.default_rng(seed).normal(0.0, 40.0, x.size)
+            for line in pf.fit_model(model, x, clean + noise).model.components:
+                factors.append(line.position.error / (line.position.even_error or line.position.error))
+        self.assertGreaterEqual(min(factors), 1.0)
         self.assertLess(np.median(factors), 1.4)
 
     def test_errors_that_are_too_small(self) -> None:
-        # The noise of counts is larger on a strong line; smoothed data.
-        uneven = alike = even = quiet = 0
+        # Smoothed data. The noise of counts, larger on a strong line, is in
+        # the errors from 40 points on: only below is it said.
+        uneven = few = alike = even = quiet = 0
+        coarse = self.X[30:108:2]
         for seed in range(20):
             rng = np.random.default_rng(seed)
             model = line_model("constant", 200.0, 10000.0)
             clean = pf.evaluate(model, self.X).total
             counted = rng.poisson(clean).astype(float)
             uneven += "The scatter is larger on the lines" in " ".join(self.fit(model, counted).remarks())
+            on_few = rng.poisson(pf.evaluate(model, coarse).total).astype(float)
+            few += "some ± are too small" in " ".join(pf.fit_model(model, coarse, on_few).remarks())
             alike += "Neighbouring residuals" in " ".join(self.fit(model, smoothed(counted, 3)).remarks())
             even += bool(self.fit(model, clean + rng.normal(0.0, 100.0, clean.size)).remarks())
             weak = line_model("constant", 5000.0, 1500.0)
             quiet += bool(self.fit(weak, rng.poisson(pf.evaluate(weak, self.X).total).astype(float)).remarks())
-        self.assertEqual((uneven, alike), (20, 20))
+        self.assertEqual((uneven, alike), (0, 20))
+        self.assertLess(coarse.size, pf.UNEVEN_FROM)
+        self.assertGreater(few, 3)
         self.assertLessEqual((even, quiet), (1, 1))
         self.assertEqual(self.fit(model, clean).remarks(), [])  # no noise
 

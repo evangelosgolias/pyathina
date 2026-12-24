@@ -207,7 +207,8 @@ def normalize_by_points(x, y, steps: EdgeSteps) -> tuple[np.ndarray, dict]:
 
 
 def step_remarks(
-    x, normalized, low: float, high: float, step: float, error: float, *, pre_line: bool = False
+    x, normalized, low: float, high: float, step: float, error: float, *, pre_line: bool = False,
+    pre_flat: bool = False,
 ) -> dict:
     """What stands against a normalization to an edge step of 1, as
     ``{"remarks": [...]}`` for its record (empty when nothing does): the
@@ -226,6 +227,11 @@ def step_remarks(
             said.append(
                 "The spectrum ends below 0: the line through the pre-edge region is too steep to go on "
                 "(a short region, or the foot of the edge in it)."
+            )
+        elif pre_flat and between[-1] < 0.0:
+            said.append(
+                f"The spectrum ends below 0: the background {'falls' if step > 0 else 'rises'} over the "
+                "scan, and a flat level does not suit it."
             )
         elif depth > 0.5 and depth > float(np.max(between)) - 1.0:
             said.append(

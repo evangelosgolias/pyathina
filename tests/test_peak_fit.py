@@ -320,7 +320,8 @@ class FitTests(unittest.TestCase):
         expected = result.rse * math.sqrt(
             np.sum(line**2) / (x.size * np.sum(line**2) - np.sum(line) ** 2)
         )
-        self.assertAlmostEqual(result.model.offset.error / expected, 1.0, places=6)
+        offset = result.model.offset  # (from 40 points on the larger of two errors is given)
+        self.assertAlmostEqual((offset.even_error or offset.error) / expected, 1.0, places=6)
         model.components = [
             self._line(84.0, 900.0, free=("height",)),
             self._line(94.0, 50.0, width=0.1, free=("position", "height", "fwhm_g")),
@@ -361,7 +362,8 @@ class FitTests(unittest.TestCase):
         line = self._line(84.0, 1000.0, width=0.9, free=("position",))
         line.doublet, line.splitting, line.ratio = True, pf.Parameter(3.67), pf.Parameter(0.06, True)
         model.components = [line]
-        result = pf.fit_model(model, x, y)
+        with patch.object(pf, "UNEVEN_FROM", 1000):  # one noise for all points
+            result = pf.fit_model(model, x, y)
         main, partner = pf.component_table(result.model)
         # Each line finds its own position: σ / √Σ(dy/dx)².
         for row, curve in ((main, strong), (partner, weak)):

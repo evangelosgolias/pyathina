@@ -50,12 +50,15 @@ Work through it in this order:
    heights, widths and areas. **± —** is a value the data do not determine:
    the heights of two lines at one place, or a line where there are no data.
    Fit the data as measured: smoothing or interpolating makes the ± too small
-   and lowers the lines. The errors take the noise to be the same at every
-   point: for strong lines in counts, position and height are up to about three
-   times as uncertain (most on a low background), and on edge steps the two
-   levels count as exact. The text
-   under the graph says when neighbouring residuals are alike, or when the
-   scatter is clearly larger on the lines.
+   and lowers the lines. From 40 points on, the errors take the noise as it is
+   at each point: counts scatter more on a strong line than beside it. They
+   are never smaller than the usual least-squares errors, which other programs
+   give (the saved fit keeps those as ``error_even_noise`` where they differ).
+   With fewer points they are those errors, for equal noise at all points. On
+   edge steps the two levels count as exact, and the errors of the widths there
+   are up to about twice too small. The text under the graph says which errors
+   they are, when neighbouring residuals are alike, and, below 40 points, when
+   the scatter is clearly larger on the lines.
 6. Look at the **residuals** (data − fit): structure that stands out of the
    noise is a missing component, or a wrong background.
 
@@ -102,10 +105,12 @@ Background
    Fitted with the peaks: a line, a level, or nothing.
 ``Shirley (data)``, ``Tougaard (data)``
    From the data in the fit range, as **Background...** calculates them; they
-   stay fixed during the fit. They hang on the mean of three points at each
-   end: for a weak line on a high background the noise there can change the
-   area several times over, and the ± do not include it. Take **Shirley**,
-   which is fitted, for such lines. The text under the graph says when the
+   stay fixed during the fit. They hang on the mean of a few points at each
+   end, **Edge average** (3 to start with): for a weak line on a high
+   background the noise there can change the area several times over, and the ±
+   do not include it. Take more points for a weak or noisy line, as long as
+   they do not reach the lines; better still, take **Shirley**, which is
+   fitted. The text under the graph says when the
    background did not converge, or when the ends make the areas uncertain by
    more than 10 %.
 ``Edge steps (points)``
@@ -163,6 +168,13 @@ the XMCD sum rules (:doc:`how_to_sum_rules`).
    background that falls), or when it ends below 0. In that case the pre-edge
    line is too steep: a region of 2 or 3 eV cannot carry a line over a whole
    scan, so start the scan earlier, or normalize with the points.
+``Flat pre-edge: take its mean, not a line``
+   For a short scan: the mean of the blue region is subtracted instead of a
+   line. It is right when the background is flat; on one that falls, take the
+   line and start the scan earlier. The edge steps and heights differ from
+   those with the line (for a short scan often by a quarter or more), so do not
+   mix the two in one comparison: the saved fit says which it was
+   (``pre_edge_flat``), and so does the table of a set.
 ``+ Step``
    An arctan or erf step as a fitted component, at the steepest rise.
 ``Templates``
@@ -212,7 +224,8 @@ energy:
    Ag 3d5/2, Cu 2p3/2 and C 1s) at the table's binding energy; type the
    value your lab uses over it. **Fermi edge** fits the edge in the data of
    the fit range (a step broadened by a Gaussian on a sloping density of
-   states) and puts it at 0 eV. Where the name of the axis does not say which
+   states) and puts it at 0 eV; its ± is found as those of a fit (step 5
+   above). Where the name of the axis does not say which
    energies it has (``Energy (eV)``, ``E − E_F (eV)``), the end of that range
    with clearly more intensity is the occupied side; where the two ends are
    alike, the low end for ``E − E_F`` and the high one else. On a

@@ -6,7 +6,9 @@ with the same settings: the four points of the edge steps, the L₃ | L₂ split
 (one energy for all pixels, the one of the spectra the settings were made
 on), the holes and the corrections. Per pixel, as in :func:`sum_rules.analyse`:
 
-* μ− matched to μ+ at the pre- and post-edge points (when asked);
+* the line through the pre-edge taken off both (when asked);
+* μ− matched to μ+ at the pre- and post-edge points (when asked), in each
+  pixel or once, from the mean of all pixels;
 * the edge steps through the levels of the XAS (μ+ + μ−)/2 at those points;
 * r, q and p: the integrals from the pre- to the post-edge point, divided by
   the edge step;
@@ -68,8 +70,27 @@ class MomentMaps:
     binning: int
     split: float
     leave_out: float
+    # (scale, offset) of w2 when it was matched once, for the whole image (of
+    # w1 when the two are swapped).
+    matched: tuple[float, float] | None = None
+    # What light that is not even over the image then does to m_orb (one
+    # standard deviation, μ_B), what the noise does to it there, and how many
+    # pairs of pixels tell.
+    uneven: tuple[float, float, int] = (0.0, 0.0, 0)
     # The layers of w1 and of w2 without any value, which were left out.
     empty_layers: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
+
+    @property
+    def uneven_light(self) -> float:
+        """What uneven light does to m_orb after one match for the whole
+        image, where it is beyond doubt and no trifle; else 0."""
+        shared, own, pairs = self.uneven
+        if not pairs or shared**2 <= 5.0 * (shared**2 + own**2) / math.sqrt(pairs):
+            return 0.0
+        # (Of m_spin, as m_orb is mostly noise in a pixel, and may be 0. A tenth
+        # of it was all of m_orb in a metal; domains in even light make 0.01,
+        # rarely 0.03.)
+        return shared if shared > 0.03 * float(np.nanmedian(np.abs(self.spin))) else 0.0
 
     @property
     def against_the_step(self) -> int:
@@ -112,6 +133,35 @@ def _layers_filled(stack: np.ndarray) -> np.ndarray:
     return np.array(
         [bool(np.isfinite(layer[row, column]) or np.isfinite(layer).any()) for layer in stack], dtype=bool
     )
+
+
+def _two_apart(values) -> tuple[float, float, int]:
+    """The variance of an image that pixels two apart share, all of it, and
+    how many pairs of such pixels there are."""
+    if not np.any(np.isfinite(values)):
+        return 0.0, 0.0, 0
+    away = values - np.nanmedian(values)
+    size = 1.4826 * float(np.nanmedian(np.abs(away)))
+    away = np.clip(away, -5.0 * size, 5.0 * size)
+    pairs = np.concatenate([(away[2:] * away[:-2]).ravel(), (away[:, 2:] * away[:, :-2]).ravel()])
+    pairs = pairs[np.isfinite(pairs)]
+    return (float(pairs.mean()) if pairs.size else 0.0), float(np.nanmean(away**2)), int(pairs.size)
+
+
+def _shared_and_own(values, noise) -> tuple[float, float, int]:
+    """The standard deviation of an image that pixels two apart share (what
+    changes over the image), the rest (noise), and how many pairs tell.
+    ``noise``: an image of the noise alone. Where its pixels share some of it,
+    too (each electron makes a spot some camera pixels wide; smoothed images),
+    both are binned until they do not."""
+    while min(values.shape) >= 8:
+        alike, all_noise, count = _two_apart(noise)
+        if alike <= 2.5 * all_noise / math.sqrt(max(count, 1)):
+            break
+        values, noise = (bin_stack(image[np.newaxis], 2)[0] for image in (values, noise))
+    shared, all_of_it, pairs = _two_apart(values)
+    shared = max(shared, 0.0)
+    return math.sqrt(shared), math.sqrt(max(all_of_it - shared, 0.0)), pairs
 
 
 def _interpolation(x, at: float) -> np.ndarray:
@@ -172,6 +222,7 @@ def pixel_moments(
     leave_out: float = 0.2,
     progress=None,
     cancelled=None,
+    match_once: bool = False,
 ) -> MomentMaps:
     """The sum rules in every pixel of two stacks (energies × rows ×
     columns) at the energies ``x`` (``x2``: those of the second stack, when
@@ -179,7 +230,8 @@ def pixel_moments(
     pixels. ``leave_out``: pixels whose edge step is below this fraction of
     the median edge step come out NaN. ``progress(done, total)`` is called
     after each block of pixels; ``cancelled()`` true stops the work
-    (InterruptedError)."""
+    (InterruptedError). ``match_once``: w2 is matched to w1 with one scale and
+    one offset, from the mean of all pixels, not in each pixel."""
     x = np.asarray(x, dtype=np.float64)
     first = bin_stack(stack1, binning)
     second = bin_stack(stack2, binning)
@@ -252,9 +304,14 @@ def pixel_moments(
     if not np.isfinite(spread) or spread < 1e-6:
         raise ValueError("The pre-edge and post-edge points must lie on either side of the edges.")
     grid, to_grid = _grid(x, steps.pre, steps.post)
+    line = settings.line
+    if line is not None and max(settings.line) >= steps.edges[0]:
+        raise ValueError("The pre-edge region must end before the first edge point.")
     # Only the energies the sums use: a NaN elsewhere (a layer missing in a
     # pixel) leaves the pixel as it is.
     used = (pre != 0) | (post != 0) | np.any(to_grid != 0, axis=0)
+    if line is not None:  # and those of the line
+        used |= np.any(sr.line_weights(x, line) != 0, axis=0)
     pre, post, shape, to_grid = pre[used], post[used], shape[used], to_grid[:, used]
     layers1 = layers1[used]
     if resample is None:
@@ -283,16 +340,52 @@ def pixel_moments(
     flat2 = second.reshape(second.shape[0], pixels)
     results = {key: np.full(pixels, np.nan) for key in ("jump", "p", "q", "r")}
     block = max(256, VALUES_PER_BLOCK // max(int(layers1.size), 1))
+
+    def spectra(start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
+        """μ+ and μ− of a block of pixels (less the line through the pre-edge
+        of each)."""
+        w1 = flat1[layers1, start:stop].astype(np.float64)
+        w2 = flat2[layers2, start:stop].astype(np.float64)
+        if line is not None or match_once:
+            # A pixel that never changes (dead, saturated) has no edge step:
+            # rounding gave it one, and moments of any size.
+            with np.errstate(invalid="ignore"):  # (∞ in every layer: divided by 0)
+                for values in (w1, w2):
+                    values[:, np.ptp(values, axis=0) == 0.0] = np.nan
+        if resample is not None:
+            w2 = resample @ w2
+        if line is not None:
+            w1, w2 = sr.without_line(x[used], w1, w2, line)
+        return (w2, w1) if settings.swap else (w1, w2)
+
+    matched = None
+    if settings.match and match_once:
+        # The levels of the mean spectra, over the pixels with every value.
+        sums, count = np.zeros((2, 2)), 0
+        for start in range(0, pixels, block):
+            if cancelled is not None and cancelled():
+                raise InterruptedError("The moment maps were stopped.")
+            plus, minus = spectra(start, min(start + block, pixels))
+            levels = np.array([[pre @ plus, post @ plus], [pre @ minus, post @ minus]])
+            whole = np.all(np.isfinite(levels), axis=(0, 1))
+            sums += levels[..., whole].sum(axis=2)
+            count += int(np.count_nonzero(whole))
+        ref, own = sums / max(count, 1)
+        if not count or not abs(own[1] - own[0]) > 1e-15:
+            raise ValueError("w2 has no edge step between the pre- and post-edge points.")
+        scale = float((ref[1] - ref[0]) / (own[1] - own[0]))
+        matched = scale, float(ref[0] - scale * own[0])
+    # What light that differs between μ+ and μ− does to q (matched once).
+    left = np.full(pixels, np.nan)
+    integral = trapezoid @ to_grid  # weights of ∫ dE from the pre- to the post-edge point
     for start in range(0, pixels, block):
         if cancelled is not None and cancelled():
             raise InterruptedError("The moment maps were stopped.")
         stop = min(start + block, pixels)
-        w1 = flat1[layers1, start:stop].astype(np.float64)
-        w2 = flat2[layers2, start:stop].astype(np.float64)
-        if resample is not None:
-            w2 = resample @ w2
-        plus, minus = (w2, w1) if settings.swap else (w1, w2)
-        if settings.match:
+        plus, minus = spectra(start, stop)
+        if matched is not None:
+            minus = matched[1] + matched[0] * minus
+        elif settings.match:
             ref_low, ref_high = pre @ plus, post @ plus
             own_low, own_high = pre @ minus, post @ minus
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -301,6 +394,12 @@ def pixel_moments(
         mean = 0.5 * (plus + minus)
         low, high = pre @ mean, post @ mean
         jump = high - low
+        if matched is not None:
+            # Before and after the edge they are alike: what is left there is
+            # the light, and the whole spectrum has it.
+            with np.errstate(divide="ignore", invalid="ignore"):
+                share = ((pre + post) @ (plus - minus)) / ((pre + post) @ mean)
+                left[start:stop] = share * (integral @ mean) / jump
         slope = jump / spread
         offset = low - slope * float(at[0])
         background = offset + np.outer(shape, slope)
@@ -335,6 +434,17 @@ def pixel_moments(
     def image(values) -> np.ndarray:
         return np.asarray(values, dtype=np.float64).reshape(rows, columns)
 
+    uneven = (0.0, 0.0, 0)
+    if matched is not None and np.any(kept):
+        # The first two images of w1, before the edge, differ by noise alone.
+        first1, first2 = (np.where(kept, flat1[layer].astype(np.float64), np.nan) for layer in layers1[:2])
+        noise = first1 * np.nanmean(first2) - first2 * np.nanmean(first1)
+        per_q = abs(edge["orbital_factor"] * holes / (projection * float(np.median(results["r"][kept]))))
+        shared, own, pairs = _shared_and_own(
+            *(image.reshape(rows, columns) for image in (np.where(kept, left, np.nan), noise))
+        )
+        uneven = per_q * shared, per_q * own, pairs
+
     return MomentMaps(
         orbital=image(orbital),
         spin=image(spin),
@@ -347,18 +457,30 @@ def pixel_moments(
         binning=max(int(binning), 1),
         split=split,
         leave_out=float(leave_out),
+        matched=matched,
+        uneven=uneven,
         empty_layers=empty,
     )
 
 
 def maps_record(maps: MomentMaps, settings: sr.SumRuleSettings, sources: dict) -> dict:
     """How the maps were made, for their metadata."""
+    matched = "w1" if settings.swap else "w2"  # the one that was scaled, to the other
     return {
         "kind": "xmcd moment maps",
         "settings": sr.settings_record(settings),
         "split": float(maps.split),
         "binning": int(maps.binning),
         "leave_out": float(maps.leave_out),
+        **(
+            {
+                f"{matched}_matched": "once, for the whole image",
+                f"{matched}_scale": maps.matched[0],
+                f"{matched}_offset": maps.matched[1],
+            }
+            if maps.matched is not None else {}
+        ),
+        **({"m_orb_change_by_uneven_light": maps.uneven_light} if maps.uneven_light else {}),
         "kept_pixels": int(np.count_nonzero(maps.kept)),
         "pixels": int(maps.kept.size),
         **({"pixels_with_negative_r": maps.against_the_step} if maps.against_the_step else {}),

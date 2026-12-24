@@ -10,6 +10,9 @@ two directions of the magnetization). From them:
 * q = ∫ (μ+ − μ−) over both edges;
 * r = ∫ (μ+ + μ− − 2·steps) over both edges.
 
+A straight line through a pre-edge region can be taken off both spectra
+first (:func:`shared_line`), for a background that falls over the scan.
+
 With n_h holes in the shell (Thole et al. 1992; Carra et al. 1993; Chen et
 al. 1995, whose r is the integral of μ+ + μ−):
 
@@ -85,6 +88,17 @@ IONS = {
 METAL_HOLES = {"Fe": 3.39, "Co": 2.49}
 # Copies of the spectra with noise added, for the uncertainty of the results.
 NOISE_RUNS = 40
+# The pre-edge a line needs before the first edge (eV), and how far before it
+# its region ends: nearer, the tail of the white line tilts the line (tried on
+# 2500 made-up Mn and Fe spectra: with less than 12 eV it did more harm than good).
+LINE_NEEDS = 12.0
+LINE_ENDS = 8.0
+# Nearer to the edge than this (eV), the foot of the white line is in the region:
+# m_spin came out 8 % off with 3 eV and 20 % with 1 eV, on a flat background.
+LINE_KEEPS_OFF = 4.0
+# How many times as high as the other one a spectrum may be before the edge for
+# the two to share a line: further apart, something else than their light differs.
+LINE_HEIGHTS = 3.0
 _SUPERSCRIPT = str.maketrans("0123456789+", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺")
 
 
@@ -175,6 +189,58 @@ def match_to(x, reference, other, steps: xe.EdgeSteps) -> np.ndarray:
     return ref[0] + scale * (np.asarray(other, dtype=np.float64) - own[0])
 
 
+def line_weights(x, region) -> np.ndarray:
+    """Matrix (2 × energies) giving the height at the middle of ``region``
+    and the slope of the straight line through the points inside it."""
+    x = np.asarray(x, dtype=np.float64)
+    low, high = sorted(float(v) for v in region)
+    inside = (x >= low - 1e-9) & (x <= high + 1e-9)
+    count = int(np.count_nonzero(inside))
+    if count < 3:
+        raise ValueError(
+            f"The pre-edge region {low:.6g} – {high:.6g} holds {count} energ{'y' if count == 1 else 'ies'}: "
+            "a line needs at least three."
+        )
+    away = x - x[inside].mean()
+    weights = np.zeros((2, x.size))
+    weights[0, inside] = 1.0 / count
+    weights[1, inside] = away[inside] / np.sum(away[inside] ** 2)
+    return weights
+
+
+def line_region(x, steps: xe.EdgeSteps, ev_per_unit: float = 1.0) -> tuple[float, float]:
+    """Where a pre-edge line starts out: from the first energy to 8 eV before
+    the first edge point, or half-way to it when there is less room."""
+    start, edge = float(np.min(x)), float(steps.edges[0])
+    return start, edge - min(LINE_ENDS / ev_per_unit, 0.5 * (edge - start))
+
+
+def without_line(x, first, second, region) -> tuple[np.ndarray, np.ndarray]:
+    """Both spectra (energies × anything) less a straight line through their
+    points in ``region`` (:func:`shared_line`); NaN where there is none."""
+    middle, height1, height2, share = shared_line(x, first, second, region)
+    line = 1.0 + np.multiply.outer(np.asarray(x, dtype=np.float64) - middle, share)
+    return first - height1 * line, second - height2 * line
+
+
+def shared_line(x, first, second, region) -> tuple:
+    """(the middle of ``region``, the heights of both spectra there, the slope
+    of their line as a share of the height). The slope is one share for both:
+    with a line each, the tail of the dichroism in the region tilted the XMCD,
+    and m_orb came out half too large on clean spectra. NaN where the heights
+    do not go together (near 0, a background was taken off already): the share
+    of each would be chance."""
+    x = np.asarray(x, dtype=np.float64)
+    weights = line_weights(x, region)
+    used = np.any(weights != 0, axis=0)
+    (height1, slope1), (height2, slope2) = (weights[:, used] @ np.asarray(y)[used] for y in (first, second))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        share = (slope1 + slope2) / (height1 + height2)
+        times = height1 / height2
+        alike = (times >= 1.0 / LINE_HEIGHTS) & (times <= LINE_HEIGHTS)
+    return float(weights[0] @ x), height1, height2, np.where(alike, share, np.nan)
+
+
 # ---------------------------------------------------------------- analysis
 @dataclass
 class SumRuleSettings:
@@ -188,6 +254,9 @@ class SumRuleSettings:
     spin_correction: float = 1.0
     match: bool = True
     swap: bool = False
+    # A straight line through this pre-edge region (low, high) is taken off
+    # w1 and w2, with one relative slope, before everything else; None: not.
+    line: tuple[float, float] | None = None
 
     def copy(self) -> SumRuleSettings:
         return replace(self, steps=self.steps.copy())
@@ -215,10 +284,18 @@ class SumRuleResult:
 
 
 def helicity_spectra(x, w1, w2, settings: SumRuleSettings) -> tuple[np.ndarray, np.ndarray]:
-    """μ+ and μ−: w1 and w2 (swapped when asked), μ− matched to μ+ at the
-    pre- and post-edge points when asked."""
+    """μ+ and μ−: w1 and w2 (less a line through the pre-edge and swapped
+    when asked), μ− matched to μ+ at the pre- and post-edge points when asked."""
     first = np.asarray(w1, dtype=np.float64)
     second = np.asarray(w2, dtype=np.float64)
+    if settings.line is not None:
+        _middle, height1, height2, share = shared_line(x, first, second, settings.line)
+        if not np.isfinite(share):
+            raise ValueError(
+                f"Before the edge, w1 is at {height1:.3g} and w2 at {height2:.3g}: too different for one "
+                "line. (Was a background taken off before? Then untick the line.)"
+            )
+        first, second = without_line(x, first, second, settings.line)
     plus, minus = (second, first) if settings.swap else (first, second)
     if settings.match:
         minus = match_to(x, plus, minus, settings.steps)
@@ -294,6 +371,8 @@ def analyse(x, w1, w2, settings: SumRuleSettings) -> SumRuleResult:
         raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
     if steps.pre < x[0] or steps.post > x[-1]:
         raise ValueError("The pre- and post-edge points must lie inside the spectrum.")
+    if settings.line is not None and max(settings.line) >= steps.edges[0]:
+        raise ValueError("The pre-edge region must end before the first edge point.")
     plus, minus = helicity_spectra(x, w1, w2, settings)
     mean = 0.5 * (plus + minus)
     levels = xe.levels_from_data(x, mean, steps)
@@ -422,17 +501,32 @@ def looks_smoothed(y) -> bool:
     return alike > max(-0.45, -0.8 + 2.5 / math.sqrt(count))
 
 
-def remarks(x, w1, w2, settings: SumRuleSettings, result: SumRuleResult) -> list[str]:
+def _level_weights(x, at: float, half: float) -> np.ndarray:
+    """What each energy (ascending) counts in :func:`xas_edges.point_level`."""
+    near = np.abs(x - at) <= half + 1e-12
+    if np.any(near):
+        return near / np.count_nonzero(near)
+    right = int(np.clip(np.searchsorted(x, at), 1, x.size - 1))
+    share = float(np.clip((at - x[right - 1]) / (x[right] - x[right - 1]), 0.0, 1.0))
+    weights = np.zeros(x.size)
+    weights[right - 1 : right + 1] = 1.0 - share, share
+    return weights
+
+
+def remarks(x, w1, w2, settings: SumRuleSettings, result: SumRuleResult, ev_per_unit: float = 1.0) -> list[str]:
     """What stands against the numbers of ``result``, in words (none for
     spectra as they should be): white lines that point against the edge
-    step, an edge step lost in its noise, smoothed spectra."""
+    step, an edge step lost in its noise, a pre-edge line on too short a
+    region, on the foot of the edge or too steep to go on (``ev_per_unit``: eV
+    in one unit of x), smoothed spectra."""
     said = []
     if result.r <= 0:
         # (Not a step below zero alone: transmitted intensities have one, with
         # dips for lines, and their moments are right.)
         said.append(
             "r is negative: the white lines point against the edge step, so these moments "
-            "mean nothing. Does the light or the background fall over the scan?"
+            "mean nothing."
+            + ("" if settings.line is not None else " Does the light or the background fall over the scan?")
         )
     x = np.asarray(x, dtype=np.float64)
     first, second = noise_sigma(w1), noise_sigma(w2)
@@ -445,11 +539,51 @@ def remarks(x, w1, w2, settings: SumRuleSettings, result: SumRuleResult) -> list
         for at in (settings.steps.pre, settings.steps.post)
     ]
     error = sigma * math.sqrt(1.0 / points[0] + 1.0 / points[1])
+    if settings.line is not None:
+        order = np.argsort(x, kind="stable")
+        x, ys = x[order], [np.asarray(y, dtype=np.float64)[order] for y in (w1, w2)]
+        middle, height1, height2, share = shared_line(x, *ys, settings.line)
+        # Of the line, carried on to the post-edge point, too.
+        average = settings.steps.average
+        level = _level_weights(x, settings.steps.post, average) - _level_weights(x, settings.steps.pre, average)
+        slope = float(level @ x) * line_weights(x, settings.line)[1]
+        part = float(height1 / (height1 + height2))  # of w1 in the line's slope
+        if not settings.match:
+            error = math.hypot(first, second) * 0.5 * float(np.linalg.norm(level - slope))
+        elif settings.swap:
+            error = math.hypot(
+                second * float(np.linalg.norm(level - (1.0 - part) * slope)),
+                first * (1.0 - part) * float(np.linalg.norm(slope)),
+            )
+        else:
+            error = math.hypot(
+                first * float(np.linalg.norm(level - part * slope)),
+                second * part * float(np.linalg.norm(slope)),
+            )
     if abs(result.jump) < 5.0 * error:
         said.append(
             f"The edge step ({result.jump:.3g}) is hardly more than its noise (± {error:.2g}): "
             "the moments are divided by it and mean little."
         )
+    if settings.line is not None:
+        low, high = min(settings.line), max(settings.line)
+        inside = x[(x >= low - 1e-9) & (x <= high + 1e-9)]  # (the region can begin before the scan)
+        room, space = ((settings.steps.edges[0] - float(at)) * ev_per_unit for at in (inside[0], inside[-1]))
+        if room < LINE_NEEDS - 1e-6:
+            said.append(
+                f"The pre-edge region starts only {round(min(room, 11.9), 1):g} eV before the edge: too short for a "
+                f"line, which needs {LINE_NEEDS:.0f} eV. Take the line off, or start the scan earlier."
+            )
+        elif space < LINE_KEEPS_OFF - 1e-6:
+            said.append(
+                f"The pre-edge region ends only {round(min(space, 3.9), 1):g} eV before the edge: the foot of the "
+                f"white line tilts the line. End it {LINE_KEEPS_OFF:.0f} eV or more before the edge."
+            )
+        if abs(share) * max(middle - x[0], x[-1] - middle) > 1.0:
+            said.append(
+                "The line through the pre-edge changes by more than the spectra are high there: it is "
+                "too steep to go on over the scan. (Was a background taken off before?)"
+            )
     if looks_smoothed(w1) or looks_smoothed(w2):
         said.append("The spectra look smoothed or interpolated: the ± are too small.")
     return said
@@ -513,6 +647,7 @@ def settings_record(settings: SumRuleSettings) -> dict:
         "spin_correction": float(settings.spin_correction),
         "match_w2_to_w1": bool(settings.match),
         "swap_w1_w2": bool(settings.swap),
+        **({"pre_edge_line": [float(v) for v in settings.line]} if settings.line else {}),
     }
 
 
@@ -536,6 +671,7 @@ def settings_from_record(record) -> SumRuleSettings | None:
             spin_correction=float(record.get("spin_correction", 1.0)),
             match=bool(record.get("match_w2_to_w1", True)),
             swap=bool(record.get("swap_w1_w2", False)),
+            line=tuple(float(v) for v in record["pre_edge_line"]) if record.get("pre_edge_line") else None,
         )
     except (TypeError, ValueError):
         return None

@@ -585,13 +585,20 @@ class SumRulesMixin:
             shape,
             split_text,
             folder=f"{first.name} moment maps",
+            match=window.settings.match,
             parent=window,
         )
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         options = dialog.options()
         dialog.deleteLater()
-        if accepted:
-            self._run_moment_maps(first, second, deepcopy(window.settings), float(window.result.split), options)
+        if not accepted:
+            return
+        window._finish_refresh()
+        if window.result is None:
+            # A number typed last, without Return: its box gave it when the dialog opened.
+            QMessageBox.warning(window, title, f"No maps were made:\n{window.error}")
+            return
+        self._run_moment_maps(first, second, deepcopy(window.settings), float(window.result.split), options)
 
     def _run_moment_maps(
         self,
@@ -630,6 +637,7 @@ class SumRulesMixin:
                 x2=None if same else x2,
                 binning=options.binning,
                 leave_out=options.leave_out,
+                match_once=options.match_once,
                 progress=lambda done, total: progress.changed.emit(int(done), int(total)),
                 # Another experiment opened: stop, nothing will be saved.
                 cancelled=lambda: self.experiment is not experiment,
@@ -681,6 +689,11 @@ class SumRulesMixin:
                 "(a falling background?)"
                 if maps.against_the_step else ""
             )
+            if maps.uneven_light:
+                against += (
+                    f"; the light of w1 and w2 differs over the image: that alone changes m_orb by about "
+                    f"± {maps.uneven_light:.2g}, so match w2 in each pixel"
+                )
             self.statusBar().showMessage(
                 f"Saved {len(options.maps)} moment maps in "
                 f"{self.experiment.folder_path(folder.folder_id)} "

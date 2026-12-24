@@ -11,7 +11,8 @@ asymmetry) from another one ("widths from"), so chemical states share one
 width. The fit is a bounded least-squares fit (``scipy.optimize.
 least_squares``, trust-region reflective); the errors of the parameters come
 from the Jacobian at the minimum: √diag((JᵀJ)⁻¹)·s, with s the residual
-standard error (:func:`covariance_of`).
+standard error (:func:`covariance_of`), or from the residual at each point
+where that gives more (:func:`uneven_covariance_of`, from 40 points on).
 
 Backgrounds:
 
@@ -31,8 +32,8 @@ Backgrounds:
 On a binding-energy axis the Shirley background and the Doniach–Šunjić tail
 grow toward high x; on a kinetic or photon-energy axis toward low x.
 
-XAS spectra can first be normalised (:func:`normalize_xas`): a line through
-the pre-edge region, a line through the post-edge region, E0 at the
+XAS spectra can first be normalised (:func:`normalize_xas`): a line (or a
+flat level) through the pre-edge region, a line through the post-edge region, E0 at the
 steepest rise, and (μ − pre)/(post(E0) − pre(E0)): 0 before the edge, 1
 after it.
 """
@@ -117,6 +118,8 @@ COMPONENT_COLORS = (
 ORBITAL_RATIOS = {"p": 0.5, "d": 2.0 / 3.0, "f": 0.75}
 SIGMA_PER_FWHM = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
 _TINY = 1e-12
+# Points from which the errors take each residual where it is.
+UNEVEN_FROM = 40
 
 
 def parameter_label(shape: str, name: str) -> str:
@@ -286,6 +289,9 @@ class Parameter:
     fixed: bool = False
     # None: fixed or not fitted; NaN: fitted, but not determined by the data.
     error: float | None = None
+    # The same with one scatter for all points (plain least squares), where
+    # ``error`` is larger.
+    even_error: float | None = None
 
 
 def _parameter(value: float, fixed: bool = False):
@@ -338,6 +344,9 @@ class FitModel:
     # at the pre- and post-edge points); None until they are placed.
     edge_steps: xe.EdgeSteps | None = None
     ev_per_unit: float = 1.0  # eV in one unit of x: 1000 on an axis in keV
+    # The points at each end of the fit range whose mean a background from
+    # the data starts and ends at.
+    end_points: int = 3
 
     def find(self, uid: str) -> Component | None:
         return next((c for c in self.components if c.uid == uid), None)
@@ -511,7 +520,7 @@ def data_background(model: FitModel, x, y) -> np.ndarray | None:
 def data_background_details(model: FitModel, x, y) -> tuple[np.ndarray | None, dict]:
     """:func:`data_background`, and how it was found: the details of
     :func:`xps_background.xps_background`, with ``end_error``, the error of
-    its two ends, each the mean of three points."""
+    its two ends, each the mean of ``model.end_points`` points."""
     method = DATA_BACKGROUNDS.get(model.background)
     if method is None:
         return None, {}
@@ -522,11 +531,13 @@ def data_background_details(model: FitModel, x, y) -> tuple[np.ndarray | None, d
         y,
         method=method,
         bounds=model.fit_range,
-        edge_points=3,
+        edge_points=max(1, int(model.end_points)),
         integrate_to_high_x=not model.binding_energy,
         ev_per_unit=model.ev_per_unit,
     )
-    details["end_error"] = noise_sigma(np.asarray(y)[np.argsort(x, kind="stable")]) / math.sqrt(3.0)
+    details["end_error"] = noise_sigma(np.asarray(y)[np.argsort(x, kind="stable")]) / math.sqrt(
+        max(1, min(int(model.end_points), np.size(x)))
+    )
     return np.asarray(background, dtype=np.float64), details
 
 
@@ -571,9 +582,15 @@ class FitResult:
     message: str
     data_background: np.ndarray | None = None
     background_details: dict = field(default_factory=dict)
-    # How much larger the errors of the lines are when the residuals of each
-    # place count there (the noise of counts is larger on a strong line).
-    uneven_noise: float = 1.0
+    uneven_errors: bool = False  # the errors count the noise at each point
+
+    def errors_text(self) -> str:
+        """What the ± of this fit are."""
+        if not self.free_parameters:
+            return ""
+        if self.uneven_errors:
+            return "± = one standard deviation, from the noise at each point."
+        return "± = one standard deviation, for equal noise at all points."
 
     def remarks(self) -> list[str]:
         """What stands against the numbers of this fit, in words."""
@@ -590,6 +607,12 @@ class FitResult:
                 f"The areas are uncertain by {size} from the noise at the ends of the "
                 "background: choose Shirley, which is fitted with the peaks."
             )
+        ends = int(self.model.end_points)
+        if self.data_background is not None and ends > 3 and 2 * ends > self.points:
+            said.append(
+                f"Edge average takes {ends} points at each end, and the fit range holds {self.points}: "
+                "the background runs through the lines."
+            )
         if self.rse <= 1e-4 * float(np.ptp(self.y)):
             return said  # no noise to speak of (a calculated spectrum)
         if self._residuals_alike():
@@ -597,10 +620,10 @@ class FitResult:
                 "Neighbouring residuals are alike (smoothed data, or something missing in the "
                 "model): the ± are too small."
             )
-        elif self.uneven_noise > 1.5 and self._scatter_on_lines():
+        elif self.free_parameters and self.points < UNEVEN_FROM and self._scatter_on_lines():
             said.append(
-                "The scatter is larger on the lines than beside them: some ± are about "
-                f"{self.uneven_noise:.1f} times too small."
+                "The scatter is larger on the lines than beside them: some ± are too small. "
+                f"(From {UNEVEN_FROM} points on they take it into account.)"
             )
         return said
 
@@ -670,19 +693,28 @@ def _bounds(name: str, start: float, low: float, high: float) -> tuple[float, fl
     return -np.inf, np.inf
 
 
+def _directions(jacobian) -> tuple:
+    """The singular values of J with its columns scaled to one size: (size of
+    the columns, the columns that change anything, U, values, directions,
+    the directions that change nothing)."""
+    size = np.linalg.norm(jacobian, axis=0)
+    felt = np.flatnonzero(size > 0.0)
+    if not felt.size:
+        return size, felt, None, None, None, None
+    left, values, directions = np.linalg.svd(jacobian[:, felt] / size[felt], full_matrices=False)
+    return size, felt, left, values, directions, values < 1e-6 * values[0]  # (J, from differences, is good to 1e-8)
+
+
 def covariance_of(jacobian, variance: float) -> np.ndarray:
     """(JᵀJ)⁻¹ · ``variance``, from the singular values of J with its
     columns scaled to one size. NaN for a parameter the data do not
     determine: changing it, alone or with others, changes nothing (a line
     where there are no data, the heights of two lines at one place). The
     plain inverse left such changes out, for errors near 0."""
-    size = np.linalg.norm(jacobian, axis=0)
+    size, felt, _left, values, directions, lost = _directions(jacobian)
     covariance = np.full((size.size, size.size), np.nan)
-    felt = np.flatnonzero(size > 0.0)
     if not felt.size:
         return covariance
-    _u, values, directions = np.linalg.svd(jacobian[:, felt] / size[felt], full_matrices=False)
-    lost = values < 1e-6 * values[0]  # (J, from differences, is good to 1e-8)
     inverse = directions[~lost] / values[~lost, None]
     part = (inverse.T @ inverse) * variance / np.outer(size[felt], size[felt])
     moved = np.any(np.abs(directions[lost]) > 1e-4, axis=0)
@@ -691,19 +723,40 @@ def covariance_of(jacobian, variance: float) -> np.ndarray:
     return covariance
 
 
-def _uneven_noise(jacobian, left, covariance, lines) -> float:
-    """How much larger the largest error of the parameters ``lines`` is when
-    each residual ``left`` counts where it is, (JᵀJ)⁻¹ Σ e²ggᵀ (JᵀJ)⁻¹,
-    instead of one noise for all points. From 40 points on: fewer do not
-    tell."""
-    even = np.diag(covariance)
-    lines = [index for index in lines if np.isfinite(even[index]) and even[index] > 0.0]
-    if left.size < 40 or not lines or not np.all(np.isfinite(even)):
-        return 1.0
-    inverse = np.linalg.pinv(jacobian)
-    leverage = np.clip(np.einsum("ij,ji->i", jacobian, inverse), 0.0, 0.9)
-    own = np.sum((inverse * (left / np.sqrt(1.0 - leverage))) ** 2, axis=1)
-    return max(1.0, float(np.sqrt(np.max(own[lines] / even[lines]))))
+def uneven_covariance_of(jacobian, residuals) -> np.ndarray | None:
+    """(JᵀJ)⁻¹ Jᵀ diag(e²/(1−h)²) J (JᵀJ)⁻¹: each residual e counts where it
+    is (the noise of counts is larger on a strong line), h its leverage (a
+    sandwich estimate, HC3: MacKinnon and White, J. Econometrics 29, 305 (1985)).
+    None below 40 points: fewer do not tell."""
+    residuals = np.asarray(residuals, dtype=np.float64)
+    if residuals.size < UNEVEN_FROM:
+        return None
+    size, felt, left, values, directions, lost = _directions(jacobian)
+    covariance = np.full((size.size, size.size), np.nan)
+    if not felt.size:
+        return covariance
+    leverage = np.clip(np.sum(left[:, ~lost] ** 2, axis=1), 0.0, 0.9)
+    parts = (directions[~lost].T / values[~lost]) @ left[:, ~lost].T * (residuals / (1.0 - leverage))
+    part = parts @ parts.T / np.outer(size[felt], size[felt])
+    moved = np.any(np.abs(directions[lost]) > 1e-4, axis=0)
+    part[moved, :] = part[:, moved] = np.nan
+    covariance[np.ix_(felt, felt)] = part
+    return covariance
+
+
+def error_covariances(jacobian, residuals, variance: float) -> list[np.ndarray]:
+    """The covariances of a fit whose larger variances are its errors: that
+    of one noise for all points (:func:`covariance_of`) and, from 40 points on,
+    that of the noise at each point (:func:`uneven_covariance_of`). Never the
+    smaller one: with even noise both tell the same."""
+    try:
+        even = covariance_of(jacobian, variance)
+        uneven = uneven_covariance_of(jacobian, residuals)
+    except (np.linalg.LinAlgError, ValueError):
+        return [np.full((jacobian.shape[1],) * 2, np.nan)]
+    if uneven is None or np.any(np.isfinite(np.diag(uneven)) != np.isfinite(np.diag(even))):
+        return [even]
+    return [even, uneven]
 
 
 def fit_model(
@@ -728,7 +781,7 @@ def fit_model(
     fixed_background, background_details = data_background_details(work, xs, ys)
     entries = _free_entries(work)
     for holder, name in entries:
-        getattr(holder, name).error = None
+        getattr(holder, name).error = getattr(holder, name).even_error = None
     for component in work.components:
         component.partner_error = None
     unit = fit_unit(ys)
@@ -743,7 +796,7 @@ def fit_model(
         return (evaluate(work, xs, fixed_background).total - ys) / unit
 
     evaluations = 1
-    uneven_noise = 1.0
+    uneven_errors = False
     success = True
     message = "Nothing to fit: every parameter is fixed."
     if entries:
@@ -773,23 +826,23 @@ def fit_model(
         message = str(result.message)
         dof = max(xs.size - len(entries), 1)
         variance = 2.0 * float(result.cost) / dof
-        try:
-            covariance = covariance_of(result.jac, variance)
-        except (np.linalg.LinAlgError, ValueError):
-            covariance = np.full((len(entries), len(entries)), np.nan)
-        lines = [index for index, (holder, _name) in enumerate(entries) if holder is not work]
-        uneven_noise = _uneven_noise(result.jac, result.fun, covariance, lines)
+        covariances = error_covariances(result.jac, result.fun, variance)
+        uneven_errors = len(covariances) > 1
         if fixed_background is not None:
             felt = area_shares(xs) @ result.jac @ np.linalg.pinv(result.jac)
             curves = evaluate(work, xs, fixed_background).total - fixed_background
             background_details["area_uncertainty"] = area_uncertainty(
                 fixed_background, background_details["end_error"], felt, abs(float(area_shares(xs) @ curves))
             )
-        errors = np.sqrt(np.diag(covariance)) * units
+        even = np.sqrt(np.diag(covariances[0])) * units
+        errors = np.sqrt(np.max([np.diag(each) for each in covariances], axis=0)) * units
         # Nor is one determined that could be anywhere between its bounds.
-        errors[errors > bounds[:, 1] - bounds[:, 0]] = np.nan
-        for (holder, name), error in zip(entries, errors):
+        for each in (even, errors):
+            each[each > bounds[:, 1] - bounds[:, 0]] = np.nan
+        for (holder, name), error, plain in zip(entries, errors, even):
             getattr(holder, name).error = float(error)
+            grown = np.isfinite(plain) and not error <= plain  # (or past its bounds)
+            getattr(holder, name).even_error = float(plain) if grown else None
         for component in work.components:
             at = [
                 index for index, (holder, name) in enumerate(entries)
@@ -797,7 +850,7 @@ def fit_model(
             ]
             if component.doublet and at:  # the variance of position + splitting
                 component.partner_error = (
-                    math.sqrt(max(float(covariance[np.ix_(at, at)].sum()), 0.0))
+                    math.sqrt(max(0.0, *(float(each[np.ix_(at, at)].sum()) for each in covariances)))
                     if np.all(np.isfinite(errors[at])) else math.nan
                 )
     evaluation = evaluate(work, xs, fixed_background)
@@ -820,7 +873,7 @@ def fit_model(
         message=message,
         data_background=fixed_background,
         background_details=background_details,
-        uneven_noise=uneven_noise,
+        uneven_errors=uneven_errors,
     )
 
 
@@ -1387,6 +1440,15 @@ def _steepest_rise(x, y, begun: float) -> float | None:
     return float(xs[at]) if slope[at] > 0 else None
 
 
+def _level_in(x, y, region: tuple[float, float]) -> tuple[float, float]:
+    """The mean of the points in a region, and its error from their scatter."""
+    low, high = sorted(float(v) for v in region)
+    values = y[np.isfinite(x) & np.isfinite(y) & (x >= low) & (x <= high)]
+    if values.size < 2:
+        raise ValueError(f"The region {low:.6g} – {high:.6g} holds fewer than two points.")
+    return float(values.mean()), float(values.std(ddof=1)) / math.sqrt(values.size)
+
+
 def _line_error(x, y, region: tuple[float, float], line, at: float) -> float:
     """The error at ``at`` of the ``line`` through a region, from the
     scatter of the points about it (0 with only two points)."""
@@ -1407,13 +1469,16 @@ def normalize_xas(
     pre: tuple[float, float],
     post: tuple[float, float],
     e0: float | None = None,
+    flat: bool = False,
 ) -> tuple[np.ndarray, dict]:
     """Edge-step normalization (as in Athena): (μ − pre-edge line) / step,
-    the step being post(E0) − pre(E0). Returns the normalized spectrum and
+    the step being post(E0) − pre(E0). ``flat``: the mean of the pre-edge
+    region instead of a line through it. Returns the normalized spectrum and
     the lines, E0 and step."""
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
-    pre_line = _line_through(x, y, pre)
+    level, level_error = _level_in(x, y, pre) if flat else (0.0, 0.0)
+    pre_line = np.array([0.0, level]) if flat else _line_through(x, y, pre)
     post_line = _line_through(x, y, post)
     if e0 is None:
         e0 = edge_position(x, y, max(pre), min(post))
@@ -1422,16 +1487,18 @@ def normalize_xas(
     if not np.isfinite(step) or is_flat(min(levels), max(levels)):
         raise ValueError("The edge step is zero: check the pre- and post-edge regions.")
     normalized = (y - np.polyval(pre_line, x)) / step
-    error = math.hypot(_line_error(x, y, pre, pre_line, e0), _line_error(x, y, post, post_line, e0))
+    pre_error = level_error if flat else _line_error(x, y, pre, pre_line, e0)
+    error = math.hypot(pre_error, _line_error(x, y, post, post_line, e0))
     return normalized, {
         "pre_edge": [float(v) for v in sorted(pre)],
         "post_edge": [float(v) for v in sorted(post)],
         "pre_line": [float(v) for v in pre_line],
+        **({"pre_edge_flat": True} if flat else {}),
         "post_line": [float(v) for v in post_line],
         "e0": float(e0),
         "edge_step": step,
         "edge_step_error": error,
-        **xe.step_remarks(x, normalized, min(pre), max(post), step, error, pre_line=True),
+        **xe.step_remarks(x, normalized, min(pre), max(post), step, error, pre_line=not flat, pre_flat=flat),
     }
 
 
@@ -1440,6 +1507,8 @@ def _parameter_record(parameter: Parameter) -> dict:
     record = {"value": float(parameter.value), "fixed": bool(parameter.fixed)}
     if parameter.error is not None:  # null: not determined
         record["error"] = _finite_or_none(parameter.error)
+        if parameter.even_error is not None:
+            record["error_even_noise"] = float(parameter.even_error)
     return record
 
 
@@ -1453,10 +1522,12 @@ def _parameter_from(record, default: float, fixed: bool = False) -> Parameter:
     error = record.get("error")
     if error is None and "error" in record:
         error = math.nan
+    even = record.get("error_even_noise")
     return Parameter(
         float(record.get("value", default)),
         bool(record.get("fixed", fixed)),
         float(error) if error is not None else None,
+        float(even) if even is not None else None,
     )
 
 
@@ -1471,6 +1542,7 @@ def model_to_record(model: FitModel) -> dict:
         "shirley": _parameter_record(model.shirley),
         "edge_steps": None if model.edge_steps is None else xe.to_record(model.edge_steps),
         "ev_per_unit": float(model.ev_per_unit),
+        **({"end_points": int(model.end_points)} if model.background in DATA_BACKGROUNDS else {}),
         "components": [
             {
                 "uid": c.uid,
@@ -1510,6 +1582,7 @@ def model_from_record(record: dict) -> FitModel:
         x_reference=float(reference) if reference is not None else None,
         edge_steps=xe.from_record(record.get("edge_steps")),
         ev_per_unit=float(record.get("ev_per_unit") or 1.0),
+        end_points=int(record.get("end_points") or 3),
     )
     defaults = Component()
     for entry in record.get("components", []) or []:
@@ -1553,6 +1626,11 @@ def fit_record(
             "evaluations": result.evaluations,
             "converged": result.success,
             "message": result.message,
+            **(
+                {"errors": "uneven noise (HC3), at least those of even noise" if result.uneven_errors
+                 else "even noise"}
+                if result.free_parameters else {}
+            ),
         },
         **({"remarks": said} if (said := result.remarks()) else {}),
         "components": [
