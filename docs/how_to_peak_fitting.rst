@@ -19,6 +19,9 @@ choose **Process ▾ > Peak fitting…**; or activate the window and choose
    (7) its handle on the graph, (8) the fit range, (9) the residuals and the
    table.
 
+A core level that is wider than one image of the dispersive plane is stitched
+first: :ref:`stitch-spectra`.
+
 Work through it in this order:
 
 1. Check the **Axis**. Binding energy runs from high to low; there the

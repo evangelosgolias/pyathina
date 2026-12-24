@@ -638,6 +638,7 @@ class XPSProfilesMixin:
         window.scale_requested.connect(
             lambda w=window: self.set_xps_scale_from_markers(w)
         )
+        window.stitch_requested.connect(lambda w=window: self.open_stitch_layers(w))
         window.energy_settings_changed.connect(
             lambda w=window: self._on_xps_energy_settings_changed(w)
         )

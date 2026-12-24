@@ -256,14 +256,17 @@ class PreferencesDialog(QDialog):
         self.scan_look_seconds.setRange(*SCAN_LOOK_SECONDS)
         self.scan_look_seconds.setSuffix(" s")
         self.scan_look_seconds.setFixedWidth(90)
-        workspace.addRow("Look for new scans every", self.scan_look_seconds)
+        monitoring = QGroupBox("Folder Monitoring")
+        monitoring_form = QFormLayout(monitoring)
+        monitoring_form.addRow("Look for new scans every", self.scan_look_seconds)
         looks_note = QLabel(
             "In the scan list, while its tick is on. Applies at once; Refresh "
             "looks right away."
         )
         looks_note.setWordWrap(True)
         set_label_role(looks_note, "hint")
-        workspace.addRow(looks_note)
+        monitoring_form.addRow(looks_note)
+        workspace.addRow(monitoring)
         self.check_updates = QCheckBox("Check for updates when athina starts")
         workspace.addRow(self.check_updates)
         updates_note = QLabel(

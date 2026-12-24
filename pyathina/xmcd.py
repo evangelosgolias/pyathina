@@ -1112,17 +1112,15 @@ def calculate_xmcd_combinations(
 
 
 class InteractiveWarpWindow(QMainWindow):
-    """Three cursors on features of w1, then on the same ones of w2 (or of
-    other two images, by their ``names``), for an affine alignment."""
+    """Auxiliary w1/w2 landmark window for interactive affine alignment."""
 
     closed = pyqtSignal()
     target_moved = pyqtSignal(int)
 
-    def __init__(self, points: np.ndarray, parent=None, *, names: tuple[str, str] = ("w1", "w2")) -> None:
+    def __init__(self, points: np.ndarray, parent=None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.names = names
-        self.setWindowTitle(f"Warp: reference on {names[0]}")
+        self.setWindowTitle("Warp: reference on w1")
         self.resize(760, 680)
         panel = QWidget(self)
         layout = QVBoxLayout(panel)
@@ -1131,12 +1129,12 @@ class InteractiveWarpWindow(QMainWindow):
         self.btn_hist = ToolButton("Hist", "histogram", checkable=True)
         self.btn_restore = ToolButton(
             "Restore", "restore",
-            tooltip=f"Start afresh: the cursors at their first places on {names[0]}, and {names[1]} not warped",
+            tooltip="Start afresh: the cursors at their first places on w1, and w2 not warped",
         )
         self.btn_apply = ToolButton(
             "Apply Warping", "warp", primary=True,
-            tooltip=f"Keep {names[1]} warped as it is now, and close this window. "
-            f"Closed without it, the window leaves {names[1]} as it was.",
+            tooltip="Keep w2 warped as it is now, and close this window. "
+            "Closed without it, the window leaves w2 as it was.",
         )
         self.toolbar = Toolbar()
         self.toolbar.add_group(self.btn_reference)
@@ -1186,18 +1184,17 @@ class InteractiveWarpWindow(QMainWindow):
 
     def show_image(self, stack: ImageStack, image: np.ndarray, stage: str) -> None:
         is_reference = str(stage) == "reference"
-        first, second = self.names
-        self.setWindowTitle(f"Warp: reference on {first}" if is_reference else f"Warp: {second}")
+        self.setWindowTitle("Warp: reference on w1" if is_reference else "Warp: w2")
         self.lbl_stage.setText(
-            f"1. Put the three cursors on three features of {first}, then press Reference."
+            "1. Put the three cursors on three features of w1, then press Reference."
             if is_reference
-            else f"2. Move the cursors to the same features of {second}, then press Apply Warping."
+            else "2. Move the cursors to the same features of w2, then press Apply Warping."
         )
         self.btn_reference.set_state("plain" if is_reference else "on")
         self.btn_reference.setToolTip(
-            f"Take the places of the three cursors on {first} as the reference"
+            "Take the places of the three cursors on w1 as the reference"
             if is_reference
-            else f"Back to {first}, to move the reference"
+            else "Back to w1, to move the reference"
         )
         self.viewer.set_image(
             np.asarray(image, dtype=np.float64),

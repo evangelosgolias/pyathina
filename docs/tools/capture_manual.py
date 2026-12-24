@@ -29,6 +29,7 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
+from scipy import ndimage
 
 from pyathina.settings import use_isolated_settings
 
@@ -1273,6 +1274,85 @@ capture(
 )
 composite.close()
 
+# -------------------------------------------------------------- 16b overlay
+# One area at two edges: domains at the first, none at the second, and the
+# same dark flakes in both, a few pixels apart.
+flakes = np.ones_like(domains, dtype=float)
+for flake_x, flake_y, radius in ((-0.45, -0.4, 0.06), (0.5, -0.55, 0.05), (0.2, 0.45, 0.08), (-0.6, 0.55, 0.04)):
+    flakes[(xx - flake_x) ** 2 + (yy - flake_y) ** 2 < radius ** 2] = 0.35
+overlay_ids = [
+    window.add_stack_to_experiment(
+        calibrated(
+            (signal + rng.normal(0.0, 0.02, signal.shape))[np.newaxis].astype(np.float32), name,
+            z_label="layer", z_units="index",
+        )
+    )
+    for name, signal in (
+        ("Fe_708eV_avg", (1 + 0.2 * domains) * flakes),
+        ("Co_778eV_avg", 0.8 * np.roll(flakes, (3, -5), (0, 1))),
+    )
+]
+window.workspace.select_datasets(overlay_ids)
+window.show_overlay()
+overlay = window.overlay_windows[-1]
+overlay.set_mode("wipe")
+overlay.set_fraction(0.55)
+capture(
+    "overlay",
+    overlay,
+    "Overlay",
+    [
+        (overlay.rows[0].combo, "First and Second", "Any two images; the button with two arrows exchanges them."),
+        (overlay.mode_buttons["difference"], "Fade, Wipe, Blink, Difference", "Four ways to compare them."),
+        (overlay.slider, "The slider", "The mix, the line, the speed or the contrast."),
+        (overlay.btn_align, "Move second", "By numbers, by Align, or with Shift and the mouse."),
+        (overlay.btn_save, "Save Moved", "Keeps the moved image as a new dataset."),
+    ],
+)
+overlay.close()
+
+# -------------------------------------------------------- 16c stitch images
+# Six neighbouring regions of one large sample, each with another brightness.
+wide = np.random.default_rng(6)
+large = 0.7 + 0.25 * (ndimage.gaussian_filter(wide.standard_normal((620, 620)), 13) > 0)
+large_y, large_x = np.mgrid[:620, :620]
+for _flake in range(40):
+    (flake_x, flake_y), radius = wide.uniform(0, 620, 2), wide.uniform(4, 10)
+    large[np.hypot(large_x - flake_x, large_y - flake_y) < radius] = 0.3
+large = ndimage.gaussian_filter(large, 1.0)
+region_ids = [
+    window.add_stack_to_experiment(
+        calibrated(
+            (flux * large[top:top + 200, left:left + 200] + wide.normal(0.0, 0.015, (200, 200)))[np.newaxis].astype(np.float32),
+            f"Fe_region_{number + 1}", z_label="layer", z_units="index",
+        )
+    )
+    for number, (left, top, flux) in enumerate(
+        ((20, 30, 1.0), (195, 22, 0.86), (380, 40, 1.1), (35, 195, 0.95), (205, 205, 1.05), (385, 212, 0.9))
+    )
+]
+window.workspace.select_datasets(region_ids)
+window.stitch_images()
+stitch = window.stitch_images_windows[-1]
+stitch.resize(1010, 640)
+stitch.place_all()
+stitch.select(4)
+stitch.settle()
+capture(
+    "stitch-images",
+    stitch,
+    "Stitch Images",
+    [
+        (stitch.table, "The pieces", "Their places in pixels and factors; Pin keeps one where it is."),
+        (stitch.btn_place, "Place All, Snap This", "Find the places of all pieces, or of the selected one nearby."),
+        (stitch.cmb_way, "Brightness and Overlap", "Factors from the overlaps; a soft blend or a sharp seam."),
+        (stitch.cmb_same, "Same places for", "The other helicity, or every layer, with the same places."),
+        (stitch.lbl_agree, "How well they agree", "In pixels; orange when a piece needs a look."),
+        (stitch.view_buttons["difference"], "Stitched, Pieces, Difference", "The map, the pieces to be moved, the overlaps."),
+    ],
+)
+stitch.close()
+
 # ---------------------------------------------------------------- 17 STXM
 # A transmission stack: an iron-rich particle and one without iron, under a
 # beam whose I₀ falls with energy.
@@ -1656,40 +1736,31 @@ if not ONLY or "first-steps-xmcd" in ONLY:
 if not ONLY or "magnetization-map" in ONLY:
     from unittest.mock import patch  # noqa: E402
 
-    from PyQt6.QtWidgets import QDialog  # noqa: E402
-
-    from pyathina.operation_dialogs import XMCDSourceDialog  # noqa: E402
-
-    with patch.object(window.workspace, "selected_item_ids", lambda: [example_item(name).item_id for name in ("Co_plus", "Co_minus")]), \
-            patch.object(XMCDSourceDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted):
+    with patch.object(window.workspace, "selected_item_ids", lambda: [example_item("Co_xmcd").item_id]):
         window.open_magnetization_map()
     magnetization = window.magnetization_windows[-1]
     settle(300)  # placed on the (small, offscreen) screen first
-    magnetization.resize(1000, 720)
-    for square in ((4.4, 0.9, 1.1, 1.1), (4.2, 8.6, 0.9, 0.9)):  # beside the two magnetic squares
-        magnetization._zero_drawn(*square)
+    magnetization.resize(960, 700)
     while not magnetization.btn_save.isEnabled():
         settle(50)
     magnetization.step(1)
     settle(100)
-    in_picture = lambda x, y: magnetization.viewer.mapTo(
-        magnetization, magnetization.viewer.mapFromScene(magnetization.viewer.plot.vb.mapViewToScene(QPointF(x, y)))
-    )
-    tail, tip = magnetization.arrow.ends()
+    (x0, x1), (y0, y1) = magnetization.arrow.line.getData()
+    arrow = magnetization.viewer.mapTo(magnetization, magnetization.viewer.mapFromScene(
+        magnetization.viewer.plot.vb.mapViewToScene(QPointF((x0 + x1) / 2 - 0.9, (y0 + y1) / 2))
+    ))
     first = magnetization.answers[0]
     capture(
         "magnetization-map",
         magnetization,
         "Magnetization Map",
         [
-            ((magnetization.table, QPoint(300, 230)), "Images", "One for each azimuth."),
-            ((magnetization.spin_light, QPoint(-13, 10)), "Light", "Where it goes, and its angle."),
-            ((magnetization.chk_flip, QPoint(104, 9)), "In the lab", "FoVRot and the flip."),
-            (magnetization.cmb_show, "Show", "The images and the maps."),
-            (in_picture(*(tail + 0.35 * (tip - tail) + [0.35, 0.0])), "Arrow", "It lies along the shadows."),
-            (in_picture(5.75, 1.0), "Zero", "A place without magnetism."),
-            ((first, QPoint(first.width() - 18, 44)), "Answers", "Green: checked."),
-            ((magnetization.lbl_said, QPoint(magnetization.lbl_said.width() - 24, 31)), "Not checked", "What was taken from you."),
+            ((magnetization.table, QPoint(150, 200)), "Layers", "One for each direction of the light."),
+            ((magnetization.spin_step, QPoint(magnetization.spin_step.width() + 16, 10)), "Directions", "Of the light on the images."),
+            ((magnetization.spin_grazing, QPoint(232, 10)), "Light", "Its angle to the surface."),
+            (magnetization.cmb_show, "Show", "The layers and the maps."),
+            (arrow, "Arrow", "The light on this layer."),
+            ((first, QPoint(first.width() - 18, 44)), "Answers", "Green is good."),
         ],
     )
     magnetization.close()
@@ -1946,6 +2017,46 @@ Sample **Fe_07**, annealed at 420 K. Light at 45 degrees to the edges.
         ],
     )
     notes.close()
+
+# ------------------------------------------------- Stitch Spectra
+# Five made-up windows of an Fe 2p spectrum, each with a brightness of its own.
+if not ONLY or "stitch-spectra" in ONLY:
+    from pyathina.stitch_spectra import Window  # noqa: E402
+    from pyathina.stitch_window import StitchSource, StitchWindow  # noqa: E402
+
+    def fe_2p(energy):
+        lines = ((707.3, 1.4, 900.0), (711.0, 3.0, 600.0), (720.3, 2.5, 800.0))
+        return 700.0 + 15.0 * (energy - 700.0) + sum(
+            height * np.exp(-4.0 * np.log(2.0) * ((energy - centre) / fwhm) ** 2) for centre, fwhm, height in lines
+        )
+
+    along = np.linspace(0.0, 6.5, 1100)
+    of_noise = np.random.default_rng(12)
+    parts = [
+        Window(start + along, of_noise.poisson(20.0 * g * fe_2p(start + along)) / 20.0,
+               f"Layer {layer} ({start + 3.25:.6g} V)", np.linspace(-1.0, 1.0, 1100))
+        for layer, (start, g) in enumerate(zip(700.0 + 3.9 * np.arange(5), (1.0, 0.97, 1.03, 1.12, 0.88)))
+    ]
+    stitching = StitchWindow(
+        lambda: StitchSource("Fe2p_windows · 5 layers", parts, "Kinetic Energy (eV)"), print, start_voltages=print,
+    )
+    stitching.cmb_match.setCurrentIndex(stitching.cmb_match.findData("factor"))
+    stitching.show()
+    settle(300)
+    capture(
+        "stitch-spectra",
+        stitching,
+        "Stitch Spectra",
+        [
+            (stitching.table, "Windows", "One row for each: its tick and what it was matched by."),
+            (stitching.cmb_match, "Match by", "What may differ from window to window."),
+            (stitching.cmb_join, "Join", "How overlapping windows become one curve."),
+            (stitching.lbl_agreement, "Agreement", "How well the overlaps agree."),
+            (stitching.plot, "Spectra", "Matched and stitched, and as measured."),
+            (stitching.plot_difference, "Difference", "What is left in the overlaps."),
+        ],
+    )
+    stitching.close()
 
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()

@@ -146,7 +146,8 @@ The calibration stays anchored to those markers when you move or redraw the
 sampling line. The XPS axis retains its Low-KE to High-KE convention rather than
 using ordinary spatial Reverse. Check calibration against a known reference;
 a Z scan whose layers already represent energy usually calls for a Z profile,
-not dispersive-image XPS calibration.
+not dispersive-image XPS calibration. **Stitch Layers…** makes one wide spectrum
+from layers at several start voltages (:ref:`stitch-spectra`).
 
 Measure, compare, and keep the result
 -------------------------------------

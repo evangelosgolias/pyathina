@@ -117,6 +117,8 @@ class ProcessingPanel(QWidget):
     # Arrow map: block-averaged arrows of an angle map on the front window.
     arrow_map_requested = pyqtSignal()
     rgb_composite_requested = pyqtSignal()
+    overlay_requested = pyqtSignal()
+    stitch_requested = pyqtSignal()
     stxm_od_requested = pyqtSignal()
     stxm_map_requested = pyqtSignal()
     stxm_spectrum_requested = pyqtSignal()
@@ -1555,14 +1557,34 @@ class ProcessingPanel(QWidget):
             "green and blue, or as eight overlap classes with their areas. "
             "Starts from the maps selected in the Data Browser."
         )
+        self.btn_overlay = QPushButton("Overlay")
+        self._compact_action_button(self.btn_overlay, expand=True)
+        self.btn_overlay.setToolTip(
+            "Two images on each other: fade from one to the other, wipe, blink, "
+            "or their difference; and move the second one onto the first. Takes "
+            "the first two images selected in the Data Browser, or the image in "
+            "front."
+        )
+        self.btn_stitch = QPushButton("Stitch Images")
+        self._compact_action_button(self.btn_stitch, expand=True)
+        self.btn_stitch.setToolTip(
+            "Images of neighbouring regions as one large map: their places are "
+            "found from what they show, or set by hand, and the overlaps are "
+            "blended. Select the images in the Data Browser, or a stack whose "
+            "layers are the pieces."
+        )
         transform_group = QGroupBox("Compare / transform")
         transform_layout = QVBoxLayout(transform_group)
         transform_layout.setContentsMargins(8, 6, 8, 8)
         transform_row = QHBoxLayout()
         transform_row.addWidget(self.btn_linked_view)
+        transform_row.addWidget(self.btn_overlay)
         transform_row.addWidget(self.btn_rgb_composite)
         transform_layout.addLayout(transform_row)
-        transform_layout.addWidget(self.btn_rotate_image_from_metadata)
+        transform_second_row = QHBoxLayout()
+        transform_second_row.addWidget(self.btn_stitch)
+        transform_second_row.addWidget(self.btn_rotate_image_from_metadata)
+        transform_layout.addLayout(transform_second_row)
 
         layout.setSpacing(6)
         layout.addWidget(self.lbl_explore_target)
@@ -1586,6 +1608,8 @@ class ProcessingPanel(QWidget):
         self.btn_rotate_image_from_metadata.clicked.connect(
             self.rotate_image_from_metadata_requested
         )
+        self.btn_overlay.clicked.connect(lambda _checked=False: self.overlay_requested.emit())
+        self.btn_stitch.clicked.connect(lambda _checked=False: self.stitch_requested.emit())
         self.btn_rgb_composite.clicked.connect(
             lambda _checked=False: self.rgb_composite_requested.emit()
         )
@@ -1745,8 +1769,8 @@ class ProcessingPanel(QWidget):
         self._compact_action_button(
             self.btn_magnetization_map,
             tooltip=(
-                "Magnetization map: its direction and size in every pixel, from the "
-                "images of both helicities at three or more azimuths of the sample"
+                "Magnetization map: its direction and size in every pixel, from a "
+                "stack of XMCD images with the light from three or more directions"
             ),
         )
         self.btn_domain_segmentation = QPushButton("Domain segmentation")
@@ -2775,6 +2799,7 @@ class OneDOperationsPanel(QWidget):
     baseline_requested = pyqtSignal(object, str)
     background_requested = pyqtSignal(object, str)
     peak_fit_requested = pyqtSignal(object, str)
+    stitch_requested = pyqtSignal()
     # Sets of spectra: show one of the set (its window becomes the
     # target); make the last operation on every spectrum of the set.
     set_member_requested = pyqtSignal(str)
@@ -2964,6 +2989,19 @@ class OneDOperationsPanel(QWidget):
         self._style_group_box(fitting_group)
         layout.addWidget(fitting_group)
 
+        stitch_group = QGroupBox("Several spectra")
+        stitch_layout = QVBoxLayout(stitch_group)
+        stitch_layout.setContentsMargins(6, 7, 6, 6)
+        self.btn_stitch = QPushButton("Stitch spectra...")
+        self._style_round_button(self.btn_stitch)
+        self.btn_stitch.setToolTip(
+            "One wide spectrum from spectra whose energies overlap: those "
+            "selected in the Data Browser"
+        )
+        stitch_layout.addWidget(self.btn_stitch)
+        self._style_group_box(stitch_group)
+        layout.addWidget(stitch_group)
+
         note = QLabel(
             "Activate a line, XPS, Z, or saved profile window to make it the "
             "operation target."
@@ -3016,6 +3054,7 @@ class OneDOperationsPanel(QWidget):
                 self._profile_type,
             )
         )
+        self.btn_stitch.clicked.connect(self.stitch_requested)
         self.btn_peak_fit.clicked.connect(
             lambda: self.peak_fit_requested.emit(
                 self._target,

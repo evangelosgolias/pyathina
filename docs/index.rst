@@ -37,6 +37,10 @@ I want to…
      - :doc:`basics/plane_profile`
    * - See a stack along its rows, columns and layers
      - :doc:`basics/slice_viewer`
+   * - Compare two images on each other, and move one onto the other
+     - :ref:`overlay`
+   * - Join images of neighbouring regions into one large map
+     - :ref:`stitch-images`
    * - Calculate XMCD / XMLD
      - :doc:`basics/xmcd`
    * - Map which way the domains lie (XMLD)

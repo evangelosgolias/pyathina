@@ -1,6 +1,6 @@
 """The steps of a measurement as console commands: Load, Scale, Drift,
 ApplyDrift, Shift, Warp, Normalise, Flatten, Background, RotateImage, Repeat,
-XMCD, Formula, Spectrum, MakeStack, MagnetizationMap, Keep and Export.
+XMCD, Formula, Spectrum, MakeStack, Stitch, MagnetizationMap, Keep and Export.
 
 With them a chain of work is a line (``Average(Drift(Load(file)))``) or a
 function of the user's own (a macro, :mod:`pyathina.macros`). Each does what
@@ -57,7 +57,7 @@ from pyathina.io import (
 )
 from pyathina.models import ImageStack, ev_in, scanned_oppositely
 from pyathina.operands import kept_history, operand_metadata, sharing_steps
-from pyathina.processing import apply_shift, translation_transform_from_shift, whole_pixel_shifts_from_transforms
+from pyathina.processing import translation_transform_from_shift, whole_pixel_shifts_from_transforms
 from pyathina.project_io import is_experiment_file
 from pyathina.scripting import PyAthinaSession
 from pyathina.source_files import is_source_file, without_repeats
@@ -526,24 +526,10 @@ def commands(console) -> list[Callable]:
             raise ValueError("Shift: dy and dx are numbers of pixels.")
         spline = 0 if angles_wrap(stack) else _spline(order)
 
-        def moved(chunk: ImageStack, told) -> ImageStack:
-            result = chunk.copy(deep=True)
-            for layer, shift in enumerate(by):
-                told(layer, len(by))
-                if shift.any():
-                    result.data[layer] = apply_shift(result.data[layer], tuple(shift), order=spline, mode="nearest")
-            return result
-
-        result = worked_out(wave, "Shift", every_layer(moved))
-        attrs = result.data_array.attrs
-        if result.is_4d:
-            for key in drift.DRIFT_KEYS:
-                attrs.pop(key, None)
-        else:  # Apply Saved moves another stack by it, too
-            drift.store_saved_drift(
-                attrs, result.data.shape, by, np.stack([translation_transform_from_shift(shift) for shift in by]),
-                ["translation"] * len(by), {"method": "shift"},
-            )
+        result = worked_out(
+            wave, "Shift",
+            lambda stack, progress: drift.shifted(stack, by, interpolation_order=spline, progress=progress), only_read=True,
+        )
         return with_step(
             result, wave, "shift_layers", "apply_shift", shifts_yx=by.tolist(), interpolation_order=spline, boundary_mode="nearest",
         )
@@ -930,85 +916,89 @@ def commands(console) -> list[Callable]:
             **({} if values is None else {"values": numbers.tolist(), "unit": str(unit or "")}), sources=sources,
         )
 
-    def MagnetizationMap(
-        w1, w2, azimuths=None, light=0, grazing=16, zero=None, along=True, fov_rotation=None, worst=20, anyway=False, *,
-        flip_y=None, leave_out=(), exchange=(), by_hand=None,
-    ):
-        """MagnetizationMap(plus, minus): the direction and size of the magnetization in every pixel, from the stacks of both helicities.
+    def Stitch(images, places, *, layers=None, factors=None, offsets=None, blend="soft", order=1, origin=None, without_rim=False):
+        """Stitch([a, b, c], [(0, 0), (412, -7.5), (830.2, 3)]): images of neighbouring regions as one large map, as Stitch Images saves it.
 
-        They have an image for each azimuth of the sample, three at least. The maps go into a new folder.
-        azimuths: in degrees, one for each layer; without them the z axis, when it is in degrees.
-        light, grazing: where the light goes in the lab (0 to the right, 90 up), and its angle to the surface.
-        zero: (x, y, width, height) in pixels of plus, a place without magnetism, or a list of these.
-        along: True when plus is brighter where the magnetization points along the light.
-        fov_rotation, flip_y: as in Fit XMLD Map; without them as the history of plus says.
+        places: (x, y) of each image, in pixels to the right and down. Of stacks every layer is stitched; layers=[0, 2, 1]: one of each.
+        One stack instead of a list: its layers are the pieces.
+        factors, offsets: one for each image (value * factor + offset), or a list of them for each layer.
+        blend: where images overlap "soft", "sharp" (one image, the nearest pixel) or "mean".
+        origin: the values of the axes at the place (0, 0); without it those of the first image.
+        without_rim: leave out the dark surroundings of a round field of view."""
+        one = not isinstance(images, (list, tuple))
+        waves = [images] if one else list(images)
+        for wave in waves:
+            an_image(wave, "Stitch")
+        found = [console._stack_of(wave) for wave in waves]
+        if any(stack.is_4d for stack in found):
+            raise ValueError("Stitch takes images and stacks: one chunk of 4D data, w[0] say.")
+        places = np.asarray(places, dtype=np.float64)
+        if one:
+            layers = list(range(found[0].n_images)) if layers is None else [int(layer) for layer in layers]
+            found *= len(layers)
+        elif layers is not None:
+            layers = [int(layer) for layer in layers]
+        if places.shape != (len(found), 2) or not np.isfinite(places).all():
+            raise ValueError(f"Stitch needs a place (x, y) for each of the {len(found)} pieces.")
+        if layers is not None and (
+            len(layers) != len(found) or any(layer not in range(stack.n_images) for layer, stack in zip(layers, found))
+        ):
+            raise ValueError("Stitch: layers has the number of a layer of each stack, from 0.")
+        for name, given in (("factors", factors), ("offsets", offsets)):
+            if given is not None and np.shape(given)[-1:] != (len(found),):
+                raise ValueError(f"Stitch: {name} needs a number for each of the {len(found)} pieces.")
+        from pyathina.stitching import map_of, record_of
+
+        spline = _spline(order)
+        names = [f"layer {layer}" for layer in layers] if one else [wave.name or f"image {n + 1}" for n, wave in enumerate(waves)]
+        settings = dict(factors=factors, offsets=offsets, blend=str(blend), order=spline, origin=origin, without_rim=bool(without_rim))
+        result = session.long_work("Stitch", lambda progress: map_of(found, layers, places, names, **settings, progress=progress))
+        sources = {f"image {number + 1}": operand(wave) for number, wave in enumerate(waves)}
+        first = waves[0]
+        wave = Wave(first._own(), name=f"{first.name or 'image'}_map", item_id=first.item_id)._made_of(*waves)
+        return with_step(
+            result, wave, "stitch_images", "Stitch", **record_of(places, layers, of_one_stack=one, **settings), sources=sources,
+        )
+
+    def MagnetizationMap(xmcd, directions=None, grazing=16, along=True, worst=20, leave_out=(), anyway=False):
+        """MagnetizationMap(xmcd, [0, 72, 144, 216, 288]): the direction and size of the magnetization in every pixel, from a stack of XMCD images.
+
+        xmcd: finished XMCD images that lie on each other, a layer for each direction of the light, three at least.
+        directions: where the light goes on each image in degrees, 0 to the right, 90 up; without them the z axis, when it is in degrees.
+        grazing: the angle between the light and the surface.
+        along: True when the XMCD is positive where the magnetization points along the light.
         worst: directions known worse than so many degrees are left out.
-        leave_out, exchange: images to leave out, or in which plus and minus change places, [3] say, numbered from 1.
-        by_hand: {3: ([(x, y), (x, y), (x, y)], [(x, y), (x, y), (x, y)])}: three places on image 1 and the same on image 3.
-        It prints four answers, and stops when one is doubtful, unless anyway=True."""
-        an_image(w1, "MagnetizationMap")
-        an_image(w2, "MagnetizationMap")
+        leave_out: layers to leave out, [3] say, numbered from 1.
+        It prints three answers, and stops when one is doubtful, unless anyway=True. The maps go into a new folder."""
+        an_image(xmcd, "MagnetizationMap")
         from pyathina import magnetization_map as maps
 
-        a, b = console._stack_of(w1), console._stack_of(w2)
-        count = a.n_images
-        if azimuths is None:
-            azimuths = maps.azimuths_of(a) or maps.azimuths_of(b)
-            if not azimuths:
-                print("No azimuths: the z axis is not in degrees. They are found in the images alone.")
-        lab = fov_rotation is not None
-        if not lab or flip_y is None:
-            from pyathina.xmld_angle import degrees_text, lab_start
-
-            start = lab_start(a.chunk(0))
-            flip_y = start.turn.flip_y if flip_y is None else flip_y
-            if not lab:
-                fov_rotation, lab = start.turn.fov_rotation, not start.asks
-                if start.warning:
-                    print(f"FoVRot {degrees_text(fov_rotation)}: {start.note}" if lab else f"FoVRot: {start.note}")
-        rectangles = [] if zero is None else [zero] if np.ndim(zero) == 1 else list(zero)
-        if any(np.shape(one) != (4,) for one in rectangles):
-            raise ValueError("MagnetizationMap: zero is x, y, width and height in pixels, or a list of these.")
-
-        def numbered(name: str, images) -> set[int]:
-            """The layers (from 0) of images counted from 1, as the answers count them."""
-            images = [images] if np.ndim(images) == 0 else list(images)
-            if any(image not in range(1, count + 1) for image in images):
-                raise ValueError(f"MagnetizationMap: {name} takes the numbers of images, 1 to {count}.")
-            return {int(image) - 1 for image in images}
-
-        out, exchanged, by_hand = numbered("leave_out", leave_out), numbered("exchange", exchange), dict(by_hand or {})
-        numbered("by_hand", list(by_hand))
-        if any(np.shape(places) != (2, 3, 2) for places in by_hand.values()):
-            raise ValueError("MagnetizationMap: by_hand takes three places (x, y) on image 1 and the same three on the other one.")
+        stack = console._stack_of(xmcd)
+        if directions is None:
+            directions = maps.directions_of(stack)
+            if not directions:
+                raise ValueError("MagnetizationMap: the z axis is not in degrees. Give the directions of the light, one for each layer.")
+        out = {leave_out} if np.ndim(leave_out) == 0 else set(leave_out)
+        if not out <= set(range(1, stack.n_images + 1)):
+            raise ValueError(f"MagnetizationMap: leave_out takes the numbers of layers, 1 to {stack.n_images}.")
         settings = maps.Settings(
-            azimuths=tuple(None if one is None else float(one) for one in azimuths),
-            light=float(light), grazing=float(grazing), along=bool(along),
-            zero=tuple(tuple(int(value) for value in one) for one in rectangles),
-            fov_rotation=float(fov_rotation), flip_y=bool(flip_y), lab=lab, worst=float(worst),
-            used=tuple(i not in out for i in range(count)) if out else (),
-            exchanged=tuple(i in exchanged for i in range(count)) if exchanged else (),
-            by_hand=tuple(
-                tuple(tuple((float(x), float(y)) for x, y in places) for places in by_hand[i + 1]) if i + 1 in by_hand else None
-                for i in range(count)
-            ) if by_hand else (),
+            directions=tuple(None if one is None else float(one) for one in np.atleast_1d(directions)), grazing=float(grazing),
+            along=bool(along), worst=float(worst), used=tuple(i + 1 not in out for i in range(stack.n_images)) if out else (),
         )
         try:
-            result = session.long_work(
-                f"Magnetization map: {a.name}, {b.name}", lambda progress: maps.magnetization_map(a, b, settings, progress)
-            )
+            result = session.long_work(f"Magnetization map: {stack.name}", lambda _progress: maps.magnetization_map(stack, settings))
         except maps.Refused as refused:
             raise ValueError(str(refused)) from None  # (its name says nothing to the user)
         for answer in result.answers:
             print(f"{maps.MARKS[answer.state]} {answer.question} {answer}")
-        print(f"Taken from you, no image can check it: {', '.join(result.unchecked)}.")
+        print(maps.AS_GIVEN)
         if not result.good and not anyway:
             doubts = "; ".join(str(answer) for answer in result.answers if answer.state == maps.ORANGE)
             raise ValueError(f"MagnetizationMap stopped: {doubts}. With anyway=True it saves the maps all the same.")
-        name = w1.name or "w1"
-        saved = maps.saved_maps(result, a, {"w1": operand(w1), "w2": operand(w2)})
-        for key, stack in saved.items():
-            stack.name = f"{name}_m_{key}"
+        name = xmcd.name or "xmcd"
+        saved = maps.saved_maps(result, stack, operand(xmcd))
+        for key, one in saved.items():
+            one.name = f"{name}_m_{key}"
         return session.between_actions(lambda: kept_in_a_folder(f"{name}_{maps.FOLDER}", saved, "magnetization map"))
 
     def kept_in_a_folder(name: str, stacks: dict[str, ImageStack], kind: str) -> dict:
@@ -1106,7 +1096,7 @@ def commands(console) -> list[Callable]:
         told_shortly(command)
         for command in (
             Load, Scale, Drift, ApplyDrift, Shift, Warp, Normalise, Flatten, Background, RotateImage, Repeat, XMCD, Formula,
-            Spectrum, MakeStack, MagnetizationMap, Run, Keep, Export,
+            Spectrum, MakeStack, Stitch, MagnetizationMap, Run, Keep, Export,
         )
     ]
 

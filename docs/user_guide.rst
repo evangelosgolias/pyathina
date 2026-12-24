@@ -28,7 +28,7 @@ width the Browser opens at:
   Drift, Manual Drift (⇧D) and its tools, Restore from Backup.
 * **View**: views and display settings, the contrast panel, Square Image,
   Info Cursor, Drawing Tools, Linked View (checked while the front image is
-  linked), RGB Composite, New Figure and Figures, the pages for a paper
+  linked), Overlay, Stitch Images, RGB Composite, New Figure and Figures, the pages for a paper
   (:ref:`figure-page`), and measuring.
 * **Profiles**: Z, line, plane and XPS profiles, saved profiles, Draw ROI,
   and Save Graph and Saved Graphs, which opens a saved graph again as it was
@@ -98,6 +98,11 @@ field finds any menu entry.
 Compare and measure images
 --------------------------
 
+**View > Overlay** lays two images on each other, to fade, wipe or blink
+between them, see their difference and move one onto the other
+(:ref:`overlay`). **View > Stitch Images** joins images of neighbouring regions
+into one large map (:ref:`stitch-images`).
+
 In the **Explore** tab, **Linked view** couples two calibrated windows with
 matching X/Y units: pan or zoom either one. Giving one of them other units
 (**Set dataset scaling**) unlinks them. **Save view / Apply view** (**⇧S** /
@@ -121,7 +126,9 @@ XPS profiles
 set STV/EPP, and supply photon energy and work function for binding energy.
 **Presets > Save current parameters** keeps the settings with the experiment;
 right-click images in the Data Browser and choose **XPS profiles from saved
-settings** to profile them all the same way. See :doc:`profilers`.
+settings** to profile them all the same way. See :doc:`profilers`. **Stitch
+Layers…** makes one wide spectrum from layers at several start voltages
+(:ref:`stitch-spectra`).
 
 Process a curve
 ----------------
@@ -258,9 +265,9 @@ each pixel, the light's angle where its signal is largest, as a direction on
 the image; :doc:`how_to_xmld_map` explains it step by step. **Inspect XMLD
 fit** puts cursor A on the map and shows the fit of the pixel under it;
 **Save** keeps the points and the curve, with the fit's parameters.
-For XMCD images at three or more azimuths of the sample, **Magnetization map** gives the
-direction and the size of the magnetization in every pixel, and tells how far it can be
-believed: :doc:`how_to_magnetization_map`.
+For a stack of XMCD images with the light from three or more directions, **Magnetization
+map** gives the direction and the size of the magnetization in every pixel, and tells how
+well they are known: :doc:`how_to_magnetization_map`.
 **Segment** separates domains; **Polar plot** combines an angle map with a
 matching radius map; **Angle histogram** counts the pixels of an angle map
 per direction, as a rose that follows the image; **Arrow map** draws it as

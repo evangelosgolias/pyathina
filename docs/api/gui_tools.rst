@@ -54,6 +54,26 @@ RGB composite
    :members:
    :show-inheritance:
 
+Overlay
+-------
+
+.. automodule:: pyathina.overlay_window
+   :members:
+   :show-inheritance:
+
+.. automodule:: pyathina.overlay
+   :members:
+
+Stitch Images
+-------------
+
+.. automodule:: pyathina.stitch_images_window
+   :members:
+   :show-inheritance:
+
+.. automodule:: pyathina.stitching
+   :members:
+
 Interactive XMCD and image calculations
 ---------------------------------------
 

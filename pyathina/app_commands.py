@@ -497,7 +497,7 @@ class CommandsMixin:
             ),
             UserCommand(
                 "magnetization_map",
-                "Magnetization map from XMCD images at several azimuths",
+                "Magnetization map from XMCD images with the light from several directions",
                 self.open_magnetization_map,
                 "Magnetism/FE",
             ),
@@ -534,6 +534,20 @@ class CommandsMixin:
                 "RGB composite of three maps",
                 self.show_rgb_composite,
                 "Plot",
+                lambda: image_count() >= 1,
+            ),
+            UserCommand(
+                "overlay",
+                "Overlay: two images on each other (fade, wipe, blink, difference)",
+                self.show_overlay,
+                "View",
+                lambda: image_count() >= 1,
+            ),
+            UserCommand(
+                "stitch_images",
+                "Stitch Images: neighbouring regions as one large map",
+                self.stitch_images,
+                "View",
                 lambda: image_count() >= 1,
             ),
             UserCommand(
@@ -612,6 +626,12 @@ class CommandsMixin:
                 "Profilers",
                 lambda: self._one_d_operations_target is not None,
                 needs="a graph in front",
+            ),
+            UserCommand(
+                "stitch_spectra",
+                "Stitch overlapping spectra into one",
+                self.open_stitch_spectra,
+                "Profilers",
             ),
             UserCommand(
                 "quantify",

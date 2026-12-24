@@ -243,3 +243,186 @@ same calibrated view range to the other. Holding Shift while moving over an
 image shows a hollow marker at the corresponding physical position in the
 linked window. The badge at the right end of the toolbar shows the link:
 **Active/L** on the active window of the pair, **L** on the other.
+
+.. _overlay:
+
+Overlay: two images on each other
+---------------------------------
+
+**View > Overlay**, or **Overlay** in the Explore tab, lays two images on each
+other: two edges, two layers of one stack, an image before and after a step.
+The first two images selected in the Data Browser are filled in, else the image
+in front. Nothing in this window changes a dataset or its contrast.
+
+.. figure:: _static/manual/overlay.png
+   :alt: The Overlay window: a line divides the first image from the second.
+   :width: 480px
+
+   (1) the two images, (2) the ways to compare them, (3) the slider, (4) moving
+   the second image, (5) saving it moved.
+
+**First** and **Second** take any image dataset. Of a stack you see the layer
+that its own window shows, or layer 0 when it has no window, and a small box
+beside the name chooses another. The button with two arrows exchanges the two.
+Each image has the contrast of its own window, or an automatic one when it has
+no window. Of complex values you see the amplitude.
+
+* **Fade**: the slider mixes the two, First at its left end, Second at its
+  right end.
+* **Wipe**: First on the left of a line, Second on its right. Drag the line.
+* **Blink**: the two change places about twice a second; the slider sets the
+  speed. **Space** stops this, and each Space changes them once. Click
+  **Blink** to start it again.
+* **Difference**: First minus Second, white where they are equal, red where
+  First is higher, blue where Second is. The slider sets the contrast; the
+  number beside it is the difference that has the full color.
+
+In all of them **←** and **→** move the slider (with Shift: ten steps), and
+Space starts Blink. **Colors: Red / cyan** shows First in red and Second in
+cyan. In Fade, with the slider in the middle, what both have in common is then
+gray.
+
+**How the difference is made.** The line under the image says it. Two images
+of light are each divided by their own mean over the area they share, so
+another exposure or flux makes no difference. Two images with values on both
+sides of zero, as two XMCD images, are subtracted as they are. Angles are
+subtracted the short way round. For an image of light and one of another kind,
+the mean of each is subtracted first, and the result divided by its standard
+deviation. With different pixel sizes the coarser image is interpolated to the
+finer pixels.
+
+**How they lie on each other.** By their axes when both have the same unit, or
+two units of length (µm and nm are converted); else pixel on pixel. The line
+under the image says which, and says when they do not overlap.
+
+**Move second.** Type the shift in pixels of the second image, hold Shift and
+drag on the image, or use Alt (⌥) and the arrow keys (with Shift: ten pixels).
+**Align** measures the shift from where the image is now, on the edges in both
+images, so a domain may be bright in one and dark in the other. When it finds
+no shift that is sure, nothing moves and the window says so. If the images are
+far apart, move the second one near its place first. **Reset** puts it back.
+
+**Save Moved** saves the second dataset, moved by this shift, as a new dataset
+beside it; a stack with all its layers, 4D data with all chunks. A shift of
+whole pixels keeps the values as they are. Parts of a pixel are interpolated as
+**Preferences** say; maps of angles take the nearest pixel, because a mean of
+two angles can be wrong. The rows and columns that come in at a border repeat the
+values of the border. The step in the history is the one of ``Shift`` in the
+console, so **Macros > From History** writes it, and **Apply saved** in the
+Drift tab moves another stack by the same shift.
+
+.. _stitch-images:
+
+Stitch Images: one large map of neighbouring regions
+----------------------------------------------------
+
+**View > Stitch Images**, or **Stitch Images** in the Explore tab, joins images
+of neighbouring regions into one map. Select the images in the Data Browser
+first, two or more, or one stack whose layers are the pieces. Of a piece that is
+itself a stack you get the layer that its window shows.
+
+.. figure:: _static/manual/stitch-images.png
+   :alt: The Stitch Images window: six pieces with numbers and frames, the fifth one selected.
+   :width: 640px
+
+   (1) the pieces, (2) their places, (3) brightness and overlap, (4) another set
+   with the same places, (5) how well the overlaps agree, (6) the three views.
+
+All pieces need pixels of one size and axes of one unit; without any unit they
+lie pixel by pixel. When their axes say different places, as those of stage
+positions do, the pieces begin there. Else they begin side by side, in the order
+of their names.
+
+**Place All** finds the places. It compares every two pieces at every shift, on
+reduced images first and then on the images themselves, and takes a match only
+when it is far better than chance and better than the best wrong place. Then all
+places follow together. Let the pieces overlap by 15 % or more; 5 % can be
+enough when the overlap shows many details, and a weak contrast needs a third.
+Uneven light and the pixel pattern of the camera stand still in every image and
+do not pull the pieces onto each other.
+Four things to know:
+
+* A piece that matches no other one stays where it is, and the line below the
+  table names it in orange.
+* In a pattern that repeats, such as a field of equal squares, many places fit
+  equally well. Such pieces are not placed: drag them near their place and use
+  **Snap This**.
+* A few round flakes on an empty ground can fit others by chance. Look at the
+  overlaps of such images yourself, best in the view **Difference**.
+* Two pieces that lie on each other nearly completely are not matched: there
+  only the camera could be the same. If you put them there by hand, the line
+  below the table is orange.
+
+**By hand.** Your eye is often better. In the view **Pieces**, drag a piece, or
+use the arrow keys (with Shift: ten pixels), or double-click its x or y in the
+table and type a number, in pixels. The selected piece lies on top and is half
+transparent; the slider sets how much. **Snap This** puts it on its best place
+near where it lies. A piece with a tick in **Pin** stays where it is in Place
+All. Without the tick beside its name a piece is left out. **Undo** and
+**Redo** take all of this back and forth.
+
+**The line below the table** says how well the overlaps agree, in pixels, and
+which piece fits least. It is orange when an overlap is off by more than one
+pixel, when two pieces do not match where they lie, when a piece hangs on no
+other one, and when uneven light makes the factors unsafe. Look at these pieces before you use the map.
+
+**Brightness**
+
+* **One factor for each piece** makes all overlaps equally bright, all pieces
+  together. The product of the factors is 1, so the map is as bright as the
+  pieces are. The table shows the factors.
+* **Factor and offset** fits the contrast, too, for a background that differs.
+* **As measured** changes nothing.
+
+Correct the light first (**Normalise By Image**). Uneven light looks like a
+factor in every overlap, and these factors add up from piece to piece: a slope
+over the whole map that the sample does not have. The window says so when the
+overlaps show it. A beam that is one-sided in all images cannot always be seen
+in this way, so look at the factors: do they rise along the map?
+
+Values around zero, as in XMCD images, take no factor. They stay as measured,
+or get **One offset for each piece**, which moves the zero of each piece by what
+the table shows. Maps of angles are always taken as measured.
+
+**Overlap**
+
+* **Soft blend**: each piece counts less towards its edge, so no seam shows.
+* **Sharp seam**: each pixel comes from the piece whose edge is farthest away,
+  from its nearest pixel. The map then has only values that were measured
+  (times the factor), and nothing is blurred.
+* **Mean**: all pieces count the same.
+
+In Soft blend and Mean, places with parts of a pixel are interpolated as
+**Preferences** say; type whole numbers to avoid it. Angles take the nearest
+pixel, with a sharp seam or the **Mean of directions**. Pixels outside all
+pieces have no value (NaN). When all pieces have the same dark surroundings, a
+round field of view, **Leave out the dark rim** appears, ticked.
+
+**The views.** **Stitched** is the map as it will be saved. **Difference** shows
+only the overlaps, the piece with the lower number minus the other one, in blue,
+white and red. Edges that are red on one side and blue on the other mean that a
+piece is not yet in its place. Large pieces are drawn with fewer pixels, so that
+they follow the mouse.
+
+**Same places for** stitches another set with exactly the same places, for
+example the images of the other helicity: a stack with as many layers as there
+are pieces, or datasets that you select in the Data Browser while the window is
+open, as many as pieces, in the order of their names. When the pieces are stacks,
+**Every layer of the pieces** makes the map a stack. The other set needs pixels
+of the same size. If the sample drifted between the two sets, correct that first,
+piece by piece: the places are the same, so a drift stays in the maps.
+**Its factors** is then a choice:
+
+* **The same as above**: in each piece the ratio of the two sets stays as it was
+  measured. An XMCD image of the two maps then has the values that XMCD images of
+  the pieces have. This is the normal choice. If the light changed from piece to
+  piece in another way than in the first set, the XMCD image has steps at the
+  seams; the window then says how large they are.
+* **Its own, from its overlaps**: takes such steps away. The line below says how
+  much this can change an XMCD image.
+
+**Save Image** saves the map as a new dataset with the axes of the first piece,
+and that of the other set beside it. The history has the pieces, places, factors
+and choices, so **Macros > From History** writes it as ``Stitch`` of the console.
+Select a saved map and open Stitch Images again to go on with its pieces from
+where they lay; the brightness is then worked out again.

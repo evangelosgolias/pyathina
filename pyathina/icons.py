@@ -215,6 +215,12 @@ _PATHS: dict[str, str] = {
         '<circle cx="10" cy="10.5" r="2.5"/>'
         '<path d="M4 21h17M3 3v18"/>'
     ),
+    # Two curves that go on in one another (Stitch Layers).
+    "stitch": (
+        '<path d="M3 19C5 19 6 9 8.5 9S12 14 15 14"/>'
+        '<path d="M10 11.5C12 11.5 13 14 15 14S18 6 21 6"/>'
+        '<path d="M10 4v17M15 4v17" stroke-dasharray="2 2.5"/>'
+    ),
     # A laser pointer, its beam and the dot it makes (Point trace).
     "laser": (
         '<rect x="2" y="15.3" width="11" height="4.4" rx="1.4" '

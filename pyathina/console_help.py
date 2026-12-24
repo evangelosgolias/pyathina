@@ -524,14 +524,17 @@ _PYTHON_SECTIONS = (
             Entry("MakeStack", 'MakeStack([a, b, c], [0, 120, 240], "deg")',
                   "images and stacks of one size after each other as one stack, as Make Stack; with the values of its z axis, a "
                   "number for each layer, and their unit"),
-            Entry("MagnetizationMap", "MagnetizationMap(plus, minus, azimuths=None, light=0, grazing=16, zero=(x, y, width, height), "
-                  "along=True, fov_rotation=None, worst=20, anyway=False)",
-                  "the direction and size of the magnetization in every pixel, from the stacks of both helicities with an image for "
-                  "each azimuth of the sample (three at least; without azimuths those of the z axis). light: where it goes in the "
-                  "lab, 0 to the right, 90 up; grazing: its angle to the surface; zero: a place without magnetism, or a list of "
-                  "them; along=False: plus is bright against the light. It prints four answers and stops when one is doubtful, "
-                  "unless anyway=True; the maps go into a new folder. For single images, numbered from 1: leave_out=[4], "
-                  "exchange=[2] (plus and minus change places), by_hand={3: (three places on image 1, the same on image 3)}"),
+            Entry("Stitch", 'Stitch([a, b, c], [(0, 0), (412, -7.5), (830.2, 3)], factors=None, offsets=None, blend="soft")',
+                  "images of neighbouring regions as one large map, as Stitch Images saves it: the place (x, y) of each in "
+                  "pixels to the right and down, a factor and an offset for each. Of stacks every layer; layers=[0, 2, 1]: one "
+                  'of each; one stack instead of a list: its layers are the pieces. blend: "soft", "sharp" or "mean"'),
+            Entry("MagnetizationMap", "MagnetizationMap(xmcd, directions=None, grazing=16, along=True, worst=20, leave_out=(), anyway=False)",
+                  "the direction and size of the magnetization in every pixel, from one stack of finished XMCD images that lie on "
+                  "each other, a layer for each direction of the light (three at least). directions: where the light goes on each "
+                  "image in degrees, 0 to the right, 90 up; without them those of the z axis. grazing: the angle of the light to "
+                  "the surface; along=False: the XMCD is positive where the magnetization points against the light; "
+                  "leave_out=[4]: without the fourth layer. It prints three answers and stops when one is doubtful, unless "
+                  "anyway=True; the maps go into a new folder"),
             Entry("Formula", 'Formula("where(w2 > 0.1, w1, nan)", w1, w2)',
                   "the formula of Image Calculation, layer by layer (its log is the natural logarithm)"),
             Entry("Spectrum", 'Spectrum(w, x, y, width, height, statistic="mean")',

@@ -772,6 +772,14 @@ Explore
    Links two calibrated image windows so panning or zooming either window
    updates the other.
 
+``Overlay``
+   Two images on each other: fade, wipe, blink or their difference; the second
+   one can be moved onto the first and saved (:ref:`overlay`).
+
+``Stitch Images``
+   Images of neighbouring regions as one large map: places found or set by hand,
+   overlaps blended (:ref:`stitch-images`).
+
 ``RGB composite``
    Three maps of one area in one image, as red, green and blue, or as eight
    overlap classes with their areas; starts from the Data Browser selection

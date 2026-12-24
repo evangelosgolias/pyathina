@@ -62,7 +62,7 @@ _FILE_KEYS = frozenset({"source_format", "source_filepath", "source_files", "h5_
 _MADE_OF_IMAGES = frozenset({
     "xmcd", "interactive_xmcd", "image_calculation", "interactive_image_calculation",
     "two_layer_xmcd", "split_stack_xmcd", "random_sample_xmcd", "xmcd_combinations", "xmld_map_fit",
-    "magnetization_map",
+    "magnetization_map", "stitch_images",
 })
 
 
@@ -234,8 +234,10 @@ def _after(image: Image, record: Mapping, backwards: tuple[bool, bool]) -> Frame
     operation, frame = operation_key(record), image.frame
     if record.get("made_for") == LAB_TURN:
         return Frame("lab")
+    if operation == "magnetization_map" and "xmcd" in (record.get("sources") or ()):
+        return frame  # it lies as its stack of XMCD images does
     if record.get("made_for") == LAB_FLIP or operation == "magnetization_map":
-        # (The maps of the magnetization lie as its first image, flipped where the user said so.)
+        # (Until 1.65.0 the maps of the magnetization lay as the first of two stacks, flipped where the user said so.)
         left = record.get(TURN_LEFT_KEY)
         return before_turn(left) if isinstance(left, (int, float)) else None
     if frame is None:

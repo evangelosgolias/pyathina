@@ -43,7 +43,7 @@ experiment with unsaved changes.
      - A band along the energy and both momenta
      - its top at −0.30 eV
    * - 7 Magnetization map
-     - The direction of the magnetization, from images at five azimuths of the sample
+     - The direction of the magnetization, from XMCD images with the light from five directions
      - it goes round in both squares; size 0.06
 
 The answers hold within the noise, which is in the data as in a measurement.
@@ -141,16 +141,15 @@ More: :doc:`basics/slice_viewer`, :doc:`how_to_band_maps`.
 The direction of the magnetization
 ----------------------------------
 
-``Co_plus`` and ``Co_minus`` hold the images of the two helicities, one layer for each
-azimuth of the sample. The light comes in 16° above the surface and goes to the right.
+``Co_xmcd`` holds finished XMCD images, one layer for each of five directions of the light.
+The sample was turned under the light, and the images were turned back and laid on each
+other. The light comes in 16° above the surface; the z axis says where it goes on each image.
 
-1. Click ``Co_plus``, then ⌘-click ``Co_minus`` (Ctrl-click on Windows and Linux), and
-   choose **Magnetism > Magnetization Map…** w1 is ``Co_plus``.
-2. Step through the images with the arrow keys: the sample stands still, and only the
-   light turns. The orange arrow lies along the shadows of the dark specks.
-3. Shift-drag a rectangle beside the two squares, where nothing is magnetic, then a second
-   one on the other side of them. All four answers have a green tick now. **Save Maps**.
-4. Double-click ``Co_plus_m_angle`` in the new folder, then **Magnetism > Arrow Map…**
+1. Click ``Co_xmcd`` and choose **Magnetism > Magnetization Map…**
+2. Step through the layers with the arrow keys: the squares stand still, and the orange
+   arrow, the light, goes round.
+3. All three answers have a green tick. Look at the maps under **Show**, then **Save Maps**.
+4. Double-click ``Co_xmcd_m_angle`` in the new folder, then **Magnetism > Arrow Map…**
 
 The magnetization goes round in both squares, anticlockwise in the left one and
 clockwise in the right one. In the left square it points to 0° in the lowest triangle, to

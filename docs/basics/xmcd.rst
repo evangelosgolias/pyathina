@@ -72,9 +72,9 @@ Good to know
 * **Fit XMLD map** turns a stack of XMLD images, one for each angle of the
   light's polarization, into a map of the domains' directions
   (:doc:`../how_to_xmld_map`).
-* **Magnetization map** takes two stacks, the helicities, with an image for each azimuth of
-  the sample: from three azimuths on they give the direction of the magnetization in every
-  pixel (:doc:`../how_to_magnetization_map`).
+* **Magnetization map** takes one stack of finished XMCD images, with a layer for each
+  direction of the light: from three directions on they give the direction of the
+  magnetization in every pixel (:doc:`../how_to_magnetization_map`).
 * **Sum rules** turns two helicity spectra — two stacks over an area, or two
   z-profiles — into orbital and spin moments (:doc:`../how_to_sum_rules`).
 

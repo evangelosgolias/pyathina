@@ -65,6 +65,7 @@ _SAME_QUANTITY = frozenset({
     "rotate_axes", "flip_stack", "extract_images", "extract_image_to_folder", "remove_images", "save_layer",
     "image_binning", "image_resampling", "save_current_view", "set_dataset_scaling", "convert_angles_to_k",
     "unpack_to_source", "extract_chunks", "combine_stacks", "make_stack",
+    "stitch_images",
 })
 # These say themselves what they made; any other operation may have left the
 # name of what it started from.
@@ -378,7 +379,9 @@ class FiguresMixin:
             if window is not None and window.isVisible() and window._x.size and window._y.size
         ]
         others = [
-            self.line_slice_window, *self.slice_viewer_windows.values(), *self.interactive_xmcd_windows,
+            self.line_slice_window, *self.slice_viewer_windows.values(), *self.overlay_windows,
+            *self.stitch_images_windows,
+            *self.interactive_xmcd_windows,
             *self.peak_fit_windows, self.rgb_composite_window, *self.domain_polar_windows, self.angle_histogram_window,
             *self.saved_profile_overview_windows.values(),
         ]

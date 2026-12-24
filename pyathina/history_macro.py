@@ -53,7 +53,7 @@ NO_COMMAND = "there is no command for it yet"
 _LINE = 100  # characters: longer ones are broken
 _MADE_OF_TWO = frozenset({"xmcd", "interactive_xmcd", "image_calculation", "interactive_image_calculation"})
 _WITHIN_A_STACK = frozenset({"two_layer_xmcd", "split_stack_xmcd"})
-_BEGINS = _MADE_OF_TWO | _WITHIN_A_STACK | {"make_stack", "magnetization_map"}  # a history
+_BEGINS = _MADE_OF_TWO | _WITHIN_A_STACK | {"make_stack", "magnetization_map", "stitch_images"}  # a history
 _BY_HAND = frozenset({
     "manual_drift_image", "manual_click_drift", "manual_cascade_drift", "linear_drift_correction", "global_reference_drift",
 })
@@ -511,16 +511,43 @@ def _stacked(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
     return _call("MakeStack", images, [float(value) for value in record["values"]], str(record.get("unit") or ""))
 
 
+def _stitched(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
+    """Stitch, or Save Image of its window."""
+    sources = record.get("sources")
+    if stack is not None or not isinstance(sources, Mapping) or not sources:
+        raise _CannotWrite("its record is incomplete")
+    images = [writer.operand(source, "image") for source in sources.values()]
+    named = {}
+    if record.get("layers") is not None:
+        named["layers"] = [int(layer) for layer in record["layers"]]
+    for key, neutral in (("factors", 1.0), ("offsets", 0.0)):
+        if np.any(np.asarray(record[key], dtype=np.float64) != neutral):
+            named[key] = record[key]
+    if record["blend"] != "soft":
+        named["blend"] = str(record["blend"])
+    named.update(_spline(writer, record))
+    if record.get("origin_xy") is not None:
+        named["origin"] = tuple(float(value) for value in record["origin_xy"])
+    if record.get("without_rim"):
+        named["without_rim"] = True
+    writer.remark("The places are those of these images.")
+    places = [tuple(float(value) for value in place) for place in record["places_xy"]]
+    return _call("Stitch", images[0] if record.get("of_one_stack") else images, places, **named)
+
+
 def _magnetization(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
-    """One of the maps that MagnetizationMap or its window makes of two stacks."""
-    from pyathina.magnetization_map import call_of, settings_from
+    """One of the maps that MagnetizationMap or its window makes of a stack of XMCD images."""
+    from pyathina.magnetization_map import SOURCE, Refused, call_of, settings_from
 
     sources = record.get("sources")
-    if stack is not None or not isinstance(sources, Mapping) or not {"w1", "w2"} <= set(sources):
+    if stack is not None or not isinstance(sources, Mapping):
         raise _CannotWrite("its record is incomplete")
-    w1, w2 = writer.operand(sources["w1"], "w1"), writer.operand(sources["w2"], "w2")
-    writer.remark("The light, and the places without magnetism in pixels, as they were for these images.")
-    call = call_of(settings_from(record), w1, w2)
+    try:
+        settings = settings_from(record)
+    except Refused:
+        raise _CannotWrite("athina 1.65.0 or older made it from two stacks, one for each helicity") from None
+    writer.remark("The directions of the light on the image, one for each layer, as they were for these images.")
+    call = call_of(settings, writer.operand(sources[SOURCE], "xmcd"))
     if record.get("saved_although"):
         writer.remark(f"athina doubted it: {'; '.join(map(str, record['saved_although']))}")
         call = f"{call[:-1]}, anyway=True)"
@@ -551,6 +578,7 @@ _WRITE: dict[str, Callable[["_Writer", Mapping, _Code], _Code]] = {
     **dict.fromkeys(_WITHIN_A_STACK, _within),
     "make_stack": _stacked,
     "magnetization_map": _magnetization,
+    "stitch_images": _stitched,
 }
 
 

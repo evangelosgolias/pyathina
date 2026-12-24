@@ -139,6 +139,15 @@ WORDS: dict[str, tuple[str, ...]] = {
     "info_cursor": ("pixel value", "coordinates", "readout", "value under the mouse"),
     "drawing_tools": ("scale bar", "annotate", "annotation", "text on image", "arrow", "label", "color wheel", "rectangle", "draw"),
     "linked_view": ("synchronize windows", "compare images", "side by side", "same zoom"),
+    "overlay": (
+        "transparency", "opacity", "transparent", "alpha", "compare images", "compare two images", "blink",
+        "flicker", "swipe", "wipe", "fade", "blend", "crossfade", "superimpose", "difference of images", "before and after",
+        "move one image onto another",
+    ),
+    "stitch_images": (
+        "mosaic", "panorama", "tile", "tiles", "tiling", "merge images", "large map", "combine images", "neighbouring images",
+        "join images", "montage", "stage positions", "blend overlaps",
+    ),
     "rgb_composite": ("overlay", "merge channels", "false color", "element overlap", "color overlay"),
     "new_figure": (
         "figure for a paper", "paper", "publication", "panels", "panel letters", "page layout", "layout", "figure page", "multi-panel figure",
@@ -189,7 +198,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "xmld": ("XMLD", "linear dichroism", "antiferromagnet", "Néel vector", "spin axis", "polarization angle", "domains"),
     "magnetization_map": (
         "vector map", "azimuth", "azimuth series", "magnetization direction", "magnetization vector", "vector magnetometry",
-        "3D magnetization", "spin direction", "out of plane", "rotate the sample", "XMCD",
+        "3D magnetization", "spin direction", "out of plane", "rotate the sample", "direction of the light", "XMCD",
     ),
     "btn_inspect_xmld": ("linear dichroism", "fit of one pixel"),
     # ------------------------------------------------------------------ STXM
@@ -209,6 +218,10 @@ WORDS: dict[str, tuple[str, ...]] = {
     "btn_smoothing": ("Savitzky-Golay", "smooth spectrum", "denoise spectrum", "noise reduction"),
     "btn_baseline": ("background of a spectrum", "subtract background"),
     "btn_background": ("background of a spectrum", "subtract background", "linear background", "Shirley", "Tougaard"),
+    "stitch_spectra": (
+        "stitching", "stitch", "merge spectra", "join spectra", "combine spectra", "concatenate", "energy windows", "dispersive plane",
+        "wide spectrum", "survey", "overlap", "stitch layers",
+    ),
     "peak_fit": (
         "curve fit", "fit curve", "fit spectrum", "gaussian", "lorentzian", "voigt", "Doniach-Sunjic", "doublet", "satellites", "peak position",
         "FWHM", "peak width", "line shape", "Shirley", "Tougaard", "core level", "deconvolution", "XANES", "arctan step", "edge step", "Fermi edge",

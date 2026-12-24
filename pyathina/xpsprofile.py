@@ -292,6 +292,7 @@ def energy_per_pixel_from_metadata(
 
 class XPSProfileWindow(LineProfileWindow):
     scale_requested = pyqtSignal()
+    stitch_requested = pyqtSignal()
     energy_settings_changed = pyqtSignal()
     layer_change_requested = pyqtSignal(int)
     trace_toggled = pyqtSignal(bool)
@@ -318,6 +319,8 @@ class XPSProfileWindow(LineProfileWindow):
         # Of the last profile: the image's size in pixels, Low KE and High KE,
         # the energy per pixel and the markers' distance in pixels it is for.
         self.marked_pixels: tuple | None = None
+        # Of each layer, for Stitch Layers…, where the file does not say them.
+        self.typed_start_voltages: list[float] | None = None
         self._scale_markers_visible = False
         self._syncing_layer = False
         self._trace_fraction: float | None = None
@@ -362,6 +365,11 @@ class XPSProfileWindow(LineProfileWindow):
             tooltip="Trace dispersion plane: show a movable energy marker linked "
             "to the sampled point in the image",
         )
+        self.btn_stitch = ToolButton(
+            "Stitch Layers…", "stitch",
+            tooltip="One wide spectrum from all layers, each at its own start voltage: "
+            "the same line and energy scale on every layer, matched where they overlap",
+        )
         self.spin_layer = QSpinBox()
         self.spin_layer.setRange(0, 0)
         self.spin_layer.setToolTip("Displayed stack layer for XPS sampling")
@@ -387,6 +395,7 @@ class XPSProfileWindow(LineProfileWindow):
         self.xps_toolbar.add_group(
             captioned(self.cmb_energy_mode, "Axis"),
             captioned(self.spin_layer, "Layer"),
+            self.btn_stitch,
         )
         panel_layout.addLayout(energy_controls)
         panel_layout.addWidget(self.xps_toolbar)
@@ -409,6 +418,7 @@ class XPSProfileWindow(LineProfileWindow):
 
         self.btn_set_xps_scale.clicked.connect(self.scale_requested)
         self.btn_trace_dispersion.toggled.connect(self._trace_toggled)
+        self.btn_stitch.clicked.connect(self.stitch_requested)
         self._trace_line.sigPositionChanged.connect(self._trace_line_changed)
         for widget in (
             self.spin_stv,
@@ -437,6 +447,7 @@ class XPSProfileWindow(LineProfileWindow):
         try:
             self.spin_layer.setRange(0, maximum)
             self.spin_layer.setEnabled(maximum > 0)
+            self.btn_stitch.setEnabled(maximum > 0)
         finally:
             self._syncing_layer = False
 

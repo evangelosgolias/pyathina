@@ -49,6 +49,7 @@ QUERIES = {
     "merge": P + "waves_buttons.concatenate", "denoise": "filter", "smoothing": "filter", "median": "filter", "hot pixels": "filter",
     "flip": "rotate_image", "mirror image": "rotate_image", "rotate": "rotate_image", "rotated": "rotate_image", "mask": "threshold",
     "optical density": "stxm_od", "thickness": "stxm_reference_fit", "particles": "particle_analysis", "vector map": "arrow_map",
+    "mosaic": "stitch_images", "panorama": "stitch_images", "large map": "stitch_images", "tile": "stitch_images",
     "azimuth": "magnetization_map", "magnetization direction": "magnetization_map", "magnetization map": "magnetization_map",
     "dark mode": "action_preferences", "terminal": "action_python_console", "k-means": "spectral_pca", "kspace": "convert_angles_to_k",
     "ARPES": "convert_angles_to_k", "open example experiment": "action_open_example", "composite": "rgb_composite", "OD": "stxm_od",
@@ -513,8 +514,8 @@ class InAthinaTests(MainWindowTestCase):
         self.assertEqual((self.rows(dialog), dialog._selected_id()), ([], "manual:skyrmion lattice"))
         self.assertFalse(dialog.btn_pin.isEnabled())
         with patch.object(self.window, "_open_url") as opened:
-            self.choose("stitch & µ")
-        opened.assert_called_once_with("https://evangelosgolias.github.io/pyathina/search.html?q=stitch%20%26%20%C2%B5")
+            self.choose("skyrmion & µ")
+        opened.assert_called_once_with("https://evangelosgolias.github.io/pyathina/search.html?q=skyrmion%20%26%20%C2%B5")
 
 
 class DialogTests(unittest.TestCase):

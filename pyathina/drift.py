@@ -388,6 +388,45 @@ def store_saved_drift(
     }
 
 
+def shifted(
+    stack: ImageStack,
+    shifts,
+    *,
+    interpolation_order: int = 1,
+    progress: Callable[[int, int], None] | None = None,
+) -> ImageStack:
+    """``stack`` with each layer (of every chunk) moved by its own (dy, dx)
+    of ``shifts``, in pixels: Shift of the console, and Save Moved of the
+    Overlay window. A stack keeps the shifts, so that Apply Saved moves
+    another one by them."""
+    by = np.asarray(shifts, dtype=np.float64)
+    count = stack.n_chunks * stack.n_images
+    done = iter(range(count))
+
+    def moved(chunk: ImageStack) -> ImageStack:
+        result = chunk.copy(deep=True)
+        for layer, shift in enumerate(by):
+            if progress is not None:
+                progress(next(done), count)
+            if shift.any():
+                result.data[layer] = apply_shift(
+                    result.data[layer], tuple(shift), order=interpolation_order, mode="nearest"
+                )
+        return result
+
+    result = stack.map_chunks(moved)
+    attrs = result.data_array.attrs
+    if result.is_4d:
+        for key in DRIFT_KEYS:
+            attrs.pop(key, None)
+    else:
+        store_saved_drift(
+            attrs, result.data.shape, by, np.stack([translation_transform_from_shift(shift) for shift in by]),
+            [WARP_MODEL_TRANSLATION] * len(by), {"method": "shift"},
+        )
+    return result
+
+
 # --------------------------------------------- a whole correction in one call
 # The methods by the names of their buttons in the Drift panel.
 METHODS = {

@@ -28,7 +28,7 @@ _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 # Commands that write a step of their own, which says what they moved.
 _OWN_STEP = re.compile(
     r"\s*\w+\s*=\s*(?:(?:Formula|Repeat|RotateImage|Scale|Spectrum|Warp|XMCD)\(([^()\[\]]*)\)"
-    r"|MakeStack\(((?:[^()\w\[]|\w(?!\s*\[)|\[)*)\))\s*;?\s*"  # with lists, but no part of a wave, a[0]
+    r"|(?:MakeStack|Stitch)\(((?:[^()\w\[]|\w(?!\s*\[)|\[)*)\))\s*;?\s*"  # with lists, but no part of a wave, a[0]
 )
 BY_COMMAND = "by_command"  # in the record of a command's step: the line, or the macro, follows
 AFTER_COMMAND = "after_command"  # in the record of a line: its result came right from such a command

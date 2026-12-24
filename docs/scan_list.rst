@@ -19,7 +19,7 @@ remembers it.
 1. **Folder**: type it, or **Choose…**. All folders in it are looked through, however
    deep.
 2. **Refresh** looks at once. **Look every 30 s** does it by itself while the window is
-   open. The time is in **Preferences > Workspace** (5 s to an hour).
+   open. The time is in **Preferences > Workspace > Folder Monitoring** (5 s to an hour).
 3. **Filter** shows the rows with all the words you type, in any column.
 4. **The list**, the newest scan first. Click a title to sort by it.
 5. **The images** of the scan you click, with a slider, and what the header of the image

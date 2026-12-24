@@ -43,6 +43,8 @@ Images and stacks:
 - app_image_tools: PCA, particles, FFT filter, Rotate, angle histogram, RGB
 - app_band_tools: second derivative and curvature, angles to k
 - app_slice_viewer: the Slice Viewer
+- app_overlay: two images on each other
+- app_stitch_images: images of neighbouring regions as one large map
 
 Image windows:
 
@@ -63,12 +65,13 @@ Profiles and spectra:
 - app_saved_profiles: saved profiles, and their marks on the image
 - app_peak_fit: Peak fitting, Quantify, Calibrate, Fit maps
 - app_sets: sets of spectra
+- app_stitch: Stitch Spectra, overlapping spectra as one
 
 Magnetism and STXM:
 
 - app_xmcd: XMC(L)D, calculations with two images, domains
 - app_xmld: XMLD fitting
-- app_magnetization: the magnetization map of XMCD images at several azimuths
+- app_magnetization: the magnetization map of a stack of XMCD images
 - app_arrow_map: the arrow map
 - app_sum_rules: the XMCD sum rules
 - app_stxm, app_stxm_fit: optical density, element map, reference fit
@@ -128,6 +131,7 @@ from pyathina.app_magnetization import MagnetizationMixin
 from pyathina.app_peak_fit import PeakFitMixin
 from pyathina.app_sets import SetsMixin
 from pyathina.app_slice_viewer import SliceViewerMixin
+from pyathina.app_stitch import StitchMixin
 from pyathina.app_stxm_fit import STXMFitMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_updates import UpdatesMixin
@@ -218,6 +222,8 @@ from pyathina.app_xmcd import XMCDMixin
 from pyathina.app_stxm import STXMMixin
 from pyathina.app_data_editor import DataEditorMixin
 from pyathina.app_consoles import ConsolesMixin
+from pyathina.app_overlay import OverlayMixin
+from pyathina.app_stitch_images import StitchImagesMixin
 from pyathina.app_xps_profiles import XPSProfilesMixin
 from pyathina.app_profile_curves import ProfileCurvesMixin
 from pyathina.app_profile_results import ProfileResultsMixin
@@ -235,6 +241,8 @@ class MainWindow(
     RepeatProcessingMixin,
     ArrowMapMixin,
     SliceViewerMixin,
+    OverlayMixin,
+    StitchImagesMixin,
     BandToolsMixin,
     PeakFitMixin,
     STXMFitMixin,
@@ -273,6 +281,7 @@ class MainWindow(
     StackEditingMixin,
     ChunksMixin,
     MeasurementMixin,
+    StitchMixin,
     RegionsMixin,
     ImageViewsMixin,
     LinkedViewsMixin,
@@ -320,6 +329,8 @@ class MainWindow(
         self._init_magnetization()
         self._init_arrow_map()
         self._init_slice_viewers()
+        self._init_overlays()
+        self._init_stitching()
         self._init_view_state()
         self._init_commands()
         self._init_macros()
@@ -479,6 +490,7 @@ class MainWindow(
         self.xps_background_windows: list[XPSBackgroundSubtractionWindow] = []
         self._init_peak_fit()
         self._init_sum_rules()
+        self._init_stitch()
         self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
         self.domain_polar_windows: list[DomainPolarPlotWindow] = []
         self.notebook_windows: dict[str, NotebookWindow] = {}
@@ -1121,6 +1133,7 @@ class MainWindow(
             self.open_xps_background_subtraction
         )
         self.one_d_operations.peak_fit_requested.connect(self.open_peak_fit)
+        self.one_d_operations.stitch_requested.connect(self.open_stitch_spectra)
         self._init_sets()
         self.one_d_operations_window.user_hidden.connect(
             self._one_d_operations_window_user_hidden
@@ -1270,6 +1283,8 @@ class MainWindow(
         self.processing.rgb_composite_requested.connect(
             self.show_rgb_composite
         )
+        self.processing.overlay_requested.connect(self.show_overlay)
+        self.processing.stitch_requested.connect(self.stitch_images)
         self.processing.stxm_od_requested.connect(self.stxm_optical_density)
         self.processing.stxm_map_requested.connect(self.stxm_element_map)
         self.processing.stxm_spectrum_requested.connect(self.stxm_spectrum)
@@ -1531,6 +1546,8 @@ class MainWindow(
         changed = {str(item_id) for item_id in item_ids}
         self._refresh_arrow_maps(changed)
         self._refresh_slice_viewers(changed)
+        self._refresh_overlays(changed)
+        self._refresh_stitching(changed)
         self._magnetization_sources_changed(changed)
         self._replot_live_profiles(changed)
         window = self.rgb_composite_window
@@ -2155,6 +2172,8 @@ class MainWindow(
         self._reference_fit_experiment_changed()
         self._arrow_map_experiment_changed()
         self._refresh_slice_viewers()
+        self._refresh_overlays()
+        self._refresh_stitching()
         self._magnetization_sources_changed()
         self._refresh_profile_comparisons()
         composite = self.rgb_composite_window

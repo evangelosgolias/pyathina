@@ -40,6 +40,8 @@ class ChunksMixin:
         item.chunk_index = index
         self._show_stack_in_windows(item)
         self._refresh_slice_viewers({item.item_id})
+        self._refresh_overlays({item.item_id})
+        self._refresh_stitching({item.item_id})
         # Arrows on another map's window that take this one as their angles.
         self._refresh_arrow_maps({item.item_id})
         self._sum_rules_follow_sources()

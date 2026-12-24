@@ -196,6 +196,8 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         Cmd("drawing_tools", "Drawing Tools"),
         None,
         Cmd("linked_view", "Linked View", checkable=True),
+        Cmd("overlay", "Overlay"),
+        Cmd("stitch_images", "Stitch Images"),
         Cmd("rgb_composite", "RGB Composite…"),
         Cmd("slice_viewer", "Slice Viewer"),
         None,
@@ -275,6 +277,10 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
             Button(_BAR + "btn_smoothing", "Smooth…"),
             Button("one_d_operations.btn_baseline", "Baseline…"),
             Button("one_d_operations.btn_background", "Background…"),
+            None,
+            Cmd("stitch_spectra", "Stitch Spectra…", tooltip=(
+                "One wide spectrum from spectra whose energies overlap: those selected in the Data Browser, or "
+                "the layers of the XPS profile in front.")),
         )),
         Cmd("peak_fit", "Peak Fitting…"),
         Cmd("quantify", "Quantify…"),

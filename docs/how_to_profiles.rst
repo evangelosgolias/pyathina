@@ -112,6 +112,99 @@ status bar says so. (Parameters saved by athina 1.50 or before get this from
 the image they were saved on; when it is no longer in the experiment, they are
 used as they are.)
 
+.. _stitch-spectra:
+
+Stitching spectra: one wide spectrum from several windows
+---------------------------------------------------------
+
+An image of the dispersive plane shows only some eV at a time. For a wider
+spectrum, measure several images at other start voltages, so that their energy
+ranges overlap, and stitch them.
+
+.. figure:: _static/manual/stitch-spectra.png
+   :alt: The window Stitch Spectra with five overlapping windows of an Fe 2p spectrum.
+   :width: 720px
+
+   (1) the windows and what each was matched by, (2) what may differ from
+   window to window, (3) how they are joined, (4) whether the overlaps agree,
+   (5) the stitched spectrum over the matched windows, and below them the
+   windows as measured, (6) the differences left in the overlaps (shaded).
+
+**From a stack**, a layer for each start voltage: open its **XPS profile**, set
+the XPS scale, draw the line and press **Stitch Layers…**. The same line, width
+and energy scale are used on every layer, each at its own start voltage. Where
+the file does not record the start voltages, athina asks for them: the first
+value and the step, or a list. A line moved in the XPS profile moves here too.
+
+**From spectra** in the Data Browser: select two or more and choose **Analysis >
+Spectra > Stitch Spectra…** (also in **1D Data Processing**). Their points can
+have any spacing, order and direction, in meV, eV or keV. All must have binding
+energies, or all kinetic energies: the name of the axis says which.
+
+1. Look at the sentence in the lower left. Green: the overlaps agree within
+   about the noise. Orange: they do not, or something is missing, and it says
+   where. The lower graph shows the differences: they should scatter around 0.
+2. **Match by** what can differ. **Factor**: only the brightness, as after a
+   change of the beam current or the exposure time. If a dark image was
+   subtracted, this is the right choice, and the most certain one. **Offset**:
+   only the level. **Factor and offset**: both. That needs a line in every
+   overlap.
+3. Untick a window that is not good; the others are matched anew.
+4. **Save Spectrum** makes a new dataset, ready for peak fitting
+   (:doc:`how_to_peak_fitting`). Its history holds the windows, the line, the
+   calibration, all factors, offsets and shifts with their errors, and your
+   choices.
+
+**Fixed window.** One window keeps its values, the one in the middle if you
+choose no other (a double-click on its row does it too).
+
+**Join.** *Soft crossover*: in an overlap, each window counts less towards its
+end, and less where it is noisier. *At the middle of the overlap*: one window up
+to there, then the next. *Mean*: all count the same.
+
+**Leave out at each end.** The edges of the detector are often darker. This
+leaves out a share of each window at both ends.
+
+**Correct small energy shifts.** Moves a window by up to 0.5 eV, but only where a
+line in its overlap shows clearly by how much. Else the table says *not found*,
+and the window stays where it is: a slope without a line can just as well be a
+factor or an offset.
+
+**Correct the detector's sensitivity.** For the layers of a stack: the same
+pixels measured every window, so what stays the same along the line is the
+detector, and what moves with the energy is the spectrum. athina finds a smooth
+curve of the sensitivity and divides by it. It needs three windows or more that
+overlap by about 40 %. If these show that the detector is uneven by more than
+2.5 %, the sentence says so: then tick this.
+
+What to know about the result:
+
+* A factor and an offset can be told apart only where the signal varies much in
+  the overlap. No detector is quite even, and one that is a little darker towards
+  its ends looks like an offset there. So the errors of *Factor and offset* count
+  1 % of unevenness: where the signal varies by 20 % in an overlap, this is 5 %
+  of the factor. Where it varies by less than about 10 %, athina matches the
+  factor alone and says so in orange. That is right if the windows have no offset
+  of their own; one of 5 % of the signal makes the factor wrong by about 5 %.
+  Choose overlaps with a line in them when you measure: a slope is not enough.
+* A detector that is evenly brighter towards one end cannot be told from the
+  spectrum. It is **not** corrected and **not** in the errors: if one end is 5 %
+  brighter than the other, each factor is off by up to 5 % from window to window.
+* Where no window measured, the spectrum has no values (NaN). The parts on both
+  sides of a gap are not matched to each other.
+* The errors come from the noise, and are larger where the overlaps agree less
+  well than the noise allows. Each window is matched to its neighbours, so the
+  errors grow with the distance from the fixed one. The noise is the scatter of
+  the points themselves, of points so far apart that they are independent.
+* A window without light (the beam was lost, say) is made as bright as the others,
+  and its noise with it. The sentence names a layer that is more than 3 times
+  weaker than the others, and a spectrum that is more than 5 times as noisy:
+  untick it if it had no light.
+* The energies of the result are evenly spaced, by the finest step of the
+  windows. Values between points are interpolated once. This smooths a little:
+  the points scatter less than measured ones, and neighbours are not
+  independent. The history says by how much.
+
 Measuring distances in profile graphs
 -------------------------------------
 
