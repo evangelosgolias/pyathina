@@ -193,7 +193,13 @@ class ScanCase(MainWindowTestCase):
             self.until(lambda: not (scans.threads() or scans._writer.running or scans._marker.running))
 
     def until(self, ready, seconds: float = 10.0) -> None:
-        self.assertTrue(self._wait_until(ready, seconds))
+        def now() -> bool:
+            try:
+                return ready()
+            except PermissionError:  # Windows, while athina puts a new file in the place of the one that is read
+                return False
+
+        self.assertTrue(self._wait_until(now, seconds))
 
     def open(self, folder: Path | None = None, *, look: bool = True):
         """The window with what is in the folder, as after the first look."""
