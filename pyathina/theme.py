@@ -73,6 +73,9 @@ class ThemeTokens:
     plot_bg: str = "#FFFFFF"
     plot_fg: str = "#000000"
     row_active: str = "#DCE7FA"
+    # A row with a star (the scan list).
+    row_marked: str = "#FFF1C4"
+    star: str = "#D99A00"
 
 
 LIGHT = ThemeTokens()
@@ -108,6 +111,8 @@ DARK = ThemeTokens(
     plot_bg="#1B1D20",
     plot_fg="#C9CED5",
     row_active="#1E3A66",
+    row_marked="#4D4119",
+    star="#F2C14E",
 )
 APPEARANCES = ("system", "light", "dark")
 _current = LIGHT

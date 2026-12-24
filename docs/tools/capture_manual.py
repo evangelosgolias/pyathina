@@ -740,7 +740,8 @@ prefs.close()
 
 prefs = PreferencesDialog(Preferences())
 prefs.resize(540, 600)
-prefs.findChild(QTabWidget).setCurrentIndex(1)  # Plots
+tabs = prefs.findChild(QTabWidget)
+tabs.setCurrentIndex([tabs.tabText(i) for i in range(tabs.count())].index("Plots"))
 prefs.show()
 capture(
     "preferences-plots",
@@ -774,7 +775,7 @@ capture(
         (update.button("Later"), "Later", "Not offered again at start for a day."),
         (update.button("Update"), "Update", "Download and install in the background."),
         ((update.chk_at_start, QPoint(update.chk_at_start.sizeHint().width() + 14, 10)),
-         "At start", "The check at start (also in Preferences > Workspace)."),
+         "At start", "The check at start (also in Preferences > General)."),
     ],
 )
 update.close()
@@ -1889,6 +1890,7 @@ if not ONLY or "macro-from-history" in ONLY:
 if not ONLY or "scan-list" in ONLY:
     from datetime import datetime, timedelta  # noqa: E402
 
+    from pyathina.scan_window import Box  # noqa: E402
     from tests.test_elmitec import _file_header, _image_header  # noqa: E402
 
     data = Path(tmp.name) / "beamtime December"
@@ -1897,14 +1899,19 @@ if not ONLY or "scan-list" in ONLY:
     pattern = np.tanh(7 * np.sin(6 * columns + 2 * np.sin(4 * rows)))
     light = np.exp(-1.6 * (rows**2 + columns**2))
     noise = np.random.default_rng(12)
+
+    def edge(number: int) -> float:
+        """The brightness of an image: two peaks and a step, as at the Fe edges."""
+        return 1 + 0.8 * np.exp(-(((number - 48) / 3) ** 2)) + 0.5 * np.exp(-(((number - 80) / 4) ** 2)) + 0.2 * (number > 45)
+
     for folder, scan_id, count, minutes in (
         ("0385 overview", "0385", 1, 0), ("0386 Fe L3 XMCD", "0386", 24, 6), ("0387 Fe L3 XMCD", "0387", 24, 13),
-        ("0388 Fe XAS", "0388", 40, 25), ("0389 Fe XAS 300 K", "0389", 40, 44), ("0390 Fe L3 XMCD", "0390", 14, 70),
+        ("0388 Fe XAS", "0388", 40, 25), ("0389 Fe XAS 300 K", "0389", 120, 44), ("0390 Fe L3 XAS", "0390", 88, 70),
     ):
         (data / folder).mkdir(parents=True)
         for number in range(count):
             at = datetime(2026, 12, 14, 13, 2, 10) + timedelta(minutes=minutes, seconds=8 * number)
-            image = light * (900 + 160 * pattern * (1 if int(scan_id) % 2 else -1)) + noise.normal(0, 25, (side, side))
+            image = light * edge(number) * (900 + 160 * pattern * (1 if int(scan_id) % 2 else -1)) + noise.normal(0, 25, (side, side))
             path = data / folder / f"{at:%Y%m%d_%H%M%S}-20261214-{scan_id}.dat"
             path.write_bytes(
                 _file_header(width=side, height=side, images=1) + _image_header(start_voltage=2.2) + np.clip(image, 0, 60000).astype("<u2").tobytes()
@@ -1921,12 +1928,17 @@ if not ONLY or "scan-list" in ONLY:
         }.get(scan.scan_id)
         if note:
             scans.notes.type(scan, note, "")
-    scans.model.set_notes(scans.notes.texts(*scans._started(scans.model.rows)))
+    scans.model.set_notes(*scans._texts(scans.model.scans))
+    scans.model.mark([scan for scan in scans.model.rows if scan.scan_id in ("0386", "0387", "0389")], True)
     window.scan_window.context.sources = lambda: [Path(one) for scan in scans.model.rows if scan.scan_id in ("0386", "0387") for one in scan.paths]
     scans.experiment_changed()
-    scans.resize(1290, 400)
+    scans.resize(1290, 560)
     scans.list.setCurrentIndex(scans.model.index(0, 0))
     settle(1500)
+    scans.preview.set_box(Box(94, 70, 158, 118, side, side))
+    while scans.preview.previews.waits():
+        settle(50)
+    settle(300)
     scans.edit_folder.setText("/Users/me/Data/beamtime December")
     capture(
         "scan-list",
@@ -1935,10 +1947,10 @@ if not ONLY or "scan-list" in ONLY:
         [
             (scans.edit_folder, "Folder", "Your data."),
             (scans.btn_refresh, "Refresh", "Looks at once."),
-            (scans.edit_filter, "Filter", "Rows with these words."),
+            (scans.cmb_show, "Show and Filter", "All rows, or some."),
             (scans.list.viewport().mapTo(scans, QPoint(560, 160)), "The list", "The newest first."),
-            (scans.preview, "The images", "Of the scan you click."),
-            (scans.btn_import, "Import", "As a stack."),
+            (scans.preview, "The images", "And the curve of a rectangle."),
+            (scans.btn_import, "Import", "As a stack. Export is on the left."),
         ],
     )
     scans.close()

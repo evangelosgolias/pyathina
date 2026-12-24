@@ -964,7 +964,7 @@ class _Pending(QObject):
     finished = pyqtSignal(object, str)
     stopped = False
 
-    def __init__(self, *args) -> None:
+    def __init__(self, *args, experimental: bool = False) -> None:
         super().__init__(args[-1])
         self.version = args[0]
 

@@ -108,9 +108,9 @@ class PlotPreferencesTests(unittest.TestCase):
         tabs = dialog.findChild(QTabWidget)
         self.assertEqual(
             [tabs.tabText(index) for index in range(tabs.count())],
-            ["Display", "Plots", "Processing", "Workspace", "Saving"],
+            ["General", "Display", "Plots", "Processing", "Workspace", "Scan List", "Saving"],
         )
-        plots_page = tabs.widget(1)
+        plots_page = tabs.widget(2)
         for widget in (
             dialog.plots_white, dialog.plot_grid, dialog.plot_legend,
             dialog.curve_color, dialog.curve_width, dialog.curve_line,

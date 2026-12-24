@@ -314,9 +314,9 @@ class FileTests(unittest.TestCase):
         # All at once, 20 images of a camera took 2 GB.
         held = {f"picture-{number}.png": png(50 + number, 700) for number in range(1, 7)}
         events = []
-        made, foot = notebook_page.image_of, notebook_page._foot
+        made, foot = notebook_page.image_of, notebook_page.foot
         with patch.object(notebook_page, "image_of", side_effect=lambda data: events.append("made") or made(data)), \
-                patch.object(notebook_page, "_foot", side_effect=lambda *args: events.append("page") or foot(*args)):
+                patch.object(notebook_page, "foot", side_effect=lambda *args: events.append("page") or foot(*args)):
             document = self.pdf("\n\n".join(f"![]({name})" for name in held), held)
         self.assertEqual(document.pageCount(), 6)
         drawn = events[len(held) :]  # (before: how large they are)

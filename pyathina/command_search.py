@@ -259,6 +259,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "action_scan_list": (
         "scans", "ScanID", "scan number", "beamline", "beamtime", "watch folder", "monitor folder", "new files", "new images", "raw", "raw data",
         "lab book", "labbook", "logbook", "notes on scans", "measurement log", "running scan", "import scan", "preview of images",
+        "star", "mark a scan", "summary of the beamtime", "beamtime report", "live spectrum",
     ),
     "action_show_import": (
         "load files", "load image", "load stack", "stack from files", "load spectrum", "open image", "open TIFF", "open data", "read files", "h5", "HDF5", "dat",
@@ -270,7 +271,10 @@ WORDS: dict[str, tuple[str, ...]] = {
     "action_export_image": ("save as TIFF", "save image", "save stack", "tif", "PNG", "JPEG", "GIF", "movie", "animation", "video"),
     "action_export_profile_txt": ("save spectrum", "save profile", "export spectrum", "ASCII", "text file"),
     "action_undo": ("take back",),
-    "action_preferences": ("settings", "options", "dark mode", "light mode", "theme", "autosave", "default colormap", "configuration"),
+    "action_preferences": (
+        "settings", "options", "dark mode", "light mode", "theme", "autosave", "default colormap", "configuration", "file names of a scan",
+        "file name pattern", "ScanID pattern", "wildcards",
+    ),
     "action_new_notebook": ("notes", "lab book", "logbook"),
     "action_my_macros": (
         "macro", "script", "batch", "batch processing", "automate", "automation", "many files", "chain of operations", "sequence of steps", "own command",

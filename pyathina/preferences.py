@@ -12,7 +12,7 @@ from PyQt6.QtGui import QColor, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-    QMenu, QPushButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
+    QMenu, QPushButton, QRadioButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
     QWidget,
 )
 
@@ -26,9 +26,12 @@ from pyathina.profile_style import (
     store_profile_curve_payload,
     stored_profile_curve_payload,
 )
+from pyathina.scan_patterns import MAXPEEM_LINES, Rules, ScanLine, lines_from
+from pyathina.scan_preferences import ScanLines, ScanListPage
 from pyathina.settings import app_settings
 from pyathina.theme import APPEARANCES, DARK, LIGHT, is_dark, set_label_role
 from pyathina.qt_signals import signals_blocked
+from pyathina.updates import EXPERIMENTAL, STABLE
 
 PREFERENCES_KEY = "application/preferences"
 COLORMAPS = ("grey", "thermal", "flame", "yellowy", "bipolar", "spectrum", "cyclic", "twilight_shifted")
@@ -88,6 +91,8 @@ class Preferences:
     show_processing: bool = True
     operations_window_panels: tuple[str, ...] = DEFAULT_OPERATIONS_WINDOW_PANELS
     scan_look_seconds: int = 30
+    scan_lines: tuple[ScanLine, ...] = MAXPEEM_LINES
+    scan_series: bool = True
     appearance: str = "system"
     plots_white: bool = False
     plot_grid: bool = True
@@ -98,6 +103,7 @@ class Preferences:
     autosave_enabled: bool = False
     autosave_minutes: int = 10
     check_updates: bool = True
+    update_channel: str = STABLE
 
     @classmethod
     def load(cls, settings=None):
@@ -113,6 +119,7 @@ class Preferences:
         choices = {"colormap": COLORMAPS, "contrast_mode": ("mean_sigma", "auto"),
                    "interpolation": ("nearest", "linear", "cubic"),
                    "appearance": APPEARANCES,
+                   "update_channel": (STABLE, EXPERIMENTAL),
                    "zprofile_statistic": ZPROFILE_STATISTICS}
         for key, default in defaults.items():
             value = values.get(key, default)
@@ -120,6 +127,8 @@ class Preferences:
                 clean[key] = value if value in choices[key] else default
             elif key == "operations_window_panels":
                 clean[key] = _operations_window_panels(value, default)
+            elif key == "scan_lines":
+                clean[key] = lines_from(value)
             elif isinstance(default, bool):
                 clean[key] = value if isinstance(value, bool) else default
             else:
@@ -147,6 +156,11 @@ class Preferences:
     @property
     def interpolation_order(self):
         return {"nearest": 0, "linear": 1, "cubic": 3}[self.interpolation]
+
+    @property
+    def scan_rules(self) -> Rules:
+        """Which files the scan list takes for a scan."""
+        return Rules(self.scan_lines, self.scan_series)
 
 
 class OperationsWindowPanels(QGroupBox):
@@ -188,6 +202,33 @@ class OperationsWindowPanels(QGroupBox):
             check.setEnabled(len(checked) != 1 or not check.isChecked())
 
 
+class UpdateChannel(QWidget):
+    """Preferences > General: which versions are offered."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.stable = QRadioButton("Stable versions")
+        self.experimental = QRadioButton("Experimental versions, too")
+        self.stable.setChecked(True)
+        for radio, says in (
+            (self.stable, "Features that have proved themselves, and corrections."),
+            (self.experimental, "The newest features first. They can still have faults: check important results."),
+        ):
+            note = QLabel(says)
+            note.setWordWrap(True)
+            set_label_role(note, "hint")
+            layout.addWidget(radio)
+            layout.addWidget(note)
+
+    def value(self) -> str:
+        return EXPERIMENTAL if self.experimental.isChecked() else STABLE
+
+    def setValue(self, channel: str) -> None:
+        (self.experimental if channel == EXPERIMENTAL else self.stable).setChecked(True)
+
+
 class PreferencesDialog(QDialog):
     applied = pyqtSignal(object)
 
@@ -202,14 +243,31 @@ class PreferencesDialog(QDialog):
         def page(title, note):
             widget = QWidget()
             outer = QVBoxLayout(widget)
-            label = QLabel(note)
-            label.setWordWrap(True)
-            outer.addWidget(label)
+            if note:
+                label = QLabel(note)
+                label.setWordWrap(True)
+                outer.addWidget(label)
             form = QFormLayout()
             outer.addLayout(form)
             outer.addStretch()
             tabs.addTab(widget, title)
             return form
+
+        general = page("General", "")
+        updates_box = QGroupBox("Updates")
+        updates_layout = QVBoxLayout(updates_box)
+        self.check_updates = QCheckBox("Check for updates when athina starts")
+        updates_layout.addWidget(self.check_updates)
+        self.update_channel = UpdateChannel()
+        updates_layout.addWidget(self.update_channel)
+        updates_note = QLabel(
+            "athina asks PyPI for the newest version number; nothing about "
+            "you or your data is sent."
+        )
+        updates_note.setWordWrap(True)
+        set_label_role(updates_note, "hint")
+        updates_layout.addWidget(updates_note)
+        general.addRow(updates_box)
 
         display = page("Display", "Defaults for newly opened image windows. Saved project display settings take precedence.")
         self.appearance = QComboBox()
@@ -252,30 +310,11 @@ class PreferencesDialog(QDialog):
         workspace.addRow(self.show_processing)
         self.operations_window_panels = OperationsWindowPanels()
         workspace.addRow(self.operations_window_panels)
-        self.scan_look_seconds = QSpinBox()
-        self.scan_look_seconds.setRange(*SCAN_LOOK_SECONDS)
-        self.scan_look_seconds.setSuffix(" s")
-        self.scan_look_seconds.setFixedWidth(90)
-        monitoring = QGroupBox("Folder Monitoring")
-        monitoring_form = QFormLayout(monitoring)
-        monitoring_form.addRow("Look for new scans every", self.scan_look_seconds)
-        looks_note = QLabel(
-            "In the scan list, while its tick is on. Applies at once; Refresh "
-            "looks right away."
-        )
-        looks_note.setWordWrap(True)
-        set_label_role(looks_note, "hint")
-        monitoring_form.addRow(looks_note)
-        workspace.addRow(monitoring)
-        self.check_updates = QCheckBox("Check for updates when athina starts")
-        workspace.addRow(self.check_updates)
-        updates_note = QLabel(
-            "Asks PyPI for the newest version number; nothing about you or "
-            "your data is sent."
-        )
-        updates_note.setWordWrap(True)
-        set_label_role(updates_note, "hint")
-        workspace.addRow(updates_note)
+        self.scan_page = ScanListPage(SCAN_LOOK_SECONDS)
+        self.scan_look_seconds = self.scan_page.seconds
+        self.scan_lines, self.scan_series = self.scan_page.lines, self.scan_page.series
+        tabs.addTab(self.scan_page, "Scan List")
+        self.tabs = tabs
 
         saving = page(
             "Saving",
@@ -550,7 +589,7 @@ class PreferencesDialog(QDialog):
             widget = getattr(self, key)
             if isinstance(widget, QCheckBox):
                 widget.setChecked(value)
-            elif isinstance(widget, (QSpinBox, OperationsWindowPanels)):
+            elif isinstance(widget, (QSpinBox, OperationsWindowPanels, ScanLines, UpdateChannel)):
                 widget.setValue(value)
             elif key in _DATA_COMBOS:
                 widget.setCurrentIndex(max(0, widget.findData(value)))
@@ -562,7 +601,8 @@ class PreferencesDialog(QDialog):
         for key in asdict(Preferences()):
             widget = getattr(self, key)
             values[key] = (widget.isChecked() if isinstance(widget, QCheckBox) else
-                           widget.value() if isinstance(widget, (QSpinBox, OperationsWindowPanels)) else
+                           widget.value() if isinstance(widget, (QSpinBox, OperationsWindowPanels, ScanLines, UpdateChannel))
+                           else
                            widget.currentData() if key in _DATA_COMBOS
                            else widget.currentText())
         return Preferences(**values)
@@ -581,10 +621,15 @@ class PreferencesDialog(QDialog):
         ))
         self._reset_curve()
 
-    def apply(self):
+    def apply(self) -> bool:
+        """False when a pattern of the scan list is wrong: its tab says why."""
+        if not self.scan_page.is_right():
+            self.tabs.setCurrentWidget(self.scan_page)
+            return False
         self._save_curve()
         self.applied.emit(self.preferences())
+        return True
 
     def accept(self):
-        self.apply()
-        super().accept()
+        if self.apply():
+            super().accept()

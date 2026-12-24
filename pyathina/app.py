@@ -847,6 +847,7 @@ class MainWindow(
             self._set_new_profile_width(preferences.line_profile_width)
         if self.scan_window is not None:
             self.scan_window.set_look_seconds(preferences.scan_look_seconds)
+            self.scan_window.set_rules(preferences.scan_rules)
         self.autosave.configure(
             preferences.autosave_enabled, preferences.autosave_minutes
         )

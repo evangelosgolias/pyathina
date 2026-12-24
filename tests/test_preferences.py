@@ -8,9 +8,11 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
-from PyQt6.QtCore import QCoreApplication, QEvent
-from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QSpinBox
+from PyQt6.QtCore import QCoreApplication, QEvent, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QLineEdit, QSpinBox
 
+from pyathina.scan_patterns import MAXPEEM, MAXPEEM_LINES, ScanLine
 from pyathina.settings import app_settings, use_isolated_settings
 
 use_isolated_settings()
@@ -58,6 +60,89 @@ class PreferencesTests(unittest.TestCase):
         self.assertEqual(actual.memory_percent, 90)
         self.assertTrue(actual.auto_contrast)
         self.assertEqual(actual.colormap, "grey")
+
+    def test_the_lines_of_the_scan_list_that_are_broken_by_hand(self):
+        lines = (*MAXPEEM_LINES, ScanLine("Co films", "{name}_{number}"), ScanLine("not ready", "{scna", False))
+        Preferences(scan_lines=lines, scan_series=False).save(self.settings)
+        loaded = Preferences.load(self.settings)
+        self.assertEqual((loaded.scan_rules.lines, loaded.scan_rules.folders), (lines, False))
+        Preferences(scan_lines=()).save(self.settings)
+        self.assertEqual(Preferences.load(self.settings).scan_lines, ())  # the user's own wish
+        for broken in ("5", '"x"', "null", "[5]", '[["a", "{scan}"]]', '[["a", "{scan}", 1]]', '[["a", "{scna}", true]]', '[[1, 2, true]]'):
+            self.settings.setValue(PREFERENCES_KEY, f'{{"scan_lines": {broken}, "scan_series": 3, "colormap": "thermal"}}')
+            loaded = Preferences.load(self.settings)
+            self.assertEqual((loaded.scan_rules, loaded.colormap), (MAXPEEM, "thermal"), broken)
+
+    def scan_tab(self):
+        dialog = PreferencesDialog(Preferences())
+        self.addCleanup(dispose, dialog)
+        dialog.applied.connect(lambda value: value.save(self.settings))
+        dialog.tabs.setCurrentWidget(dialog.scan_page)
+        dialog.show()
+        return dialog, dialog.scan_page
+
+    def test_the_scan_list_tab_tries_a_name(self):
+        dialog, page = self.scan_tab()
+        lines, answer = page.lines, page.lbl_answer
+        page.edit_file.setText("20260428_092010-20260428-0019-000032.dat")
+        self.assertEqual(
+            answer.text(), "✓ MAXPEEM, series: ScanID 0019, image 32, 2026-04-28 09:20:10, session 20260428"
+        )
+        page.edit_file.setText("Co_scan12_0001.tif")
+        self.assertTrue(answer.text().endswith("a series of such names is a scan. ScanID: the name of the folder"))
+        lines.btn_add.click()  # and what is typed counts, also while the cell is open
+        editor = lines.table.viewport().findChildren(QLineEdit)[-1]
+        editor.setText("{name}_{numbr}")
+        dialog.accept()
+        self.assertTrue(dialog.isVisible())
+        self.assertIn("There is no word {numbr}", answer.text())
+        self.assertFalse(self.settings.contains(PREFERENCES_KEY))
+        lines.table.item(2, 1).setText("{name}_{number}")
+        self.assertEqual(answer.text(), "✓ My scans: ScanID Co_scan12, image 1")
+        lines.table.item(2, 0).setCheckState(Qt.CheckState.Unchecked)
+        self.assertIn("No line fits", answer.text())
+        page.edit_file.setText("over.tif")
+        self.assertIn("a row of its own", answer.text())  # it has no number
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("/nowhere/run 7/Co_scan12_0001.tif", "")):
+            page.btn_choose.click()  # (no such file: nothing is read of it)
+        self.assertTrue(answer.text().endswith("a series of such names is a scan. ScanID: run 7"))
+        page.series.setChecked(False)
+        self.assertIn("a row of its own", answer.text())
+        page.edit_file.setText("notes.docx")
+        self.assertIn("athina imports no images from such a file", answer.text())
+        QTest.keyClick(page.edit_file, Qt.Key.Key_Return)  # not the OK of the window
+        self.assertTrue(dialog.isVisible())
+        dialog.accept()
+        self.assertFalse(dialog.isVisible())
+        loaded = Preferences.load(self.settings)
+        self.assertEqual(loaded.scan_lines, (*MAXPEEM_LINES, ScanLine("My scans", "{name}_{number}", False)))
+        self.assertFalse(loaded.scan_series)
+        dialog.restore_defaults()
+        self.assertEqual(dialog.preferences(), Preferences())
+
+    def test_the_guide_adds_its_examples(self):
+        _dialog, page = self.scan_tab()
+        page.lines.btn_guide.click()
+        guide = page.lines.guide
+        self.assertTrue(guide.isVisible())
+        for number, answer in ((0, "MAXPEEM, single images: ScanID 0390"), (1, "ScanID Co_scan12, image 1"), (2, "image 12"), (3, "ScanID 7, image 3")):
+            guide.chosen.emit(number)
+            guide.chosen.emit(number)  # a line is not there twice
+            if number != 2:  # (which the line above it reads, too)
+                self.assertIn(answer, page.lbl_answer.text())
+        self.assertEqual(
+            [line.pattern for line in page.lines.value()[2:]], ["{name}_{number}", "{name}_{number}_*", "run{scan} image {number}"]
+        )
+        page.lines.btn_remove.click()
+        self.assertEqual(len(page.lines.value()), 4)
+
+    def test_no_text_makes_the_scan_list_tab_wider(self):
+        dialog, page = self.scan_tab()
+        width = dialog.minimumSizeHint().width()
+        page.lines.table.item(0, 0).setText("a very long name of a line " * 9)
+        page.lines.table.item(0, 1).setText("{scan}" + "abc" * 90)
+        page.edit_file.setText("Co_scan12_" * 30 + ".tif")
+        self.assertEqual(dialog.minimumSizeHint().width(), width)
 
     def test_dialog_apply_cancel_and_restore_defaults(self):
         dialog = PreferencesDialog(Preferences())

@@ -57,7 +57,7 @@ Application preferences
 -----------------------
 
 Open **Edit > Preferences...** (the application Preferences menu on macOS).
-The pane groups persistent defaults into five tabs:
+The pane groups persistent defaults into six tabs:
 
 * **Display:** colormap, contrast range, automatic contrast updates, histogram
   visibility and aspect ratio. These affect newly opened image windows.
@@ -68,9 +68,10 @@ The pane groups persistent defaults into five tabs:
 * **Workspace:** show the Operations Panel on startup, restore saved
   experiment windows when opening a project, the tabs of the Operations
   window (STXM and the 1D and 4D data processing panels are out unless
-  chosen; a tab left out opens on its own from **Window > Panels**), how often
-  :doc:`the scan list <scan_list>` looks for new scans, and check for updates
-  when athina starts (:doc:`standalone_app`).
+  chosen; a tab left out opens on its own from **Window > Panels**), and check
+  for updates when athina starts (:doc:`standalone_app`).
+* **Scan List:** how often :doc:`the scan list <scan_list>` looks for new scans,
+  and what the files of your scans are called (:ref:`scan-names`).
 * **Saving:** autosave (:doc:`basics/saving`).
 
 **Apply** saves changes without closing the pane. **Restore Defaults** resets
