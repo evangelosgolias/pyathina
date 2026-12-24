@@ -179,6 +179,8 @@ Also changed
   (Nothing happened.)
 * ``Undo()`` in the console names the new dataset that it takes back. (It said "changes".)
 * **Load ID…** did not find files whose name ends with the ID, such as ``scan-0123.h5``.
+* **The curves of a graph keep their look** when an experiment is opened again: colors,
+  line styles, and those hidden in the legend. (A color given to the first curve was lost.)
 
 1.62.0 — 23 December 2026
 -------------------------

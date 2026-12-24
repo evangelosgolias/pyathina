@@ -73,6 +73,31 @@ class SavedProfilesMixin:
         if context is not None:
             self.show_saved_profiles_overview(context[0].item_id)
 
+    @staticmethod
+    def _curve_styles_state(window) -> dict:
+        """How a graph draws its curves, by Style and the legend: {"styles":
+        {item_id: {"style": ..., "visible": ...}}}."""
+        styles = {}
+        for target in window._profile_graph_style_targets():
+            if target["id"] == "main":
+                styles[str(window.item_id)] = {"style": target["style"]}
+            elif target["id"].startswith("dropped:"):  # (Compare's curve is not kept)
+                entry = window._dropped_profiles[int(target["id"].partition(":")[2])]
+                shown = {"style": target["style"], "visible": bool(entry.get("visible", True))}
+                styles.setdefault(str(entry["item_id"]), shown)
+        return {"styles": styles}
+
+    @staticmethod
+    def _restore_curve_styles(window, styles) -> None:
+        for index, item_id in enumerate([window.item_id, *(entry["item_id"] for entry in window._dropped_profiles)]):
+            shown = styles.get(str(item_id)) if isinstance(styles, dict) else None
+            if not isinstance(shown, dict) or index and str(item_id) == str(window.item_id):
+                continue
+            if isinstance(shown.get("style"), dict):
+                window.set_profile_curve_style_state(f"dropped:{index - 1}" if index else "main", shown["style"])
+            if index and shown.get("visible") is False:
+                window._set_dropped_profile_visible(index - 1, False)
+
     def _restore_saved_profile_layouts(self, layout: dict) -> None:
         states = layout.get("profile_windows", {})
         if isinstance(states, dict):
@@ -112,6 +137,7 @@ class SavedProfilesMixin:
                 ]
                 if dropped:
                     self._add_dropped_profiles(window, dropped)
+                self._restore_curve_styles(window, state.get("styles"))
                 self._restore_plot_range(window.plot_widget, state)
         overviews = layout.get("profile_overviews", {})
         if isinstance(overviews, dict):

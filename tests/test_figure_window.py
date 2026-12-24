@@ -1291,6 +1291,29 @@ class ChangedDataTests(FigureTestCase):
 
 
 class KeptTests(FigureTestCase):
+    def test_what_a_graph_looked_like_stays_after_open(self) -> None:
+        """Its first curve was black again, and a second later that of the page, too."""
+        graph = self.graph("C+", "C-", "C0", place=(600, 0))
+        graph._profile_graph_set_target_color("main", "#aa0000")
+        graph._profile_graph_set_target_color("dropped:0", "#00aa00")
+        graph._set_dropped_profile_visible(1, False)
+        graph.plot_widget.getPlotItem().setLogMode(y=True)  # no graph keeps this, but the page does
+        QTest.qWait(50)
+        figure = self.figure()
+        figure.settle()
+        record = figure.page.record()
+        styles = [target["style"] for target in graph._profile_graph_style_targets()]
+        self.save_and_open()
+        [again] = self.window.figure_windows.values()
+        window = again.followed(again.page.panels()[0].key)
+        self.assertEqual([target["style"] for target in window._profile_graph_style_targets()], styles)
+        self.assertEqual([entry.get("visible", True) for entry in window._dropped_profiles], [True, False])
+        self.assertTrue(self._wait_until(lambda: not again._resting and not self.window._windows_settle_timer.isActive()))
+        self.assertEqual(again.page.record(), record)
+        self.assertFalse(self.window._experiment_has_unsaved_changes())
+        window._profile_graph_set_target_color("main", "#0000aa")
+        self.assertTrue(self._wait_until(lambda: "#0000aa" in str(again.page.record())))
+
     def test_a_figure_comes_back_with_the_experiment(self) -> None:
         image = self.image("a", self.rng.random((3, 20, 20)))
         image.set_frame(1)

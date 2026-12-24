@@ -163,9 +163,9 @@ def same_look(one: dict, other: dict) -> bool:
     return _alike(one, other, slack if ranges == "area" else 0.0)
 
 
-def _same_but_for_the_view(one: dict, other: dict) -> bool:
+def _same_but_for_the_view(one: dict, other: dict, ranges: tuple[str, ...] = ("area",)) -> bool:
     """What the user changes, not what a window that opens does by itself."""
-    return _alike(*({key: value for key, value in look.items() if key != "area"} for look in (one, other)))
+    return _alike(*({key: value for key, value in look.items() if key not in ranges} for look in (one, other)))
 
 
 def _flat(value) -> list:
@@ -777,6 +777,7 @@ class FigureWindow(QMainWindow):
         self._windows: dict[str, QWidget] = {}  # each panel's, also while it is not followed
         self._live: dict[str, QWidget] = {}  # the live graph that a panel's profile was saved from
         self._resting: dict[str, float] = {}  # until then a window's changes are its opening
+        self._opened: dict[str, dict] = {}  # the look with which it opened
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._step: dict | None = None  # the page before a drag
@@ -1116,6 +1117,7 @@ class FigureWindow(QMainWindow):
         panel.window = self.context.window_key(window)
         if settling:
             self._resting[panel.key] = monotonic() + SETTLE_S
+            self._opened[panel.key] = look
 
     def look_again(self, *, at_once: bool = False) -> None:
         """Take the new look of the windows, once it has come to rest, and the
@@ -1148,8 +1150,14 @@ class FigureWindow(QMainWindow):
                 renewed[panel.key] = look
             elif self._resting.get(panel.key, 0.0) > monotonic() and not at_once:
                 self._seen[panel.key] = look
-            elif self._resting.pop(panel.key, None) is not None and not _same_but_for_the_view(panel.look, look):
-                taken[panel.key] = look
+            elif self._resting.pop(panel.key, None) is not None:
+                # What the window lost since the experiment was saved, such as log axes, the
+                # page has still. Only what changed after Open is a change (a graph without
+                # them finds another range by itself).
+                opened = _same_but_for_the_view(self._opened[panel.key], look, ("area", "view_range"))
+                if not (opened or _same_but_for_the_view(panel.look, look)):
+                    taken[panel.key] = look
+                self._seen[panel.key] = look
             elif not same_look(seen, look):
                 before = self._new_look.get(panel.key)
                 if at_once or (before is not None and same_look(before, look)):
