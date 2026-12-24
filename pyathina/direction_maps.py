@@ -1,0 +1,383 @@
+"""Maps of a direction, as that of the magnetization: how a dataset says that
+it is one, and where its directions lie on its image.
+
+A map of an axis (XMLD) cannot tell θ from θ + 180°. A map of a direction can:
+its values go once round in 360°, stored from -180 to 180. Shown or averaged
+as axes, opposite domains would be one and the same, so such a map carries a
+mark in its metadata (:func:`mark_direction_map`), as the map of an XMLD fit
+carries its quantity.
+
+The mark says where the value 0 points on the image: to the right on an image
+that lies as in the lab, along -FoVRot on one that was only flipped. What was
+done to the image since is in its history, and is followed step by step from
+there (:func:`directions_on_image`), as for the XMLD maps
+(:mod:`pyathina.image_frame`): "The light's arrow is glued to each image.
+Turn the image back, and its arrow turns with it", and so do the directions
+found with it. After a step that does not say what it moved, they are not
+known any more, and None says so.
+
+The map of the size that belongs to the directions has a mark too
+(:func:`mark_size_map`): the arrows count each pixel by it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import math
+from numbers import Integral, Real
+import re
+
+import numpy as np
+
+from pyathina import complex_data
+from pyathina.console_lines import calculates_nothing, command_of, operation_key, step_moves_nothing, told_by_its_command
+from pyathina.experiment import DRAWING_METADATA_KEY
+from pyathina.image_frame import NEGLIGIBLE_TURN, Frame, Image, _after, _own_chunks, _records, _runs_backwards, folded_turn
+from pyathina.image_operations import ANGLE_UNITS, RADIAN_UNITS, is_angle_map
+from pyathina.models import ImageStack
+
+DIRECTION_MAP_KEY = "pyathina_direction_map"
+DIRECTION, SIZE = "direction", "size"
+WHOLE_TURN = 360
+LAB, FIRST_IMAGE = "lab", "first image"
+# Where the values of a map can start: it goes on for one turn from there.
+_STARTS = (-180.0, 0.0, -90.0, 90.0, -270.0, -360.0)
+# Steps after which every value is still an angle: they move, cut
+# out, merge or smooth pixels (means of angles are circular). After any other
+# (a threshold, a formula in the console) the values can be anything.
+_KEEP_ANGLES = frozenset({
+    "rotate_image", "rotate_image_from_metadata", "rotate_axes", "flip_stack", "set_dataset_scaling",
+    "image_binning", "image_resampling", "partition_region", "partition_wave", "partition_layer",
+    "equal_lateral_dimensions", "save_layer", "extract_images", "extract_image_to_folder", "remove_images",
+    "extract_chunks", "split_chunks", "remove_chunks", "arrow_map_blocks",
+    "apply_image_filter", "average_stack", "average_delete_stack", "mean_of_chunks", "swap_z_and_t", "slice",
+    "drift_correction", "apply_saved_drift_corrections", "global_reference_drift", "linear_drift_correction",
+    "manual_drift_image", "manual_cascade_drift", "manual_click_drift", "edit_data",
+})
+# Steps that put images of other datasets beside them, or in their place: with
+# values of another unit the dataset has none afterwards. So has the result of
+# a calculation, but for a mask (where(w2 > 0.1, w1, nan)), which keeps w1's.
+_JOIN_ANGLES = frozenset({
+    "append_images", "insert_images", "combine_stacks", "unpack_to_source",
+    "image_calculation", "interactive_image_calculation",
+})
+# athina's own commands of the console that take pixels of a map of angles as
+# they are, or their circular means, and turn nothing.
+_CONSOLE_KEEPS = re.compile(
+    r"\s*\w+\s*=\s*(?:applydrift|average|bin|crop|drift|duplicate|removelayers|resample|reverse|selectlayers|shift)"
+    r"\([^()]*\)\s*;?\s*",
+    re.IGNORECASE,
+)
+
+
+# ---------------------------------------------------------------- the mark
+def mark_direction_map(
+    attrs: dict, period: int = WHOLE_TURN, *, zero: float | None, anticlockwise: bool = True,
+    of: str = LAB, map_id: str = "",
+) -> None:
+    """Say in the metadata ``attrs`` of a dataset that its values are
+    directions, in degrees (or radians, when its units say so).
+
+    ``zero``: the direction on the image, in degrees anticlockwise from the
+    right as seen, in which the value 0 points: 0 on an image turned to the
+    lab, -FoVRot on one that was only flipped, None when it is not known.
+    ``anticlockwise``: False on an image that shows the sample mirrored.
+    ``of``: what the values count from, the right of the "lab", or that of the
+    "first image" where no FoVRot is known. ``map_id``: any text that the maps
+    of one calculation share, to find each other. Later steps are read from the
+    history, so the mark is made when the pixels are made; whether the record of
+    the calculation is written before or after it does not matter."""
+    if int(period) != WHOLE_TURN:
+        raise ValueError("A map of a direction has a period of 360°.")
+    if str(attrs.setdefault("units", "deg") or "").strip().casefold() not in ANGLE_UNITS:
+        raise ValueError(f"A map of a direction is in degrees or radians, not in {attrs['units'] or 'no unit'}.")
+    _mark(attrs, DIRECTION, zero, anticlockwise, of, map_id)
+
+
+def mark_size_map(
+    attrs: dict, *, zero: float | None, anticlockwise: bool = True, of: str = LAB, map_id: str,
+) -> None:
+    """Say that a dataset is the size that belongs to the directions of the
+    same ``map_id``: its arrows take it as their weight. The others are those of
+    :func:`mark_direction_map`, by which the two are known to lie alike."""
+    _mark(attrs, SIZE, zero, anticlockwise, of, map_id)
+
+
+def _mark(attrs: dict, holds: str, zero: float | None, anticlockwise: bool, of: str, map_id: str) -> None:
+    if zero is not None and not math.isfinite(float(zero)):
+        raise ValueError("The direction of 0° on the image must be a number.")
+    if of not in (LAB, FIRST_IMAGE):
+        raise ValueError(f"Directions count from the '{LAB}' or the '{FIRST_IMAGE}'.")
+    attrs[DIRECTION_MAP_KEY] = {
+        "holds": holds,
+        "period": WHOLE_TURN,
+        "zero": None if zero is None else folded_turn(zero),
+        "anticlockwise": bool(anticlockwise),
+        "of": of,
+        "map_id": str(map_id),
+        "steps_before": len(_records(attrs)),
+    }
+
+
+def mark_of(stack: ImageStack, holds: str = DIRECTION) -> dict | None:
+    """The mark of ``stack`` when it ``holds`` directions (or their size)."""
+    mark = stack.data_array.attrs.get(DIRECTION_MAP_KEY)
+    if not isinstance(mark, Mapping) or mark.get("holds") != holds or mark.get("period") != WHOLE_TURN:
+        return None
+    return dict(mark)
+
+
+def is_direction_map(stack: ImageStack) -> bool:
+    """Whether the values of ``stack`` are directions, which go once round in
+    360°. A mask of such a map, say, has its mark but no unit of angles."""
+    return mark_of(stack) is not None and is_angle_map(stack) and not complex_data.is_complex(stack)
+
+
+# ----------------------------------------------------------- on the image
+def keeps_angles(entry: dict, stack: ImageStack) -> bool:
+    """Whether the values of ``stack`` are still angles after the step
+    ``entry`` of its history (an unsharp mask goes beyond the angles beside
+    a border)."""
+    if entry.get("operation") in _JOIN_ANGLES:
+        return is_angle_map(stack)
+    return entry.get("operation") in _KEEP_ANGLES and entry.get("method") != "unsharp"
+
+
+def _still_directions(record: Mapping, stack: ImageStack) -> bool:
+    """Whether the values are still directions after a step of the history.
+    More steps of the console than for an XMLD map: athina's own commands, and
+    lines that calculate nothing."""
+    if operation_key(record) != "console":
+        return keeps_angles(dict(record), stack) or operation_key(record) == "shift_layers"
+    return (
+        told_by_its_command(record) or calculates_nothing(record)
+        or bool(_CONSOLE_KEEPS.fullmatch(command_of(record))) and step_moves_nothing(record)
+    )
+
+
+def _followed(stack: ImageStack, mark: Mapping, chunk: int | None) -> Frame | None:
+    """How the image lies now against its directions as they count, by the
+    mark and the steps after it; None when a step does not say it."""
+    zero, before = mark.get("zero"), mark.get("steps_before")
+    records = _records(stack.data_array.attrs)
+    if not isinstance(zero, Real) or not isinstance(before, Integral) or len(records) < before:
+        return None
+    backwards = _runs_backwards(stack.x_coords), _runs_backwards(stack.y_coords)
+    frame = Frame("lab", not mark.get("anticlockwise", True), folded_turn(zero))
+    for record, (on_it, place) in list(zip(records, _own_chunks(records, chunk)))[before:]:
+        if mark.get("holds") == DIRECTION and not _still_directions(record, stack):
+            return None
+        if operation_key(record) == "console":
+            if told_by_its_command(record):
+                continue  # the step before it, the command's own, says all
+            # (Its own account of how the images lay counts from the camera's.)
+            round_now = record.get("reversed_axes") or ()
+            after = None if not step_moves_nothing(record) else frame.then(flip_x="x" in round_now, flip_y="y" in round_now)
+        else:
+            after = _after(Image(frame), record, backwards)
+        if not on_it:
+            if place is None and after != frame:
+                return None  # some of the chunks were turned, not known which
+            continue
+        if after is None:
+            return None
+        frame = after
+    return frame
+
+
+def directions_on_image(stack: ImageStack, holds: str = DIRECTION) -> tuple[bool, float] | None:
+    """(anticlockwise, offset): on the image of ``stack`` the value v points
+    along v + offset (degrees, anticlockwise from the right as seen), or along
+    offset - v when the image shows the sample mirrored. None when it is no
+    map of directions, or when a step after it was made does not say how it
+    moved the pixels. Of 4D data: of the chunk ``stack`` is, or of all."""
+    mark = mark_of(stack, holds)
+    if mark is None or (holds == DIRECTION and not is_direction_map(stack)):
+        return None
+    if stack.is_4d and stack.chunk_info is None:
+        chunks: Sequence[int | None] = range(stack.n_chunks)
+    else:
+        chunks = [None if stack.chunk_info is None else stack.chunk_info.index]
+    frames = [_followed(stack, mark, chunk) for chunk in chunks]
+    if frames[0] is None or not all(frame is not None and frame.agrees(frames[0]) for frame in frames):
+        return None
+    return not frames[0].flipped, frames[0].turn
+
+
+def same_directions(first: tuple[bool, float] | None, second: tuple[bool, float] | None) -> bool | None:
+    """Whether two answers of :func:`directions_on_image` are one; None when
+    one is not known."""
+    if first is None or second is None:
+        return None
+    return first[0] == second[0] and abs(folded_turn(first[1] - second[1])) < NEGLIGIBLE_TURN
+
+
+def joined_mark(stacks: Sequence[ImageStack]) -> dict | None:
+    """The mark of a dataset made of the images of ``stacks``: theirs, when all
+    hold directions (or all sizes), with the direction of 0° when it is the
+    same on all; None when one holds something else."""
+    if stacks and all(is_direction_map(stack) for stack in stacks):
+        holds = DIRECTION
+    elif stacks and all(mark_of(stack, SIZE) is not None for stack in stacks):
+        holds = SIZE
+    else:
+        return None
+    marks = [mark_of(stack, holds) for stack in stacks]
+    lying = [directions_on_image(stack, holds) for stack in stacks]
+    known = all(same_directions(lying[0], other) for other in lying)
+    counted = {mark.get("of") for mark in marks}
+    known = known and len(counted) == 1
+    anticlockwise, zero = lying[0] if known else (True, None)
+    ids = {mark.get("map_id", "") for mark in marks}
+    attrs: dict = {}
+    _mark(attrs, holds, zero, anticlockwise, counted.pop() if known else LAB, ids.pop() if len(ids) == 1 else "")
+    return attrs[DIRECTION_MAP_KEY]
+
+
+def take_joined_mark(attrs: dict, stacks: Sequence[ImageStack]) -> None:
+    """Give ``attrs``, the metadata of a dataset that the images of ``stacks``
+    went into, the mark they share, or none. Before the step is recorded."""
+    mark = joined_mark(stacks)
+    if mark is None:
+        attrs.pop(DIRECTION_MAP_KEY, None)
+    else:
+        attrs[DIRECTION_MAP_KEY] = {**mark, "steps_before": len(_records(attrs))}
+
+
+def without_place(attrs: Mapping) -> dict:
+    """``attrs`` for values that lie on no image any more, as a plane along a
+    line does: still directions, but none of them is seen there."""
+    mark = attrs.get(DIRECTION_MAP_KEY)
+    return {**attrs, **({DIRECTION_MAP_KEY: {**mark, "zero": None}} if isinstance(mark, Mapping) else {})}
+
+
+# ------------------------------------------------------------- one turn
+def whole_turn(stack: ImageStack) -> tuple[float, float] | None:
+    """The first and the last value of the turn that a map of directions goes
+    round in, in degrees: -180 and 180, or 0 and 360 for values stored so. None
+    for other data, and for values beyond one turn. Its colors go round with
+    it: with other levels, two directions a degree apart could be the first and
+    the last color of the map."""
+    if not is_direction_map(stack):
+        return None
+    key = (id(stack.data), stack.data.shape)
+    cached = getattr(stack, "_whole_turn", None)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    low, high = (float(reduce(np.asarray(stack.data), axis=None)) for reduce in (np.fmin.reduce, np.fmax.reduce))
+    if stack_in_radians(stack):
+        low, high = math.degrees(low), math.degrees(high)
+    if not (math.isfinite(low) and math.isfinite(high)):  # no pixel has a value, or one is infinite
+        low = high = 0.0
+    turn = None
+    if high - low <= WHOLE_TURN + 0.05:  # it starts anywhere: at the lowest value
+        first = float(math.floor(low)) if high - low <= WHOLE_TURN - 1.0 else low
+        turn = first, first + WHOLE_TURN
+    for first in _STARTS:
+        # (π in single precision is above π)
+        if first - 0.05 <= low and high <= first + WHOLE_TURN + 0.05:
+            turn = first, first + WHOLE_TURN
+            break
+    try:
+        stack._whole_turn = (key, turn)
+    except AttributeError:  # a stack that takes no notes
+        pass
+    return turn
+
+
+def stack_in_radians(stack: ImageStack) -> bool:
+    return str(stack.data_array.attrs.get("units", "") or "").strip().casefold() in RADIAN_UNITS
+
+
+def whole_turn_levels(stack: ImageStack) -> tuple[float, float] | None:
+    """:func:`whole_turn` in the unit of the values: the levels an image of
+    directions is shown with."""
+    turn = whole_turn(stack)
+    if turn is None or not stack_in_radians(stack):
+        return turn
+    return math.radians(turn[0]), math.radians(turn[1])
+
+
+def direction_colors(degrees) -> np.ndarray:
+    """RGB (uint8) of directions in the colors of the "cyclic" colormap from
+    -180° to 180°, in which a map of directions opens: 0° cyan, 90° green, 180°
+    red, -90° violet. White where there is none."""
+    degrees = np.asarray(degrees, dtype=np.float64)
+    known = np.isfinite(degrees)
+    hue = np.mod(180.0 - np.where(known, degrees, 0.0), 360.0) / 60.0
+    channels = [np.clip(np.abs(np.mod(hue + shift, 6.0) - 3.0) - 1.0, 0.0, 1.0) for shift in (0.0, 4.0, 2.0)]
+    rgb = np.where(known[..., np.newaxis], np.stack(channels, axis=-1), 1.0)
+    return np.rint(255.0 * rgb).astype(np.uint8)
+
+
+# -------------------------------------------------------- its color wheels
+def wheel_turn(record: dict) -> tuple[float, bool]:
+    """(rotation, mirrored) of a saved wheel: its ``"rotation"``, and for a
+    wheel of lab angles on the camera's image (athina 1.25 to 1.33) the
+    mirror and its FoVRot."""
+    rotation = float(record.get("rotation", 0.0))
+    if record.get("frame") == "camera":
+        return rotation + float(record.get("fov_rotation", 0.0)), True
+    return rotation, False
+
+
+def wheel_turn_fields(rotation: float, mirrored: bool) -> dict:
+    """What a saved wheel keeps of its turn: the inverse of wheel_turn."""
+    if mirrored:
+        return {"frame": "camera", "rotation": 0.0, "fov_rotation": float(rotation)}
+    return {"frame": "image", "rotation": float(rotation)}
+
+
+def wheels_along(
+    records: list[dict], before: tuple[bool, float] | None, after: tuple[bool, float] | None
+) -> list[dict]:
+    """The drawing ``records`` of a map of directions whose image was turned
+    or flipped: a wheel that showed its directions ``before``,
+    (anticlockwise, offset) as directions_on_image gives them,
+    shows those ``after``. The others stay as they are."""
+    if before is None or after is None or before == after:
+        return list(records)
+
+    def shows(record: dict) -> bool:
+        rotation, mirrored = wheel_turn(record)
+        return mirrored != before[0] and abs((rotation - before[1] + 180.0) % 360.0 - 180.0) < 0.0051
+
+    turn = wheel_turn_fields(round(after[1], 2) + 0.0, not after[0])
+    return [
+        {**{key: value for key, value in record.items() if key != "fov_rotation"}, **turn}
+        if record.get("kind") == "colorwheel" and shows(record) else record
+        for record in records
+    ]
+
+
+def wheels_follow(before: tuple[bool, float] | None, stack: ImageStack) -> None:
+    """The color wheels in the metadata of ``stack``, a map of directions, show
+    its directions when they showed those ``before`` its last step
+    (directions_on_image then). (rotate_stack turned them already; exchanging
+    the axes, or one that runs the other way since, did not.)"""
+    drawing = stack.data_array.attrs.get(DRAWING_METADATA_KEY)
+    if before is not None and isinstance(drawing, (list, tuple)):
+        stack.data_array.attrs[DRAWING_METADATA_KEY] = wheels_along(drawing, before, directions_on_image(stack))
+
+
+# ------------------------------------------------------------ in words
+def degrees_text(angle: float) -> str:
+    """"−13.21°": to a hundredth, without needless zeros."""
+    return f"{round(float(angle), 2) + 0.0:g}°".replace("-", "−")
+
+
+def place_note(stack: ImageStack) -> str:
+    """Where 0° points on the image of a map of directions, for the user, or
+    that it is not known; "" for other data."""
+    if not is_direction_map(stack):
+        return ""
+    directions = directions_on_image(stack)
+    if directions is None:
+        return "⚠ It is not known how this image lies: check a direction that you know."
+    anticlockwise, offset = directions
+    zero = f"0° {'of the lab ' if mark_of(stack).get('of') == LAB else ''}"
+    where = "to the right" if abs(offset) < NEGLIGIBLE_TURN else f"at {degrees_text(offset)}"
+    note = f"{zero}is {where} on this image" + ("." if anticlockwise else ", and it shows the sample mirrored.")
+    if mark_of(stack).get("of") != LAB:
+        note += " It counts from the first image: no FoVRot was known."
+    return note

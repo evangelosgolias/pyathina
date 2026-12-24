@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QGraphicsItem,
@@ -335,10 +335,13 @@ def screen_angle(angle_degrees, settings: ArrowMapSettings) -> np.ndarray:
     return sense * angle + float(settings.offset)
 
 
-def angle_colours(angle_degrees, period: int) -> tuple[np.ndarray, list[QColor]]:
+def angle_colours(angle_degrees, period: int, *, as_map: bool = False) -> tuple[np.ndarray, list[QColor]]:
     """Hue by angle over one period (0° red, then green and blue), in
-    COLOUR_BINS steps: (the bin of each angle, the colour of each bin)."""
-    hues = np.mod(np.asarray(angle_degrees, dtype=np.float64), float(period)) / float(period)
+    COLOUR_BINS steps: (the bin of each angle, the colour of each bin).
+    ``as_map``: the colors that a map of directions opens with, "cyclic" from
+    -180° to 180° (0° cyan, 90° green): one color code in a figure."""
+    angles = np.asarray(angle_degrees, dtype=np.float64)
+    hues = np.mod(180.0 - angles if as_map else angles, float(period)) / float(period)
     index = np.rint(hues * COLOUR_BINS).astype(np.int64) % COLOUR_BINS
     palette = [QColor.fromHsvF(bin_ / COLOUR_BINS, 0.9, 1.0) for bin_ in range(COLOUR_BINS)]
     return index, palette
@@ -351,10 +354,11 @@ def arrows_of(
     pixel: float,
     y_down: bool = True,
     x_right: bool = True,
+    as_map: bool = False,
 ) -> Arrows:
     """The arrows of a block field as ``settings`` draws them. ``y_down``:
     the view's y axis grows downward (athina's images), so up on the
-    screen is −y in data coordinates."""
+    screen is −y in data coordinates. ``as_map``: angle_colours."""
     shown = np.isfinite(blocks.angle) & np.isfinite(blocks.uniformity)
     if settings.hide:
         shown &= blocks.uniformity >= float(settings.threshold)
@@ -374,7 +378,7 @@ def arrows_of(
     ux = np.cos(drawn) * (1.0 if x_right else -1.0)
     uy = np.sin(drawn) * (-1.0 if y_down else 1.0)
     if settings.colour_mode == "angle":
-        colour_index, palette = angle_colours(angle, blocks.period)
+        colour_index, palette = angle_colours(angle, blocks.period, as_map=as_map)
     else:
         colour_index, palette = np.zeros(angle.size, dtype=np.int64), [QColor(settings.colour)]
     return Arrows(
@@ -588,30 +592,63 @@ class ArrowMapItem(pg.GraphicsObject):
         if not self._chunks and self._grid is None:
             return
         smooth = painter.testRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._grid is not None:  # under the arrows, 1 px, faint
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            painter.setPen(self._pen(QColor(255, 255, 255, 110), 1.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(self._grid)
         # Screen pixels per axis unit: heads smaller than SMOOTH_HEAD_PX are
         # filled without smoothing.
         scale = math.sqrt(abs(painter.worldTransform().determinant()))
-        smooth_heads = self._head * scale >= SMOOTH_HEAD_PX
+        self._paint_arrows(painter, self._chunks, self._grid, self._pen, self._head * scale >= SMOOTH_HEAD_PX)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, smooth)
+
+    def copied(self) -> ArrowMapItem:
+        """The same arrows for a figure page, which keeps them when this
+        window closes."""
+        copy = ArrowMapItem()
+        for name in ("_chunks", "arrow_count", "_outline", "_width", "_head", "_grid"):
+            setattr(copy, name, getattr(self, name))
+        return copy
+
+    def paint_on_figure(self, painter, place: QTransform, pixel: float, least_line: float) -> None:
+        """The arrows on a figure page. ``place`` takes the axes' units to the
+        page's, ``pixel`` is a pixel of the window there; no line is thinner
+        than ``least_line``, or than a third of a head where the heads are so
+        small that it would cover them."""
+        scale = math.sqrt(abs(place.determinant()))
+        least = min(least_line, 0.3 * self._head * scale)
+
+        def pen(colour: QColor, width: float) -> QPen:
+            wide = max(least, min(width, self._width) * pixel)
+            if width > self._width:  # the edge, beside the line on both sides
+                wide += max(least, (width - self._width) * pixel)
+            pen = QPen(colour, wide)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            return pen
+
+        chunks = [
+            (colour, place.map(shafts), place.map(heads), None if enlarged is None else place.map(enlarged))
+            for colour, shafts, heads, enlarged in self._chunks
+        ]
+        self._paint_arrows(painter, chunks, None if self._grid is None else place.map(self._grid), pen, True)
+
+    def _paint_arrows(self, painter, chunks, grid, pen_of, smooth_heads: bool) -> None:
+        if grid is not None:  # under the arrows, 1 px, faint
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            painter.setPen(pen_of(QColor(255, 255, 255, 110), 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(grid)
         if self._outline is not None:  # One colour: an edge first.
-            painter.setPen(self._pen(self._outline, self._width + 2.5))
+            painter.setPen(pen_of(self._outline, self._width + 2.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            for _colour, shafts, _heads, _enlarged in self._chunks:
+            for _colour, shafts, _heads, _enlarged in chunks:
                 painter.drawPath(shafts)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(self._outline))
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, smooth_heads)
-            for _colour, _shafts, _heads, enlarged in self._chunks:
+            for _colour, _shafts, _heads, enlarged in chunks:
                 if enlarged is not None:
                     painter.drawPath(enlarged)
-        for colour, shafts, heads, _enlarged in self._chunks:
+        for colour, shafts, heads, _enlarged in chunks:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setPen(self._pen(colour, self._width))
+            painter.setPen(pen_of(colour, self._width))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(shafts)
             painter.setBrush(QBrush(colour))
@@ -619,14 +656,13 @@ class ArrowMapItem(pg.GraphicsObject):
                 # Filled and edged with the line (the edge makes them stand
                 # out from the shaft); heads this large leave room for few
                 # arrows on the screen, so it costs little.
-                pen = self._pen(colour, self._width)
+                pen = pen_of(colour, self._width)
                 pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
                 painter.setPen(pen)
             else:
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
                 painter.setPen(Qt.PenStyle.NoPen)
             painter.drawPath(heads)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, smooth)
 
 
 def drawing_records(arrows: Arrows, settings: ArrowMapSettings) -> list[dict]:
@@ -811,7 +847,8 @@ class ArrowMapDialog(QDialog):
         self.cmb_weight = QComboBox()
         self.cmb_weight.setToolTip(
             "Pixels count in the mean by this map's value (e.g. the XMLD "
-            "amplitude): weak, noisy pixels count less"
+            "amplitude, or the size that belongs to a map of directions): "
+            "weak, noisy pixels count less"
         )
         form.addRow("Weight", self.cmb_weight)
 

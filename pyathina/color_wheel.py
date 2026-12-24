@@ -24,6 +24,8 @@ from collections.abc import Callable
 import numpy as np
 from PyQt6.QtGui import QImage
 
+from pyathina.direction_maps import wheel_turn  # noqa: F401 (the drawing's modules take it from here)
+
 WHEEL_RADIUS = 40.0  # screen pixels, a new wheel
 FRAMES = ("image", "camera")
 WHEEL_MARGIN = 14.0  # a new wheel, from the visible image's top-right corner
@@ -59,16 +61,6 @@ def value_directions(value: float, rotation: float = 0.0, mirrored: bool = False
     """The screen direction (degrees, anticlockwise from the right) of a
     value: the inverse of direction_values."""
     return float(rotation) + (-float(value) if mirrored else float(value))
-
-
-def wheel_turn(record: dict) -> tuple[float, bool]:
-    """(rotation, mirrored) of a saved wheel: its ``"rotation"``, and for a
-    wheel of lab angles on the camera's image (athina 1.25 to 1.33) the
-    mirror and its FoVRot."""
-    rotation = float(record.get("rotation", 0.0))
-    if record.get("frame") == "camera":
-        return rotation + float(record.get("fov_rotation", 0.0)), True
-    return rotation, False
 
 
 def check_wheel_range(first: float, last: float) -> None:

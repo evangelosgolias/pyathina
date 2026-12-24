@@ -50,6 +50,7 @@ from pyathina.analysis import (
     rectangular_roi_metadata,
 )
 from pyathina.color_wheel import lut_colors, wheel_values
+from pyathina.direction_maps import is_direction_map
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.export_dialogs import save_csv
 from pyathina.image_operations import DEGREE_UNITS, RADIAN_UNITS
@@ -166,14 +167,20 @@ def guess_angle_unit(values, units: str = "") -> str:
     return "degrees"
 
 
-def map_values(directions, lowest: float, highest: float, period: int = 180) -> np.ndarray:
+def map_values(
+    directions, lowest: float, highest: float, period: int = 180, *, axes: bool = True
+) -> np.ndarray:
     """The value that a map of angles from ``lowest`` to ``highest`` has for
     each direction (all in degrees): the direction itself, give or take whole
     turns, else its other end, 180° on, as on a map of axes (-90…90 has -30
     for 150°); counted with a ``period`` of 90°, also a quarter turn on. Of a
-    direction that the map does not have, the nearest value."""
+    direction that the map does not have, the nearest value. A map of
+    directions (``axes`` False) has no other end: 180° on is the opposite."""
     directions = np.asarray(directions, dtype=np.float64)
-    ends = (0.0, 180.0, 90.0, 270.0) if period == 90 else (0.0, 180.0)
+    if not axes and period == 360:
+        ends = (0.0,)
+    else:
+        ends = (0.0, 180.0, 90.0, 270.0) if period == 90 else (0.0, 180.0)
     values = np.stack([lowest + np.mod(directions + end - lowest, 360.0) for end in ends])
     values = np.concatenate([values, values - 360.0])
     beside = np.maximum(np.maximum(lowest - values, values - highest), 0.0)
@@ -189,12 +196,14 @@ def direction_colors(
     wheel_range: tuple[float, float] | None = None,
     value_range: tuple[float, float] | None = None,
     period: int = 180,
+    axes: bool = True,
 ) -> np.ndarray:
     """RGB (uint8) of directions (degrees, anticlockwise from the right) as
     the image shows them. A direction takes the color of the value it
     stands for: on the image's color wheel (``wheel_range``, in degrees),
     else in the map, whose values go from the lowest to the highest of
-    ``value_range`` (degrees; without it, those of the image's levels)."""
+    ``value_range`` (degrees; without it, those of the image's levels).
+    ``axes``: as for map_values."""
     directions = np.asarray(directions, dtype=np.float64)
     radians = str(unit).casefold().startswith("rad")
     if color_source is None:
@@ -206,7 +215,7 @@ def direction_colors(
         if value_range is None:
             value_range = color_source.getLevels()
             value_range = np.degrees(value_range) if radians else value_range
-        values = map_values(directions, *(float(value) for value in value_range), period)
+        values = map_values(directions, *(float(value) for value in value_range), period, axes=axes)
     if radians:
         values = np.radians(values)
     return lut_colors(color_source, values)
@@ -537,6 +546,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self._selected_items = selected_items
         self._save_profile = save_profile
         self._target = None
+        self._counts_directions = False  # the active image is a map of directions
         self._connections: list[tuple[Any, Callable]] = []
         self.histogram: AngleHistogram | None = None
         self._pixel_note = ""
@@ -727,7 +737,8 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         settings = app_settings()
         key = _SETTINGS_PREFIX
         settings.setValue(f"{key}/bin_width", float(self.spin_bin.value()))
-        settings.setValue(f"{key}/period", int(self.cmb_period.currentData()))
+        if not self._counts_directions:  # there it is the map's, not a choice for the next one
+            settings.setValue(f"{key}/period", int(self.cmb_period.currentData()))
         settings.setValue(f"{key}/radius", str(self.cmb_radius.currentData()))
         settings.setValue(f"{key}/area_true", bool(self.chk_area.isChecked()))
         settings.setValue(f"{key}/labels", str(self.cmb_labels.currentData()))
@@ -834,6 +845,22 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         unit = guess_angle_unit(window.viewer.current_image, units)
         with signals_blocked(self.cmb_unit):
             self.cmb_unit.setCurrentIndex(self.cmb_unit.findData(unit))
+
+    def _follow_directions(self) -> None:
+        """A map of directions is counted over 360°: with 180° opposite
+        directions were added up. The next map of axes gets the symmetry back
+        that was chosen for those."""
+        item = self._target_item()
+        directions = item is not None and item.stack is not None and is_direction_map(item.stack)
+        if directions == self._counts_directions:
+            return
+        self._counts_directions = directions
+        with signals_blocked(self.cmb_period):
+            if directions:
+                self._select(self.cmb_period, 360, int)
+            else:
+                self.cmb_period.setCurrentIndex(self.cmb_period.findData(180))
+                self._select(self.cmb_period, app_settings().value(f"{_SETTINGS_PREFIX}/period", 180), int)
 
     def _fill_only_where(self) -> None:
         """The maps that can pick pixels: same size as the image, one layer
@@ -959,12 +986,15 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             return direction_colors(
                 directions, viewer.hist, unit=self.unit, wheel_range=wheel,
                 value_range=(of.lowest, of.highest) if of.total else None, period=histogram.period,
+                axes=not self._counts_directions,
             )
 
         if first is histogram or wheel is not None:
             return colors(first)
         half = 0.5 * histogram.period
-        there = map_values(directions, first.lowest, first.highest, histogram.period) - directions
+        there = map_values(
+            directions, first.lowest, first.highest, histogram.period, axes=not self._counts_directions
+        ) - directions
         on_image = np.abs(np.mod(there + half, 2.0 * half) - half) <= 0.5 * histogram.bin_width + 1e-6
         return np.where(on_image[:, np.newaxis], colors(first), colors(histogram))
 
@@ -999,6 +1029,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         """Count the active image's pixels again and redraw."""
         self._timer.stop()
         self._show_error("")
+        self._follow_directions()
         labels = self._labels()
         window = self.target
         item = self._target_item()
@@ -1189,6 +1220,15 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             if left_out:
                 text += " 4D datasets are left out: extract their chunks first."
             QMessageBox.information(self, "Angle histogram series", text)
+            return
+        kinds = {is_direction_map(item.stack) for item in items}
+        if kinds != {self._counts_directions} and (len(kinds) > 1 or self.period != 360):
+            QMessageBox.information(
+                self,
+                "Angle histogram series",
+                "Maps of directions (360°) and maps of axes (180°) cannot be counted together. "
+                "Select maps of one kind, and click one of them.",
+            )
             return
         if len(items) > MAX_SERIES_ROSES:
             QMessageBox.information(
