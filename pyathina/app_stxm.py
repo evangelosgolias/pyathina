@@ -17,6 +17,7 @@ from pyathina.stxm import (
     STXM_METADATA_KEY,
     element_map_stack,
     i0_from_mask,
+    layers_of_few_counts,
     match_i0_spectrum,
     od_stack,
 )
@@ -111,6 +112,7 @@ class STXMMixin:
             else:
                 i0, i0_record = self._stxm_i0_from_dataset(item)
             without_value = [0]
+            few_counts = [0, 0]  # layers of few counts, layers
             # Each chunk's I₀ from the ROI, by chunk index (every chunk of
             # 4D data runs the shown one first).
             values_by_chunk: dict[int, list[float]] = {}
@@ -125,6 +127,8 @@ class STXMMixin:
                     values_by_chunk[info.index if info is not None else 0] = record["values"]
                 result, bad = od_stack(stack, reference, i0_record=record)
                 without_value[0] += bad
+                few_counts[0] += layers_of_few_counts(stack.data, reference)
+                few_counts[1] += stack.n_images
                 return result
 
             result = self._per_chunk(item, operation)
@@ -151,11 +155,18 @@ class STXMMixin:
             "optical_density",
             function_name="optical_density",
             i0_source=source,
+            **({"layers_with_many_values_below_25": few_counts[0]} if few_counts[0] else {}),
         )
         saved = self._save_derived_image(
             result, name=f"{item.name}_od", kind="optical density"
         )
         message = f"Saved the optical density of {item.name} as {saved.name}."
+        if few_counts[0]:
+            layers = f" on {few_counts[0]} of {few_counts[1]} layers" if few_counts[1] > 1 else ""
+            message += (
+                f" Photon counts below 25 make the mean OD too high (many pixels{layers}, "
+                "if the values are counts): bin the intensities first."
+            )
         if without_value[0]:
             message += (
                 f" {without_value[0]} pixel values where I or I₀ is not "

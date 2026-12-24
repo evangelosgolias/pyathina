@@ -1126,6 +1126,9 @@ class AppTests(MainWindowTestCase):
                     np.repeat(np.eye(3)[None], 4, axis=0),
                     ["translation"] * 4,
                 )
+                # The worker's second notice: the next chunk begins with it.
+                self.assertEqual(worker_class.call_count, step + 1)
+                self.window._cleanup_alignment_thread()
                 self.app.processEvents()
         self.assertEqual(worker_class.call_count, 3)
         full = self.item.full_stack
@@ -1147,6 +1150,7 @@ class AppTests(MainWindowTestCase):
                     np.asarray(worker_class.call_args.kwargs["stack"]), np.zeros((4, 2)),
                     np.repeat(np.eye(3)[None], 4, axis=0), models,
                 )
+                self.window._cleanup_alignment_thread()
                 self.app.processEvents()
         record = self.item.full_stack.data_array.attrs["pyathina_image_operations"][-1]
         self.assertEqual(record["unaligned_layers"], [[], [1, 2], [3]])

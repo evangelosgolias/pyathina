@@ -83,7 +83,7 @@ class MenuArrangementTests(MainWindowTestCase):
 
     # ------------------------------------------------------- right-click
     def test_the_menus_start_as_athina_comes(self) -> None:
-        self.assertEqual(self.rows(), (["File", "Edit", "Utilities", "Window", "Help"], SUBJECTS))
+        self.assertEqual(self.rows(), (["File", "Edit", "Macros", "Utilities", "Window", "Help"], SUBJECTS))
         bar = self.window.menuBar()
         self.assertEqual(bar.contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu)
         self.assertEqual(
@@ -109,10 +109,10 @@ class MenuArrangementTests(MainWindowTestCase):
 
         entry(self.context("Magnetism"), "Move to Top Row").trigger()
         self.assertEqual(
-            self.rows()[0], ["File", "Edit", "Utilities", "Magnetism", "Window", "Help"]
+            self.rows()[0], ["File", "Edit", "Macros", "Utilities", "Magnetism", "Window", "Help"]
         )
         # In the top row it offers the way back; the first can't go left.
-        menu = self.context("Utilities")
+        menu = self.context("Macros")
         self.assertIn("Move to Second Row", entries(menu))
         self.assertFalse(entry(menu, "Move Left").isEnabled())
         self.assertTrue(entry(menu, "Move Right").isEnabled())
@@ -128,7 +128,7 @@ class MenuArrangementTests(MainWindowTestCase):
         reset = entry(self.context("Data"), "Reset Menus")
         self.assertTrue(reset.isEnabled())
         reset.trigger()
-        self.assertEqual(self.rows(), (["File", "Edit", "Utilities", "Window", "Help"], SUBJECTS))
+        self.assertEqual(self.rows(), (["File", "Edit", "Macros", "Utilities", "Window", "Help"], SUBJECTS))
         self.assertEqual(self.saved(), self.window._menu_arrangement_default)
 
     def test_file_edit_window_and_help_stay_where_they_are(self) -> None:
@@ -164,7 +164,7 @@ class MenuArrangementTests(MainWindowTestCase):
         wide_top = self.rows()[0]
         self.assertEqual(
             wide_top,
-            ["File", "Edit", "Utilities", "Image", "Drift", "Magnetism", "View",
+            ["File", "Edit", "Macros", "Utilities", "Image", "Drift", "Magnetism", "View",
              "Profiles", "Analysis", "Window", "Help"],
         )
         self.window.resize(480, 820)
@@ -251,7 +251,7 @@ class MenuArrangementTests(MainWindowTestCase):
             self.assertEqual(other.menu_arrangement, self.window.menu_arrangement)
             self.assertEqual(
                 titles(other.menuBar()),
-                ["File", "Edit", "Magnetism", "Utilities", "Window", "Help"],
+                ["File", "Edit", "Magnetism", "Macros", "Utilities", "Window", "Help"],
             )
             self.assertNotIn("STXM", titles(other.subject_menu_bar))
         finally:
@@ -288,7 +288,7 @@ class MenuArrangementTests(MainWindowTestCase):
         # Image up beside Edit: left of Utilities' middle in the top row.
         edit = self.tile_centre(arranger.top_row, "Edit")
         self.drag(arranger, "Image", arranger.second_row, edit + QPoint(30, 0))
-        self.assertEqual(arranger.arrangement.top, ["Image", "Utilities"])
+        self.assertEqual(arranger.arrangement.top, ["Image", "Macros", "Utilities"])
         # STXM onto the shelf.
         shelf = arranger.shelf.tiles.mapToGlobal(QPoint(arranger.shelf.tiles.start_x() + 5, 10))
         self.drag(arranger, "STXM", arranger.second_row, shelf)
@@ -298,14 +298,14 @@ class MenuArrangementTests(MainWindowTestCase):
         self.drag(arranger, "Drift", arranger.second_row, data - QPoint(30, 0))
         self.assertEqual(arranger.arrangement.second[:2], ["Drift", "Data"])
         # The menus don't change until Done.
-        self.assertEqual(self.rows()[0], ["File", "Edit", "Utilities", "Window", "Help"])
+        self.assertEqual(self.rows()[0], ["File", "Edit", "Macros", "Utilities", "Window", "Help"])
 
         QTest.mouseClick(arranger.shelf.done_button, Qt.MouseButton.LeftButton)
         self.settle()
         self.assertIsNone(self.window.menu_arranger)
         self.assertEqual(
             self.rows(),
-            (["File", "Edit", "Image", "Utilities", "Window", "Help"],
+            (["File", "Edit", "Image", "Macros", "Utilities", "Window", "Help"],
              ["Drift", "Data", "View", "Profiles", "Magnetism", "Analysis"]),
         )
         self.assertEqual(self.saved().hidden, ["STXM"])
@@ -366,7 +366,7 @@ class MenuArrangementTests(MainWindowTestCase):
         arranger.escape.activated.emit()
         self.settle()
         self.assertIsNone(self.window.menu_arranger)
-        self.assertEqual(self.rows(), (["File", "Edit", "Utilities", "Window", "Help"], SUBJECTS))
+        self.assertEqual(self.rows(), (["File", "Edit", "Macros", "Utilities", "Window", "Help"], SUBJECTS))
 
     def test_no_right_click_menu_while_arranging(self) -> None:
         self.window.arrange_menus()

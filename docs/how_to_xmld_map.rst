@@ -301,8 +301,30 @@ changes with the light's angle, the fit follows the noise. Look at
 ``_xmld_amplitude`` before you trust a domain. The arrow map weights its arrows
 by it, and the angle histogram can leave weak pixels out (**Only where**).
 
+* **The amplitude is never negative, so noise alone gives one**: about
+  1.25 × noise × √(2 / number of angles) with angles over the whole 180°, and more with
+  angles over a part of it. A mean amplitude of that size is no XMLD. When
+  half of the pixels show no more than that, the status bar says so.
+* **Take the light's angles evenly over 180°.** With angles from 0° to 90° only, noise
+  prefers two directions, 45° and −45°, and the histogram shows two axes that are not in the
+  sample. The dialog says when the angles leave out so much.
+* **Bin the stack before the fit**, not the map after it (**Binning**): the angles of weak
+  pixels cannot be averaged back to the right one.
+
+**Light that changes from image to image looks like XMLD.** When the ring current falls
+during the series, or the flux differs a little between the images, all pixels rise and
+fall together, and the fit finds one direction for the whole image. A decay of 5 % over 12
+angles makes an amplitude of 1.8 %. The status bar says when all pixels share such a wave,
+and the History keeps it: it can also be the sample, when one kind of domain prevails.
+Remove it before the fit: fit (w1 − w2)/(w1 + w2), where a change that both images of a pair
+share cancels, or divide each layer by the mean of a
+region without magnetic signal, or by I0 (**Normalise by line**). Do not divide by the mean of
+the whole image. That takes away the sample's own mean XMLD as well.
+
 **Inspect XMLD Fit** shows the points and the wave of one pixel at a time: the
-quickest way to see whether an angle is real.
+quickest way to see whether an angle is real. It gives the errors of the parameters, from
+how far the points lie from the wave. An angle whose K1 is less than three times its error
+is called uncertain.
 
 Color wheel, arrows and histogram
 ---------------------------------

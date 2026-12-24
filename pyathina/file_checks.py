@@ -67,6 +67,27 @@ def is_foreign(path: str | Path) -> bool:
     return of_windows
 
 
+def without_quotes(text: str) -> str:
+    """A path as it was typed or pasted: the Explorer copies one in quotes."""
+    text = text.strip()
+    return text[1:-1] if len(text) > 2 and text[0] == text[-1] == '"' else text
+
+
+def _pure(path: str | Path) -> PureWindowsPath | PurePosixPath:
+    kind = PureWindowsPath if (os.name == "nt") != is_foreign(path) else PurePosixPath
+    return kind(path)
+
+
+def name_of(path: str | Path) -> str:
+    """The last part of a path, also of one from another kind of system."""
+    return _pure(path).name or str(path)
+
+
+def folder_name_of(path: str | Path) -> str:
+    """The name of the folder that a file lies in."""
+    return _pure(path).parent.name or str(_pure(path).parent)
+
+
 def path_note(path: str | Path) -> str:
     """A path as a result notes it: from the root, but a foreign one as it
     stands. (It got the folder athina was started from, or a drive, before

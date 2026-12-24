@@ -381,6 +381,7 @@ class VisibleHistogramImageItem(FiniteLevelsImageItem):
         super().__init__(*args, **kwargs)
         self._histogram_image: np.ndarray | None = None
         self._export_pixel_scale: int | None = None
+        self._export_painting = None  # see set_export_painting
         # The complex Colour view: each pixel's hue (RGB, 0…1), lit by the
         # image (the magnitude) between the levels; None draws as usual.
         self._hue_rgb: np.ndarray | None = None
@@ -461,7 +462,24 @@ class VisibleHistogramImageItem(FiniteLevelsImageItem):
         self._export_pixel_scale = None if scale is None else max(1, int(scale))
         self.update()
 
+    def set_export_painting(self, paint) -> None:
+        """For a figure: ``paint(painter, image, place, area)`` paints the
+        pixels (``image``, all of it at ``place``, of which ``area`` is in
+        sight); None: as usual."""
+        self._export_painting = paint
+        self.update()
+
     def paint(self, painter, *args) -> None:
+        if self._export_painting is not None and self.image is not None:
+            if self._renderRequired:
+                self.render()
+            if self._unrenderable or self.qimage is None:
+                return
+            view = self.getViewBox()
+            whole = self.boundingRect()
+            seen = whole if view is None else self.mapRectFromView(view.viewRect()).normalized()
+            self._export_painting(painter, self.qimage, whole, seen)
+            return
         scale = self._export_pixel_scale
         if scale is None or self.image is None or self.autoDownsample:
             super().paint(painter, *args)

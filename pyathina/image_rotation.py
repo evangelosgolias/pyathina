@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.direction_maps import whole_turn_levels
 from pyathina.image_operations import rotate_stack, rotated_shape, select_stack_layers
 from pyathina.models import ImageStack
 from pyathina.plain_text import plain_label
@@ -319,6 +320,8 @@ class ImageRotationWindow(QMainWindow):
         # Complex values: the preview shows their magnitude (the rotation
         # itself turns the real and imaginary parts).
         image = np.asarray(_preview_values(rotated.data[0]), dtype=np.float64)
+        if self._levels is None:
+            self._levels = whole_turn_levels(self.stack)  # of a map of directions
         if self._levels is None:
             source = np.asarray(
                 _preview_values(self.stack.data[self.current_layer]), dtype=np.float64

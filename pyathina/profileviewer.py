@@ -15,6 +15,7 @@ from pyathina import complex_data
 
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
+from pyathina.info_cursor import label_parts
 from pyathina.lineprofile import LineProfileWindow, scale_still_holds
 from pyathina.plain_text import html_text, plain_label
 from pyathina.profile_graph import ProfileGraphMixin
@@ -182,7 +183,8 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", str(x_label))
         self._refresh_scale_hint()
-        self.plot_widget.setLabel("left", str(y_label))
+        self._y_label = str(y_label)
+        self.plot_widget.setLabel("left", self._shown_y_label())
         self.plot_widget.setTitle(html_text(self._profile_name))
         show_grid(self.plot_widget)
         self.plot_widget.setMenuEnabled(True)
@@ -269,6 +271,16 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
             return None
         return complex_data.curve_part(self.curve_view)
 
+    def _shown_y_label(self) -> str:
+        """The title of the y axis. One part of complex values has its own:
+        a phase of 0 to 3 rad was "Signal (A)"."""
+        if self._complex is None or self.curve_view == "real_imaginary":
+            return self._y_label
+        part = self.shown_part()
+        text = part.text()
+        unit = "" if part.part == "phase" else label_parts(self._y_label)[1]
+        return text[:1].upper() + text[1:] + (f" ({unit})" if unit else "")
+
     def set_curve_view(self, view: str) -> None:
         """Show complex values as ``view`` (complex_data.CURVE_VIEWS)."""
         if view not in complex_data.CURVE_VIEWS:
@@ -282,6 +294,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         if self._complex is None:
             return
         self._y = self._view_values()
+        self.plot_widget.setLabel("left", self._shown_y_label())
         self.curve.setData(self._x, self._y)
         self._profile_graph_apply_target_style("main")
         self._draw_imaginary()
@@ -340,6 +353,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
             self._x_unit = str(x_unit)
             self._place_added_curves()
         self._y = self._take_values(y)
+        self.plot_widget.setLabel("left", self._shown_y_label())
         self._update_info()
         self._update_window_title()
         self.cmb_curve_view.setVisible(self._complex is not None)

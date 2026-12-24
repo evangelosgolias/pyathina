@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.direction_maps import SIZE, is_direction_map, mark_of
 from pyathina.experiment import ExperimentItem
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import displayed_picture
@@ -191,12 +192,15 @@ class DomainPolarDialog(QDialog):
                     self.cmb_radius.setCurrentIndex(second)
         elif self.cmb_radius.count() > 1:
             self.cmb_radius.setCurrentIndex(1)
+        if len(selected_ids or ()) == 1:
+            self._take_size_map(items, selected_ids[0])
         self.cmb_periodicity = QComboBox()
         for value in (360, 180, 90):
             self.cmb_periodicity.addItem(f"{value}°", value)
         self.cmb_periodicity.setCurrentIndex(
             self.cmb_periodicity.findData(180)
         )
+        self._directions = False  # the angle map is one of directions
         self.cmb_angle_unit = QComboBox()
         self.cmb_angle_unit.addItem("Degrees", "degrees")
         self.cmb_angle_unit.addItem("Radians", "radians")
@@ -263,11 +267,27 @@ class DomainPolarDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _take_size_map(self, items: list[ExperimentItem], angle_id: str) -> None:
+        """The radius of a map of directions selected alone: the size that
+        belongs to it."""
+        stacks = {str(item.item_id): item.stack for item in items if item.stack is not None}
+        mark = mark_of(stacks[angle_id]) if angle_id in stacks else None
+        for item_id, stack in stacks.items() if mark and mark.get("map_id") else ():
+            size = mark_of(stack, SIZE)
+            if size is not None and size.get("map_id") == mark["map_id"]:
+                self.cmb_radius.setCurrentIndex(self.cmb_radius.findData(item_id))
+                return
+
     def _angle_unit_from_dataset(self, *_args) -> None:
         from pyathina.angle_histogram import guess_angle_unit
 
         item = self._items.get(str(self.cmb_angle.currentData() or ""))
         stack = getattr(item, "stack", None)
+        directions = stack is not None and is_direction_map(stack)
+        if directions != self._directions:
+            # Each direction is one: over 180° opposite domains were one.
+            self._directions = directions
+            self.cmb_periodicity.setCurrentIndex(self.cmb_periodicity.findData(360 if directions else 180))
         if stack is None or np.iscomplexobj(stack.data):
             return  # complex data: refused when plotted
         unit = guess_angle_unit(

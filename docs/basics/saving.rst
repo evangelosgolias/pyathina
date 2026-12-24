@@ -2,7 +2,8 @@ Saving and autosave
 ===================
 
 An experiment is one ``.h5`` file with your data, profiles, metadata, notes,
-notebooks, Spaces, saved graphs (:ref:`saved-graphs`) and window layout.
+notebooks, figures (:ref:`figure-page`), Spaces, saved graphs
+(:ref:`saved-graphs`) and window layout.
 Nothing is kept until you save it.
 
 Saving

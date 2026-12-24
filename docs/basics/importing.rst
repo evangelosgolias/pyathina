@@ -1,7 +1,10 @@
 Importing data
 ==============
 
-Bring files from disk into your experiment.
+Bring files from disk into your experiment. While you measure,
+:doc:`the scan list <../scan_list>` (**File > Scan List…**) is the shorter way: it
+shows the scans in your data folder as they come, and imports one with a
+click.
 
 .. figure:: ../_static/manual/import.png
    :alt: The Import window with three files selected.
@@ -82,8 +85,9 @@ Good to know
   Folder**: they go to the Data Browser's current folder. The line at the
   bottom filters by name.
 * **Selected folders** contribute their DAT files.
-* **Load ID…** finds files named ``*-ID-*`` in the root folder and builds one
-  ``wID`` stack. For any other part of a name, use **Load files by name**
+* **Load ID…** finds files named ``*-ID-*`` or ``*-ID.*`` (such as
+  ``scan-0123.h5``) in the root folder and builds one ``wID`` stack. **File > Scan List…** lists the ScanIDs in a folder and all
+  folders in it (:doc:`../scan_list`). For any other part of a name, use **Load files by name**
   (Igor athina's "Filename pattern matching to stack"); the stack's
   metadata keeps the pattern and the folder searched.
 * **HDF5:** with an active :doc:`HDF5 import profile <hdf5_profiles>`,
@@ -123,4 +127,4 @@ your computer, its contents are not, and the first read downloads it.
 * **To have a folder ready at once**, choose **Always Keep on This Device**
   for it in Finder (Windows: **Always keep on this device** in Explorer).
 
-See also: :doc:`hdf5_profiles` · :doc:`data_browser` · :doc:`metadata`
+See also: :doc:`../scan_list` · :doc:`hdf5_profiles` · :doc:`data_browser` · :doc:`metadata`

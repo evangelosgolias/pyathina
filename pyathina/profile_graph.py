@@ -277,6 +277,8 @@ class ProfileGraphMixin(OwnTitle):
         self,
         target_id: str,
         style: ProfileCurveStyle,
+        *,
+        legend: bool = True,
     ) -> None:
         target_id = str(target_id)
         style = style.normalized(
@@ -294,7 +296,8 @@ class ProfileGraphMixin(OwnTitle):
         else:
             self._profile_curve_styles[target_id] = style
         self._profile_graph_apply_target_style(target_id)
-        self._refresh_profile_legend()
+        if legend:
+            self._refresh_profile_legend()
 
     def _profile_graph_set_target_color(
         self,
@@ -315,7 +318,9 @@ class ProfileGraphMixin(OwnTitle):
         state: dict | None,
         *,
         default_color: str | None = None,
+        legend: bool = True,
     ) -> None:
+        """``legend`` False: as in :meth:`add_dropped_profile`."""
         target_id = str(target_id)
         style = ProfileCurveStyle.from_dict(
             state,
@@ -325,7 +330,7 @@ class ProfileGraphMixin(OwnTitle):
                 else self._profile_graph_default_color_for_target(target_id)
             ),
         )
-        self._profile_graph_set_target_style(target_id, style)
+        self._profile_graph_set_target_style(target_id, style, legend=legend)
 
     def _profile_graph_style_targets(self) -> list[dict]:
         targets = [
@@ -697,13 +702,14 @@ class ProfileGraphMixin(OwnTitle):
         self._profile_graph_apply_target_style(f"dropped:{int(index)}")
         self._refresh_profile_legend()
 
-    def _set_dropped_profile_visible(self, index: int, visible: bool) -> None:
+    def _set_dropped_profile_visible(self, index: int, visible: bool, *, legend: bool = True) -> None:
         if not 0 <= int(index) < len(self._dropped_profiles):
             return
         entry = self._dropped_profiles[int(index)]
         entry["visible"] = bool(visible)
         entry["curve"].setVisible(bool(visible))
-        self._refresh_profile_legend()
+        if legend:
+            self._refresh_profile_legend()
 
     def _rebuild_profile_curve_menu(self) -> None:
         self.curve_menu.clear()

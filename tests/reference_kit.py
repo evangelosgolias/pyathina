@@ -9,7 +9,8 @@ calculations, and ``reference_data/igor_kit.h5`` the frozen results:
 * ``inputs/``: the data both programs started from (athina's order);
 * ``athina/``: athina's results, frozen on 21 December 2026 (1.42.8; equal
   bit for bit to those of 7 December but the XMLD angle, whose meaning
-  changed in 1.34: K2 = pi/4 - phi);
+  changed in 1.34: K2 = pi/4 - phi). The stacks aligned by correlation are
+  those of 1.63.0, which finds the true shifts to 0.03 px (0.14 px before);
 * ``igor/``: Igor athina's results where they agreed with athina (Igor 9.05,
   Igor athina 4685099), in athina's order;
 * the attribute ``rules``: how each result is compared (cases.json).

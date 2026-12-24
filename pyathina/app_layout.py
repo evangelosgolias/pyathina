@@ -90,6 +90,7 @@ class WindowLayoutMixin:
             "profile_windows": profile_windows,
             "profile_overviews": overview_windows,
             "live_profiles": self._live_profile_layout_state(),
+            "figures": self._figure_layout_state(),
             "processing_visible": self.processing_window.isVisible(),
             "one_d_operations_visible": (
                 self.one_d_operations_window.isVisible()
@@ -201,6 +202,7 @@ class WindowLayoutMixin:
                         window,
                         state.get("geometry"),
                     )
+        self._restore_figure_layouts(layout.get("figures"))
         active_id = str(layout.get("active_item_id", ""))
         if active_id in self.stack_display_windows:
             self._set_active_window(active_id)

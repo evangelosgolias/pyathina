@@ -18,6 +18,7 @@ use_isolated_settings()
 
 import h5py
 import numpy as np
+import tifffile
 import xarray as xr
 from PyQt6.QtCore import QItemSelectionModel, QMimeData, QModelIndex, QPointF, Qt, QTimer
 from PyQt6.QtGui import QDropEvent
@@ -65,6 +66,17 @@ class ImportWindowTests(MainWindowTestCase):
             if "root" in button.text().casefold()
         ]
         self.assertEqual(root_buttons, ["Set root"])
+
+    def test_load_id_finds_the_id_at_the_end_of_a_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for number, name in enumerate(("a-0123-1.tif", "b-0123.tif", "c-01234.tif", "d-0123x.tif", "e_0123.tif")):
+                tifffile.imwrite(Path(directory) / name, np.full((6, 7), number, dtype=np.float32))
+            self.window.workspace.set_root_path(Path(directory))
+            with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0123", True)):
+                self.window.load_id_stack_from_root()
+            self.assertTrue(self._wait_until(lambda: "w0123" in [item.name for item in self.window.experiment.items()]))
+        (item,) = [item for item in self.window.experiment.items() if item.name == "w0123"]
+        np.testing.assert_array_equal(item.stack.data[:, 0, 0], [0, 1])
 
     def test_import_browse_uses_selected_file_without_file_dialog(self) -> None:
         workspace = self.window.workspace

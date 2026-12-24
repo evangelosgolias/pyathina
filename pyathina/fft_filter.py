@@ -435,6 +435,7 @@ class FFTFilterWindow(QMainWindow):
                 pen=pen,
                 hoverPen=hover_pen,
                 movable=True,
+                rotatable=False,
             )
             # Masks are axis-aligned: keep resizing, drop rotation.
             for handle in list(item.getHandles()):

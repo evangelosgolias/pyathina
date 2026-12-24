@@ -14,6 +14,7 @@ Experiments and files:
 - app_unsaved_changes: whether anything is unsaved, and asking before it is lost
 - app_layout: the windows an experiment is saved with
 - app_loading: loading data files, files dropped, downloads from a cloud drive
+- app_scans: the scan list (File > Scan List…), importing a scan as a stack
 - app_export: File > Export
 - app_updates: new versions of athina
 
@@ -22,6 +23,8 @@ Datasets and folders:
 - app_data_browser: making, renaming, moving, duplicating and removing them
 - app_browser_window: closing the Data Browser and opening it again (⌘B)
 - app_notes: metadata, notes and notebooks
+- app_user_data: UserData, the folder for what the user writes
+- app_scan_notes: the experiment's copy of the notes on scans
 - app_data_editor: Edit data
 - app_scaling: Set Dataset Scaling, and what follows an image to new axes
 - app_lateral_size: Set Equal Lateral Dimensions
@@ -49,6 +52,7 @@ Image windows:
 - app_measurement: Measure, and cursor A
 - app_drawing: the drawing tools
 - app_saved_graphs: Save Graph and Saved Graphs
+- app_figures: New Figure and Figures, the pages for a paper
 
 Profiles and spectra:
 
@@ -64,6 +68,7 @@ Magnetism and STXM:
 
 - app_xmcd: XMC(L)D, calculations with two images, domains
 - app_xmld: XMLD fitting
+- app_magnetization: the magnetization map of XMCD images at several azimuths
 - app_arrow_map: the arrow map
 - app_sum_rules: the XMCD sum rules
 - app_stxm, app_stxm_fit: optical density, element map, reference fit
@@ -72,6 +77,7 @@ Windows, menus and commands:
 
 - app_subject_menus, app_window_menus, app_menu_arrangement: the menus
 - app_commands: Search Commands (⌘K) and the keyboard shortcuts
+- app_macros: the user's own functions, in the Macros menu
 - app_operations_windows: the windows of the operation panels
 - app_spaces: Spaces
 - app_edit_undo: Edit > Undo and Redo
@@ -88,7 +94,7 @@ import uuid
 import weakref
 
 import numpy as np
-from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from PyQt6 import sip
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox
@@ -118,6 +124,7 @@ from pyathina import complex_data, graph_dialogs, number_boxes, plain_text, qt_g
 from pyathina.app_arrow_map import ArrowMapMixin
 from pyathina.app_drawing import DrawingMixin
 from pyathina.app_edit_undo import EditUndoMixin
+from pyathina.app_magnetization import MagnetizationMixin
 from pyathina.app_peak_fit import PeakFitMixin
 from pyathina.app_sets import SetsMixin
 from pyathina.app_slice_viewer import SliceViewerMixin
@@ -178,6 +185,7 @@ from pyathina.qt_signals import signals_blocked
 from pyathina.app_spaces import SPACE_UTILITY_WINDOW_KEYS, SpacesMixin
 from pyathina.app_alignment import AlignmentMixin
 from pyathina.app_profiles import LiveProfilesMixin
+from pyathina.app_figures import FiguresMixin
 from pyathina.app_saved_graphs import SavedGraphsMixin
 from pyathina.app_saved_profiles import SavedProfilesMixin
 from pyathina.app_commands import CommandsMixin
@@ -186,10 +194,14 @@ from pyathina.app_operations_windows import OperationsWindowsMixin
 from pyathina.app_unsaved_changes import UnsavedChangesMixin
 from pyathina.app_experiment_files import RECENT_EXPERIMENTS_SETTINGS_KEY, ExperimentFilesMixin
 from pyathina.app_loading import LoadingMixin
+from pyathina.app_macros import MacrosMixin
+from pyathina.app_scans import ScansMixin
 from pyathina.app_export import ExportMixin
 from pyathina.app_browser_window import BrowserWindowMixin
 from pyathina.app_data_browser import DataBrowserMixin
 from pyathina.app_notes import NotesMixin
+from pyathina.app_scan_notes import ScanNotesMixin
+from pyathina.app_user_data import UserDataMixin
 from pyathina.app_scaling import ScalingMixin
 from pyathina.app_backups import BackupsMixin
 from pyathina.app_processing import ProcessingMixin
@@ -234,20 +246,25 @@ class MainWindow(
     BrowserWindowMixin,
     EditUndoMixin,
     XMLDFitMixin,
+    MagnetizationMixin,
     SpacesMixin,
     AlignmentMixin,
     LiveProfilesMixin,
     SavedProfilesMixin,
     SavedGraphsMixin,
+    FiguresMixin,
     CommandsMixin,
     WindowLayoutMixin,
     OperationsWindowsMixin,
     UnsavedChangesMixin,
     ExperimentFilesMixin,
     LoadingMixin,
+    ScansMixin,
     ExportMixin,
     DataBrowserMixin,
     NotesMixin,
+    UserDataMixin,
+    ScanNotesMixin,
     ScalingMixin,
     BackupsMixin,
     ProcessingMixin,
@@ -264,12 +281,17 @@ class MainWindow(
     STXMMixin,
     DataEditorMixin,
     ConsolesMixin,
+    MacrosMixin,
     XPSProfilesMixin,
     ProfileCurvesMixin,
     ProfileResultsMixin,
     QMainWindow,
 ):
     """Compact experiment controller for independent image windows."""
+
+    # The list of the experiment's figures is another one: one was made,
+    # renamed or deleted.
+    figures_changed = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -295,10 +317,15 @@ class MainWindow(
         self._init_live_profiles()
         self._init_alignment()
         self._init_xmld_fit()
+        self._init_magnetization()
         self._init_arrow_map()
         self._init_slice_viewers()
         self._init_view_state()
         self._init_commands()
+        self._init_macros()
+        self._init_figures()
+        self._init_scans()
+        self._init_scan_notes()
         self._init_tasks()
         self._create_panels()
         self._init_spaces()
@@ -311,12 +338,13 @@ class MainWindow(
         self._connect_spaces_panel()
         self._connect_workspace()
         # Menu bar order: File, Edit, the subject menus (app_subject_menus),
-        # Utilities, Window, Help. Where the menu bar is part of the window
+        # Macros, Utilities, Window, Help. Where the menu bar is part of the window
         # (Windows, Linux) the subject menus have a row of their own below it.
         self._create_file_menu()
         self._create_edit_menu()
         # Data, Image, Drift, View, Profiles, Magnetism, STXM, Analysis.
         self._create_subject_menus()
+        self._create_macros_menu()
         self._create_utilities_menu()
         self._build_command_registry()
         self._install_command_shortcuts()
@@ -398,6 +426,12 @@ class MainWindow(
             lambda item: self.show_data_editor(item.item_id)
         )
         self.script_session.edit_requested = self._script_change_bridge.edit.emit
+        self.script_session.long_work = self._console_long_work
+        self.script_session.files_needed = self._console_files_needed
+        self.script_session.import_profile = self._active_hdf5_import_profile
+        self.script_session.interpolation_order = (
+            lambda: Preferences.load(self.settings).interpolation_order
+        )
         self.script_session.file_saved = self._note_experiment_version
         # Igor's ModifyImage imCmplxMode and ModifyGraph cmplxMode (the Igor
         # console runs in this thread).
@@ -618,6 +652,9 @@ class MainWindow(
         )
         self.action_cleanup_experiment.triggered.connect(self.cleanup_experiment)
         file_menu.addSeparator()
+        # While they are being measured: the scans of a data folder, with notes.
+        self.action_scan_list = file_menu.addAction("Scan List…")
+        self.action_scan_list.triggered.connect(self.show_scan_list)
         # Import, beside Export: every way of bringing data in, in one place
         # (pyathina.file_formats says what each kind of file gives).
         self.import_menu = file_menu.addMenu("Import")
@@ -796,6 +833,8 @@ class MainWindow(
             self._set_zprofile_statistic(preferences.zprofile_statistic)
         if preferences.line_profile_width != previous.line_profile_width:
             self._set_new_profile_width(preferences.line_profile_width)
+        if self.scan_window is not None:
+            self.scan_window.set_look_seconds(preferences.scan_look_seconds)
         self.autosave.configure(
             preferences.autosave_enabled, preferences.autosave_minutes
         )
@@ -866,6 +905,7 @@ class MainWindow(
         self.workspace.import_experiment_nodes_requested.connect(
             self.import_experiment_nodes
         )
+        self._init_user_data()
         self.workspace.display_requested.connect(self.display_experiment_item)
         self.workspace.remove_items_requested.connect(
             self.remove_experiment_items
@@ -1213,6 +1253,7 @@ class MainWindow(
             self.calculate_random_sample_xmcd
         )
         self.processing.xmld_fit_requested.connect(self.fit_selected_xmld_map)
+        self.processing.magnetization_map_requested.connect(self.open_magnetization_map)
         self.processing.xmld_inspect_requested.connect(
             self.inspect_saved_xmld_fit
         )
@@ -1305,6 +1346,7 @@ class MainWindow(
                 return True
         elif kind == QEvent.Type.WindowActivate:
             self._maybe_set_1d_operations_target(watched)
+            self._note_window_used(watched)
             if isinstance(watched, (SavedProfileWindow, StackDisplayWindow)):
                 self._profile_in_front = weakref.ref(watched) if isinstance(watched, SavedProfileWindow) else None
                 self._select_image_in_front()
@@ -1489,6 +1531,7 @@ class MainWindow(
         changed = {str(item_id) for item_id in item_ids}
         self._refresh_arrow_maps(changed)
         self._refresh_slice_viewers(changed)
+        self._magnetization_sources_changed(changed)
         self._replot_live_profiles(changed)
         window = self.rgb_composite_window
         if (
@@ -2112,6 +2155,7 @@ class MainWindow(
         self._reference_fit_experiment_changed()
         self._arrow_map_experiment_changed()
         self._refresh_slice_viewers()
+        self._magnetization_sources_changed()
         self._refresh_profile_comparisons()
         composite = self.rgb_composite_window
         if composite is not None and composite.isVisible():
@@ -2119,6 +2163,7 @@ class MainWindow(
         self._follow_saved_profiles()
         self._check_kept_curves()
         self._schedule_spaces_orphan_update()  # one removed was hidden, perhaps
+        self._scans_experiment_changed()
         if self.python_console_window is not None:
             self.python_console_window.console.forget_removed()
             self.python_console_window.follow_folder()
@@ -2334,11 +2379,20 @@ class MainWindow(
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        # My Macros: what was typed in the last half second.
+        if self.macros_window is not None and not self.macros_window.settle():
+            event.ignore()
+            return
+        # The scan list: a note that is being typed, or is saved nowhere yet.
+        if self.scan_window is not None and not self.scan_window.settle(quitting=True):
+            event.ignore()
+            return
         # Unapplied Edit data changes first (they would be lost silently:
         # the editors are destroyed with this window).
         if not self._suppress_close_save_prompt and not self._settle_data_editors():
             event.ignore()
             return
+        self._settle_figures()  # and what is being typed in a figure
         if (
             not self._suppress_close_save_prompt
             and self._experiment_has_unsaved_changes()

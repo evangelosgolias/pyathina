@@ -49,13 +49,17 @@ class BandToolsMixin:
         settings = dialog.settings()
         method, axes = settings["method"], tuple(settings["axes"])
         title = METHODS[method][0]
+        remarks: list[str] = []
 
         def run(stack: ImageStack) -> ImageStack:
-            return sharpen_stack(
+            result = sharpen_stack(
                 stack, method, axes,
                 width=settings["width"], times=settings["times"],
-                factor=settings["factor"], negate=settings["negate"],
+                factor=settings["factor"], negate=settings["negate"], remarks=remarks,
             )
+            if remarks:
+                details["remark"] = remarks[0]  # in the history too
+            return result
 
         details = {
             "function_name": "sharpen_stack",
@@ -71,6 +75,7 @@ class BandToolsMixin:
             self._run_on_shown_part(
                 item, display, run, title=title, suffix=SUFFIX[method],
                 kind="derivative", record="second_derivative", details=details,
+                note=lambda: f" ({remarks[0].rstrip('.')})" if remarks else "",
             )
             return
         replaces = dialog.replaces()
@@ -82,18 +87,19 @@ class BandToolsMixin:
             return
         finally:
             QApplication.restoreOverrideCursor()
+        said = f" {remarks[0]}" if remarks else ""
         if replaces:
             if not self._ensure_processing_backup(item, display):
                 return
             self._record_image_operation(result, item, "second_derivative", **details)
             self._replace_active_processed_stack(item, display, result)
-            self.statusBar().showMessage(f"{title} of {item.name}; backup retained.")
+            self.statusBar().showMessage(f"{title} of {item.name}; backup retained.{said}")
             return
         self._record_image_operation(result, item, "second_derivative", **details)
         saved = self._save_derived_image(result, name=f"{item.name}_{SUFFIX[method]}", kind="derivative")
         self._mark_experiment_dirty("second_derivative")
         self.display_experiment_item(saved.item_id)
-        self.statusBar().showMessage(f"{title} of {item.name} saved as {saved.name}.")
+        self.statusBar().showMessage(f"{title} of {item.name} saved as {saved.name}.{said}")
 
     # ------------------------------------------------------- angles to k
     def _k_conversion_item(self):

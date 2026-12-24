@@ -1111,8 +1111,9 @@ class PeakFitMixin:
         maps = fm.fit_maps(model, x, sample, replace(options, binning=1, leave_out=0.0))
         elapsed = time.perf_counter() - start
         text = f"Tried {picks.size} pixels in {elapsed:.2f} s"
-        if maps.failed:
-            text += f" ({maps.failed} did not converge)"
+        said = maps.remarks(window.energy_unit())
+        if said:
+            text += f" ({', '.join(said)})"
         if maps.linear:
             text += f": all {spaced(kept.size)} are solved together, in seconds."
         else:
@@ -1199,9 +1200,8 @@ class PeakFitMixin:
                 f"Saved fit maps in {self.experiment.folder_path(folder.folder_id)} "
                 f"({kept} of {maps.kept.size} pixels fitted"
             )
-            if maps.failed:
-                message += f", {maps.failed} did not converge or had too few points"
-            self.statusBar().showMessage(message + ")")
+            said = maps.remarks(stack_then.axis_units("z").strip() or "eV")
+            self.statusBar().showMessage(", ".join([message, *said]) + ")")
 
         job = BackgroundCall(work, on_done=done, parent=self)
         self._background_calls.append(job)
@@ -1263,6 +1263,8 @@ class PeakFitMixin:
             "kept_pixels": int(np.count_nonzero(maps.kept)),
             "pixels": int(maps.kept.size),
             "failed_pixels": int(maps.failed),
+            **({"pixels_at_an_end": int(maps.at_end)} if maps.at_end else {}),
+            **({"pixels_with_unsure_background": int(maps.unsure_background)} if maps.unsure_background else {}),
             "energy_offset": float(offset),
         }
         for key, values in maps.maps.items():

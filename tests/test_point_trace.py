@@ -178,7 +178,7 @@ class PointTraceWindowTests(MainWindowTestCase):
         profile._move_crosshair(0, float(np.log10(2.0)), 0.0)
         profile._move_crosshair(1, float(np.log10(6.0)), 0.0)
         self.assertEqual(
-            self.dots()[1:], [(4.0, 3.0, "cursor1"), (8.0, 3.0, "cursor2")]
+            [dot for dot in self.dots() if dot[2] != "hover"], [(4.0, 3.0, "cursor1"), (8.0, 3.0, "cursor2")]
         )
 
     def test_the_dots_follow_the_line(self) -> None:

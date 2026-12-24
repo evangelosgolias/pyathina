@@ -49,6 +49,7 @@ QUERIES = {
     "merge": P + "waves_buttons.concatenate", "denoise": "filter", "smoothing": "filter", "median": "filter", "hot pixels": "filter",
     "flip": "rotate_image", "mirror image": "rotate_image", "rotate": "rotate_image", "rotated": "rotate_image", "mask": "threshold",
     "optical density": "stxm_od", "thickness": "stxm_reference_fit", "particles": "particle_analysis", "vector map": "arrow_map",
+    "azimuth": "magnetization_map", "magnetization direction": "magnetization_map", "magnetization map": "magnetization_map",
     "dark mode": "action_preferences", "terminal": "action_python_console", "k-means": "spectral_pca", "kspace": "convert_angles_to_k",
     "ARPES": "convert_angles_to_k", "open example experiment": "action_open_example", "composite": "rgb_composite", "OD": "stxm_od",
     "crop to ROI": P + "btn_partition_stack", "image histogram": "range_panel", "FOV": "scaling", "μm per pixel": "scaling",

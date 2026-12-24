@@ -147,7 +147,7 @@ class FitMapsDialog(QDialog):
         self.spin_leave_out.setValue(int(settings.value(SETTINGS_PREFIX + "leave_out", 5)))
         self.spin_leave_out.setToolTip(
             "Pixels without sample (their mean signal below this share of the "
-            "brightest pixel's) are left empty"
+            "brightest pixel's, a hot pixel not counted) are left empty"
         )
         leave_out = QWidget()
         leave_row = QHBoxLayout(leave_out)

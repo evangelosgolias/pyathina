@@ -248,7 +248,9 @@ class SliceProfilesPanel(QWidget):
         self.line.show(positions, profile, None, title=title, label=label, tip=tip)
         self.line_hint.hide()
 
-    def show_plane(self, positions, plane, cut_coords, cut_value: float, *, axis: str, colour: str, label: str, cut_label: str, levels) -> None:
+    def show_plane(self, positions, plane, cut_coords, cut_value: float, *, axis: str, colour: str, label: str, cut_label: str, levels, colours=None) -> None:
+        """``colours``: the lookup table of a map of directions, whose first
+        and last color are one; grey for other data."""
         self._mark_axis["plane"] = axis
         positions = np.asarray(positions, dtype=np.float64)
         cut_coords = np.asarray(cut_coords, dtype=np.float64)
@@ -256,6 +258,7 @@ class SliceProfilesPanel(QWidget):
         if across[-1] == across[0]:  # a line without length
             across = np.array([across[0] - 0.5, across[0] + 0.5])
         self.plane_image.setImage(np.asarray(plane, dtype=np.float64), autoLevels=False, levels=levels)
+        self.plane_image.setLookupTable(colours)
         self.plane_image.setRect(
             QRectF(float(across[0]), float(up[0]), float(across[-1] - across[0]), float(up[-1] - up[0]))
         )

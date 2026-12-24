@@ -40,12 +40,14 @@ Align and scale before saving. Needs two single images.
    Select two images and press **Shift+X**.
 
 1. **Factor** — scales w2: (w1 − f·w2) / (w1 + f·w2).
-2. **Drift px** — the arrow keys move w2 by this many pixels, as you see it.
+2. **Zero in ROI** — finds the factor: drag the blue rectangle to a place without
+   magnetic signal, and the result is zero there (:doc:`../how_to_xmcd_domains`).
+3. **Drift px** — the arrow keys move w2 by this many pixels, as you see it.
    In a number field they move the cursor or step the value: type the number
    and press Return, and they move w2 again.
-3. **Stats** — mean, spread and RMS of w1, w2 and the result (inside the
+4. **Stats** — mean, spread and RMS of w1, w2 and the result (inside the
    ROI if you draw one).
-4. **Save XMCD** — saves the result with factor, drift and statistics.
+5. **Save XMCD** — saves the result with factor, drift and statistics.
 
 **Align** puts w2 on w1 by one feature. The two panes show w1 and w2 (as
 the XMCD takes it), each with a crosshair, and their zoom is linked. Put
@@ -59,7 +61,7 @@ Good to know
 ------------
 
 * The arrow keys move a private copy of w2; the Data Browser images never
-  change. **Restore** undoes the drift and warp.
+  change. **Restore** undoes the factor, the drift and the warp.
 * **Show sum** opens w1 + f·w2 (f: the factor) for checking alignment.
 * **Warp** (experimental) aligns with three point pairs in a window of its own:
   **Reference** takes the cursors' places on w1, **Apply Warping** keeps the
@@ -70,9 +72,13 @@ Good to know
 * **Fit XMLD map** turns a stack of XMLD images, one for each angle of the
   light's polarization, into a map of the domains' directions
   (:doc:`../how_to_xmld_map`).
+* **Magnetization map** takes two stacks, the helicities, with an image for each azimuth of
+  the sample: from three azimuths on they give the direction of the magnetization in every
+  pixel (:doc:`../how_to_magnetization_map`).
 * **Sum rules** turns two helicity spectra — two stacks over an area, or two
   z-profiles — into orbital and spin moments (:doc:`../how_to_sum_rules`).
 
 See also: :doc:`../how_to_xmcd_domains` · :doc:`../how_to_xmld_map` ·
+:doc:`../how_to_magnetization_map` ·
 :doc:`../how_to_sum_rules` ·
 :doc:`image_window`

@@ -8,7 +8,7 @@ step as the window's own ⌘Z and ⇧⌘Z:
   open): the drawing;
 * an image or its Arrow map dialog after Copy to drawing layer: the copy,
   while it is the image's last step (then the views again);
-* Peak fitting and XMCD sum rules: their own steps;
+* Peak fitting, XMCD sum rules and a figure: their own steps;
 * a profile window after Process ▾ > Calibrate energy…: the calibration,
   while it is the window's last step (then the views again);
 * an image or graph: the previous view (no Redo);
@@ -41,6 +41,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.arrow_map import ArrowMapDialog
 from pyathina.drawing_palette import DrawingPalette
+from pyathina.figure_window import FigureWindow
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.plot_marquee import controller_for_window
 from pyathina.sum_rules_window import SumRulesWindow
@@ -159,8 +160,8 @@ class EditUndoMixin:
             )
         if isinstance(front, DrawingPalette):
             return self._drawing_undo_target(front.layer)
-        if isinstance(front, (PeakFitWindow, SumRulesWindow)):
-            name = "Fit Change" if isinstance(front, PeakFitWindow) else "Sum Rules Change"
+        if isinstance(front, (PeakFitWindow, SumRulesWindow, FigureWindow)):
+            name = {PeakFitWindow: "Fit Change", SumRulesWindow: "Sum Rules Change"}.get(type(front), "Figure Change")
             return UndoTarget(name, front.can_undo, front.undo, front.can_redo, front.redo)
         if isinstance(front, StackDisplayWindow):
             layer = front.viewer.drawing_layer

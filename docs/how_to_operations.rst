@@ -217,7 +217,9 @@ rest.
 
 ``Expression``, ``Mean = 1``, ``Mean = 0``, ``Region mean``, ``Region max``
    Arithmetic and normalisation of the curve; **Apply** saves the result.
-   In an expression a power is written ``^`` or ``**``, and a power of a
+   ``Region max`` divides by the highest point, noise included: for noisy
+   spectra, or to compare spectra of different counts, use ``Region mean``
+   over the top. In an expression a power is written ``^`` or ``**``, and a power of a
    power needs brackets, as in the image formulas.
 
 ``Smooth``
@@ -245,6 +247,34 @@ rest.
 Drift correction
 ----------------
 
+All four automatic methods measure the drift on the structure of the sample.
+What stands still on the camera, the uneven light, the gain of its pixels,
+spots of dirt or the rim of a round field of view, would pull the match towards
+no shift; in a raw image of a few per cent contrast it is stronger than the
+sample. So each region is smoothed over 1 to 5 pixels and freed of its
+background, as far as noise and sample need it. This serves the measurement
+only: the layers themselves are moved as they are. Single hot or dead pixels, rows and
+columns of the camera and cosmic rays are left out of it. A region with a side below
+48 pixels is compared by its values as they are.
+
+athina estimates how certain each shift is. A layer that does not match the
+reference (its contrast changed with the energy, say) is measured on the nearest
+layer that does. When the correction ends, it names the layers
+
+* that could not be measured: noise, no contrast, nothing but the light and
+  the pattern of the camera's pixels, or only straight edges or stripes, which
+  look the same after a shift along them. They are left where they are, or moved
+  like their neighbour with **Cumulative**;
+* whose shift is uncertain by more than a pixel. Look at them before you use
+  them.
+
+A structure on the detector that is as strong as the sample and as wide, such as
+scratches, the honeycomb of an image intensifier or fringes of the light, gives a
+second match at no shift. athina tells the two apart where enough of the image shows
+both. Where it cannot, the shift can be some pixels wrong, and that is not always
+noticed: divide such images by a flat field first (**Normalise By Image**), or draw an ROI on a
+feature of the sample that is clear of it, and look at the result.
+
 ``Whole pixels (automatic and manual)``
    Above both groups. Moves layers by whole pixels, as Igor athina's drift
    correction without sub-pixel shifts: the shifts found are rounded to the
@@ -264,27 +294,31 @@ Drift correction
 
 ``Registration``
    Uses image-registration alignment on the active stack. Optional rotation,
-   scale, and skew controls make the transform more flexible. A layer that it,
+   scale, and skew controls make the transform more flexible; without them it
+   moves a layer by the shift alone, measured in the whole image or your ROI.
+   A layer that it,
    or **Feature**, cannot fit is only shifted, by phase correlation, and named
    when the correction ends.
 
 ``Feature``
-   Uses feature-based registration where suitable image features can be found.
+   Finds corners and spots that look alike in two layers, and takes the transform
+   that most of them agree on; the structure of the sample there gives it to a part
+   of a pixel. Where too few agree, or they match at a place where the images do
+   not, the layer is shifted by phase correlation, and named.
 
 ``Correlation``
    Uses normalized cross-correlation in real space: at every shift the two
-   regions are compared only where they overlap, each with its own mean
-   and spread there, so nothing pulls the match towards no shift. Pixels
+   regions are compared only where they overlap. Pixels
    without a value (NaN), such as the corners a rotation leaves empty, are
    left out. Shifts at which less than 30 % of the region overlaps are not
-   considered. This is the default for new experiments.
+   considered. A layer whose contrast is clearly inverted is found as well.
+   This is the default for new experiments.
 
 ``Phase``
-   Uses phase correlation for translation-only drift correction. It
-   leaves out the edges of the region and evens out the spectrum only
-   partly, so noise and an illumination that stays put do not take over,
-   and it also finds a layer whose contrast is inverted, which
-   ``Correlation`` does not.
+   Finds the place of the match by phase correlation, which evens out the
+   spectrum partly, and measures the shift there as **Correlation** does, on
+   the structure of the sample. The two differ where a sample matches at more
+   than one place. A layer whose contrast is inverted is found as well.
 
 ``Reference frame``
    Chooses the layer used as the drift reference. It follows the displayed
@@ -302,9 +336,8 @@ Drift correction
 
 ``Use ROI``
    Restricts drift estimation to the active rectangular ROI. On images with a
-   round field of view, draw it inside the field: the field's edge stands
-   still while the sample drifts under it, and pulls a correction on the
-   whole image towards no shift. ``Auto drift`` sees to this itself.
+   round field of view it can reach over the field's edge: the dark
+   surroundings are left out, as long as the field itself shows enough.
    Drift stops and says so when the box is ticked and the image shows no
    rectangle (a line drawn since takes it away).
 
@@ -313,6 +346,8 @@ Drift correction
    reference. This can help when contrast changes gradually through a stack.
    A layer that cannot be measured (blank, say) is passed over: the next one
    is compared with the last layer that was measured.
+   The small errors of all steps add up: a long series whose layers look alike
+   is corrected more exactly without it.
 
 ``Allow rotation``, ``Allow scale``, ``Allow skew``
    Enables extra transform degrees of freedom for image registration. What is
@@ -339,8 +374,11 @@ Drift correction
    Crop it (**Partition wave**) before you measure or fit there.
 
 ``Auto drift``
-   Selects stable ROIs automatically, combines their shifts, and applies the
-   correction to the whole stack. It only shifts the layers, by
+   Selects ROIs automatically, those that give the drift most exactly in a few
+   of the layers and are spread over the image, combines their shifts, and applies the
+   correction to the whole stack. They are a quarter of the image wide (64 to 512 pixels),
+   and larger where the sample's structure needs it. A layer in which they do not agree
+   is measured in the whole image. It only shifts the layers, by
    **Correlation** or **Phase**; with another method chosen it uses
    **Correlation**, and the status bar says so. The edge of a round field of view stands
    still while the sample drifts under it: ROIs inside the field are taken
@@ -475,7 +513,10 @@ Processing operations
    With other factors for x than for y it becomes ``EPP x`` and ``EPP y``.
 
 ``Resampling``
-   Resizes data to a requested shape using interpolation. A map of angles
+   Resizes data to a requested shape using interpolation. It takes single
+   points, also for a smaller image: the noise of a pixel stays, and what lies
+   between the points is left out. **Binning** averages all pixels and lowers the
+   noise. A map of angles
    takes the nearest pixel's value whatever interpolation is chosen (the
    dialog shows it): interpolated angles are wrong across the wrap. So does a
    map of numbers, of particles (**Particle analysis**), domains
@@ -484,6 +525,13 @@ Processing operations
 ``Normalise by image``
    Divides an image or stack by a selected image reference, which stays
    selected in the Data Browser for the next image.
+
+   Where the image is almost 0 or negative, as beside a round field of view once a
+   dark image was subtracted, the result is noise and can be huge. The status bar
+   says so when the image has negative pixels. Take those pixels out of it before:
+   **Calculate…** with ``where(w1 > 50, w1, nan)``, w1 the image you divide by, w2 any other
+   image of its size, and a level that suits it. Divide by the result: the pixels have no
+   value (NaN) then, in a stack too.
 
 ``Normalise by line``
    Divides each layer by one number: the first layer by the first value of a
@@ -517,8 +565,14 @@ Processing operations
 
 ``Centre histogram``
    Subtracts from each layer the centre of a Gaussian fitted to its
-   histogram (256 bins from the minimum to the maximum), so XMCD and XMLD
-   images are centred on zero, as Igor athina's "Center image histogram".
+   histogram (256 bins from the minimum to the maximum), as Igor athina's
+   "Center image histogram". That puts the most frequent value at zero. It is
+   zero XMCD or XMLD only when non-magnetic ground fills most of the image, or
+   when both kinds of domains cover equal areas and noise merges their peaks. With
+   unequal domains the larger one becomes zero, and the other gets twice its
+   value; the status bar says when the histogram has two peaks (it cannot tell when
+   noise merges them). For the true
+   zero use **Zero in ROI** in **Interactive XMC(L)D** on a place without signal.
    The dataset changes; ``Restore`` undoes it. The History lists the shift
    of each layer. When a fit fails, that layer uses its fullest histogram
    bin and the status bar says so.
@@ -550,6 +604,13 @@ Processing operations
    pixels in the rectangle only; the background is taken off the whole image
    all the same.
 
+   A dark surround, as of a round field of view, bends the background: inside the
+   field a false slope stays, which can be larger than the domains. The status bar
+   says when the dark border is large. Draw the rectangle inside the field, or set the
+   surround to NaN first: **Calculate…** with ``where(w1 > 50, w1, nan)`` and a level that
+   suits your image. (w2 is any dataset of the same size, a copy for example.) Pixels
+   without a value take no part in the fit.
+
 ``Flatten``
    Corrects smooth background variation to flatten the image, as Igor
    athina's Flatten: the background of each layer is the layer smoothed by
@@ -564,6 +625,14 @@ Processing operations
    level. Where the background is 0 or less the result is NaN, and a
    layer whose background has a mean of 0 or less is refused.
 
+   **Choose the array much larger than what you want to keep.** Whatever is
+   larger than the array is taken away with the background, domains too, and only
+   their rims stay. Details up to about a quarter of the array size keep most of
+   their contrast (**Median**: single spots up to half of it). The size 15 it starts with
+   keeps about 4 pixels: for domains take a quarter of the image or more. A dark
+   surround of a round field of view leaves a bright rim inside the field; set it to
+   NaN first, as for **Background**.
+
 ``Filter``
    Applies spatial filters such as smoothing or denoising, with an n×n
    matrix (odd) applied a number of passes. **Gaussian smoothing** is
@@ -574,7 +643,12 @@ Processing operations
    numbers.
 
 ``Threshold``
-   Creates thresholded data or masks from intensity criteria.
+   Creates thresholded data or masks from intensity criteria. **Otsu** splits the
+   grey levels into two classes. A few hot or dead pixels are left out of its scale:
+   those far brighter or darker than any level that neighbouring pixels share. The
+   status bar gives their number. They are still in the image. A hot pixel that a
+   filter or a shift by part of a pixel has spread over its neighbours is not told
+   from the image: take hot pixels out before (**Filter**, Median of 3).
 
 ``FFT filtering``
    Opens an interactive Fourier-domain mask editor. The frequencies of an axis
@@ -791,10 +865,24 @@ Magnetism and ferroelectric tools
 
 ``Random sample``
    Averages two random layer samples and calculates XMC(L)D while recording the
-   sampled indices and seed.
+   sampled indices and seed. Up to half of the layers in each average, the two
+   have no layer in common, and the result of layers taken alike shows the noise
+   of such an average. Above half, some layers are in both averages and cancel:
+   the result is quieter than the real noise, down to zero with all layers.
 
 ``Segment``
-   Segments magnetic or ferroelectric domains from a suitable map. **Connected
+   Segments magnetic or ferroelectric domains from a suitable map. The status bar
+   and the History give the threshold found and the share of the pixels in each
+   class: check them.
+
+   **Signed +/- domains** is for an image with a neutral area. It splits the absolute
+   value: pixels above the threshold are positive or negative domains, those below
+   it are neutral. The image must be centred on zero (**Zero in ROI** in Interactive
+   XMC(L)D), and smoothed when the noise is as large as the signal. *Without* a
+   neutral area it cuts the domains themselves, and a third or more of them is
+   called neutral. Take **Bright domain mask** for such an image: one border between
+   the two kinds, wherever zero is. Its background is the other kind of domain.
+   **Dark domain mask** is the same the other way round. **Connected
    bright domains** numbers the patches of bright pixels: pixels that touch at
    a side are one domain, two patches that touch only at a corner are two
    (Particle analysis takes them as one).

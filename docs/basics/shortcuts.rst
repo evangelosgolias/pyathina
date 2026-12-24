@@ -114,8 +114,8 @@ every window and are kept for these menus: no command can take them.
 Windows: ⌘B brings the Data Browser to the front, or opens it again
 (:ref:`close-data-browser`); ⌘W closes the front window and ⌘M minimizes it; ⌘Y
 (Ctrl+Shift+Y on Windows and Linux) changes the title of an image window or a
-graph (:ref:`window-title`); the **Window** menu lists every open window —
-choose one to bring it to the front.
+graph (:ref:`window-title`), or the name of a figure page; the **Window** menu
+lists every open window — choose one to bring it to the front.
 
 Images and graphs
 -----------------

@@ -56,6 +56,7 @@ MENU_ACTIONS = (
     ("action_save_experiment_as", "File"),
     ("action_revert_experiment", "File"),
     ("action_cleanup_experiment", "File"),
+    ("action_scan_list", "File"),
     ("action_show_import", "File > Import"),
     ("action_browse_experiment", "File > Import"),
     ("action_load_hdf5_folder", "File > Import"),
@@ -67,6 +68,8 @@ MENU_ACTIONS = (
     ("action_redo", "Edit"),
     ("action_preferences", "Edit"),
     ("action_new_notebook", "Utilities > Notebooks"),
+    ("action_my_macros", "Macros"),
+    ("action_macro_from_history", "Macros"),
     ("action_python_console", "Utilities > Scripting"),
     ("action_start_jupyter", "Utilities > Scripting"),
     ("action_copy_jupyter_command", "Utilities > Scripting"),
@@ -493,6 +496,12 @@ class CommandsMixin:
                 "Magnetism/FE",
             ),
             UserCommand(
+                "magnetization_map",
+                "Magnetization map from XMCD images at several azimuths",
+                self.open_magnetization_map,
+                "Magnetism/FE",
+            ),
+            UserCommand(
                 "domain_segmentation",
                 "Domain segmentation",
                 self.segment_active_domains,
@@ -533,6 +542,12 @@ class CommandsMixin:
                 self.open_slice_viewer,
                 "View",
                 self.can_view_slices,
+            ),
+            UserCommand(
+                "new_figure",
+                "New figure of the open windows, with panels (a), (b) … for a paper",
+                self.new_figure,
+                "View",
             ),
             UserCommand(
                 "saved_profiles_overview",
@@ -1032,7 +1047,12 @@ class CommandsMixin:
         getattr(self, name).trigger()
 
     def _command(self, command_id: str) -> UserCommand | None:
-        """A command of the registry, or one that only the menus have."""
+        """A command of the registry, or one that only the menus have, or one
+        of the user's macros."""
+        if command_id.startswith("macro:"):  # one of the user's, while it is in their file
+            return next((one for one in self._macro_commands() if one.command_id == command_id), None)
+        if command_id.startswith("figure:"):  # one of this experiment's
+            return next((one for one in self._figure_commands() if one.command_id == command_id), None)
         return self._commands.get(command_id) or self._menu_commands().get(command_id)
 
     def _commands_to_search(self) -> list[UserCommand]:
@@ -1077,6 +1097,7 @@ class CommandsMixin:
             action = getattr(self, command.command_id, None) if command.command_id.startswith("action_") else None
             key = action.shortcut().toString() if action is not None else ""
             found.append(replace(command, key=native_shortcut_text(key)) if key else command)
+        found += [*self._figure_commands(), *self._macro_commands()]
         ids = {command.command_id for command in found}
         found = [
             replace(

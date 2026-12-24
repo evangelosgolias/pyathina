@@ -219,6 +219,20 @@ def area_statistic(values, statistic: str = "mean") -> np.ndarray:
     return np.where(count > 0, total, np.nan)
 
 
+def uneven_sum_note(values) -> str:
+    """A word where a sum over the last axis (an area's pixels) leaves out
+    pixels without a value, more on some layers than on others: it then
+    changes with their number too. Layers without any value are gaps."""
+    missing = np.isnan(np.asarray(values)).mean(axis=-1)
+    missing = missing[missing < 1.0]
+    if missing.size == 0 or missing.max() - missing.min() < 1e-3:  # a pixel or two of many
+        return ""
+    return (
+        f"up to {100.0 * missing.max():.3g} % of the pixels have no value, "
+        "not alike on every layer, and are missing from the sum"
+    )
+
+
 def _overlaps(coords: np.ndarray, low: float, high: float) -> bool:
     """Whether a span overlaps the image along one axis at all."""
     edges = _coord_edges(coords)

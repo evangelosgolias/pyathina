@@ -135,6 +135,15 @@ threshold counts from the background then. For balls larger than 10 pixels the
 rolling-ball background is computed on a shrunken image and interpolated back
 (as ImageJ's Subtract Background does), which is tens of times faster.
 
+Every automatic threshold splits the grey levels, also when there is only noise: an
+image without any particle gives hundreds. The status line says when the particles
+hardly stand out (by less than 3.5 times the scatter of the pixels around them; pieces
+of plain noise reach 2 to 2.7, and particles that are there usually more than 4.5). Then
+try a larger **Gaussian sigma**, or the **Rolling-ball radius** for uneven light. The saved
+map keeps the number as ``contrast_to_noise``. As for **Threshold**, a few hot pixels are
+left out of the scale of **Otsu**, **Yen** and **Triangle**, but one that was smoothed can
+itself be counted as a particle.
+
 Validation: on the BBBC039 nucleus benchmark (50 held-out test images, 5,720
 hand-annotated nuclei) with settings chosen on the training images (Li
 threshold, no smoothing, watershed peak distance 12, minimum area 60 px),

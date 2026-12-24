@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -47,6 +48,19 @@ def _metadata_value(value: Any) -> Any:
     return repr(value)
 
 
+def _put_in_place(beside: Path, target: Path) -> None:
+    """(Windows refuses it while anybody has the target open, a virus scanner
+    for a moment, say.)"""
+    for attempt in range(6):
+        try:
+            os.replace(beside, target)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 5:
+                raise
+        time.sleep(0.1)
+
+
 @contextmanager
 def replaced_when_whole(destination: Path) -> Iterator[Path]:
     """A file to write beside ``destination``, which takes its place when it
@@ -64,7 +78,7 @@ def replaced_when_whole(destination: Path) -> Iterator[Path]:
     try:
         yield beside
         _keep_permissions(target, beside)
-        os.replace(beside, target)
+        _put_in_place(beside, target)
     except BaseException as exc:
         try:
             beside.unlink(missing_ok=True)

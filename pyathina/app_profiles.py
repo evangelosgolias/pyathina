@@ -30,6 +30,7 @@ from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     area_mask,
     area_statistic,
+    uneven_sum_note,
     geometry_in_units,
     line_profile_data_array,
     line_roi_metadata,
@@ -38,12 +39,14 @@ from pyathina.analysis import (
     points_in_units,
     z_profile_data_array,
 )
+from pyathina.direction_maps import whole_turn_levels, without_place
 from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import shared_value_attrs
 from pyathina.info_cursor import shown_values
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow, rows_are_values
 from pyathina.models import format_axis_value
+from pyathina.operands import kept_history
 from pyathina.processing import (
     line_slice_from_stack,
 )
@@ -1212,6 +1215,9 @@ class LiveProfilesMixin:
                 y_label = "Summed ROI intensity"
                 title = "Summed ROI intensity vs z"
                 statistic = "summed intensity"
+                note = uneven_sum_note(selected)
+                if note:
+                    statistic += f" ({note})"
                 export_name = "summed_roi_intensity"
             geometry_metadata, roi_phys = self._selection_metadata(item, geometry, mask)
         except Exception as exc:
@@ -1880,7 +1886,7 @@ class LiveProfilesMixin:
                 "distance_axis_attrs": self._distance_axis_attrs(item, start_xy, end_xy),
                 "z_axis_attrs": z_attrs,
                 **by_layer,
-                **({"value_attrs": unit} if (unit := shared_value_attrs([values])[0]) else {}),
+                **({"value_attrs": unit} if (unit := without_place(shared_value_attrs([values])[0])) else {}),
             },
         )
         slice_window.set_slice(
@@ -1894,6 +1900,7 @@ class LiveProfilesMixin:
             y_label=z_label,
             source_name=item.original_stack.name,
             analysis_metadata=metadata,
+            turn=whole_turn_levels(item.stack),
         )
         slice_window.set_current_layer(display.current_index)
         if by_layer and bring_to_front:
@@ -1979,7 +1986,13 @@ class LiveProfilesMixin:
             or not isinstance(window._analysis_metadata, dict)
         ):
             return
-        metadata = window._analysis_metadata
+        metadata = dict(window._analysis_metadata)
+        source = self.experiment.get(str(metadata["source"].get("item_id", "")))
+        if source is not None and source.full_stack is not None:
+            # What had been done to the stack: it may be worked on, or removed.
+            metadata["source"] = {
+                **metadata["source"], **kept_history(source.full_stack.data_array.attrs),
+            }
         profile = z_profile_data_array(
             window._x,
             window._y,

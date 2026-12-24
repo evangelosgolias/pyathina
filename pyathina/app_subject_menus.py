@@ -74,6 +74,8 @@ class Sub:
 
 
 SAVED_GRAPHS = "saved_graphs"  # Profiles > Saved Graphs (app_saved_graphs)
+FIGURES = "figures"  # View > Figures (app_figures)
+LISTS = (SAVED_GRAPHS, FIGURES)  # menus of what the experiment keeps
 _P = "processing."
 _WAVES = "processing.waves_buttons."
 _BAR = "one_d_operations.operations_bar."
@@ -197,6 +199,9 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         Cmd("rgb_composite", "RGB Composite…"),
         Cmd("slice_viewer", "Slice Viewer"),
         None,
+        Cmd("new_figure", "New Figure"),
+        FIGURES,
+        None,
         Sub("Measure", (
             Button(_P + "btn_measure_distance", "Distance"),
             Button(_P + "btn_measure_angle", "Angle"),
@@ -247,6 +252,7 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         None,
         Cmd("xmld", "Fit XMLD Map…"),
         Button(_P + "btn_inspect_xmld", "Inspect XMLD Fit"),
+        Cmd("magnetization_map", "Magnetization Map…"),
     )),
     ("STXM", (
         Panel("stxm", "STXM Panel…"),
@@ -325,7 +331,7 @@ def _walk(items):
     for entry in items:
         if isinstance(entry, Sub):
             yield from _walk(entry.entries)
-        elif entry is not None and entry != SAVED_GRAPHS:
+        elif entry is not None and entry not in LISTS:
             yield entry
 
 
@@ -336,7 +342,7 @@ def places():
         for entry in entries:
             if isinstance(entry, Sub):
                 yield from ((one, f"{title} > {entry.text}", entry.text) for one in _walk(entry.entries))
-            elif entry is not None and entry != SAVED_GRAPHS:
+            elif entry is not None and entry not in LISTS:
                 yield entry, title, ""
 
 
@@ -403,7 +409,7 @@ class SubjectMenusMixin:
                 return menus
             after_edit = menus.index(self.edit_menu) + 1
             return menus[:after_edit] + list(self.subject_menus.values()) + menus[after_edit:]
-        order = ["File", "Edit", *self.subject_menus, "Utilities", "Window", "Help"]
+        order = ["File", "Edit", *self.subject_menus, "Macros", "Utilities", "Window", "Help"]
         return [by_title[title] for title in order if title in by_title]
 
     def _add_subject_entries(self, menu: QMenu, entries) -> None:
@@ -412,6 +418,8 @@ class SubjectMenusMixin:
                 menu.addSeparator()
             elif entry == SAVED_GRAPHS:
                 self._create_saved_graphs_menu(menu)
+            elif entry == FIGURES:
+                self._create_figures_menu(menu)
             elif isinstance(entry, Sub):
                 submenu = self._add_submenu(menu, entry.text)
                 self._add_subject_entries(submenu, entry.entries)
@@ -501,6 +509,7 @@ class SubjectMenusMixin:
         if linked is not None:
             linked.setChecked(self._active_view_is_linked())
         self._refresh_saved_graphs_menu()
+        self._refresh_figures_menu()
 
     def _add_panels_menu(self, window_menu: QMenu, before: QAction) -> None:
         """Window > Panels, before ``before``: the panels, each of which

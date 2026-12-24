@@ -741,6 +741,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
                 "Save Experiment As…",
                 "Revert Changes…",
                 "Clean Up Experiment…",
+                "Scan List…",
                 "Import",
                 "Export",
             ],

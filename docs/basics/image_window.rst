@@ -92,7 +92,11 @@ The marquee menu
   :doc:`z-profile <z_profile>` opens.
 * **Save ROI** — makes it the ROI and remembers it; **Apply saved ROI** puts
   it on any other image.
-* **ROI stats** — Igor-style statistics of the region on this layer.
+* **ROI stats** — Igor-style statistics of the region on this layer. **V_sem** is
+  V_sdev/√V_npnts, as in Igor: the error of the mean if the pixels were independent.
+  Camera pixels share light with their neighbours, so the true error is about 1.5 to 3
+  times larger, and more after smoothing. The safest error bar is the scatter of the
+  same region's mean over repeated images.
 * **Partition region** — a new image ``<name>_PART``, all layers, even sizes.
   **Partition square region** makes it square.
 * **Auto contrast here** — levels from this area, held with **Lock** until
@@ -247,7 +251,10 @@ athina 1.50 or before put on such a map had wrong colors: open it with
 appears twice, on opposite sides; for ``0`` to ``360`` it appears once. A new
 wheel starts with ``-90`` and ``90``, and on the map of an XMLD fit whose
 constraints kept K2 in another half turn with that one, ``0`` and ``180`` say. Use
-a cyclic colormap such as ``twilight_shifted``. The wheel follows the
+a cyclic colormap such as ``twilight_shifted``. A map of directions, such as
+that of the magnetization, opens in the ``cyclic`` colormap from −180° to 180°,
+and its wheel goes once round with it: opposite directions have different
+colors. The wheel follows the
 colormap and the histogram levels and keeps its size when you zoom. Drag a
 corner to resize it (it stays round); double-click it, or **Edit color
 wheel…** in its menu, to change it.
@@ -260,7 +267,8 @@ dialog then says when another number shows wrong directions). The picture in the
 dialog shows the wheel as it will be drawn, its values marked. For arrows on
 such an image, give the arrow map the same number as **Offset**
 (:ref:`arrow-map`). When you rotate or
-flip an XMLD angle map, a wheel that shows its directions turns along. (On the
+flip an XMLD angle map or a map of directions, a wheel that shows its directions
+turns along. (On the
 camera's image, which is mirrored, it is a mirrored wheel; the dialog says it.)
 
 Drawings belong to the dataset: they show on every layer (marks on their

@@ -676,10 +676,15 @@ class SumRulesMixin:
                 f"{' …' if len(layers) > 5 else ''} of {item.name} (no values)"
                 for item, layers in zip((first, second), maps.empty_layers) if layers
             )
+            against = (
+                f"; r is negative in {maps.against_the_step} of them, their moments mean nothing "
+                "(a falling background?)"
+                if maps.against_the_step else ""
+            )
             self.statusBar().showMessage(
                 f"Saved {len(options.maps)} moment maps in "
                 f"{self.experiment.folder_path(folder.folder_id)} "
-                f"({kept} of {maps.kept.size} pixels kept){empty}"
+                f"({kept} of {maps.kept.size} pixels kept{against}){empty}"
             )
 
         job = BackgroundCall(work, on_done=done, parent=self)

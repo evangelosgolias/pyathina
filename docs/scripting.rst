@@ -42,6 +42,9 @@ it on the command line. The guide follows the mode switch and stays open the
 next time if you leave it open. :doc:`console_guide` is the same guide in this
 manual.
 
+To run several steps again and again, or on many files, make them a function and a
+command of athina: :doc:`macros`.
+
 Both modes
 ~~~~~~~~~~
 

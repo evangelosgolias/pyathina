@@ -160,6 +160,8 @@ class NotesMixin:
         if not accepted:
             return
         notebook = self.experiment.add_notebook(title)
+        self._mark_experiment_dirty("add_notebook")
+        self._user_data_changed()
         self.show_notebook(notebook.notebook_id)
 
     def show_notebook(self, notebook_id: str) -> None:
@@ -193,9 +195,11 @@ class NotesMixin:
         if window is not None:
             window.update_notebook(notebook)
         self._mark_experiment_dirty("save_notebook")
+        self._user_data_changed()
         self.statusBar().showMessage(f"Saved notebook {notebook.title}")
 
     def _commit_open_notebooks(self) -> None:
+        changed = False
         for notebook_id, window in list(self.notebook_windows.items()):
             title, text = window.editor_values()
             notebook = self.experiment.get_notebook(notebook_id)
@@ -212,8 +216,11 @@ class NotesMixin:
                     text=text,
                 )
                 self._mark_experiment_dirty("commit_open_notebook")
+                changed = True
             if notebook.title != title and not window.title_edit.hasFocus():
                 window.update_notebook(notebook)  # not while it is typed
+        if changed:
+            self._user_data_changed()
 
     def _typed_notes(self) -> list[tuple]:
         """Dataset and folder notes typed in their windows and not saved

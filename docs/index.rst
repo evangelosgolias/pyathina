@@ -19,6 +19,8 @@ I want to…
      - :doc:`first_steps`
    * - Load files or a stack
      - :doc:`basics/importing`
+   * - Follow my scans while I measure, with notes on each
+     - :doc:`scan_list`
    * - Read my beamline's HDF5 files
      - :doc:`basics/hdf5_profiles`
    * - Organise, rename, find and save data
@@ -39,6 +41,8 @@ I want to…
      - :doc:`basics/xmcd`
    * - Map which way the domains lie (XMLD)
      - :doc:`how_to_xmld_map`
+   * - Map the direction of the magnetization (XMCD at several azimuths)
+     - :doc:`how_to_magnetization_map`
    * - Get orbital and spin moments (XMCD sum rules)
      - :doc:`how_to_sum_rules`
    * - Work with a series of stacks (4D: time, temperature…)
@@ -49,6 +53,10 @@ I want to…
      - :doc:`basics/saving`
    * - Free space: delete large datasets
      - :ref:`cleanup-experiment`
+   * - Make a figure with panels (a), (b), (c) for a paper
+     - :doc:`figure_page`
+   * - Do the same steps on many files
+     - :doc:`macros`
    * - Work faster with the keyboard
      - :doc:`basics/shortcuts`
    * - Use athina without installing Python; keep it up to date
@@ -93,6 +101,9 @@ I want to…
    :hidden:
 
    user_guide
+   figure_page
+   scan_list
+   macros
    profilers
    data_essentials
 

@@ -408,6 +408,8 @@ def part_attrs(attrs, part: str, *, degrees: bool = False) -> dict:
     units = str(attrs.get("units", "") or "").strip()
     if part == "phase":
         attrs["units"] = phase_units(degrees)
+        if attrs.get("long_name"):  # (the phase of an amplitude is none)
+            attrs["long_name"] = "Phase"
     elif part == "magnitude_squared" and units:
         attrs["units"] = f"({units})²" if " " in units or "/" in units else f"{units}²"
     return attrs

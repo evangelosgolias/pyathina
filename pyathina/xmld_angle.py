@@ -33,6 +33,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from pyathina.direction_maps import degrees_text, keeps_angles
 from pyathina.image_frame import (
     LAB_FLIP,
     LAB_TURN,
@@ -47,7 +48,7 @@ from pyathina.image_frame import (
     turn_to_lab,
     turned_in_athina,
 )
-from pyathina.image_operations import XMLD_K2_QUANTITIES, is_angle_map, rotate_stack
+from pyathina.image_operations import XMLD_K2_QUANTITIES, rotate_stack
 from pyathina.models import ImageStack
 from pyathina.repeat_processing import history
 from pyathina.xmld import (
@@ -164,35 +165,7 @@ def _angle_text(c: float, d: float) -> str:
 
 
 # -------------------------------------------------------------- saved maps
-# Steps after which every value is still an angle of the fit: they move, cut
-# out, merge or smooth pixels (means of angles are circular). After any other
-# (a threshold, a formula in the console) the values can be anything.
-_KEEP_ANGLES = frozenset({
-    "rotate_image", "rotate_image_from_metadata", "rotate_axes", "flip_stack", "set_dataset_scaling",
-    "image_binning", "image_resampling", "partition_region", "partition_wave", "partition_layer",
-    "equal_lateral_dimensions", "save_layer", "extract_images", "extract_image_to_folder", "remove_images",
-    "extract_chunks", "split_chunks", "remove_chunks", "arrow_map_blocks",
-    "apply_image_filter", "average_stack", "average_delete_stack", "mean_of_chunks", "swap_z_and_t", "slice",
-    "drift_correction", "apply_saved_drift_corrections", "global_reference_drift", "linear_drift_correction",
-    "manual_drift_image", "manual_cascade_drift", "manual_click_drift", "edit_data",
-})
-# Steps that put images of other datasets beside them, or in their place: with
-# values of another unit the dataset has none afterwards. So has the result of
-# a calculation, but for a mask (where(w2 > 0.1, w1, nan)), which keeps w1's.
-_JOIN_ANGLES = frozenset({
-    "append_images", "insert_images", "combine_stacks", "unpack_to_source",
-    "image_calculation", "interactive_image_calculation",
-})
 ANGLE_QUANTITY = XMLD_K2_QUANTITIES[0]
-
-
-def _keeps_angles(entry: dict, stack: ImageStack) -> bool:
-    """Whether the values of ``stack`` are still angles after the step
-    ``entry`` of its history (an unsharp mask goes beyond the angles beside
-    a border)."""
-    if entry.get("operation") in _JOIN_ANGLES:
-        return is_angle_map(stack)
-    return entry.get("operation") in _KEEP_ANGLES and entry.get("method") != "unsharp"
 
 
 def fit_record(stack: ImageStack) -> dict | None:
@@ -202,7 +175,7 @@ def fit_record(stack: ImageStack) -> dict | None:
     for entry in history(stack):
         if entry.get("operation") == "xmld_map_fit":
             record = entry if entry.get("output_quantity") in XMLD_K2_QUANTITIES else None
-        elif record is not None and not _keeps_angles(entry, stack):
+        elif record is not None and not keeps_angles(entry, stack):
             record = None
     kind = "" if record is None else record["output_quantity"]
     if kind and stack.data_array.attrs.get("quantity", kind) != kind:
@@ -215,7 +188,7 @@ def _joined_angles(stack: ImageStack, quantity: str = ANGLE_QUANTITY) -> bool:
     mask): it has no fit's record, but their quantity, which only maps of the
     light's angle have. ``quantity``: that of the phase maps instead."""
     return stack.data_array.attrs.get("quantity") == quantity and all(
-        _keeps_angles(entry, stack) for entry in history(stack)
+        keeps_angles(entry, stack) for entry in history(stack)
     )
 
 
@@ -367,11 +340,6 @@ class LabStart:
     done: bool = False
     asks: bool = False
     by_hand: float = 0.0
-
-
-def degrees_text(angle: float) -> str:
-    """"−13.21°": to a hundredth, without needless zeros."""
-    return f"{round(float(angle), 2) + 0.0:g}°".replace("-", "−")
 
 
 def wheel_rotation(left: float) -> float:

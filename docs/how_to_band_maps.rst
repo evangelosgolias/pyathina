@@ -35,6 +35,10 @@ stack.
 Good to know
 ~~~~~~~~~~~~
 
+* Remove hot pixels before a curvature: a single one can have the largest slope
+  of all. ``C₀`` is far too large then, and the result is only the second
+  derivative. The dialog, the message after **Apply** and the history say when
+  one pixel sets ``C₀``, and which.
 * **Result** is a new dataset (``map_d2``, ``map_curv``, ``map_curv2d``,
   ``map_lap``), shown at once; the map stays. **This dataset, with a backup**
   replaces it instead.

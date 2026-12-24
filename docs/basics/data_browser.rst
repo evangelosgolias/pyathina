@@ -22,7 +22,8 @@ appears here, and is saved with **File > Save Experiment**.
    1.2 GB); hover it to see the memory including the original copy. A
    folder's **Size** is the memory of all it holds, original copies
    included (the top folder's: the whole experiment); hover it to see how
-   much of it is original copies and backups.
+   much of it is original copies and backups. Notebooks, figure pages and
+   scan notes stand at the top, in **UserData** (:ref:`user-data`).
 4. **Column titles** — click to sort; right-click to choose the columns
    and the sort order.
 5. **Details** — **Preview**, **Inspector** (axes, units, metadata) and
@@ -202,7 +203,7 @@ Find and delete the datasets that take the most memory and disk space.
 
 1. **The list** — every dataset using more memory than you entered, largest
    first, **all ticked**. Untick the ones to keep. **Displayed** marks
-   datasets shown in a window, or whose backup is.
+   datasets shown in a window or on an open figure page, or whose backup is.
 2. **Force delete displayed datasets** — off by default: displayed datasets
    are skipped and kept. Tick it to close their windows and delete them too.
 3. **Proceed** — asks once more (“Are you sure…”) before deleting.

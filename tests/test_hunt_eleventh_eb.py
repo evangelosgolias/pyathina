@@ -265,7 +265,7 @@ class PythonConsoleTests(_Console):
             "part = spectra[1:]": [11.0, 12.0],
             "part = spectra[::-1]": [12.0, 11.0, 10.0],
             "part = spectra[::-1][:2]": [12.0, 11.0],
-            "part = spectra[[2, 0], 1:, ::-1]": [12.0, 10.0],
+            "part = spectra[[2, 0], 1:]": [12.0, 10.0],
             "part = spectra[..., 1:3, :]": [10.0, 11.0, 12.0],
             "part = spectra[spectra.mean(axis=(1, 2)) > 20]": [11.0, 12.0],
             "part = np.flip(spectra, axis=0) * 2": [12.0, 11.0, 10.0],
@@ -277,6 +277,12 @@ class PythonConsoleTests(_Console):
             with self.subTest(line):
                 self.assertEqual("", self.run_lines(line))
                 self.assertEqual((voltages, [voltage - 10 for voltage in voltages]), self.of_the_layers("part"))
+        # With its columns turned round, a saved shift would move it the other
+        # way: its layers keep the rest, and no drift corrections.
+        self.assertEqual("", self.run_lines("part = spectra[[2, 0], 1:, ::-1]"))
+        attrs = self.data("part").attrs
+        self.assertEqual([12.0, 10.0], [start_voltage_from_metadata(attrs, (layer, 2)) for layer in range(2)])
+        self.assertNotIn(SAVED_DRIFT_METADATA_KEY, attrs)
         # In place, and a part changed through its wave.
         self.run_lines("spectra[1][0] = -1", "spectra = spectra[1:]")
         self.assertEqual(([11.0, 12.0], [1, 2]), self.of_the_layers("spectra"))

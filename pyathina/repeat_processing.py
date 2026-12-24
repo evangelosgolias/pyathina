@@ -65,12 +65,14 @@ NOT_REPEATED = {
     "robust_pca_background_extraction": "a fit: run it on each dataset",
     "particle_analysis": "an analysis: run it on each dataset",
     "xmld_map_fit": "a fit: run it on each dataset",
+    "magnetization_map": "made from two stacks: run it on each pair",
     "peak_fit_maps": "a fit: run it on each dataset",
     "reference_fit": "a fit: run it on each dataset",
     "xmcd_moment_maps": "made from spectra: run it on each dataset",
     "energy_calibration": "calibrates that dataset's energies",
     "unpack_to_source": "writes into other datasets",
     "combine_stacks": "made from several datasets",
+    "make_stack": "made from several datasets",
     "combine_as_complex": "made from several datasets",
 }
 DEFAULT_REASON = "this step cannot be repeated yet"

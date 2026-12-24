@@ -23,6 +23,7 @@ from pyathina.chunks import ChunkRunCancelled
 from pyathina.cursors import wait_cursor
 from pyathina.drawing import DRAWING_METADATA_KEY, LEGACY_COLOR_WHEEL_KEY, LEGACY_SCALE_BAR_KEY
 from pyathina.experiment import VALUES_ONLY_OPERATIONS, ExperimentItem, operation_names
+from pyathina.direction_maps import directions_on_image, wheels_follow
 from pyathina.image_frame import image_frame_record
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, append_operation_name
 from pyathina.models import ImageStack
@@ -270,7 +271,9 @@ class ProcessingMixin:
             }
         )
         attrs[IMAGE_OPERATIONS_METADATA_KEY] = history
+        lay = directions_on_image(stack)  # before this step
         stack.data_array.attrs = attrs
+        wheels_follow(lay, stack)
 
     def _save_derived_image(
         self,

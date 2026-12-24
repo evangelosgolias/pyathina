@@ -140,6 +140,10 @@ WORDS: dict[str, tuple[str, ...]] = {
     "drawing_tools": ("scale bar", "annotate", "annotation", "text on image", "arrow", "label", "color wheel", "rectangle", "draw"),
     "linked_view": ("synchronize windows", "compare images", "side by side", "same zoom"),
     "rgb_composite": ("overlay", "merge channels", "false color", "element overlap", "color overlay"),
+    "new_figure": (
+        "figure for a paper", "paper", "publication", "panels", "panel letters", "page layout", "layout", "figure page", "multi-panel figure",
+        "arrange graphs", "a b c",
+    ),
     "slice_viewer": ("3D data", "volume", "cube", "orthogonal slices", "ARPES", "band map", "cross section"),
     "measure_distance": ("length", "size", "ruler", "width"),
     "btn_measure_angle": ("protractor",),
@@ -183,6 +187,10 @@ WORDS: dict[str, tuple[str, ...]] = {
     "angle_histogram": ("rose plot", "domain directions", "distribution of angles", "magnetic domains"),
     "arrow_map": ("vector map", "vectors", "quiver", "magnetization direction", "spin direction"),
     "xmld": ("XMLD", "linear dichroism", "antiferromagnet", "Néel vector", "spin axis", "polarization angle", "domains"),
+    "magnetization_map": (
+        "vector map", "azimuth", "azimuth series", "magnetization direction", "magnetization vector", "vector magnetometry",
+        "3D magnetization", "spin direction", "out of plane", "rotate the sample", "XMCD",
+    ),
     "btn_inspect_xmld": ("linear dichroism", "fit of one pixel"),
     # ------------------------------------------------------------------ STXM
     "stxm_od": ("absorbance", "Beer-Lambert", "transmission to absorption", "I0"),
@@ -235,6 +243,10 @@ WORDS: dict[str, tuple[str, ...]] = {
     "action_save_experiment": ("store",),
     "action_revert_experiment": ("discard changes",),
     "action_cleanup_experiment": ("file size", "memory", "free space", "large datasets"),
+    "action_scan_list": (
+        "scans", "ScanID", "scan number", "beamline", "beamtime", "watch folder", "monitor folder", "new files", "new images", "raw", "raw data",
+        "lab book", "labbook", "logbook", "notes on scans", "measurement log", "running scan", "import scan", "preview of images",
+    ),
     "action_show_import": (
         "load files", "load image", "load stack", "stack from files", "load spectrum", "open image", "open TIFF", "open data", "read files", "h5", "HDF5", "dat",
         "Elmitec", "UView", "SoftiMAX",
@@ -247,6 +259,14 @@ WORDS: dict[str, tuple[str, ...]] = {
     "action_undo": ("take back",),
     "action_preferences": ("settings", "options", "dark mode", "light mode", "theme", "autosave", "default colormap", "configuration"),
     "action_new_notebook": ("notes", "lab book", "logbook"),
+    "action_my_macros": (
+        "macro", "script", "batch", "batch processing", "automate", "automation", "many files", "chain of operations", "sequence of steps", "own command",
+        "user function", "procedure", "workflow", "pipeline", "plugin", "new macro", "edit macro",
+    ),
+    "action_macro_from_history": (
+        "macro from steps", "write macro", "record macro", "recorder", "recipe", "same steps for other files", "reproduce", "steps as Python",
+        "copy as Python", "processing steps", "script from history",
+    ),
     "action_python_console": ("terminal", "command line", "IPython", "Igor", "Igor console", "script"),
     "action_start_jupyter": ("notebook", "JupyterLab"),
 }
@@ -256,13 +276,16 @@ FIRST_FOR: dict[str, tuple[str, ...]] = {
     "action_save_experiment": ("save",),
     "action_save_experiment_as": ("save as",),
     "action_open_experiment": ("open",),
+    "action_scan_list": ("scan", "scan list", "scans", "ScanID"),
+    "action_new_notebook": ("log",),
     "browser_make_stack": ("stack", "make stack", "combine"),
     "manual": ("manual", "help"),
-    "metadata": ("metadata",),
+    "metadata": ("metadata", "history",),
     "browser_info": ("metadata",),
     "stxm_od": ("OD",),
     "sum_rules": ("moment", "moments"),
     "rgb_composite": ("composite",),
+    "new_figure": ("figure", "figures", "paper", "panels", "publication", "page layout", "layout", "panel letters"),
     "shortcut_cheatsheet": ("shortcuts", "keyboard shortcuts", "keys"),
     "window_title": ("title",),
     "action_show_import": ("import", "import data", "import files", "import images", "load", "load data", "load files", "open file"),
@@ -272,6 +295,8 @@ FIRST_FOR: dict[str, tuple[str, ...]] = {
     "auto_drift": ("drift", "align", "align stack", "registration", "drift panel"),
     "xmcd": ("XMCD", "XMC(L)D"),
     "xmld": ("XMLD",),
+    "magnetization_map": ("azimuth", "azimuths", "magnetization direction", "magnetization"),
+    "arrow_map": ("vector map",),
     "domain_segmentation": ("domains", "domain"),
     "xps_profile": ("XPS",),
     "rotate_image": ("rotate", "rotation", "turn"),
@@ -298,6 +323,7 @@ NAMES = {
     "btn_toggle_comb_metadata": "XMC(L)D: Pair Labels",
     "waves.rotate": "Rotate Values (shift them round)",
     "save_graph": "Save graph of the active image",
+    "new_figure": "New figure, with panels (a), (b) … for a paper",
 }
 
 # Commands that change the data in front as soon as they are chosen, without a

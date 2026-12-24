@@ -66,7 +66,12 @@ The threshold of each map is set by
 
 ``Otsu``
    the level that best splits the map's pixels into two groups (Otsu's
-   method). Between two groups well apart it takes the middle of the gap.
+   method). Between two groups well apart it takes the middle of the gap. It
+   splits a map without two groups as well, one of noise alone into halves:
+   half of the area then counts as present. The window says so where the
+   histogram has no dip at the threshold and the threshold lies within the
+   spread of the largest group. Smooth or bin the map first, or set
+   the threshold by hand; an element that is not there has no right threshold.
 ``Manual``
    the level you type.
 ``Low level``

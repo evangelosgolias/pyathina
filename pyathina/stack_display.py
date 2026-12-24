@@ -44,6 +44,14 @@ from PyQt6.QtWidgets import (
 from pyathina import complex_data
 from pyathina.colormaps import twilight_shifted
 from pyathina.complex_view import ComplexKeyItem, ShowAsBox
+from pyathina.direction_maps import (
+    directions_on_image,
+    is_direction_map,
+    place_note,
+    wheels_along,
+    whole_turn,
+    whole_turn_levels,
+)
 from pyathina.image_operations import is_xmld_k2_map, marks_on_layers
 from pyathina.drawing import (
     PROFILE_KIND,
@@ -519,6 +527,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.viewer.drawing_layer.wheel_rotation_source = self._wheel_rotation
         self.viewer.drawing_layer.wheel_degree_source = self._wheel_degree
         self.viewer.drawing_layer.wheel_range_source = self._wheel_range
+        self.viewer.drawing_layer.wheel_directions_source = self._wheel_directions
         configure_histogram_toggle(
             self.btn_hist,
             self.viewer.hist,
@@ -832,13 +841,23 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         """The rotation at which a color wheel shows the directions of an
         XMLD fit's angles: 0 on an image in the lab, else what makes up for
         the turn the image did not get. None for other images, and for one
-        that shows the lab mirrored, where no rotation does."""
+        that shows the lab mirrored, where no rotation does. The same for a
+        map of directions, whose wheel is mirrored where its image is."""
         from pyathina.xmld_angle import k2_meaning, value_directions
 
+        if is_direction_map(self.stack):
+            directions = directions_on_image(self.stack)
+            return None if directions is None else round(directions[1], 2) + 0.0
         directions = value_directions(self.stack) if k2_meaning(self.stack) == "angle" else None
         if directions is None or not directions[0]:
             return None
         return round(directions[1], 2) + 0.0
+
+    def _wheel_directions(self) -> tuple[bool, bool]:
+        """Whether the image is a map of directions, and whether it shows them
+        mirrored (flipped since)."""
+        directions = directions_on_image(self.stack)
+        return is_direction_map(self.stack), directions is not None and not directions[0]
 
     def _wheel_degree(self) -> float:
         """One degree in the unit of the values shown, for the color wheel:
@@ -860,9 +879,11 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         """The first and last value a new color wheel starts with: -90 and
         90, but on the map of an XMLD fit whose constraints kept K2 in another
         half turn that one, as 0 to 180 (the wheel had no color of such a map
-        for the directions above 90°)."""
+        for the directions above 90°). A map of directions goes once round."""
         from pyathina.xmld_angle import k2_period
 
+        if is_direction_map(self.stack):
+            return whole_turn(self.stack) or (-180.0, 180.0)
         if is_xmld_k2_map(self.stack) and k2_period(self.stack) == 180:
             values, degree = np.asarray(self.stack.data), self._wheel_degree()
             low = np.fmin.reduce(values, axis=None) / degree
@@ -876,7 +897,10 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
     def _wheel_note(self) -> str:
         """What the color wheel's dialog says of an XMLD fit's map whose
         values are not the directions seen: a phase, or the light's angle on
-        an image that is not in the lab."""
+        an image that is not in the lab. Of a map of directions: where its 0°
+        is."""
+        if is_direction_map(self.stack):
+            return place_note(self.stack)
         from pyathina.xmld_angle import (
             degrees_text,
             is_joined_phase,
@@ -1034,6 +1058,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             self._contrast_mode = contrast_mode
             self._update_visible_contrast(force=True)
         colormap = defaults.get("colormap")
+        if is_direction_map(self.stack) and colormap != "twilight_shifted":
+            colormap = "cyclic"  # -180° and 180° are one direction, and one color
         if colormap:
             if colormap == "twilight_shifted":
                 from pyathina.colormaps import twilight_shifted
@@ -1900,6 +1926,11 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         return True
 
     def set_stack(self, stack: ImageStack, title: str | None = None) -> None:
+        if self.own_drawing:
+            # Of the image's own drawing the step itself turned the wheels.
+            self.own_drawing = wheels_along(
+                self.own_drawing, directions_on_image(self.stack), directions_on_image(stack)
+            )
         self.stack = stack
         self._complex_image_cache = None
         self._update_complex_controls()
@@ -2477,7 +2508,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             return
         # Same rule as the Auto button: the region's minimum and maximum.
         self._contrast_mode = "auto"
-        low, high = self._contrast_levels(finite)
+        low, high = contrast_levels(finite, mean_sigma=False)
         with signals_blocked(self.chk_lock_levels):
             self.chk_lock_levels.setChecked(True)
         self.viewer.hist.setLevels(low, high)
@@ -2513,6 +2544,9 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if self._contrast_mode == "phase_range":
             # The wrapped phase: its whole range, as for a cyclic colour table.
             return complex_data.phase_range(self.phase_degrees)
+        turn = whole_turn_levels(self.stack)
+        if turn is not None:
+            return turn  # the colors go once round, as the directions do
         return contrast_levels(finite, mean_sigma=self._contrast_mode == "mean_sigma")
 
     def closeEvent(self, event) -> None:

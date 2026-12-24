@@ -12,8 +12,8 @@ Menus and panels
 ----------------
 
 The menu bar holds the commands by subject, between **Edit** and
-**Utilities**. On Windows and Linux, where the menu bar is part of the Data
-Browser, they have a row of their own below **File**, **Edit**,
+**Macros**. On Windows and Linux, where the menu bar is part of the Data
+Browser, they have a row of their own below **File**, **Edit**, **Macros**,
 **Utilities**, **Window** and **Help**, so that every menu shows at the
 width the Browser opens at:
 
@@ -28,7 +28,8 @@ width the Browser opens at:
   Drift, Manual Drift (⇧D) and its tools, Restore from Backup.
 * **View**: views and display settings, the contrast panel, Square Image,
   Info Cursor, Drawing Tools, Linked View (checked while the front image is
-  linked), RGB Composite and measuring.
+  linked), RGB Composite, New Figure and Figures, the pages for a paper
+  (:ref:`figure-page`), and measuring.
 * **Profiles**: Z, line, plane and XPS profiles, saved profiles, Draw ROI,
   and Save Graph and Saved Graphs, which opens a saved graph again as it was
   (:ref:`saved-graphs`).
@@ -257,6 +258,9 @@ each pixel, the light's angle where its signal is largest, as a direction on
 the image; :doc:`how_to_xmld_map` explains it step by step. **Inspect XMLD
 fit** puts cursor A on the map and shows the fit of the pixel under it;
 **Save** keeps the points and the curve, with the fit's parameters.
+For XMCD images at three or more azimuths of the sample, **Magnetization map** gives the
+direction and the size of the magnetization in every pixel, and tells how far it can be
+believed: :doc:`how_to_magnetization_map`.
 **Segment** separates domains; **Polar plot** combines an angle map with a
 matching radius map; **Angle histogram** counts the pixels of an angle map
 per direction, as a rose that follows the image; **Arrow map** draws it as
@@ -324,7 +328,9 @@ Notes and notebooks: :doc:`basics/metadata`. Window groups:
 
 For spectroscopy references, open **Utilities > Photoemission database...**,
 select elements, and set BE/KE, photon energy, and work function.
-For automation, **Utilities > Scripting** provides a console (Python, or Igor
+For the same steps on many files, write a macro: a few lines of Python that
+become an entry of the **Macros** menu, with a window for their arguments
+(:doc:`macros`). **Utilities > Scripting** provides a console (Python, or Igor
 Pro emulation) and an optional Jupyter kernel connected to the experiment. See
 :doc:`xps_reference` and :doc:`scripting` for details.
 

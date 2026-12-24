@@ -216,13 +216,13 @@ def copy_window_figure(
     """Copy the active figure of ``window``; return whether anything was copied."""
     if window is None:
         return False
+    whole = getattr(window, "copy_figure", None)
     view = figure_view_for_window(window, preferred)
-    if view is None:
-        return False
+    if view is None:  # (a figure's page is none of pyqtgraph's)
+        return bool(whole(preferred)) if callable(whole) else False
     # Windows with a single figure may provide a tailored rendering (for
     # example, image displays embed dataset metadata). Use it unless the
     # user points at a different graph in a multi-graph window.
-    whole = getattr(window, "copy_figure", None)
     if callable(whole):  # a window of several pictures that copies them all
         return bool(whole(preferred))
     custom = getattr(window, "copy_displayed_image_to_clipboard", None)

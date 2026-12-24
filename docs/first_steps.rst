@@ -42,6 +42,9 @@ experiment with unsaved changes.
    * - 6 Band map
      - A band along the energy and both momenta
      - its top at −0.30 eV
+   * - 7 Magnetization map
+     - The direction of the magnetization, from images at five azimuths of the sample
+     - it goes round in both squares; size 0.06
 
 The answers hold within the noise, which is in the data as in a measurement.
 
@@ -134,3 +137,22 @@ A band map
 
 The sharp band opens downwards; its top is 0.30 eV below the Fermi level.
 More: :doc:`basics/slice_viewer`, :doc:`how_to_band_maps`.
+
+The direction of the magnetization
+----------------------------------
+
+``Co_plus`` and ``Co_minus`` hold the images of the two helicities, one layer for each
+azimuth of the sample. The light comes in 16° above the surface and goes to the right.
+
+1. Click ``Co_plus``, then ⌘-click ``Co_minus`` (Ctrl-click on Windows and Linux), and
+   choose **Magnetism > Magnetization Map…** w1 is ``Co_plus``.
+2. Step through the images with the arrow keys: the sample stands still, and only the
+   light turns. The orange arrow lies along the shadows of the dark specks.
+3. Shift-drag a rectangle beside the two squares, where nothing is magnetic, then a second
+   one on the other side of them. All four answers have a green tick now. **Save Maps**.
+4. Double-click ``Co_plus_m_angle`` in the new folder, then **Magnetism > Arrow Map…**
+
+The magnetization goes round in both squares, anticlockwise in the left one and
+clockwise in the right one. In the left square it points to 0° in the lowest triangle, to
+90° in the right one, to 180° in the uppermost and to −90° in the left one.
+More: :doc:`how_to_magnetization_map`.

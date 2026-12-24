@@ -19,6 +19,7 @@ from pyathina.export_dialogs import (
     in_folder,
     may_export_to,
 )
+from pyathina.figure_window import FigureWindow
 from pyathina.image_export import export_image_item
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import source_data_paths
@@ -177,9 +178,13 @@ class ExportMixin:
         return self.export_image_dialog()
 
     def _can_export_graphics(self) -> bool:
-        """An image window is active, or the Slice viewer is in front."""
+        """An image window is active, or the Slice viewer or a figure is in
+        front."""
         front = self._front_window()
-        return self._graph_target() is not None or callable(getattr(front, "rendered", None))
+        return (
+            self._graph_target() is not None or isinstance(front, FigureWindow)
+            or callable(getattr(front, "rendered", None))
+        )
 
     def export_graphics(self, window: StackDisplayWindow | None = None) -> bool:
         """Export graphics (⇧⌘E, File > Export > Graphics…, right-click an
@@ -187,6 +192,8 @@ class ExportMixin:
         size and resolution chosen, as Igor's Save Graphics."""
         if window is None:
             front = self._front_window()
+            if isinstance(front, FigureWindow):
+                return front.export_graphics()
             if callable(getattr(front, "rendered", None)) and hasattr(front, "export_graphics"):
                 return front.export_graphics()  # the Slice viewer in front
             window = self._graph_target()
@@ -232,4 +239,4 @@ class ExportMixin:
         return True
 
     def _source_data_paths(self) -> set[Path]:
-        return source_data_paths(self.experiment)
+        return source_data_paths(self.experiment) | self.script_session.files_loaded

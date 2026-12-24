@@ -49,6 +49,13 @@ Work through it in this order:
    (± one standard deviation from the fit), and the table shows positions,
    heights, widths and areas. **± —** is a value the data do not determine:
    the heights of two lines at one place, or a line where there are no data.
+   Fit the data as measured: smoothing or interpolating makes the ± too small
+   and lowers the lines. The errors take the noise to be the same at every
+   point: for strong lines in counts, position and height are up to about three
+   times as uncertain (most on a low background), and on edge steps the two
+   levels count as exact. The text
+   under the graph says when neighbouring residuals are alike, or when the
+   scatter is clearly larger on the lines.
 6. Look at the **residuals** (data − fit): structure that stands out of the
    noise is a missing component, or a wrong background.
 
@@ -95,7 +102,12 @@ Background
    Fitted with the peaks: a line, a level, or nothing.
 ``Shirley (data)``, ``Tougaard (data)``
    From the data in the fit range, as **Background...** calculates them; they
-   stay fixed during the fit.
+   stay fixed during the fit. They hang on the mean of three points at each
+   end: for a weak line on a high background the noise there can change the
+   area several times over, and the ± do not include it. Take **Shirley**,
+   which is fitted, for such lines. The text under the graph says when the
+   background did not converge, or when the ends make the areas uncertain by
+   more than 10 %.
 ``Edge steps (points)``
    For XAS: steps through the pre-edge, edge and post-edge points, fixed in
    the fit (below).
@@ -143,7 +155,14 @@ the XMCD sum rules (:doc:`how_to_sum_rules`).
    spectra from different areas compare. With another background: a line
    through the pre-edge region (blue) is subtracted and the result divided
    by the edge step at E0 (the steepest rise), from a line through the
-   post-edge region (green); drag the regions.
+   post-edge region (green); drag the regions. The pre-edge region starts as
+   the first 15 % of the range, but ends at least 1.5 eV before the steepest
+   rise. The edge step is shown with its error. A line in the warning colour
+   says when the step is hardly more than that, when the spectrum comes out
+   upside down (the level after the edge is below the one before it, on a
+   background that falls), or when it ends below 0. In that case the pre-edge
+   line is too steep: a region of 2 or 3 eV cannot carry a line over a whole
+   scan, so start the scan earlier, or normalize with the points.
 ``+ Step``
    An arctan or erf step as a fitted component, at the steepest rise.
 ``Templates``
@@ -265,7 +284,9 @@ under **Free in each pixel** may change there.
    binning with at most 16 384 spectra to start with).
 ``Leave out``
    Pixels whose mean signal in the fit range is below this share of the
-   brightest pixel's (no sample, a shadow) stay empty.
+   brightest pixel's (no sample, a shadow) stay empty. Hot pixels do not
+   count: when the brightest has more than twice the signal that 99.5 % of the
+   pixels stay below, the share is taken of that.
 ``Free in each pixel``
    **Heights** and **Background** (its offset, slope or Shirley k) to start
    with: then, unless the Shirley k is free, every pixel is solved at once
@@ -278,7 +299,11 @@ under **Free in each pixel** may change there.
 ``Maps``
    The area of each line (a doublet's two lines together, over the fit
    range), its share of the area of all peaks (%), its position (with free
-   positions) and the fit quality (the residual standard error).
+   positions) and the fit quality (the residual standard error). Areas are
+   never below 0, so the mean of a state over a region without it is a little
+   above 0: bin first, or look at the median. A position that ran to the end
+   of its ± window is no measurement: that pixel stays empty in the position
+   map.
 ``Save in``
    The new folder, in the current one (a number is added when the name is
    taken).
@@ -286,7 +311,10 @@ under **Free in each pixel** may change there.
 **Try 20 pixels** fits 20 of the pixels that would be kept, spread over the
 image, and says how long all of them would take and their area %. **Fit
 all** runs in the background (**Window > Background Tasks**); each map keeps
-the model, the settings and how many pixels were fitted. When the window's
+the model, the settings and how many pixels were fitted. The message at the
+end counts the pixels that did not converge, those with a position or width at
+an end of what it may be, and those whose Shirley or Tougaard background of the
+data hangs on noise. When the window's
 spectrum was calibrated (:ref:`calibrate`), the stack's energies are moved
 the same way.
 

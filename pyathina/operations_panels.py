@@ -109,6 +109,7 @@ class ProcessingPanel(QWidget):
     random_sample_xmcd_requested = pyqtSignal()
     xmld_fit_requested = pyqtSignal()
     xmld_inspect_requested = pyqtSignal()
+    magnetization_map_requested = pyqtSignal()
     domain_segmentation_requested = pyqtSignal()
     domain_polar_plot_requested = pyqtSignal()
     angle_histogram_requested = pyqtSignal()
@@ -1736,6 +1737,14 @@ class ProcessingPanel(QWidget):
         )
         self.btn_fit_xmld = QPushButton("Fit XMLD map")
         self.btn_inspect_xmld = QPushButton("Inspect XMLD fit")
+        self.btn_magnetization_map = QPushButton("Magnetization map")
+        self._compact_action_button(
+            self.btn_magnetization_map,
+            tooltip=(
+                "Magnetization map: its direction and size in every pixel, from the "
+                "images of both helicities at three or more azimuths of the sample"
+            ),
+        )
         self.btn_domain_segmentation = QPushButton("Domain segmentation")
         self._compact_action_button(
             self.btn_domain_segmentation,
@@ -1815,6 +1824,7 @@ class ProcessingPanel(QWidget):
                 (self.btn_domain_segmentation, self.btn_domain_polar_plot),
                 (self.btn_fit_xmld, self.btn_inspect_xmld),
                 (self.btn_angle_histogram, self.btn_arrow_map),
+                (self.btn_magnetization_map,),
             ),
         )
 
@@ -1842,6 +1852,7 @@ class ProcessingPanel(QWidget):
         )
         self.btn_fit_xmld.clicked.connect(self.xmld_fit_requested)
         self.btn_inspect_xmld.clicked.connect(self.xmld_inspect_requested)
+        self.btn_magnetization_map.clicked.connect(self.magnetization_map_requested)
         self.btn_domain_segmentation.clicked.connect(
             self.domain_segmentation_requested
         )

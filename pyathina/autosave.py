@@ -295,7 +295,7 @@ class AutosaveManager(QObject):
             self.skipped.emit("Autosave postponed: processing is running.")
             return False
         experiment = self._experiment()
-        if experiment is None or len(experiment) == 0 and not experiment.notebooks():
+        if experiment is None or len(experiment) == 0 and not (experiment.notebooks() or experiment.figures()):
             return False
         self._prepare()
         key = self._state_key()

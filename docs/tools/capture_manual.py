@@ -615,12 +615,14 @@ capture(
     "Interactive XMCD",
     [
         (factor, "Factor", "Scales w2 before (w1 − f·w2)/(w1 + f·w2)."),
+        ((ixmcd.chk_zero, QPoint(50, -6)), "Zero in ROI", "Finds the factor from a place without magnetic signal."),
         (ixmcd.spin_drift, "Drift px", "Arrow keys move w2 by this many pixels."),
         (ixmcd.btn_show_stats, "Stats", "Mean, spread and RMS (inside the ROI if one is drawn)."),
         (ixmcd.btn_save, "Save XMCD", "Saves the result with factor, drift and statistics."),
     ],
 )
 ixmcd.close()
+del window._select_xmcd_sources  # the XMCD further down has images of its own
 
 # -------------------------------------------------------------- 11 spaces
 window.show_workplace_spaces()
@@ -1069,7 +1071,7 @@ pixel_window = XMLDInteractiveFitWindow(
     DEFAULT_XMLD_FIT_FUNCTION,
     source_name="XMLD_lab",
 )
-pixel_window.resize(600, 400)
+pixel_window.resize(640, 400)
 pixel_window.show()
 pixel_window.show_pixel(1, 1)
 settle()
@@ -1087,7 +1089,7 @@ capture(
     [
         (pixel_point(30.0, 110.5), "Largest", "The signal is largest with the light at 30°: the map shows 30° here."),
         (pixel_point(-60.0, 89.5), "Smallest", "It is smallest 90° away, at −60°."),
-        ((pixel_window.line, QPoint(472, 8)), "Parameters", "K0 the mean, K1 the swing, K2 the angle of the largest signal."),
+        ((pixel_window.line, QPoint(612, 8)), "Parameters", "K0 the mean, K1 the swing, K2 the angle of the largest signal."),
     ],
 )
 pixel_window.close()
@@ -1592,6 +1594,7 @@ def example_window(name, width=400, height=430):
 
 
 window._confirm_replace_experiment_with_unsaved_changes = lambda *_: True
+window.workspace.btn_details.setChecked(False)
 window.resize(560, 440)
 window.open_example()
 window.workspace.data_tree.expandAll()
@@ -1602,7 +1605,7 @@ capture_beside(
     [window, notebook],
     "File > Open Example Experiment",
     [
-        (0, QPoint(250, 145), "Folders", "One for each kind of work."),
+        (0, QPoint(250, 179), "Folders", "One for each kind of work."),
         (1, QPoint(610, 60), "Start here", "The steps, and what should come out."),
     ],
 )
@@ -1629,6 +1632,7 @@ if not ONLY or "first-steps-xmcd" in ONLY:
     window.workspace.selected_item_ids = lambda: [item.item_id for item in averages]
     XMCDSourceDialog.exec = lambda dialog: QDialog.DialogCode.Accepted  # w1 and w2 as selected
     window.open_interactive_xmcd()
+    del window.workspace.selected_item_ids
     preview = window.interactive_xmcd_windows[-1]
     preview.btn_align.setChecked(True)
     speck = np.asarray((10.3, 9.8))  # the speck of dust in the middle, where the first frames show it
@@ -1649,6 +1653,46 @@ if not ONLY or "first-steps-xmcd" in ONLY:
             (2, QPoint(result.width() - 24, 90), "XMCD", "+0.08 and −0.08."),
         ],
     )
+if not ONLY or "magnetization-map" in ONLY:
+    from unittest.mock import patch  # noqa: E402
+
+    from PyQt6.QtWidgets import QDialog  # noqa: E402
+
+    from pyathina.operation_dialogs import XMCDSourceDialog  # noqa: E402
+
+    with patch.object(window.workspace, "selected_item_ids", lambda: [example_item(name).item_id for name in ("Co_plus", "Co_minus")]), \
+            patch.object(XMCDSourceDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted):
+        window.open_magnetization_map()
+    magnetization = window.magnetization_windows[-1]
+    settle(300)  # placed on the (small, offscreen) screen first
+    magnetization.resize(1000, 720)
+    for square in ((4.4, 0.9, 1.1, 1.1), (4.2, 8.6, 0.9, 0.9)):  # beside the two magnetic squares
+        magnetization._zero_drawn(*square)
+    while not magnetization.btn_save.isEnabled():
+        settle(50)
+    magnetization.step(1)
+    settle(100)
+    in_picture = lambda x, y: magnetization.viewer.mapTo(
+        magnetization, magnetization.viewer.mapFromScene(magnetization.viewer.plot.vb.mapViewToScene(QPointF(x, y)))
+    )
+    tail, tip = magnetization.arrow.ends()
+    first = magnetization.answers[0]
+    capture(
+        "magnetization-map",
+        magnetization,
+        "Magnetization Map",
+        [
+            ((magnetization.table, QPoint(300, 230)), "Images", "One for each azimuth."),
+            ((magnetization.spin_light, QPoint(-13, 10)), "Light", "Where it goes, and its angle."),
+            ((magnetization.chk_flip, QPoint(104, 9)), "In the lab", "FoVRot and the flip."),
+            (magnetization.cmb_show, "Show", "The images and the maps."),
+            (in_picture(*(tail + 0.35 * (tip - tail) + [0.35, 0.0])), "Arrow", "It lies along the shadows."),
+            (in_picture(5.75, 1.0), "Zero", "A place without magnetism."),
+            ((first, QPoint(first.width() - 18, 44)), "Answers", "Green: checked."),
+            ((magnetization.lbl_said, QPoint(magnetization.lbl_said.width() - 24, 31)), "Not checked", "What was taken from you."),
+        ],
+    )
+    magnetization.close()
 if not ONLY or "command-search" in ONLY:
     from pyathina.ui_features import CommandPaletteDialog  # noqa: E402
 
@@ -1683,6 +1727,181 @@ if not ONLY or "command-search" in ONLY:
         ],
     )
     search.close()
+
+if not ONLY or ONLY & {"my-macros", "macro-window", "macro-results", "macro-from-history"}:
+    from pyathina import app_macros  # noqa: E402
+    from pyathina.experiment import Experiment  # noqa: E402
+    from pyathina.image_export import export_image_item  # noqa: E402
+
+    frames = example_item("CL_raw").stack
+    raw_files = []
+    for number, name in enumerate(("w033_CL", "w034_CR", "w035_CL", "w036_CR")):
+        stack = frames.copy(deep=True) if name.endswith("CL") else example_item("CR_raw").stack.copy(deep=True)
+        if number == 2:  # one image of another place: no drift
+            stack.data_array.values[7] = np.roll(stack.data_array.values[7], 60, axis=1)
+        raw_files.append(Path(tmp.name) / f"{name}.tif")
+        export_image_item(Experiment().add_stack(stack, name=name), raw_files[-1], format_name="TIFF", scope="stack")
+    window.show_macros_window()
+    mine = window.macros_window
+    mine.resize(760, 500)
+    mine.lbl_path.setText("Saved as you type in ~/Library/Application Support/pyathina/macros.py")
+    mine.go_to(14)
+    settle(100)
+    capture(
+        "my-macros",
+        mine,
+        "My Macros",
+        [
+            (mine.names.viewport().mapTo(mine, QPoint(120, 60)), "Your macros", "A click goes to one."),
+            (mine.editor.mapTo(mine, QPoint(mine.editor.width() - 60, 190)), "The file", "Saved as you type."),
+            (mine.btn_new, "New", "A macro to start from."),
+            (mine.lbl_state.mapTo(mine, QPoint(330, 8)), "State", "What is wrong, with its line."),
+            (mine.btn_run, "Run…", "Asks for the arguments."),
+        ],
+    )
+    mine.close()
+
+    def fill_and_run(dialog) -> bool:
+        dialog.fields["file"].add(raw_files)
+        dialog.show()
+        settle(100)
+        save_plain("macro-window", dialog)
+        dialog.hide()
+        return True
+
+    app_macros.run_dialog, shown = fill_and_run, app_macros.run_dialog
+    window.run_macro("averaged")
+    app_macros.run_dialog = shown
+    results = window.macro_results_windows[-1]
+    settle(100)
+    if not ONLY or "macro-results" in ONLY:
+        results.grab().save(str(OUT / "macro-results.png"))  # (as wide as it opens)
+    results.close()
+
+if not ONLY or "macro-from-history" in ONLY:
+    from unittest.mock import patch  # noqa: E402
+
+    from pyathina import app_macros  # noqa: E402
+    from pyathina.io import load_stack_auto  # noqa: E402
+
+    def by_mouse(name: str):
+        """A raw stack from its file, its drift corrected, averaged: the steps of a user."""
+        path = Path(tmp.name) / f"{name}.tif"
+        item = window.experiment.get(window.add_stack_to_experiment(load_stack_auto(path)))
+        window.display_experiment_item(item.item_id)
+        window._set_active_window(item.item_id)
+        window.run_alignment(auto_roi=True)
+        while window._alignment_running:
+            settle(50)
+        before = {one.item_id for one in window.experiment.items()}
+        window.average_active_stack()
+        return next(one for one in window.experiment.items() if one.item_id not in before)
+
+    averages = [by_mouse(name) for name in ("w033_CL", "w034_CR")]
+    window.workspace.select_datasets([one.item_id for one in averages])
+    with patch.object(window, "_select_xmcd_sources", lambda **_options: tuple(averages)):
+        window.calculate_selected_xmcd()
+    window.workspace.select_datasets([window.experiment.items()[-1].item_id])
+
+    def check_and_show(dialog) -> bool:
+        dialog.show()
+        dialog.resize(600, 450)
+        dialog.btn_check.click()
+        settle(100)
+        dialog.grab().save(str(OUT / "macro-from-history.png"))
+        dialog.hide()
+        return False
+
+    with patch.object(app_macros, "run_dialog", check_and_show):
+        window.macro_from_history()
+
+if not ONLY or "scan-list" in ONLY:
+    from datetime import datetime, timedelta  # noqa: E402
+
+    from tests.test_elmitec import _file_header, _image_header  # noqa: E402
+
+    data = Path(tmp.name) / "beamtime December"
+    side = 256
+    rows, columns = np.mgrid[-1:1:side * 1j, -1:1:side * 1j]
+    pattern = np.tanh(7 * np.sin(6 * columns + 2 * np.sin(4 * rows)))
+    light = np.exp(-1.6 * (rows**2 + columns**2))
+    noise = np.random.default_rng(12)
+    for folder, scan_id, count, minutes in (
+        ("0385 overview", "0385", 1, 0), ("0386 Fe L3 XMCD", "0386", 24, 6), ("0387 Fe L3 XMCD", "0387", 24, 13),
+        ("0388 Fe XAS", "0388", 40, 25), ("0389 Fe XAS 300 K", "0389", 40, 44), ("0390 Fe L3 XMCD", "0390", 14, 70),
+    ):
+        (data / folder).mkdir(parents=True)
+        for number in range(count):
+            at = datetime(2026, 12, 14, 13, 2, 10) + timedelta(minutes=minutes, seconds=8 * number)
+            image = light * (900 + 160 * pattern * (1 if int(scan_id) % 2 else -1)) + noise.normal(0, 25, (side, side))
+            path = data / folder / f"{at:%Y%m%d_%H%M%S}-20261214-{scan_id}.dat"
+            path.write_bytes(
+                _file_header(width=side, height=side, images=1) + _image_header(start_voltage=2.2) + np.clip(image, 0, 60000).astype("<u2").tobytes()
+            )
+            os.utime(path, (at.timestamp(), at.timestamp()))
+    window.show_scan_list()
+    scans = window.scan_window
+    scans.set_folder(str(data))
+    while scans._last_look is None or scans.looker.going is not None:
+        settle(50)
+    for row, scan in enumerate(scans.model.rows):
+        note = {
+            "0386": "C+, good", "0387": "C−, same place", "0388": "beam dump at the end: use the first 30", "0389": "sample warm",
+        }.get(scan.scan_id)
+        if note:
+            scans.notes.type(scan, note, "")
+    scans.model.set_notes(scans.notes.texts(*scans._started(scans.model.rows)))
+    window.scan_window.context.sources = lambda: [Path(one) for scan in scans.model.rows if scan.scan_id in ("0386", "0387") for one in scan.paths]
+    scans.experiment_changed()
+    scans.resize(1290, 400)
+    scans.list.setCurrentIndex(scans.model.index(0, 0))
+    settle(1500)
+    scans.edit_folder.setText("/Users/me/Data/beamtime December")
+    capture(
+        "scan-list",
+        scans,
+        "Scan List",
+        [
+            (scans.edit_folder, "Folder", "Your data."),
+            (scans.btn_refresh, "Refresh", "Looks at once."),
+            (scans.edit_filter, "Filter", "Rows with these words."),
+            (scans.list.viewport().mapTo(scans, QPoint(560, 160)), "The list", "The newest first."),
+            (scans.preview, "The images", "Of the scan you click."),
+            (scans.btn_import, "Import", "As a stack."),
+        ],
+    )
+    scans.close()
+
+if not ONLY or "figure-page" in ONLY or "user-data" in ONLY:
+    for one in list(window.stack_display_windows.values()):
+        one.close()
+    settle(100)
+    window.open_example()
+    for one in window.notebook_windows.values():
+        one.close()
+    example_window("XMLD_stack")
+    example_window("flat_field")
+    example_window("CL_raw")
+    window.display_experiment_item(example_item("Au_4f").item_id)
+    settle(300)
+    window.new_figure()
+    settle(900)
+    page = list(window.figure_windows.values())[-1]
+    page.resize(860, 720)
+    settle(500)
+    save_page = [
+        (page.btn_panels, "Panels", "What is in the figure."),
+        (page.cmb_journal, "For", "The journal."),
+        (page.cmb_width, "Width", "One or two columns."),
+        (QPoint(page.width() // 2 - 40, page.height() // 2 - 60), "A panel", "Click it for its options."),
+        (QPoint(330, page.height() - 16), "The last line", "Whether it fits."),
+    ]
+    capture("figure-page", page, "New Figure", save_page)
+    page.close()
+    window.workspace.btn_details.setChecked(False)
+    window.resize(560, 330)
+    window.workspace.data_tree.expandAll()
+    capture("user-data", window, "UserData", [(QPoint(190, 146), "UserData", "What you wrote.")])
 
 print("Wrote manual screenshots to", OUT, flush=True)
 tmp.cleanup()

@@ -8,6 +8,7 @@ value). ⌘C copies the selected values.
 from __future__ import annotations
 
 import pprint
+import reprlib
 from datetime import datetime
 
 from PyQt6.QtCore import Qt
@@ -58,6 +59,25 @@ def _text(value) -> str:
     return str(value)
 
 
+class _Branch:
+    """A list or dictionary of the metadata, as it is stored."""
+
+    def __init__(self, value) -> None:
+        self.value = value
+
+
+# Its beginning, for the tooltip, however much it holds.
+_BRIEF = reprlib.Repr()
+_BRIEF.maxlevel, _BRIEF.maxdict, _BRIEF.maxlist, _BRIEF.maxtuple = 3, 12, 8, 8
+_BRIEF.maxstring = _BRIEF.maxother = 120
+
+
+def _stored(row: QTreeWidgetItem) -> str:
+    """The value of a row as text."""
+    kept = row.data(0, _RAW_ROLE)
+    return pprint.pformat(kept.value, sort_dicts=False) if isinstance(kept, _Branch) else str(kept)
+
+
 class MetadataView(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -80,6 +100,8 @@ class MetadataView(QWidget):
         layout.addWidget(self.tree, stretch=1)
         self._metadata: dict = {}
         self._placeholder = ""
+        self._closed: list[tuple[QTreeWidgetItem, list]] = []  # histories that are not filled in yet
+        self.tree.itemExpanded.connect(self._fill)
         self.search.textChanged.connect(self._apply_filter)
         self.tree.customContextMenuRequested.connect(self._show_menu)
         copy = QShortcut(QKeySequence(QKeySequence.StandardKey.Copy), self.tree)
@@ -89,6 +111,7 @@ class MetadataView(QWidget):
     # ------------------------------------------------------------ content
     def set_metadata(self, metadata: dict) -> None:
         self._metadata = dict(metadata)
+        self._closed.clear()
         self.tree.clear()
         for key, value in self._metadata.items():
             self._add(self.tree.invisibleRootItem(), str(key), value)
@@ -105,6 +128,7 @@ class MetadataView(QWidget):
 
     def clear(self) -> None:
         self._metadata = {}
+        self._closed.clear()
         self.tree.clear()
         if self._placeholder:
             item = QTreeWidgetItem([self._placeholder, ""])
@@ -128,12 +152,24 @@ class MetadataView(QWidget):
             len(value) <= _INLINE_SEQUENCE and all(_scalar(entry) for entry in value)
         ):
             item = QTreeWidgetItem([label, f"{len(value)} entries"])
-            for index, child in enumerate(value):
-                self._add(item, str(index), child)
+            if key == "history":
+                # What was done to a second dataset, with those of its own in
+                # turn: filled in when it is opened, or searched.
+                item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+                self._closed.append((item, value))
+            else:
+                for index, child in enumerate(value):
+                    self._add(item, str(index), child)
         else:
             item = QTreeWidgetItem([label, _text(value)])
-        stored = value if isinstance(value, str) else pprint.pformat(value, sort_dicts=False)
-        item.setData(0, _RAW_ROLE, stored)
+        if item.childCount() or key == "history" and isinstance(value, (list, tuple)):
+            # Its text is made when it is copied: a history holds others in
+            # turn, and the text of each branch took seconds at every click.
+            item.setData(0, _RAW_ROLE, _Branch(value))
+            stored = _BRIEF.repr(value)
+        else:
+            stored = value if isinstance(value, str) else pprint.pformat(value, sort_dicts=False)
+            item.setData(0, _RAW_ROLE, stored)
         item.setData(
             0,
             _SEARCH_ROLE,
@@ -145,9 +181,19 @@ class MetadataView(QWidget):
         item.setToolTip(1, tooltip)
         parent.addChild(item)
 
+    def _fill(self, opened: QTreeWidgetItem | None = None) -> None:
+        """The entries of a history that is opened; without one, of all."""
+        while todo := [one for one in self._closed if opened is None or one[0] is opened]:
+            self._closed = [one for one in self._closed if one not in todo]
+            for item, value in todo:
+                for index, child in enumerate(value):
+                    self._add(item, str(index), child)
+
     # ------------------------------------------------------------- search
     def _apply_filter(self, *_args) -> None:
         text = composed(self.search.text()).strip().casefold()
+        if text:
+            self._fill()
 
         def visit(item: QTreeWidgetItem, parent_matched: bool) -> bool:
             matched = not text or text in str(item.data(0, _SEARCH_ROLE) or "")
@@ -173,9 +219,9 @@ class MetadataView(QWidget):
         if not rows:
             return
         if len(rows) == 1 and not with_fields:
-            text = str(rows[0].data(0, _RAW_ROLE))
+            text = _stored(rows[0])
         else:
-            text = "\n".join(f"{row.text(0)}\t{row.data(0, _RAW_ROLE)}" for row in rows)
+            text = "\n".join(f"{row.text(0)}\t{_stored(row)}" for row in rows)
         QApplication.clipboard().setText(text)
 
     def copy_all(self) -> None:

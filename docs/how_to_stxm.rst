@@ -59,6 +59,16 @@ how many such values there were. The OD stack remembers its I₀ (the ROI and
 its values, the value, or the dataset); with All chunks on, the ROI's values of
 each chunk, in the order of the chunks.
 
+With few photons the OD comes out too high: by about 1/(2\ *N*) on average for *N*
+counts in a pixel (0.05 at 10 counts, 0.02 at 25, 0.005 at 100), and pixels that
+counted zero have none. Averaging the OD afterwards, over an area, in a map or in the
+reference fit, does not take this out. Below about 50 counts per pixel **bin the
+intensities** before Calculate OD, not the OD after it. −ln of the mean intensity of
+an area is no way out: it is right only where the thickness is even. The status bar
+says when many pixels hold fewer than 25, and the history of the result keeps the
+number of such layers; athina cannot know whether the values of your detector are
+photon counts.
+
 Element map
 -----------
 
@@ -137,7 +147,10 @@ References
    that unit, and the window says so.
 ``Amounts``
    ``Not negative`` keeps every amount at zero or above (non-negative least
-   squares, as aXis2000). ``Constant offset in each pixel`` adds a constant
+   squares, as aXis2000). Noise that would go below zero is cut too, so the
+   map of an area without the material averages to about 0.4 times the noise of
+   a pixel, not to 0: for the amount in an area use **Try ROI**, or untick it.
+   ``Constant offset in each pixel`` adds a constant
    OD to each pixel, for what the references leave out at every energy
    (other elements, an I₀ a little off); it gets a map of its own.
 ``Energies``
@@ -154,8 +167,11 @@ change them; with no ROI, press Try ROI and draw one.
 **Fit all** fits every pixel in the background (**Window > Background
 Tasks**) and saves in a new folder a map per reference, named after it, the
 offset if asked, and ``residual``: the RMS OD the fit leaves in each pixel.
-Where the residual is high, a material is missing from the references, or
-one is off. Pixels with no value at an energy fitted (no light came through,
+The residual holds the noise too, which grows where little light comes through,
+so with few photons it looks like the thickness. A material is missing from the
+references, or one is off, where the residual is higher than in other places of
+the same thickness, or where Try ROI shows a difference that follows the
+energy. Pixels with no value at an energy fitted (no light came through,
 or a rotation left a corner empty) stay empty, and the status bar says how
 many. The border that **drift correction** moved in is not empty: it repeats
 the edge pixels of the layers, and the amounts there are not the sample's.

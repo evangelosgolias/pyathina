@@ -43,6 +43,10 @@ from pyathina.arrow_map import ArrowMapSettings
 from pyathina.calibrate_dialog import Calibration
 from pyathina.figure_export import FigureLayout
 from pyathina.fit_maps_dialog import StackChoice
+from pyathina.history_macro import Written
+from pyathina.macro_windows import HistoryContext
+from pyathina.journals import JOURNALS
+from pyathina.macros import Argument, Macro, Outcome
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.ui_features import UserCommand
@@ -268,8 +272,8 @@ class DefaultButtonTests(MainWindowTestCase):
 
     # Dialogs whose fields are live or where Return is the field's: none.
     NO_DEFAULT = {"ArrowMapDialog", "MetadataDialog", "SaveProgressDialog"}
-    # It crops the datasets themselves: Return leaves them (its docstring).
-    CANCEL = {"LateralSizeDialog"}
+    # They change or remove what is there: Return leaves it.
+    CANCEL = {"LateralSizeDialog", "RemoveUserDataDialog"}
 
     def _arguments(self) -> dict[str, tuple[tuple, dict]]:
         """What each dialog is made with; those not named take a stack."""
@@ -301,6 +305,9 @@ class DefaultButtonTests(MainWindowTestCase):
                 {},
             ),
             "DatasetImageExportDialog": ((Path("s"),), {"stack_size": 12}),
+            "ExportFigureDialog": ((Path("s"),), {"title": "Figure 1", "size_mm": (86.0, 80.0)}),
+            "JournalDialog": ((JOURNALS[0], 86.0), {}),
+            "FigureNameDialog": (("Figure 1", []), {}),
             "ExportGraphicsDialog": ((Path("s"),), {
                 "window_size_pt": (400.0, 300.0), "window_font_pt": 12.0, "square_pixels": True,
                 "measure": lambda _settings: FigureLayout(
@@ -324,6 +331,21 @@ class DefaultButtonTests(MainWindowTestCase):
             "RegionStatisticsDialog": (("mean 1",), {}),
             "MeasurementReportWindow": ((), {}),
             "CommandPaletteDialog": ((commands, set(), []), {}),
+            "MacroDialog": (
+                (Macro("f", 1, "What it does.", "f(n=1)", "def f(n=1): pass\n"), [Argument("n", "whole", 1)], window._macro_context()),
+                {},
+            ),
+            "HistoryDialog": ((
+                HistoryContext(
+                    [("a", "s")], "a", lambda *_: Written("f", "def f(): pass\n", []), lambda *_: (True, ""), lambda _name: "",
+                ),
+                ["f"],
+            ), {}),
+            "RemoveUserDataDialog": (("2 notebooks",), {}),
+            "ScanNotesDialog": (("/data/beamtime", []), {}),
+            "MacroResults": (
+                ("f", [Outcome("a"), Outcome("b", error="no")]), dict.fromkeys(("show_dataset", "show_line", "again"), print),
+            ),
             "ShortcutEditorDialog": ((commands[:3], {}, {}), {}),
             "UpdateWindow": ((), {}),
             "WindowTitleDialog": ((shown,), {}),
@@ -343,7 +365,7 @@ class DefaultButtonTests(MainWindowTestCase):
     # The words on those buttons; "Close" where a window only shows something.
     DOES_IT = (
         "OK", "Save", "Apply", "Do It", "Shift", "Convert", "Fit all", "Make maps", "Extract", "Combine",
-        "Remove", "Run", "Proceed", "Repeat on", "Save note", "Copy", "Close",
+        "Remove", "Run", "Proceed", "Repeat on", "Save note", "Copy", "Close", "Add to My Macros",
     )
 
     def _check_every_dialog(self, order: QDialogButtonBox.ButtonLayout) -> None:

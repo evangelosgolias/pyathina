@@ -1147,7 +1147,10 @@ class ProfileOperationsBar(QWidget):
         self.btn_normalize_average.setToolTip("Normalise average to one")
         self.btn_zero_average.setToolTip("Pull average to zero")
         self.btn_normalize_mean.setToolTip("Normalize region mean to 1")
-        self.btn_normalize_max.setToolTip("Normalize region maximum to 1")
+        self.btn_normalize_max.setToolTip(
+            "Normalize region maximum to 1: the highest point, noise included.\nFor noisy "
+            "spectra, or to compare spectra of different counts, take Region mean over the top"
+        )
         self._expanded_action_buttons = (
             self.btn_formula,
             self.btn_normalize_average,

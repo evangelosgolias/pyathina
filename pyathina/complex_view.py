@@ -194,6 +194,10 @@ class ComplexKeyItem(pg.GraphicsWidget, pg.GraphicsWidgetAnchor):
             return "hue φ · bright |z|"
         return "phase (°)" if self.degrees else "phase (rad)"
 
+    def half_turn_text(self) -> str:
+        """What stands at the left of the wheel."""
+        return "±180" if self.degrees else "±π"
+
     def _wheel_image(self) -> QImage:
         size = self.WHEEL * 2  # drawn at twice the size: sharp when copied
         if self.mode == "colour":
@@ -254,7 +258,7 @@ class ComplexKeyItem(pg.GraphicsWidget, pg.GraphicsWidgetAnchor):
         painter.drawText(
             QRectF(wheel.left() - 23, middle - 8, 20, 16),
             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-            "±180" if self.degrees else "±π",
+            self.half_turn_text(),
         )
         painter.drawText(
             QRectF(0, wheel.bottom() + 1, self.width(), self.CAPTION),

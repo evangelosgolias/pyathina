@@ -838,7 +838,8 @@ class CommandPaletteDialog(QDialog):
             super().keyReleaseEvent(event)
 
     def _in_order(self, found: command_search.Found) -> tuple:
-        """What fits best first. Alike, those for the window in front, then
+        """What fits best first, a macro of the user's by its own name before
+        all ("averaged", while athina's is "average"). Alike, those for the window in front, then
         favorites and recent ones, those with a key (they are used most), and
         else as in the menus. What changes the data at once comes last, unless
         its name was typed."""
@@ -847,7 +848,7 @@ class CommandPaletteDialog(QDialog):
         if not self.search.text().strip():
             return *used, found.index
         return (
-            command.at_once and found.rank > 1, found.rank > 0, found.group, not command.near, found.rank, found.more, *used, not command.key, found.index
+            not (found.named and command.command_id.startswith("macro:")), command.at_once and found.rank > 1, found.rank > 0, found.group, not command.near, found.rank, found.more, *used, not command.key, found.index
         )
 
     def _refill(self, choose: str | None = None) -> None:

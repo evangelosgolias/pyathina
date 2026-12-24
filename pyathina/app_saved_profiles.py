@@ -30,6 +30,7 @@ from pyathina.formatting import name_part
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.qt_signals import signals_blocked
+from pyathina.spectrum_sets import with_quantity
 from pyathina.window_placement import place_beside
 from pyathina.window_titles import restore_title
 
@@ -165,7 +166,7 @@ class SavedProfilesMixin:
             return
         derived_metadata = deepcopy(metadata)
         parameters = dict(derived_metadata.get("parameters", {}))
-        parameters["profile_operation"] = deepcopy(dict(details))
+        parameters["profile_operation"] = with_quantity(deepcopy(dict(details)), source_profile)
         parameters["operation_source_profile"] = {
             "item_id": source_profile.item_id,
             "name": source_profile.name,
@@ -216,41 +217,9 @@ class SavedProfilesMixin:
         *,
         profile_display_id: str | None = None,
     ) -> SavedProfileWindow | None:
-        profile = item.profile
-        metadata = get_analysis_metadata(item)
-        if profile is None:
+        if item.profile is None:
             return None
-        if metadata is None:
-            metadata = {}
-        axis_name = profile.dims[0]
-        result = metadata.get("result", {})
-        source = metadata.get("source", {})
-        profile_type = str(
-            metadata.get("analysis_type", item.kind)
-        ).replace("_", " ")
-        y_label = str(result.get("y_label", "")).strip()
-        if not y_label:
-            units = str(profile.attrs.get("units", "")).strip()
-            y_label = f"Signal ({units})" if units else "Signal"
-        window = SavedProfileWindow(
-            item.item_id,
-            item.name,
-            profile.coords[axis_name].values,
-            profile.values,
-            x_label=str(result.get("x_label", self._profile_axis_label(profile))),
-            y_label=y_label,
-            profile_type=profile_type,
-            source_name=str(source.get("name", item.name)),
-            annotation_color=str(
-                metadata.get(ANALYSIS_ANNOTATION_KEY, {}).get(
-                    "color",
-                    "#000000",
-                )
-            ),
-            annotation_visible=self._profile_mark_shown(item),
-            x_unit=self._profile_x_unit(profile),
-            parent=self,
-        )
+        window = self._make_saved_profile_window(item, self)
         display_id = self.saved_profile_registry.register(
             window,
             item.item_id,
@@ -285,6 +254,39 @@ class SavedProfilesMixin:
         window.activateWindow()
         self._set_1d_operations_target(window)
         return window
+
+    def _make_saved_profile_window(self, item: ExperimentItem, parent) -> SavedProfileWindow:
+        """The window of a saved profile, not yet one of the open ones."""
+        profile, metadata = item.profile, get_analysis_metadata(item) or {}
+        axis_name = profile.dims[0]
+        result = metadata.get("result", {})
+        source = metadata.get("source", {})
+        profile_type = str(
+            metadata.get("analysis_type", item.kind)
+        ).replace("_", " ")
+        y_label = str(result.get("y_label", "")).strip()
+        if not y_label:
+            units = str(profile.attrs.get("units", "")).strip()
+            y_label = f"Signal ({units})" if units else "Signal"
+        return SavedProfileWindow(
+            item.item_id,
+            item.name,
+            profile.coords[axis_name].values,
+            profile.values,
+            x_label=str(result.get("x_label", self._profile_axis_label(profile))),
+            y_label=y_label,
+            profile_type=profile_type,
+            source_name=str(source.get("name", item.name)),
+            annotation_color=str(
+                metadata.get(ANALYSIS_ANNOTATION_KEY, {}).get(
+                    "color",
+                    "#000000",
+                )
+            ),
+            annotation_visible=self._profile_mark_shown(item),
+            x_unit=self._profile_x_unit(profile),
+            parent=parent,
+        )
 
     def _saved_analyses_for_source(
         self,

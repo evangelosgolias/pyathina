@@ -147,7 +147,10 @@ def format_region_statistics(stats: dict, name: str) -> str:
     ]
     if stats["npnts"]:
         for key in ("avg", "sum", "sdev", "sem", "rms", "adev", "skew", "kurt"):
-            lines.append(f"  V_{key:<7} = {stats[key]:.7g}")
+            # Camera pixels share light with their neighbours: the mean's true
+            # error is larger, and only repeated images show it.
+            only = "  (for independent pixels)" if key == "sem" else ""
+            lines.append(f"  V_{key:<7} = {stats[key]:.7g}{only}")
         min_x, min_y = stats["minloc"]
         max_x, max_y = stats["maxloc"]
         lines.append(f"  V_min     = {stats['min']:.7g}  at x = {min_x:.6g}, y = {min_y:.6g}")

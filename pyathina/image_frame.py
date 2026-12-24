@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from pyathina.console_lines import command_of, operation_key, step_moves_nothing
+from pyathina.console_lines import command_of, operation_key, step_moves_nothing, told_by_its_command
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
@@ -62,6 +62,7 @@ _FILE_KEYS = frozenset({"source_format", "source_filepath", "source_files", "h5_
 _MADE_OF_IMAGES = frozenset({
     "xmcd", "interactive_xmcd", "image_calculation", "interactive_image_calculation",
     "two_layer_xmcd", "split_stack_xmcd", "random_sample_xmcd", "xmcd_combinations", "xmld_map_fit",
+    "magnetization_map",
 })
 
 
@@ -233,7 +234,8 @@ def _after(image: Image, record: Mapping, backwards: tuple[bool, bool]) -> Frame
     operation, frame = operation_key(record), image.frame
     if record.get("made_for") == LAB_TURN:
         return Frame("lab")
-    if record.get("made_for") == LAB_FLIP:
+    if record.get("made_for") == LAB_FLIP or operation == "magnetization_map":
+        # (The maps of the magnetization lie as its first image, flipped where the user said so.)
         left = record.get(TURN_LEFT_KEY)
         return before_turn(left) if isinstance(left, (int, float)) else None
     if frame is None:
@@ -339,8 +341,9 @@ def _own_chunks(records: list[Mapping], chunk: int | None) -> list[tuple[bool, i
         on_it = True
         if operation == "console" or "interface" in record:
             # A script's step is made on every chunk. A command that moves or
-            # takes chunks: which one this was is not worked out here.
-            if _CHUNK_COMMAND.search(command_of(record)):
+            # takes chunks: which one this was is not worked out here (nor of a
+            # macro, whose call does not say what it does).
+            if operation == "macro" or _CHUNK_COMMAND.search(command_of(record)):
                 place, hyper = None, True
         elif operation == "combine_stacks":  # the history is the first stack's
             steps.append((True, place))
@@ -403,6 +406,8 @@ def _images(
             images = [Image(added[0].frame, image.fov_rotation) for image in by_layer]
             continue
         made = record.get("operation") in _MADE_OF_IMAGES
+        if told_by_its_command(record):
+            continue  # (its sources lay as they did before the command's own step)
         if made or all(image.left is None for image in images):  # or there are none
             before = _made_from(record)  # what was known then may be more
             if before and (made or not images or all(image.frame is not None for image in before)):

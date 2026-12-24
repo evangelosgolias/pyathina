@@ -145,7 +145,8 @@ class SharpenDialog(QDialog):
         self._timer.setSingleShot(True)
         self._timer.setInterval(120)
         self._timer.timeout.connect(self.update_preview)
-        self._slopes: dict[tuple, float] = {}  # largest_squared_slope, per axes and smoothing
+        # largest_squared_slope and its remarks, per axes and smoothing
+        self._slopes: dict[tuple, tuple[float, list[str]]] = {}
         self._restore()
         self._fill_axes()
         self.cmb_method.currentIndexChanged.connect(lambda _index: (self._fill_axes(), self._changed()))
@@ -213,7 +214,7 @@ class SharpenDialog(QDialog):
         method = self.method()
         self.spin_factor.setEnabled(method.startswith("curvature"))
         self.cmb_result.setItemText(0, f"New dataset ({self.result_name()})")
-        self.note.setText(
+        self._about = (
             {
                 "second": "The second derivative along the axis, in the axis' own units.",
                 "curvature": "C = f″ / (C₀ + f′²)^1.5, with C₀ = factor × the largest f′² (Zhang et al., 2011).",
@@ -222,7 +223,13 @@ class SharpenDialog(QDialog):
                 "laplacian": "The sum of the two second derivatives, each per pixel.",
             }[method]
         )
+        self._show_note([])
         self._timer.start()
+
+    def _show_note(self, remarks: list[str]) -> None:
+        """What the method does, and what stands against its result."""
+        self.note.setText(" ".join([*remarks, self._about]))
+        self.note.setStyleSheet(f"color: {tokens().warning if remarks else tokens().muted};")
 
     # ------------------------------------------------------------- preview
     def update_preview(self) -> None:
@@ -238,23 +245,25 @@ class SharpenDialog(QDialog):
         try:
             values = np.abs(plane) if np.iscomplexobj(plane) else plane
             settings = self.settings()
-            c0 = None
+            c0, remarks = None, []
             if "z" in axes and settings["method"].startswith("curvature"):
                 # The result takes C₀ over the whole dataset here: with the
                 # plane's own the preview's lines could have another width.
                 key = (axes, settings["width"], settings["times"])
                 if key not in self._slopes:
+                    said: list[str] = []
                     self._slopes[key] = largest_squared_slope(
-                        self.stack, axes, width=settings["width"], times=settings["times"]
-                    )
-                c0 = float(settings["factor"]) * self._slopes[key]
+                        self.stack, axes, width=settings["width"], times=settings["times"], remarks=said
+                    ), said
+                slope, remarks = self._slopes[key]
+                c0 = float(settings["factor"]) * slope
             result = sharpen_array(
                 values,
                 settings["method"],
                 tuple(place[axis] for axis in axes),
                 coords=tuple(getattr(self.stack, f"{axis}_coords") for axis in axes),
                 width=settings["width"], times=settings["times"], factor=settings["factor"], negate=settings["negate"],
-                c0=c0,
+                c0=c0, remarks=remarks,
             )
         except ValueError as exc:
             self.image.clear()
@@ -262,6 +271,7 @@ class SharpenDialog(QDialog):
             self.btn_apply.setEnabled(False)
             return
         self.btn_apply.setEnabled(True)
+        self._show_note(remarks)
         finite = result[np.isfinite(result)]
         levels = contrast_levels(finite, mean_sigma=True) if finite.size else (0.0, 1.0)
         self.image.setImage(result, autoLevels=False, levels=levels)

@@ -140,7 +140,10 @@ class FitMapTests(unittest.TestCase):
         self.assertFalse(maps.linear)
         positions = maps.maps["C1 position"][0]
         np.testing.assert_allclose(positions[:2], [10.15, 9.8], atol=0.02)
-        self.assertAlmostEqual(positions[2], 10.3, places=3)  # held at the window's edge
+        # It ran to the end of its window: no position (it stood there as a
+        # measured 10.3), and it is counted.
+        self.assertTrue(np.isnan(positions[2]))
+        self.assertEqual(maps.at_end, 1)
         np.testing.assert_allclose(maps.maps["C2 position"][0, :2], [13.9, 14.05], atol=0.03)
 
     def test_a_pixel_many_times_brighter_than_the_window_s_spectrum(self) -> None:

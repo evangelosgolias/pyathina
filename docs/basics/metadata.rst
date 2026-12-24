@@ -38,7 +38,31 @@ Where to look
    * - **Show metadata** (⌘I)
      - Everything, plus the editable **Dataset note**.
    * - **Notebooks**
-     - Experiment-wide notes: **Utilities > Notebooks > New notebook...**
+     - Experiment-wide notes: **Utilities > Notebooks > New notebook...**. They stand
+       in **UserData**, below.
+
+.. _user-data:
+
+UserData
+--------
+
+What you write yourself is in one place, the folder **UserData** at the top of the Data
+Browser: your notebooks, the pages of :ref:`View > New Figure <figure-page>`, and the notes
+you typed in the :ref:`scan list <scan-list>`. It appears with the first of them, and it is
+saved with the experiment. The scan notes there are a copy, one row for each data folder:
+``ScanNotes.csv`` beside your data is the original, and the copy follows it.
+Double-click a row to open it, right-click it to rename or remove it. (The scan notes
+have the name of their data folder.)
+
+.. figure:: ../_static/manual/user-data.png
+   :alt: UserData at the top of the Data Browser, with a figure and a notebook
+   :width: 60%
+
+   UserData (1) with a figure and a notebook
+
+It cannot be lost by accident. athina asks before it removes a row. To remove the whole
+folder, select it, choose **Actions > Remove** and type its name: the window says what
+would be lost. The console and your macros cannot remove it, and it is no place for datasets.
 
 .. _folder-notes:
 

@@ -35,6 +35,7 @@ from pyathina.peak_fit_window import guess_axis_mode
 from pyathina.plain_text import html_text, plain_label
 from pyathina.ui_features import ElidedLabel, FormNoteLabel, ToastLabel
 from pyathina.scripting import PyAthinaSession
+from pyathina.source_files import without_repeats
 from pyathina.wave_console import WaveConsole
 from tests.main_window_case import MainWindowTestCase
 from tests.test_elmitec import _write_single_frame
@@ -90,7 +91,7 @@ class AccentTests(MainWindowTestCase):
         path = self.image("prov_å.dat")
         other = path.with_name(normalize("NFD", path.name))
         self.assertEqual(
-            self.window._none_twice([path, other, path]),
+            without_repeats([path, other, path]),
             [path] if other.exists() else [path, other],  # Linux tells the two apart
         )
 

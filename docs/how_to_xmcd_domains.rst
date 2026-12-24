@@ -13,6 +13,17 @@ Core controls:
 ``Factor``
    Scale ``w2`` before calculating ``(w1 - factor*w2) / (w1 + factor*w2)``.
 
+``Zero in ROI``
+   Finds the factor for you. A blue rectangle appears on the image: drag it, and its
+   corners, to a place without magnetic signal, the substrate for example. The factor is
+   the mean of ``w1`` there divided by that of ``w2``: with it both are equally bright
+   there. It follows the rectangle, and ``w2`` when you shift or warp it. Where there is
+   too little light for a factor the window says so, and the one before stays. One factor
+   makes up for a different photon flux, which is the same all over the image; light that
+   is uneven across one of the images needs **Flatten Background** or a flat field.
+   Make the rectangle large, 40 × 40 pixels or more: the tooltip of the factor and
+   ``Stats`` give the errors that the noise leaves, of the factor and of the zero.
+
 ``Drift px``
    Set the keyboard drift step size in pixels.
 
@@ -40,6 +51,12 @@ Arrow keys
    an area on the result (a rectangle, ellipse or polygon), the statistics use
    only its pixels.
 
+   The XMCD is given twice. Its ``avg`` is the mean of the pixels' own values. The
+   line below is that of the two means, (avg w1 − avg f·w2)/(avg w1 + avg f·w2). This is
+   the one that **Zero in ROI** makes zero in its rectangle. They differ where the brightness varies. With few
+   counts and a factor f far from 1 the first is wrong by about (f − 1)/(4 × counts per
+   pixel): below some 20 counts bin the images *before* the XMCD.
+
 ``Save XMCD``
    Save the current result as a derived dataset with the factor, drift,
    optional warp metadata, and statistics snapshot.
@@ -51,6 +68,18 @@ Press ``Show sum`` to open an auxiliary image for ``w1 + f*w2``, with ``f``
 the factor: what the XMCD divides by. It updates interactively when the
 factor, drift, or warp state changes. Press the button again to close the sum
 image.
+
+Where there is no light
+-----------------------
+
+An XMC(L)D of two intensities lies between −1 and 1. In a dark surround, once a dark
+image was subtracted, the sum of the two images is noise around 0, and the ratio can be
+anything, up to millions. Those pixels spoil the contrast, every mean, **Centre
+Histogram** and **Segment**. The status bar and ``Stats`` say how many pixels lie beyond
+±1; others beside them are as wrong. To leave them all out, start with **Calculate…** on the
+two images and ``where(w2 > 50, w1, nan)``, and take the result as w1 of the XMC(L)D. The
+level is yours: about 5 % of the brightness in the field of view does it. Pixels without a
+value (NaN) are left out by all commands after that.
 
 Experimental affine warping
 ---------------------------
@@ -100,7 +129,8 @@ and spread over more than half a radian, else on degrees.
 Choose the domain periodicity:
 
 ``360°``
-   Plot the full angular range directly.
+   Plot the full angular range directly. A map of directions, such as that of
+   the magnetization, starts with this one.
 
 ``180°``
    Mirror the profile into anti-diametric points, useful for twofold domain
@@ -128,7 +158,8 @@ the image. Angles count anticlockwise from the right, as on the color wheel;
 when the image has a color wheel, the wedges take the wheel's colors (unless the
 map has angles outside the wheel's first and last value). The rose
 shows the angles of the map as they are: a wheel's **Colorwheel rotation** does
-not turn it.
+not turn it. A map of directions, such as that of the magnetization, is counted
+over 360°, each direction apart; **Symmetry** changes to 360° for it by itself.
 
 .. figure:: _static/manual/angle-histogram.png
    :alt: The angle histogram window.
@@ -225,6 +256,10 @@ wall or in noise.
    arrows. ``360°``: directions, drawn as arrows. An XMLD angle map starts
    at 180°, weighted by the amplitude map of its fit. On another map of the
    fit, the amplitude say, the arrows start with that fit's angle map.
+   A map of directions, such as that of the magnetization, starts at 360°,
+   weighted by the size that belongs to it: each arrow is the mean of the
+   vectors of its block, and its one head points along the direction as it is
+   seen on the image, also after you turn or flip the map.
 
 ``Block``
    N pixels square: 4, 8, 16, 32 or any size. A block needs half its pixels
@@ -253,7 +288,8 @@ wall or in noise.
 
 ``Color``
    ``By angle (cyclic)``: the hue goes once round over the period, so an
-   axis has one color wherever it is. ``One color``, with an edge that
+   axis has one color wherever it is; arrows of a map of directions have the
+   colors in which that map opens. ``One color``, with an edge that
    shows on any image.
 
 ``Size``

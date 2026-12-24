@@ -39,6 +39,16 @@ def physical_memory() -> int | None:
         return None
 
 
+def free_memory() -> int | None:
+    """The memory in bytes that programs can still have now, or None."""
+    import psutil
+
+    try:
+        return int(psutil.virtual_memory().available)
+    except (OSError, RuntimeError):
+        return None
+
+
 def is_flat(low: float, high: float) -> bool:
     """Whether values from ``low`` to ``high`` are one value up to rounding,
     as of an image divided by itself or a constant one smoothed. There is
@@ -80,6 +90,48 @@ def yen_border(values: np.ndarray) -> float:
     values = np.asarray(values, dtype=np.float64).ravel()
     edges = np.histogram_bin_edges(values, bins=256)
     return _class_border(values, edges[np.searchsorted(edges, threshold_yen(values))])
+
+
+def without_strays(image: np.ndarray) -> tuple[np.ndarray, int]:
+    """``image`` for :func:`otsu_border` and :func:`yen_border`, and how many
+    stray pixels were cut in it. One hot pixel of 65535 stretched their
+    histogram until all the others lay in a few of its bins. The grey levels
+    of the image are those that three of 3 × 3 pixels reach, at both ends.
+    Strays make the range more than three times as wide, and are the pixels
+    further away than it is wide, at most a thousandth of all. The image is
+    cut to its own range then. Any other comes back as it is: noise alone
+    makes the range twice as wide."""
+    from scipy import ndimage as ndi
+
+    image = np.asarray(image, dtype=np.float64)
+    if image.ndim != 2 or min(image.shape) < 3:
+        return image, 0
+    finite = np.isfinite(image)
+    if not finite.any():
+        return image, 0
+    bright, dim = np.where(finite, image, -np.inf), np.where(finite, image, np.inf)
+    whole = float(bright.max() - dim.min())
+    # Three pixels in a row reach no further, and take a tenth of the time:
+    # most images need no more.
+    row_high = float(np.minimum(np.minimum(bright[:, :-2], bright[:, 1:-1]), bright[:, 2:]).max())
+    row_low = float(np.maximum(np.maximum(dim[:, :-2], dim[:, 1:-1]), dim[:, 2:]).min())
+    if whole <= 3.0 * (row_high - row_low):
+        return image, 0
+    third = {"size": 3, "mode": "constant"}
+    high = float(ndi.rank_filter(bright, -3, cval=-np.inf, **third).max())
+    low = float(ndi.rank_filter(dim, 2, cval=np.inf, **third).min())
+    if not (np.isfinite(low) and np.isfinite(high)) or is_flat(low, high):
+        return image, 0
+    wide = high - low
+    strays = int(np.count_nonzero(finite & ((image < low - wide) | (image > high + wide))))
+    if strays > 0.001 * np.count_nonzero(finite) or whole <= 3.0 * wide:
+        return image, 0
+    return np.where(finite, np.clip(image, low, high), image), strays
+
+
+def strays_note(strays: int) -> str:
+    """What a status line says of them, "" for none."""
+    return f"; {strays} stray pixel{'s' if strays != 1 else ''} (hot or dead) left out of the threshold's scale" if strays else ""
 
 
 def _class_border(values: np.ndarray, start: float) -> float:

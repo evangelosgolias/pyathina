@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from pyathina import complex_data
+from pyathina.direction_maps import direction_colors, is_direction_map, stack_in_radians
 from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack
 from pyathina.tiff_export import (
@@ -88,7 +89,8 @@ def export_image_item(
 ) -> Path:
     """A frame or the stack as a picture (TIFF: the values themselves).
     Complex values are exported as ``part`` (the part an image window
-    shows), which the metadata records."""
+    shows), which the metadata records. A map of directions has the colors in
+    which its window opens."""
     if item.stack is None:
         raise ValueError("The selected dataset is not an image stack.")
     destination = Path(path).expanduser()
@@ -118,8 +120,11 @@ def export_image_item(
         if part is None:
             raise ValueError("Give the part of the complex values to export.")
         data = part.values(data)
-    rendered = _normalized_uint8(data)
-    images = [Image.fromarray(frame, mode="L") for frame in rendered]
+    if is_direction_map(stack):  # gray would show -180° and 180° as opposite
+        degrees = np.degrees(data) if stack_in_radians(stack) else data
+        images = [Image.fromarray(direction_colors(frame), mode="RGB") for frame in degrees]
+    else:
+        images = [Image.fromarray(frame, mode="L") for frame in _normalized_uint8(data)]
     first, rest = images[0], images[1:]
     save_kwargs: dict[str, Any] = {"dpi": (int(dpi), int(dpi))}
     if format_key == "PDF":

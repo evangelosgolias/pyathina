@@ -12,6 +12,14 @@ import xarray as xr
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina import complex_data
+from pyathina.direction_maps import (
+    SIZE,
+    directions_on_image,
+    is_direction_map,
+    mark_of,
+    place_note,
+    same_directions,
+)
 from pyathina.experiment import keep_drawing_keys
 from pyathina.export_dialogs import save_csv
 from pyathina.angle_histogram import guess_angle_unit
@@ -52,6 +60,10 @@ _ANGLE_UNITS = {
 }
 # The status's links: what the arrows are to lie along.
 MATCH_WHEEL_LINK, MATCH_MAP_LINK = "Match the wheel", "Set them"
+# How far arrows may lie from a map's angles and still go with it when it is
+# turned: along them, across, or against.
+_ENDS = (0.0, 90.0)
+_DIRECTION_ENDS = (0.0, 90.0, 180.0, 270.0)
 # Names of the K2 maps of an XMLD fit (the light's angle, or a phase).
 _K2_SUFFIXES = ("xmld_angle", "xmld_phase")
 
@@ -216,9 +228,18 @@ class ArrowMapMixin:
         of the same XMLD fit, or the first one; the period of an XMLD angle
         (or phase) map, with its amplitude as weight."""
         angle_id = self._usual_angle_map(item, [item_id for item_id, _label in angle_choices])
+        return self._map_settings(item, window, angle_id, weight_choices)
+
+    def _map_settings(self, item, window, angle_id: str, weight_choices) -> ArrowMapSettings:
+        """The settings that new arrows of the angle map ``angle_id`` start with."""
         angle = self.experiment.get(angle_id)
         settings = ArrowMapSettings(angle_item_id=angle_id)
-        if angle is not None and (is_xmld_k2_map(angle.stack) or _k2_stem(angle.name) is not None):
+        if angle is not None and is_direction_map(angle.stack):
+            settings.period = 360
+            settings.weight_item_id = self._size_map_for(angle, weight_choices)
+            if angle_id == item.item_id:
+                settings.colour_mode = "single"  # their own colors are under them
+        elif angle is not None and (is_xmld_k2_map(angle.stack) or _k2_stem(angle.name) is not None):
             settings.period = k2_period(angle.stack)
             operation = self._xmld_fit_operation(angle)
             settings.weight_item_id = self._xmld_amplitude_for(angle, operation, weight_choices)
@@ -231,7 +252,7 @@ class ArrowMapMixin:
         # image that was not turned to the lab shows it: a wheel that does not
         # show that is not followed.
         directions, unturned = self._window_wheel_directions(window), self._unturned_directions(settings)
-        if unturned is not None and (directions is None or not self._along_either_end(directions, unturned)):
+        if unturned is not None and (directions is None or not self._along(settings, directions, unturned)):
             directions = unturned
         if directions is not None:
             settings.anticlockwise, settings.offset = directions
@@ -250,6 +271,15 @@ class ArrowMapMixin:
         maps = [self.experiment.get(item_id) for item_id in ids]
         maps = [entry for entry in maps if entry is not None and entry.stack is not None]
         maps = [entry for entry in maps if entry.kind != "backup"] or maps
+        size = None if item.stack is None else mark_of(item.stack, SIZE)
+        if size is not None:  # the directions it belongs to
+            of_size = [entry for entry in maps if (mark_of(entry.stack) or {}).get("map_id") == size["map_id"]]
+            if of_size:
+                lying = directions_on_image(item.stack, SIZE)
+                return max(
+                    of_size,
+                    key=lambda entry: same_directions(directions_on_image(entry.stack), lying) is not False,
+                ).item_id
         operation = self._xmld_fit_operation(item)
         fit_id = operation.get("fit_id") if isinstance(operation, dict) else None
         fits: dict[str, list] = {}  # the maps of each fit, the last fit last
@@ -320,16 +350,36 @@ class ArrowMapMixin:
                 return replace(settings, anticlockwise=after[0], offset=offset)
         return settings
 
-    def _light_directions(self, settings: ArrowMapSettings) -> tuple[bool, float] | None:
-        """value_directions of the angle map of ``settings``."""
+    def _directions_shown(self, settings: ArrowMapSettings) -> bool:
+        """Whether the angle map of ``settings`` is one of directions."""
         angle = self.experiment.get(settings.angle_item_id)
-        return None if angle is None or angle.stack is None else value_directions(angle.stack)
+        return angle is not None and angle.stack is not None and is_direction_map(angle.stack)
+
+    def _light_directions(self, settings: ArrowMapSettings) -> tuple[bool, float] | None:
+        """value_directions of the angle map of ``settings``, or the
+        directions_on_image of a map of directions."""
+        angle = self.experiment.get(settings.angle_item_id)
+        if angle is None or angle.stack is None:
+            return None
+        return directions_on_image(angle.stack) if is_direction_map(angle.stack) else value_directions(angle.stack)
+
+    def _turned_along(
+        self, settings: ArrowMapSettings, before: tuple[bool, float] | None
+    ) -> ArrowMapSettings:
+        """``settings`` whose arrows went with their map when its angles lay
+        along ``before``, on the map as it lies now."""
+        ends = _DIRECTION_ENDS if self._directions_shown(settings) else _ENDS
+        return self._carried_over(settings, before, self._light_directions(settings), ends)
 
     def _unturned_directions(self, settings: ArrowMapSettings) -> tuple[bool, float] | None:
         """(anticlockwise, offset) that arrows need on the angle map of
         ``settings`` when it is an XMLD fit's and its image is not turned to
-        the lab; None for every other map."""
+        the lab, and on every map of directions of which it is known; None
+        for every other map."""
         angle = self.experiment.get(settings.angle_item_id)
+        if self._directions_shown(settings):
+            directions = directions_on_image(angle.stack)
+            return None if directions is None else (directions[0], round(directions[1], 2) + 0.0)
         if angle is None or angle.stack is None or k2_meaning(angle.stack) != "angle":
             return None
         directions = value_directions(angle.stack)
@@ -344,15 +394,72 @@ class ArrowMapMixin:
         apart = (directions[1] - needed[1]) % 90.0
         return directions[0] == needed[0] and min(apart, 90.0 - apart) < 0.0051
 
+    def _along(self, settings: ArrowMapSettings, directions: tuple[bool, float], needed: tuple[bool, float]) -> bool:
+        """Whether ``directions`` are those ``needed`` on the angle map of
+        ``settings``: of a map of directions itself, not an end of an axis."""
+        if self._directions_shown(settings):
+            return same_directions(directions, needed) is True
+        return self._along_either_end(directions, needed)
+
     def _arrow_map_dialog_changed(self, window, settings: ArrowMapSettings) -> None:
         """Another angle map: arrows along the light's angle of the last one
-        (or 90° from it) lie along that of the new one."""
+        (or 90° from it) lie along that of the new one. From axes to
+        directions, or back: they start as new arrows on that map."""
         shown = ArrowMapSettings.from_dict(window.arrow_map_settings or {})
-        if shown.angle_item_id != settings.angle_item_id:
+        item = self.experiment.get(window.item_id)
+        if (
+            shown.angle_item_id != settings.angle_item_id and item is not None
+            and (self._directions_shown(shown) or self._directions_shown(settings))
+        ):
+            settings = self._arrows_of_another_map(item, window, settings)
+        elif shown.angle_item_id != settings.angle_item_id:
             settings = self._carried_over(
                 settings, self._light_directions(shown), self._light_directions(settings), (0.0, 90.0)
             )
         self._apply_arrow_map(window, settings)
+
+    def _arrows_of_another_map(self, item, window, settings: ArrowMapSettings) -> ArrowMapSettings:
+        """``settings`` with the period, the weight and the directions that new
+        arrows of their angle map start with."""
+        choices = self._arrow_map_choices(window)[1]
+        start = self._map_settings(item, window, settings.angle_item_id, choices)
+        return replace(
+            settings, period=start.period, weight_item_id=start.weight_item_id,
+            anticlockwise=start.anticlockwise, offset=start.offset,
+        )
+
+    def _direction_map_note(self, window, settings: ArrowMapSettings) -> tuple[str, str]:
+        """(note, link) for arrows of a map of directions: what is wrong with
+        them, or ("", "")."""
+        angle, shown = self.experiment.get(settings.angle_item_id), self.experiment.get(window.item_id)
+        weight = self.experiment.get(settings.weight_item_id)
+        lying = directions_on_image(angle.stack)
+        for other, what in ((shown, "this image"), (weight, "its weight map")):
+            if other is None or other.stack is None or other is angle:
+                continue
+            if mark_of(other.stack, SIZE) is not None:
+                alike = same_directions(lying, directions_on_image(other.stack, SIZE))
+            elif is_direction_map(other.stack):
+                alike = same_directions(lying, directions_on_image(other.stack))
+            else:
+                alike = lie_alike(angle.stack, other.stack)
+            if alike is False:
+                return f"⚠ The angle map lies turned against {what}.", ""
+        if settings.period != 360:
+            return "⚠ This map holds directions: 180° takes opposite ones for the same.", MATCH_MAP_LINK
+        needed, wheel = self._unturned_directions(settings), self._window_wheel_directions(window)
+        if needed is None:
+            return place_note(angle.stack), ""
+        if not same_directions((bool(settings.anticlockwise), float(settings.offset)), needed):
+            sense = "Anticlockwise" if needed[0] else "Anticlockwise off"
+            return f"⚠ These arrows need Offset {degrees_text(needed[1])} and {sense}.", MATCH_MAP_LINK
+        if wheel is not None and not same_directions(wheel, needed):
+            return (
+                "⚠ The color wheel does not show them: it needs Colorwheel rotation "
+                f"{degrees_text(needed[1])}."
+                if needed[0] and wheel[0] else "⚠ The color wheel does not show them: delete it and add a new one."
+            ), ""
+        return "", ""
 
     def _angle_map_note(self, window, settings: ArrowMapSettings) -> str | None:
         """What is wrong with the arrows of ``settings`` on this window, as
@@ -426,6 +533,8 @@ class ArrowMapMixin:
         settings = replace(
             dialog.settings(), anticlockwise=directions[0], offset=directions[1]
         )
+        if self._directions_shown(settings):
+            settings.period = 360
         dialog.set_settings(settings)
         self._apply_arrow_map(window, settings)
 
@@ -440,6 +549,10 @@ class ArrowMapMixin:
             dialog.status_lines = list(lines)
             dialog.status_wheel_note = wheel_note
         lines = list(dialog.status_lines)
+        if dialog.status_wheel_note and self._directions_shown(settings):
+            note, link = self._direction_map_note(window, settings)
+            dialog.set_status("\n".join([*lines, note] if note else lines), link=link)
+            return
         note = self._angle_map_note(window, settings) if dialog.status_wheel_note else None
         if note is not None:
             dialog.set_status("\n".join([*lines, note] if note else lines))
@@ -484,6 +597,19 @@ class ArrowMapMixin:
                 by_name = item_id
         return by_name
 
+    def _size_map_for(self, angle, weight_choices) -> str:
+        """The map of the size that belongs to the map of directions
+        ``angle``: of the same calculation, and lying as it does; else ""."""
+        map_id, lying = (mark_of(angle.stack) or {}).get("map_id"), directions_on_image(angle.stack)
+        for item_id, _name in weight_choices if map_id else ():
+            stack = self.experiment.get(item_id).stack
+            mark = mark_of(stack, SIZE)
+            if mark is not None and mark.get("map_id") == map_id and (
+                same_directions(lying, directions_on_image(stack, SIZE)) is not False
+            ):
+                return item_id
+        return ""
+
     def _angle_evidence(self, item) -> int:
         """How sure it is that a dataset holds angles: 2 by its units, or as
         the angle (or phase) map of an XMLD fit; 1 by its name; 0 not. A
@@ -496,6 +622,8 @@ class ArrowMapMixin:
             return 2 if operation.get("output_quantity") in XMLD_K2_QUANTITIES else 0
         if _units_of(item):
             return 2
+        if "±" in str(item.stack.data_array.attrs.get("units", "") or ""):
+            return 0  # how well a direction is known, no direction
         if not any(word in item.name.casefold() for word in _ANGLE_WORDS):
             return 0
         values = np.asarray(item.stack.data[0])
@@ -526,8 +654,11 @@ class ArrowMapMixin:
         if complex_data.is_complex(angle.stack.data):
             raise ValueError(f"'{angle.name}' holds complex values: extract its phase first.")
         layer = self._arrow_map_layer(angle, window)
+        # (A figure's panel of 4D data shows a chunk of its own.)
+        own = getattr(window, "reads_own_chunk", False) and angle.item_id == window.item_id
+        angle_stack = window.stack if own else angle.stack
         # (the unit of the layer shown: it was guessed from the first one)
-        degrees = to_degrees(angle.stack.along(window.stack).data[layer], self._arrow_map_unit(angle, layer))
+        degrees = to_degrees(angle_stack.along(window.stack).data[layer], self._arrow_map_unit(angle, layer))
         weight = None
         if settings.weight_item_id:
             source = self.experiment.get(settings.weight_item_id)
@@ -560,6 +691,7 @@ class ArrowMapMixin:
             pixel=pixel_size(window.stack.x_coords, window.stack.y_coords),
             y_down=bool(view.yInverted()),
             x_right=not bool(view.xInverted()),
+            as_map=self._directions_shown(settings),
         )
 
     def _apply_arrow_map(self, window, settings: ArrowMapSettings) -> None:
@@ -674,7 +806,7 @@ class ArrowMapMixin:
             # color wheel with it: so are arrows that lay along them.
             settings = ArrowMapSettings.from_dict(settings)
             light, wheel = window.arrow_map_along
-            turned = self._carried_over(settings, light, self._light_directions(settings), (0.0, 90.0))
+            turned = self._turned_along(settings, light)
             if turned is settings:
                 turned = self._carried_over(settings, wheel, self._window_wheel_directions(window))
             self._apply_arrow_map(window, turned)

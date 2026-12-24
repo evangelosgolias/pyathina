@@ -4,8 +4,8 @@ It has a folder for each kind of work, with data whose answers are known because
 they were put in (:class:`Truth`): images of a magnetic pattern with the drift,
 the detector's pattern and the noise of a measurement, energy stacks with chosen
 moments, an XMLD series with three directions, an XPS line, an STXM stack with
-its reference spectra and a band map. The notebook **Start here** gives the steps
-and what should come out.
+its reference spectra, a band map, and images of two magnetic squares at five
+azimuths. The notebook **Start here** gives the steps and what should come out.
 
 The data are calculated when the example is opened (a fraction of a second), so
 athina carries no file for them. ``tests/test_example_experiment.py`` makes the
@@ -27,7 +27,7 @@ from pyathina.models import ImageStack
 NOTEBOOK = "Start here"
 MADE_UP = "Made-up data: athina's example experiment"  # in every dataset
 METADATA_KEY = "pyathina_example"  # in the experiment's metadata: Save As offers example.h5
-FOLDERS = ("1 XMCD image", "2 Sum rules", "3 XMLD map", "4 XPS", "5 STXM", "6 Band map")
+FOLDERS = ("1 XMCD image", "2 Sum rules", "3 XMLD map", "4 XPS", "5 STXM", "6 Band map", "7 Magnetization map")
 
 
 class Truth:
@@ -49,6 +49,8 @@ class Truth:
     FEO, FE2O3 = 30.0, 20.0
     # 6: the top of the sharp band in eV, and its mass in units of the electron's.
     BAND_TOP, BAND_MASS = -0.30, -0.80
+    # 7: the XMCD of what points along the light, and the light's angle to the surface.
+    MAGNETIZATION, GRAZING = 0.060, 16.0
 
 
 FE_ENERGY = np.round(np.arange(698.0, 736.01, 0.25), 3)
@@ -57,6 +59,7 @@ FE_LINES = ((708.0, 2.1, 2.6), (721.0, 2.6, 1.3))  # L3, L2: centre, width, area
 # rises. (0.1 eV beside them, and the spin moment comes out 3 % off.)
 FE_STEPS = xe.EdgeSteps(pre=700.0, edges=(707.037, 719.839), post=734.0, width=1.0)
 LIGHT = np.arange(-90.0, 91.0, 15.0)
+AZIMUTHS = np.arange(0.0, 359.0, 72.0)
 _HBAR2_OVER_2M = 3.80998  # eV Å²
 
 
@@ -64,7 +67,7 @@ def fill(experiment: Experiment) -> ExperimentNotebook:
     """Put the example into an empty experiment; gives its notebook."""
     rng = np.random.default_rng(2026)
     root = experiment.root_folder_id
-    makers = (_xmcd_image, _sum_rules, _xmld_map, _xps, _stxm, _band_map)
+    makers = (_xmcd_image, _sum_rules, _xmld_map, _xps, _stxm, _band_map, _azimuth_series)
     for name, maker in zip(FOLDERS, makers):
         folder = experiment.create_folder(name, parent_id=root)
         for data in maker(rng):
@@ -279,6 +282,61 @@ def _band_map(rng) -> list[ImageStack]:
     return [_dataset("band_map", data, energy, "E - EF", "eV", x=k, y=k, unit="1/Å", labels=("kx", "ky"))]
 
 
+# ----------------------------------------------------------- 7 magnetization map
+# (centre x, centre y, half a side in µm, which way it turns: 1 is anticlockwise), from the middle, y up
+_TWO_SQUARES = ((-2.0, 0.7, 1.5, 1), (2.1, -0.7, 1.5, -1))
+_MARKS = ((-0.1, 2.7, 0.16), (0.4, -3.1, 0.13), (-3.9, -1.5, 0.14), (3.6, 1.9, 0.17), (0.2, 0.3, 0.12), (-1.6, -2.4, 0.13), (1.9, 3.4, 0.12))
+
+
+def two_squares(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Two magnetic squares with a closed flux: (where they are, m along x, m along y), y up."""
+    where, along, up = (np.zeros_like(x) for _ in range(3))
+    for centre_x, centre_y, half, turn in _TWO_SQUARES:
+        u, v = x - centre_x, y - centre_y
+        inside = _smooth(half - np.abs(u), 0.06) * _smooth(half - np.abs(v), 0.06)
+        part = lambda one, other: _smooth(one - np.abs(other), 0.08)
+        where += inside
+        along += inside * turn * (part(-v, u) - part(v, u))
+        up += inside * turn * (part(u, v) - part(-u, v))
+    return where, along, up
+
+
+def _azimuth_series(rng) -> list[ImageStack]:
+    """The light goes to the right in the lab, and the sample is turned under
+    it, anticlockwise. The camera shows the lab upside down (as image_frame has it)."""
+    size, width, counts = 224, 10.0, 12000.0
+    x, y = _pixels(size, size, width)
+    lab_x, lab_y = x - x.mean(), y - y.mean()  # (the first row is the lowest one of the lab)
+    grains = list(zip(rng.uniform(0, np.pi, 24), rng.uniform(0.25, 0.7, 24), rng.uniform(0, 6.28, 24)))  # of the film
+    plus, minus = [], []
+    for azimuth in AZIMUTHS:
+        turn = np.deg2rad(azimuth + (rng.normal(0.0, 0.4) if azimuth else 0.0))
+        shift = rng.uniform(-0.25, 0.25, 2) if azimuth else np.zeros(2)
+
+        def on_sample(px, py):
+            px, py = px - shift[0], py - shift[1]
+            return px * np.cos(turn) + py * np.sin(turn), py * np.cos(turn) - px * np.sin(turn)
+
+        def marks(px, py):
+            px, py = on_sample(px, py)
+            return sum(_smooth(radius - np.hypot(px - a, py - b), 0.04) for a, b, radius in _MARKS)
+
+        u, v = on_sample(lab_x, lab_y)
+        where, along, up = two_squares(u, v)
+        film = 1.0 + 0.01 * sum(np.cos(2 * np.pi * (u * np.cos(a) + v * np.sin(a)) / period + phase) for a, period, phase in grains)
+        xmcd = Truth.MAGNETIZATION * np.cos(np.deg2rad(Truth.GRAZING)) * (along * np.cos(turn) - up * np.sin(turn))
+        # Behind each mark lies its shadow, along the light.
+        shadow = np.max([marks(lab_x - step, lab_y) for step in np.arange(0.08, 0.41, 0.08)], axis=0)
+        bright = counts * film * (0.6 + 0.4 * where) * (1.0 - 0.25 * shadow) * (1.0 - 0.6 * marks(lab_x, lab_y))
+        for images, sign, flux in ((plus, 1.0, 1.0), (minus, -1.0, 1.0 + rng.normal(0.0, 0.01))):
+            expected = flux * bright * (1.0 + sign * xmcd)
+            images.append(expected + rng.normal(0.0, 1.0, expected.shape) * np.sqrt(expected))
+    return [
+        _dataset(name, images, AZIMUTHS, "Azimuth", "deg", x=x[0], y=x[0], polarization=polarization, FoVRot=0.0)
+        for name, images, polarization in (("Co_plus", plus, "C+"), ("Co_minus", minus, "C-"))
+    ]
+
+
 # ------------------------------------------------------------------- the notebook
 _SECTIONS: dict[str, str] = {
     FOLDERS[0]: f"""From raw images to an XMCD image. CL_raw and CR_raw are {Truth.FRAMES} frames each, taken with left and right circular light at the L3 edge of iron, and the sample drifts. flat_field shows only the detector.
@@ -322,6 +380,14 @@ a) Double-click band_map, then View > Slice Viewer. Drag the lines in the three 
 b) Draw path makes a cut along any line.
 
 Answer: a sharp band that opens downwards, with its top at {Truth.BAND_TOP:.2f} eV; the Fermi level is at 0. (A second, broad band lies deeper.)""",
+    FOLDERS[6]: f"""The direction of the magnetization in every pixel, from XMCD images at {AZIMUTHS.size} azimuths of the sample. Co_plus and Co_minus hold the images of the two helicities, one layer for each azimuth. The light comes in {Truth.GRAZING:.0f} degrees above the surface and goes to the right.
+
+a) Click Co_plus, then ⌘-click Co_minus (Ctrl-click on Windows and Linux), and choose Magnetism > Magnetization Map… w1 is Co_plus.
+b) Step through the images with the arrow keys: the sample stands still, and only the light turns. The orange arrow lies along the shadows of the dark specks.
+c) Hold Shift and drag a rectangle beside the two squares, where nothing is magnetic, then a second one on the other side of them. All four answers have a green tick now. Save Maps.
+d) Double-click Co_plus_m_angle in the new folder, then Magnetism > Arrow Map…
+
+Answer: in both squares the magnetization goes round, anticlockwise in the left one and clockwise in the right one. In the left square it points to 0 degrees in the lowest triangle, to 90 in the right, to 180 in the uppermost and to -90 in the left one. Co_plus_m_inplane is {Truth.MAGNETIZATION:.2f} there.""",
 }
 
 
@@ -337,7 +403,7 @@ def text() -> str:
         "",
         "Nothing here can break. File > Open Example Experiment gives a fresh copy at any time; File > Save Experiment As… keeps yours.",
         "",
-        "What you make appears below the folders. This notebook is under Utilities > Notebooks.",
+        "What you make appears below the folders. This notebook is in UserData, at the top.",
         "",
         "One thing that helps everywhere: ⌘K (Ctrl+K on Windows and Linux) finds a command by what you want to do.",
     ]

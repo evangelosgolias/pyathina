@@ -54,7 +54,9 @@ class MenuArrangementMixin:
         self._menu_bar_actions = {
             menu.menuAction() for menu in self._menus_by_title.values()
         }
-        self._menu_arrangement_default = MenuArrangement.default(list(self.subject_menus))
+        self._menu_arrangement_default = MenuArrangement.default(
+            list(self.subject_menus), ("Macros", "Utilities")
+        )
         self.menu_arrangement = MenuArrangement.from_json(
             self.settings.value(SETTINGS_KEY, ""), self._menu_arrangement_default
         )

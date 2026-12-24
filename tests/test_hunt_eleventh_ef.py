@@ -298,6 +298,34 @@ class UnsavedMarkTests(MainWindowTestCase):
         shown = window.stack_display_windows[self.first]
         shown.move(shown.x() + 1, shown.y() + 23)
         self.assertEqual(self.mark_and_question(), (False, False))
+
+    def test_nor_when_it_is_saved_right_after_that(self) -> None:
+        window = self.window
+        path = self.folder / "windows.h5"
+        self.assertTrue(window.save_experiment_file(path))
+        window._windows_settle_timer.setInterval(5000)
+        self.assertTrue(window.open_experiment_file(path, confirm_unsaved=False))
+        window.experiment.add_stack(image(name="third"))
+        self.assertTrue(window._experiment_has_unsaved_changes())
+        self.assertTrue(window.save_experiment_file(path))
+        self.assertFalse(window._experiment_has_unsaved_changes())
+
+    def test_nor_when_opening_it_took_long(self) -> None:
+        """The time for the windows was over before the program had heard what
+        the system did with them."""
+        window = self.window
+        self.show(self.first)
+        path = self.folder / "windows.h5"
+        self.assertTrue(window.save_experiment_file(path))
+        window._windows_settle_timer.setInterval(100)
+        self.assertTrue(window.open_experiment_file(path, confirm_unsaved=False))
+        time.sleep(0.4)
+        window._windows_settle_timer.stop()
+        window._windows_have_settled()  # as soon as the program is asked
+        shown = window.stack_display_windows[self.first]
+        shown.move(shown.x() + 1, shown.y() + 23)
+        self.assertFalse(window._experiment_has_unsaved_changes())  # nor is it on quitting at once
+        self.assertEqual(self.mark_and_question(), (False, False))
         # Moved from now on, it is the user's.
         shown.move(shown.x() + 40, shown.y())
         self.assertEqual(self.mark_and_question(), (True, True))

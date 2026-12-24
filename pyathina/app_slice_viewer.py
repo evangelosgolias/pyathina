@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.analysis import ANALYSIS_METADATA_KEY, analysis_metadata
 from pyathina.colormaps import gradient_colormap, twilight_shifted
+from pyathina.direction_maps import is_direction_map, without_place
 from pyathina.models import ImageStack
 from pyathina.slice_profiles import profile_data_array
 from pyathina.image_operations import circular_mean_record, shared_value_attrs
@@ -104,6 +105,8 @@ class SliceViewerMixin:
             pass
         defaults = self._image_display_defaults()
         name, colormap = str(defaults.get("colormap") or ""), None
+        if is_direction_map(item.stack) and name != "twilight_shifted":
+            name = "cyclic"  # as its image window
         if name == "twilight_shifted":
             colormap = twilight_shifted()
         elif name:
@@ -207,7 +210,7 @@ def _plane_stack(data: dict, name: str, source: ImageStack, metadata: dict) -> I
             "y": xr.DataArray(np.asarray(data["cut_coords"], dtype=np.float64), dims=("y",), attrs=dict(data["cut_attrs"])),
             "x": xr.DataArray(np.asarray(data["positions"], dtype=np.float64), dims=("x",), attrs=dict(data["attrs"])),
         },
-        attrs={**shared_value_attrs([source])[0], "analysis_type": "plane_profile", ANALYSIS_METADATA_KEY: metadata},
+        attrs={**without_place(shared_value_attrs([source])[0]), "analysis_type": "plane_profile", ANALYSIS_METADATA_KEY: metadata},
         name="signal",
     )
     return ImageStack.from_xarray(data_array, name=name, source_path=source.source_path)

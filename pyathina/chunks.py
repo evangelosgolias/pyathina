@@ -17,6 +17,8 @@ import numpy as np
 import xarray as xr
 
 from pyathina import complex_data
+from pyathina.direction_maps import take_joined_mark
+from pyathina.drift import without_drift_of_others
 from pyathina.formatting import same_unit
 from pyathina.image_operations import (
     CHUNKS_METADATA_KEY,
@@ -98,7 +100,7 @@ def extract_chunks(stack: ImageStack, indices: Sequence[int]) -> ImageStack:
         values,
         dims=AXES_4D,
         coords={axis: selected.coords[axis].copy(deep=True) for axis in AXES_4D},
-        attrs=deepcopy(dict(stack.data_array.attrs)),
+        attrs=deepcopy(without_drift_of_others(dict(stack.data_array.attrs), indices[0] if len(indices) == 1 else -1)),
         name=stack.data_array.name,
     )
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
@@ -173,6 +175,7 @@ def combine_stacks(
     )
     if unlike_values(stacks):
         result.data_array.attrs.pop("units", None)
+    take_joined_mark(result.data_array.attrs, stacks)
     differing = [
         axis
         for axis in AXES_3D

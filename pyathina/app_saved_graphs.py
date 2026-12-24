@@ -20,7 +20,9 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu, QMessageBox
 
 from pyathina import saved_graphs as graphs
+from pyathina.arrow_map import ArrowMapSettings
 from pyathina.console_lines import command_of, points_stay
+from pyathina.direction_maps import directions_on_image, wheels_along
 from pyathina.drawing import (
     PROFILE_KIND,
     coordinate_map,
@@ -239,7 +241,26 @@ class SavedGraphsMixin:
                 if getattr(window, "arrow_map_settings", None)
                 else {}
             ),
+            **self._directions_state(window),
         }
+
+    def _directions_state(self, window: StackDisplayWindow) -> dict:
+        """How the directions of a map of directions lay on its image, and
+        those the arrows show on theirs: the map may be turned before this
+        state is shown again."""
+        state, directions = {}, directions_on_image(window.stack)
+        if directions is not None:
+            state["directions"] = list(directions)
+        if getattr(window, "arrow_map_settings", None):
+            settings = ArrowMapSettings.from_dict(window.arrow_map_settings)
+            if self._directions_shown(settings) and (lying := self._light_directions(settings)) is not None:
+                state["arrow_directions"] = list(lying)
+        return state
+
+    def _arrow_settings_now(self, state: dict) -> ArrowMapSettings:
+        """The arrow map of a kept state, along its map as it lies now."""
+        settings, lay = ArrowMapSettings.from_dict(state.get("arrow_map")), state.get("arrow_directions")
+        return self._turned_along(settings, tuple(lay)) if isinstance(lay, (list, tuple)) else settings
 
     def _restore_image_window_state(
         self, window: StackDisplayWindow, state: dict
@@ -265,9 +286,7 @@ class SavedGraphsMixin:
         )
         arrow_map = state.get("arrow_map")
         if isinstance(arrow_map, dict) and hasattr(self, "_apply_arrow_map"):
-            from pyathina.arrow_map import ArrowMapSettings
-
-            self._apply_arrow_map(window, ArrowMapSettings.from_dict(arrow_map))
+            self._apply_arrow_map(window, self._arrow_settings_now(state))
         elif getattr(window, "arrow_map_settings", None):
             window.clear_arrow_map()
 
@@ -469,6 +488,9 @@ class SavedGraphsMixin:
                     continue  # the mark went with its layer
                 existing = {**existing, "layer": layer}
             kept.append(existing)
+        lay = record.get("directions")  # of a map of directions, which may have been turned since
+        if isinstance(lay, (list, tuple)):
+            kept = wheels_along(kept, tuple(lay), directions_on_image(stack))
         return record, kept, gone
 
     @staticmethod

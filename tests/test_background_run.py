@@ -238,6 +238,35 @@ class RunWithProgressTests(MainWindowTestCase):
         self.assertLess(len(steps), 8)
         dialog.finish()
 
+    def test_work_that_only_reads_is_left_behind(self) -> None:
+        # Reading from a network drive that hangs never came to its next step:
+        # the window with Cancel stayed, over all others.
+        free = threading.Event()
+        self.addCleanup(free.set)
+        threads = []
+
+        def work(progress):
+            threads.append(threading.current_thread())
+            free.wait(20)
+            progress(1, 2)
+            return "read"
+
+        dialog = WorkProgressDialog("Reading…", 2)
+        during(lambda: dialog.canceled.emit())
+        started = time.monotonic()
+        with self.assertRaisesRegex(ChunkRunCancelled, "after 0 of 2"):
+            run_with_progress(work, dialog, stop_reason, only_reads=True)
+        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertTrue(threads[0].is_alive())
+        dialog.finish()
+        free.set()
+        threads[0].join(5)
+        self.assertFalse(threads[0].is_alive())
+        # Without Cancel it is as any other work.
+        dialog = WorkProgressDialog("Reading…", 2)
+        self.assertEqual(run_with_progress(lambda progress: progress(1, 2) or "read", dialog, stop_reason, only_reads=True), "read")
+        dialog.finish()
+
     def test_a_cancel_after_the_last_step_still_cancels(self) -> None:
         dialog = WorkProgressDialog("Working…", 1)
         finished = threading.Event()

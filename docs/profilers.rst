@@ -109,7 +109,8 @@ A rectangle takes every pixel it touches, as **ROI stats**, **Crop** and Igor
 athina's Z profile do; a circle, an ellipse or a polygon takes the pixels whose
 centres lie inside. Pixels without a value (NaN, as in the empty corners of a
 rotated image) are left out of the mean and the sum; a layer with no value in
-the area shows NaN.
+the area shows NaN. Where the number of such pixels changes from layer to layer,
+the sum changes with it (the line below the graph says so): use the mean.
 
 The horizontal axis uses actual Z coordinates: energy, time, angle, or layer
 index according to the dataset. Moving through layers changes the current-layer

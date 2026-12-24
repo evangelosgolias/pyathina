@@ -529,6 +529,26 @@ class ElmitecReaderTests(unittest.TestCase):
             ):
                 load_stacks_from_files([second, first])
 
+    def test_many_files_tell_how_far_the_reading_is(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            files = [Path(directory) / f"image_{number}.dat" for number in (2, 0, 1)]
+            for number, path in enumerate(files):
+                _write_single_frame(path, start_voltage=1.0 + number, values=np.full((2, 3), number))
+            told = []
+            stack = load_stacks_from_files(files, keep_order=True, progress=lambda *how_far: told.append(how_far))
+            self.assertEqual(told, [(0, 3), (1, 3), (2, 3)])
+            self.assertEqual(stack.data[:, 0, 0].tolist(), [0, 1, 2])
+
+            class Enough(Exception):
+                pass
+
+            def stop(done: int, _total: int) -> None:
+                if done == 1:
+                    raise Enough
+
+            with self.assertRaises(Enough):  # as it is, not as an error of a file
+                load_stacks_from_files(files, progress=stop)
+
     def test_single_selected_file_keeps_its_filename(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "single.npy"

@@ -41,6 +41,7 @@ PLOT_FIELDS = (
 # Combo boxes that keep their value as item data, not as their text.
 _DATA_COMBOS = frozenset({"contrast_mode", "appearance", "zprofile_statistic"})
 TEXT_COLOR = "Text color"
+SCAN_LOOK_SECONDS = (5, 3600)  # the least and the most between two looks for new scans
 # Preferences > Workspace > Tabs in the Operations window: the panels that
 # Window > Operations Panel can show, in their order there,
 # as (panel id, check box, shown unless changed). A panel left out still
@@ -86,6 +87,7 @@ class Preferences:
     restore_layout: bool = True
     show_processing: bool = True
     operations_window_panels: tuple[str, ...] = DEFAULT_OPERATIONS_WINDOW_PANELS
+    scan_look_seconds: int = 30
     appearance: str = "system"
     plots_white: bool = False
     plot_grid: bool = True
@@ -131,6 +133,8 @@ class Preferences:
                     clean[key] = max(1, min(240, value))
                 elif key == "line_profile_width":
                     clean[key] = max(1, min(200, value))
+                elif key == "scan_look_seconds":
+                    clean[key] = max(SCAN_LOOK_SECONDS[0], min(SCAN_LOOK_SECONDS[1], value))
                 else:
                     clean[key] = max(0, min(1024, value))
         return cls(**clean)
@@ -248,6 +252,18 @@ class PreferencesDialog(QDialog):
         workspace.addRow(self.show_processing)
         self.operations_window_panels = OperationsWindowPanels()
         workspace.addRow(self.operations_window_panels)
+        self.scan_look_seconds = QSpinBox()
+        self.scan_look_seconds.setRange(*SCAN_LOOK_SECONDS)
+        self.scan_look_seconds.setSuffix(" s")
+        self.scan_look_seconds.setFixedWidth(90)
+        workspace.addRow("Look for new scans every", self.scan_look_seconds)
+        looks_note = QLabel(
+            "In the scan list, while its tick is on. Applies at once; Refresh "
+            "looks right away."
+        )
+        looks_note.setWordWrap(True)
+        set_label_role(looks_note, "hint")
+        workspace.addRow(looks_note)
         self.check_updates = QCheckBox("Check for updates when athina starts")
         workspace.addRow(self.check_updates)
         updates_note = QLabel(

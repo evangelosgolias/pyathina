@@ -13,6 +13,8 @@ from pyathina.processing import (
     align_stack_multi_roi_translation,
     align_stack_to_reference,
     nearest_pixel_alignment,
+    normalize_alignment_roi,
+    suggest_alignment_rois,
     whole_pixel_alignment,
 )
 from pyathina.xmld import XMLDFitCancelled, fit_xmld_map
@@ -46,8 +48,13 @@ class AlignmentWorker(QObject):
         reference_mode: str = "global_reference",
         whole_pixels: bool = False,
         nearest_pixels: bool = False,
+        search_regions: int = 0,
     ) -> None:
         super().__init__()
+        # Auto drift of another chunk of 4D data than the one shown: as many
+        # regions are searched in it first; ``rois`` where there are none.
+        self.search_regions = int(search_regions)
+        self.region_details: Optional[dict] = None
         self.stack = stack
         # Whole pixels: the drift is measured as usual, then each layer is
         # moved by its shift rounded to whole pixels, without interpolation.
@@ -68,8 +75,20 @@ class AlignmentWorker(QObject):
         self.num_workers = max(1, int(num_workers))
         self.reference_mode = str(reference_mode)
 
+    def _find_regions(self) -> None:
+        values = np.abs(self.stack) if np.iscomplexobj(self.stack) else self.stack
+        try:
+            self.rois, self.region_details = suggest_alignment_rois(
+                values, reference_index=self.reference_index, roi_count=self.search_regions
+            )
+        except ValueError:  # nothing in it to measure a drift by
+            return
+        self.roi = normalize_alignment_roi(self.rois[0], self.stack.shape[1:])
+
     def run(self) -> None:
         try:
+            if self.search_regions:
+                self._find_regions()
             if self.rois is not None and len(self.rois) > 1:
                 aligned, shifts, transforms, transform_models = (
                     align_stack_multi_roi_translation(

@@ -83,7 +83,7 @@ class CopyComplexValuesTests(unittest.TestCase):
         self.assertEqual([[float(v) for v in row] for row in rows[1:]], [[0, 1, 2], [1, 3, 4], [2, 5, 6]])
         window.set_curve_view("magnitude")
         window.copy_profile_values()
-        self.assertEqual(QApplication.clipboard().text().splitlines()[0].split("\t"), ["k", "Signal"])
+        self.assertEqual(QApplication.clipboard().text().splitlines()[0].split("\t"), ["k", "Magnitude"])
 
 
 class TakeFromBrowseExperimentTests(MainWindowTestCase):

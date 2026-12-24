@@ -270,6 +270,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             )
         self.graphics.nextColumn()
         self.hist = pg.HistogramLUTItem()
+        self._turn: tuple[float, float] | None = None  # of a map of directions
         style_histogram_gradient_ticks(self.hist)
         self.hist.setImageItem(self.image_item)
         self.graphics.addItem(self.hist)
@@ -812,7 +813,14 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         ):
             self.activated.emit()
 
-    def set_slice(self, distance_axis, z_axis, slice_image, stack_name, line_points, profile_width, x_label="distance", y_label="z", width_text=None, source_name=None, analysis_metadata=None) -> None:
+    def set_slice(self, distance_axis, z_axis, slice_image, stack_name, line_points, profile_width, x_label="distance", y_label="z", width_text=None, source_name=None, analysis_metadata=None, turn=None) -> None:
+        """``turn``: the first and last value of a map of directions (levels of
+        one whole turn, in colors that go round); None for other data."""
+        other_kind = (turn is None) != (self._turn is None)
+        if other_kind:
+            self.hist.gradient.loadPreset("grey" if turn is None else "cyclic")
+            self.hist.gradient.showTicks(False)
+        self._turn = turn
         if scale_basis(analysis_metadata, x_label, y_label) != scale_basis(
             self._analysis_metadata, self._x_label, self._y_label
         ):
@@ -840,9 +848,12 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         auto_levels = (
             not self.chk_lock_levels.isChecked()
             or self.image_item.image is None
+            or other_kind  # locked levels were of another quantity
         )
         self.image_item.set_histogram_image(None)
         self.image_item.setImage(self._slice_image, autoLevels=auto_levels)
+        if turn is not None and auto_levels:
+            self.hist.setLevels(*turn)
 
         if self._slice_image.size > 0 and self._distance.size > 0 and self._z_values.size > 0:
             x_edges = _coord_edges(self._distance)
@@ -983,7 +994,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         finite = finite[np.isfinite(finite)]
         if finite.size == 0:
             return
-        low, high = contrast_levels(finite, mean_sigma=str(mode) == "mean_sigma")
+        low, high = self._turn or contrast_levels(finite, mean_sigma=str(mode) == "mean_sigma")
         self.hist.setLevels(low, high)
         self._update_histogram_level_fields()
 

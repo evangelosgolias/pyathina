@@ -487,7 +487,7 @@ class PythonConsoleWindow(QMainWindow):
 
     @property
     def busy(self) -> bool:
-        """Whether a cell or command is running: one that lets the windows go
+        """Whether a cell, command or macro is running: one that lets the windows go
         on meanwhile (plt.pause). Another would drop what it has changed."""
         return self.console._running
 
@@ -541,6 +541,17 @@ class PythonConsoleWindow(QMainWindow):
         """An Igor command on the command line, in Igor mode (To Console)."""
         if self.console.mode != "igor":
             self.set_mode("igor")
+        self.input.setText(text)
+        self.input.setFocus()
+
+    def put_python_command(self, text: str) -> None:
+        """A line of Python on the command line, in Python mode (a macro's
+        To Console)."""
+        if self.console.mode != "python":
+            self.set_mode("python")
+        if self.pages.currentWidget() is self.ipython:
+            self.ipython.put(text)
+            return
         self.input.setText(text)
         self.input.setFocus()
 

@@ -20,6 +20,7 @@ STAYS = "stays open"
 TOOL_WINDOWS: dict[str, str] = {
     # Closed in this order (the image windows before the live profiles
     # drawn from them, as before).
+    "figure_windows": CLOSES,  # before the windows they follow
     "spectral_pca_windows": CLOSES,  # stay listed while a worker runs
     "pca_background_windows": CLOSES,
     "profile_baseline_windows": CLOSES,
@@ -37,7 +38,9 @@ TOOL_WINDOWS: dict[str, str] = {
     "metadata_windows": CLOSES,
     "notebook_windows": CLOSES,
     "python_console_window": CLOSES,
+    "macro_results_windows": CLOSES,
     "xmld_fit_windows": CLOSES,
+    "magnetization_windows": CLOSES,
     "z_profile_window": CLOSES,
     "t_profile_window": CLOSES,
     "line_profile_window": CLOSES,
@@ -52,6 +55,8 @@ TOOL_WINDOWS: dict[str, str] = {
     "sum_rules_window": STAYS,
     "quantify_window": STAYS,
     "xps_reference_window": STAYS,
+    "macros_window": STAYS,
+    "scan_window": STAYS,
     "shortcut_cheatsheet": STAYS,
     "task_center": STAYS,
     "spaces_panel": STAYS,

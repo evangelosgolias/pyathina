@@ -25,6 +25,7 @@ from PyQt6.QtCore import QEvent, Qt, QUrl
 from PyQt6.QtGui import QAction, QDesktopServices
 from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QWidget
 
+from pyathina.figure_window import FigureWindow
 from pyathina.lineslice import LineSliceWindow
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profileoverview import SavedProfilesOverviewWindow
@@ -412,13 +413,13 @@ class WindowMenusMixin:
             window.showMaximized()
 
     # ------------------------------------------------------ window title
-    def _window_to_title(self) -> OwnTitle | None:
+    def _window_to_title(self) -> OwnTitle | FigureWindow | None:
         """The window Window Title… is for: the front one, if it is an image
-        window or a graph. With the Data Browser, a panel or the console in
+        window, a graph or a figure. With the Data Browser, a panel or the console in
         front (the menu bar of Windows and Linux is the Data Browser's), the
         image window or graph that was in front last."""
         front = self._front_window()
-        if isinstance(front, OwnTitle):
+        if isinstance(front, OwnTitle | FigureWindow):
             return front
         beside = (
             None,
@@ -450,6 +451,9 @@ class WindowMenusMixin:
         one back."""
         window = self._window_to_title()
         if window is None:
+            return
+        if isinstance(window, FigureWindow):  # its title is the figure's name
+            self.rename_figure(window.figure_id)
             return
         before = window.own_title
         title = ask_window_title(window)

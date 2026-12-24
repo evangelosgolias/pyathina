@@ -10,6 +10,7 @@ from unicodedata import normalize
 from pyathina.analysis import get_analysis_metadata
 from pyathina.file_checks import is_foreign, is_there, same_file, whole_path
 from pyathina.file_formats import IMPORTABLE_SUFFIXES
+from pyathina.formatting import composed
 from pyathina.igor_io import IGOR_WAVE_METADATA_KEY, UNREAD_DATASETS_KEY
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY
@@ -56,6 +57,7 @@ def source_data_paths(experiment) -> set[Path]:
                 source_path = source.get("system_path") or source.get("source_path")
                 if source_path:
                     paths.add(_resolved(source_path))
+            paths.update(_files_of_operands(item.metadata.get(IMAGE_OPERATIONS_METADATA_KEY)))
             continue
         for stack in (item.full_stack, item.original_stack):
             if stack is None:
@@ -79,16 +81,36 @@ def source_data_paths(experiment) -> set[Path]:
 
 def _files_of_operands(records) -> set[Path]:
     """The files of the images a result was calculated from (w1 and w2 of
-    XMC(L)D), which may have been removed since."""
+    XMC(L)D), which may have been removed since, and those that a command of
+    the console or a macro read (Load)."""
     paths: set[Path] = set()
     for record in records if isinstance(records, (list, tuple)) else [records]:
+        parameters = record.get("parameters") if isinstance(record, dict) else None
+        if isinstance(parameters, dict):
+            for key in ("files", "files_read"):
+                paths.update(_resolved(file) for file in parameters.get(key, ()))
         sources = record.get("sources") if isinstance(record, dict) else None
         if isinstance(sources, dict):
             sources = list(sources.values())
         for source in sources if isinstance(sources, (list, tuple)) else []:
-            if isinstance(source, dict) and source.get("system_path"):
-                paths.add(_resolved(source["system_path"]))
+            if isinstance(source, dict):
+                paths.update(_resolved(file) for file in (source.get("system_path"), *source.get("files", ())) if file)
+                paths.update(_files_of_operands(source.get("history", ())))
     return paths
+
+
+def without_repeats(files) -> list[Path]:
+    """``files`` without those that are one file, as a file chosen along
+    with its folder is (a Mac's folder stores å as an a and a ring)."""
+    kept: list[Path] = []
+    known: dict[str, list[Path]] = {}
+    for path in files:
+        whole = whole_path(path)
+        same = known.setdefault(composed(whole), [])
+        if not is_source_file(path, same):
+            same.append(whole)
+            kept.append(path)
+    return kept
 
 
 def _name_key(path: Path) -> str:

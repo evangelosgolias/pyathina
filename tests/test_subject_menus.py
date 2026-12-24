@@ -101,7 +101,7 @@ class SubjectMenuTests(MainWindowTestCase):
         # own at the top of the Data Browser.
         self.assertEqual(
             [action.text() for action in bar.actions()],
-            ["File", "Edit", "Utilities", "Window", "Help"],
+            ["File", "Edit", "Macros", "Utilities", "Window", "Help"],
         )
         self.assertEqual(
             [action.text() for action in row.actions()],
@@ -132,7 +132,7 @@ class SubjectMenuTests(MainWindowTestCase):
         self.assertEqual(
             titles,
             ["File", "Edit", "Data", "Image", "Drift", "View", "Profiles",
-             "Magnetism", "STXM", "Analysis", "Utilities", "Window", "Help"],
+             "Magnetism", "STXM", "Analysis", "Macros", "Utilities", "Window", "Help"],
         )
         self.show_image()
         self.assertEqual(

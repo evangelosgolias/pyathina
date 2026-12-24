@@ -2363,11 +2363,18 @@ def load_stacks_from_files(
     dtype=np.float32,
     name: str | None = None,
     h5_import_profile: dict[str, Any] | None = None,
+    keep_order: bool = False,
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
-    """Load compatible files and concatenate their layers."""
+    """Load compatible files and concatenate their layers, in the order of
+    their names; with ``keep_order`` in the order they are given.
+    ``progress(done, total)`` is told before each file; what it raises ends
+    the loading."""
     if not paths:
         raise ValueError("No files were selected.")
-    ordered_paths = sorted((Path(path).absolute() for path in paths), key=_natural_path_key)
+    ordered_paths = [Path(path).absolute() for path in paths]
+    if not keep_order:
+        ordered_paths.sort(key=_natural_path_key)
 
     def refuse_4d(path: Path) -> None:
         raise ValueError(
@@ -2382,6 +2389,8 @@ def load_stacks_from_files(
                 refuse_4d(path)
     stacks = []
     for path in ordered_paths:
+        if progress is not None:
+            progress(len(stacks), len(ordered_paths))
         try:
             stacks.append(
                 load_stack_auto(path, dtype=dtype, import_profile=h5_import_profile)

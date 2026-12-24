@@ -26,6 +26,18 @@ def compact_number(value: float, significant_digits: int = 10) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+def pixels_and_share(count: int, size: int) -> str:
+    """"1234 pixels (5.6 %)", of ``size`` pixels."""
+    percent = 100.0 * count / size
+    share = "under 0.01" if percent < 0.01 else f"{percent:.0f}" if percent >= 9.95 else f"{percent:.2g}"
+    return f"{count} pixel{'s' if count != 1 else ''} ({share} %)"
+
+
+def short_number(value: float) -> str:
+    """To three digits, and above 1000 as a whole number: not 1.23e+03."""
+    return f"{value:.0f}" if 1000 <= abs(value) < 1e6 else f"{value:.3g}"
+
+
 def composed(text: str) -> str:
     """``text`` with å as one character, as it is typed: programs on the Mac
     write the names of files with an a and a ring."""

@@ -66,7 +66,7 @@ class DataTests(unittest.TestCase):
     def test_every_menu_entry_it_names_is_there(self) -> None:
         known = {(place, entry.text) for entry, place, _group in places()}
         named = re.findall(r"\b((?:Data|Image|Drift|View|Profiles|Magnetism|STXM|Analysis)(?: > [A-Z][\w()]*(?: [\w()]+)*…?)+)", example.text())
-        self.assertEqual(len(named), 8, named)
+        self.assertEqual(len(named), 10, named)
         for path in named:
             place, _, text = path.rpartition(" > ")
             with self.subTest(path):
@@ -75,7 +75,7 @@ class DataTests(unittest.TestCase):
 
 
 class RecipeTests(MainWindowTestCase):
-    CLEAR_SETTINGS = ("sum_rules", "peak_fit", "stxm_reference_fit", "arrow_map", "xmld")
+    CLEAR_SETTINGS = ("sum_rules", "peak_fit", "stxm_reference_fit", "arrow_map", "xmld", "magnetization_map")
 
     def setUp(self) -> None:
         super().setUp()
@@ -263,6 +263,36 @@ class RecipeTests(MainWindowTestCase):
         near = np.abs(stack.z_coords - Truth.BAND_TOP) < 0.2
         top = np.sum(stack.z_coords[near] * (middle[near] - 32.0)) / np.sum(middle[near] - 32.0)
         self.assertAlmostEqual(float(top), Truth.BAND_TOP, delta=0.02)
+
+    def test_7_the_magnetization_goes_round_in_the_squares(self) -> None:
+        self.click("Co_plus", "Co_minus")
+        with patch.object(XMCDSourceDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            self.choose("Magnetism > Magnetization Map…")
+        (window,) = self.window.magnetization_windows
+        ready = lambda: window._result is not None and window._result.settings == window.settings()
+        self.wait(ready)
+        self.assertEqual([box.answer.state for box in window.answers], ["good", "good", "good", "orange"])
+        for place in ((4.4, 0.9, 1.1, 1.1), (4.2, 8.6, 0.9, 0.9)):  # beside the squares, as Shift-drag does it
+            window._zero_drawn(*place)
+        self.wait(ready)
+        self.assertEqual([box.answer.state for box in window.answers], ["good"] * 4)
+        self.assertEqual((window.settings().light, window.settings().grazing), (0.0, Truth.GRAZING))
+        self.assertTrue(window.save_maps())
+        angle, size = (self.item(f"Co_plus_m_{name}").stack for name in ("angle", "inplane"))
+        x, y = angle.x_coords - angle.x_coords.mean(), angle.y_coords.mean() - angle.y_coords  # y up, as seen
+        x, y = np.meshgrid(x, y)
+        for (centre_x, centre_y, _half, turn), beside in zip(example._TWO_SQUARES, ("left", "right")):
+            for name, right, up, wanted in (
+                ("lowest", 0, -1, 0.0), ("right", 1, 0, 90.0), ("uppermost", 0, 1, 180.0), ("left", -1, 0, -90.0),
+            ):
+                with self.subTest(square=beside, triangle=name):
+                    there = np.hypot(x - centre_x - 0.95 * right, y - centre_y - 0.95 * up) < 0.35
+                    off = (angle.data[0][there] - wanted - (0.0 if turn > 0 else 180.0) + 180.0) % 360.0 - 180.0
+                    self.assertAlmostEqual(float(np.mean(off)), 0.0, delta=1.0)
+                    self.assertAlmostEqual(float(np.mean(size.data[0][there])), Truth.MAGNETIZATION, delta=0.0015)
+        display = self.open("Co_plus_m_angle")
+        self.choose("Magnetism > Arrow Map…")
+        self.assertEqual(display.arrow_map_settings["period"], 360)
 
 
 class OpeningTests(MainWindowTestCase):

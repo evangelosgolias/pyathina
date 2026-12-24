@@ -59,7 +59,17 @@ Choose **Significant components** after inspecting the log-scree plot,
 cumulative fraction, eigenspectra and spatial structure. The initial
 suggestion, the components before the log-scree elbow (the first eigenvalue
 of the noise), is a starting point, not a classification of signal versus
-noise. Each eigenspectrum's largest absolute entry is made positive for stable
+noise: it can be one or more too small, mostly with fewer than about 20 layers
+or for small areas. Look at the next eigenimages: one that shows structure must
+be kept, or the reconstruction and the clusters lose it, such as an XMCD of a few
+per cent. The captured fraction does not tell this: it can be 99.5 % without it.
+The line at the bottom names the components (of the first 25) whose eigenimage
+shows structure over more than a few pixels and that are not among the
+significant ones; it can miss a small area with a spectrum of its own, and domains among many
+flickering hot pixels. The
+metadata of a reconstruction keeps their numbers.
+
+Each eigenspectrum's largest absolute entry is made positive for stable
 signs; degenerate components may still rotate within their shared subspace.
 
 **Save PCA results** creates a new folder with retained eigenimages, individual

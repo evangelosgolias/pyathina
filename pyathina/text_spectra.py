@@ -567,6 +567,11 @@ def is_elmitec_dat(path: str | Path) -> bool:
     with UKSOFT2001), not a text spectrum."""
     try:
         with Path(path).open("rb") as handle:
-            return handle.read(10) == b"UKSOFT2001"
+            return head_is_elmitec(handle.read(10))
     except OSError:
         return True  # let the image reader say what is wrong
+
+
+def head_is_elmitec(head: bytes) -> bool:
+    """The same of the first bytes of a file."""
+    return head.startswith(b"UKSOFT2001")

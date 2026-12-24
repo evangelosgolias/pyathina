@@ -60,7 +60,7 @@ from pyathina.io import (
 )
 from pyathina.models import ImageStack
 from pyathina.project_io import is_experiment_file
-from pyathina.source_files import is_source_file
+from pyathina.source_files import without_repeats
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
 from pyathina.ui_features import defer_call, keys_wait
 from pyathina.workers import BackgroundCall
@@ -291,11 +291,16 @@ class LoadingMixin:
         self._downloads.append(job)
         job.start()
 
-    def _load_when_local(self, files: _FilesToLoad, load, failed) -> None:
+    def _load_when_local(
+        self, files: _FilesToLoad, load, failed, pending: list[Path] | None = None
+    ) -> None:
         """``load(paths)`` once the files are on this computer; those that
         are online only are downloaded first, in the background.
-        ``failed(error)`` when they cannot be listed again after that."""
-        pending = files.to_download()
+        ``failed(error)`` when they cannot be listed again after that.
+        ``pending``: ``files.to_download()``, where it has been asked in a
+        thread, for the drive can be slow."""
+        if pending is None:
+            pending = files.to_download()
         if not pending:
             load(files.paths())
             return
@@ -366,7 +371,7 @@ class LoadingMixin:
         (:meth:`_load_when_local`)."""
         self._load_paths(
             paths,
-            lambda files: self._load_files_separately(self._none_twice(files), folder_id),
+            lambda files: self._load_files_separately(without_repeats(files), folder_id),
         )
 
     def _load_paths(self, paths, load) -> None:
@@ -383,20 +388,6 @@ class LoadingMixin:
             failed(exc)
             return
         self._load_when_local(files, load, failed)
-
-    @staticmethod
-    def _none_twice(files: list[Path]) -> list[Path]:
-        """``files`` without those that are one file, as a file chosen along
-        with its folder is (a Mac's folder stores å as an a and a ring)."""
-        kept: list[Path] = []
-        known: dict[str, list[Path]] = {}
-        for path in files:
-            whole = whole_path(path)
-            same = known.setdefault(composed(whole), [])
-            if not is_source_file(path, same):
-                same.append(whole)
-                kept.append(path)
-        return kept
 
     @staticmethod
     def _files_of(path: Path, unread) -> list[Path]:
@@ -432,9 +423,11 @@ class LoadingMixin:
         the current one of when the load was started."""
         return self._folder_of_start(folder_id or self._load_settings()[0])
 
-    def _load_files_separately(
-        self, files: list[Path], folder_id: str | None = None
-    ) -> list[str]:
+    @classmethod
+    def _read_separately(cls, files: list[Path], profile) -> tuple[list, list[str], list[str], list[Path]]:
+        """What the files hold, for :meth:`_load_files_separately`: the images
+        and spectra, why files could not be read, what else was not imported,
+        and the athina experiments among them. Touches no window."""
         # Text files that hold no spectrum (notes beside the data, say),
         # files without an image, and those that cannot be read (one still
         # being written, say) are named in the status bar; the other files
@@ -446,28 +439,21 @@ class LoadingMixin:
         # without its axes and name.
         experiments = [
             path for path in files
-            if self._is_hdf5_path(path) and is_experiment_file(path)
+            if cls._is_hdf5_path(path) and is_experiment_file(path)
         ]
-        browsing = ""
-        if experiments:
-            self.browse_experiment_paths(experiments)
-            browsing = "Browsing athina experiment(s) " + ", ".join(
-                path.name for path in experiments[:3]
-            ) + ": drag datasets from there"
-        profile = self._active_hdf5_import_profile()
         loaded_items: list[tuple[str, ImageStack | xr.DataArray]] = []
         for path in files:
             if path in experiments:
                 continue
             try:
-                if self._is_hdf5_path(path) and profile is None:
+                if cls._is_hdf5_path(path) and profile is None:
                     loaded_items.extend(
                         ("stack", stack)
                         for stack in load_all_stacks_from_h5(path, unread=not_imported)
                     )
-                elif self._is_igor_binary_wave_path(path):
+                elif cls._is_igor_binary_wave_path(path):
                     loaded_items.append(("ibw", load_ibw(path)))
-                elif self._is_text_spectrum_path(path):
+                elif cls._is_text_spectrum_path(path):
                     # Each column after x: a spectrum of its own.
                     try:
                         spectra = load_text_spectra(path)
@@ -482,7 +468,7 @@ class LoadingMixin:
                             load_stack_auto(
                                 path,
                                 import_profile=(
-                                    profile if self._is_hdf5_path(path) else None
+                                    profile if cls._is_hdf5_path(path) else None
                                 ),
                             ),
                         )
@@ -493,14 +479,33 @@ class LoadingMixin:
         not_imported += [
             f"no image in {data.name}"
             for _kind, data in loaded_items
-            if self._holds_no_image(data)
+            if cls._holds_no_image(data)
         ]
         loaded_items = [
-            (kind, data) for kind, data in loaded_items if not self._holds_no_image(data)
+            (kind, data) for kind, data in loaded_items if not cls._holds_no_image(data)
         ]
+        return loaded_items, failures, not_imported, experiments
+
+    def _load_files_separately(
+        self, files: list[Path], folder_id: str | None = None, *, run=None, failed=None
+    ) -> list[str]:
+        """Each file as datasets of its own; returns their ids. ``run(work)``
+        reads the files, in a thread say; ``failed(reasons)`` is told, in place
+        of the user, when nothing could be loaded."""
+        read = partial(self._read_separately, files, self._active_hdf5_import_profile())
+        loaded_items, failures, not_imported, experiments = run(read) if run else read()
+        browsing = ""
+        if experiments:
+            self.browse_experiment_paths(experiments)
+            browsing = "Browsing athina experiment(s) " + ", ".join(
+                path.name for path in experiments[:3]
+            ) + ": drag datasets from there"
         not_imported = failures + not_imported
         if failures and (loaded_items or browsing):
             self._notify_not_imported(failures)
+        elif failed is not None and not_imported and not (loaded_items or browsing):
+            failed(not_imported)
+            return []
         elif failures:
             more = f"\n… and {len(not_imported) - 10} more" if len(not_imported) > 10 else ""
             QMessageBox.critical(self, "Load error", "\n".join(not_imported[:10]) + more)
@@ -681,7 +686,7 @@ class LoadingMixin:
             return
         self._load_paths(
             paths,
-            lambda files: self._load_stack_files(self._none_twice(files), folder_id),
+            lambda files: self._load_stack_files(without_repeats(files), folder_id),
         )
 
     def _load_stack_files(self, files: list[Path], folder_id: str | None) -> None:
@@ -709,7 +714,8 @@ class LoadingMixin:
         self._load_files(images, folder_id)
 
     def load_id_stack_from_root(self) -> None:
-        """Load root-level files matching ``*-ID-*`` into a named stack."""
+        """Load root-level files named ``*-ID-*`` or ``*-ID.*`` into a named
+        stack."""
         identifier, accepted = QInputDialog.getText(
             self,
             "Load ID to stack",
@@ -735,7 +741,7 @@ class LoadingMixin:
                 if (
                     is_file(path)
                     and not path.name.startswith(".")  # a Mac's "._" files
-                    and marker in composed(path.name)
+                    and marker in composed(path.stem) + "-"  # the ID can end the name
                     and path.suffix.casefold() in MATCHABLE_IMAGE_SUFFIXES
                     # Not read while online only (it would download now).
                     and (unread(path) or not self._is_text_spectrum_path(path))
@@ -748,7 +754,7 @@ class LoadingMixin:
                 QMessageBox.information(
                     self,
                     "Load ID to stack",
-                    f"No supported files matching *-{identifier}-* were found "
+                    f"No supported files named *-{identifier}-* or *-{identifier}.* were found "
                     f"directly in {root}.",
                 )
                 return
@@ -762,7 +768,7 @@ class LoadingMixin:
                 failed(exc)
                 return
             stack.data_array.attrs["load_id"] = identifier
-            stack.data_array.attrs["load_id_pattern"] = f"*-{identifier}-*"
+            stack.data_array.attrs["load_id_pattern"] = f"*-{identifier}[-.]*"
             stack.data_array.attrs["load_id_search_root"] = str(whole_path(root))
             stack.data_array.attrs["load_id_search_scope"] = "root_only"
             self.add_stack_to_experiment(stack, self._drop_folder(None))

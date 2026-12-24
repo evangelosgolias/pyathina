@@ -172,7 +172,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         self.assertEqual(
             titles,
             ["File", "Edit", "Data", "Image", "Drift", "View", "Profiles",
-             "Magnetism", "STXM", "Analysis", "Utilities", "Window", "Help"],
+             "Magnetism", "STXM", "Analysis", "Macros", "Utilities", "Window", "Help"],
         )
 
     def test_window_opens_the_operations_panel(self) -> None:

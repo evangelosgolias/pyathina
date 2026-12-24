@@ -123,6 +123,10 @@ class SpacesMixin:
             for notebook_id, window in self.notebook_windows.items()
         )
         entries.extend(
+            (f"figure:{figure_id}", window)
+            for figure_id, window in self.figure_windows.items()
+        )
+        entries.extend(
             (f"profile_overview:{source_id}", window)
             for source_id, window in self.saved_profile_overview_windows.items()
         )

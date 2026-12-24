@@ -27,6 +27,7 @@ from pyathina.kept_curve import ValuesThen
 from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
+from pyathina.spectrum_sets import with_quantity
 from pyathina.window_placement import place_beside
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
 
@@ -295,7 +296,7 @@ class ProfileResultsMixin:
             return saved
         metadata = deepcopy(metadata)
         parameters = dict(metadata.get("parameters", {}))
-        operation_details = deepcopy(dict(details))
+        operation_details = with_quantity(deepcopy(dict(details)), item)
         operation_details["input_profiles"] = [
             {
                 "variable": "w1",
@@ -376,6 +377,7 @@ class ProfileResultsMixin:
         part = details.get("complex_part") if isinstance(details, dict) else None
         if isinstance(part, dict) and part.get("part") == "phase":
             attrs["units"] = str(part.get("phase_units", "rad"))
+            attrs["long_name"] = "Phase"
         fit = details.get(PEAK_FIT_METADATA_KEY)
         if details.get("operation") in {"normalize", "xmcd_sum_rules"} or (
             isinstance(fit, dict) and fit.get("normalization")
@@ -383,7 +385,7 @@ class ProfileResultsMixin:
             attrs.pop("units", None)
         if y_label:
             attrs["long_name"] = y_label
-        operation = deepcopy(dict(details))
+        operation = with_quantity(deepcopy(dict(details)), item)
         operation["input_profiles"] = deepcopy(inputs) if inputs else [
             {"variable": "w1", "item_id": item.item_id, "name": item.name}
         ]

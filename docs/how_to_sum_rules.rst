@@ -44,6 +44,12 @@ Work through it in this order:
    **edge** points are the centres of the steps: **Find inflection points**
    puts them on the steepest rise before each white line. Drag any point on
    the XAS graph, or type its value; **Find points** places all four again.
+   The background must be flat over the scan: a light or a background that
+   falls by a few per cent shifts m\ :sub:`spin` by 10 % or more when the
+   edge step is small against it. Divide by I₀ first. When the level after
+   the edge falls below the one before it, the white lines can point against
+   the step: r is negative then, the moments mean nothing, and the line under
+   them says so.
 4. **Integrals.** p is the XMCD integral over the first edge, up to the
    **L₃ | L₂ split** (**Auto**: the minimum of the XAS between the white
    lines; drag the dashed line to set it), q over both edges, r the
@@ -88,11 +94,18 @@ Error bars and checks
    and w2 is estimated from what a smoothing leaves, and the analysis is
    repeated on 40 copies of the spectra with as much noise again added
    (the points kept). It does not hold the systematic errors: the points,
-   n\ :sub:`h`, P\ :sub:`c` and θ.
+   n\ :sub:`h`, P\ :sub:`c` and θ. It is the point-to-point noise only: slow
+   changes of the light (ring current, beam position) are not in it and can
+   be 10 times larger, so divide both spectra by I₀ first. Take the spectra
+   as measured: smoothing or interpolating them makes the ± too small.
 ``Post-edge point ± 2 eV``
    The summary line under the moments says how much they change when the
    post-edge point moves by 2 eV either way: a large change means the
    steps or the range need care.
+``Remarks``
+   A line in the warning colour says when r is negative, when the edge step is
+   hardly more than its noise, and when the spectra look smoothed. **Copy**,
+   **Export**, **Save** and the table of a set have it too.
 
 A negative spin moment usually means w1 and w2 are the other way round:
 **Swap** them. For Ce, Pr, Nd and Sm the spin moment is opposite the orbital
@@ -147,7 +160,9 @@ In the dialog:
 
 ``Binning``
    The mean of b × b pixels before the sum rules: less noise, fewer
-   pixels (the size the maps will have is shown).
+   pixels (the size the maps will have is shown). Matching w2 to w1 in each
+   pixel adds the noise of its few pre- and post-edge points to the maps:
+   take a larger binning, or a wider **Average** at the two points.
 ``Leave out``
    Pixels whose edge step is below this share of the median edge step (no
    sample, a shadow, a dead corner) come out empty (NaN) instead of as
@@ -158,7 +173,9 @@ In the dialog:
    the split, the binning and how many pixels were kept.
 
 The maps are made in the background (**Window > Background Tasks** shows
-the progress); a 512 × 512 pair of 450 energies takes about a second.
+the progress); a 512 × 512 pair of 450 energies takes about a second. The
+message at the end says in how many pixels r is negative: their moments mean
+nothing (see step 3 above).
 
 .. _sum-rules-sets:
 

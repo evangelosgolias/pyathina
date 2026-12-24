@@ -68,8 +68,9 @@ The pane groups persistent defaults into five tabs:
 * **Workspace:** show the Operations Panel on startup, restore saved
   experiment windows when opening a project, the tabs of the Operations
   window (STXM and the 1D and 4D data processing panels are out unless
-  chosen; a tab left out opens on its own from **Window > Panels**), and
-  check for updates when athina starts (:doc:`standalone_app`).
+  chosen; a tab left out opens on its own from **Window > Panels**), how often
+  :doc:`the scan list <scan_list>` looks for new scans, and check for updates
+  when athina starts (:doc:`standalone_app`).
 * **Saving:** autosave (:doc:`basics/saving`).
 
 **Apply** saves changes without closing the pane. **Restore Defaults** resets
@@ -143,7 +144,7 @@ shows empty space beside the image, which a figure leaves out.
    Export graphics: a close-up, 8 cm wide at 300 dpi.
 
 1. **Format** — PNG, TIFF and JPEG are pictures of pixels at the resolution
-   below. PDF and SVG keep text and lines as vectors and hold the image's
+   below; one that covers several pixels of the image is their mean. PDF and SVG keep text and lines as vectors and hold the image's
    pixels in view, enlarged without smoothing to at least that resolution,
    so they stay sharp in every viewer, Preview included.
 2. **Size** — width and height in cm, inches or points; **Same as window**
@@ -168,6 +169,8 @@ resolution and where the figure
 comes from (dataset, layer, source file); PDF and SVG files carry the
 window's title: the dataset's name, or your own (:ref:`window-title`) with
 the dataset's name added.
+
+For several images and graphs on one page, with letters, see :ref:`figure-page`.
 
 For slides, ``Copy`` (⌘C, below) is quicker: the window as you see it. The
 ``File > Export > Image/stack...`` command exports the dataset's values

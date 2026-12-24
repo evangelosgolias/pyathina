@@ -43,6 +43,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import complex_data
 from pyathina.colormaps import gradient_colormap
+from pyathina.direction_maps import whole_turn_levels
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.export_dialogs import export_folder, file_name, may_export_to
 from pyathina.figure_clipboard import displayed_picture
@@ -1163,7 +1164,7 @@ class SliceViewerWindow(QMainWindow):
             finite = values[np.isfinite(values)]
             if finite.size == 0:
                 continue
-            low, high = contrast_levels(finite, mean_sigma=self._mean_sigma)
+            low, high = whole_turn_levels(self.stack) or contrast_levels(finite, mean_sigma=self._mean_sigma)
             for axis in group:
                 self.views[axis].set_levels(low, high)
         self.level_controls.update_fields()
@@ -1479,7 +1480,7 @@ class SliceViewerWindow(QMainWindow):
             corner = QPointF(min(start.x(), end.x()), min(start.y(), end.y()))
             size = QPointF(abs(end.x() - start.x()), abs(end.y() - start.y()))
             if self.area_roi is None:
-                roi = pg.RectROI(corner, size, pen=pg.mkPen(LINE_COLOUR, width=2), hoverPen=pg.mkPen(LINE_COLOUR, width=3))
+                roi = pg.RectROI(corner, size, rotatable=False, pen=pg.mkPen(LINE_COLOUR, width=2), hoverPen=pg.mkPen(LINE_COLOUR, width=3))
                 roi.setZValue(30)
                 view.plot.addItem(roi)
                 roi.sigRegionChanged.connect(lambda *_args: self._drawn_moved("area"))
@@ -1699,10 +1700,12 @@ class SliceViewerWindow(QMainWindow):
         shown = self._shown(plane)
         finite = shown[np.isfinite(shown)]
         levels = contrast_levels(finite, mean_sigma=self._mean_sigma) if finite.size else (0.0, 1.0)
+        turn = whole_turn_levels(self.stack)
         self.panel.show_plane(
             positions, shown, self._coords(cut.axis), self._coord(cut.axis),
             axis=cut.axis, colour=cut.colour, label=self._label(attrs),
-            cut_label=axis_label(self.stack, cut.axis), levels=levels,
+            cut_label=axis_label(self.stack, cut.axis), levels=turn or levels,
+            colours=self.line_view.hist.getLookupTable(n=512, alpha=False) if turn else None,
         )
         # The corners of a path on both graphs; named points label the axis.
         path = len(points) > 2 or bool(self.path_names)

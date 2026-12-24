@@ -19,6 +19,7 @@ MainWindow takes these methods from :class:`BrowserWindowMixin`.
 from __future__ import annotations
 
 import sys
+import textwrap
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
@@ -43,6 +44,8 @@ class BrowserStatusBar(QStatusBar):
         self._elsewhere = elsewhere
         # As QMainWindow's own: a long message does not widen the window.
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        # Its end is cut then: the tooltip has all of it.
+        self.messageChanged.connect(lambda message: self.setToolTip(textwrap.fill(message, 90)))
 
     def showMessage(self, message: str, timeout: int = 0) -> None:  # noqa: N802 (Qt API)
         super().showMessage(message, timeout)
@@ -111,10 +114,8 @@ class BrowserWindowMixin:
         if self._selected_before is not None:  # as it was left
             node, item_ids = self._selected_before
             self._selected_before = None
-            if node is not None and node[0] == "folder":
-                self.workspace.reveal_node(*node)
-            else:  # (those removed meanwhile have no row)
-                self.workspace.select_datasets(item_ids)
+            if node is None or node[0] == "dataset" or not self.workspace.reveal_node(*node):
+                self.workspace.select_datasets(item_ids)  # (those removed meanwhile have no row)
         if not self.isVisible():
             self.show()
         QApplication.setQuitOnLastWindowClosed(True)

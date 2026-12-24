@@ -57,6 +57,14 @@ _PATHS: dict[str, str] = {
         '<rect x="3" y="4" width="18" height="16" rx="2"/>'
         '<path d="M7 9l3 3-3 3"/><path d="M12 15h5"/>'
     ),
+    "userdata": (  # a notebook with rings: what the user has written
+        '<path d="M6.5 3H17a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6.5z"/>'
+        '<path d="M4 7h4.5M4 12h4.5M4 17h4.5"/><path d="M12 8h4M12 11.5h4"/>'
+    ),
+    "figure": (  # a page with panels
+        '<path d="M5 3h14v18H5z"/><path d="M8 6.5h3.2v4.5H8zM13 6.5h3v4.5h-3zM8 14h8v3.5H8z"/>'
+    ),
+    "page": '<path d="M6 3h8l4 4v14H6z"/><path d="M9 11h6M9 14.5h6M9 18h4"/>',
     "folder": (
         '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2'
         'H5a2 2 0 0 1-2-2z"/>'
