@@ -5,6 +5,7 @@ its part of the main window (pyathina.app_magnetization)."""
 from __future__ import annotations
 
 import os
+import threading
 import time
 import unittest
 from functools import lru_cache
@@ -97,10 +98,15 @@ class WindowTests(unittest.TestCase):
         return [window.table.item(row, column).text() for row in range(window.table.rowCount())]
 
     def test_it_starts_by_itself_and_shows_what_was_calculated(self) -> None:
-        window = self.open(wait=False)
-        self.assertFalse(window.btn_save.isEnabled())
-        self.assertEqual(self.column(window, mw.CONTRAST), ["…"] * 5)
-        self.settle(window)
+        # It is held until the empty window was seen: these small images can be done before.
+        go_on, noise_of = threading.Event(), mw.noise_of
+        self.addCleanup(go_on.set)
+        with patch.object(mw, "noise_of", lambda layer: go_on.wait(60) and noise_of(layer)):
+            window = self.open(wait=False)
+            self.assertFalse(window.btn_save.isEnabled())
+            self.assertEqual(self.column(window, mw.CONTRAST), ["…"] * 5)
+            go_on.set()
+            self.settle(window)
         wanted = mm.magnetization_map(self.now, mm.Settings(FIVE))
         self.assertEqual(window.windowTitle(), "Magnetization Map: Co_xmcd")
         self.assertEqual([box.answer for box in window.answers], list(wanted.answers))
