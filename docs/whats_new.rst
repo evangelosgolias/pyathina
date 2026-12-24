@@ -7,6 +7,91 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.66.0 — 24 December 2026
+-------------------------
+
+New
+~~~
+
+* **Pictures where you write.** **Write** in a notebook now shows each picture in its place in the text, with its
+  caption, also when **Markdown** is not ticked. A picture is like a letter: select it, remove it, copy it, and Undo
+  brings it back. The text of your notebooks stays the same.
+* **Caption and width of a picture.** Double-click a picture under **Write**, or right-click it and choose **Caption and
+  Width…**. The width is in % of the page; leave it empty for the picture's own size.
+* **Show Pictures as Text.** Right-click the text of a notebook and tick this to see the lines of the pictures as
+  before, for example ``![Picture 1](picture-1.png)``. It counts for all notebooks.
+* **Times of a notebook.** The foot of its window shows when it was created and changed on your own clock, for example
+  "Created 24 December 2026, 20:36".
+* **Overlay: two images on each other** (**View > Overlay**, and a button in the Explore tab).
+  Fade from one to the other with a slider, drag a line between them, let them blink, or see
+  their difference in blue, white and red. In red and cyan, what the two have in common is
+  gray. Images with other pixel sizes, or in nm and µm, lie where their axes say.
+* **Move one image onto the other** in the same window: by numbers, with Shift and the mouse,
+  or with Alt and the arrow keys. **Align** measures the shift, also when bright and dark are
+  exchanged; when no shift is sure, nothing moves and the window says so. **Save Moved** keeps
+  the moved image, or the whole stack, as a new dataset.
+* **Stitch Spectra.** An image of the dispersive plane shows only some eV at a time. Measure
+  several start voltages with overlapping energies, and athina makes one wide spectrum of
+  them. For a stack, **Stitch Layers…** in the XPS profile window takes its line and energy
+  scale on every layer. For saved spectra, select them, then **Analysis > Spectra > Stitch
+  Spectra…**. The windows are matched together, by a factor, an offset or both. A table shows
+  the numbers with their errors, a graph the differences in the overlaps, and a sentence says
+  whether the overlaps agree.
+* In **Stitch Spectra** you can leave out the edges of the detector, correct small energy
+  shifts where a line shows them, and correct the detector's sensitivity along the line.
+* **Stitch Images** (View > Stitch Images, and in the Explore tab) joins images of neighbouring
+  regions into one large map. Select the images, or one stack whose layers are the pieces.
+  **Place All** finds the places from what the overlaps show, best 15 % of an image or more, and names in
+  orange the pieces that match no other one (:ref:`stitch-images`).
+* **Move each piece by hand** where that fails: drag it, use the arrow keys or type its place. The
+  selected piece is half transparent. **Snap This** finds its best place nearby, **Pin** keeps a
+  piece where it is, and Undo and Redo take it all back and forth.
+* **Overlaps in Stitch Images**: a soft blend, a sharp seam that keeps the measured values, or
+  the mean; one factor for each piece makes them equally bright. Maps around zero (XMCD) and maps of
+  angles take no factor. The window says how well the overlaps agree, in pixels, and warns when
+  uneven light makes the factors wrong.
+* **Same places for** another set: the images of the other helicity, or every layer of the pieces, are
+  stitched with exactly the same places. They take the same factors unless you choose otherwise,
+  so an XMCD image of the two maps keeps the values of the pieces. The window says when the light of
+  the two sets differs from piece to piece, and how large the steps in an XMCD image would be.
+* **Stitch** in the console makes the same map again; **Macros > From History** writes it.
+
+Also changed
+~~~~~~~~~~~~
+
+* **Magnetism > Magnetization Map… takes one stack of finished XMCD images** in place of the two
+  stacks of the helicities. You calculate the XMCD of each direction of the light, turn the images
+  back when the sample was turned, lay them on each other and put them into a stack, as you do for
+  an XMLD map. athina no longer turns, flips or shifts the images, and no longer looks for the
+  azimuths or the zero. You give the direction in which the light goes on each image, by first
+  direction and step, as a list or in the table, and its angle above the surface. How to prepare the
+  stack is in the manual (:ref:`magnetization-map`).
+* **The magnetization map is faster and shorter to use.** Every change of a setting makes the map anew
+  at once, also for large images. The table shows how well each layer fits the others, so a layer with
+  the two helicities exchanged stands out. Three answers say whether the directions suffice, whether the
+  fit describes the images, and how well the direction is known.
+* **Scripts and macros that call** ``MagnetizationMap`` **must change**: it now takes the XMCD stack and the
+  directions of the light, ``MagnetizationMap(Co_xmcd, [0, 72, 144, 216, 288], grazing=16)``. The
+  arguments ``light``, ``zero``, ``fov_rotation``, ``flip_y``, ``exchange`` and ``by_hand`` are gone,
+  and ``azimuths`` is now ``directions``. Directions count on the image as you see it, and no longer
+  in the lab.
+* **Maps saved by athina 1.63.0 to 1.65.0** stay as they are, with their history. Their window does not
+  open again.
+* The example experiment has a finished XMCD stack, ``Co_xmcd``, for the magnetization map.
+* **Preferences > Workspace** has a section **Folder Monitoring** for how often the scan list
+  looks for new scans.
+* Pasted pictures are kept in the usual colors (sRGB). A screenshot carried the color profile of
+  your display, so its colors were others on another computer, and messages came in the terminal.
+
+Fixed
+~~~~~
+
+* **The same picture twice, side by side.** **Read** and the PDF file showed only one of them.
+* **Opening is no change.** An experiment no longer counts as changed when you only open a notebook whose text has
+  line ends or spaces from another program.
+* **A crash** was possible when you opened another experiment shortly after a notebook was seen
+  under **Read**.
+
 1.65.0 — 24 December 2026
 -------------------------
 
