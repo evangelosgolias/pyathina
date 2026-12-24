@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from functools import reduce
 
 import numpy as np
@@ -18,13 +19,14 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 from pyathina.resampling import nearest_fill, resample_with_gaps
 from pyathina.theme import label_style, set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox, defer_call, set_spin_box_width
+from pyathina.ui_features import CompactDoubleSpinBox, LeaveOutRow, defer_call, set_spin_box_width
 from scipy import ndimage as ndi
 from skimage import filters, measure, morphology
 
@@ -33,7 +35,7 @@ from pyathina.analysis import area_mask
 from pyathina.formatting import pixels_and_share, short_number
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.image_frame import image_frame, reversed_axes
-from pyathina.image_operations import layers_with_values, shared_value_attrs
+from pyathina.image_operations import LeftOut, layers_with_values, shared_value_attrs, without_light
 from pyathina.models import ImageStack, is_flat, otsu_border, physical_memory, strays_note, without_strays, yen_border
 from pyathina.operands import history_in
 from pyathina.plain_text import html_text
@@ -202,8 +204,15 @@ def calculate_xmcd_stack(
     w2: ImageStack,
     *,
     factor: float | list[float] = 1.0,
+    leave_out: float = 0.0,
+    left_out: list[int] | None = None,
+    progress: Callable[[int, int], None] | None = None,
     name: str = "xmcd",
 ) -> ImageStack:
+    """(w1 - f w2)/(w1 + f w2). ``leave_out``: no value where w1 + f w2 is
+    below so many % of its median light (:func:`without_light`), each layer by
+    itself; ``left_out`` takes how many pixels that are, layer by layer.
+    ``progress(done, total)`` is told before each and may raise to cancel."""
     if w1.data.shape != w2.data.shape:
         raise ValueError("w1 and w2 must have identical dimensions.")
     first = np.asarray(w1.data, dtype=np.float64)
@@ -217,6 +226,11 @@ def calculate_xmcd_stack(
         out=result,
         where=denominator != 0.0,
     )
+    if leave_out:
+        for index, summed in enumerate(denominator):
+            if progress is not None:
+                progress(index, len(denominator))
+            _leave_out(result[index], summed, leave_out, left_out, index if len(denominator) > 1 else None)
     source = w1.data_array
     assert source is not None
     data_array = xr.DataArray(
@@ -230,6 +244,16 @@ def calculate_xmcd_stack(
         name="xmcd",
     )
     return ImageStack.from_xarray(data_array, name=name)
+
+
+def _leave_out(
+    ratio: np.ndarray, divided_by: np.ndarray, percent: float, left_out: list[int] | None, layer: int | None = None
+) -> None:
+    """Empty ``ratio`` where there is too little light (:func:`without_light`)."""
+    dark = without_light(divided_by, percent, layer=layer)
+    ratio[dark] = np.nan
+    if left_out is not None:
+        left_out.append(int(np.count_nonzero(dark)))
 
 
 def beyond_one(result: ImageStack | np.ndarray) -> int:
@@ -415,6 +439,46 @@ def _fill_signed_holes(
     return negative | to_negative[regions], positive | to_positive[regions]
 
 
+def _two_kinds(positive: np.ndarray, known: np.ndarray, min_size: int) -> np.ndarray:
+    """``positive`` with the patches of fewer than ``min_size`` pixels, of
+    either kind, given to the large patch they touch: nothing is neutral.
+    Patches that touch no large one stay as they are."""
+    positive = positive & known
+    while True:
+        small = np.zeros(known.shape, dtype=bool)
+        numbered = []
+        for kind in (positive, known & ~positive):
+            patches, _count = ndi.label(kind)
+            few = np.bincount(patches.ravel()) < min_size
+            few[0] = False
+            small |= few[patches]
+            numbered.append(patches)
+        beside = small & ndi.binary_dilation(known & ~small)
+        if not beside.any():
+            return positive
+        for patches in numbered:
+            joins = np.zeros(patches.max() + 1, dtype=bool)
+            joins[patches[beside]] = True
+            joins[0] = False
+            positive ^= joins[patches]
+
+
+KINDS_APART = 3.5  # spreads: one kind with noise is cut 2.65 apart, an even slope 3.46
+
+
+def _kinds_apart(values: np.ndarray, border: float) -> float:
+    """How far the means of the values from ``border`` on and of those below
+    it lie apart, in spreads inside the two; 0 where all are of one kind, and
+    1000 at most (two values without noise)."""
+    values = values[np.isfinite(values)]
+    above, below = values[values >= border], values[values < border]
+    if not above.size or not below.size:
+        return 0.0
+    apart = float(above.mean() - below.mean())
+    spread = float(np.sqrt((above.size * above.var() + below.size * below.var()) / values.size))
+    return apart / spread if apart < 1000.0 * spread else 1000.0
+
+
 def _segment_domain_image(
     image: np.ndarray,
     *,
@@ -488,6 +552,27 @@ def _segment_domain_image(
                 },
             }
         )
+    elif mode == "two_domains":
+        # One border on the values themselves, wherever zero is.
+        values = _finite_threshold_values(scale)
+        one_value = is_flat(float(values.min()), float(values.max()))
+        if one_value and str(method).casefold() != "manual":
+            threshold = 0.0  # by its sign
+        else:
+            threshold = _domain_threshold(scale, method=method, manual_threshold=float(manual_threshold))
+        labels[finite] = 1
+        labels[_two_kinds((working >= threshold) & finite, finite, min_size)] = 2
+        details.update(
+            {
+                "threshold": float(threshold),
+                "kinds_apart": round(_kinds_apart(scale, threshold), 3),
+                "labels": {
+                    0: "no value",
+                    1: "negative domain",
+                    2: "positive domain",
+                },
+            }
+        )
     elif mode in {"bright", "dark"}:
         threshold = _domain_threshold(
             scale,
@@ -545,6 +630,7 @@ def _segment_domain_image(
 
 _CLASSES = {  # by mode: what the labels 0, 1 and 2 are called
     "signed": ("neutral", "negative", "positive"),
+    "two_domains": ("no value", "negative", "positive"),
     "bright": ("background", "bright"),
     "dark": ("background", "dark"),
     "connected": ("background", "domains"),
@@ -565,13 +651,17 @@ def segmentation_found(result: ImageStack) -> dict:
         return {}
     counts = np.sum([layer["pixels_by_class"] for layer in layers], axis=0)
     names = _CLASSES[layers[0]["mode"]]
-    if len(names) == 2:  # connected: every number is a domain
+    if names[0] == "no value":  # two kinds: every pixel with a value is one of them
+        names, counts = names[1:], counts[1:]
+    elif len(names) == 2:  # connected: every number is a domain
         counts = np.array([counts[0], counts[1:].sum()])
     strays = sum(layer.get("stray_pixels", 0) for layer in layers)
+    apart = [layer["kinds_apart"] for layer in layers if "kinds_apart" in layer]
     return {
         "thresholds": [layer["threshold"] for layer in layers],
         "percent_of_pixels": {name: float(round(100.0 * count / counts.sum(), 2)) for name, count in zip(names, counts)},
         **({"stray_pixels": strays} if strays else {}),
+        **({"kinds_apart": apart[0] if len(apart) == 1 else apart} if apart else {}),
     }
 
 
@@ -583,9 +673,26 @@ def segmentation_note(result: ImageStack) -> str:
     shares = found["percent_of_pixels"]
     sign = "±" if "neutral" in shares else ""
     ends = dict.fromkeys(f"{sign}{short_number(end(found['thresholds']))}" for end in (min, max))
-    background = next(iter(shares))
-    parts = [f"{shares[name]:.0f} % {name}" for name in (*list(shares)[1:], background)]
-    return f": threshold {' to '.join(ends)}, {', '.join(parts)}{strays_note(found.get('stray_pixels', 0))}"
+    first, *others = shares
+    order = list(shares) if first == "negative" else [*others, first]  # what is no domain comes last
+    parts = [f"{shares[name]:.0f} % {name}" for name in order]
+    return (
+        f": threshold {' to '.join(ends)}, {', '.join(parts)}{strays_note(found.get('stray_pixels', 0))}"
+        f"{_kinds_note(found.get('kinds_apart'))}"
+    )
+
+
+def _kinds_note(apart: float | list[float] | None) -> str:
+    """The word when two kinds were cut out of what may be one."""
+    layers = apart if isinstance(apart, list) else [] if apart is None else [apart]
+    doubtful = sum(one < KINDS_APART for one in layers)
+    if not doubtful:
+        return ""
+    where = f"in {doubtful} of {len(layers)} layers " if len(layers) > 1 else ""
+    return (
+        f"; {where}the two kinds hardly stand apart: smooth more (Gaussian sigma), "
+        "or the image has a neutral area or only one kind"
+    )
 
 
 def segment_domains(
@@ -602,6 +709,7 @@ def segment_domains(
     name: str = "domains",
 ) -> ImageStack:
     """Segment magnetic/FE domains in one image or every stack layer."""
+    fill_holes = bool(fill_holes) and str(mode).casefold() != "two_domains"  # nothing is a hole there
     data = np.asarray(source.data, dtype=np.float64)
     if data.ndim != 3:
         raise ValueError("Domain segmentation requires an image stack.")
@@ -822,8 +930,12 @@ def calculate_averaged_xmcd(
     w1_indices: list[int] | tuple[int, ...],
     w2_indices: list[int] | tuple[int, ...],
     *,
+    leave_out: float = 0.0,
+    left_out: list[int] | None = None,
     name: str = "xmcd",
 ) -> ImageStack:
+    """The XMC(L)D of two means of layers of ``source``; ``leave_out`` and
+    ``left_out`` as in :func:`calculate_xmcd_stack`."""
     first_indices = [int(index) for index in w1_indices]
     second_indices = [int(index) for index in w2_indices]
     if not first_indices or not second_indices:
@@ -847,6 +959,8 @@ def calculate_averaged_xmcd(
         out=xmcd,
         where=denominator != 0.0,
     )
+    if leave_out:
+        _leave_out(xmcd, denominator, leave_out, left_out)
     source_array = source.data_array
     assert source_array is not None
     data_array = xr.DataArray(
@@ -914,8 +1028,13 @@ def random_sample_xmcd_indices(
 def calculate_xmcd_combinations(
     source: ImageStack,
     *,
+    leave_out: float = 0.0,
+    left_out: list[int] | None = None,
+    progress: Callable[[int, int], None] | None = None,
     name: str = "xmcdcomb3d",
 ) -> ImageStack:
+    """The XMC(L)D of every pair of layers; ``leave_out``, ``left_out`` and
+    ``progress`` as in :func:`calculate_xmcd_stack`, pair by pair."""
     if source.n_images < 2:
         raise ValueError(
             "XMC(L)D combinations require an image stack with at least "
@@ -941,6 +1060,8 @@ def calculate_xmcd_combinations(
     pair_metadata = []
     z_unit = source.axis_units("z")
     for output_layer, (first, second) in enumerate(pairs):
+        if progress is not None:
+            progress(output_layer, len(pairs))
         w1 = np.asarray(source.data[first], dtype=np.float64)
         w2 = np.asarray(source.data[second], dtype=np.float64)
         denominator = w1 + w2
@@ -951,6 +1072,8 @@ def calculate_xmcd_combinations(
             out=layer,
             where=denominator != 0.0,
         )
+        if leave_out:
+            _leave_out(layer, denominator, leave_out, left_out, output_layer)
         data[output_layer] = layer
         pair_metadata.append(
             {
@@ -1126,8 +1249,11 @@ class InteractiveXMCDWindow(QMainWindow):
         *,
         w1_name: str,
         w2_name: str,
+        leave_out: float = 0.0,
         parent=None,
     ) -> None:
+        """``leave_out``: Leave out dark pixels to begin with, in per cent; 0
+        is off."""
         super().__init__(parent, Qt.WindowType.Window)
         if w1.n_images != 1 or w2.n_images != 1:
             raise ValueError("Interactive XMCD requires two single images.")
@@ -1174,6 +1300,7 @@ class InteractiveXMCDWindow(QMainWindow):
         # of one w1 the same one.)
         self.warp_memory: dict = {}
         self._tight_resize_running = False
+        self._leave_out_moved = False  # to the other line, while the window was fitted to the image
         self._tight_resize_axis = "width"
         self._tight_resize_timer = QTimer(self)
         self._tight_resize_timer.setSingleShot(True)
@@ -1198,7 +1325,7 @@ class InteractiveXMCDWindow(QMainWindow):
             tooltip="Save the result to the Data Browser",
         )
         self.btn_restore = ToolButton(
-            "Restore", "restore", tooltip="Undo the factor, drift and warp changes, and Zero in ROI"
+            "Restore", "restore", tooltip="Undo the factor, drift and warp changes, Zero in ROI and Leave out dark pixels"
         )
         self.btn_show_stats = ToolButton(
             "Stats", "stats", checkable=True,
@@ -1251,6 +1378,15 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         self.chk_zero.setMinimumWidth(22)  # in a narrow window its box alone
         view_controls.addWidget(self.chk_zero)
+        self.leave_out = LeaveOutRow("w1 + f·w2")
+        self.leave_out.set_percent(leave_out)
+        self.leave_out.setMinimumWidth(1)  # it moves to a line of its own before it is squeezed
+        self.leave_out.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self._leave_out_problem = ""
+        self._dark_pixels = LeftOut()
+        view_controls.addWidget(self.leave_out)
+        self._view_controls = view_controls
+        self._second_line = QHBoxLayout()
         view_controls.addWidget(QLabel("Drift px"))
         view_controls.addWidget(self.spin_drift)
 
@@ -1357,6 +1493,7 @@ class InteractiveXMCDWindow(QMainWindow):
 
         layout.addWidget(self.toolbar)
         layout.addLayout(view_controls)
+        layout.addLayout(self._second_line)
         layout.addWidget(self.align_bar)
         layout.addWidget(self.histogram_row)
         viewer_row = QHBoxLayout()
@@ -1400,6 +1537,7 @@ class InteractiveXMCDWindow(QMainWindow):
         self._zero_timer.setInterval(30)
         self._zero_timer.timeout.connect(self.recalculate)
         self.chk_zero.toggled.connect(self._zero_toggled)
+        self.leave_out.changed.connect(self.recalculate)
         self.btn_lock_hist_sigma.clicked.connect(self._set_histogram_mean_sigma)
         self.chk_aspect_1_to_1.toggled.connect(
             self._set_viewer_aspect_locked
@@ -1993,12 +2131,7 @@ class InteractiveXMCDWindow(QMainWindow):
             self._w1.data,
             dtype=np.float64,
         ) + self.factor * np.asarray(self._w2_shifted, dtype=np.float64)
-        self._result = calculate_xmcd_stack(
-            self._w1,
-            shifted,
-            factor=self.factor,
-            name="iXMCD",
-        )
+        self._result = self._calculated_xmcd(shifted)
         self._show_result(reset_view=self.viewer.current_image is None)
         self._show_sum(reset_view=self.sum_viewer.current_image is None)
         self._show_warp_preview()
@@ -2007,6 +2140,32 @@ class InteractiveXMCDWindow(QMainWindow):
             self.item_id,
             self._result.copy(deep=True),
         )
+
+    def _calculated_xmcd(self, shifted: ImageStack) -> ImageStack:
+        """The XMC(L)D, without the dark pixels when they are left out. Where
+        that is not possible nothing is, and the window says why."""
+        percent, self._leave_out_problem = self.leave_out.percent(), ""
+        counts = self._dark_pixels.of(shifted)
+        if percent:
+            try:
+                return calculate_xmcd_stack(
+                    self._w1, shifted, factor=self.factor, leave_out=percent, left_out=counts, name="iXMCD"
+                )
+            except ValueError as error:
+                self._leave_out_problem = str(error)
+        return calculate_xmcd_stack(self._w1, shifted, factor=self.factor, name="iXMCD")
+
+    def _left_out_percent(self) -> float:
+        """What was left out below, 0 for nothing: off, or not possible."""
+        return 0.0 if self._leave_out_problem else self.leave_out.percent()
+
+    def leave_out_record(self) -> dict:
+        """For the history: Leave out dark pixels, {} when nothing was."""
+        return self._dark_pixels.dark_record(self._left_out_percent())
+
+    def leave_out_note(self) -> str:
+        """For the status line, "" when nothing was."""
+        return self._dark_pixels.dark_note(self._left_out_percent())
 
     def _show_result(self, *, reset_view: bool = False) -> None:
         self._place_zero_roi()
@@ -2084,7 +2243,7 @@ class InteractiveXMCDWindow(QMainWindow):
 
     def _show_stats_toggled(self, visible: bool) -> None:
         self.lbl_stats.setVisible(bool(visible))
-        if visible or self._zero_problem:
+        if visible or self._zero_problem or self._leave_out_problem:
             self.update_stats()
 
     def _statistics_scope(self) -> dict:
@@ -2170,9 +2329,13 @@ class InteractiveXMCDWindow(QMainWindow):
         }
 
     def update_stats(self) -> None:
-        self.lbl_stats.setVisible(self.btn_show_stats.isChecked() or bool(self._zero_problem))
+        shown = self.btn_show_stats.isChecked()
+        self.lbl_stats.setVisible(shown or bool(self._zero_problem or self._leave_out_problem))
         if self._zero_problem:
             self.lbl_stats.setText(f"Zero in ROI: {self._zero_problem} The factor stays {self.factor:.6g}.")
+            return
+        if self._leave_out_problem and not shown:
+            self.lbl_stats.setText(self._leave_out_problem)
             return
         stats = self.statistics()
         ratio = stats["mean_ratio_w1_to_w2_scaled"]
@@ -2181,6 +2344,14 @@ class InteractiveXMCDWindow(QMainWindow):
         if self.zero_errors():
             doubt = self.zero_doubt()
             lines.append(f"Zero in ROI: {self._zero_text()}{f' ({doubt})' if doubt else ''}")
+        if self._leave_out_problem:
+            lines.append(self._leave_out_problem)
+        elif self.leave_out.percent():
+            count = self._dark_pixels.pixels
+            lines.append(
+                f"Left out: {pixels_and_share(count, self._result.data.size) if count else 'no pixel'} "
+                f"with w1 + f x W2 below {self.leave_out.percent():g} % of its median"
+            )
         if stats["beyond_one"]:
             lines.append(beyond_one_text(stats["beyond_one"], stats["xmcd"]["count"]))
         of_means = stats["xmcd_of_the_means"]
@@ -2274,6 +2445,16 @@ class InteractiveXMCDWindow(QMainWindow):
         self._tight_resize_timer.start()
 
     def _apply_tight_display_resize(self) -> None:
+        self._leave_out_moved = False
+        self._fit_window_to_image()
+        if self._leave_out_moved:
+            # The image gave a line of its height away, or got one: fitted
+            # again at once.
+            self.centralWidget().layout().activate()
+            self.viewer.plot.layout.activate()
+            self._fit_window_to_image()
+
+    def _fit_window_to_image(self) -> None:
         if (
             self._tight_resize_running
             or not self.chk_tight_display.isChecked()
@@ -2399,13 +2580,31 @@ class InteractiveXMCDWindow(QMainWindow):
             self.activated.emit(self.item_id)
         return super().event(event)
 
+    def _place_leave_out(self) -> bool:
+        """Leave out dark pixels beside the factor where the row has room for
+        its words, below it in a narrow window, which can be made as narrow as
+        without it. Whether it moved: the image has another height then."""
+        if self.leave_out.isHidden():  # an image calculation has none
+            return False
+        controls = self._view_controls
+        there = controls.indexOf(self.leave_out) >= 0
+        needed = controls.sizeHint().width() + (0 if there else self.leave_out.sizeHint().width() + controls.spacing())
+        fits = needed <= self.width() - 12
+        if fits == there:
+            return False
+        (controls if there else self._second_line).removeWidget(self.leave_out)
+        if fits:
+            controls.insertWidget(controls.indexOf(self.chk_zero) + 1, self.leave_out)
+        else:
+            self._second_line.addWidget(self.leave_out, alignment=Qt.AlignmentFlag.AlignLeft)
+        return True
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if (
-            self._tight_resize_running
-            or not hasattr(self, "chk_tight_display")
-            or not self.chk_tight_display.isChecked()
-        ):
+        if not hasattr(self, "chk_tight_display"):  # not built yet
+            return
+        self._leave_out_moved = self._place_leave_out() or self._leave_out_moved
+        if self._tight_resize_running or not self.chk_tight_display.isChecked():
             return
         width_change = abs(event.size().width() - event.oldSize().width())
         height_change = abs(event.size().height() - event.oldSize().height())
@@ -2438,6 +2637,8 @@ class InteractiveXMCDWindow(QMainWindow):
             self._zero_factor = None
             self.spin_factor.setEnabled(True)
             self.spin_drift.setValue(1.0)
+        with signals_blocked(self.leave_out):
+            self.leave_out.set_percent(0.0)
         self.recalculate()
 
     def result_stack(self) -> ImageStack:
@@ -2486,6 +2687,7 @@ class InteractiveImageCalculationWindow(InteractiveXMCDWindow):
         self.chk_show_sum.setChecked(False)
         self.chk_show_sum.hide()
         self.chk_zero.hide()
+        self.leave_out.hide()
         self.btn_warp_image.hide()
         self.sum_viewer.hide()
 

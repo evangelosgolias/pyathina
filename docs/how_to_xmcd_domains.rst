@@ -69,6 +69,8 @@ the factor: what the XMCD divides by. It updates interactively when the
 factor, drift, or warp state changes. Press the button again to close the sum
 image.
 
+.. _leave-out-dark-pixels:
+
 Where there is no light
 -----------------------
 
@@ -76,10 +78,22 @@ An XMC(L)D of two intensities lies between −1 and 1. In a dark surround, once 
 image was subtracted, the sum of the two images is noise around 0, and the ratio can be
 anything, up to millions. Those pixels spoil the contrast, every mean, **Centre
 Histogram** and **Segment**. The status bar and ``Stats`` say how many pixels lie beyond
-±1; others beside them are as wrong. To leave them all out, start with **Calculate…** on the
-two images and ``where(w2 > 50, w1, nan)``, and take the result as w1 of the XMC(L)D. The
-level is yours: about 5 % of the brightness in the field of view does it. Pixels without a
-value (NaN) are left out by all commands after that.
+±1; others beside them are as wrong.
+
+Tick **Leave out dark pixels**: the result is empty (NaN) where the sum of the two images,
+w1 + f·w2, is below 5 % of its median, that of the pixels with light. All commands after
+that pass over these pixels. A sample part as dark as that goes too: take a smaller share
+then. The share can be changed beside the tick. ``Stats``, the status bar and the history
+say how many pixels were left out; the others keep their values to the last digit. The
+factor that **Zero in ROI** finds is the same with and without it.
+
+For the other XMC(L)D commands the tick is in the Operations Panel, under **Dichroism
+Calculation**: for **XMC(L)D** (its window has the same tick), **Combinations**, **Split
+stack** and **Random sample**, also when you start them from the menu. Of a stack each layer
+is compared with its own median. An interactive window opens with the tick as it is in
+the panel. **Normalise by image** has a tick of its own. All of them are off when athina
+starts. A field of view that fills less than a tenth of the image is not
+recognised as the lit part, and too little is left out.
 
 Experimental affine warping
 ---------------------------
@@ -106,7 +120,8 @@ warp away.
 
 The warp always resamples from the original private ``w2`` image plus the
 current keyboard drift, avoiding cumulative interpolation damage. ``Restore`` in
-the XMCD window undoes factor, drift and warp.
+the XMCD window undoes factor, drift and warp, and takes the ticks of **Zero in ROI** and
+**Leave out dark pixels** off.
 
 Domain polar plots
 ------------------
@@ -180,7 +195,10 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    at least the value given: the angle of a weak pixel is mostly noise. A map
    with one layer serves every layer; a map with as many layers as the image
    goes layer by layer. A 4D dataset is not listed: extract the chunk you
-   want first (**Analysis > 4D Data**).
+   want first (**Analysis > 4D Data**). For a map of **Fit XMLD Map** the other
+   maps of the same fit come first. ``XMLD significance`` starts at 99 %
+   (:ref:`xmld-maps`) and goes with the map that is counted: with a map of another
+   fit in front, and for each dataset of a series, athina takes that fit's own.
 
 ``Angles in``
    Degrees or radians: from the map's units, else guessed from its values. The

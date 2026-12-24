@@ -63,6 +63,7 @@ from pyathina.theme import (
 from pyathina.ui_features import (
     CompactDoubleSpinBox,
     ElidedLabel,
+    LeaveOutRow,
     RefreshingComboBox,
     set_spin_box_width,
 )
@@ -975,6 +976,8 @@ class ProcessingPanel(QWidget):
             text="Normalise by image",
             tooltip="Normalise by image",
         )
+        # For the commands without a window of their own; off at every start.
+        self.leave_out_image = LeaveOutRow("the image you divide by", text="By image: no dark pixels")
         self.btn_normalize_by_line = QPushButton("Normalise by line")
         self._compact_action_button(
             self.btn_normalize_by_line,
@@ -1113,6 +1116,7 @@ class ProcessingPanel(QWidget):
                 [
                     (self.btn_normalize_by_image, self.btn_normalize_by_line),
                     (self.btn_normalize_by_stack, self.btn_centre_histogram),
+                    (self.leave_out_image,),
                     (
                         self.btn_image_calculation,
                         self.btn_interactive_image_calculation,
@@ -1812,6 +1816,10 @@ class ProcessingPanel(QWidget):
                 (self.btn_sum_rules,),
             ),
         )
+        # For XMC(L)D, Combinations, Split stack and Random sample, and what an
+        # interactive window begins with; off at every start.
+        self.leave_out_xmcd = LeaveOutRow("w1 + w2")
+        calculation_group.layout().addWidget(self.leave_out_xmcd, 3, 0, 1, 2)
         stack_group = compact_button_grid(
             "Stack sampling XMC(L)D",
             (

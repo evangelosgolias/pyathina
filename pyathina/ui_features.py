@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -438,39 +439,6 @@ def wrap_without_widening(label: QLabel) -> QLabel:
     return label
 
 
-class FormNoteLabel(QLabel):
-    """Plain text in a form row (QFormLayout) that wraps only where the
-    form is narrower than the text, and never widens its window.
-
-    A word-wrapped QLabel asks for a narrow, two-line width. On the Mac,
-    form fields keep the width they ask for, but the form still gave the
-    row the height of one line, so the text was cut off at the top and
-    bottom. This label asks for its text's width on one line instead; its
-    minimum stays that of wrapped text."""
-
-    def __init__(self, text: str = "", parent=None) -> None:
-        super().__init__(text, parent)
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setWordWrap(True)
-
-    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
-        margins = self.contentsMargins()
-        width = (
-            max(
-                (
-                    self.fontMetrics().horizontalAdvance(line)
-                    for line in self.text().splitlines() or [""]
-                ),
-                default=0,
-            )
-            + margins.left()
-            + margins.right()
-            + 2 * self.margin()
-            + 2  # rounding of the text width
-        )
-        return QSize(width, self.heightForWidth(width))
-
-
 class ElidedLabel(QLabel):
     """A one-line label shortened (…) when it is narrower than its text, so
     that a long readout never widens its window; ``text()`` is the whole
@@ -506,6 +474,28 @@ class ElidedLabel(QLabel):
         )
         if QLabel.text(self) != shown:
             QLabel.setText(self, shown)
+
+
+class FormNoteLabel(ElidedLabel):
+    """Plain text on one line in a form row (QFormLayout), shortened where the
+    form is narrower than the text; it never widens its window.
+
+    Wrapped onto a second line it was cut off at the top and bottom: the form
+    gave the row the height of one line. It asks for the width of its whole
+    text, which some styles (the Mac's) give a field and no more."""
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt API)
+        super().setText(text)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        margins = self.contentsMargins()
+        width = self.fontMetrics().horizontalAdvance(self.text()) + margins.left() + margins.right()
+        return QSize(width + 2 * self.margin() + 2, super().sizeHint().height())  # 2: rounding
 
 
 # What the arrows and the frame of a spin box take of its width on the Mac,
@@ -571,6 +561,56 @@ class CompactDoubleSpinBox(QDoubleSpinBox):
             return float(numeric)
         except ValueError:
             return self.value()
+
+
+class LeaveOutRow(QWidget):
+    """Leave out dark pixels, and below which share of the median light: the
+    line of every window that divides by an image. Off at the start."""
+
+    PERCENT = 5.0  # to start with
+
+    changed = pyqtSignal()
+
+    def __init__(self, divided_by: str, *, text: str = "Leave out dark pixels", parent=None) -> None:
+        """``divided_by``: the image, as the tooltip calls it."""
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+        self.check = QCheckBox(text)
+        self.spin = CompactDoubleSpinBox()
+        self.spin.setDecimals(2)
+        self.spin.setRange(0.01, 90.0)
+        self.spin.setValue(self.PERCENT)
+        self.spin.setSuffix(" %")
+        self.spin.setKeyboardTracking(False)
+        set_spin_box_width(self.spin, 54)
+        self.spin.setEnabled(False)
+        for widget in (self.check, self.spin):
+            widget.setToolTip(
+                f"The result is empty where {divided_by} is below this share of its median: "
+                "too little light for a ratio, as around a round field of view. "
+                "The median is that of the pixels with light."
+            )
+            row.addWidget(widget)
+        row.addStretch(1)
+        self.check.toggled.connect(self.spin.setEnabled)
+        self.check.toggled.connect(lambda _on: self.changed.emit())
+        self.spin.valueChanged.connect(lambda _value: self.changed.emit())
+
+    def percent(self) -> float:
+        """0 when it is off."""
+        return float(self.spin.value()) if self.check.isChecked() else 0.0
+
+    def set_percent(self, percent: float) -> None:
+        """0 takes the tick off, and the number is the first one again."""
+        self.spin.setValue(percent or self.PERCENT)
+        self.check.setChecked(bool(percent))
+
+    def take_from(self, other: LeaveOutRow) -> None:
+        """The same as in ``other``, the number also while it is off."""
+        self.spin.setValue(other.spin.value())
+        self.check.setChecked(other.check.isChecked())
 
 
 class ExactDoubleSpinBox(CompactDoubleSpinBox):

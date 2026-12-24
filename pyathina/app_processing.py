@@ -43,6 +43,7 @@ class ProcessingMixin:
         in_place: bool = False,
         all_chunks: bool | None = None,
         source_goes: bool = False,
+        by_layer: str = "",
     ) -> ImageStack:
         """Run a 3D image operation on a dataset.
 
@@ -59,14 +60,35 @@ class ProcessingMixin:
         changed during such a run (a drift correction that ends) keeps the
         change: a result to replace it (``in_place``), or made before it is
         deleted (``source_goes``), raises a ValueError.
+
+        ``by_layer``: the title of a progress dialog for an operation that
+        takes long on a single stack, too. Then all of it runs in a worker
+        thread, and ``operation(stack, progress)`` calls ``progress(done,
+        total)`` before each layer, where Cancel is heard.
         """
         full = item.full_stack
+
+        def unchanged(result: ImageStack) -> ImageStack:
+            if (in_place or source_goes) and item.full_stack is not full:
+                raise ValueError(
+                    f"{item.name} was changed while it was worked on; "
+                    "the result was not applied. Run the command again."
+                )
+            return result
+
+        def alone(stack: ImageStack) -> ImageStack:
+            if not by_layer:
+                return operation(stack)
+            return unchanged(self._layers_with_progress(
+                stack, operation, by_layer, f"{item.name} is unchanged." if in_place else "No dataset was made.",
+            ))
+
         if full is None or not full.is_4d:
-            return operation(item.stack)
+            return alone(item.stack)
         every = item.all_chunks if all_chunks is None else bool(all_chunks)
         first = None
         if not every:
-            result = operation(item.stack)
+            result = alone(item.stack)
             if not in_place:
                 return result
             if result.data.shape == item.stack.data.shape:
@@ -78,7 +100,7 @@ class ProcessingMixin:
                 return result
             first = result
         result = self._map_chunks_with_progress(
-            full, operation, primary=item.current_chunk, first=first
+            full, operation, primary=item.current_chunk, first=first, by_layer=bool(by_layer)
         )
         if (in_place or source_goes) and item.full_stack is not full:
             raise ValueError(
@@ -86,6 +108,32 @@ class ProcessingMixin:
                 "the result was not applied. Run the command again."
             )
         return result
+
+    def _layers_with_progress(
+        self,
+        stack: ImageStack,
+        operation: Callable[[ImageStack, Callable[[int, int], None]], ImageStack],
+        title: str,
+        cancelled_text: str,
+    ) -> ImageStack:
+        """``operation(stack, progress)`` in a worker thread, behind a
+        progress dialog that can cancel, as :meth:`_map_chunks_with_progress`
+        for chunks."""
+        # (How many steps the work has it says itself.)
+        dialog = WorkProgressDialog(f"{title}: {stack.name}…", 0, self, stopping_text="Stopping after this layer…")
+        dialog.setWindowTitle(title)
+        QApplication.setOverrideCursor(wait_cursor())
+        self._chunk_runs += 1
+        try:
+            return run_with_progress(
+                lambda progress: operation(stack, progress),
+                dialog,
+                lambda done, total: ChunkRunCancelled(f"Cancelled after {done} of {total} layers. {cancelled_text}"),
+            )
+        finally:
+            self._chunk_runs -= 1
+            QApplication.restoreOverrideCursor()
+            dialog.finish()
 
     @staticmethod
     def _partner_chunks(
@@ -120,26 +168,38 @@ class ProcessingMixin:
         *,
         primary: int = 0,
         first: ImageStack | None = None,
+        by_layer: bool = False,
     ) -> ImageStack:
         """``full.map_chunks`` in a worker thread, behind a progress dialog
         that can cancel (:func:`pyathina.background_run.run_with_progress`;
         a run shorter than its GRACE_S shows none): the windows keep
         responding while a chunk is worked on, and none takes clicks or keys
         until the run has ended. ``operation`` must not touch Qt. Autosave
-        and closing athina wait meanwhile."""
+        and closing athina wait meanwhile. ``by_layer``: Cancel is heard
+        before each layer, not only after each chunk (:meth:`_per_chunk`)."""
         total = full.n_chunks
         dialog = WorkProgressDialog(
             f"Processing {total} chunks of {full.name}…",
             total,
             self,
-            stopping_text="Stopping after this chunk…",
+            stopping_text=f"Stopping after this {'layer' if by_layer else 'chunk'}…",
         )
         dialog.setWindowTitle("All chunks")
 
-        def run(chunk: ImageStack) -> ImageStack:
-            if first is not None and chunk.chunk_info is not None and chunk.chunk_info.index == primary:
-                return first
-            return operation(chunk)
+        def work(progress: Callable[[int, int], None]) -> ImageStack:
+            finished = 0
+
+            def after_chunk(done: int, count: int) -> None:
+                nonlocal finished
+                finished = done
+                progress(done, count)
+
+            def run(chunk: ImageStack) -> ImageStack:
+                if first is not None and chunk.chunk_info is not None and chunk.chunk_info.index == primary:
+                    return first
+                return operation(chunk, lambda *_layers: progress(finished, total)) if by_layer else operation(chunk)
+
+            return full.map_chunks(run, primary=primary, progress=after_chunk)
 
         def cancelled(done: int, count: int) -> ChunkRunCancelled:
             return ChunkRunCancelled(
@@ -151,7 +211,7 @@ class ProcessingMixin:
         self._chunk_runs += 1
         try:
             return run_with_progress(
-                lambda progress: full.map_chunks(run, primary=primary, progress=progress),
+                work,
                 dialog,
                 cancelled,
             )

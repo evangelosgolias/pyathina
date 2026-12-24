@@ -31,19 +31,26 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina.experiment import ExperimentItem
-from pyathina.image_operations import angle_period, interpolation_for, is_angle_map, is_xmld_k2_map, period_text
-from pyathina.formatting import compact_number, plain_number
+from pyathina.image_operations import (
+    angle_period,
+    interpolation_for,
+    is_angle_map,
+    is_xmld_k2_map,
+    period_text,
+)
+from pyathina.formatting import compact_number, plain_number, typed_list
 from pyathina.models import ImageStack
 from pyathina.plain_text import plain_label
 from pyathina.preferences import Preferences
 from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
-from pyathina.ui_features import ExactDoubleSpinBox, FormNoteLabel
+from pyathina.ui_features import ExactDoubleSpinBox, FormNoteLabel, LeaveOutRow
 from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
     fixes_a_wave,
+    light_in_region,
     parse_angle_list,
     uneven_directions,
     widest_gap,
@@ -922,11 +929,16 @@ class DomainSegmentationDialog(QDialog):
         self.cmb_method.addItem("Mean intensity", "mean")
         self.cmb_method.addItem("Manual", "manual")
         self.cmb_mode = QComboBox()
-        self.cmb_mode.addItem("Signed +/- domains", "signed")
+        self.cmb_mode.addItem("Signed +/-, with a neutral area", "signed")
+        self.cmb_mode.addItem("Two kinds +/-, nothing neutral", "two_domains")
         self.cmb_mode.addItem("Bright domain mask", "bright")
         self.cmb_mode.addItem("Dark domain mask", "dark")
         self.cmb_mode.addItem("Connected bright domains", "connected")
         self.cmb_mode.setToolTip(
+            "With a neutral area: values above the threshold are positive domains, those below "
+            "minus the threshold are negative ones, the rest is neutral. The image must be centred on zero.\n"
+            "Nothing neutral: one border between the two kinds, wherever zero is; every pixel is one or the "
+            "other. Negative is the darker kind then, positive the brighter one.\n"
             "Connected bright domains numbers the patches of bright pixels: pixels that touch "
             "at a side are one domain, at a corner alone two (one in Particle analysis)"
         )
@@ -964,6 +976,7 @@ class DomainSegmentationDialog(QDialog):
         self.cmb_method.currentIndexChanged.connect(
             self._update_method_controls
         )
+        self.cmb_mode.currentIndexChanged.connect(self._update_method_controls)
         self._update_method_controls()
 
     def threshold_method(self) -> str:
@@ -982,13 +995,15 @@ class DomainSegmentationDialog(QDialog):
         return int(self.spin_min_size.value())
 
     def fill_holes(self) -> bool:
-        return bool(self.chk_fill_holes.isChecked())
+        return self.chk_fill_holes.isEnabled() and self.chk_fill_holes.isChecked()
 
     def apply_all_layers(self) -> bool:
         return bool(self.cmb_scope.currentData())
 
     def _update_method_controls(self) -> None:
         self.spin_threshold.setEnabled(self.threshold_method() == "manual")
+        # With nothing neutral there are no holes.
+        self.chk_fill_holes.setEnabled(self.segmentation_mode() != "two_domains")
 
 
 class CombineChunksDialog(QDialog):
@@ -1054,8 +1069,11 @@ class XMCDSourceDialog(QDialog):
         title: str,
         parent=None,
         names: list[str] | None = None,
+        leave_out: LeaveOutRow | None = None,
     ) -> None:
-        """``names``: what the lists show for ``items``, their own names else."""
+        """``names``: what the lists show for ``items``, their own names else.
+        ``leave_out``: that of the Operations Panel, for the command that
+        calculates at once: the window has the same tick, and OK sets both."""
         super().__init__(parent)
         if len(items) != 2:
             raise ValueError("Exactly two datasets are required.")
@@ -1072,6 +1090,11 @@ class XMCDSourceDialog(QDialog):
         form.addRow("w1", self.cmb_w1)
         form.addRow("w2", self.cmb_w2)
         layout.addLayout(form)
+        self._panel_leave_out = leave_out
+        if leave_out is not None:
+            self.leave_out = LeaveOutRow("w1 + w2")
+            self.leave_out.take_from(leave_out)
+            layout.addWidget(self.leave_out)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
@@ -1079,6 +1102,11 @@ class XMCDSourceDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def accept(self) -> None:
+        if self._panel_leave_out is not None:
+            self._panel_leave_out.take_from(self.leave_out)
+        super().accept()
 
     def source_ids(self) -> tuple[str, str]:
         return (
@@ -1100,10 +1128,14 @@ class XMLDFitDialog(QDialog):
     # the "image" it started with under "xmld/fov_rotation_turns", chosen or
     # not, so that one is not read.
     FOV_ROTATION_TURNS_KEY = "xmld/fov_rotation_turns_choice"
+    SIGNIFICANCE_KEY = "xmld/save_significance"
 
-    def __init__(self, stack: ImageStack, parent=None) -> None:
+    def __init__(self, stack: ImageStack, parent=None, *, region=None) -> None:
+        """``region``: the rectangle drawn on the stack's window, x, y, width
+        and height in pixels, offered as the reference region."""
         super().__init__(parent)
         self.setWindowTitle(f"Fit XMLD Map - {stack.name}")
+        self._stack: ImageStack | None = stack  # until it closes
         self.resize(620, 520)
         layout = QVBoxLayout(self)
         intro = QLabel(
@@ -1160,8 +1192,8 @@ class XMLDFitDialog(QDialog):
             f"One angle per layer ({self._layer_count}), in degrees, separated "
             "by commas, or by semicolons when they have decimal commas"
         )
-        # Wraps only in a narrow dialog (a plain wrapped label was cut off
-        # at the top and bottom on the Mac).
+        # Shortened in a narrow dialog (wrapped, it was cut off at the top and
+        # bottom).
         self.label_fit_angles = FormNoteLabel()
         # The camera flips the vertical axis and turns every image by its
         # FoVRot; the same done once more brings the stack to the lab.
@@ -1265,6 +1297,37 @@ class XMLDFitDialog(QDialog):
         form.addRow("FoVRot turns the", self.turns_row)
         form.addRow("", self.label_lab)
         form.addRow("Map the angle of the", signal_row)
+        self.chk_reference = QCheckBox("Divide by its mean:")
+        self.chk_reference.setToolTip(
+            "Each layer is divided by its mean in this region: for light that "
+            "changed from image to image, which looks like XMLD in every pixel. "
+            "Take a region with light but without magnetic signal. The offset "
+            "and the amplitude are then shares of the light there"
+        )
+        self.edit_reference = QLineEdit("" if region is None else ", ".join(str(int(v)) for v in region))
+        self.edit_reference.setPlaceholderText("x, y, width, height")
+        self.edit_reference.setToolTip(
+            "x, y, width, height in pixels of this stack. A rectangle drawn on "
+            "its image (ROI Draw) is taken from there"
+        )
+        self.edit_reference.setEnabled(False)
+        self.chk_reference.toggled.connect(self.edit_reference.setEnabled)
+        reference_row = QWidget()
+        reference_layout = QHBoxLayout(reference_row)
+        reference_layout.setContentsMargins(0, 0, 0, 0)
+        reference_layout.addWidget(self.chk_reference)
+        reference_layout.addWidget(self.edit_reference, 1)
+        self.chk_significance = QCheckBox("Significance of the wave (%)")
+        self.chk_significance.setToolTip(
+            "One more map: 99 % means that noise alone makes so strong a wave "
+            "in 1 of 100 pixels. Take it under Only where in the angle histogram"
+        )
+        self.chk_significance.setChecked(app_settings().value(self.SIGNIFICANCE_KEY, True, type=bool))
+        for check in (self.chk_reference, self.chk_significance):
+            check.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+            check.setMinimumWidth(check.sizeHint().width())
+        form.addRow("Reference region", reference_row)
+        form.addRow("Also save", self.chk_significance)
         form.addRow("Worker threads", self.spin_workers)
         layout.addLayout(form)
         if form.fieldGrowthPolicy() == QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint:
@@ -1370,6 +1433,7 @@ class XMLDFitDialog(QDialog):
         # Without a FoVRot there is nothing to turn.
         self.turns_row.setEnabled(given.fov_rotation % 360.0 != 0.0)
         self.label_lab.setText(text)
+        self.label_lab.setToolTip(text)
         set_label_role(self.label_lab, "warning" if warning else "hint")
 
     def _choose_signal(self, signal: str) -> None:
@@ -1402,6 +1466,7 @@ class XMLDFitDialog(QDialog):
             angles = self.fit_angles()
         except ValueError as exc:
             self.label_fit_angles.setText(str(exc))
+            self.label_fit_angles.setToolTip(str(exc))
             set_label_role(self.label_fit_angles, "warning")
             return
         shown = [f"{value:.6g}" for value in angles]
@@ -1413,15 +1478,20 @@ class XMLDFitDialog(QDialog):
         self.label_fit_angles.setToolTip(text)
         if uneven:  # one line, as below: on the Mac a second one is cut off
             text = f"{len(angles)} angles, a gap of {widest_gap(given):.0f}°: noise prefers some directions."
+            self.label_fit_angles.setToolTip(f"{text}\n{self.label_fit_angles.toolTip()}")
         self.label_fit_angles.setText(text)
         set_label_role(self.label_fit_angles, "warning" if uneven else "hint")
 
     def accept(self) -> None:
         try:
             self.fit_angles()
+            region = self.reference_region()
+            if region is not None and self._stack is not None:  # refused here: what was typed is still there
+                light_in_region(self._stack.data, region)
         except ValueError as exc:
             QMessageBox.warning(self, "Fit XMLD map", str(exc))
             return
+        app_settings().setValue(self.SIGNIFICANCE_KEY, self.chk_significance.isChecked())
         if self._lab_start.asks and self._given_turn().needed:
             XMLDFitDialog.last_fov_rotation = float(self.spin_fov_rotation.value()) - self._lab_start.by_hand
         if self.turns_row.isEnabled():  # the next fit starts with it
@@ -1429,6 +1499,10 @@ class XMLDFitDialog(QDialog):
                 self.FOV_ROTATION_TURNS_KEY, "wheel" if self.radio_turn_wheel.isChecked() else "image"
             )
         super().accept()
+
+    def done(self, result: int) -> None:
+        super().done(result)
+        self._stack = None  # not kept in memory: a closed dialog stays with its window
 
     def settings(self) -> dict:
         return {
@@ -1440,4 +1514,19 @@ class XMLDFitDialog(QDialog):
             "fit_function": self.edit_fit_function.text().strip(),
             "constraints": self.edit_constraints.toPlainText().strip(),
             "num_workers": int(self.spin_workers.value()),
+            "reference_region_pixel": self.reference_region(),
+            "save_significance": self.chk_significance.isChecked(),
         }
+
+    def reference_region(self) -> list[int] | None:
+        """x, y, width, height of the reference region in pixels, None without
+        one. ValueError for a text that is not four whole numbers."""
+        if not self.chk_reference.isChecked():
+            return None
+        try:
+            region = [int(token) for token in typed_list(self.edit_reference.text())]
+        except ValueError:
+            region = []
+        if len(region) != 4:
+            raise ValueError("The reference region is four whole numbers: x, y, width, height in pixels.")
+        return region

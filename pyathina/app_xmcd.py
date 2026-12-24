@@ -32,6 +32,7 @@ from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LIST_OF_OPERATIONS_METADATA_KEY,
     EmptyLayers,
+    LeftOut,
     append_operation_name,
     layer_images,
 )
@@ -144,10 +145,15 @@ class XMCDMixin:
             else "xmcd"
         )
         item, pair, (w1_source, w2_source) = self._chunk_pairs(w1_item, w2_item)
+        # (Read here: it may run in a worker thread.)
+        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: calculate_xmcd_stack(*pair(stack), name=result_name),
+                lambda stack, progress=None: calculate_xmcd_stack(
+                    *pair(stack), leave_out=percent, left_out=left_out.of(stack), progress=progress, name=result_name
+                ),
+                by_layer="XMC(L)D" if percent else "",
             )
         except ValueError as exc:  # a cancelled All chunks run
             QMessageBox.warning(self, "Calculate XMC(L)D", str(exc))
@@ -160,6 +166,7 @@ class XMCDMixin:
             w2_source=w2_source,
             formula="(w1-w2)/(w1+w2)",
             factor=1.0,
+            **left_out.dark_record(percent),
             **({"chunks": "all"} if result.is_4d else {}),
         )
         saved = self._save_derived_image(
@@ -169,7 +176,7 @@ class XMCDMixin:
             drawn_on=w1_item,
         )
         self.statusBar().showMessage(
-            f"Calculated XMCD as {saved.name}{beyond_one_note(result)}."
+            f"Calculated XMCD as {saved.name}{left_out.dark_note(percent)}{beyond_one_note(result)}."
         )
 
     def _calculate_active_two_layer_xmcd(self) -> bool:
@@ -186,6 +193,7 @@ class XMCDMixin:
         if source.stack is None or source.stack.n_images != 2:
             return False
         result_name = f"{source.name}_xmcd"
+        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
         try:
             result = self._per_chunk(
                 source,
@@ -193,6 +201,8 @@ class XMCDMixin:
                     stack,
                     [0],
                     [1],
+                    leave_out=percent,
+                    left_out=left_out.of(stack),
                     name=result_name,
                 ),
             )
@@ -212,6 +222,7 @@ class XMCDMixin:
             w2=w2,
             source_layer_count=source.stack.n_images,
             source_record=self._xmcd_source_metadata(source, every_chunk=result.is_4d),
+            **left_out.dark_record(percent),
         )
         saved = self._save_derived_image(
             result,
@@ -220,7 +231,9 @@ class XMCDMixin:
             drawn_on=source,
         )
         images = "" if result.is_4d else f": w1 = {w1['images'][0]}, w2 = {w2['images'][0]}"
-        self.statusBar().showMessage(f"Calculated XMCD of {source.name} as {saved.name}{images}{beyond_one_note(result)}.")
+        self.statusBar().showMessage(
+            f"Calculated XMCD of {source.name} as {saved.name}{images}{left_out.dark_note(percent)}{beyond_one_note(result)}."
+        )
         return True
 
     def segment_active_domains(self) -> None:
@@ -270,7 +283,7 @@ class XMCDMixin:
             manual_threshold=float(threshold),
             smoothing_sigma=float(sigma),
             min_size=int(min_size),
-            fill_holes=bool(fill_holes),
+            fill_holes=bool(fill_holes) and mode != "two_domains",
             apply_to=(
                 "all_layers" if apply_all else "current_layer"
             ),
@@ -432,6 +445,7 @@ class XMCDMixin:
         w1_indices, w2_indices = split_stack_xmcd_indices(
             source.stack.n_images
         )
+        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
         try:
             result = self._per_chunk(
                 source,
@@ -439,6 +453,8 @@ class XMCDMixin:
                     stack,
                     w1_indices,
                     w2_indices,
+                    leave_out=percent,
+                    left_out=left_out.of(stack),
                     name=f"{source.name}_split_xmcd",
                 ),
             )
@@ -457,6 +473,7 @@ class XMCDMixin:
             source_record=self._xmcd_source_metadata(source, every_chunk=result.is_4d),
             overlap_indices=[],
             source_layer_count=source.stack.n_images,
+            **left_out.dark_record(percent),
         )
         saved = self._save_derived_image(
             result,
@@ -465,7 +482,7 @@ class XMCDMixin:
             drawn_on=source,
         )
         self.statusBar().showMessage(
-            f"Calculated split-stack XMCD as {saved.name}{beyond_one_note(result)}."
+            f"Calculated split-stack XMCD as {saved.name}{left_out.dark_note(percent)}{beyond_one_note(result)}."
         )
 
     def calculate_random_sample_xmcd(self) -> None:
@@ -495,6 +512,7 @@ class XMCDMixin:
             sample_size,
         )
         overlap = sorted(set(w1_indices).intersection(w2_indices))
+        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
         try:
             result = self._per_chunk(
                 source,
@@ -502,6 +520,8 @@ class XMCDMixin:
                     stack,
                     w1_indices,
                     w2_indices,
+                    leave_out=percent,
+                    left_out=left_out.of(stack),
                     name=f"{source.name}_random_xmcd",
                 ),
             )
@@ -527,6 +547,7 @@ class XMCDMixin:
             overlap_indices=overlap,
             overlap_count=len(overlap),
             source_layer_count=source.stack.n_images,
+            **left_out.dark_record(percent),
         )
         saved = self._save_derived_image(
             result,
@@ -534,7 +555,7 @@ class XMCDMixin:
             kind="random sample xmcd",
             drawn_on=source,
         )
-        message = f"Calculated random-sample XMCD as {saved.name}{beyond_one_note(result)}."
+        message = f"Calculated random-sample XMCD as {saved.name}{left_out.dark_note(percent)}{beyond_one_note(result)}."
         if overlap:
             several = len(overlap) > 1
             message += (
@@ -585,13 +606,18 @@ class XMCDMixin:
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
+        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
         try:
             result = self._per_chunk(
                 source,
-                lambda stack: calculate_xmcd_combinations(
+                lambda stack, progress=None: calculate_xmcd_combinations(
                     stack,
+                    leave_out=percent,
+                    left_out=left_out.of(stack),
+                    progress=progress,
                     name="xmcdcomb3d",
                 ),
+                by_layer="XMC(L)D combinations" if percent else "",
             )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "XMC(L)D combinations", str(exc))
@@ -607,6 +633,7 @@ class XMCDMixin:
             # The images by layer: each pair keeps the layers of w1 and w2.
             layers=self._xmcd_layer_details(source, list(range(source.stack.n_images))),
             source_record=self._xmcd_source_metadata(source, every_chunk=result.is_4d),
+            **left_out.dark_record(percent),
         )
         saved = self._save_derived_image(
             result,
@@ -615,7 +642,8 @@ class XMCDMixin:
             drawn_on=source,
         )
         self.statusBar().showMessage(
-            f"Calculated {pair_count} XMC(L)D combinations as {saved.name}{beyond_one_note(result)}."
+            f"Calculated {pair_count} XMC(L)D combinations as {saved.name}"
+            f"{left_out.dark_note(percent)}{beyond_one_note(result)}."
         )
 
     def set_combination_metadata_visible(self, visible: bool) -> None:
@@ -642,6 +670,7 @@ class XMCDMixin:
                 w2_item.stack,
                 w1_name=w1_item.name,
                 w2_name=w2_item.name,
+                leave_out=self.processing.leave_out_xmcd.percent(),
                 parent=self,
             )
         except ValueError as exc:
@@ -880,6 +909,7 @@ class XMCDMixin:
             factor=window.factor,
             **window.zero_record(),
             **window.zero_errors(),
+            **window.leave_out_record(),
             w2_turned=window.w2_turned,
             drift_yx_px=window.drift_yx,
             warp=window.warp_state(),
@@ -893,7 +923,7 @@ class XMCDMixin:
         )
         self.statusBar().showMessage(
             f"Saved interactive XMCD as {saved.name}{f'; {doubt}' if doubt else ''}"
-            f"{beyond_one_note(result) if window.factor > 0 else ''}."
+            f"{window.leave_out_note()}{beyond_one_note(result) if window.factor > 0 else ''}."
         )
 
     def save_interactive_image_calculation(
@@ -990,6 +1020,7 @@ class XMCDMixin:
             ),
             parent=self,
             names=self.experiment.list_names(items),
+            leave_out=None if interactive else self.processing.leave_out_xmcd,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None

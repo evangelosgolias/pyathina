@@ -8,7 +8,9 @@ replaces its source or becomes a new experiment item.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import os
 import re
 from typing import Any
 import warnings
@@ -267,11 +269,49 @@ def rename_quantity(attrs: dict[str, Any], quantity: str) -> None:
         attrs["long_name"] = quantity
 
 
+def lit_median(image: np.ndarray) -> float:
+    """The median of the pixels with light: those above a tenth of the level
+    that nine tenths of the pixels stay below. It is the median itself where
+    no part of the image is dark, and that of the field of view where most of
+    it is. NaN for an image without a positive value."""
+    values = np.asarray(image)
+    values = values[np.isfinite(values)]
+    if not values.size:
+        return float("nan")
+    level = 0.1 * float(np.percentile(values, 90))
+    return float(np.median(values[values >= level])) if level > 0 else float("nan")
+
+
+def without_light(image: np.ndarray, percent: float, *, layer: int | None = None) -> np.ndarray:
+    """Where ``image``, what a ratio is divided by, is below ``percent`` % of
+    its :func:`lit_median`; nowhere for 0. An empty image and one of zeros
+    have no such pixels: a ratio by them is empty anyway. ``layer``: which one
+    of several it is, for the error."""
+    percent = float(percent)
+    if not 0.0 <= percent < 100.0:
+        raise ValueError("Leave out: the limit is a share of the median light, from 0 to below 100 %.")
+    if percent == 0.0 or not np.any(image[np.isfinite(image)]):
+        return np.zeros(np.shape(image), dtype=bool)
+    level = lit_median(image)
+    if not level > 0:
+        raise ValueError(
+            f"Leave out: the image to divide {'' if layer is None else f'layer {layer} '}by has no light "
+            "to compare with (its values are 0 or negative)."
+        )
+    with np.errstate(invalid="ignore"):
+        return image < 0.01 * percent * level
+
+
 def normalize_stack_by_image(
     stack: ImageStack,
     reference: ImageStack,
+    *,
+    leave_out: float = 0.0,
+    left_out: list[int] | None = None,
 ) -> ImageStack:
-    """Divide every stack layer by a single reference image."""
+    """Divide every stack layer by a single reference image. ``leave_out``:
+    no value where the reference is below so many % of its median light
+    (:func:`without_light`); ``left_out`` takes how many pixels that are."""
     if reference.n_images != 1:
         raise ValueError("Image normalization requires a single-image reference.")
     if stack.shape2d != reference.shape2d:
@@ -290,6 +330,11 @@ def normalize_stack_by_image(
         out=result,
         where=denominator[np.newaxis, :, :] != 0.0,
     )
+    if leave_out:
+        dark = without_light(np.abs(denominator) if np.iscomplexobj(denominator) else denominator, leave_out)
+        result[:, dark] = np.nan
+        if left_out is not None:
+            left_out.append(int(np.count_nonzero(dark)))
     return _ratio_stack(stack, result)
 
 
@@ -1683,9 +1728,9 @@ def remove_background(
     fit_roi: tuple[int, int, int, int] | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
-    """Remove a fitted background from selected stack layers.
+    """Subtract a fitted surface or representative directional profile from
+    selected stack layers.
     ``progress(done, total)`` is told before each and may raise to cancel."""
-    """Subtract a fitted surface or representative directional profile."""
     method_key = str(method).strip().casefold()
     if method_key not in BACKGROUND_REMOVAL_METHODS:
         raise ValueError(
@@ -1771,6 +1816,30 @@ def igor_gauss_weights(size: int) -> np.ndarray:
     return weights / weights.sum()
 
 
+FILTER_WORKERS = max(1, min(8, os.cpu_count() or 1))
+SHARED_FROM = 3e7  # pixels times weights: some 50 ms of work
+
+
+def _along(image: np.ndarray, weights: np.ndarray, axis: int) -> np.ndarray:
+    """``ndimage.correlate1d`` of a 2D image, the edge pixel repeated. A large
+    one is shared out over the processor's cores: each line along ``axis`` is
+    worked out by itself, so the numbers are the same."""
+    lines = image.shape[1 - axis]
+    parts = min(FILTER_WORKERS, lines) if float(image.size) * weights.size > SHARED_FROM else 1
+    if parts < 2:
+        return ndimage.correlate1d(image, weights, axis=axis, mode="nearest")
+    result = np.empty(image.shape, dtype=np.float64)
+    borders = [lines * part // parts for part in range(parts + 1)]
+
+    def one(first: int, last: int) -> None:
+        place = (slice(None), slice(first, last)) if axis == 0 else (slice(first, last), slice(None))
+        ndimage.correlate1d(image[place], weights, axis=axis, output=result[place], mode="nearest")
+
+    with ThreadPoolExecutor(parts, thread_name_prefix="pyathina-filter") as pool:
+        list(pool.map(one, borders, borders[1:]))
+    return result
+
+
 def igor_gauss_filter(
     image: np.ndarray,
     size: int,
@@ -1783,8 +1852,8 @@ def igor_gauss_filter(
     weights = igor_gauss_weights(size)
     result = np.asarray(image, dtype=np.float64)
     for _ in range(_validated_passes(passes)):
-        result = ndimage.correlate1d(result, weights, axis=0, mode="nearest")
-        result = ndimage.correlate1d(result, weights, axis=1, mode="nearest")
+        result = _along(result, weights, 0)
+        result = _along(result, weights, 1)
     return result
 
 
@@ -1848,7 +1917,7 @@ def remove_background_by_flattening(
     progress: Callable[[int, int], None] | None = None,
 ) -> ImageStack:
     """Flatten slowly varying image background using a local filter.
-    ``progress(done, total)`` follows each layer and may raise to cancel.
+    ``progress(done, total)`` is told before each layer and may raise to cancel.
 
     The background of each selected layer is the layer smoothed ``passes``
     times by a size x size filter, as Igor athina's Flatten: ``gaussian`` is
@@ -2472,6 +2541,39 @@ class EmptyLayers:
             return ""
         shown = ", ".join(parts[:3]) + (" …" if len(parts) > 3 else "")
         return f"; {shown} {'has' if count == 1 else 'have'} no values"
+
+
+class LeftOut:
+    """How many pixels a ratio left out as too dark, for the history and the
+    status line. It touches no Qt: chunks run in a worker thread."""
+
+    def __init__(self) -> None:
+        self._chunks: dict[int, list[int]] = {}
+        self._image_size = 1
+
+    def of(self, stack: ImageStack) -> list[int]:
+        """The list that takes the numbers of ``stack``, or of this chunk."""
+        self._image_size = int(np.prod(stack.shape2d))
+        info = stack.chunk_info
+        counts = self._chunks[-1 if info is None else int(info.index)] = []
+        return counts
+
+    @property
+    def pixels(self) -> int:
+        return sum(map(sum, self._chunks.values()))
+
+    def dark_record(self, percent: float) -> dict:
+        """What the history says; nothing when it was off (0 %)."""
+        return {"leave_out_below_percent": float(percent), "left_out_pixels": self.pixels} if percent else {}
+
+    def dark_text(self, percent: float) -> str:
+        """The same in words; :meth:`dark_note` for the status line."""
+        size = self._image_size * max(1, sum(map(len, self._chunks.values())))
+        found = f"{pixels_and_share(self.pixels, size)} left out" if self.pixels else "nothing left out, no pixel is"
+        return f"{found}{',' if self.pixels else ''} below {percent:g} % of the median light"
+
+    def dark_note(self, percent: float) -> str:
+        return f"; {self.dark_text(percent)}" if percent else ""
 
 
 def _polynomial_surface(

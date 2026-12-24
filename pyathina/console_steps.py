@@ -28,6 +28,7 @@ from pyathina.file_checks import is_file, is_folder, is_there
 from pyathina.image_frame import image_frame_record, reversed_axes
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
+    LeftOut,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
     angles_wrap,
     append_operation_name,
@@ -594,14 +595,25 @@ def commands(console) -> list[Callable]:
         result = worked_out(wave, str(step).replace("_", " ").capitalize(), again)
         return with_step(result, wave, step, step, **details)
 
-    def Normalise(wave, by, layers=None):
+    def light_limit(leave_out, command: str) -> float:
+        """leave_out=5: in per cent of the median light."""
+        if isinstance(leave_out, (bool, np.bool_)):  # True was 1 %
+            raise ValueError(f"{command}: leave_out is a number, leave_out=5 for 5 % of the median light.")
+        return float(leave_out)
+
+    def Normalise(wave, by, layers=None, leave_out=0):
         """Normalise(w, by): w divided by an image, by a stack (layer by layer), or by a spectrum or list (a number for each layer).
 
-        layers: divide by this layer of a stack, 3, or by the mean of some, (0, 4)."""
+        layers: divide by this layer of a stack, 3, or by the mean of some, (0, 4).
+        leave_out: 5 leaves the result empty where the image to divide by is below 5 % of its median light."""
         an_image(wave, "Normalise")
+        percent = light_limit(leave_out, "Normalise")
+        only_an_image = "Normalise: leave_out is for a single image to divide by."
         if not isinstance(by, Wave) or by.ndim == 1:
             if layers is not None:
                 raise ValueError("Normalise: layers are of a stack to divide by.")
+            if percent:
+                raise ValueError(only_an_image)
             values = one_a_layer(wave, by)
             result = worked_out(
                 wave, "Normalise", every_chunk(lambda stack: normalize_stack_by_line(stack, values))
@@ -623,12 +635,18 @@ def commands(console) -> list[Callable]:
         elif layers is not None:
             layers = int(layers)
         if reference.n_images == 1 and layers in (None, 0):
-            result = worked_out(
-                wave, "Normalise", every_chunk(lambda stack: normalize_stack_by_image(stack, reference))
-            )
+            left_out = LeftOut()
+            result = worked_out(wave, "Normalise", every_chunk(lambda stack: normalize_stack_by_image(
+                stack, reference, leave_out=percent, left_out=left_out.of(stack)
+            )))
+            if percent:
+                print(left_out.dark_text(percent))
             return with_step(
-                result, wave, "normalise_by_image", "normalize_stack_by_image", others=(by,), reference=operand(by)
+                result, wave, "normalise_by_image", "normalize_stack_by_image", others=(by,), reference=operand(by),
+                **left_out.dark_record(percent),
             )
+        if percent:
+            raise ValueError(only_an_image)
         result = worked_out(
             wave, "Normalise",
             every_chunk(lambda stack: normalize_stack_by_stack(stack, reference, layers=layers)),
@@ -729,15 +747,17 @@ def commands(console) -> list[Callable]:
             source_shape=list(before.data.shape), result_shape=list(result.data.shape),
         )
 
-    def XMCD(first, second, factor=1.0, zero=None):
+    def XMCD(first, second, factor=1.0, zero=None, leave_out=0):
         """XMCD(a, b, factor=1.0): (a - f b) / (a + f b), layer by layer, of two images or stacks of the same size.
 
         factor: b is taken so many times, to make both equally bright (Factor in Interactive XMC(L)D).
-        zero: (x, y, width, height) in pixels, a place without magnetic signal: the factor, one for each layer, that makes both equally bright there."""
+        zero: (x, y, width, height) in pixels, a place without magnetic signal: the factor, one for each layer, that makes both equally bright there.
+        leave_out: 5 leaves the result empty where a + f b is below 5 % of its median light, each layer by itself."""
         an_image(first, "XMCD")
         an_image(second, "XMCD")
         real_values(first, "XMCD")
         real_values(second, "XMCD")
+        percent = light_limit(leave_out, "XMCD")
         # (Its windows need Qt, this module does not.)
         from pyathina.xmcd import beyond_one, beyond_one_text, calculate_xmcd_stack, factors_and_errors
 
@@ -765,16 +785,20 @@ def commands(console) -> list[Callable]:
             )
         factor = float(factor) if np.ndim(factor) == 0 else factor[0] if len(factor) == 1 else factor
         numbers = iter(range(a.n_chunks))
+        left_out = LeftOut()
         result = session.long_work("XMCD", lambda progress: a.map_chunks(
             lambda stack: calculate_xmcd_stack(
-                stack, b.chunk(next(numbers)) if b.is_4d else b, factor=factor
+                stack, b.chunk(next(numbers)) if b.is_4d else b, factor=factor,
+                leave_out=percent, left_out=left_out.of(stack), progress=None if a.is_4d else progress,
             ), progress=progress
         ))
+        if percent:
+            print(left_out.dark_text(percent))
         if np.min(factor) > 0 and (count := beyond_one(result)):
             print(beyond_one_text(count, result.data_array.size))
         wave = Wave(first._own(), name=f"{first.name or 'w1'}_xmcd", item_id=first.item_id)._made_of(first, second)
         return with_step(
-            result, wave, "xmcd", "calculate_xmcd_stack", factor=factor, **found,
+            result, wave, "xmcd", "calculate_xmcd_stack", factor=factor, **found, **left_out.dark_record(percent),
             formula="(w1-w2)/(w1+w2)" if factor == 1.0 else "(w1-factor*w2)/(w1+factor*w2)",
             sources={"w1": operand(first), "w2": operand(second)},
         )

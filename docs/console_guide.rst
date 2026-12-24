@@ -130,9 +130,9 @@ Each does what its button does. In one line: avg = Average(Drift(Load(file))), w
      - move every layer by dy rows and dx columns, or layers by their numbers
    * - ``Warp(w, [[a, b, c], [d, e, f]])``
      - warp: the pixel (x, y) goes to (a x + b y + c, d x + e y + f), as w2 in Interactive XMC(L)D
-   * - ``Normalise(w, by, layers=None)``
-     - divide by an image, by a stack (layer by layer, or by its layers=3 or the mean of layers=(0, 4)), or by a spectrum or list with a number for each layer
-   * - ``Normalize(w, by, layers=None)``
+   * - ``Normalise(w, by, layers=None, leave_out=0)``
+     - divide by an image, by a stack (layer by layer, or by its layers=3 or the mean of layers=(0, 4)), or by a spectrum or list with a number for each layer; leave\_out=5: empty where the image to divide by is below 5 % of its median light
+   * - ``Normalize(w, by, layers=None, leave_out=0)``
      - the same as Normalise
    * - ``Flatten(w, size=15, passes=1, method="gaussian", divide=False)``
      - take away what changes slowly across the image: the image smoothed over size pixels, subtracted or divided by
@@ -142,8 +142,8 @@ Each does what its button does. In one line: avg = Average(Drift(Load(file))), w
      - turn by an angle in degrees, counter-clockwise; mirrored first. RotateImage(w, \"FoVRot\"): to the lab by the image\'s own FoVRot
    * - ``Repeat(w, "threshold_image", method="otsu")``
      - a step by the name and settings that a history gives it, made again as Repeat Processing does
-   * - ``XMCD(a, b, factor=1.0), XMCD(a, b, zero=(x, y, width, height))``
-     - (a - f b) / (a + f b) of two images or stacks; the factor f makes b as bright as a. zero: a place without magnetic signal, in pixels, where the result becomes zero
+   * - ``XMCD(a, b, factor=1.0), XMCD(a, b, zero=(x, y, width, height)), XMCD(a, b, leave_out=5)``
+     - (a - f b) / (a + f b) of two images or stacks; the factor f makes b as bright as a. zero: a place without magnetic signal, in pixels, where the result becomes zero. leave\_out: the result is empty where a + f b is below 5 % of its median light
    * - ``MakeStack([a, b, c], [0, 120, 240], "deg")``
      - images and stacks of one size after each other as one stack, as Make Stack; with the values of its z axis, a number for each layer, and their unit
    * - ``MagnetizationMap(plus, minus, azimuths=None, light=0, grazing=16, zero=(x, y, width, height), along=True, fov_rotation=None, worst=20, anyway=False)``

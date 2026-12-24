@@ -167,17 +167,24 @@ class ComplexDataMixin:
         record: str,
         details: dict | None = None,
         note: Callable[[], str] | None = None,
+        by_layer: bool = False,
     ) -> ExperimentItem | None:
         """A tool that changes real data in place, run on complex data: on
         the part ``display`` shows, into a new dataset
         ``<name>_<part>_<suffix>`` opened in its own window. The complex
         dataset stays as it is (its imaginary part is never dropped).
-        ``note``: what the status line says besides, asked after the run."""
+        ``note``: what the status line says besides, asked after the run.
+        ``by_layer``: ``operation(stack, progress)`` behind a progress dialog
+        (:meth:`_per_chunk`)."""
         part = self._shown_part(item, display)
         assert part is not None
         QApplication.setOverrideCursor(wait_cursor())
         try:
-            result = self._per_chunk(item, lambda stack: operation(part.stack(stack)))
+            result = self._per_chunk(
+                item,
+                lambda stack, *progress: operation(part.stack(stack), *progress),
+                by_layer=title if by_layer else "",
+            )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, title, str(exc))
             return None

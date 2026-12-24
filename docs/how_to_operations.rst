@@ -528,10 +528,11 @@ Processing operations
 
    Where the image is almost 0 or negative, as beside a round field of view once a
    dark image was subtracted, the result is noise and can be huge. The status bar
-   says so when the image has negative pixels. Take those pixels out of it before:
-   **Calculate…** with ``where(w1 > 50, w1, nan)``, w1 the image you divide by, w2 any other
-   image of its size, and a level that suits it. Divide by the result: the pixels have no
-   value (NaN) then, in a stack too.
+   says so when the image has negative pixels. Tick **By image: no dark pixels** under these
+   buttons of the panel: the result is empty (NaN) where the image you divide by is below
+   5 % of its median, that of the pixels with light. The status bar says how many
+   pixels that are. The tick counts for the command in the menu, too, until you take
+   it off or close athina. (:ref:`leave-out-dark-pixels`)
 
 ``Normalise by line``
    Divides each layer by one number: the first layer by the first value of a
@@ -632,6 +633,8 @@ Processing operations
    keeps about 4 pixels: for domains take a quarter of the image or more. A dark
    surround of a round field of view leaves a bright rim inside the field; set it to
    NaN first, as for **Background**.
+
+   A stack shows a progress window; **Cancel** leaves the stack as it was.
 
 ``Filter``
    Applies spatial filters such as smoothing or denoising, with an n×n
@@ -849,6 +852,10 @@ Magnetism and ferroelectric tools
    loaded from. **Combinations**, **Split stack** and **Random sample** keep
    the names of their images too.
 
+   **Leave out dark pixels**, under these buttons, empties the result where there is too
+   little light for a ratio, for this and the following commands
+   (:ref:`leave-out-dark-pixels`).
+
 ``iXMC(L)D``
    Opens the interactive XMCD calculator with factor, drift, histogram, sum,
    statistics, and warp controls.
@@ -875,13 +882,20 @@ Magnetism and ferroelectric tools
    and the History give the threshold found and the share of the pixels in each
    class: check them.
 
-   **Signed +/- domains** is for an image with a neutral area. It splits the absolute
+   **Signed +/-, with a neutral area** is for an image with a neutral area. It splits the absolute
    value: pixels above the threshold are positive or negative domains, those below
    it are neutral. The image must be centred on zero (**Zero in ROI** in Interactive
    XMC(L)D), and smoothed when the noise is as large as the signal. *Without* a
    neutral area it cuts the domains themselves, and a third or more of them is
-   called neutral. Take **Bright domain mask** for such an image: one border between
-   the two kinds, wherever zero is. Its background is the other kind of domain.
+   called neutral.
+
+   **Two kinds +/-, nothing neutral** is for an image with only + and − domains: one border
+   between the two, wherever zero is, and every pixel is one or the other. *Negative* is
+   the darker kind then, *positive* the brighter one. Patches below the minimum size are
+   given to the domain around them. An image with one kind only is cut in half all
+   the same: look at the result. The status bar says when the two hardly stand apart.
+
+   **Bright domain mask** has the same border, with the darker kind as background;
    **Dark domain mask** is the same the other way round. **Connected
    bright domains** numbers the patches of bright pixels: pixels that touch at
    a side are one domain, two patches that touch only at a corner are two
@@ -974,7 +988,7 @@ STXM
 ``Reference fit…``
    Every pixel of an OD stack as a sum of known spectra (files, ROIs or
    saved spectra), by least squares: a map per reference, in nm or as an
-   amount, and the residual, saved in a new folder
+   amount, the residual, and if asked the standard errors, saved in a new folder
    (:ref:`stxm-reference-fit`).
 
 ``OD spectrum``

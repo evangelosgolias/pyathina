@@ -7,6 +7,8 @@ these methods from :class:`ImageOperationsMixin`.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import xarray as xr
 from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
@@ -27,6 +29,7 @@ from pyathina.image_operations import (
     LINEAR_IMAGE_FILTERS,
     PER_LAYER_METADATA_KEYS,
     EmptyLayers,
+    LeftOut,
     angle_period,
     apply_image_filter,
     average_stack,
@@ -830,10 +833,13 @@ class ImageOperationsMixin:
         assert reference.stack is not None
         # Read here: the chunks may run in a worker thread.
         reference_for, every_chunk = self._partner_chunks(reference, item)
+        percent, left_out = self.processing.leave_out_image.percent(), LeftOut()
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: normalize_stack_by_image(stack, reference_for(stack)),
+                lambda stack: normalize_stack_by_image(
+                    stack, reference_for(stack), leave_out=percent, left_out=left_out.of(stack)
+                ),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot normalise by image", str(exc))
@@ -852,6 +858,7 @@ class ImageOperationsMixin:
                 ),
                 **self._chunks_used(reference, every_chunk),
             },
+            **left_out.dark_record(percent),
         )
         saved = self._save_derived_image(
             result,
@@ -860,9 +867,9 @@ class ImageOperationsMixin:
             # With the result selected the next image was divided by it.
             select_id=reference.item_id,
         )
-        self.statusBar().showMessage(
-            f"Normalised {item.name} by {reference.name} as {saved.name}{dark_flat_note(reference.stack, reference.name)}."
-        )
+        # (One of the two tells what is dark in the image divided by.)
+        dark = left_out.dark_note(percent) or dark_flat_note(reference.stack, reference.name)
+        self.statusBar().showMessage(f"Normalised {item.name} by {reference.name} as {saved.name}{dark}.")
 
     @staticmethod
     def _values_by_layer(values, axis, reference: ExperimentItem, item: ExperimentItem, what: str) -> np.ndarray:
@@ -1256,7 +1263,7 @@ class ImageOperationsMixin:
         surround = "" if fit_roi_pixel is not None or line_points is not None else self._surround_note(item, display)
         empty = EmptyLayers(item.full_stack.n_chunks if item.all_chunks else 1)
 
-        def run(stack: ImageStack) -> ImageStack:
+        def run(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
             return empty.run(
                 remove_background,
                 stack,
@@ -1266,6 +1273,7 @@ class ImageOperationsMixin:
                 apply_all_layers=apply_all,
                 current_index=layer,
                 fit_roi=fit_roi_pixel,
+                progress=progress,
             )
 
         details = {
@@ -1290,11 +1298,12 @@ class ImageOperationsMixin:
                 kind="processed", record="remove_background",
                 details={"function_name": "remove_background", **details},
                 note=lambda: f"{empty.note()}{surround}",
+                by_layer=True,
             )
             return
         try:
-            result = self._per_chunk(item, run, in_place=True)
-        except ValueError as exc:
+            result = self._per_chunk(item, run, in_place=True, by_layer="Remove background")
+        except ValueError as exc:  # also a cancelled run
             QMessageBox.warning(
                 self,
                 "Cannot remove background",
@@ -1342,10 +1351,10 @@ class ImageOperationsMixin:
         kind = dialog.flattening_kind()
         apply_all = dialog.apply_all_layers()
 
-        layer = display.current_index  # read here: the chunks may run in a worker thread
+        layer = display.current_index  # read here: it runs in a worker thread
         surround = self._surround_note(item, display)
 
-        def run(stack: ImageStack) -> ImageStack:
+        def run(stack: ImageStack, progress: Callable[[int, int], None]) -> ImageStack:
             return remove_background_by_flattening(
                 stack,
                 size=size,
@@ -1354,28 +1363,31 @@ class ImageOperationsMixin:
                 apply_all_layers=apply_all,
                 current_index=layer,
                 kind=kind,
+                progress=progress,
             )
 
+        details = {
+            "function_name": "remove_background_by_flattening",
+            "method": method,
+            "kind": kind,
+            "array_size": size,
+            "passes": passes,
+            "apply_to": "all_layers" if apply_all else "current_layer",
+            "current_layer": int(layer),
+        }
         if self._shown_part(item, display) is not None:
             self._run_on_shown_part(
                 item, display, run, title="Flatten background",
                 suffix="flat", kind="processed",
                 record="remove_background_by_flattening",
-                details={
-                    "function_name": "remove_background_by_flattening",
-                    "method": method,
-                    "kind": kind,
-                    "array_size": size,
-                    "passes": passes,
-                    "apply_to": "all_layers" if apply_all else "current_layer",
-                    "current_layer": int(layer),
-                },
+                details=details,
                 note=lambda: surround,
+                by_layer=True,
             )
             return
         try:
-            result = self._per_chunk(item, run, in_place=True)
-        except ValueError as exc:
+            result = self._per_chunk(item, run, in_place=True, by_layer="Flatten background")
+        except ValueError as exc:  # also a cancelled run
             QMessageBox.warning(
                 self,
                 "Cannot flatten background",
@@ -1388,15 +1400,7 @@ class ImageOperationsMixin:
             result,
             item,
             "remove_background_by_flattening",
-            function_name="remove_background_by_flattening",
-            method=method,
-            kind=kind,
-            array_size=size,
-            passes=passes,
-            apply_to=(
-                "all_layers" if apply_all else "current_layer"
-            ),
-            current_layer=int(layer),
+            **details,
         )
         self._replace_active_processed_stack(item, display, result)
         self.statusBar().showMessage(

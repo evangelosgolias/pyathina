@@ -309,6 +309,12 @@ def _by_hand(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
     return _call("Shift", stack, shifts, **({} if order == 1 else {"order": order}))
 
 
+def _dark_left_out(record: Mapping) -> dict:
+    """Leave out dark pixels, as Normalise and XMCD take it."""
+    percent = float(record.get("leave_out_below_percent") or 0.0)
+    return {"leave_out": int(percent) if percent.is_integer() else percent} if percent else {}
+
+
 def _normalise(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
     reference = record.get("reference")
     if not isinstance(reference, Mapping) or "complex_part" in reference:
@@ -320,7 +326,7 @@ def _normalise(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
     layers = record.get("reference_layers")
     layers = tuple(int(layer) for layer in layers) if isinstance(layers, (list, tuple)) else layers
     by = writer.operand(reference, "reference")
-    return _call("Normalise", stack, by, **({} if layers is None else {"layers": layers}))
+    return _call("Normalise", stack, by, **({} if layers is None else {"layers": layers}), **_dark_left_out(record))
 
 
 def _background(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
@@ -461,12 +467,13 @@ def _two(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
             matrix = [[float(value) for value in row] for row in warp["affine_matrix_xy"]]
             w2 = writer.let(w2, "w2", _call("Warp", w2, matrix))
     if record["operation"] in ("xmcd", "interactive_xmcd"):
+        dark = _dark_left_out(record)
         if record.get("zero_left_out"):
             writer.remark("The factor of these two images: a part of the region where it was found lay outside w2.")
         elif record.get("zero_region_pixel"):
-            return _call("XMCD", w1, w2, zero=tuple(int(value) for value in record["zero_region_pixel"]))
+            return _call("XMCD", w1, w2, zero=tuple(int(value) for value in record["zero_region_pixel"]), **dark)
         factor = float(record.get("factor", 1.0))
-        return _call("XMCD", w1, w2, *([] if factor == 1.0 else [factor]))
+        return _call("XMCD", w1, w2, *([] if factor == 1.0 else [factor]), **dark)
     # Not as plain arithmetic, which pairs the layers by number: Image
     # Calculation pairs them by their axes (a scan up and one down).
     return _call("Formula", str(record["formula"]), w1, w2)
@@ -481,7 +488,7 @@ def _within(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
         raise _CannotWrite("made on every chunk of 4D data")
     whole = writer.operand({**source, **({"chunks": record["chunks"]} if "chunks" in record else {})}, "stack")
     if record["operation"] == "two_layer_xmcd":
-        return _call("XMCD", _Code(f"{whole}[0]"), _Code(f"{whole}[1]"))
+        return _call("XMCD", _Code(f"{whole}[0]"), _Code(f"{whole}[1]"), **_dark_left_out(record))
     first, second = ([int(index) for index in record[key]["indices"]] for key in ("w1", "w2"))
     count = int(record.get("source_layer_count", len(first) + len(second)))
     middle = (count + 1) // 2
@@ -489,7 +496,8 @@ def _within(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
         raise _CannotWrite("the layers were not the two halves of the stack")
     half = writer.new("half")
     writer.lines.append(f"{half} = (len({whole}) + 1) // 2")
-    return _call("XMCD", _call("Average", _Code(f"{whole}[:{half}]")), _call("Average", _Code(f"{whole}[{half}:]")))
+    halves = (_call("Average", _Code(f"{whole}[{part}]")) for part in (f":{half}", f"{half}:"))
+    return _call("XMCD", *halves, **_dark_left_out(record))
 
 
 def _stacked(writer: "_Writer", record: Mapping, stack: _Code | None) -> _Code:
