@@ -275,8 +275,7 @@ class SaveFeedbackTests(MainWindowTestCase):
         return Path(self.directory.name) / name
 
     def test_unsaved_changes_are_marked(self) -> None:
-        QTest.qWait(400)
-        self.assertTrue(self.window.isWindowModified())
+        self.assertTrue(self._wait_until(self.window.isWindowModified))
         self.assertTrue(self.window.save_experiment_file(self.path()))
         QTest.qWait(400)
         self.assertFalse(self.window.isWindowModified())
@@ -288,8 +287,7 @@ class SaveFeedbackTests(MainWindowTestCase):
         self.window.display_experiment_item(self.item_id)
         QTest.qWait(50)
         self.window.stack_display_windows[self.item_id].resize(500, 420)
-        QTest.qWait(400)
-        self.assertTrue(self.window.isWindowModified())
+        self.assertTrue(self._wait_until(self.window.isWindowModified))
 
     def test_slow_save_shows_progress_and_holds_quitting(self) -> None:
         real = app_experiment_files.save_experiment_hdf5

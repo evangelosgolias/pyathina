@@ -426,6 +426,7 @@ class WindowTests(ScanCase):
 
     def test_no_text_makes_the_window_grow(self) -> None:
         name = "a very long name of a folder, as only the owner of the sample can think of it, " * (1 if os.name == "nt" else 2)
+        name = name.strip(", ")  # Windows takes no space at the end
         write_scan(self.root / name, "0390", 3)
         scans = self.open()
         self.choose("0390")

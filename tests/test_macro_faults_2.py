@@ -525,8 +525,11 @@ class WindowTests(MacroCase):
                     raise error
                 return stat(name, *args, **options)
 
+            # (On Windows a path is there or not without os.stat.)
             with patch.object(os, "stat", gone), patch.object(
                 self.window.macro_file, "write", side_effect=error
+            ), patch.object(
+                self.window.macro_file, "exists", return_value=not isinstance(error, OSError)
             ), patch.object(mine, "_close_unsaved", side_effect=lambda: asked.append(mine.lbl_state.text())):
                 self.assertFalse(mine.settle())
         self.assertEqual(len(asked), 3)

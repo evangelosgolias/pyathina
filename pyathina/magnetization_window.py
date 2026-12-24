@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QObject, QPointF, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFontMetrics
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -570,8 +570,8 @@ class MagnetizationWindow(QMainWindow):
         outer.addLayout(answers)
         foot = QHBoxLayout()
         self.lbl_said = self._wrapped("")
-        # (Room for its longest text: the picture must not move under the mouse when it changes.)
-        self.lbl_said.setMinimumHeight(3 * self.lbl_said.fontMetrics().lineSpacing())
+        self._longest_said = ""
+        self._leave_room()
         self.btn_console = QPushButton("To Console")
         self.btn_console.setToolTip("Write the command that makes this map into the console")
         self.btn_save = QPushButton("Save Maps")
@@ -883,6 +883,18 @@ class MagnetizationWindow(QMainWindow):
         self._fill_table()
         self._say()
 
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().resizeEvent(event)
+        self._leave_room()
+
+    def _leave_room(self) -> None:
+        """Three lines for the last line, and as many as its longest text needs:
+        the picture must not move under the mouse when it changes."""
+        letters, width = self.lbl_said.fontMetrics(), max(self.lbl_said.width(), 200)
+        flags = int(Qt.AlignmentFlag.AlignLeft) | int(Qt.TextFlag.TextWordWrap)
+        needed = letters.boundingRect(QRect(0, 0, width, 10_000), flags, self._longest_said).height()
+        self.lbl_said.setMinimumHeight(max(3 * letters.lineSpacing(), needed))
+
     def _say(self) -> None:
         """The last line, and whether the maps can be saved."""
         result, role = self._result, "hint"
@@ -900,6 +912,8 @@ class MagnetizationWindow(QMainWindow):
         self.lbl_said.setText(text)
         self.lbl_said.setToolTip(text)
         set_label_role(self.lbl_said, role)
+        self._longest_said = max(self._longest_said, text, key=len)
+        self._leave_room()
         self.btn_save.setEnabled(ready and not self._changed_source and not self._refusal)
         count = len(self._zero)
         if result is not None or count:

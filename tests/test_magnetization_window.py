@@ -487,8 +487,10 @@ class WindowTests(WindowCase):
         for size in ((1000, 720), (813, 640)):
             window.resize(*size)
             places = set()
-            for text in (window.lbl_said.text(), "Laying the images on each other… 3 %", window.lbl_said.text()):
-                window.lbl_said.setText(text)
+            for percent in (100, 3, 100):
+                with patch.object(window, "_must_lay", return_value=percent < 100):
+                    window._say()
+                self.assertEqual(window.lbl_said.text().startswith("Laying"), percent < 100)
                 for _ in range(3):
                     self.app.processEvents()
                 self.assertLessEqual(window.lbl_said.heightForWidth(window.lbl_said.width()), window.lbl_said.height())

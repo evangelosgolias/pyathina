@@ -150,6 +150,9 @@ class InAthinaTests(MainWindowTestCase):
         window, said = self.console(), []
 
         def replace() -> None:
+            if not window.ipython._executing:  # on a slow computer the cell comes later
+                QTimer.singleShot(20, replace)
+                return
             self.window.create_new_experiment()
             said.append((self.window.python_console_window is window, self.window.close()))
 
