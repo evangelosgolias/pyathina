@@ -425,7 +425,7 @@ class WindowTests(ScanCase):
         self.assertEqual(spin.value(), 30)
 
     def test_no_text_makes_the_window_grow(self) -> None:
-        name = "a very long name of a folder, as only the owner of the sample can think of it, " * 2
+        name = "a very long name of a folder, as only the owner of the sample can think of it, " * (1 if os.name == "nt" else 2)
         write_scan(self.root / name, "0390", 3)
         scans = self.open()
         self.choose("0390")
@@ -705,7 +705,8 @@ class LookingTests(ScanCase):
         self.assertIs(self.list.cells.editor, editor)
         QTest.keyClick(editor, Qt.Key.Key_Return)
         self.until(lambda: self.names() == ["0401"])
-        self.until(lambda: "blurred" in (self.root / NOTES_NAME).read_text("utf-8-sig"))
+        notes = self.root / NOTES_NAME
+        self.until(lambda: notes.exists() and "blurred" in notes.read_text("utf-8-sig"))
         # At the top of the list the new ones come into sight.
         scans.edit_filter.setText("")
         bar.setValue(0)

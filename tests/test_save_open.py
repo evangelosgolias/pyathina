@@ -284,6 +284,7 @@ class SaveFeedbackTests(MainWindowTestCase):
         self.window.open_experiment_file(self.path(), confirm_unsaved=False)
         QTest.qWait(400)
         self.assertFalse(self.window.isWindowModified())
+        self.assertTrue(self._wait_until(lambda: not self.window._windows_settle_timer.isActive()))
         self.window.display_experiment_item(self.item_id)
         QTest.qWait(50)
         self.window.stack_display_windows[self.item_id].resize(500, 420)

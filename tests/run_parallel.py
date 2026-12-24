@@ -53,6 +53,12 @@ def run_module(name: str) -> int:
 
     from pyathina import complex_data, qt_gc
 
+    if (seconds := float(os.environ.get("ATHINA_TEST_TIMEOUT", 0))) > 30:
+        import faulthandler
+
+        # Before it is stopped from outside: where it hangs (on Windows nothing else says it).
+        faulthandler.dump_traceback_later(seconds - 15)
+
     _APP = QApplication.instance() or QApplication([])  # as MainWindowTestCase
     qt_gc.install()
 
@@ -113,6 +119,7 @@ def run(
         return module, None, "not run: interrupted", 0.0
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = platform
+    env["ATHINA_TEST_TIMEOUT"] = str(timeout)
     if os.name == "nt":
         # Offscreen Qt has no fonts there by itself: every letter is a box.
         env.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))

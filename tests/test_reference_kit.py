@@ -55,7 +55,10 @@ class ReferenceKitTests(unittest.TestCase):
                 # in the last digit of the pixels moves it by up to 8e-10
                 # (3.5e-10 on Windows), the same for every pixel.
                 atol = 1e-8 if name == "histogram_centre" else 1e-12
-                np.testing.assert_allclose(found, frozen, rtol=1e-9, atol=atol, equal_nan=True)
+                # A drift is found in single precision: on another processor its last
+                # digit is another one, and that of the values moved by it.
+                rtol = 1e-6 if name.startswith("drift_real") else 1e-9
+                np.testing.assert_allclose(found, frozen, rtol=rtol, atol=atol, equal_nan=True)
 
     def test_the_right_answers(self) -> None:
         rules = [rule for rule in self.rules if rule["against"] == "truth"]

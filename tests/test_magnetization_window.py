@@ -493,7 +493,8 @@ class WindowTests(WindowCase):
                     self.app.processEvents()
                 self.assertLessEqual(window.lbl_said.heightForWidth(window.lbl_said.width()), window.lbl_said.height())
                 places.add((window.viewer.width(), window.viewer.height()))
-            self.assertEqual(len(places), 1, places)
+            for sides in zip(*places):  # (the fonts of Windows: a pixel)
+                self.assertLessEqual(max(sides) - min(sides), 1, places)
 
     def test_saving_asks_once_when_an_answer_is_orange(self) -> None:
         window = self.open()

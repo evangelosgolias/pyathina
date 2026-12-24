@@ -24,7 +24,7 @@ jobs:
     # The image GitLab's tests ran in: Debian trixie, recent enough for
     # PyQt6's ready-made wheels.
     container: python:3.13-trixie
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       # PyQt6 has no display here: render offscreen.
       QT_QPA_PLATFORM: offscreen
@@ -43,33 +43,15 @@ jobs:
       # without it, as those of the console with IPython are.
       - run: python -m pip install -e ".[ipython]" igorwriter
       - run: python -m compileall -q pyathina
-      - run: python -X faulthandler -m unittest discover -s tests -q 2>&1 | tee tests.log
-        shell: bash  # a failure counts behind the pipe too
-      - name: Say on the run's public page what failed (the log needs a sign-in)
-        if: failure()
+      # Each module in a process of its own, as on Windows: all in one take too long here.
+      - run: python tests/run_parallel.py --jobs 4 --timeout 900
         shell: bash
-        # The tests that failed, with their last line, not what the others
-        # print of the errors they make on purpose.
-        run: |
-          python - <<'END'
-          import re
-          log = open("tests.log", encoding="utf-8", errors="replace").read()
-          said = []
-          for block in re.split(r"^={70}\n", log, flags=re.M)[1:]:
-              test, _, rest = block.partition("\n")
-              errors = re.findall(r"^[\w.]*(?:Error|Exception|Interrupt|Exit)\b.*", rest, flags=re.M)
-              said.append(f"{test} | {errors[-1] if errors else ''}")
-          said += re.findall(r"^Fatal Python error.*|^  File .*", log, flags=re.M)[:6] if not said else []
-          said += re.findall(r"^Ran .*|^FAILED.*", log, flags=re.M)[-2:]
-          for line in said[:7] + said[7:][-2:]:
-              print("::error title=Tests on Linux::" + line[:300])
-          END
 
   # On Windows, whose users have an installer. Each module in a process of
   # its own: one that hangs is stopped, and says where it was.
   windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       QT_QPA_PLATFORM: offscreen
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
@@ -85,4 +67,4 @@ jobs:
       # igorwriter writes the Igor files of a few tests, which are skipped
       # without it, as those of the console with IPython are.
       - run: python -m pip install -e ".[ipython]" igorwriter
-      - run: python tests/run_parallel.py --jobs 4 --timeout 600
+      - run: python tests/run_parallel.py --jobs 4 --timeout 900
