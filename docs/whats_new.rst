@@ -7,6 +7,32 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.65.0 — 24 December 2026
+-------------------------
+
+New
+~~~
+
+* **Notebooks** (Utilities > Notebooks) are now a lab book with pictures. Type under **Write**, in
+  Markdown: headings, lists, tables, bold, code, links. **Read** shows the finished page. Untick
+  **Markdown** for a notebook of plain text, which stays exactly as typed; your notebooks of
+  older versions are plain text at first (:ref:`notebooks`).
+* **Pictures in notebooks**: copy a graph or an image in athina, or take a screenshot, and paste
+  it. Or drop PNG, JPEG or TIFF files, or choose them with **Add Picture…**. They are saved in
+  the experiment. athina 1.63 and older show the text only, but keep the pictures when they save
+  the experiment.
+* **Export** in the notebook's window writes a PDF (A4, with page numbers and text you can
+  select) or a Markdown file with its pictures in a folder beside it.
+* **Guide** in the notebook's window shows what to type for headings, lists, tables and
+  pictures, and what you get. A click puts the example at the cursor.
+* The example experiment opens its notebook under **Read**.
+
+Corrected
+~~~~~~~~~
+
+* **Figures exported as PDF**: the text of some could not be searched or copied, when one font
+  had nine different letters on the page.
+
 1.64.0 — 24 December 2026
 -------------------------
 
