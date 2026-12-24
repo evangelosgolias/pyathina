@@ -43,8 +43,10 @@ Measurement marks (Mark distance, Mark angle) are drawing objects too: kind
 ``"distance"`` (two points) or ``"angle"`` (first, second, corner), always
 pinned to the image, with the fields of pyathina.measurement_marks. Their
 label follows their points. A mark belongs to one layer of a stack
-(``"layer"``) and shows only there; the other objects show on every layer.
-They are saved under their own metadata key (see measurement_marks).
+(``"layer"``) and shows only there; the other objects show on every layer,
+but for those that athina drew with a ``"layer"``: the light's arrow on each
+image of a magnetization map. Marks are saved under their own metadata key (see
+measurement_marks).
 
 The mark of a saved profile (where it was measured: a z-profile's region,
 the line of a line, XPS or plane profile) is a drawing object of kind
@@ -70,6 +72,7 @@ import copy
 import math
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
@@ -113,6 +116,7 @@ from pyathina.color_wheel import (
     value_directions,
     wheel_turn,
 )
+from pyathina.direction_maps import degrees_text, wheel_turn_fields
 from pyathina.formatting import plain_number
 from pyathina.measurement_marks import (
     MARK_COLORS,
@@ -348,6 +352,9 @@ def normalize_record(value) -> dict | None:
         "points": points,
         "style": normalize_style(value.get("style"), KIND_STYLES.get(kind)),
     }
+    layer = value.get("layer")
+    if isinstance(layer, int) and not isinstance(layer, bool) and layer >= 0:
+        record["layer"] = layer
     if kind in MARK_KINDS:  # on a feature of the image
         record["pin"] = "image"
         record.update(mark_fields(value))
@@ -734,6 +741,14 @@ def rect_area(rect: QRectF) -> float:
     return max(0.0, rect.width()) * max(0.0, rect.height())
 
 
+def _moved_inside(rect: QRectF, area: QRectF) -> QRectF:
+    """``rect`` moved so that ``area`` holds it; one too large for it keeps its
+    left (its upper) end."""
+    left = max(area.left(), min(rect.left(), area.right() - rect.width()))
+    top = max(area.top(), min(rect.top(), area.bottom() - rect.height()))
+    return QRectF(left, top, rect.width(), rect.height())
+
+
 def _tag_rect(point: QPointF, size: tuple[float, float], anchor) -> QRectF:
     """A label of ``size`` hanging from ``point`` by ``anchor`` (one of
     TAG_ANCHORS)."""
@@ -816,18 +831,19 @@ def _away_from_arms(
     return -sum_x / length, -sum_y / length
 
 
-def _arrow_size(width: float) -> tuple[float, float]:
-    """Head length and half width for a line ``width`` pixels wide."""
-    return 7.0 + 3.0 * width, 3.5 + 1.6 * width
+def _arrow_size(width: float, pixel: float = 1.0) -> tuple[float, float]:
+    """Head length and half width for a line ``width`` pixels wide
+    (``pixel``: see :class:`FigureLook`)."""
+    return 7.0 * pixel + 3.0 * width, 3.5 * pixel + 1.6 * width
 
 
-def _arrow_head(tip: QPointF, tail: QPointF, width: float) -> QPolygonF | None:
+def _arrow_head(tip: QPointF, tail: QPointF, width: float, pixel: float = 1.0) -> QPolygonF | None:
     dx, dy = tip.x() - tail.x(), tip.y() - tail.y()
     length = math.hypot(dx, dy)
     if length == 0.0:
         return None
     ux, uy = dx / length, dy / length
-    head, half = _arrow_size(width)
+    head, half = _arrow_size(width, pixel)
     base = QPointF(tip.x() - ux * head, tip.y() - uy * head)
     normal = QPointF(-uy * half, ux * half)
     return QPolygonF([tip, base + normal, base - normal])
@@ -840,13 +856,26 @@ def text_font(style: dict) -> QFont:
     return font
 
 
+@dataclass(frozen=True)
+class FigureLook:
+    """How a drawing is painted on a figure page (:mod:`pyathina.figure_panels`):
+    its text in the page's one size, its lines as wide beside the image as they
+    are in the window, but none thinner than the page allows. All in the page's
+    own units, of which the drawing's view box is so many wide."""
+
+    font: QFont  # of all text; a bold one stays bold
+    pixel: float  # how many units one pixel of the window is
+    least_line: float
+    least_bar: float  # the thickness of a scale bar
+
+
 def _text_flags() -> Qt.AlignmentFlag:
     return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
 
 
-def _pen(style: dict) -> QPen:
+def _pen(style: dict, width: float | None = None) -> QPen:
     pen = QPen(QColor(style["line_color"]))
-    pen.setWidthF(float(style["line_width"]))
+    pen.setWidthF(float(style["line_width"]) if width is None else width)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     if style["dash"] == "dash":
@@ -920,6 +949,34 @@ class DrawingItem(pg.GraphicsObject):
     def screen_points(self) -> list[QPointF]:
         return [QPointF(point) for point in self._points]
 
+    # Lengths as the window has them, or a figure page (DrawingLayer.figure).
+    def _px(self, pixels: float) -> float:
+        """Something ``pixels`` long in the window."""
+        figure = self.layer.figure
+        return pixels if figure is None else pixels * figure.pixel
+
+    def _beside_text(self, pixels: float) -> float:
+        """A margin around text: it goes with the size of the text."""
+        figure = self.layer.figure
+        return pixels if figure is None else pixels * figure.font.pixelSize() / float(self.style["font_size"])
+
+    def _line(self, pixels: float | None = None) -> float:
+        """The width of the object's line, or of one ``pixels`` wide."""
+        width = float(self.style["line_width"]) if pixels is None else pixels
+        figure = self.layer.figure
+        if figure is None:
+            return width
+        least = figure.least_bar if pixels is None and self.kind == "scalebar" else figure.least_line
+        return max(least, width * figure.pixel)
+
+    def _font(self) -> QFont:
+        figure = self.layer.figure
+        if figure is None:
+            return text_font(self.style)
+        font = QFont(figure.font)
+        font.setBold(bool(self.style["bold"]))
+        return font
+
     def relayout(self) -> None:
         """Recompute the drawing after the view or the record changed."""
         self.stale = False
@@ -933,20 +990,9 @@ class DrawingItem(pg.GraphicsObject):
             ]
         self._points = [self.layer.to_screen(point, pin) for point in points]
         if self.kind == "text":
-            metrics = QFontMetricsF(text_font(self.style))
-            size = metrics.boundingRect(
-                QRectF(0.0, 0.0, 100000.0, 100000.0),
-                int(_text_flags()),
-                self.record.get("text", ""),
-            ).size()
-            padding = _TEXT_PADDING
-            self._text_rect = QRectF(
-                self._points[0],
-                QPointF(
-                    self._points[0].x() + size.width() + 2.0 * padding,
-                    self._points[0].y() + size.height() + 2.0 * padding,
-                ),
-            )
+            self._text_rect = self._text_box(self._font(), self._beside_text(_TEXT_PADDING))
+            if self.layer.figure is not None:
+                self._place_text_in_figure()
         elif self.kind == "scalebar":
             self._layout_scale_bar()
         elif self.kind == "colorwheel":
@@ -956,6 +1002,33 @@ class DrawingItem(pg.GraphicsObject):
         elif self.kind == PROFILE_KIND:
             self._layout_profile()
         self._update_bounds()
+
+    def _text_box(self, font: QFont, padding: float) -> QRectF:
+        """The text in ``font`` from its point to the right and down."""
+        size = QFontMetricsF(font).boundingRect(
+            QRectF(0.0, 0.0, 100000.0, 100000.0),
+            int(_text_flags()),
+            self.record.get("text", ""),
+        ).size()
+        return QRectF(
+            self._points[0],
+            QPointF(
+                self._points[0].x() + size.width() + 2.0 * padding,
+                self._points[0].y() + size.height() + 2.0 * padding,
+            ),
+        )
+
+    def _place_text_in_figure(self) -> None:
+        """Beside a smaller image text of the page's size is larger than in the
+        window: it keeps its left end and the height of its middle (a word at
+        the end of an arrow stays there), and stays inside the image."""
+        window = self._text_box(text_font(self.style), _TEXT_PADDING)
+        pixel = self.layer.figure.pixel
+        seen = QRectF(window.topLeft(), window.size() * pixel)
+        self._text_rect.moveTop(seen.center().y() - 0.5 * self._text_rect.height())
+        area = QRectF(self.layer.view_box.boundingRect())
+        if seen.intersects(area):
+            self._text_rect = _moved_inside(self._text_rect, area)
 
     def _update_bounds(self) -> None:
         self.prepareGeometryChange()
@@ -981,8 +1054,8 @@ class DrawingItem(pg.GraphicsObject):
             (marker["label"], marker["color"], to_screen(marker["point"], "image"))
             for marker in markers
         ]
-        metrics = QFontMetricsF(text_font(self.style))
-        pad_x, pad_y = _TAG_PADDING
+        metrics = QFontMetricsF(self._font())
+        pad_x, pad_y = (self._beside_text(padding) for padding in _TAG_PADDING)
         anchors = [tag["anchor"] for tag in self._tags]
         self._tags = []
         for index, (text, color, point) in enumerate(labels):
@@ -1038,14 +1111,11 @@ class DrawingItem(pg.GraphicsObject):
         self._ends = (
             QPointF(left, point.y()), QPointF(left + length, point.y())
         )
-        metrics = QFontMetricsF(text_font(self.style))
-        pad_x, pad_y = _LABEL_PADDING
+        metrics = QFontMetricsF(self._font())
+        pad_x, pad_y = (self._beside_text(padding) for padding in _LABEL_PADDING)
         width = metrics.horizontalAdvance(self.label()) + 2.0 * pad_x
         height = metrics.height() + 2.0 * pad_y
-        bottom = (
-            point.y() - float(self.style["line_width"]) / 2.0
-            - _BAR_OUTLINE - _LABEL_GAP
-        )
+        bottom = point.y() - self._line() / 2.0 - self._bar_outline() - self._beside_text(_LABEL_GAP)
         # Centred over the bar, but inside the view: a label wider than its
         # bar near the edge (text keeps its size in points, so in a figure
         # smaller than the window, say) was cut off by the edge.
@@ -1054,6 +1124,17 @@ class DrawingItem(pg.GraphicsObject):
         if area.width() > width:
             x = min(max(x, area.left()), area.right() - width)
         self._text_rect = QRectF(x, bottom - height, width, height)
+        if self.layer.figure is not None:
+            # A bar high up has no room for a larger label above it.
+            whole = self._outline_rect()
+            down = _moved_inside(whole, area).top() - whole.top()
+            if whole.intersects(area) and down:
+                self._text_rect.translate(0.0, down)
+                self._ends = tuple(QPointF(end.x(), end.y() + down) for end in self._ends)
+
+    def _bar_outline(self) -> float:
+        figure = self.layer.figure
+        return _BAR_OUTLINE if figure is None else figure.least_line
 
     def _layout_color_wheel(self) -> None:
         point = self._points[0]
@@ -1068,12 +1149,12 @@ class DrawingItem(pg.GraphicsObject):
         """A mark's label: above the middle of a distance, along it and
         upright; beside an angle's corner, away from its arms."""
         self._label_text = self.layer.mark_label(self.record)
-        metrics = QFontMetricsF(text_font(self.style))
-        pad_x, pad_y = _MARK_PADDING
+        metrics = QFontMetricsF(self._font())
+        pad_x, pad_y = (self._beside_text(padding) for padding in _MARK_PADDING)
         width = metrics.horizontalAdvance(self._label_text) + 2.0 * pad_x
         height = metrics.height() + 2.0 * pad_y
         self._label_size = (width, height)
-        gap = float(self.style["line_width"]) / 2.0 + _MARK_GAP
+        gap = self._line() / 2.0 + self._beside_text(_MARK_GAP)
         if self.kind == "distance":
             first, second = self._points[0], self._points[1]
             dx, dy = second.x() - first.x(), second.y() - first.y()
@@ -1087,17 +1168,27 @@ class DrawingItem(pg.GraphicsObject):
                 0.5 * (first.x() + second.x()) + uy * offset,
                 0.5 * (first.y() + second.y()) - ux * offset,
             )
+            self._keep_mark_label_in_figure()
             return
         first, second, corner = self._points[:3]
         dx, dy = _away_from_arms(corner, first, second)
         reach = min(
             width / 2.0 / abs(dx) if abs(dx) > 1e-9 else math.inf,
             height / 2.0 / abs(dy) if abs(dy) > 1e-9 else math.inf,
-        ) + gap + _MARK_DOT
+        ) + gap + self._px(_MARK_DOT)
         self._label_angle = 0.0
         self._label_center = QPointF(
             corner.x() + dx * reach, corner.y() + dy * reach
         )
+        self._keep_mark_label_in_figure()
+
+    def _keep_mark_label_in_figure(self) -> None:
+        """Larger beside the image than in the window, it stays inside it."""
+        area = QRectF(self.layer.view_box.boundingRect())
+        if self.layer.figure is None or not any(area.contains(point) for point in self._points):
+            return
+        box = self.label_polygon().boundingRect()
+        self._label_center += _moved_inside(box, area).topLeft() - box.topLeft()
 
     def label_polygon(self) -> QPolygonF:
         """A mark's label box on screen."""
@@ -1135,8 +1226,8 @@ class DrawingItem(pg.GraphicsObject):
             math.hypot(point.x() - corner.x(), point.y() - corner.y())
             for point in (first, second)
         ]
-        radius = min(_MARK_ARC, 0.4 * min(lengths))
-        if radius < 4.0:
+        radius = min(self._px(_MARK_ARC), 0.4 * min(lengths))
+        if radius < self._px(4.0):
             return None
 
         def direction(point: QPointF) -> float:  # anticlockwise on screen
@@ -1157,10 +1248,11 @@ class DrawingItem(pg.GraphicsObject):
     def _bar_rect(self) -> QRectF:
         """A scale bar with its black edge."""
         left, right = self._ends
-        half = float(self.style["line_width"]) / 2.0 + _BAR_OUTLINE
+        outline = self._bar_outline()
+        half = self._line() / 2.0 + outline
         return QRectF(
-            left.x() - _BAR_OUTLINE, left.y() - half,
-            right.x() - left.x() + 2.0 * _BAR_OUTLINE, 2.0 * half,
+            left.x() - outline, left.y() - half,
+            right.x() - left.x() + 2.0 * outline, 2.0 * half,
         )
 
     def _margin(self) -> float:
@@ -1244,7 +1336,7 @@ class DrawingItem(pg.GraphicsObject):
             path.moveTo(points[0])
             path.lineTo(points[1])
         else:
-            center, arm = points[0], _PROFILE_POINT
+            center, arm = points[0], self._px(_PROFILE_POINT)
             path.moveTo(center + QPointF(-arm, -arm))
             path.lineTo(center + QPointF(arm, arm))
             path.moveTo(center + QPointF(-arm, arm))
@@ -1296,14 +1388,14 @@ class DrawingItem(pg.GraphicsObject):
         if self.kind != "line" or len(self._points) < 2:
             return []
         start, end = self._points[0], self._points[1]
-        width = float(self.style["line_width"])
+        width, pixel = self._line(), self._px(1.0)
         heads = []
         if self.style["arrow_end"]:
-            head = _arrow_head(end, start, width)
+            head = _arrow_head(end, start, width, pixel)
             if head is not None:
                 heads.append(head)
         if self.style["arrow_start"]:
-            head = _arrow_head(start, end, width)
+            head = _arrow_head(start, end, width, pixel)
             if head is not None:
                 heads.append(head)
         return heads
@@ -1317,7 +1409,7 @@ class DrawingItem(pg.GraphicsObject):
         if length == 0.0:
             return start, end
         ux, uy = dx / length, dy / length
-        head, _half = _arrow_size(float(self.style["line_width"]))
+        head, _half = _arrow_size(self._line(), self._px(1.0))
         pull = min(0.8 * head, 0.45 * length)
         if self.style["arrow_end"]:
             end = QPointF(end.x() - ux * pull, end.y() - uy * pull)
@@ -1339,7 +1431,7 @@ class DrawingItem(pg.GraphicsObject):
         elif self.kind == PROFILE_KIND:
             self._paint_profile(painter)
         elif self.kind == "line":
-            painter.setPen(_pen(style))
+            painter.setPen(_pen(style, self._line()))
             start, end = self._line_ends()
             painter.drawLine(start, end)
             heads = self._arrow_heads()
@@ -1349,7 +1441,7 @@ class DrawingItem(pg.GraphicsObject):
                 for head in heads:
                     painter.drawPolygon(head)
         else:
-            painter.setPen(_pen(style))
+            painter.setPen(_pen(style, self._line()))
             painter.setBrush(_fill(style))
             if self.kind == "rectangle":
                 painter.drawRect(_rect(self._points))
@@ -1365,10 +1457,10 @@ class DrawingItem(pg.GraphicsObject):
         if style["fill_color"] is not None:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(_fill(style))
-            painter.drawRoundedRect(self._text_rect, 3.0, 3.0)
-        painter.setFont(text_font(style))
+            painter.drawRoundedRect(self._text_rect, self._px(3.0), self._px(3.0))
+        painter.setFont(self._font())
         painter.setPen(QColor(style["line_color"]))
-        padding = _TEXT_PADDING
+        padding = self._beside_text(_TEXT_PADDING)
         painter.drawText(
             self._text_rect.adjusted(padding, padding, -padding, -padding),
             int(_text_flags()),
@@ -1378,9 +1470,10 @@ class DrawingItem(pg.GraphicsObject):
     def _paint_scale_bar(self, painter: QPainter) -> None:
         style = self.style
         left, right = self._ends
-        width = float(style["line_width"])
+        width = self._line()
         painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        # (On whole pixels in a window; the figure's preview can be smaller.)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, self.layer.figure is not None)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#000000"))
         painter.drawRect(self._bar_rect())
@@ -1389,11 +1482,11 @@ class DrawingItem(pg.GraphicsObject):
             QRectF(left.x(), left.y() - width / 2.0, right.x() - left.x(), width)
         )
         if style["fill_color"] is not None:
-            painter.setPen(QPen(QColor("#000000"), 1.0))
+            painter.setPen(QPen(QColor("#000000"), self._line(1.0)))
             painter.setBrush(_fill(style))
             painter.drawRect(self._text_rect)
         painter.restore()
-        painter.setFont(text_font(style))
+        painter.setFont(self._font())
         painter.setPen(QColor(style["line_color"]))
         painter.drawText(
             self._text_rect, int(Qt.AlignmentFlag.AlignCenter), self.label()
@@ -1402,20 +1495,21 @@ class DrawingItem(pg.GraphicsObject):
     def _paint_mark(self, painter: QPainter) -> None:
         style = self.style
         color = QColor(style["line_color"])
-        painter.setPen(_pen(style))
+        painter.setPen(_pen(style, self._line()))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(self._mark_path())
         if self.kind == "angle":
             arc = self._angle_arc()
             if arc is not None:
                 pen = QPen(color)
-                pen.setWidthF(max(1.0, float(style["line_width"]) / 2.0))
+                pen.setWidthF(self._line(max(1.0, float(style["line_width"]) / 2.0)))
                 painter.setPen(pen)
                 painter.drawPath(arc)
-        painter.setPen(QPen(QColor("#ffffff"), 1.0))
+        painter.setPen(QPen(QColor("#ffffff"), self._line(1.0)))
         painter.setBrush(color)
+        dot = self._px(_MARK_DOT)
         for point in self._points:
-            painter.drawEllipse(point, _MARK_DOT, _MARK_DOT)
+            painter.drawEllipse(point, dot, dot)
         width, height = self._label_size
         painter.save()
         painter.translate(self._label_center)
@@ -1424,8 +1518,8 @@ class DrawingItem(pg.GraphicsObject):
         if style["fill_color"] is not None:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(_fill(style))
-            painter.drawRoundedRect(rect, 3.0, 3.0)
-        painter.setFont(text_font(style))
+            painter.drawRoundedRect(rect, self._px(3.0), self._px(3.0))
+        painter.setFont(self._font())
         painter.setPen(color)
         painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), self._label_text)
         painter.restore()
@@ -1439,29 +1533,29 @@ class DrawingItem(pg.GraphicsObject):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(band)
             painter.drawPolygon(QPolygonF(self._band))
-        painter.setPen(_pen(style))
+        painter.setPen(_pen(style, self._line()))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(self._profile_path())
         for marker_color, segment in self._markers:
             pen = QPen(QColor(marker_color))
-            pen.setWidthF(_PROFILE_XPS_WIDTH)
+            pen.setWidthF(self._line(_PROFILE_XPS_WIDTH))
             painter.setPen(pen)
             painter.drawLine(segment[0], segment[1])
         if self.record["shape"] == "line":
-            painter.setPen(QPen(QColor("#ffffff"), 1.0))
-            size = 2.0 * _PROFILE_END
+            painter.setPen(QPen(QColor("#ffffff"), self._line(1.0)))
+            half = self._px(_PROFILE_END)
             for point, end_color in zip(self._points, self.record["ends"]):
                 painter.setBrush(QColor(end_color))
                 painter.drawRect(QRectF(
-                    point.x() - _PROFILE_END, point.y() - _PROFILE_END, size, size
+                    point.x() - half, point.y() - half, 2.0 * half, 2.0 * half
                 ))
-        painter.setFont(text_font(style))
+        painter.setFont(self._font())
         for index, tag in enumerate(self._tags):
             tag_color = QColor(tag["color"])
             # The label in the mark's fill; the XPS energies' as before.
             boxed = index > 0 or style["fill_color"] is not None
             if boxed:
-                painter.setPen(QPen(tag_color, 1.0))
+                painter.setPen(QPen(tag_color, self._line(1.0)))
                 painter.setBrush(
                     _fill(style) if index == 0 else QColor(255, 255, 255, 210)
                 )
@@ -1476,9 +1570,7 @@ class DrawingItem(pg.GraphicsObject):
         painter.drawImage(
             self._wheel_rect, self.layer.wheel_image(self.record, settled=False)
         )
-        painter.setPen(
-            QPen(QColor(self.style["line_color"]), float(self.style["line_width"]))
-        )
+        painter.setPen(QPen(QColor(self.style["line_color"]), self._line()))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(self._wheel_rect)
 
@@ -1784,9 +1876,10 @@ def ask_wheel_range(
     """Ask for a color wheel's first and last value and its rotation
     (degrees, counter-clockwise): the three, or None when cancelled.
     ``context``: "colors" (values -> RGB), "mirrored" (a mirrored wheel, see
-    pyathina.color_wheel), "note" (what to know of the image's values, or "")
-    and "rotation" (the one an image that is not in the lab needs: at another
-    one the note says so)."""
+    pyathina.color_wheel), "note" (what to know of the image's values, or ""),
+    "rotation" (the one an image that is not in the lab needs: at another
+    one the note says so) and "directions" (the values are directions, each
+    with a color of its own, and not axes)."""
     context = context or {}
     mirrored = bool(context.get("mirrored"))
     dialog = QDialog(parent)
@@ -1819,7 +1912,8 @@ def ask_wheel_range(
     # Lines of their own, not wrapped: Qt counts too little height for
     # wrapping text.
     notes = [str(context["note"])] if context.get("note") else []
-    needed = context.get("rotation") or None
+    directions = bool(context.get("directions"))
+    needed = context.get("rotation") if directions else context.get("rotation") or None
     if mirrored:
         notes.append(
             "This wheel is mirrored, for an image that shows the lab mirrored.\n"
@@ -1845,7 +1939,19 @@ def ask_wheel_range(
         return first, last, float(spin_rotation.value())
 
     def refresh(*_args) -> None:
-        if needed is not None and labels and not mirrored:
+        if directions and needed is not None and labels:
+            warning = ""
+            try:
+                values = chosen()
+                if abs(values[1] - values[0] - 360.0) > 1e-6:
+                    warning = "⚠ Directions go round in 360°: from −180 to 180."
+                elif abs((values[2] - float(needed) + 180.0) % 360.0 - 180.0) > 0.0051:
+                    warning = f"⚠ Wrong directions: this map needs {degrees_text(needed)}."
+            except ValueError:
+                pass  # said when OK is pressed
+            labels[0].setText(warning or notes[0])
+            set_label_role(labels[0], "warning" if warning else "hint")
+        elif needed is not None and labels and not mirrored:
             # Of axes: the other end of the wheel is the same. 90° further is
             # the angle of the other end of the signal: the user's to take.
             apart = (float(spin_rotation.value()) - float(needed)) % 90.0
@@ -1931,12 +2037,18 @@ class DrawingLayer(QObject):
         # image (its radius is in screen pixels, and the figure's image is
         # smaller or larger than the window's). See figure_export.laid_out.
         self.key_scale = 1.0
+        # On a figure page: the sizes of text and lines there.
+        self.figure: FigureLook | None = None
         # () -> what the color wheel's dialog should say of the image's
         # values, or "".
         self.wheel_note_source: Callable[[], str] | None = None
         # The rotation a wheel needs to show the directions of the image's
         # values; None when they do not say.
         self.wheel_rotation_source: Callable[[], float | None] | None = None
+        # () -> whether the image's values are directions, and whether it
+        # shows them mirrored: then a new wheel is mirrored too. Without it
+        # they are not.
+        self.wheel_directions_source: Callable[[], tuple[bool, bool]] | None = None
         # () -> one degree in the unit of the image's values (π/180 where
         # they are in radians); without it they are in degrees.
         self.wheel_degree_source: Callable[[], float] | None = None
@@ -2156,15 +2268,16 @@ class DrawingLayer(QObject):
         """Add a color wheel at the top right of the visible image, pinned
         to the window; asks for its range and rotation unless given. Returns
         its id."""
+        _directions, mirrored = self._wheel_directions()
         if first is None or last is None:
             wheels = [i.record for i in self._items if i.kind == "colorwheel"]
             needed = self._wheel_rotation_needed() or 0.0
             values = self.wheel_range_source
             current = (*(values() if values is not None else (-90.0, 90.0)), needed)
-            if wheels:  # as the last one; a new wheel is never mirrored
-                turn, mirrored = wheel_turn(wheels[-1])
-                current = (wheels[-1]["first"], wheels[-1]["last"], needed if mirrored else turn)
-            answer = self._ask_range(self._dialog_parent, *current, self._wheel_context())
+            if wheels:  # as the last one; mirrored only where the image is
+                turn, was_mirrored = wheel_turn(wheels[-1])
+                current = (wheels[-1]["first"], wheels[-1]["last"], turn if was_mirrored == mirrored else needed)
+            answer = self._ask_range(self._dialog_parent, *current, self._wheel_context(mirrored=mirrored))
             if answer is None:
                 return None
             first, last, rotation = self._wheel_answer(answer, current)
@@ -2180,7 +2293,7 @@ class DrawingLayer(QObject):
             "radius": WHEEL_RADIUS,
             "first": float(first),
             "last": float(last),
-            "rotation": float(rotation),
+            **(wheel_turn_fields(rotation, True) if mirrored else {"rotation": float(rotation)}),
             "unit": "image",
             "style": dict(KIND_STYLES["colorwheel"]),
         })
@@ -2196,17 +2309,28 @@ class DrawingLayer(QObject):
         source = self.wheel_rotation_source
         return source() if source is not None else None
 
+    def _wheel_directions(self) -> tuple[bool, bool]:
+        """(whether the image's values are directions, whether it shows them
+        mirrored)."""
+        source = self.wheel_directions_source
+        return source() if source is not None else (False, False)
+
     def _wheel_context(self, *, mirrored: bool = False) -> dict:
         """What the color wheel dialog shows besides the numbers: the
         image's colors, whether the wheel is a mirrored one, a note on the
         image's values, and the rotation they need."""
         source, degree = self._color_source, self._image_degree()
-        note = self.wheel_note_source
+        note_source = self.wheel_note_source
+        note, rotation = note_source() if note_source is not None else "", self._wheel_rotation_needed()
+        directions, image_mirrored = self._wheel_directions()
+        if directions and mirrored != image_mirrored:
+            note, rotation = "⚠ This wheel turns the wrong way round for this image: delete it and add a new one.", None
         return {
             "colors": lambda values: lut_colors(source, values * degree),
             "mirrored": mirrored,
-            "note": note() if note is not None else "",
-            "rotation": self._wheel_rotation_needed(),
+            "note": note,
+            "rotation": rotation,
+            **({"directions": True} if directions else {}),
         }
 
     @staticmethod

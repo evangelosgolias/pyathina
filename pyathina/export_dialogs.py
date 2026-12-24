@@ -1,9 +1,11 @@
 """The image export dialogs: a dataset's images or stack (File > Export >
-Image/stack…), and the graphics of an image window (Export graphics, ⇧⌘E).
+Image/stack…), the graphics of an image window (Export graphics, ⇧⌘E) and the
+page of a figure (⇧⌘E in its window).
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Collection
 from pathlib import Path
 
@@ -751,3 +753,127 @@ class ExportGraphicsDialog(QDialog):
         if path:
             self._asked = Path(path).expanduser()
             self.edit_path.setText(str(with_format_suffix(self._asked, self._suffix())))
+
+
+# The format and the resolution of the last figure (JSON).
+FIGURE_EXPORT_SETTINGS_KEY = "export/figure"
+FIGURE_FILE_FORMATS = ("PDF", "SVG", "TIFF", "PNG")
+FIGURE_RESOLUTIONS_DPI = (300, 600, 1200)
+
+
+class ExportFigureDialog(QDialog):
+    """Export figure: the page of a figure as a file. Its size, its text and
+    all else are the page's: here are the format, the resolution of TIFF and
+    PNG, and the file."""
+
+    def __init__(
+        self,
+        default_path: str | Path,
+        *,
+        title: str,
+        size_mm: tuple[float, float],
+        source_files: Collection[Path] = (),
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Export figure")
+        self._folder, self._size, self._source_files = Path(default_path).parent, size_mm, source_files
+        self._suffix_shown = ""
+        self._asked: Path | None = None
+        try:
+            last = json.loads(str(app_settings().value(FIGURE_EXPORT_SETTINGS_KEY, "") or "{}"))
+        except ValueError:
+            last = {}
+        last = last if isinstance(last, dict) else {}
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.cmb_format = QComboBox()
+        for name in FIGURE_FILE_FORMATS:
+            self.cmb_format.addItem(GRAPHICS_FORMAT_NAMES[name], name)
+        self.cmb_format.setCurrentIndex(max(0, self.cmb_format.findData(last.get("format"))))
+        self.cmb_format.setToolTip("PDF and SVG keep text and lines as such; TIFF and PNG are pixels")
+        form.addRow("Format", self.cmb_format)
+        self.cmb_dpi = QComboBox()
+        for dpi in FIGURE_RESOLUTIONS_DPI:
+            self.cmb_dpi.addItem(f"{dpi} dpi", float(dpi))
+        index = self.cmb_dpi.findData(last.get("dpi"))
+        self.cmb_dpi.setCurrentIndex(index if index >= 0 else self.cmb_dpi.findData(600.0))
+        form.addRow("Resolution", self.cmb_dpi)
+        self.lbl_output = QLabel()
+        self.lbl_output.setWordWrap(True)
+        self.lbl_output.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_output.setMinimumHeight(2 * self.lbl_output.fontMetrics().lineSpacing())
+        form.addRow("Output", self.lbl_output)
+        layout.addLayout(form)
+        layout.addWidget(QLabel("File"))
+        path_row = QHBoxLayout()
+        self.edit_path = QLineEdit(str(default_path))
+        self.edit_path.setMinimumWidth(320)
+        self.edit_path.setAccessibleName("File")
+        self.btn_browse = QPushButton("Browse…")
+        path_row.addWidget(self.edit_path, stretch=1)
+        path_row.addWidget(self.btn_browse)
+        layout.addLayout(path_row)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self.cmb_format.currentIndexChanged.connect(self._refresh)
+        self.cmb_dpi.currentIndexChanged.connect(self._refresh)
+        self.btn_browse.clicked.connect(self._browse)
+        self._refresh()
+        self.resize(max(480, self.sizeHint().width()), self.sizeHint().height())
+
+    def format_name(self) -> str:
+        return str(self.cmb_format.currentData())
+
+    def _refresh(self, *_args) -> None:
+        vector = self.format_name() in VECTOR_FORMATS
+        self.cmb_dpi.setEnabled(not vector)
+        dpi, (width, height) = float(self.cmb_dpi.currentData()), self._size
+        size, too_large = f"{width:g} × {height:.0f} mm", False
+        if vector:
+            text = f"{size}; text and lines as vectors"
+        else:
+            columns, rows = round(width / 25.4 * dpi), round(height / 25.4 * dpi)
+            too_large = columns * rows > MAX_FIGURE_PIXELS
+            text = f"{columns} × {rows} pixels ({size} at {dpi:g} dpi)"
+            if too_large:
+                text += ": too large, choose a lower resolution"
+        self.lbl_output.setText(text)
+        set_label_role(self.lbl_output, "warning" if too_large else "hint")
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(not too_large)
+        path, suffix = Path(self.edit_path.text().strip()), FIGURE_FORMATS[self.format_name()]
+        if path.name:
+            path = with_format_suffix(path, suffix, self._suffix_shown)
+            self.edit_path.setText(str(beside_sources(path, self._source_files)))
+        self._suffix_shown = suffix
+
+    def _browse(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export figure",
+            str(self._folder / Path(self.edit_path.text().strip()).expanduser()),
+            f"{GRAPHICS_FILE_FILTERS[self.format_name()]};;All files (*)",
+        )
+        if path:
+            self._asked = Path(path).expanduser()
+            self.edit_path.setText(str(with_format_suffix(self._asked, FIGURE_FORMATS[self.format_name()])))
+
+    def export_settings(self) -> tuple[Path, str, float]:
+        """The file, the format and the resolution (of TIFF and PNG)."""
+        path = with_format_suffix(Path(self.edit_path.text().strip()).expanduser(), FIGURE_FORMATS[self.format_name()])
+        return self._folder / path, self.format_name(), float(self.cmb_dpi.currentData())
+
+    def accept(self) -> None:
+        if not Path(self.edit_path.text().strip()).name or not may_export_to(
+            self, self.export_settings()[0], self._source_files, asked=self._asked
+        ):
+            return  # stays open, for another name
+        super().accept()
+
+    def remember(self) -> None:
+        """Offer the same choices next time."""
+        app_settings().setValue(
+            FIGURE_EXPORT_SETTINGS_KEY, json.dumps({"format": self.format_name(), "dpi": self.cmb_dpi.currentData()})
+        )

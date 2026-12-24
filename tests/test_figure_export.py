@@ -262,6 +262,24 @@ class ExportGraphicsTests(MainWindowTestCase):
         self.assertGreater(np.mean(inner < 40), 0.3)
         self.assertGreater(np.mean(inner > 215), 0.3)
 
+    def test_pixels_finer_than_the_dots_are_averaged(self) -> None:
+        # Every second column white: gray from afar. Qt took one pixel for each
+        # dot and left the others out, which gave broad stripes.
+        data = np.zeros((1, 800, 800), dtype=np.float32)
+        data[:, :, ::2] = 1.0
+        display = self._display(data)
+        display.viewer.hist.setLevels(0.0, 1.0)
+        for name, zoom in (("whole", None), ("part", QRectF(0.0, 0.0, 60.0, 60.0))):
+            if zoom is not None:
+                display.viewer.plot.vb.setRange(rect=zoom, padding=0.0)
+                QTest.qWait(50)
+            path, _layout = display.write_figure(self.directory / f"{name}.png", FigureSettings(width_pt=3 * CM, dpi=300))
+            image = rgb(QImage(str(path)))
+            height, width = image.shape[:2]
+            inside = image[int(0.4 * height) : int(0.6 * height), int(0.4 * width) : int(0.6 * width)]
+            self.assertAlmostEqual(inside.mean(), 127.5, delta=3.0)
+            self.assertLess(inside.std(), 30.0)
+
     def test_pdf_and_svg_keep_vectors_and_sharp_pixels(self) -> None:
         display = self._display(self._checkerboard())
         display.viewer.plot.vb.setRange(rect=QRectF(2.0, 1.0, 3.0, 2.0), padding=0.0)

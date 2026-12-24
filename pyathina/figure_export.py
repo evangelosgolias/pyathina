@@ -26,6 +26,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
+import cv2
 import numpy as np
 import pyqtgraph as pg
 import tifffile
@@ -401,6 +402,98 @@ def _paint(viewer, painter: QPainter, layout: FigureLayout) -> None:
             drawing.set_decorations_visible(True)
 
 
+def _over(values: np.ndarray, start: float, stop: float, count: int) -> np.ndarray:
+    """``count`` pixels over the rows ``start`` to ``stop`` of ``values``: each
+    the mean of the rows it covers, or the row it lies in where there are
+    fewer. (Leaving rows out made stripes that are not there.)"""
+    step = (stop - start) / count
+    if step <= 1.0:
+        rows = np.floor(start + (np.arange(count) + 0.5) * step + 1e-9).astype(int)
+        return values[np.clip(rows, 0, len(values) - 1)]
+    edges = np.clip(start + np.arange(count + 1) * step, 0.0, len(values))
+    whole = np.minimum(np.floor(edges).astype(int), len(values) - 1)
+    part = (edges - whole).reshape(-1, *[1] * (values.ndim - 1))
+    # The sum up to each edge: over whole rows, and the part of the one it cuts.
+    sums = np.concatenate((np.zeros_like(values[:1], dtype=np.float64), np.cumsum(values, axis=0, dtype=np.float64)))
+    upto = sums[whole] + part * values[whole]
+    return (upto[1:] - upto[:-1]) / np.maximum(edges[1:] - edges[:-1], 1e-12).reshape(part[1:].shape)
+
+
+def resampled(image: QImage, seen: QRectF, columns: int, rows: int) -> QImage:
+    """The part ``seen`` of an image (in its pixels) as ``columns`` × ``rows``
+    pixels."""
+    image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    pointer = image.constBits()
+    pointer.setsize(image.sizeInBytes())
+    pixels = np.frombuffer(pointer, np.uint8).reshape(image.height(), image.bytesPerLine() // 4, 4)[:, : image.width()]
+    sides = [round(side) for side in (seen.top(), seen.bottom(), seen.left(), seen.right())]
+    top, bottom, left, right = sides
+    if (
+        np.allclose(sides, (seen.top(), seen.bottom(), seen.left(), seen.right()), rtol=0, atol=1e-6)
+        and bottom - top >= rows and right - left >= columns and min(rows, columns) > 0
+    ):
+        # The same mean, forty times as fast. (Only where both directions get
+        # fewer pixels: OpenCV interpolates in one that gets more.)
+        part = np.ascontiguousarray(cv2.resize(pixels[top:bottom, left:right], (columns, rows), interpolation=cv2.INTER_AREA))
+        return QImage(part.data, columns, rows, 4 * columns, QImage.Format.Format_ARGB32_Premultiplied).copy()
+    part = _over(pixels, seen.top(), seen.bottom(), rows)
+    part = _over(part.swapaxes(0, 1), seen.left(), seen.right(), columns).swapaxes(0, 1)
+    if part.dtype != np.uint8:
+        part = np.clip(np.rint(part), 0, 255).astype(np.uint8)
+    part = np.ascontiguousarray(part)
+    return QImage(part.data, columns, rows, 4 * columns, QImage.Format.Format_ARGB32_Premultiplied).copy()
+
+
+def seen_part(image: QImage, place: QRectF, area: QRectF) -> tuple[QRectF, QRectF]:
+    """The part of ``place`` that is in sight, and which pixels it is."""
+    shown = place.intersected(area)
+    x, y = image.width() / place.width(), image.height() / place.height()
+    return shown, QRectF((shown.left() - place.left()) * x, (shown.top() - place.top()) * y, shown.width() * x, shown.height() * y)
+
+
+def pixels_on_bitmap(painter: QPainter, image: QImage, place: QRectF, area: QRectF, resample=resampled) -> None:
+    """The data's pixels on the dots of a bitmap or of the screen: sharp blocks,
+    or, where they are finer than the dots, their mean."""
+    shown, seen = seen_part(image, place, area)
+    if shown.isEmpty():
+        return
+    dots = painter.deviceTransform().mapRect(shown)
+    left, top = round(dots.left()), round(dots.top())
+    columns, rows = max(1, round(dots.right()) - left), max(1, round(dots.bottom()) - top)
+    picture = resample(image, seen, columns, rows)
+    turned = painter.deviceTransform().m11() < 0, painter.deviceTransform().m22() < 0
+    if any(turned):
+        picture = picture.transformed(QTransform.fromScale(-1.0 if turned[0] else 1.0, -1.0 if turned[1] else 1.0))
+    # (Its own dots: a bitmap can count several to the painter's one.)
+    picture.setDevicePixelRatio(1.0)
+    painter.save()
+    painter.resetTransform()
+    ratio = painter.device().devicePixelRatioF()
+    painter.scale(1.0 / ratio, 1.0 / ratio)
+    painter.setClipping(False)
+    painter.drawImage(left, top, picture)
+    painter.restore()
+
+
+@contextmanager
+def _averaged_pixels(viewer, layout: FigureLayout, dpi: float) -> Iterator[None]:
+    """For a bitmap whose dots are larger than the image's pixels: each dot is
+    the mean of the pixels it covers. Qt took one of them and left the others
+    out: fine lines came out as others that are not there."""
+    item = viewer.image_item
+    shown = item.mapRectFromView(figure_area(viewer)).normalized()
+    dots = dpi / layout.screen_dpi
+    finer = shown.width() > 1.001 * layout.plot.width() * dots or shown.height() > 1.001 * layout.plot.height() * dots
+    if not finer or not hasattr(item, "set_export_painting"):
+        yield
+        return
+    item.set_export_painting(pixels_on_bitmap)
+    try:
+        yield
+    finally:
+        item.set_export_painting(None)
+
+
 def render_bitmap(viewer, layout: FigureLayout, dpi: float) -> QImage:
     """Paint the laid-out figure at ``dpi``: lines, text and image all
     scale together, the image pixels as sharp blocks."""
@@ -417,7 +510,8 @@ def render_bitmap(viewer, layout: FigureLayout, dpi: float) -> QImage:
     image.fill(_background(viewer))
     painter = FigurePainter(image, image.devicePixelRatioF())
     try:
-        _paint(viewer, painter, layout)
+        with _averaged_pixels(viewer, layout, dpi):
+            _paint(viewer, painter, layout)
     finally:
         painter.end()
     image.setDevicePixelRatio(1.0)
