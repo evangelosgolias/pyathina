@@ -1725,7 +1725,33 @@ class ScanList(QTreeView):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F2) and not self.is_typing():
             self.edit_note()
             return
+        # A blank that is typed with no row chosen is no choice of a row: Qt
+        # selected the one that last had the keyboard, and the words after
+        # the blank became its note. (Ctrl+Space is Qt's key for selecting
+        # that row. With Alt the blank is typed: AltGr, still held after an @,
+        # is Ctrl+Alt on Windows.)
+        held = event.modifiers()
+        typed = bool(held & Qt.KeyboardModifier.AltModifier) or not held & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
+        )
+        if event.key() == Qt.Key.Key_Space and typed and not self.is_typing():
+            index = self.currentIndex()
+            if not index.isValid() or not self.selectionModel().isRowSelected(index.row(), QModelIndex()):
+                event.accept()
+                return
+        # A sign typed with Option (Mac) or AltGr (Ctrl+Alt on Windows), [ or @ on many keyboards, begins a note
+        # like any other key: Qt's list takes no text from a key with Alt or Ctrl held.
+        alt, ctrl = bool(held & Qt.KeyboardModifier.AltModifier), bool(held & Qt.KeyboardModifier.ControlModifier)
+        with_option = alt and ctrl == (sys.platform != "darwin") and not held & Qt.KeyboardModifier.MetaModifier
+        if with_option and event.text().strip() and event.text().isprintable() and not self.is_typing():
+            self.edit(self.currentIndex(), QAbstractItemView.EditTrigger.AnyKeyPressed, event)
+            event.accept()
+            return
         super().keyPressEvent(event)
+
+    def keyboardSearch(self, search: str) -> None:  # noqa: N802 (Qt API)
+        """What is typed here is a note, never a search: Qt's search moved the
+        keyboard, unseen, to a scan whose ScanID begins with the keys."""
 
     def currentChanged(self, current, previous) -> None:  # noqa: N802 (Qt API)
         super().currentChanged(current, previous)
@@ -2127,7 +2153,9 @@ class ScanWindow(QMainWindow):
         self.preview.choose(self.list.current())
 
     def _double_clicked(self, index: QModelIndex) -> None:
-        if index.column() != NOTES:
+        # (With Cmd or Ctrl held, the first click took the row out of the
+        # selection: the others are not what was double-clicked.)
+        if index.column() != NOTES and self.list.selectionModel().isRowSelected(index.row(), QModelIndex()):
             self.import_chosen()
 
     def import_chosen(self) -> None:

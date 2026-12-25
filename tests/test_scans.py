@@ -1123,6 +1123,82 @@ class OtherNotesTests(OtherNamesCase):
         self.assertTrue(notes.write())
         self.assertEqual([self.texts(), self.texts()], [{"Co first": "bad focus"}] * 2)
 
+    def test_a_line_that_an_older_athina_wrote_for_the_first_image_of_a_scan(self) -> None:
+        """athina 1.63 to 1.66 knows no ScanID of text: it shows the note of such a
+        scan on its first image and, when the note is changed there, writes the
+        line as that image's. The scan was without the note then, the old text
+        came back beside the new one, and the star was told as gone."""
+        for number in range(1, 4):
+            self.save(f"Fe edge/img{number}.tif", number)
+            self.save(f"more/Co_{number:04d}.tif", 10 + number)
+        self.read_with("{name}_{number}", folders=True)
+        self.type("Fe edge", "Fe L3, good")
+        self.type("Co", "thin")
+        notes, found = self.notes()
+        shown = notes.texts(found, lambda key: scans.started_of(found[key]))
+        notes.mark([(scan, "", shown[key]) for key, scan in found.items()], True)
+        self.assertTrue(notes.write())
+        rows = lines(self.file.read_bytes())
+        self.assertEqual([row[1:3] for row in rows[1:]], [["\tFe edge", "Fe edge"], ["\tCo", "more"]])
+        first = {"Fe edge": "Fe edge/img1.tif", "more": "more/Co_0001.tif"}
+        theirs = [rows[0], *([row[0], "", first[row[2]], row[3], "1", f"{row[5]}; drift", *row[6:]] for row in rows[1:])]
+        out = io.StringIO(newline="")
+        csv.writer(out).writerows(theirs)
+        self.file.write_bytes(out.getvalue().encode("utf-8-sig"))
+        want = {"Fe edge": "Fe L3, good; drift", "Co": "thin; drift"}
+        self.assertEqual(self.texts(), want)  # changed there, not lost
+        notes, found = self.notes()
+        self.assertTrue(notes.write())
+        self.assertEqual([one.put_back + one.gone for one in (notes, notes.marks)], [[], []])
+        rows = lines(self.file.read_bytes())
+        self.assertEqual(
+            [[*row[1:3], *row[5:]] for row in rows[1:]],
+            [["\tFe edge", "Fe edge", "Fe L3, good; drift", "yes"], ["\tCo", "more", "thin; drift", "yes"]],
+        )
+        self.local.path.unlink()  # and so on a computer that has not typed them
+        notes, found = self.notes()
+        begun = lambda key: scans.started_of(found[key])  # noqa: E731
+        self.assertEqual({found[key].scan_id: text for key, text in notes.texts(found, begun).items()}, want)
+        self.assertEqual({found[key].scan_id for key in notes.marks.texts(found, begun)}, set(want))
+        self.assertEqual(notes.of_nothing(found, begun) + notes.marks.of_nothing(found, begun), [])
+
+    def test_the_star_while_a_line_is_taken_back_from_the_first_image(self) -> None:
+        """See above. A further note typed before the line was written as the
+        scan's again let the star be told as put back at the next look; and after
+        the writing the star was missing from the list until the look after it."""
+        for number in range(1, 4):
+            self.save(f"Fe edge/img{number}.tif", number)
+        self.read_with("{name}_{number}", folders=True)
+        self.type("Fe edge", "Fe L3, good")
+        notes, found = self.notes()
+        [scan] = found.values()
+        begun = lambda key: scans.started_of(found[key])  # noqa: E731
+        notes.mark([(scan, "", "Fe L3, good")], True)
+        self.assertTrue(notes.write())
+        titles, row = lines(self.file.read_bytes())
+        out = io.StringIO(newline="")
+        csv.writer(out).writerows([titles, [row[0], "", "Fe edge/img1.tif", row[3], "1", f"{row[5]}; drift", *row[6:]]])
+        self.file.write_bytes(out.getvalue().encode("utf-8-sig"))  # (as athina 1.66 writes it)
+        notes.read()
+        shown = notes.texts(found, begun)
+        self.assertEqual(shown, {scan.key: "Fe L3, good; drift"})
+        self.assertEqual(notes.type(scan, "Fe L3, good; drift; again", shown[scan.key]), "")
+        notes.read()  # one more look before it is written: the file is open in Excel, say
+        self.assertEqual([one.put_back + one.gone for one in (notes, notes.marks)], [[], []])
+        self.assertTrue(notes.write())
+        self.assertEqual(notes.texts(found, begun), {scan.key: "Fe L3, good; drift; again"})
+        self.assertEqual(notes.marks.texts(found, begun), {scan.key: "yes"})  # at once, without another look
+        self.assertEqual([one.marked for one in notes.all()], [True])
+        rows = lines(self.file.read_bytes())
+        self.assertEqual(
+            [[*row[1:3], *row[5:]] for row in rows[1:]], [["\tFe edge", "Fe edge", "Fe L3, good; drift; again", "yes"]]
+        )
+        notes.read()
+        self.assertEqual([one.put_back + one.gone for one in (notes, notes.marks)], [[], []])
+        self.assertEqual(notes.marks.texts(found, begun), {scan.key: "yes"})
+        # A note of semicolons alone says nothing by which another text could go on from it.
+        self.assertEqual([scans._goes_on(text, ";") for text in ("thin", "; thin", ";")], [False, True, True])
+
     def test_a_copy_of_a_folder(self) -> None:
         """Its note does not go to the other when it is a scan no longer."""
         for folder in ("Co", "Co copy"):
@@ -1282,6 +1358,26 @@ class NotesTests(NotesCase):
         """Typed in an editor, it took the lines after it for one cell."""
         self.file.write_text('Session,ScanID,Path,Notes\n20260610,0390,#0 XAS LH/raw,"good\n20260610,0391,#1 XAS LV/raw,fine\n')
         self.assertEqual(self.texts(self.open()), {"0390": '"good', "0391": "fine"})
+
+    def test_a_quotation_mark_too_many_beside_a_note_of_several_lines(self) -> None:
+        """Only its own line is taken as it stands: a note of two lines, as Excel
+        writes it after Alt+Return, was cut in two, and then written so."""
+        good = '20260610,0390,#0 XAS LH/raw,"Fe L3, good\ndrift after image 2"\r\n'
+        for odd in ('"thick" film', '"thick film'):
+            for first in (False, True):
+                rows = [good, f"20260610,0391,#1 XAS LV/raw,{odd}\r\n"]
+                raw = ("Session,ScanID,Path,Notes\r\n" + "".join(rows[::-1] if first else rows)).encode()
+                want = {"0390": "Fe L3, good\ndrift after image 2", "0391": odd}
+                with self.subTest(odd=odd, first=first):
+                    table = NotesTable(raw)
+                    self.assertEqual({note.scan_id: note.text for note in table.notes()}, want)
+                    self.assertEqual({note.scan_id: note.text for note in NotesTable(table.written()).notes()}, want)
+        self.file.write_bytes(raw)
+        notes = self.open()
+        self.assertEqual(self.texts(notes), want)
+        self.type("overview.dat", "flakes", notes=notes)  # and so it is written
+        self.assertEqual(self.texts(self.open()), {**want, "overview.dat": "flakes"})
+        self.assertIn(good.strip().encode(), self.file.read_bytes())
 
     def test_two_at_the_same_time(self) -> None:
         mine, theirs = self.open(), self.open()

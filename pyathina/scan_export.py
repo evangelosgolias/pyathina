@@ -17,7 +17,7 @@ from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QTextLayout, QTex
 
 from pyathina.figure_files import with_whole_words
 from pyathina.figure_panels import font_family
-from pyathina.notebook_page import MARGIN_MM, PDF_DPI, a4_writer, foot
+from pyathina.notebook_page import MARGIN_MM, PDF_DPI, a4_writer, draw_emoji, foot
 from pyathina.scan_window import MIDDLE, NotShown, Row, read_small, star
 from pyathina.scans import YES, for_excel, path_text, size_text, started_of, started_text
 from pyathina.theme import LIGHT
@@ -139,24 +139,10 @@ class _Page:
             if self.y + line.height > self.bottom:
                 self.turn()
             self.painter.setPen(QColor(color))
-            line.layout.lineAt(line.number).draw(self.painter, QPointF(x, self.y))
-            self._draw_emoji(line, QPointF(x, self.y))
+            text = line.layout.lineAt(line.number)
+            text.draw(self.painter, QPointF(x, self.y))
+            draw_emoji(self.painter, line.layout, QPointF(x, self.y), text.textStart(), text.textLength())
             self.y += line.height
-
-    def _draw_emoji(self, line: _Line, at: QPointF) -> None:
-        """As small pictures: Qt leaves out the letters of a coloured font in a
-        PDF, without a word."""
-        text = line.layout.lineAt(line.number)
-        for run in line.layout.glyphRuns(text.textStart(), text.textLength()):
-            place = run.boundingRect().toAlignedRect()
-            if "emoji" not in run.rawFont().familyName().casefold() or place.isEmpty():
-                continue
-            image = QImage(place.size(), QImage.Format.Format_ARGB32_Premultiplied)
-            image.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(image)
-            painter.drawGlyphRun(QPointF(-place.topLeft()), run)
-            painter.end()
-            self.painter.drawImage(at + QPointF(place.topLeft()), image)
 
 
 def _draw_picture(page: _Page, image: np.ndarray | str) -> None:

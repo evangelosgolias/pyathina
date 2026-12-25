@@ -31,6 +31,7 @@ from pyathina.plain_text import plain_label
 from pyathina.scans import NOTES_NAME, YES, key_of
 from pyathina.theme import tokens
 from pyathina.ui_features import wrap_without_widening
+from pyathina.window_placement import place_beside
 
 SCAN_NOTES_METADATA_KEY = "pyathina_scan_notes"
 _PARTS = ("path", "session", "scan_id", "started", "files", "text", "marked")  # (marked: "yes", or nothing)
@@ -176,6 +177,9 @@ class ScanNotesMixin:
             self.scan_window.set_folder(folder)
 
         dialog.accepted.connect(list_wanted)
+        # (Before it is shown: its window was first made centred on a narrow
+        # Data Browser, beyond the screen.)
+        place_beside(dialog, self)
         dialog.show()
         dialog.raise_()
 

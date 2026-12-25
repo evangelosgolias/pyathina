@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -37,7 +37,7 @@ from pyathina.app_window_menus import (
 )
 from pyathina.models import ImageStack
 from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
-from pyathina.ui_features import add_menu_entry
+from pyathina.ui_features import CommandPaletteDialog, add_menu_entry
 from pyathina.window_titles import WINDOW_TITLE_SHORTCUT
 from tests.main_window_case import MainWindowTestCase
 
@@ -390,11 +390,10 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         self.entry(self.window.help_menu, "Keyboard Shortcuts").trigger()
         self.app.processEvents()
         self.assertTrue(self.window.shortcut_cheatsheet.isVisible())
-        palette = MagicMock()
-        palette.return_value.chosen_command = None
-        with patch("pyathina.app_commands.CommandPaletteDialog", palette):
+        # (The real window: it is given its place before it is shown.)
+        with patch.object(CommandPaletteDialog, "exec") as shown:
             self.window.action_help_command_palette.trigger()
-        palette.return_value.exec.assert_called_once()
+        shown.assert_called_once()
         # The palette entry of Utilities > Commands has the same key.
         self.assertIn(
             "Ctrl+K",

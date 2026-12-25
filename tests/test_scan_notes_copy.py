@@ -10,10 +10,11 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina import app_user_data
-from pyathina.app_scan_notes import kept_scan_notes
+from pyathina.app_scan_notes import ScanNotesDialog, keep_scan_notes, kept_scan_notes
 from pyathina.experiment import Experiment
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from tests import test_scan_window
+from tests.main_window_case import place_asked_for
 from tests.test_scan_window import write_scan
 
 
@@ -44,6 +45,22 @@ class ScanNotesTests(test_scan_window.ScanCase):
         with patch.object(self.scans.notes, "all", return_value=[]):
             self.scans.tell_notes()
         self.assertEqual(self.kept(), {"20260610": ["good", "drifts"]})
+
+    def test_the_copy_opens_on_the_screen_of_a_narrow_data_browser(self) -> None:
+        """Wider than the Data Browser at the left edge of the screen, it was
+        first made centred on it: beyond the screen, as Qt said on the Mac."""
+        window, folder = self.window, str(self.root)
+        window.resize(300, 500)
+        window.move(0, 40)
+        window.show()
+        note = {"scan_id": "0390", "started": "2026-06-10 10:00:00", "path": "a", "text": "good", "marked": ""}
+        keep_scan_notes(window.experiment, folder, [note])
+        asked = []
+        with patch.object(ScanNotesDialog, "show", lambda dialog: asked.append(place_asked_for(dialog))):
+            window.show_scan_notes(folder)
+        self.assertLess(window.width(), asked[0].width())
+        screen = window.screen().availableGeometry()
+        self.assertTrue(screen.contains(asked[0]), (asked[0], screen))
 
     def test_an_import_brings_the_notes(self) -> None:
         self.open()

@@ -22,8 +22,10 @@ from pyathina.app_alignment import ALIGNMENT_SETTINGS_KEY
 from pyathina.app_image_views import IMAGE_DISPLAY_DEFAULTS_SETTINGS_KEY
 from pyathina.models import ImageStack
 from pyathina.preferences import PREFERENCES_KEY, Preferences, PreferencesDialog
+from pyathina.scan_preferences import PatternGuide
 from pyathina.spectral_pca_window import SpectralPCAWindow
 from pyathina.ui_features import defer_call
+from tests.main_window_case import place_asked_for
 from tests.qt_cleanup import dispose
 
 
@@ -119,6 +121,25 @@ class PreferencesTests(unittest.TestCase):
         self.assertFalse(loaded.scan_series)
         dialog.restore_defaults()
         self.assertEqual(dialog.preferences(), Preferences())
+
+    def test_preferences_and_guide_open_on_the_screen(self):
+        """Wider than the window they belong to, at the left edge of the screen,
+        they were first made centred on it: beyond the screen, as Qt said on the Mac."""
+        self.window = MainWindow()
+        self.window.resize(300, 500)
+        self.window.move(0, 40)
+        self.window.show()
+        asked = []
+        with patch.object(PreferencesDialog, "exec", lambda dialog: asked.append(place_asked_for(dialog))):
+            self.window.show_preferences()
+        dialog, page = self.scan_tab()
+        dialog.move(0, 40)
+        with patch.object(PatternGuide, "show", lambda guide: asked.append(place_asked_for(guide))):
+            page.lines.btn_guide.click()
+        for place, belongs_to in zip(asked, (self.window, dialog), strict=True):
+            self.assertLess(belongs_to.width(), place.width())
+            screen = belongs_to.screen().availableGeometry()
+            self.assertTrue(screen.contains(place), (place, screen))
 
     def test_the_guide_adds_its_examples(self):
         _dialog, page = self.scan_tab()

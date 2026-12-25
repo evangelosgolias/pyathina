@@ -36,6 +36,7 @@ from pyathina.scan_patterns import Rules, ScanLine, ScanName, of_folder, series_
 from pyathina.scans import may_be_image
 from pyathina.theme import set_label_role, tokens
 from pyathina.ui_features import show_tick_boxes, wrap_without_widening
+from pyathina.window_placement import place_beside
 
 NEW_LINE = ScanLine("My scans", "{name}_{number}")
 NAME, PATTERN = range(2)
@@ -183,6 +184,9 @@ class ScanLines(QGroupBox):
         if self.guide is None:
             self.guide = PatternGuide(self)
             self.guide.chosen.connect(self.added)
+            # (Wider than the Preferences: its window was first made centred
+            # on them, at the edge of the screen beyond it.)
+            place_beside(self.guide, self.window())
         self.guide.refresh_look()
         self.guide.show()
         self.guide.raise_()

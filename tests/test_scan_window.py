@@ -23,8 +23,8 @@ use_isolated_settings()
 import h5py
 import numpy as np
 import tifffile
-from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer, qInstallMessageHandler
-from PyQt6.QtGui import QStandardItemModel
+from PyQt6.QtCore import QEvent, QModelIndex, QPoint, Qt, QTimer, qInstallMessageHandler
+from PyQt6.QtGui import QKeyEvent, QStandardItemModel
 from PyQt6.QtTest import QAbstractItemModelTester, QTest
 from PyQt6.QtWidgets import QApplication, QHeaderView, QMessageBox, QPushButton
 
@@ -888,6 +888,44 @@ class NotesTests(ScanCase):
             self.key(key)
             self.assertFalse(self.list.is_typing())
 
+    def test_words_typed_with_no_row_chosen_are_nobodys_note(self) -> None:
+        """The blank selected the row that last had the keyboard, and the words
+        after it became its note; digits before it moved the keyboard, unseen,
+        to the scan whose ScanID begins with them."""
+        write_scan(self.root / "c", "1393", 3, minutes=10)
+        self.open()
+        for row, text in ((None, "139 is the good one"), ("0391", "repeat this one"), ("0391", "0390 drifts")):
+            with self.subTest(text=text):
+                self.list.clearSelection()
+                self.list.setCurrentIndex(self.model.index(self.row(row), PATH) if row else QModelIndex())
+                self.list.clearSelection()  # (the keyboard is on the row, and it is not selected)
+                self.key(text[0])
+                for letter in text[1:]:
+                    QTest.keyClick(QApplication.focusWidget(), letter)
+                self.assertFalse(self.list.is_typing())
+                self.assertEqual((self.list.chosen(), self.notes(), self.file.exists()), ([], {}, False))
+                self.assertEqual(self.list.currentIndex().row(), self.row(row) if row else -1)
+        # The blank after an @: AltGr is still held, which is Ctrl+Alt on Windows
+        # (Option on the Mac). Ctrl+Space alone is Qt's key that selects the row.
+        held = Qt.KeyboardModifier
+        for keys, chosen in ((held.ControlModifier | held.AltModifier, []), (held.AltModifier, []), (held.ControlModifier, ["0391"])):
+            with self.subTest(blank_with=keys):
+                self.list.clearSelection()
+                self.list.setCurrentIndex(self.model.index(self.row("0391"), PATH))
+                self.list.clearSelection()
+                self.key("a")
+                QTest.keyClick(self.list, Qt.Key.Key_Space, keys)
+                self.assertEqual([scan.scan_id for scan in self.list.chosen()], chosen)
+                self.assertFalse(self.list.is_typing())
+        # A blank is of the note, as every other key, on the row that is chosen.
+        self.choose("0391")
+        self.key(" ")
+        self.assertEqual(self.list.is_typing() and self.list.cells.editor.text(), " ")
+        QTest.keyClicks(self.list.cells.editor, "blurred")
+        QTest.keyClick(self.list.cells.editor, Qt.Key.Key_Return)
+        self.until(lambda: not self.list.is_typing() and not self.scans._writer.running)
+        self.assertEqual(self.notes(), {"0391": "blurred"})
+
     def test_what_others_write_comes_with_the_next_look(self) -> None:
         self.open()
         self.type("0390", "good")
@@ -1170,6 +1208,28 @@ class NotesTests(ScanCase):
         self.assertEqual(self.said(), "There are notes in 20260610, too: choose that folder to see them.")
         self.open(self.root / "a")
         self.assertEqual(self.said(), f"There are notes in {self.root}, too: choose that folder to see them.")
+
+    def test_a_note_begins_with_a_sign_of_option_or_altgr(self) -> None:
+        # [ and @ of many keyboards: Qt's list takes no text from a key with Alt or Ctrl held.
+        self.open()
+        alt, ctrl = Qt.KeyboardModifier.AltModifier, Qt.KeyboardModifier.ControlModifier
+        press = lambda held, text="[": QApplication.sendEvent(
+            self.list, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_BracketLeft, held, text)
+        )
+        for platform, held, other in (("darwin", alt, alt | ctrl), ("win32", alt | ctrl, alt)):
+            with self.subTest(platform), patch.object(scan_window.sys, "platform", platform):
+                self.list.clearSelection()
+                press(held)
+                self.assertFalse(self.list.is_typing())  # no row is chosen
+                self.choose("0390")
+                for not_typed in ((other, "["), (held, ""), (held, "\x1b")):  # a menu's key, or one without a sign
+                    press(*not_typed)
+                    self.assertFalse(self.list.is_typing(), not_typed)
+                press(held)
+                self.assertTrue(self.list.is_typing())
+                self.assertEqual(self.list.cells.editor.text(), "[")
+                QTest.keyClick(self.list.cells.editor, Qt.Key.Key_Escape)
+                self.assertFalse(self.list.is_typing())
 
     def test_letters_that_excel_did_not_save(self) -> None:
         self.open()
@@ -2273,6 +2333,23 @@ class ImportTests(ScanCase):
         QTest.mouseClick(self.list.viewport(), Qt.MouseButton.LeftButton, pos=place)
         QTest.mouseDClick(self.list.viewport(), Qt.MouseButton.LeftButton, pos=place)
         self.assertEqual((self.items(), self.list.is_typing()), (["w0390"], False))
+
+    def test_a_double_click_with_a_key_held_imports_the_row_or_nothing(self) -> None:
+        """Cmd or Ctrl: the first click takes a selected row out of the
+        selection, and the others were imported, not the one double-clicked."""
+        write_scan(self.root / "b", "0391", 3, minutes=5)
+        self.open()
+        view, held = self.list.viewport(), Qt.KeyboardModifier.ControlModifier
+        place = self.list.visualRect(self.model.index(self.row("0391"), PATH)).center()
+        got: list[list[str]] = []
+        with patch.object(self.scans.context, "import_scans", lambda chosen: got.append([scan.scan_id for scan, _note in chosen])):
+            for before, imported in ((("0390", "0391"), []), (("0390",), [["0390", "0391"]])):
+                with self.subTest(selected=before):
+                    del got[:]
+                    self.choose(*before)
+                    QTest.mouseClick(view, Qt.MouseButton.LeftButton, held, place)  # the first click of the two
+                    QTest.mouseDClick(view, Qt.MouseButton.LeftButton, held, place)
+                    self.assertEqual(got, imported)
 
     def test_a_file_that_cannot_be_read(self) -> None:
         write_scan(self.root / "b", "0391", 3, minutes=5)

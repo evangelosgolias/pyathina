@@ -50,6 +50,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cached_property
 from io import StringIO
+from itertools import islice
 from pathlib import Path
 from time import monotonic
 
@@ -1202,6 +1203,24 @@ def merged(note: Note, theirs: str) -> tuple[str, bool]:
     return f"{theirs}; {mine if len(more) == len(here) else '; '.join(more)}", True
 
 
+def _is_first_image_of(image: Note, scan: Note) -> bool:
+    """Whether a line is on the image with which a scan of a ScanID of text
+    begins. athina 1.63 to 1.66 knows no such ScanID: it shows the note of that
+    scan on this image, and writes the scan's line as a line of the image when
+    the note is changed there."""
+    return (
+        image.key[2] is None and isinstance(scan.key[2], str) and bool(scan.started) and image.started == scan.started
+        and (image.key[0].rpartition("/")[0] or ".") == scan.key[0]
+    )
+
+
+def _goes_on(text: str, before: str) -> bool:
+    """Whether a text is ``before`` with something added, as :func:`merged` or a
+    person adds it."""
+    there, was = _parts(text), _parts(before)
+    return bool(before) and (text.startswith(before) or bool(was) and all(part in there for part in was))
+
+
 # ................................................. the letters of the file
 WESTERN = "cp1252"  # the Windows letters of most of Europe
 
@@ -1274,25 +1293,26 @@ def _rows(lines: list[tuple[str, bytes]], delimiter: str) -> list[_Line]:
             line.read = tuple(cells)
         return line
 
-    found, at = [], 0
-    reader = csv.reader((text for text, _raw in lines), delimiter=delimiter, strict=True)
-    try:
-        for cells in reader:
-            found.append(row(cells, lines[at : reader.line_num]))
-            at = reader.line_num
-        return found
-    except csv.Error:
-        pass
     # A quotation mark too many, typed in an editor, would take all the lines
-    # after it for one cell. So each by itself, and that one as it stands.
-    found = []
-    for line in lines:
-        text = line[0].rstrip("\r\n")
+    # after it for one cell. So that line by itself, as it stands; a cell of
+    # several lines above or below it (Alt+Return in Excel) stays one cell.
+    found: list[_Line] = []
+    at = 0
+    while at < len(lines):
+        first = at
+        reader = csv.reader((text for text, _raw in islice(lines, first, None)), delimiter=delimiter, strict=True)
         try:
-            cells = next(csv.reader([text], delimiter=delimiter, strict=True), [])
+            for cells in reader:
+                found.append(row(cells, lines[at : first + reader.line_num]))
+                at = first + reader.line_num
         except csv.Error:
-            cells = text.split(delimiter)
-        found.append(row(cells, [line]))
+            text = lines[at][0].rstrip("\r\n")
+            try:
+                cells = next(csv.reader([text], delimiter=delimiter, strict=True), [])
+            except csv.Error:
+                cells = text.split(delimiter)
+            found.append(row(cells, [lines[at]]))
+            at += 1
     return found
 
 
@@ -1435,6 +1455,8 @@ class NotesTable:
         """Whether they are of one scan or image, wherever it is, by what
         :func:`match` goes by."""
         if None in (other.key[2], note.key[2]):
+            if _is_first_image_of(other, note):
+                return True  # (the scan's line, as an athina before 1.70 has written it again)
             return other.key[1:] == note.key[1:] and bool(note.started) and other.started == note.started
         if _which(other) == _which(note):
             return True
@@ -1817,6 +1839,7 @@ class Notes:
         # another one has that by now: which each is on.
         self._of_others: dict[Key, tuple[Key, Note]] = {}
         self._listed: dict[Key, str] = {}  # the scans and images of the list, and when each was begun
+        self._coming: set[Key] = set()  # of the marks: the scans whose line the notes take back (_taken_back())
         # For what waits, here and on this computer; never held for the drive.
         self._memory = threading.Lock()
         self._file = threading.Lock() if self.marks is None else self.marks._file
@@ -2025,10 +2048,12 @@ class Notes:
                 self.unreadable = error.strerror or str(error)
                 return
             self.unreadable = ""
-            for one in self._both():
-                one._has_read(raw)
+            table = self._has_read(raw)
+            if self.marks is not None:
+                self.marks._coming = self._taken_back(table)
+                self.marks._has_read(raw)
 
-    def _has_read(self, raw: bytes) -> None:
+    def _has_read(self, raw: bytes) -> NotesTable:
         table = self._table(raw)
         self.known = table.notes()
         with self._memory:
@@ -2036,8 +2061,41 @@ class Notes:
         lost = self._lost(table)  # (only read() and write() change what it looks at)
         for note, there in self._still_there(lost, table) if lost else ():
             with self._memory:
-                self._put_back(note, there.text)
+                theirs = self._of_an_older_athina(note, table) if not there.path else None
+                if theirs is None:
+                    self._put_back(note, there.text)
+                elif note.key not in self.waiting and not note.is_mark:
+                    # Changed there, not lost: with the next writing the line is the scan's again.
+                    del self._in_file[note.key]
+                    earlier = _earlier(*note.earlier, note.text)
+                    self._keep(replace(note, text=theirs.text, before=theirs.text, state=WAITING, earlier=earlier))
             time.sleep(0.001)  # with hundreds of them a note that is typed comes in between
+        return table
+
+    def _of_an_older_athina(self, note: Note, table: NotesTable) -> Note | None:
+        """The line of a note that is gone from the file, where athina 1.63 to
+        1.66 has made a line of the scan's first image of it (see
+        :func:`_is_first_image_of`): the only such line, and it says what was
+        written from here, with what was added there. The star in that line
+        comes back with it."""
+        lines = [line for line in table.notes() if _is_first_image_of(line, note)]
+        if len(lines) != 1:
+            return None
+        if note.is_mark:
+            return lines[0] if lines[0].text == note.text and note.key in self._coming else None
+        return lines[0] if _goes_on(lines[0].text, note.text) else None
+
+    def _taken_back(self, table: NotesTable) -> set[Key]:
+        """The scans whose line :meth:`_of_an_older_athina` has found, and which
+        wait to be written as the scan's again: by what the line said then, for
+        a further note can be typed before it is written."""
+        with self._memory:
+            waiting = [note for note in self.waiting.values() if note.before and isinstance(note.key[2], str)]
+        lines = table.notes() if waiting else []
+        return {
+            note.key for note in waiting
+            if [line.text for line in lines if _is_first_image_of(line, note)] == [note.before]
+        }
 
     def _table(self, raw: bytes) -> NotesTable:
         table = NotesTable(raw, delimiter=self.delimiter, letters=self.letters, what=self.local.what)
@@ -2207,6 +2265,10 @@ class Notes:
                     self.problem = self._why_not(error)
                     return False
                 self.known = self._table(raw).notes()
+                if self.marks is not None:
+                    # (A line that was taken back for its scan has the star in it,
+                    # which is shown with it then, not only after the next look.)
+                    self.marks.known = self.marks._table(raw).notes()
             self.problem = ""
             with self._memory:
                 self.kept_both += both
