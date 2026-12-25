@@ -161,7 +161,9 @@ nothing can check it. Saving with an orange answer asks once.
 * **Do the directions suffice?** Orange when they cover only a part of the circle, so that the
   noise becomes more than twice as large as all round.
 * **Does the wave fit?** The misfit in units of the noise: 1 is right, more than 1.5 is orange. An
-  orange answer names the layer that does not fit, if that can be told.
+  orange answer names the layer that does not fit, if that can be told. The layers are compared in
+  the pixels that have a value in all of them. Where there are no such pixels, the layers that most
+  pixels have together are compared, and a layer without any value is left out.
 * **How well is the direction known?** The error of the usual pixel. That of every pixel is in
   the map ``angle_error``. With four layers or more it follows the misfit. With three it comes from
   the fine structure of the images alone, and is too small for smoothed images.

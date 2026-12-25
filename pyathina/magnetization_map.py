@@ -48,8 +48,11 @@ GRAZING_MOST = 80.0  # degrees above the surface: from there on every direction 
 MOST_LAYERS = 60  # (the layers that a pixel has are the bits of one number)
 SMALLEST = 32  # px, the side of an image: the noise is read from it
 WORST_CONDITION = 200.0  # of the directions: beyond it nothing is told apart
-DIFFERENT = 5.0  # degrees between two directions that count as two
 COLOR_PICTURES = ("pyathina_rgb_composite", "pyathina_overlap_classes")  # of rgb_composite, which needs Qt
+THREE_AT_LEAST = (
+    "Three different directions of the light at least are needed, not close together: with two, a domain that points "
+    "out of the surface looks like one that lies in it."
+)
 AS_GIVEN = (
     "athina takes the images as they are: where they do not lie on each other, the domain walls get a false "
     "magnetization."
@@ -94,11 +97,8 @@ class Settings:
         if not 0.0 < self.worst <= 180.0:
             raise Refused("The limit for the directions that are left out must be between 0 and 180°.")
         directions = [self.directions[i] for i in self.layers()]
-        if _different(directions) < 3 or not _solvable(light_ways(directions)):
-            raise Refused(
-                "Three different directions of the light at least are needed, not close together: with two, a domain "
-                "that points out of the surface looks like one that lies in it."
-            )
+        if not _solvable(light_ways(directions)):
+            raise Refused(THREE_AT_LEAST)
 
 
 def directions_of(stack: ImageStack) -> tuple[float, ...]:
@@ -162,10 +162,6 @@ def _gaps(directions: Sequence[float]) -> tuple[np.ndarray, np.ndarray]:
     """(the directions in order, 0 to 360; how far it is from each to the next one)."""
     around = np.sort(np.asarray(directions, dtype=np.float64) % 360.0)
     return around, np.diff([*around, around[0] + 360.0]) if around.size else around
-
-
-def _different(directions: Sequence[float]) -> int:
-    return int(np.count_nonzero(_gaps(directions)[1] > DIFFERENT))
 
 
 def times_noisier(directions: Sequence[float]) -> tuple[float, float]:
@@ -345,6 +341,8 @@ UNFIT = 3.0  # times the noise around a pixel: there nothing fits
 UNFIT_MOST = 0.05  # of the pixels: more is told
 SPOILED = 0.05  # of the pixels may lie on dirt without making a layer a bad one
 ENOUGH = 300  # pixels with magnetization
+FEWEST = 50  # pixels: fewer do not tell whether the layers fit
+FEWEST_FITTED = 16  # pixels with more than three layers: the misfit of fewer is chance, and is not told
 
 
 def _left(ways: np.ndarray, x: np.ndarray, noise: np.ndarray) -> float:
@@ -388,6 +386,20 @@ def _against(ways: np.ndarray, x: np.ndarray, noise: np.ndarray, i: int, rest: l
     return contrast, float(x[i].mean() - contrast * asked.mean())
 
 
+def _shared(has: np.ndarray, ways: np.ndarray) -> list[int]:
+    """The layers that are compared with each other, from which of them each
+    pixel has (layers x pixels): all, where enough pixels have them all. Else
+    those that most pixels have together, four at least: a layer without any
+    value, or two that never show the same pixel, do not switch the check off."""
+    everyone = list(range(len(has)))
+    if len(has) < 4 or np.count_nonzero(has.all(axis=0)) >= FEWEST:
+        return everyone
+    codes, counts = np.unique((has.astype(np.int64) << np.arange(len(has))[:, None]).sum(axis=0), return_counts=True)
+    found = [([k for k in everyone if code >> k & 1], count) for code, count in zip(codes.tolist(), counts.tolist())]
+    found = [(count, len(layers), layers) for layers, count in found if len(layers) >= 4 and _solvable(ways[layers])]
+    return max(found, key=lambda one: one[:2])[2] if found else everyone
+
+
 def compared(directions: Sequence[float], x: np.ndarray, noise: np.ndarray) -> tuple[list[float], float, int | None]:
     """Each layer against the others: (contrasts, the misfit of all in times of
     the noise, the layer that does not fit). Contrast 1: the layer is as the
@@ -395,7 +407,7 @@ def compared(directions: Sequence[float], x: np.ndarray, noise: np.ndarray) -> t
     is told by the misfit without it, or, of four, once its contrast is put
     right. The others are then compared without it. NaN: cannot be told."""
     ways, everyone = light_ways(directions), list(range(len(x)))
-    if len(x) < 4 or x.shape[1] < 50 or not np.isfinite(noise).all():
+    if len(x) < 4 or x.shape[1] < FEWEST or not np.isfinite(noise).all():
         return [np.nan] * len(x), np.nan, None
     x, small = _telling(ways, x, noise)
     whole = _left(ways, x, noise) / small
@@ -481,14 +493,14 @@ def _degrees(value: float, digits: int = 0) -> str:
 
 def about_the_directions(directions: Sequence[float]) -> Answer:
     around, gaps = _gaps(directions)
-    different, k = _different(directions), int(np.argmax(gaps))
+    k = int(np.argmax(gaps))
     in_plane, out = times_noisier(directions)
     if max(in_plane, out) <= NOISIER:
-        return Answer(QUESTIONS[0], GOOD, f"{different} directions", (f"the largest gap is {_degrees(gaps[k])}",))
+        return Answer(QUESTIONS[0], GOOD, f"{around.size} directions", (f"the largest gap is {_degrees(gaps[k])}",))
     first = around[(k + 1) % around.size]
     worse = f"out of the plane {out:.0f}" if out >= in_plane else f"in the plane {in_plane:.0f}"
     return Answer(
-        QUESTIONS[0], ORANGE, f"{_degrees(first)} to {_degrees(first + 360.0 - gaps[k])} only",
+        QUESTIONS[0], ORANGE, f"{_degrees(first)} to {_degrees((first + 360.0 - gaps[k]) % 360.0)} only",
         (f"{worse} × noisier than all round the circle",),
     )
 
@@ -547,6 +559,14 @@ def _kept(error: np.ndarray, vague: np.ndarray, worst: float) -> np.ndarray:
     return (known > 0) & (near >= 4)
 
 
+def _with_more_than_three(data: np.ndarray, used: list[int]) -> int:
+    """How many pixels have a value in more than three of the layers ``used``: those have a misfit."""
+    count = np.zeros(data.shape[1:], np.uint8)
+    for i in used:
+        count += np.isfinite(data[i])
+    return int(np.count_nonzero(count > 3))
+
+
 def magnetization_map(
     xmcd: ImageStack, settings: Settings, noise: Sequence[np.ndarray] | None = None,
 ) -> MagnetizationMap:
@@ -561,8 +581,17 @@ def magnetization_map(
     if silent.any() and not silent.all():
         tiles[silent] = np.median(tiles[~silent], axis=0)
     step = max(1, int(np.ceil(np.sqrt(data[0].size / 150_000))))
-    some = np.stack([data[i][::step, ::step] for i in used]).astype(np.float64)
-    some = some[:, np.isfinite(some).all(axis=0)]
+    some = np.stack([data[i][::step, ::step] for i in used]).astype(np.float64).reshape(len(used), -1)
+    has = np.isfinite(some)
+    # A layer without any value is as if it were not there: it is no direction, and nothing is compared with it.
+    empty = [i for i, one in zip(used, has) if not one.any() and not np.isfinite(data[i]).any()]
+    told = [settings.directions[i] for i in used if i not in empty]
+    if not _solvable(light_ways(told)):
+        names = ", ".join(str(i + 1) for i in empty)
+        which = f"Layer {names} holds" if len(empty) == 1 else f"Layers {names} hold"
+        raise Refused(f"{which} no values. {THREE_AT_LEAST}")
+    shared = _shared(has, ways)
+    some = some[shared][:, has[shared].all(axis=0)]
     # (Without any noise, as calculated images are, the misfit is counted in rounding errors.)
     least = 1e-6 * max(float(np.sqrt(np.mean(some**2))) if some.size else 0.0, 1e-30)
     tiles = np.maximum(tiles, least)
@@ -581,7 +610,16 @@ def magnetization_map(
         angle = np.where(kept, (way + 180.0) % 360.0 - 180.0, np.nan).astype(np.float32)
     in_plane, out = (np.sqrt(square) / flat).astype(np.float32), (-sign / up * c).astype(np.float32)
 
-    contrasts, whole, odd = compared(directions, some, typical)
+    contrasts, odd = [np.nan] * len(used), None
+    found, whole, worst = compared([directions[k] for k in shared], some, typical[shared])
+    for k, one in zip(shared, found):
+        contrasts[k] = one
+    if worst is not None:
+        odd = shared[worst]
+    # Too few pixels share four layers: by the misfit map, where it comes from enough pixels. (That of a
+    # single pixel is over 1.5 times the noise in one stack of eight, with nothing wrong.)
+    if np.isnan(whole) and np.isfinite(misfit).any() and _with_more_than_three(data, used) >= FEWEST_FITTED:
+        whole = float(np.nanmedian(misfit))
     fitted = max(np.count_nonzero(np.isfinite(a)), 1)
     left_out = 1.0 - np.count_nonzero(kept) / fitted
     with np.errstate(invalid="ignore"):
@@ -592,7 +630,7 @@ def magnetization_map(
     noise_out = float(np.sqrt(np.median(own[2][kept])) / up) if kept.any() else np.nan
     known = float(np.median(error[kept])) if kept.any() else np.nan
     answers = (
-        about_the_directions(directions), fit, about_the_direction(known, left_out, settings.worst, noise_out, fit),
+        about_the_directions(told), fit, about_the_direction(known, left_out, settings.worst, noise_out, fit),
     )
     return MagnetizationMap(
         settings, used, angle, in_plane, out, error.astype(np.float32), misfit if len(used) > 3 else None, contrast,

@@ -142,6 +142,23 @@ class FitTests(unittest.TestCase):
         np.testing.assert_allclose(result.in_plane, without.in_plane, atol=1e-6)
         self.assertGreater(np.isfinite(result.angle).mean(), 0.99)
 
+    def test_a_series_in_small_steps_is_many_directions(self) -> None:
+        # (It was refused as "not three different directions".)
+        for directions in (np.arange(37) * 5.0, np.arange(60) * 5.0, np.arange(46) * 4.0 - 90.0):
+            with self.subTest(step=directions[1] - directions[0], layers=len(directions)):
+                images = xmcd_images(directions, film(quarters()))
+                result = solved(images, directions)
+                self.assertLess(np.nanmedian(np.abs(apart(result.angle, quarters()))), 1.5)
+                self.assertGreater(np.isfinite(result.angle).mean(), 0.95)
+                phi, g = np.radians(directions), np.radians(16.0)
+                flat, up = np.cos(g), np.full(phi.size, -np.sin(g))
+                design = np.column_stack([flat * np.cos(phi), flat * np.sin(phi), up])
+                mx, my, _mz = np.linalg.lstsq(design, images.reshape(phi.size, -1).astype(float), rcond=None)[0]
+                np.testing.assert_allclose(result.in_plane.ravel(), np.hypot(mx, my), atol=1e-6)
+        # Every layer that is used counts as a direction: the user answers for them.
+        self.assertEqual(mm.about_the_directions(np.arange(72) * 5.0).value, "72 directions")
+        self.assertEqual(mm.about_the_directions((0.0, 0.0, 120.0, 121.0, 240.0)).value, "5 directions")
+
     def test_a_constant_on_all_layers_looks_like_magnetization_out_of_the_plane(self) -> None:
         images = xmcd_images(FIVE, film(quarters()), noise=0.001)
         plain, moved = solved(images), solved(images + 0.01)
@@ -188,6 +205,75 @@ class AnswerTests(unittest.TestCase):
         self.assertIsNone(result.misfit)
         self.assertTrue(np.isnan(result.contrast).all())
 
+    def test_a_layer_without_values_does_not_switch_the_check_off(self) -> None:
+        # (No pixel had all layers then: "no check | three layers always fit", and nothing was orange.)
+        told, m = np.arange(6) * 60.0, film(quarters())
+        went = told.copy()
+        went[1] = 85.0  # the light of layer 2 went another way than is told
+        images = xmcd_images(went, m, noise=0.002)
+        wanted = solved(images, told, used=(True,) * 5 + (False,))
+        self.assertEqual((wanted.odd, self.states(wanted)), (1, ["good", "orange", "orange"]))
+        images[5] = np.nan
+        result = solved(images, told)
+        self.assertEqual([str(answer) for answer in result.answers], [str(answer) for answer in wanted.answers])
+        self.assertEqual((result.odd, result.good, result.answers[0].value), (1, False, "5 directions"))
+        np.testing.assert_allclose(result.contrast[:5], wanted.contrast[:5], atol=1e-6)
+        self.assertTrue(np.isnan(result.contrast[5]))
+        # Two layers that never show the same pixel: five layers in each, and they are compared.
+        images = xmcd_images(went, m, noise=0.002)
+        images[4, :, :48], images[5, :, 48:] = np.nan, np.nan
+        result = solved(images, told)
+        self.assertEqual((result.odd, self.states(result)[1:]), (1, ["orange", "orange"]))
+        self.assertIn("layer 2", result.answers[1].value)
+        # Nothing wrong, and a layer without values: nothing is said.
+        images = xmcd_images(told, m, noise=0.002)
+        images[5] = np.nan
+        result = solved(images, told)
+        self.assertEqual((self.states(result), result.answers[0].value), (["good"] * 3, "5 directions"))
+        np.testing.assert_allclose(result.contrast[:5], 1.0, atol=0.02)
+        # Three layers that are left are checked by nothing, as three are.
+        four, some = told[[0, 2, 4, 5]], images[[0, 2, 4, 5]]
+        result = solved(some, four)
+        self.assertEqual((self.states(result), result.answers[0].value), (["good", "black", "black"], "3 directions"))
+        # And those that are left must do: of 0°, 120° and 300° (empty) a third of the circle is left.
+        result = solved(images[[0, 1, 2, 5]], told[[0, 1, 2, 5]])
+        self.assertEqual((result.answers[0].state, result.answers[0].value), ("orange", "0° to 120° only"))
+        # Two that are left make no map.
+        some[2] = np.nan
+        with self.assertRaisesRegex(mm.Refused, "^Layers 3, 4 hold no values. Three different directions"):
+            solved(some, four)
+        with self.assertRaisesRegex(mm.Refused, "^Layer 3 holds no values. Three different directions"):
+            solved(some[:3], four[:3])
+
+    def test_few_pixels_with_four_layers_are_judged_by_their_misfit(self) -> None:
+        # (They were "no check | three layers always fit", too.)
+        directions = (0.0, 120.0, 240.0, 60.0, 180.0)
+        for factor, state in ((1.0, "good"), (-1.0, "orange")):
+            images = xmcd_images(directions, film(quarters()), noise=0.002)
+            images[3:] *= factor
+            for layer, place in ((3, np.s_[10:16, 10:16]), (4, np.s_[70:76, 70:76])):  # 36 pixels: too few to compare
+                kept = images[layer][place].copy()
+                images[layer] = np.nan
+                images[layer][place] = kept
+            result = solved(images, directions)
+            self.assertEqual(result.answers[1].state, state)
+            self.assertIn("× the noise", result.answers[1].value)
+            self.assertTrue(np.isnan(result.contrast).all())
+
+    def test_the_misfit_of_a_handful_of_pixels_is_not_told(self) -> None:
+        # (Of one pixel with a fourth layer it was "1.9 × the noise", orange, in one right stack of eight.)
+        directions = (0.0, 120.0, 240.0, 60.0)
+        for seed in range(8):
+            for side, state in ((1, "black"), (3, "black"), (4, "good")):  # 16 pixels are enough
+                images = xmcd_images(directions, film(quarters()), noise=0.002, seed=seed)
+                kept = images[3, 40:40 + side, 40:40 + side].copy()
+                images[3] = np.nan
+                images[3, 40:40 + side, 40:40 + side] = kept
+                result = solved(images, directions)
+                self.assertEqual(result.answers[1].state, state, (seed, side, str(result.answers[1])))
+                self.assertEqual(result.answers[0].value, "4 directions")
+                self.assertEqual(np.isfinite(result.misfit).any(), True)  # (the map shows it all the same)
+
     def test_directions_that_cover_the_circle_badly(self) -> None:
         directions = (0.0, 20.0, 40.0, 60.0, 80.0)
         result = solved(xmcd_images(directions, film(quarters())), directions)
@@ -196,7 +282,7 @@ class AnswerTests(unittest.TestCase):
         self.assertIn("noisier than all round the circle", str(result.answers[0]))
         directions = (350.0, 20.0, 60.0)
         result = solved(xmcd_images(directions, film(0.0)), directions)
-        self.assertEqual(result.answers[0].value, "350° to 420° only")
+        self.assertEqual(result.answers[0].value, "350° to 60° only")
 
     def test_a_layer_with_the_helicities_exchanged_is_named(self) -> None:
         for directions in (FIVE, (0.0, 60.0, 130.0, 260.0)):
