@@ -77,6 +77,22 @@ def _export_metadata(
     }
 
 
+def joined_layers_text(path: str | Path, layers: int) -> str:
+    """What to say of a written GIF or WebP file with fewer frames than the
+    ``layers`` exported: such a file holds layers in a row that look alike as
+    one frame, shown for longer. "" for any other."""
+    if Path(path).suffix.casefold() not in {".gif", ".webp"} or layers < 2:
+        return ""
+    with Image.open(path) as picture:
+        frames = int(getattr(picture, "n_frames", 1))
+    if frames >= layers:
+        return ""
+    return (
+        "layers in a row that look alike are one frame: "
+        f"{frames} frame{'' if frames == 1 else 's'} for {layers} layers"
+    )
+
+
 def export_image_item(
     item: ExperimentItem,
     path: str | Path,

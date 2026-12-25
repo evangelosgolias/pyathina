@@ -22,6 +22,9 @@ What is read:
   ``Energy [eV]``) or after a slash (``BE/eV``, known units only) are
   the axis's units. Without names: x and y (y1, y2… for several).
 
+athina's own text export is read as it was written, without these rules
+(``own_export``).
+
 Nothing is guessed beyond the file: units no line gives stay empty, and the
 values are as written, in the file's order.
 """
@@ -29,6 +32,7 @@ values are as written, in the file's order.
 from __future__ import annotations
 
 import csv
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -85,6 +89,9 @@ class TextSpectra:
     # Of a number like 1.600 that the file's other numbers decided: how it
     # was read.
     said: str = ""
+    # The lines (from 1) with numbers that are in no run: a cell in them is
+    # no number, or missing, or such a line cut them off.
+    left_out: list[int] = field(default_factory=list)
 
 
 def _is_comment(line: str) -> bool:
@@ -296,6 +303,7 @@ def _row(cells: list[str], decimal_comma: bool) -> list[float] | None:
 class _Block:
     start: int  # index of its first line
     rows: list[list[float]]
+    lines: list[int]  # the index of each row's line
 
     @property
     def columns(self) -> int:
@@ -318,10 +326,66 @@ def _blocks(lines: list[str], rows: list[list[str]], decimal_comma: bool) -> lis
             continue
         if current is not None and len(row) == current.columns:
             current.rows.append(row)
+            current.lines.append(number)
             continue
-        current = _Block(number, [row])
+        current = _Block(number, [row], [number])
         blocks.append(current)
     return [block for block in blocks if len(block.rows) >= 2]
+
+
+# A number, or two that touch (701.0-10.5, columns of a fixed width). (Its
+# first digit is found in one way only: with [\d.,]* before it, a cell of
+# 40 000 digits and commas that ends in a word took 20 s.)
+_NUMERIC = re.compile(r"[+-]?[.,]*\d[\d.,]*(?:[eEdD][+-]?\d+)?(?:[+-][\d.,eEdD+-]*)?")
+# What programs write where there is no number: #DIV/0!, ****, --, n/a.
+_NO_VALUE = re.compile(r"[#*?-].*|n/?a|null|none", re.IGNORECASE)
+
+
+# A date or a range (2026-01-05, 0-10). In every column they are names: of
+# numbers that touch, a line would have fewer cells than the table.
+_JOINED = re.compile(r"\d[+-]\d")
+
+
+def _is_numeric(cell: str) -> bool:
+    return bool(_NUMERIC.fullmatch(cell)) or _number(cell, False) is not None
+
+
+def _left_out(lines: list[str], cells: list[list[str]], block: _Block, blocks: list[_Block]) -> tuple[list[int], int]:
+    """The lines with numbers that are in no run (a cell is no number, or one
+    is missing) or alone, cut off by such a line; and the first line of the
+    table that ``block`` is a part of, to find the names above it."""
+    runs = {number for one in blocks for number in one.lines}
+    alike = {number for one in blocks if one.columns == block.columns for number in one.lines}
+    left: list[int] = []
+    begun = False  # the first whole line of the table has been
+    for number, (line, row) in enumerate(zip(lines, cells)):
+        if number in runs:
+            begun = begun or number in alike
+            continue
+        filled = [cell for cell in map(_unquoted, row) if cell]
+        if not filled or _is_comment(line):
+            continue
+        if len(row) == block.columns and all(map(_JOINED.search, filled)):
+            continue
+        numbers = [_is_numeric(cell) for cell in filled]
+        of_table = any(numbers) and all(
+            numeric or _NO_VALUE.fullmatch(cell) for cell, numeric in zip(filled, numbers)
+        )
+        whole = of_table and len(row) == block.columns
+        # Above the table a title may begin with a number: 700 eV.
+        if (numbers[0] or whole) if begun else (numbers[0] and whole):
+            left.append(number)
+            begun = begun or all(numbers)
+        if of_table and len(row) <= block.columns:
+            alike.add(number)
+    alike &= runs | set(left)
+    top = block.start
+    for number in range(block.start - 1, -1, -1):
+        if number in alike:
+            top = number
+        elif any(cells[number]):
+            break
+    return left, top
 
 
 def _split_name(text: str) -> tuple[str, str]:
@@ -424,11 +488,104 @@ def read_lines(path: Path) -> list[str]:
     return _read_text(path).splitlines()
 
 
+# The first line of athina's own export (text_export writes it).
+_OWN_EXPORT = "# pyathina_text_export:"
+
+
+def own_export(path: str | Path) -> TextSpectra | None:
+    """The spectra of a file that text_export wrote, as they were written: the
+    numbers have decimal points and no thousands apart, and the header says
+    what of "name (units)" are units. None for any other file, and for one that
+    was changed since (a spreadsheet's decimal commas)."""
+    return _own_export(_read_text(Path(path)))
+
+
+def _own_export(text: str) -> TextSpectra | None:
+    if not text.startswith(_OWN_EXPORT):
+        return None
+    # (Not splitlines: a name or a note can hold signs that part lines there.)
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
+    head: dict[str, object] = {}
+    start = 0
+    while start < len(lines) and lines[start].startswith("# "):
+        key, _colon, value = lines[start][2:].partition(": ")
+        if "\t" in key:
+            break  # (the names: "# shots" and "Fe: 5")
+        try:
+            head[key] = json.loads(value)
+        except ValueError:
+            break  # (no line of the header: an axis "# shots" begins the names)
+        start += 1
+    axis, metadata = head.get("axis_attrs"), head.get("metadata")
+    if start == len(lines) or not isinstance(axis, dict) or not isinstance(metadata, dict):
+        return None
+    count = 3 if head.get("values") == "complex" else 2
+    x_name = str(axis.get("long_name", head.get("dimension", "x")))
+    x_units, units = (str(attrs.get("units", "")).strip() for attrs in (axis, metadata))
+    names = _own_names(lines[start], count, (x_name, x_units), units)
+    if names is None:
+        return None
+    first = start + 1
+    if names[0] != (x_name, x_units) and all(map(_is_numeric, lines[start].split("\t"))):
+        # The line of names was taken out (for a program that reads none):
+        # this is the first point, and was taken for the names.
+        first = start
+        labels = ["y"] if count == 2 else [f"y{index}" for index in range(1, count)]
+        names = [(x_name, x_units), *((label, units) for label in labels)]
+    rows = []
+    for number in range(first, len(lines)):
+        if not lines[number].strip():
+            continue
+        try:
+            row = [float(cell) for cell in lines[number].split("\t")]
+        except ValueError:
+            row = []
+        if len(row) == count:
+            rows.append(row)
+        elif number < len(lines) - 1:
+            return None
+        # (else the file was cut off within its last line: last_line_open)
+    if len(rows) < 2:
+        return None
+    table = np.asarray(rows, dtype=np.float64)
+    table = table[np.isfinite(table[:, 0])]  # rows without an x are no points
+    if len(table) < 2:
+        return None
+    return TextSpectra(
+        x=table[:, 0],
+        x_name=names[0][0],
+        x_units=names[0][1],
+        columns=[(name, unit, table[:, index]) for index, (name, unit) in enumerate(names[1:], 1)],
+        header=lines[:first][-40:],
+        separator=_SEPARATOR_NAMES["\t"],
+        last_line_open=bool(lines[-1].strip()),
+    )
+
+
+def _own_names(line: str, count: int, x: tuple[str, str], units: str) -> list[tuple[str, str]] | None:
+    """The (name, units) of the columns of an export, from the line above its
+    numbers and the units that its header gives. None: not as many names."""
+    ending = f" ({units})" if units else ""
+    label = f"{x[0]} ({x[1]})" if x[1] else x[0]
+    if line.startswith(f"{label}\t"):
+        cells = line[len(label) + 1 :].split("\t")
+        each, more = divmod(len(cells), count - 1)  # (a name may hold a tab)
+        if each and not more:  # (each is 0 where a column of two was taken out)
+            labels = ["\t".join(cells[at : at + each]) for at in range(0, len(cells), each)]
+            if all(one.endswith(ending) for one in labels):
+                return [x, *((one.removesuffix(ending), units) for one in labels)]
+    cells = line.split("\t")  # names changed by hand
+    return [_split_name(cell) for cell in cells] if len(cells) == count else None
+
+
 def read_text_spectra(path: str | Path) -> TextSpectra:
     """The spectra of a text file (see the module). ValueError when it holds
     no two rows of numbers."""
     path = Path(path)
     text = _read_text(path)
+    own = _own_export(text)
+    if own is not None:
+        return own
     lines = text.splitlines()
     found = find_columns(lines)
     if found is None:
@@ -446,8 +603,10 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
     header = [line.rstrip() for line in lines[: block.start] if line.strip()]
     count = end - first
     names = None
-    if header:
-        names = _column_names(header[-1], separator, table.shape[1], first, end)
+    left_out, top = _left_out(lines, _cells_read, block, blocks)
+    above = [line.rstrip() for line in lines[:top] if line.strip()]
+    if above:
+        names = _column_names(above[-1], separator, table.shape[1], first, end)
     table = table[:, first:end]
     if count == 1:
         x = np.arange(len(table), dtype=np.float64)
@@ -471,11 +630,13 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         ]
         x_is_index = False
     # Rows without an x are no points of a spectrum.
-    last = next(line for line in reversed(lines) if line.strip())
-    first = _fields(plain_signs(last), separator)[0]
+    last = next(number for number in reversed(range(len(lines))) if lines[number].strip())
+    first = _fields(plain_signs(lines[last]), separator)[0]
     last_line_open = not text.endswith(("\n", "\r")) and (
         _number(first, decimal_comma) is not None or bool(number_forms(_unquoted(first)))
     )
+    if last_line_open and last in left_out:
+        left_out.remove(last)  # (that it is cut off is said already)
     keep = np.isfinite(x)
     if not keep.all():
         x = x[keep]
@@ -494,6 +655,7 @@ def read_text_spectra(path: str | Path) -> TextSpectra:
         x_is_index=x_is_index,
         last_line_open=last_line_open,
         said=said,
+        left_out=[number + 1 for number in left_out],
     )
 
 
@@ -540,6 +702,9 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
             "units": units,
         }
         notes = [spectra.said] if spectra.said else []
+        if spectra.left_out:
+            which = ", ".join(map(str, spectra.left_out[:3])) + ("…" if len(spectra.left_out) > 3 else "")
+            notes.append(f"{len(spectra.left_out)} line(s) with numbers left out (line {which})")
         if spectra.last_line_open:
             notes.append("the last line has no end, it may be cut off")
         if notes:

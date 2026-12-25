@@ -1585,6 +1585,68 @@ class ImportWindowTests(MainWindowTestCase):
             self.assertEqual(imported.stack.axis_units("y"), "um")
             self.assertEqual(imported.stack.source_path, str(path.resolve()))
 
+    def test_a_wave_with_a_slash_in_its_name_is_not_taken_for_another(self) -> None:
+        # The wave "I/I0" in root and the wave "I0" in the folder "I" have one
+        # path: the first of them came in, whichever was dragged.
+        from tests.test_igor_io import (
+            _PXP_FOLDER_END,
+            _PXP_FOLDER_START,
+            _PXP_WAVE,
+            _test_ibw_bytes,
+            _write_test_pxp,
+        )
+
+        def wave(value: float, name: str) -> tuple[int, bytes]:
+            return _PXP_WAVE, _test_ibw_bytes(np.full((4, 5), value, np.float32), name=name)
+
+        def rows(item) -> list:
+            return [row for i in range(item.childCount()) for row in (item.child(i), *rows(item.child(i)))]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "igor.pxp"
+            _write_test_pxp(path, [
+                wave(1.0, "I/I0"),
+                (_PXP_FOLDER_START, b"I"), wave(2.0, "I0"),
+                (_PXP_FOLDER_START, b"a"), (_PXP_FOLDER_START, b"b"), wave(3.0, "Fe"),
+                (_PXP_FOLDER_END, b""), (_PXP_FOLDER_END, b""),
+                (_PXP_FOLDER_START, b"a/b"), wave(4.0, "Fe"), (_PXP_FOLDER_END, b""),
+                (_PXP_FOLDER_END, b""),
+            ])
+            self.window.browse_experiment_paths([str(path)])
+            tree = self.window.experiment_browser_windows[0].tree
+            for name, parent, value in (
+                ("I/I0", "root", 1.0), ("I0", "I", 2.0), ("b", "a", 3.0), ("a/b", "I", 4.0),
+            ):
+                with self.subTest(name=name):
+                    [row] = [
+                        row for row in rows(tree.topLevelItem(0))
+                        if row.text(0) == name and (parent == "root" or row.parent().text(0) == parent)
+                    ]
+                    before = {item.item_id for item in self.window.experiment.items()}
+                    self.window.import_experiment_nodes(
+                        {"source_path": str(path), "nodes": [row.data(0, Qt.ItemDataRole.UserRole)]},
+                        self.window.experiment.root_folder_id,
+                    )
+                    [new] = [item for item in self.window.experiment.items() if item.item_id not in before]
+                    self.assertEqual(float(new.stack.data.flat[0]), value)
+
+    def test_a_dragged_4d_dataset_keeps_its_chunk_and_all_chunks(self) -> None:
+        # It came in with chunk 0 and the tools on that chunk alone.
+        source = Experiment()
+        chunks = [ImageStack(np.full((3, 4, 5), value, np.float32)) for value in (1.0, 2.0)]
+        item = source.add_stack(ImageStack.from_chunks(chunks), name="four")
+        item.chunk_index, item.all_chunks = 1, True
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "four.athina.h5"
+            save_experiment_hdf5(source, path)
+            self.window.import_experiment_nodes(
+                {"source_path": str(path), "nodes": [{"type": "dataset", "id": item.item_id}]},
+                self.window.experiment.root_folder_id,
+            )
+        [new] = self.window.experiment.items()
+        self.assertEqual((new.current_chunk, new.all_chunks), (1, True))
+        self.assertEqual(float(new.stack.data.flat[0]), 2.0)
+
     def test_browse_hdf5_file_and_import_selected_dataset(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "generic.h5"

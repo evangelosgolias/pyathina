@@ -19,6 +19,7 @@ from pyathina.figure_export import write_whole
 from pyathina.image_export import export_image_item
 from pyathina.io import load_stack_auto, load_stack_from_tiff
 from pyathina.models import ImageStack
+from pyathina.stxm_fit import read_reference_file
 from pyathina.text_export import export_profile_item_txt
 from pyathina.text_spectra import load_text_spectra
 from pyathina.tiff_export import export_image_item_tiff
@@ -370,6 +371,147 @@ class TextExportTests(unittest.TestCase):
             [("cw.real", "cts"), ("cw.imag", "cts")],
         )
         np.testing.assert_array_equal(imag.values, [2.0, -4.0, 5.0])
+
+    def test_an_export_is_read_as_it_was_written(self) -> None:
+        # The rules for other programs' files made 1125 of 1.125 beside 978,
+        # took the 2 of "Fe (2)" for units, and dropped a column of NaN.
+        x = np.linspace(700.0, 710.0, 6)
+        ramp = np.linspace(0.0, 1.0, 6)
+        thousands = np.array([978.0, 1.125, 985.0, 2.375, 990.0, 3.625])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Fe_out.txt"
+            for values, name, units, axis in (
+                (thousands, "Fe_L3", "", {"long_name": "Energy", "units": "eV"}),
+                (np.full(6, np.nan), "Fe_L3", "counts", {"long_name": "Energy", "units": "eV"}),
+                (np.array([np.nan, np.inf, -np.inf, -0.0, 1e-300, 0.1]), "Fe", "", {"units": "eV"}),
+                (ramp, "Fe (2)", "", {"long_name": "Energy (2)"}),
+                (ramp, "Fe (2)", "counts (a.u.)", {"long_name": "Energy", "units": "eV (kin.)"}),
+                (ramp, "700", "", {"long_name": "Energy", "units": "eV"}),
+                (ramp, "I/eV", "", {"long_name": "E/eV"}),
+                (ramp, "Größe Fe\tCo", "µA", {"long_name": "Ένταση", "units": "°"}),
+                (thousands + 1j * ramp, "Fe (2)", "a.u.", {"long_name": "Energy", "units": "eV"}),
+            ):
+                coordinate = xr.DataArray(x, dims=("energy",), attrs=axis)
+                profile = xr.DataArray(
+                    values, dims=("energy",), coords={"energy": coordinate},
+                    attrs={"units": units, "comment": "Fe 700\t1"}, name=name,
+                )
+                export_profile_item_txt(Experiment().add_profile(profile, name="Co", kind="z profile"), path)
+                for windows in (False, True):  # (line ends a mail program changed)
+                    if windows:
+                        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+                    with self.subTest(name=name, units=units, windows=windows):
+                        spectra = load_text_spectra(path)
+                        parts = [(name, values)]
+                        if np.iscomplexobj(values):
+                            parts = [(f"{name}.real", values.real), (f"{name}.imag", values.imag)]
+                        self.assertEqual(
+                            [(one.attrs["long_name"], one.attrs["units"]) for one in spectra],
+                            [(part, units) for part, _values in parts],
+                        )
+                        for one, (_part, expected) in zip(spectra, parts):
+                            np.testing.assert_array_equal(one.values, expected)
+                            np.testing.assert_array_equal(one["x"].values, x)
+                            self.assertEqual(
+                                one["x"].attrs,
+                                {"long_name": axis.get("long_name", "energy"), "units": axis.get("units", "")},
+                            )
+                            self.assertNotIn("import_note", one.attrs)
+
+    def test_an_export_as_a_reference_spectrum(self) -> None:
+        values = np.array([978.0, 1.125, 985.0, 2.375, 990.0, 3.625])
+        profile = xr.DataArray(values, dims=("x",), coords={"x": np.arange(700.0, 706.0)}, name="Fe")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Fe.txt"
+            export_profile_item_txt(Experiment().add_profile(profile, name="Fe", kind="z profile"), path)
+            energies, read = read_reference_file(path)
+        np.testing.assert_array_equal(energies, np.arange(700.0, 706.0))
+        np.testing.assert_array_equal(read, values)
+
+    def test_an_export_that_was_cut_or_changed(self) -> None:
+        profile = xr.DataArray(
+            [1.5, 2.5, 4.25], dims=("x",), coords={"x": [700.0, 701.0, 702.0]}, name="Fe",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Fe.txt"
+            export_profile_item_txt(Experiment().add_profile(profile, name="Fe", kind="z profile"), path)
+            text = path.read_text(encoding="utf-8")
+            for changed, expected, note in (
+                (text[:-2], [1.5, 2.5, 4.2], "it may be cut off"),
+                (text[: text.rindex("\t")], [1.5, 2.5], "it may be cut off"),
+                (text.replace("1.5", "1,5").replace("2.5", "2,5").replace("4.25", "4,25"), [1.5, 2.5, 4.25], ""),
+                (text + "703\t--\n", [1.5, 2.5, 4.25], "1 line(s) with numbers left out"),
+            ):
+                path.write_text(changed, encoding="utf-8")
+                with self.subTest(changed[-12:]):
+                    (back,) = load_text_spectra(path)
+                    self.assertEqual(back.values.tolist(), expected)
+                    self.assertIn(note, back.attrs.get("import_note", ""))
+            profile.attrs["units"] = "a.u."
+            export_profile_item_txt(Experiment().add_profile(profile, name="Fe", kind="z profile"), path)
+            text = path.read_text(encoding="utf-8")
+            path.write_text(text.replace("\tFe (a.u.)\n", "\tCo (cts)\n"), encoding="utf-8")  # changed by hand
+            (back,) = load_text_spectra(path)
+            self.assertEqual((back.attrs["long_name"], back.attrs["units"]), ("Co", "cts"))
+
+    def test_an_export_without_its_line_of_names_or_a_column(self) -> None:
+        x = [700.0, 701.0, 702.0]
+        profile = xr.DataArray([1.5, 2.5, 4.25], dims=("x",), coords={"x": x}, name="Fe")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Fe.txt"
+            export_profile_item_txt(Experiment().add_profile(profile, name="Fe", kind="z profile"), path)
+            # The names taken out, for a program that reads none: the first
+            # point was taken for the names, and was gone.
+            path.write_text(path.read_text(encoding="utf-8").replace("x\tFe\n", ""), encoding="utf-8")
+            (back,) = load_text_spectra(path)
+            self.assertEqual((back["x"].values.tolist(), back.values.tolist()), (x, [1.5, 2.5, 4.25]))
+            np.testing.assert_array_equal(read_reference_file(path), [x, [1.5, 2.5, 4.25]])
+            # The header says still how the rest is read: 1.125 beside 978 is
+            # not 1125, and the axis is not called "metadata:".
+            energy = xr.DataArray(x, dims=("x",), attrs={"long_name": "Energy", "units": "eV"})
+            for values, columns in (
+                ([978.0, 1.125, 985.0], [[978.0, 1.125, 985.0]]),
+                ([978 + 1j, 1.125 + 2j, 985 + 3j], [[978.0, 1.125, 985.0], [1.0, 2.0, 3.0]]),
+            ):
+                curve = xr.DataArray(values, dims=("x",), coords={"x": energy}, attrs={"units": "cts"}, name="Fe")
+                export_profile_item_txt(Experiment().add_profile(curve, name="Fe", kind="z profile"), path)
+                lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+                path.write_text("".join(one for one in lines if not one.startswith("Energy")), encoding="utf-8")
+                back = load_text_spectra(path)
+                self.assertEqual([one.values.tolist() for one in back], columns)
+                self.assertEqual({one.attrs["units"] for one in back}, {"cts"})
+                self.assertEqual(back[0]["x"].attrs, {"long_name": "Energy", "units": "eV"})
+                self.assertEqual(back[0]["x"].values.tolist(), x)
+            # One of the two columns of complex values taken out: the file was
+            # refused, "range() arg 3 must not be zero".
+            export_profile_item_txt(
+                Experiment().add_profile(profile * (1 + 2j), name="Fe", kind="z profile"), path,
+            )
+            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = [line if line.startswith("#") else line.rpartition("\t")[0] for line in lines]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            (back,) = load_text_spectra(path)
+            self.assertEqual((back["x"].values.tolist(), back.values.tolist()), (x, [1.5, 2.5, 4.25]))
+            self.assertEqual(back.attrs["long_name"], "Fe.real")
+            np.testing.assert_array_equal(read_reference_file(path), [x, [1.5, 2.5, 4.25]])
+
+    def test_an_axis_whose_name_begins_as_the_header_does(self) -> None:
+        # "# shots" was taken for a line of the header: the rules for other
+        # programs' files read the export, and the axis came back as "shots".
+        coordinate = xr.DataArray([1.0, 2.0, 3.0], dims=("x",), attrs={"long_name": "# shots", "units": "k"})
+        profile = xr.DataArray(
+            [978.0, 1.125, 985.0], dims=("x",), coords={"x": coordinate}, attrs={"units": "a.u."}, name="Fe (2)",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Fe.txt"
+            export_profile_item_txt(Experiment().add_profile(profile, name="Fe", kind="z profile"), path)
+            (back,) = load_text_spectra(path)
+            plain = profile.rename("Fe: 5").assign_attrs(units="")
+            export_profile_item_txt(Experiment().add_profile(plain, name="Fe", kind="z profile"), path)
+            self.assertEqual(load_text_spectra(path)[0].attrs["long_name"], "Fe: 5")
+        self.assertEqual(back["x"].attrs, {"long_name": "# shots", "units": "k"})
+        self.assertEqual((back.attrs["long_name"], back.attrs["units"]), ("Fe (2)", "a.u."))
+        self.assertEqual(back.values.tolist(), [978.0, 1.125, 985.0])
 
     def test_a_source_file_whose_name_is_no_utf8(self) -> None:
         curve = xr.DataArray(np.arange(3.0), dims=("x",), attrs={"file": "/data/prov_\udce5.txt"})

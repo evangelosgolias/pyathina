@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pyathina import text_spectra
 from pyathina.io import import_remarks
 from pyathina.text_spectra import (
     TEXT_SPECTRUM_KEY,
@@ -265,6 +266,66 @@ class TextSpectraTests(unittest.TestCase):
         spectra = read_text_spectra(self.file("regions.txt", "Region 1\n1 10\n2 20\n3 30\nRegion 2\n10 1\n11 2\n"))
         np.testing.assert_array_equal(spectra.x, [1.0, 2.0, 3.0])
         self.assertEqual(spectra.other_blocks, 1)
+
+    def test_lines_of_numbers_left_out_are_said(self) -> None:
+        # One bad cell ended the run of numbers: its line, a single line cut
+        # off by it and the columns' names were gone without a word.
+        for text, x, columns, said in (
+            ("Energy\tTEY\n700.0\t1.0\n700.1\t#DIV/0!\n700.2\t1.2\n700.3\t1.3\n700.4\t1.4\n",
+             [700.2, 700.3, 700.4], ["Energy", "TEY"], "2 line(s) with numbers left out (line 2, 3)"),
+            ("Energy\tTEY\n700.0\t1.0\n700.1\t1.1\n700.2\t1.2\n700.3\t--\n700.4\t1.4\n",
+             [700.0, 700.1, 700.2], ["Energy", "TEY"], "2 line(s) with numbers left out (line 5, 6)"),
+            ("Energy\tTEY\n700.0\t--\n700.1\t1.1\n700.2\t1.2\n",
+             [700.1, 700.2], ["Energy", "TEY"], "1 line(s) with numbers left out (line 2)"),
+            ("E A B\n700 1 2\n701 1\n702 1 2\n703 1 2\n",
+             [702.0, 703.0], ["E", "A", "B"], "2 line(s) with numbers left out (line 2, 3)"),
+            ("E A\n700.0 -1.5\n701.0-10.5\n702.0 -1.5\n703.0 -1.0\n",
+             [702.0, 703.0], ["E", "A"], "2 line(s) with numbers left out (line 2, 3)"),
+            ("E,A\n700,1\n701,2\n702,x\n703,\n704,x\n705,3\n706,x\n",
+             [700.0, 701.0], ["E", "A"], "5 line(s) with numbers left out (line 4, 5, 6…)"),
+        ):
+            with self.subTest(text):
+                spectra = load_text_spectra(self.file("Fe.txt", text))
+                self.assertEqual(spectra[0]["x"].values.tolist(), x)
+                self.assertEqual(spectra[0].attrs[TEXT_SPECTRUM_KEY]["columns"], columns)
+                self.assertEqual(import_remarks(spectra), f"; Fe.txt: {said}")
+
+    def test_titles_and_counted_runs_are_no_lines_left_out(self) -> None:
+        for text in (
+            "# 5 points\nFe L\n700 eV\n3\nE A\n1 10\n2 20\n\n3 30\n# 4 40\nend of 5\n",
+            "Region 1\n1 10\n2 20\n3 30\nRegion 2\n10 1\n11 2\n",
+            "E;A\n1;2\n;;\n;5\n2;\n3;4\n",
+        ):
+            with self.subTest(text):
+                self.assertEqual(import_remarks(load_text_spectra(self.file("Fe.txt", text))), "")
+        # The numbers under a title of their own get no other's names.
+        spectra = read_text_spectra(self.file("two.txt", "E A\n1 10\n2 20\nSecond region here\n5 1\n6 2\n7 3\n"))
+        self.assertEqual((spectra.x_name, spectra.x.tolist()), ("x", [5.0, 6.0, 7.0]))
+
+    def test_dates_and_ranges_name_the_columns(self) -> None:
+        # They were taken for a line of numbers left out: the names were gone.
+        for text, x, columns in (
+            ("2026-01-05\t2026-01-06\n1\t2\n3\t4\n5\t6\n", [1.0, 3.0, 5.0], ["2026-01-05", "2026-01-06"]),
+            ("0-10 10-20 20-30\n1 2 3\n3 4 5\n", [1.0, 3.0], ["0-10", "10-20", "20-30"]),
+            ("E A\n1 2\n3 4\n0-10 10-20\n5 1\n6 2\n7 3\n", [5.0, 6.0, 7.0], ["0-10", "10-20"]),
+        ):
+            with self.subTest(text):
+                spectra = read_text_spectra(self.file("Fe.txt", text))
+                self.assertEqual([spectra.x_name, *(name for name, _, _ in spectra.columns)], columns)
+                self.assertEqual((spectra.x.tolist(), spectra.left_out), (x, []))
+
+    def test_a_long_cell_of_digits_beside_the_table(self) -> None:
+        # Whether it is a number was asked in a time that grew with the square
+        # of its length (20 s for 40 000 signs): this one would not end.
+        long = "1," * 150_000 + "Fe"
+        spectra = read_text_spectra(self.file("Fe.txt", f"E\tA\n700\t1\n701\t2\n702\t3\n{long}\n-{long}\n"))
+        self.assertEqual((spectra.x.tolist(), spectra.left_out), ([700.0, 701.0, 702.0], []))
+        for cell, numeric in (
+            ("701.0-10.5", True), (".5", True), ("1,5", True), ("1.600,5", True), ("-1e-3", True), ("1D+03", True),
+            ("+.5e3-2,5", True), (",", False), ("..", False), ("-", False), ("e5", False), ("5eV", False), ("", True),
+        ):
+            with self.subTest(cell):
+                self.assertEqual(text_spectra._is_numeric(cell), numeric)
 
     def test_files_without_spectra(self) -> None:
         with self.assertRaisesRegex(ValueError, "holds no spectrum"):

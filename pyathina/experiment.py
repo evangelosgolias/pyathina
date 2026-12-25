@@ -816,9 +816,14 @@ class Experiment:
         return f"{base} {number}"
 
     def folder_path(self, folder_id: str) -> str:
+        return "/".join(self.folder_names(folder_id))
+
+    def folder_names(self, folder_id: str) -> list[str]:
+        """The names of the folders down to this one, root first. (In a path
+        a "/" of a name can not be told from one between two names.)"""
         folder = self.get_folder(folder_id)
         if folder is None:
-            return ""
+            return []
         parts = [folder.name]
         parent_id = folder.parent_id
         while parent_id is not None:
@@ -827,7 +832,7 @@ class Experiment:
                 break
             parts.append(parent.name)
             parent_id = parent.parent_id
-        return "/".join(reversed(parts))
+        return parts[::-1]
 
     def item_path(self, item_id: str) -> str:
         """Return the current Data Browser path of a dataset."""

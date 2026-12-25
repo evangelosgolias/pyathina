@@ -277,6 +277,7 @@ class ExperimentSourceTree(QTreeWidget):
                     "type": "dataset",
                     "id": item.item_id,
                     "path": self.experiment.item_path(item.item_id),
+                    "names": [*self.experiment.folder_names(item.parent_id), item.name],
                 },
             )
             parent_item.addChild(tree_item)
@@ -296,6 +297,7 @@ class ExperimentSourceTree(QTreeWidget):
                 "type": "folder",
                 "id": folder.folder_id,
                 "path": self.experiment.folder_path(folder.folder_id),
+                "names": self.experiment.folder_names(folder.folder_id),
             },
         )
         return tree_item

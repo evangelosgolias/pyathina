@@ -728,6 +728,7 @@ class ExperimentFilesMixin:
                 original = source_item.original_stack.owned_copy()
                 original.name = item.name
                 item.original_stack = original
+                item.chunk_index, item.all_chunks = source_item.chunk_index, source_item.all_chunks
             added_ids.append(item.item_id)
             item_map[source_item.item_id] = item.item_id
 
@@ -796,14 +797,18 @@ class ExperimentFilesMixin:
             return node_type, node_id
         if node_type == "dataset" and experiment.get(node_id) is not None:
             return node_type, node_id
-        path = str(node.get("path", ""))
+        # Igor waves have new ids at each reading. By their names one by one:
+        # a wave "I/I0" and a wave "I0" in a folder "I" have the same path.
+        path, names = str(node.get("path", "")), node.get("names")
         if node_type == "folder":
             for folder in experiment.folders():
-                if experiment.folder_path(folder.folder_id) == path:
+                own = experiment.folder_names(folder.folder_id)
+                if own == names if names else "/".join(own) == path:
                     return node_type, folder.folder_id
         elif node_type == "dataset":
             for item in experiment.items():
-                if experiment.item_path(item.item_id) == path:
+                own = [*experiment.folder_names(item.parent_id), item.name]
+                if own == names if names else "/".join(own) == path:
                     return node_type, item.item_id
         return node_type, ""
 

@@ -63,6 +63,15 @@ _IGOR_REFERENCE_TYPES = (256, 16384)
 _WAVE5_HEADER_BYTES = 384
 # Payload entry for the long name of a version 7 wave (read with the wave).
 _LONG_NAME_KEY = "pyathina_long_name"
+# A wave's texts from before Igor 7 are in the encoding of the computer it was
+# saved on: this byte of a version 5 wave says which (1 Mac, 2 Windows, 0 not
+# said), else the byte order (big-endian: a PowerPC Mac).
+_WAVE5_PLATFORM_AT = 64 + 228
+# Igor 6.3 to 9 write the encodings of a wave's texts into bytes that were
+# kept free (zero) before: 1 UTF-8, 2 Mac OS Roman, 3 Windows. A wave made
+# by Igor 9 on a Mac has 1 in five of them.
+_WAVE5_SAID_ENCODINGS_AT = (64 + 23, 64 + 24, 64 + 25, 64 + 229, 64 + 230, 64 + 231)
+_OLD_ENCODING_KEY = "pyathina_old_encoding"
 
 
 def load_browsable_experiment(path: str | Path) -> Experiment:
@@ -287,14 +296,14 @@ def load_pxp_experiment(path: str | Path, *, skip_packages: bool = False) -> Exp
     skipped: list[dict[str, str]] = []
     created: list[str] = []
     with source.open("rb") as handle:
-        records, cut_off = _packed_records(handle, source)
+        records, cut_off, byte_order = _packed_records(handle, source)
         blocks = _wave6_blocks(handle, records)
         # (folder id, Igor path) from root to the current data folder.
         folders = [(experiment.root_folder_id, "root")]
         for record_type, superseded, offset, size in records:
             if record_type == _PACKED_FOLDER_START_RECORD:
                 handle.seek(offset)
-                name = _text(handle.read(size)).strip() or "Untitled"
+                name = _text(handle.read(size), _byte_order_encoding(byte_order)).strip() or "Untitled"
                 parent_id, parent_path = folders[-1]
                 folder = next(
                     (
@@ -399,10 +408,10 @@ def skipped_waves_summary(experiment: Experiment) -> str:
 def _packed_records(
     handle: BinaryIO,
     source: Path,
-) -> tuple[list[tuple[int, bool, int, int]], bool]:
-    """Type, superseded flag, data offset and data size of each record, and
-    whether the file ends in zeros instead of records: a copy that made room
-    for the whole file and stopped before its end.
+) -> tuple[list[tuple[int, bool, int, int]], bool, str]:
+    """Type, superseded flag, data offset and data size of each record,
+    whether the file ends in zeros instead of records (a copy that made room
+    for the whole file and stopped before its end), and its byte order.
 
     The record headers are little- or big-endian (files from PowerPC Macs);
     the right byte order is the one whose records end exactly at the end of
@@ -442,7 +451,7 @@ def _packed_records(
             records.pop()
             zeros += 1
         if records and offset == file_size:
-            return records, zeros > 0
+            return records, zeros > 0, byte_order
     raise ValueError(
         f"{source.name} is not an Igor packed experiment, or it is damaged."
     )
@@ -937,8 +946,8 @@ def _ibw_metadata(
         "nDim": [int(value) for value in header.get("nDim", [])],
         "axis_scaling": _axis_scaling_metadata(axis_info),
         "data_units": _ibw_data_units(wave),
-        "note": _text(wave.get("note")),
-        "formula": _text(wave.get("formula")),
+        "note": _wave_text(wave, wave.get("note")),
+        "formula": _wave_text(wave, wave.get("formula")),
     }
     if igor_path is not None:
         wave_metadata["file"] = file_path
@@ -986,7 +995,29 @@ def _read_binary_wave(
         payload = _parse_binary_wave(handle.read(end - start))
     elif int(payload.get("version", 0)) == 7:
         payload[_LONG_NAME_KEY] = _long_wave_name_at(handle, start, end)
+    payload["wave"][_OLD_ENCODING_KEY] = _old_encoding(head)
     return payload
+
+
+def _byte_order_encoding(byte_order: str) -> str:
+    return "mac_roman" if byte_order == ">" else "cp1252"
+
+
+def _old_encoding(head: bytes) -> str:
+    """The encoding of the texts that are not UTF-8 in a wave with the first
+    bytes ``head``."""
+    mac = head[0] == 0
+    if _binary_wave_version(head) in (5, 7) and len(head) > max(_WAVE5_SAID_ENCODINGS_AT):
+        platform = head[_WAVE5_PLATFORM_AT]
+        if platform in (1, 2):
+            mac = platform == 1
+        # A Mac with Igor 7 to 9 writes the same byte, also for texts that
+        # came from Windows: such a wave says its encodings itself, and is an
+        # old Mac one only where it says Mac OS Roman.
+        said = {head[at] for at in _WAVE5_SAID_ENCODINGS_AT} - {0}
+        if said and (2 not in said or 3 in said):
+            mac = False
+    return "mac_roman" if mac else "cp1252"
 
 
 def _check_wave_size(head: bytes, size: int) -> None:
@@ -1179,7 +1210,7 @@ def _wave_name(data: bytes, payload: dict[str, Any]) -> str:
         long_name = payload.get(_LONG_NAME_KEY) or _long_wave_name(data)
         if long_name:
             return long_name
-    return _text(payload["wave"]["wave_header"].get("bname"))
+    return _wave_text(payload["wave"], payload["wave"]["wave_header"].get("bname"))
 
 
 def _long_wave_name(data: bytes) -> str:
@@ -1216,12 +1247,12 @@ def _raw_wave_name(handle: BinaryIO, start: int, end: int) -> str:
     if end - start < 124:
         return ""
     handle.seek(start)
-    head = handle.read(124)
+    head = handle.read(min(end - start, _WAVE5_HEADER_BYTES))
     version = _binary_wave_version(head)
     if version == 7:
         return _long_wave_name_at(handle, start, end)
     # WaveHeader5.bname: 28 bytes into the header after the 64-byte BinHeader5.
-    return _text(head[92:124]) if version == 5 else ""
+    return _text(head[92:124], _old_encoding(head)) if version == 5 else ""
 
 
 def _ibw_axis_info(
@@ -1260,10 +1291,11 @@ def _ibw_dimension_units(wave: dict[str, Any]) -> list[str]:
     header = wave["wave_header"]
     if "dimUnits" not in header:
         # Versions 1 to 3: the x units only.
-        return [_text(header.get("xUnits")), "", "", ""]
-    short_units = _string_vector(header.get("dimUnits"), 4)
+        return [_wave_text(wave, header.get("xUnits")), "", "", ""]
+    encoding = wave.get(_OLD_ENCODING_KEY, "cp1252")
+    short_units = _string_vector(header.get("dimUnits"), 4, encoding)
     sizes = [int(value) for value in wave["bin_header"].get("dimEUnitsSize", [])]
-    extended = _split_optional_strings(wave.get("dimension_units"), sizes)
+    extended = _split_optional_strings(wave.get("dimension_units"), sizes, encoding)
     return [
         extended[index] or short_units[index]
         for index in range(4)
@@ -1271,10 +1303,10 @@ def _ibw_dimension_units(wave: dict[str, Any]) -> list[str]:
 
 
 def _ibw_data_units(wave: dict[str, Any]) -> str:
-    extended = _text(wave.get("data_units"))
+    extended = _wave_text(wave, wave.get("data_units"))
     if extended:
         return extended
-    return _text(wave["wave_header"].get("dataUnits"))
+    return _wave_text(wave, wave["wave_header"].get("dataUnits"))
 
 
 def _ibw_dimension_labels(wave: dict[str, Any]) -> list[str]:
@@ -1283,7 +1315,7 @@ def _ibw_dimension_labels(wave: dict[str, Any]) -> list[str]:
     if isinstance(labels, (list, tuple)):
         for axis_labels in labels[:4]:
             if isinstance(axis_labels, (list, tuple)) and axis_labels:
-                result.append(_text(axis_labels[0]))
+                result.append(_wave_text(wave, axis_labels[0]))
             else:
                 result.append("")
     while len(result) < 4:
@@ -1291,13 +1323,13 @@ def _ibw_dimension_labels(wave: dict[str, Any]) -> list[str]:
     return result
 
 
-def _split_optional_strings(value: Any, sizes: list[int]) -> list[str]:
+def _split_optional_strings(value: Any, sizes: list[int], old_encoding: str) -> list[str]:
     data = value if isinstance(value, bytes) else _text(value).encode()
     result: list[str] = []
     start = 0
     for size in sizes[:4]:
         end = start + max(0, int(size))
-        result.append(_text(data[start:end]))
+        result.append(_text(data[start:end], old_encoding))
         start = end
     while len(result) < 4:
         result.append("")
@@ -1710,7 +1742,12 @@ def _plain_value(value: Any) -> Any:
     return value
 
 
-def _text(value: Any) -> str:
+def _wave_text(wave: dict[str, Any], value: Any) -> str:
+    """A text of an unpacked binary wave."""
+    return _text(value, wave.get(_OLD_ENCODING_KEY, "cp1252"))
+
+
+def _text(value: Any, old_encoding: str = "cp1252") -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
@@ -1719,21 +1756,21 @@ def _text(value: Any) -> str:
             return text.decode("utf-8")
         except UnicodeDecodeError:
             # From before Igor 7: the computer's encoding, one byte for "µ".
-            return text.decode("cp1252", errors="replace")
+            return text.decode(old_encoding, errors="replace")
     if isinstance(value, np.ndarray):
         if value.dtype == "S1":
             # One text, byte by byte: "µ" is two of them in UTF-8.
-            return _text(value.tobytes())
+            return _text(value.tobytes(), old_encoding)
         if value.dtype.kind in {"S", "U"}:
             if value.ndim == 0:
-                return _text(value.item())
-            return "".join(_text(item) for item in value.tolist()).split(
+                return _text(value.item(), old_encoding)
+            return "".join(_text(item, old_encoding) for item in value.tolist()).split(
                 "\0", 1
             )[0]
         if value.ndim == 0:
-            return _text(value.item())
+            return _text(value.item(), old_encoding)
     if isinstance(value, (list, tuple)):
-        return "".join(_text(item) for item in value).split("\0", 1)[0]
+        return "".join(_text(item, old_encoding) for item in value).split("\0", 1)[0]
     return str(value).split("\0", 1)[0]
 
 
@@ -1749,7 +1786,7 @@ def _numeric_vector(value: Any, count: int) -> np.ndarray | None:
     return vector[:count]
 
 
-def _string_vector(value: Any, count: int) -> list[str]:
+def _string_vector(value: Any, count: int, old_encoding: str = "cp1252") -> list[str]:
     if value is None:
         return []
     if isinstance(value, np.ndarray) and value.ndim > 1:
@@ -1758,7 +1795,7 @@ def _string_vector(value: Any, count: int) -> list[str]:
         items = list(value)
     else:
         items = [value]
-    result = [_text(item) for item in items[:count]]
+    result = [_text(item, old_encoding) for item in items[:count]]
     while len(result) < count:
         result.append("")
     return result

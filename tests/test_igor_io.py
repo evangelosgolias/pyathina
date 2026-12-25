@@ -402,6 +402,86 @@ class IgorIOTests(unittest.TestCase):
                     metadata = stack.data_array.attrs[IGOR_WAVE_METADATA_KEY]
                     self.assertEqual(metadata["data_units"], "°C")
 
+    def test_texts_from_before_igor_7_on_a_mac(self) -> None:
+        # Mac OS Roman, read as Windows' encoding: "°" came in as "¡", "Å" as
+        # the sign for a lost one.
+        def wave_bytes(wave, encoding: str, byte_order: str = "<", platform: int = 0) -> bytes:
+            raw = bytearray(_test_ibw_bytes(wave, byte_order=byte_order, note="NOTE", name="NAME"))
+            for at, text in ((64 + 148, "°"), (64 + 152, "Å"), (64 + 28, "Ω1")):  # data units, x units, name
+                raw[at : at + 4] = text.encode(encoding, "replace").ljust(4, b"\0")
+            raw[64 + 228] = platform
+            return bytes(raw).replace(b"NOTE", "°±".encode(encoding).ljust(4))
+
+        curve, image = np.arange(4, dtype=np.float32), np.ones((3, 4), np.float32)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fe.ibw"
+            for case, encoding, byte_order, platform in (
+                ("PowerPC Mac", "mac_roman", ">", 0),
+                ("PowerPC Mac, the computer said", "mac_roman", ">", 1),
+                ("Intel Mac", "mac_roman", "<", 1),
+                ("UTF-8 on a Mac", "utf-8", "<", 1),
+                ("Windows", "cp1252", "<", 0),
+                ("Windows, the computer said", "cp1252", "<", 2),
+            ):
+                for wave in (curve, image):
+                    with self.subTest(case, ndim=wave.ndim):
+                        path.write_bytes(wave_bytes(wave, encoding, byte_order, platform))
+                        loaded = igor_io.load_ibw(path)
+                        data = loaded if wave.ndim == 1 else loaded.data_array
+                        self.assertEqual(data.attrs["units"], "°")
+                        self.assertEqual(data.coords["x"].attrs["units"], "Å")
+                        metadata = data.attrs[IGOR_WAVE_METADATA_KEY]
+                        self.assertEqual(metadata["note"].strip(), "°±")
+                        self.assertEqual(metadata["wave_name"], "?1" if encoding == "cp1252" else "Ω1")
+
+            packed = Path(directory) / "fe.pxp"
+            _write_test_pxp(packed, [
+                (_PXP_FOLDER_START, "5 Å".encode("mac_roman")),
+                (_PXP_WAVE, wave_bytes(image, "mac_roman", ">")),
+                (_PXP_FOLDER_END, b""),
+            ], byte_order=">")
+            experiment = igor_io.load_pxp_experiment(packed)
+            [item] = experiment.items()
+            self.assertEqual(experiment.item_path(item.item_id), "root/5 Å/Ω1")
+
+    def test_a_wave_saved_by_igor_7_to_9_on_a_mac_is_not_an_old_mac_one(self) -> None:
+        # Such a Mac writes "Mac" into the wave as an old one did, also where
+        # the texts came from Windows: "°" then came in as "∞", "Å" as "≈".
+        # The wave says the encodings of its texts itself (1 UTF-8, 2 Mac OS
+        # Roman, 3 Windows), in bytes that are zero in an old wave.
+        def wave_bytes(encoding: str, said: int, platform: int) -> bytes:
+            raw = bytearray(_test_ibw_bytes(np.ones((3, 4), np.float32), name="NAME"))
+            for at, text in ((64 + 148, "°"), (64 + 152, "Å")):  # data units, x units
+                raw[at : at + 4] = text.encode(encoding).ljust(4, b"\0")
+            raw[64 + 228] = platform
+            for at in (64 + 23, 64 + 24, 64 + 25, 64 + 230, 64 + 231):
+                raw[at] = said
+            return bytes(raw)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "co.ibw"
+            for case, encoding, said, platform in (
+                ("made by Igor 7 to 9 on a Mac", "cp1252", 1, 1),
+                ("from Windows, saved on a Mac", "cp1252", 3, 1),
+                ("from an old Mac, saved on a Mac", "mac_roman", 2, 1),
+                ("an old Mac", "mac_roman", 0, 1),
+                ("made by Igor 7 to 9 on Windows", "cp1252", 1, 2),
+                ("from an old Mac, saved on Windows: as before", "cp1252", 2, 2),
+                ("UTF-8", "utf-8", 1, 1),
+            ):
+                with self.subTest(case):
+                    path.write_bytes(wave_bytes(encoding, said, platform))
+                    data = igor_io.load_ibw(path).data_array
+                    self.assertEqual(data.attrs["units"], "°")
+                    self.assertEqual(data.coords["x"].attrs["units"], "Å")
+
+        # A wave that Igor saved on a Mac in 2023: the table of cross sections.
+        table = Path(igor_io.__file__).parent / "xps_sources" / "ATH_PhCrossSectionTable.ibw"
+        with table.open("rb") as handle:
+            head = handle.read(384)
+        self.assertEqual(head[64 + 228], 1)
+        self.assertEqual(igor_io._old_encoding(head), "cp1252")
+
     def test_ibw_load_stack_auto_imports_3d_wave(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "volume.ibw"
