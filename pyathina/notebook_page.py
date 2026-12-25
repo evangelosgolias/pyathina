@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from PyQt6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSizeF, Qt, QUrl
+from PyQt6.QtCore import QBuffer, QIODevice, QMarginsF, QPointF, QRectF, QSizeF, Qt, QUrl
 from PyQt6.QtGui import (
     QAbstractTextDocumentLayout,
     QBrush,
@@ -40,6 +40,7 @@ from PyQt6.QtGui import (
     QTextFormat,
     QTextFrameFormat,
     QTextImageFormat,
+    QTextLayout,
     QTextOption,
     QTextTable,
 )
@@ -52,8 +53,12 @@ from pyathina.tiff_export import replaced_when_whole
 
 _FEATURES = QTextDocument.MarkdownFeature.MarkdownDialectGitHub | QTextDocument.MarkdownFeature.MarkdownNoHTML
 _LINE_ENDS = "\ue000"  # stands where a line of the text ends, while Qt reads it
+_ENDS = re.compile(f" ?(?:{_LINE_ENDS} ?)+")  # (more than one: after a line that Qt shows nothing of)
 _NEW_LINE = "\u2028"  # within a paragraph
+# The blank signs after a picture. (Those at the beginning of the next line are meant to be seen.)
+_BLANK_AFTER = re.compile(f"\\s*?{_NEW_LINE}|\\s*")
 _PICTURE = "\ufffc"
+_FILE_MARK = "\ufeff"  # begins a text file of Windows; the editor keeps it, the page has no use for it
 # What a picture's place in the document knows.
 _NAME = QTextFormat.Property.UserProperty + 1
 _WIDTH = QTextFormat.Property.UserProperty + 2  # where there is room
@@ -62,7 +67,8 @@ _ASPECT = QTextFormat.Property.UserProperty + 4  # height by width
 _DOTS = QTextFormat.Property.UserProperty + 5  # its own width
 _CAPTION = QTextFormat.Property.UserProperty + 6
 
-_FENCE = re.compile(r"\s*(`{3,}|~{3,})")
+# (No backtick after those that open: ```x = 1``` is code within a line.)
+_FENCE = re.compile(r"\s*(`{3,}(?![^\n]*`)|~{3,})")
 _HEADING = re.compile(r" {0,3}#{1,6}(\s|$)")
 _RULE = re.compile(r" {0,3}(=+|-+|([-*_][ \t]*){3,})\s*$")
 _TABLE_RULE = re.compile(r"\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
@@ -121,7 +127,8 @@ def _lines(text: str) -> Iterator[tuple[str, bool, bool]]:
 
 
 def _for_qt(text: str) -> str:
-    text = text.replace(_LINE_ENDS, "").replace("\r\n", "\n").replace("\r", "\n")
+    # (Behind the mark of a file, a heading or a list in the first line was none.)
+    text = text.removeprefix(_FILE_MARK).replace(_LINE_ENDS, "").replace("\r\n", "\n").replace("\r", "\n")
     lines = []
     for line, code, goes_on in _lines(text):
         if not code:
@@ -158,6 +165,7 @@ def _plain(text: str) -> str:
 def with_title(title: str, text: str) -> str:
     """The text of a file: with the notebook's title, unless it begins with a
     heading of its own."""
+    text = text.removeprefix(_FILE_MARK)  # (behind it, the heading of the first line was none)
     if re.match(r"\s*# ?\S", text):
         return text
     heading = _SPECIAL.sub(r"\\\1", " ".join(title.split()))
@@ -231,14 +239,26 @@ def fill(document: QTextDocument, text: str, pictures: Mapping[str, bytes], colo
     cursor.endEditBlock()
 
 
+def _places(text: str) -> int:
+    """How many places ``text`` takes in a document: two for an emoji."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def cut_at(text: str, place: int) -> tuple[str, str]:
+    """The text of a block before ``place`` in it, and from there on."""
+    signs = text.encode("utf-16-le", "surrogatepass")
+    before, after = signs[: 2 * place], signs[2 * place :]
+    return before.decode("utf-16-le", "surrogatepass"), after.decode("utf-16-le", "surrogatepass")
+
+
 def _end_lines(document: QTextDocument) -> None:
     for block in _blocks(document):
         text = block.text()
-        for at in reversed([one.start() for one in re.finditer(_LINE_ENDS, text)]):
-            start = at - (text[at - 1 : at] == " ")
-            end = at + 1 + (text[at + 1 : at + 2] == " ")
-            cursor = _selected(document, block.position() + start, end - start)
-            cursor.insertText(_NEW_LINE if text[:start].strip() and text[end:].strip() else "")
+        for marks in reversed(list(_ENDS.finditer(text))):
+            before, after = text[: marks.start()], text[marks.end() :]
+            cursor = _selected(document, block.position() + _places(before), marks.end() - marks.start())
+            shown = before.replace(_LINE_ENDS, "").strip() and after.replace(_LINE_ENDS, "").strip()
+            cursor.insertText(_NEW_LINE if shown else "")
 
 
 def _pictures_in(document: QTextDocument) -> list[list]:
@@ -305,13 +325,18 @@ def changed_line(line: str, caption: str, share: int) -> str:
         return line
     typed, name, title = _PICTURE_LINE.fullmatch(line).groups()
     if caption != now.caption:
-        typed = caption
-        meant = picture_line(f"![{typed}]({name})")
-        if meant is None or meant.caption != caption:  # (signs of Markdown, as in 5*3*2)
-            typed = _SIGN.sub(r"\\\1", caption)
+        typed = _typed(caption, name)
     if share != now.share:
         title = f"{share}%" if share else None
     return f"![{typed}]({name}" + (")" if title is None else f' "{title}")')
+
+
+def _typed(caption: str, name: str) -> str:
+    """What to type for the page to show ``caption``."""
+    meant = picture_line(f"![{caption}]({name})")
+    if meant is None or meant.caption != caption:  # (signs of Markdown, as in 5*3*2)
+        return _SIGN.sub(r"\\\1", caption)
+    return caption
 
 
 def _place_pictures(document: QTextDocument, pictures: Mapping[str, bytes], colors: ThemeTokens) -> None:
@@ -351,7 +376,8 @@ def _why_not_shown(name: str, caption: str, kept: bool) -> str:
 def _on_its_own_line(document: QTextDocument, at: int, caption: str, muted: QTextCharFormat) -> None:
     """The picture at ``at`` in a block of its own, its caption below it."""
     block = document.findBlock(at)
-    text, inside = block.text(), at - block.position()
+    before, rest = cut_at(block.text(), at - block.position())
+    rest = rest[1:]  # (without the picture)
     beside = QTextBlockFormat(block.blockFormat())
     beside.setObjectIndex(-1)  # in a list: no point of its own
     if block.textList() is not None:
@@ -359,9 +385,9 @@ def _on_its_own_line(document: QTextDocument, at: int, caption: str, muted: QTex
     below = QTextBlockFormat(beside)
     below.setTopMargin(2.0)
     below.setBottomMargin(10.0)
-    rest, cursor = text[inside + 1 :], QTextCursor(document)
+    cursor = QTextCursor(document)
     if rest.strip():
-        blank = len(rest) - len(rest.lstrip())  # (a line's end is blank, too)
+        blank = _BLANK_AFTER.match(rest).end()  # (a line's end is blank, too)
         cursor = _selected(document, at + 1, blank)
         cursor.removeSelectedText()
         cursor.insertBlock(beside)
@@ -372,7 +398,6 @@ def _on_its_own_line(document: QTextDocument, at: int, caption: str, muted: QTex
         small.setProperty(QTextFormat.Property.FontSizeAdjustment, -1)
         cursor.insertBlock(below, small)
         cursor.insertText(" ".join(caption.split()), small)
-    before = text[:inside]
     if before.strip():
         blank = len(before) - len(before.rstrip())
         cursor = _selected(document, at - blank, blank)
@@ -436,8 +461,9 @@ def with_picture_lines(cursor: QTextCursor, copied: str) -> str:
     if len(others) != len(looks):
         return copied
     for look, after in zip(looks, others):
-        caption = str(look.property(_CAPTION) or "")
-        first += f"![{caption}]({look.property(_NAME)})" + after.removeprefix(f"\n{caption}" if caption else "")
+        caption, name, share = str(look.property(_CAPTION) or ""), str(look.property(_NAME)), int(look.property(_SHARE))
+        line = f"![{_typed(caption, name)}]({name}" + (f' "{share}%")' if share else ")")
+        first += line + after.removeprefix(f"\n{caption}" if caption else "")
     return first
 
 
@@ -580,6 +606,7 @@ def pdf_of(title: str, text: str, pictures: Mapping[str, bytes], about: str = ""
         context = QAbstractTextDocumentLayout.PaintContext()
         context.palette.setColor(QPalette.ColorRole.Text, QColor(LIGHT.text))
         pages = document.pageCount()
+        with_emoji = _blocks_of_pages(document, size.height())
         for page in range(pages):
             if page:
                 writer.newPage()
@@ -591,11 +618,41 @@ def pdf_of(title: str, text: str, pictures: Mapping[str, bytes], about: str = ""
             painter.setClipRect(here)
             context.clip = here.adjusted(0.0, 1.0, 0.0, 0.0)
             document.documentLayout().draw(painter, context)
+            for block in with_emoji.get(page, ()):
+                at = document.documentLayout().blockBoundingRect(block).topLeft()
+                draw_emoji(painter, block.layout(), at, 0, block.length())  # (the layout does not know how long)
             painter.restore()
             foot(painter, font, f"{title}{f'  ·  {about}' if about else ''}", f"{page + 1} / {pages}", dots)
     finally:
         painter.end()
     return with_whole_words(bytes(buffer.data()))
+
+
+def _blocks_of_pages(document: QTextDocument, high: float) -> dict[int, list[QTextBlock]]:
+    """The blocks on each page that may have an emoji: those with other signs than of English."""
+    found: dict[int, list[QTextBlock]] = {}
+    for block in _blocks(document):
+        if not block.text().isascii():
+            place = document.documentLayout().blockBoundingRect(block)
+            for page in range(int(place.top() // high), int(place.bottom() // high) + 1):
+                found.setdefault(page, []).append(block)
+    return found
+
+
+def draw_emoji(painter: QPainter, layout: QTextLayout, at: QPointF, start: int, length: int) -> None:
+    """The emoji in a part of a text that was drawn at ``at``, as small
+    pictures: Qt leaves out the letters of a coloured font in a PDF, without a
+    word."""
+    for run in layout.glyphRuns(start, length):
+        place = run.boundingRect().toAlignedRect()
+        if "emoji" not in run.rawFont().familyName().casefold() or place.isEmpty():
+            continue
+        image = QImage(place.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        small = QPainter(image)
+        small.drawGlyphRun(QPointF(-place.topLeft()), run)
+        small.end()
+        painter.drawImage(at + QPointF(place.topLeft()), image)
 
 
 def foot(painter: QPainter, font: QFont, left: str, right: str, dots: float) -> None:
@@ -608,6 +665,12 @@ def foot(painter: QPainter, font: QFont, left: str, right: str, dots: float) -> 
     metrics = QFontMetricsF(small, painter.device())
     left = metrics.elidedText(left, Qt.TextElideMode.ElideRight, line.width() - 15.0 * dots)
     painter.drawText(line, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop), left)
+    if not left.isascii():
+        text = QTextLayout(left, small, painter.device())
+        text.beginLayout()
+        text.createLine().setLineWidth(line.width())
+        text.endLayout()
+        draw_emoji(painter, text, line.topLeft(), 0, _places(left))
     painter.drawText(line, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop), right)
 
 

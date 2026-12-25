@@ -43,7 +43,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import named_pictures
-from pyathina.notebook_page import changed_line, picture_line, picture_lines
+from pyathina.notebook_page import changed_line, cut_at, picture_line, picture_lines
 from pyathina.notebook_pictures import (
     NotAPicture,
     image_of,
@@ -72,6 +72,7 @@ _KEEP = QTextCursor.MoveMode.KeepAnchor
 # What Qt takes for the end of a block, or gives back as another sign.
 _NOT_PLAIN = re.compile("(\r\n|[\r\u2029\ufdd0\ufdd1\xa0\u2028])")
 _HELD = re.compile("[\ufffc\xa0\u2028]")
+_ORDER_MARKS = ("\ufeff", "\ufffe")
 _HELD_OR_END = re.compile("[\ufffc\xa0\u2028\u2029]")
 
 CAPTION_GAP = 2.0
@@ -108,15 +109,29 @@ def _look_of(line: str) -> QTextCharFormat:
     return look
 
 
+def _insert_whole(cursor: QTextCursor, text: str, look: QTextCharFormat) -> None:
+    """Also the sign U+FEFF at its beginning (as of a file of Windows), which
+    Qt takes for a mark of how a text is written, and leaves out."""
+    if text[:1] not in _ORDER_MARKS:
+        cursor.insertText(text, look)
+        return
+    at = cursor.position()
+    cursor.insertText(f"-{text}", look)
+    first = QTextCursor(cursor.document())
+    first.setPosition(at)
+    first.setPosition(at + 1, _KEEP)
+    first.removeSelectedText()
+
+
 def _insert_plain(cursor: QTextCursor, text: str, exactly: bool) -> None:
     plain, as_it_is = QTextCharFormat(), QTextCharFormat()
     if not exactly:
-        cursor.insertText(text, plain)
+        _insert_whole(cursor, text, plain)
         return
     as_it_is.setProperty(_AS_IT_IS, True)
     for index, part in enumerate(_NOT_PLAIN.split(text)):
         if index % 2 == 0:
-            cursor.insertText(part, plain)
+            _insert_whole(cursor, part, plain)
         elif part in "\xa0\u2028":
             cursor.insertText(part, as_it_is)
         else:
@@ -458,8 +473,7 @@ class NotebookEditor(QTextEdit):
         cursor = self.textCursor()
         cursor.beginEditBlock()
         cursor.removeSelectedText()
-        block, at = cursor.block().text(), cursor.positionInBlock()
-        before, after = block[:at], block[at:]
+        before, after = cut_at(cursor.block().text(), cursor.positionInBlock())
         # On a line of its own, where the next one can be typed or pasted.
         line = f"{chr(10) if before.strip() else ''}![Picture {number}]({name})\n"
         insert_text(cursor, line, self._shown_pictures())

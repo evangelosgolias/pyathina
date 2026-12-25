@@ -16,8 +16,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import h5py
 import numpy as np
-from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-from PyQt6.QtGui import QColor, QColorSpace, QDropEvent, QImage, QKeyEvent, QTextCursor, QTextDocument
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, QSize, Qt, QUrl
+from PyQt6.QtGui import QColor, QColorSpace, QDropEvent, QImage, QKeyEvent, QPainter, QTextCursor, QTextDocument
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QLineEdit, QMessageBox, QPlainTextEdit
 
@@ -34,6 +34,7 @@ from pyathina.notebook_page import (
     markdown_of,
     pdf_of,
     picture_line,
+    with_title,
     write_markdown,
 )
 from pyathina.notebook_pictures import (
@@ -144,6 +145,87 @@ class PageTests(unittest.TestCase):
         )
         self.assertEqual(lines(page("- point ![](picture-1.png) more\n- next", held)), ["point", "\ufffc", "more", "next"])
 
+    def test_a_line_with_an_emoji_keeps_its_letters(self) -> None:
+        # A place in a document counts an emoji twice: each cost its line a letter,
+        # and the picture below two of them was gone.
+        held = {"picture-1.png": png()}
+        for text, seen in (
+            ("Beam is back \U0001f600 at 708 eV\nnext line", ["Beam is back \U0001f600 at 708 eV", "next line"]),
+            ("\U0001f600\U0001f600 Fe done\nCo next\nNi last", ["\U0001f600\U0001f600 Fe done", "Co next", "Ni last"]),
+            (
+                "\U0001f44d good \U0001f44d scan 12\n![Picture 1](picture-1.png)\nafter",
+                ["\U0001f44d good \U0001f44d scan 12", "\ufffc", "Picture 1", "after"],
+            ),
+            (
+                "see \U0001f600\U0001f600 ![Picture 1](picture-1.png) the domains \U0001f600\nend",
+                ["see \U0001f600\U0001f600", "\ufffc", "Picture 1", "the domains \U0001f600", "end"],
+            ),
+        ):
+            for typed in (text, as_typed(text, held)):
+                shown = page(typed, held)
+                self.assertEqual(lines(shown), seen)
+                self.assertNotIn("\ue000", shown.toPlainText())
+
+    def test_the_mark_of_a_file_hides_no_heading(self) -> None:
+        # The editor keeps U+FEFF at the start of a text; behind it, the first line was
+        # no heading, no list and no code for the page, and the files got a second title.
+        for text, seen, level in (
+            ("\ufeff# Fe\ntext", ["Fe", "text"], 1), ("\ufeff- Co\n- Ni", ["Co", "Ni"], 0),
+            ("\ufeff```\nx = 1\n```\nafter", ["x = 1", "after"], 0), ("\ufeffFe L3", ["Fe L3"], 0),
+        ):
+            shown = page(text)
+            self.assertEqual(lines(shown), seen)
+            self.assertEqual(shown.begin().blockFormat().headingLevel(), level)
+        points = page("\ufeff- Co\n- Ni")  # (kept: its blocks die with it)
+        self.assertIsNotNone(points.begin().textList())
+        self.assertEqual(with_title("Log", "\ufeff# Fe\ntext"), "# Fe\ntext")
+        self.assertEqual(with_title("Log", "\ufeffFe"), "# Log\n\nFe")
+        written = markdown_of("Log", "\ufeff```\n![](p.png)\n```", {"p.png": png()}, "Log pictures")
+        self.assertEqual(written, "# Log\n\n```\n![](p.png)\n```\n")
+        self.assertEqual(lines(page("Fe\ufeffCo")), ["Fe\ufeffCo"])  # (elsewhere it stays)
+
+    def test_a_line_of_one_backslash(self) -> None:
+        # Two ends of lines side by side: the second took a sign too many.
+        for text, seen in (
+            ("a\n\\\n- point\nc", ["a", "point", "c"]),
+            ("100%\n\\\n*\n(c)", ["100%", "(c)"]),
+            ("a\n\\\nb", ["a", "b"]),
+        ):
+            shown = page(text)
+            self.assertEqual(lines(shown), seen)
+            self.assertNotIn("\ue000", shown.toPlainText())
+
+    def test_code_within_a_line_opens_no_block_of_code(self) -> None:
+        # ```x``` on one line: all lines after it ran together, without their pictures.
+        held = {"picture-1.png": png()}
+        for marks in ("`", "```", "````"):
+            text = f"{marks}avg = Average(w){marks} gives the mean\nFe L3 at 708.0 eV\nCo L3\n\n![](picture-1.png)\n"
+            self.assertEqual(
+                lines(page(text, held)), ["avg = Average(w) gives the mean", "Fe L3 at 708.0 eV", "Co L3", "\ufffc"]
+            )
+            written = markdown_of("T", text, held, "T pictures")
+            self.assertIn(" gives the mean  \nFe L3 at 708.0 eV  \nCo L3\n", written)
+            self.assertIn("![](T%20pictures/picture-1.png)", written)
+        # A block of code is one as before, also with the name of its language.
+        for opens in ("```", "```python", "~~~", "~~~ a `b`"):
+            text = f"{opens}\nx = 1\n![](picture-1.png)\n{opens[:3]}\nafter"
+            self.assertEqual(lines(page(text, held)), ["x = 1", "![](picture-1.png)", "after"])
+            self.assertIn("\n![](picture-1.png)\n", markdown_of("T", text, held, "T pictures"))
+
+    def test_plain_text_keeps_the_spaces_after_a_picture(self) -> None:
+        held = {"picture-1.png": png()}
+
+        def seen(text: str) -> list[str]:
+            return [line.replace("\xa0", " ") for line in lines(page(as_typed(text, held), held))]
+
+        self.assertEqual(seen("Fe\n    indented four\nend"), ["Fe", "    indented four", "end"])
+        self.assertEqual(
+            seen("![Picture 1](picture-1.png)\n    indented four\nend"), ["\ufffc", "Picture 1", "    indented four", "end"]
+        )
+        self.assertEqual(seen("![](picture-1.png)  \n\tx"), ["\ufffc", "    x"])
+        # (What goes on in the line of the picture begins a line of its own.)
+        self.assertEqual(seen("a ![](picture-1.png)   b"), ["a", "\ufffc", "b"])
+
     def test_nothing_is_loaded_from_the_web_or_a_file(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "a.png"
@@ -226,13 +308,24 @@ class FileTests(unittest.TestCase):
             again = load_experiment_hdf5(save_experiment_hdf5(experiment, self.folder / "b.h5"))
             self.assertEqual((again.notebooks()[0].text, again.notebooks()[0].pictures), ("text", {}))
 
-    def pdf(self, text: str, pictures: dict | None = None):
+    def need_coloured_emoji(self) -> None:
+        """Not every computer has a font with them (the tests of GitHub on Linux have none)."""
+        image = QImage(60, 60, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.drawText(image.rect(), int(Qt.AlignmentFlag.AlignCenter), "\U0001f600")
+        painter.end()
+        colors = [image.pixelColor(x, y) for y in range(60) for x in range(60)]
+        if not any(color.alpha() > 128 and color.saturation() > 120 and color.value() > 150 for color in colors):
+            self.skipTest("no emoji in colours on this computer")
+
+    def pdf(self, text: str, pictures: dict | None = None, title: str = "Log of Co"):
         try:
             from PyQt6.QtPdf import QPdfDocument
         except ImportError:
             self.skipTest("this PyQt has no QtPdf")
         path = self.folder / "a.pdf"
-        path.write_bytes(pdf_of("Log of Co", text, pictures or {}, "last changed 2026-12-24"))
+        path.write_bytes(pdf_of(title, text, pictures or {}, "last changed 2026-12-24"))
         document = QPdfDocument(None)
         self.addCleanup(document.close)
         self.assertEqual(document.load(str(path)), QPdfDocument.Error.None_)
@@ -303,6 +396,38 @@ class FileTests(unittest.TestCase):
                 shown = document.render(index, document.pagePointSize(index).toSize())
                 red = any(shown.pixelColor(400, y).red() > 200 and shown.pixelColor(400, y).alpha() for y in range(shown.height()))
                 self.assertEqual(red, "Below" in document.getAllText(index).text(), (high, index))
+
+    def test_pdf_shows_an_emoji(self) -> None:
+        # Qt leaves the letters of a coloured font out of a PDF, without a word.
+        self.need_coloured_emoji()
+        def ink(text: str) -> tuple[list, list]:
+            shown = self.pdf(text).render(0, QSize(1190, 1684))
+            found = [
+                (x, y, shown.pixelColor(x, y)) for y in range(90, 420, 2) for x in range(100, 700, 2)
+                if shown.pixelColor(x, y).alpha() > 128
+            ]
+            coloured = [(x, y) for x, y, color in found if color.saturation() > 120 and color.value() > 150]
+            return coloured, [(x, y) for x, y, color in found if color.value() < 110]
+
+        self.assertEqual(ink("# Fe\n\n\n\ngood scan")[0], [])
+        for text in ("# Fe\n\n\n\ngood \U0001f600 scan", "# Fe\n\n\n\n| a | b c |\n|---|---|\n| 1 | x \U0001f600 y |"):
+            coloured, dark = ink(text)
+            self.assertTrue(coloured, text)
+            # In its place: on the line of its words, between them.
+            rows = {y for _x, y in coloured}
+            beside = [x for x, y in dark if y in rows]
+            self.assertLess(min(beside), min(x for x, _y in coloured))
+            self.assertGreater(max(beside), max(x for x, _y in coloured))
+
+    def test_pdf_shows_an_emoji_of_the_title_below_the_page(self) -> None:
+        self.need_coloured_emoji()
+        def below(title: str) -> int:
+            shown = self.pdf("# Fe\ntext", title=title).render(0, QSize(1190, 1684))
+            colors = [shown.pixelColor(x, y) for y in range(1560, 1684, 2) for x in range(100, 600, 2)]
+            return sum(color.alpha() > 128 and color.saturation() > 120 and color.value() > 150 for color in colors)
+
+        self.assertEqual(below("Log of Co"), 0)
+        self.assertGreater(below("Log \U0001f600 of Co"), 0)
 
     def test_pdf_with_nine_letters_can_be_searched(self) -> None:
         # The number of the ninth letter was taken for a tab, and no letter was found.
@@ -439,6 +564,21 @@ class NotebookWindowTests(MainWindowTestCase):
             ["a", "![Co [110]](picture-1.png)", "b", "![](picture-1.png)", "c"],
         )
         self.assertEqual(two.text_edit.pictures, one.text_edit.pictures)
+
+    def test_a_page_copied_keeps_the_width_and_the_caption_of_a_picture(self) -> None:
+        for line in (
+            '![Fe domains](picture-1.png "50%")', "![5\\*3\\*2 nm field](picture-1.png)",
+            '![a\\_b and c\\_d](picture-1.png "30%")', "![Co [110]](picture-1.png)", '![](picture-1.png "100%")',
+        ):
+            _first, one = self.notebook(f"a\n{line}\nb", title="One")
+            one.text_edit.pictures["picture-1.png"] = png()
+            _second, two = self.notebook(title="Two")
+            one.set_reading(True)
+            one.reader.selectAll()
+            two.text_edit.insertFromMimeData(one.reader.createMimeDataFromSelection())
+            [pasted] = [part for part in two.text_edit.toPlainText().split("\n") if part.startswith("![")]
+            self.assertEqual(picture_line(pasted), picture_line(line))
+            self.assertEqual(two.text_edit.toPlainText().replace(pasted, "").split(), ["a", "b"])
 
     def test_to_open_or_read_a_notebook_is_no_change(self) -> None:
         text = f"a\r\nb\xa0c {LINE}\u2028d"
@@ -988,6 +1128,32 @@ class PicturesUnderWriteTests(unittest.TestCase):
         self.assertEqual((editor.toPlainText(), self.seen(editor)), (text, f"a\n{SIGN}\n"))
         editor.redo()
         self.assertEqual(editor.toPlainText(), "\n")
+
+    def test_the_first_sign_of_a_file_of_windows_stays(self) -> None:
+        # Qt takes U+FEFF at the start of a text for a mark of how it is written, and left
+        # it out; after U+FFFE it read all letters as others.
+        for text in (
+            "\ufeffFe L3", "\ufffeFe L3", "\ufeff", "\ufeff\ufeffFe", "Fe\r\n\ufeffCo", f"{LINE}\ufeffCo",
+            "a\xa0\ufffeb", "Fe\ufeffCo", "\ufeff\U0001f600 Fe",
+        ):
+            editor = self.editor(text)
+            self.assertEqual(editor.toPlainText(), text)
+            self.assertFalse(editor.document().isUndoAvailable())
+            editor.selectAll()
+            editor.insert(text)
+            self.assertEqual(editor.toPlainText(), text.replace("\r\n", "\n").replace("\xa0", " "))
+            editor.undo()
+            self.assertEqual(editor.toPlainText(), text)
+
+    def test_a_picture_added_after_an_emoji_leaves_the_cursor_before_the_rest(self) -> None:
+        for begun in ("Fe a", "\U0001f600 a", "\U0001f600\U0001f600 a"):
+            editor = self.editor(f"{begun}b")
+            cursor = editor.textCursor()
+            cursor.setPosition(editor.document().characterCount() - 2)  # before the b
+            editor.setTextCursor(cursor)
+            self.assertTrue(editor.add_image(picture()))
+            self.assertEqual(editor.toPlainText(), f"{begun}\n![Picture 3](picture-3.png)\nb")
+            self.assertEqual((editor.textCursor().block().text(), editor.textCursor().positionInBlock()), ("b", 0))
 
     def test_a_new_line_in_the_text_of_another_program(self) -> None:
         editor = self.editor("\r\nb")  # Return did nothing on such an empty line
