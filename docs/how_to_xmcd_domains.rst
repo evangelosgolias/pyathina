@@ -120,7 +120,7 @@ warp away.
 
 The warp always resamples from the original private ``w2`` image plus the
 current keyboard drift, avoiding cumulative interpolation damage. ``Restore`` in
-the XMCD window undoes factor, drift and warp, and takes the ticks of **Zero in ROI** and
+the XMCD window undoes factor, drift and warp, and switches **Zero in ROI** and
 **Leave out dark pixels** off.
 
 Domain polar plots

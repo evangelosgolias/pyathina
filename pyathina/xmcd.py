@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from pyathina.resampling import nearest_fill, resample_with_gaps
-from pyathina.theme import label_style, set_label_role, tokens
+from pyathina.theme import set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
 from pyathina.ui_features import CompactDoubleSpinBox, LeaveOutRow, defer_call, set_spin_box_width
 from scipy import ndimage as ndi
@@ -1345,10 +1345,17 @@ class InteractiveXMCDWindow(QMainWindow):
             "Put both on one feature (drag them, or click it), then Apply "
             "shift moves w2."
         )
+        # A button of the bar, beside Align (the user's wish, 25 December 2026; a tick in the row below before).
+        self.chk_zero = ToolButton("Zero in ROI", "rectangle", checkable=True)
+        self._zero_doubt_shown = False
+        self.chk_zero.setToolTip(
+            "A blue rectangle for a place without magnetic signal: with the factor, w1 and w2 are equally bright there. "
+            "Drag it and its corners; the factor follows, also when w2 is moved or warped."
+        )
         self.toolbar = Toolbar()
         self.toolbar.add_group(self.btn_warp_image)
         self.toolbar.add_group(self.btn_show_stats, self.chk_show_sum)
-        self.toolbar.add_group(self.btn_align)
+        self.toolbar.add_group(self.btn_align, self.chk_zero)
         self.toolbar.add_end(self.btn_restore, self.btn_save)
 
         self.spin_factor = CompactDoubleSpinBox()
@@ -1368,20 +1375,12 @@ class InteractiveXMCDWindow(QMainWindow):
         set_spin_box_width(self.spin_drift, 50)
         view_controls.addWidget(QLabel("Factor"))
         view_controls.addWidget(self.spin_factor)
-        self.chk_zero = QCheckBox("Zero in ROI")
-        self.chk_zero.setToolTip(
-            "A blue rectangle for a place without magnetic signal: with the factor, w1 and w2 are equally bright there. "
-            "Drag it and its corners; the factor follows, also when w2 is moved or warped."
-        )
-        self.chk_zero.setMinimumWidth(22)  # in a narrow window its box alone
-        view_controls.addWidget(self.chk_zero)
         self.leave_out = LeaveOutRow("w1 + f·w2")
         self.leave_out.set_percent(leave_out)
         self.leave_out.setMinimumWidth(1)  # it moves to a line of its own before it is squeezed
         self.leave_out.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self._leave_out_problem = ""
         self._dark_pixels = LeftOut()
-        view_controls.addWidget(self.leave_out)
         self._view_controls = view_controls
         self._second_line = QHBoxLayout()
         view_controls.addWidget(QLabel("Drift px"))
@@ -1404,6 +1403,7 @@ class InteractiveXMCDWindow(QMainWindow):
         view_controls.addWidget(self.btn_hist)
         view_controls.addWidget(self.chk_aspect_1_to_1)
         view_controls.addWidget(self.chk_tight_display)
+        view_controls.addWidget(self.leave_out)
         view_controls.addStretch()
 
         self.signals = PEEMSignals()
@@ -1948,7 +1948,13 @@ class InteractiveXMCDWindow(QMainWindow):
                 self._show_factor(self._zero_factor)
         found = region is not None and not self._zero_problem
         self.spin_factor.setToolTip(self._zero_problem or (f"{self._zero_text()}\nFrom the blue rectangle" if found else ""))
-        self.chk_zero.setStyleSheet(label_style("warning") if self._zero_problem or self.zero_doubt() else "")
+        doubt = bool(self._zero_problem or self.zero_doubt())
+        if doubt != self._zero_doubt_shown:  # its text in orange; the look of the bar stays
+            self._zero_doubt_shown = doubt
+            self.chk_zero.set_state("plain")
+            if doubt:
+                orange = f" QToolButton, QToolButton:checked {{ color: {tokens().warning}; }}"
+                self.chk_zero.setStyleSheet(self.chk_zero.styleSheet() + orange)
 
     def zero_errors(self) -> dict[str, float]:
         """For the history: the standard error of the factor found in the
@@ -2578,7 +2584,7 @@ class InteractiveXMCDWindow(QMainWindow):
         return super().event(event)
 
     def _place_leave_out(self) -> bool:
-        """Leave out dark pixels beside the factor where the row has room for
+        """Leave out dark pixels behind the buttons where the row has room for
         its words, below it in a narrow window, which can be made as narrow as
         without it. Whether it moved: the image has another height then."""
         if self.leave_out.isHidden():  # an image calculation has none
@@ -2591,7 +2597,7 @@ class InteractiveXMCDWindow(QMainWindow):
             return False
         (controls if there else self._second_line).removeWidget(self.leave_out)
         if fits:
-            controls.insertWidget(controls.indexOf(self.chk_zero) + 1, self.leave_out)
+            controls.insertWidget(controls.indexOf(self.chk_tight_display) + 1, self.leave_out)
         else:
             self._second_line.addWidget(self.leave_out, alignment=Qt.AlignmentFlag.AlignLeft)
         return True

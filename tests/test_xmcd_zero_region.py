@@ -81,6 +81,7 @@ class WindowTests(_Buttons):
         narrow = window.minimumSizeHint().width()
         self.assertEqual((window.zero_region, window.factor), (None, 1.0))
         window.chk_zero.setChecked(True)
+        self.assertIn("QToolButton", window.chk_zero.styleSheet())  # it keeps the look of the bar
         self.assertFalse(window.spin_factor.isEnabled())
         self.put(2, 5, 15, 40)
         self.assertEqual(window.zero_region, (2, 5, 15, 40))

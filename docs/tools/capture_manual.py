@@ -616,7 +616,7 @@ capture(
     "Interactive XMCD",
     [
         (factor, "Factor", "Scales w2 before (w1 − f·w2)/(w1 + f·w2)."),
-        ((ixmcd.chk_zero, QPoint(50, -6)), "Zero in ROI", "Finds the factor from a place without magnetic signal."),
+        (ixmcd.chk_zero, "Zero in ROI", "Finds the factor from a place without magnetic signal."),
         (ixmcd.spin_drift, "Drift px", "Arrow keys move w2 by this many pixels."),
         (ixmcd.btn_show_stats, "Stats", "Mean, spread and RMS (inside the ROI if one is drawn)."),
         (ixmcd.btn_save, "Save XMCD", "Saves the result with factor, drift and statistics."),

@@ -7,6 +7,15 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+Next release
+------------
+
+Also changed
+~~~~~~~~~~~~
+
+* **Interactive XMC(L)D.** **Zero in ROI** is a button of the bar now, beside **Align**: it stays down while the blue
+  rectangle is there. **Leave out dark pixels** stands behind the 1:1 and tight buttons.
+
 1.70.1 — 25 December 2026
 -------------------------
 
