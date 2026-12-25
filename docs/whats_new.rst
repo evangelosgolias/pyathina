@@ -7,6 +7,47 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.70.3 — 26 December 2026
+-------------------------
+
+Corrections only, found by a long search for faults in 1.70.2.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Stitch Images** of whole stacks that were scanned in opposite directions (energies up, then down): layers of different
+  energies came together without a word. They are joined energy by energy now.
+* **Stitch Images**, maps saved after the first piece was moved by hand, or saved without the first piece when the pieces
+  are in different units: the x and y axes were wrong. Stitch such a map again from its pieces.
+* **Stitch Spectra** of a window with coarse steps beside one with fine steps: the factor could be wrong by up to about 10 %
+  where a sharp line lies in the overlap. A spectrum with fine steps in only a part of it could lose most points there.
+* **Drift correction**: a layer could be laid several pixels wrong on a cosmic ray of more than a few pixels. In a small
+  round field of view with exactly 0 around it and hot pixels, no drift was found. With **Phase** and **Cumulative**, a slow,
+  steady drift was lost or exaggerated.
+* **Angle map** (Fit XMLD Map) with a function you typed: some pixels came out 90° wrong where K1 is negative. The usual fit
+  is as before.
+* **Python console**: np.diff, np.trapezoid, np.dot, np.where and others gave wrong numbers for 8- and 16-bit images, 65436 in
+  place of -100 for example.
+* **Text files**: a spectrum exported by athina and loaded again could have other values, 1125 in place of 1.125, where whole
+  numbers stand beside numbers with three decimals.
+
+Fixed
+~~~~~
+
+* **Drift correction** names the layers it is not sure of with a drawn region below 48 pixels, and all layers after a step
+  that it could not measure (Cumulative).
+* **Peak fit** and **Fit maps** tell the right uncertainty of the areas from a Shirley (data) or Tougaard (data) background. It
+  was up to four times too small.
+* **Text import** says which lines were left out because a cell held no number.
+* **Igor files**: signs such as ° and Å are read right in waves saved on a Mac before Igor 7. In **Browse Experiment**, the
+  wave you drag is always the one that comes in. 4D data from another experiment keep the chunk shown.
+* **GIF and WebP** export says when layers that look alike became one frame.
+* **Stitch Spectra**: the words on the detector's sensitivity are right when ends are left out.
+* **Scan list, notes and stars**: they stay with the right scan when folders are renamed, copied and begun anew while you
+  type, with two athinas open on one computer, when the drive was away, and when Excel saves an old copy.
+* **Macros > From History**: steps after a range of layers (isel, sel, sortby), after rolling(...).mean() and after a
+  comparison are written right, and **Check** no longer stops on a dataset of whole numbers.
+
 1.70.2 — 25 December 2026
 -------------------------
 
