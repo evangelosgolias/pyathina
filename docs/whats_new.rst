@@ -7,6 +7,35 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.70.1 — 25 December 2026
+-------------------------
+
+Corrections only, found by a search for faults after 1.70.0.
+
+Fixed
+~~~~~
+
+* **Scan list.** A quotation mark typed by hand into ScanNotes.csv no longer cuts the notes of several lines on other scans.
+* **Scan list.** When somebody with athina 1.63 to 1.66 changed the note of a folder that is a scan (or of a scan named with {name}), the note and its star no longer leave the scan: athina takes the changed text back for it.
+* **Scan list.** Typing with no row selected could select a row by itself and save the words after the first blank as that scan's note; now nothing happens until a row is selected.
+* **Scan list.** A double-click with Cmd (Ctrl) held on one of several selected scans imported the other scans instead of the one double-clicked.
+* **Scan list.** The command search and the scan notes window no longer ask for a place beyond the screen when the Data Browser is narrow and at the left edge.
+* **Scan list.** Preferences and the Guide of the Scan List tab no longer ask for a place beyond the screen when the window they belong to is narrow and at the left edge.
+* **Notebooks.** On the finished page and in the PDF of a notebook, a line with an emoji lost a letter at its end for each emoji, and a picture below it could be missing.
+* **Notebooks.** A line with nothing but a backslash put an empty box on the finished page of a notebook and ran the following lines together.
+* **Notebooks.** After a line with ```code``` closed on the same line, all later lines of a notebook ran together on the page and in the PDF, a picture without caption was missing, and the exported Markdown file did not find its pictures.
+* **Notebooks.** A picture copied from the finished page of a notebook lost its width when pasted, and a caption such as 5*3*2 became 532.
+* **Notebooks.** In a plain-text notebook, a line indented with spaces or a tab lost its indent on the page and in the PDF when it followed a picture.
+* **Notebooks.** A notebook whose text began with the invisible mark of a Windows text file (or had it right after a picture) counted as changed as soon as it was opened; with the reversed mark its text was shown as wrong letters.
+* **Notebooks.** The PDF of a notebook left out emoji without a word; they are in the file now, also in the title below each page.
+* **Notebooks.** After adding a picture in the middle of a line that had an emoji before it, the cursor could stand behind the rest of the line instead of before it.
+* **Magnetization map.** A ticked layer without any values, or two layers that never show the same part of the image, switched the check of the layers off ("no check: three layers always fit"), so a wrong direction or a weak layer was not told and the map was saved without a question.
+* **Magnetization map.** A series with the light turned in steps of 5° or less was refused with "Three different directions of the light at least are needed", however many directions it had.
+* **Scan list.** A note can begin with a sign that needs Option or AltGr, [ or @ on many keyboards. Such a key did nothing.
+* **Magnetization map.** Directions that cover the circle badly are told as "300° to 30° only". It said "300° to 390°".
+* **Magnetization map.** The first answer counts every layer that is used as a direction. It left out those within 5° of
+  another one, so 37 layers in steps of 5° were "19 directions".
+
 1.70.0 — 25 December 2026
 -------------------------
 
