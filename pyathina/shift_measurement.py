@@ -33,6 +33,7 @@ import cv2
 import numpy as np
 from scipy.fft import fft2, fftfreq, ifft2, irfftn, next_fast_len, rfftn
 from scipy.ndimage import label
+from scipy.spatial import cKDTree
 
 ROI = tuple[int, int, int, int]
 
@@ -123,20 +124,29 @@ def in_pixels(dark: tuple[np.ndarray, int], rows: slice, cols: slice) -> np.ndar
 _AROUND_ONE = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], np.uint8)
 
 
+def _usual_step(some: np.ndarray) -> float:
+    """The usual step from one pixel to the next in some rows of an image, of
+    its noise: not in areas of one value, as around a round field of view."""
+    steps = np.abs(np.diff(some, axis=1))[:, ::3]
+    if not steps.size:
+        return 0.0
+    even = cv2.blur((steps == 0).astype(np.float32), (7, 7), borderType=cv2.BORDER_REFLECT) > 0.5
+    steps = steps[np.isfinite(steps) & ~even]
+    return float(np.median(steps)) if steps.size else 0.0
+
+
 def single_spikes(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The rows and columns of the single pixels (or two or three together)
     that stand far out of those around them and of the noise: hot or dead ones
     of the camera, cosmic rays. The optics spread everything in the sample
-    over more."""
+    over more. (Larger rays: :func:`_without_rays`.)"""
     none = np.zeros(0, dtype=int), np.zeros(0, dtype=int)
     if min(values.shape) < 8:
         return none
     values = np.asarray(values, dtype=np.float32)
     values = np.where(np.isinf(values), np.float32(np.nan), values)
     some = values[:: max(1, len(values) // 64)]
-    steps = np.abs(np.diff(some, axis=1))[:, ::3]
-    steps = steps[np.isfinite(steps)]
-    usual = float(np.median(steps)) if steps.size else 0.0
+    usual = _usual_step(some)
     if not usual > 0:  # mostly one value: single counts
         return none
     around = {"borderType": cv2.BORDER_REFLECT_101}
@@ -153,6 +163,192 @@ def single_spikes(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         few[0] = False
         out = np.union1d(out, np.flatnonzero(few[parts]))
     return np.unravel_index(out, values.shape) if len(out) < 5e-3 * values.size else none
+
+
+_LARGEST_SPOT = 40  # pixels: of a cosmic ray, or a small particle that may look like one
+_KEPT_WITHOUT = 4  # regions of the reference without some of its spots
+
+
+@dataclass
+class _Spots:
+    """The spots of a few pixels in an image that stand far out of it."""
+
+    centres: np.ndarray  # (spots, 2)
+    pixels: list[np.ndarray]  # of each, to index the flat image with
+    sharp: np.ndarray  # which end from one pixel to the next, as cosmic rays do
+    strengths: np.ndarray  # how far they stand out, summed over their pixels
+
+
+def _spots(image: np.ndarray) -> _Spots | None:
+    """The spots in an image, where some are as sharp as cosmic rays."""
+    if min(image.shape) < 8:
+        return None
+    values = np.asarray(image, dtype=np.float32)
+    values = np.where(np.isfinite(values), values, np.float32(np.nan))
+    some = values[:: max(1, len(values) // 64)]
+    usual = _usual_step(some)
+    if not usual > 0:
+        return None
+    middle = cv2.medianBlur(np.nan_to_num(values, nan=float(np.nanmedian(some))), 5)
+    beyond = np.nan_to_num(np.abs(values - middle))
+    far = (beyond > 30 * usual).astype(np.uint8)
+    if not 0 < np.count_nonzero(far) < 5e-3 * far.size:
+        return None
+    _count, parts, sizes, _middles = cv2.connectedComponentsWithStats(far, connectivity=8)
+    areas = sizes[:, cv2.CC_STAT_AREA]
+    few = 1 + np.flatnonzero((areas[1:] >= 2) & (areas[1:] <= _LARGEST_SPOT))
+    if len(few) > 300:
+        return None  # as many as that are the sample
+    found = {}  # by the first pixel: parts of one spot give it again
+    for part in few:
+        left, top, width, height = sizes[part, :4]
+        y, x = max(0, top - 6), max(0, left - 6)
+        window = slice(y, top + height + 6), slice(x, left + width + 6)
+        spot, out = parts[window] == part, beyond[window]
+        # The optics leave some of a particle in the pixels around it.
+        sharp = 3 < areas[part] <= 12 and out[_beside(spot)].sum() < 0.1 * out[spot].sum()
+        around = np.nan_to_num(np.abs(values[window] - np.nanmedian(values[window])))
+        whole = _whole_spot(around > 30 * usual, spot)
+        if whole is not None or areas[part] > 12:
+            spot, out = spot if whole is None else whole, around
+            # (In a larger spot they can be a part of it, but no bright one.)
+            bright = spot & (out > 0.5 * out[spot].max())
+            sharp = sharp or np.median(out[_beside(bright)]) < 0.05 * out[bright].mean()
+        rows, cols = np.nonzero(spot)
+        pixels = (rows + y) * values.shape[1] + cols + x
+        found[pixels[0]] = (rows.mean() + y, cols.mean() + x), pixels, sharp, out[spot].sum()
+    if not found:
+        return None
+    # (Also where none is sharp: one of the other image may be, and be this.)
+    centres, pixels, sharp, strengths = zip(*found.values())
+    return _Spots(np.array(centres), list(pixels), np.array(sharp), np.array(strengths))
+
+
+def _beside(spot: np.ndarray) -> np.ndarray:
+    """The pixels around a spot."""
+    return cv2.dilate(spot.astype(np.uint8), np.ones((3, 3), np.uint8)) > spot
+
+
+def _whole_spot(far: np.ndarray, part: np.ndarray) -> np.ndarray | None:
+    """The spot, of pixels ``far`` out of those around it, of which the median
+    of 5 x 5 pixels showed only a ``part``: it hides the middle of 4 x 4 of
+    them. None where there is no more of it, or it is no small spot."""
+    _count, parts = cv2.connectedComponents(far.astype(np.uint8), connectivity=8)
+    spot = far & (parts == parts[part][0])
+    if not spot[part].all() or not np.count_nonzero(part) < np.count_nonzero(spot) <= _LARGEST_SPOT:
+        return None
+    return spot
+
+
+def _rays(
+    first: _Spots | None, second: _Spots | None, within: float = 1.0, reach: float = 0.0
+) -> tuple[list[int], list[int]]:
+    """Which spots of two images are none of the sample's: the sharp ones
+    that stand still, or that have no counterpart where the others have
+    theirs, ``within`` some pixels. The particles of a sample move together.
+    A spot as strong in the other image, no more than ``reach`` pixels away,
+    goes with one left out: a particle can be sharp in one image only, by
+    where it lies on the pixels, and half of it would be left."""
+    if first is None or second is None:
+        return tuple([] if one is None else np.flatnonzero(one.sharp).tolist() for one in (first, second))
+    if not (first.sharp.any() or second.sharp.any()):
+        return [], []
+    apart = first.centres[:, None] - second.centres[None]
+    still = np.hypot(*np.moveaxis(apart, 2, 0)) < 0.5
+    moving = ~still.any(axis=1)[:, None] & ~still.any(axis=0)[None]
+    kept = np.zeros(len(first.sharp), bool), np.zeros(len(second.sharp), bool)
+    ways = apart[moving]
+    if len(ways):
+        near = cKDTree(ways).query_ball_point(ways, within, return_length=True)
+        together = moving & (np.hypot(*np.moveaxis(apart - ways[np.argmax(near)], 2, 0)) <= within)
+        there = together.any(axis=1), together.any(axis=0)
+        sharp = np.concatenate([first.sharp, second.sharp])
+        if min(one.sum() for one in there) >= 2 and 2 * (np.concatenate(there) & sharp).sum() > sharp.sum():
+            kept = there
+    # (What stands still leaves both images, sharp in both or not.)
+    alike = still & (first.sharp[:, None] | second.sharp[None])
+    out = first.sharp & ~kept[0] | alike.any(axis=1), second.sharp & ~kept[1] | alike.any(axis=0)
+    same = _as_strong(first, second) & (np.hypot(*np.moveaxis(apart, 2, 0)) <= reach)
+    same &= ~still.any(axis=1)[:, None] & ~still.any(axis=0)[None]
+    return (
+        np.flatnonzero(out[0] | (same & out[1][None]).any(axis=1) & ~kept[0]).tolist(),
+        np.flatnonzero(out[1] | (same & out[0][:, None]).any(axis=0) & ~kept[1]).tolist(),
+    )
+
+
+def _as_strong(first: _Spots, second: _Spots) -> np.ndarray:
+    """Which spots of two images (first, second) stand out about as far."""
+    ratio = first.strengths[:, None] / second.strengths[None]
+    return (ratio > 0.8) & (ratio < 1.25)
+
+
+def _reach(shape) -> float:
+    """How far (pixels) a particle may have moved from one image to the other."""
+    return max(8.0, 0.1 * min(shape))
+
+
+def _without(image: np.ndarray, spots: _Spots | None, those: list[int]) -> np.ndarray:
+    """An image without a value in some of its spots."""
+    if not those:
+        return image
+    left = np.array(image, dtype=np.result_type(image, np.float32))
+    left.flat[np.concatenate([spots.pixels[one] for one in those])] = np.nan
+    return left
+
+
+def turned_without_rays(reference: np.ndarray, moving: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Two images without the cosmic rays of more than three pixels, where one
+    may be turned or scaled a little: its particles do not move all alike."""
+    first, second = _spots(reference), _spots(moving)
+    ours, theirs = _rays(first, second, within=max(1.0, 0.05 * min(np.shape(reference))), reach=_reach(np.shape(reference)))
+    return _without(reference, first, ours), _without(moving, second, theirs)
+
+
+def _left_out(region: "Region", moving: np.ndarray, shift: np.ndarray | None = None) -> tuple:
+    """The spots of the reference and of ``moving``, and which of each are
+    left out as cosmic rays. With the ``shift`` that the rest of the image
+    shows: not those that moved by it, to a pixel. They are the sample's."""
+    first, second = region.keep("spots", lambda: (_spots(region.image.values),))[0], _spots(moving)
+    ours, theirs = _rays(first, second, reach=_reach(np.shape(moving)))
+    if shift is not None and ours and theirs:
+        apart = first.centres[ours][:, None] - second.centres[theirs][None] - np.asarray(shift, dtype=float)
+        along = _as_strong(first, second)[np.ix_(ours, theirs)] & (np.hypot(*np.moveaxis(apart, 2, 0)) <= 1.0)
+        ours = [one for one, stays in zip(ours, along.any(axis=1)) if not stays]
+        theirs = [one for one, stays in zip(theirs, along.any(axis=0)) if not stays]
+    return first, second, ours, theirs
+
+
+def _without_rays(region: "Region", moving: np.ndarray, shift: np.ndarray | None = None) -> tuple["Region", np.ndarray]:
+    """A region of the reference and the image compared with it, without the
+    cosmic rays of more than three pixels (``shift``: :func:`_left_out`): as
+    they are, if there are none."""
+    image = region.image.values
+    first, second, ours, theirs = _left_out(region, moving, shift)
+    if ours:
+        key = ("without", *ours)
+        # Each is as large as the region itself, and particles that are not
+        # in every layer make many: the last few stay.
+        others = [one for one in list(region.kept) if isinstance(one, tuple) and one[0] == "without" and one != key]
+        for one in others[: max(0, len(others) - _KEPT_WITHOUT + 1)]:
+            region.kept.pop(one, None)
+        region = region.keep(
+            key,
+            lambda: Region.of(_without(image, first, ours), region.roi, clear_of_surroundings=region.image.dark is not None),
+        )
+    return region, _without(moving, second, theirs)
+
+
+def _particle_moved(region: "Region", moving: np.ndarray, shift: np.ndarray | None = None) -> float:
+    """How far (pixels) a spot left out as a cosmic ray is from one as strong
+    in the other image: the only particle of a sample may look the same. inf
+    where there is none (``shift``: :func:`_left_out`)."""
+    first, second, ours, theirs = _left_out(region, moving, shift)
+    if first is None or second is None:
+        return np.inf
+    apart = np.hypot(*np.moveaxis(first.centres[ours][:, None] - second.centres[theirs][None], 2, 0))
+    still = apart < 0.5
+    moved = ~still.any(axis=1)[:, None] & ~still.any(axis=0)[None]
+    return float(np.min(apart, initial=np.inf, where=moved & _as_strong(first, second)[np.ix_(ours, theirs)]))
 
 
 def single_columns(values: np.ndarray) -> np.ndarray:
@@ -954,6 +1150,31 @@ def measure_shift(region: Region, moving: np.ndarray, *, by_phase: bool = False,
     the first estimate by phase correlation; not ``thorough``: a structure
     finer than the strictest smoothing leaves is not looked for (there are
     other regions), nor something as strong that stands still. Raises NotMeasured where nothing can be trusted."""
+    moving = np.asarray(moving)
+    clear, other = _without_rays(region, moving)
+    if clear is region and other is moving:
+        return _shift_measured(region, moving, by_phase, thorough)
+    try:
+        found = _shift_measured(clear, other, by_phase, thorough)
+        if len(_left_out(region, moving, found.shift)[2]) < len(_left_out(region, moving)[2]):
+            # A spot that moved as the rest of the image did is no ray: with
+            # it, the shift is the better known.
+            return _shift_measured(*_without_rays(region, moving, found.shift), by_phase, thorough)
+        moved = _particle_moved(region, moving) if np.linalg.norm(found.shift) < 0.5 else np.inf
+        if moved <= max(8.0, 0.1 * min(moving.shape)):
+            # What stands still may be the camera's, the spot the sample.
+            raise NotMeasured("Only a spot like a cosmic ray moves.")
+        if np.isfinite(moved):  # so far, two rays are likelier
+            found.error = max(found.error, 1.01 * UNCERTAIN)
+        return found
+    except ValueError:
+        # Nothing else to see: a ray, or the one sharp particle there is.
+        found = _shift_measured(region, moving, by_phase, thorough)
+        found.error = max(found.error, 1.01 * UNCERTAIN)
+        return found
+
+
+def _shift_measured(region: Region, moving: np.ndarray, by_phase: bool, thorough: bool) -> Measured:
     round_field = region.image.dark is not None
     other = _Image(moving, clear_of_surroundings=round_field)
     if not round_field:
@@ -1039,7 +1260,10 @@ def _measured(region: Region, moving: _Image, by_phase: bool, thorough: bool) ->
 
 def pulled(region: Region, moving: np.ndarray, shift: np.ndarray, error: float) -> bool:
     """Whether a ``shift`` measured in parts of the image seems drawn to what
-    stands still in all of it."""
+    stands still in all of it, or may leave out its only particle."""
+    if np.isfinite(_particle_moved(region, np.asarray(moving), shift)):
+        return True
+    region, moving = _without_rays(region, np.asarray(moving), shift)
     moves, _clear = _what_moves(region, _Image(moving, clear_of_surroundings=region.image.dark is not None), shift)
     return moves is not None and np.linalg.norm(moves - shift) > max(0.8, 4 * error)
 
@@ -1643,6 +1867,71 @@ def plain_correlation(prepared: dict, mov: np.ndarray, mov_valid: np.ndarray) ->
             place += _parabolic_peak_offset(line[at - 1], score, line[at + 1])
         shift.append(place)
     return (shift[0], shift[1]), score
+
+
+_SMALL_SMOOTHING = 1.5  # pixels
+
+
+def small_region_error(reference: np.ndarray, moving: np.ndarray, roi: ROI, shift) -> float:
+    """How uncertain, in pixels, the ``shift`` of a small region is. Two
+    small regions have less in common the further the sample moved; here the
+    region of the reference is looked for in the moving image around it: how
+    far from ``shift`` it fits best, and how far apart the places are where
+    it fits as well, for its noise (along a straight edge, or anywhere in an
+    even part). inf where there is nothing to compare."""
+    x, y, width, height = roi
+    ny, nx = np.shape(reference)
+    # In a region as large as the image, the part that is seen in both.
+    away = int(np.ceil(np.max(np.abs(shift)))) + 3
+    rows, cols = (
+        (max(start, away), min(start + size, n - away)) if min(start + size, n - away) - max(start, away) >= size / 2 else (start, start + size)
+        for start, size, n in ((y, height, ny), (x, width, nx))
+    )
+    reach = max(width, height) // 2 + away
+    top, left = max(0, rows[0] - reach), max(0, cols[0] - reach)
+    window = slice(top, rows[1] + reach), slice(left, cols[1] + reach)
+    parts = []
+    for image in (reference, moving):
+        values = np.asarray(image[window], dtype=np.float64)
+        seen = np.isfinite(values)
+        if not seen.any():
+            return np.inf
+        # (Smoothed, sharp structures match between two pixels as well.)
+        values = np.where(seen, values - values[seen].mean(), 0.0)
+        parts.append(_smoothed(values, seen.astype(np.float64), _SMALL_SMOOTHING))
+    (first, known), (second, there) = parts
+    inside = np.zeros(first.shape, bool)
+    inside[rows[0] - top : rows[1] - top, cols[0] - left : cols[1] - left] = True
+    known = known & inside
+    if not (known.any() and there.any()):
+        return np.inf
+    first, second = (np.where(good, one - one[good].mean(), 0.0) for one, good in ((first, known), (second, there)))
+    try:
+        surface = correlation_surface(prepared_correlation(first, known), second, there)
+    except ValueError:
+        return np.inf
+    middle = np.array(first.shape) - 1
+    dy, dx = np.ogrid[-middle[0] : middle[0] + 1, -middle[1] : middle[1] + 1]
+    surface[(np.abs(dy) > reach) | (np.abs(dx) > reach)] = -np.inf
+    near = tuple(np.clip(np.rint(shift).astype(int) + middle, 0, 2 * middle))
+    if np.isfinite(surface[near]) and surface[near] < 0:  # the contrast is inverted
+        surface = np.where(np.isfinite(surface), -surface, -np.inf)
+    peak = np.unravel_index(int(np.argmax(surface)), surface.shape)
+    best = float(surface[peak])
+    if not best > 0:
+        return np.inf
+    place = np.subtract(peak, middle).astype(float)
+    for axis in (0, 1):
+        line = np.moveaxis(surface, axis, 0)[:, peak[1 - axis]]
+        beside = line[max(0, peak[axis] - 1) : peak[axis] + 2]
+        if len(beside) == 3 and np.isfinite(beside).all():
+            place[axis] += _parabolic_peak_offset(beside[0], best, beside[2])
+    # As well: what is left over there is more by less than 4² times its mean
+    # square of a pixel. (Smoothed, so many pixels are one value.)
+    values = np.count_nonzero(known) / (4 * np.pi * _SMALL_SMOOTHING**2)
+    as_well = np.maximum(surface, 0.0) ** 2 > best**2 - 16 * (1 - min(best, 1.0) ** 2) / values
+    apart = np.hypot(dy + middle[0] - peak[0], dx + middle[1] - peak[1])[as_well]
+    return max(float(np.hypot(*(place - shift))), 0.5 * float(apart.max(initial=0.0)))
 
 
 def plain_phase_correlation(ref: np.ndarray, mov: np.ndarray, upsample_factor: int) -> tuple[tuple[float, float], float, float]:

@@ -24,7 +24,9 @@ from pyathina.shift_measurement import (
     prepared_correlation,
     pulled,
     refined_transform,
+    small_region_error,
     structure,
+    turned_without_rays,
 )
 from pyathina.thread_limits import one_matrix_thread
 
@@ -98,7 +100,7 @@ def _align_single_image(
     *,
     roi: Optional[ROI],
     method: str,
-    upsample_factor: int,
+    upsample_factor: Optional[int],
     allow_rotation: bool,
     allow_scale: bool,
     allow_skew: bool,
@@ -130,7 +132,8 @@ def _align_single_image(
         except Exception:
             LOGGER.debug("Registration (%s) failed; trying phase correlation.", method, exc_info=True)
         if method == ALIGNMENT_METHOD_ECC:
-            fallback, upsample_factor, interpolation_order = " [fallback]", 10, 1
+            fallback, interpolation_order = " [fallback]", 1
+            upsample_factor = None if upsample_factor is None else 10
         else:
             fallback = " [feature fallback]"
     try:
@@ -880,6 +883,11 @@ def _drift_region(image: np.ndarray, roi: Optional[ROI], what: str) -> Region:
     return region
 
 
+def _region_of(roi: Optional[ROI], shape: tuple[int, int]) -> ROI:
+    """The pixels of an image that ``roi`` (None: all of it) covers."""
+    return (0, 0, int(shape[1]), int(shape[0])) if roi is None else clip_roi_to_shape(roi, shape)
+
+
 def _refuse_one_value(image: np.ndarray, roi: Optional[ROI], what: str) -> None:
     """Raise ValueError for a region of one value (up to the rounding of
     float32), or of none."""
@@ -928,8 +936,10 @@ def estimate_shift_phase_correlation(
     return (float(shift[0]), float(shift[1])), 1.0 - abs(found.score), 0.0 if found.score > 0 else np.pi
 
 
-def _to_a_fraction(shift: np.ndarray, upsample_factor: int) -> np.ndarray:
-    """A shift to 1/``upsample_factor`` px."""
+def _to_a_fraction(shift: np.ndarray, upsample_factor: Optional[int]) -> np.ndarray:
+    """A shift to 1/``upsample_factor`` px, or as it is (None)."""
+    if upsample_factor is None:
+        return np.asarray(shift, dtype=np.float64)
     steps = max(1, int(upsample_factor))
     return np.round(shift * steps) / steps + 0.0
 
@@ -964,7 +974,7 @@ def prepare_correlation_reference(
     roi = normalize_alignment_roi(roi, reference.shape)
     shape = crop_to_roi(reference, roi).shape
     if min(shape) < SMALLEST_REGION:
-        return {"roi": roi, "small": prepared_correlation(*_correlation_region(reference, roi))}
+        return {"roi": roi, "small": prepared_correlation(*_correlation_region(reference, roi)), "image": reference}
     return {"roi": roi, "region": _drift_region(reference, roi, "Correlation"), "shape": shape}
 
 
@@ -1008,8 +1018,11 @@ def measured_shift(prepared: dict, moving: np.ndarray, *, by_phase: bool = False
             score = 1.0 - error
         else:
             shift, score = plain_correlation(ref, mov, known)
-        # (How uncertain it is is not known: more, the less they are alike.)
-        return Measured(np.array(shift), score, 1.02 - min(score, 1.0), 0.0, 0)
+        # (Of one of several regions: more, the less they are alike.)
+        error = 1.02 - min(score, 1.0)
+        if thorough:
+            error = max(error, small_region_error(prepared["image"], moving, _region_of(roi, moving.shape), shift))
+        return Measured(np.array(shift), score, error, 0.0, 0)
     if crop_to_roi(moving, roi).shape != prepared["shape"]:
         raise ValueError("Reference and moving correlation regions must match")
     _refuse_one_value(moving, roi, "Correlation")
@@ -1120,6 +1133,7 @@ def estimate_ecc_transform(
     if small:
         ref_norm, mov_norm = _normalize_to_float32(ref_roi), _normalize_to_float32(mov_roi)
     else:
+        reference, moving = turned_without_rays(reference, moving)
         ref_norm, mov_norm = _structure_pair(reference, moving, roi, found)
     if not starts or max(abs(value) for value in starts[0]) >= 0.5:
         starts.append((0.0, 0.0))
@@ -1172,6 +1186,8 @@ def estimate_ecc_transform(
         if refined is None:
             raise ValueError("The images do not match where the registration ends.")
         full_warp, cc = refined
+    elif motion_type == cv2.MOTION_TRANSLATION:
+        warp_model_name += _doubt(small_region_error(reference, moving, _region_of(roi, reference.shape), -full_warp[1::-1, 2]))
     return full_warp.astype(np.float32), warp_model_name, float(cc)
 
 
@@ -1365,6 +1381,8 @@ def estimate_feature_transform(
         "allow_rotation": allow_rotation, "allow_scale": allow_scale, "allow_skew": allow_skew,
     }
     small = min(ref_roi.shape) < SMALLEST_REGION
+    if not small and (allow_rotation or allow_scale or allow_skew):
+        reference, moving = turned_without_rays(reference, moving)
     try:
         if small:
             raise ValueError("Too small a region for its structure.")
@@ -1402,6 +1420,8 @@ def estimate_feature_transform(
     if small:
         if score < 0.1:  # of matches that are all chance, a few always agree
             raise ValueError("The feature matches do not agree on one transform.")
+        if model_name == WARP_MODEL_TRANSLATION:
+            model_name += _doubt(small_region_error(reference, moving, _region_of(roi, reference.shape), -full_warp[1::-1, 2]))
         return full_warp.astype(np.float32), model_name, score
     # The features give the place; the structure of the sample there gives
     # the transform to a part of a pixel, or shows that they are wrong.
@@ -1752,7 +1772,7 @@ def _estimate_shift_multi_roi(
     moving: np.ndarray,
     *,
     method: str,
-    upsample_factor: int,
+    upsample_factor: Optional[int],
 ) -> tuple[np.ndarray, int, int, float]:
     """The shift that ``regions`` (:func:`_prepared_regions`) have in common,
     of how many of them, how many measured one, and its uncertainty."""
@@ -1793,7 +1813,7 @@ def _align_single_multi_roi_translation(
     moving: np.ndarray,
     *,
     method: str,
-    upsample_factor: int,
+    upsample_factor: Optional[int],
     interpolation_order: int,
     mode: str,
     cval: float,
@@ -1934,17 +1954,37 @@ def _step_from_measured(
     return doubtful or (transform, model, last)
 
 
+def _placed(steps: np.ndarray, upsample_factor: Optional[int]) -> tuple[np.ndarray, np.ndarray]:
+    """The shift and the matrix of a layer from the product of the ``steps``
+    up to it. The shift is rounded here, once: what each step of a slow drift
+    loses would add up."""
+    shift = _shift_from_transform(steps)
+    if upsample_factor is None:
+        return shift, steps
+    shift = _to_a_fraction(shift, upsample_factor)
+    return shift, translation_transform_from_shift(shift)
+
+
+def _cumulative_model(step: str, base: str) -> str:
+    """The model of a layer moved by a step from another one with the model
+    ``base``: where the place of that one is not known, nor is its own."""
+    doubt = _doubt(np.inf) if _drift_certain(step) and not _drift_certain(base) else ""
+    return f"{step}{doubt} cumulative"
+
+
 def _align_stack_multi_roi_cumulative(
     stack: np.ndarray,
     reference_index: int,
     align: Callable[[int, int], tuple],
     *,
+    upsample_factor: Optional[int],
     interpolation_order: int,
     mode: str,
     cval: float,
     progress_callback: Optional[Callable[[int, int], None]],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Each layer aligned to its neighbour by ``align(base, index)``."""
+    """Each layer aligned to its neighbour by ``align(base, index)``, and the
+    sum of the steps rounded to 1/``upsample_factor`` px (None: not)."""
     n_images = _validate_alignment_inputs(stack, reference_index)
     arr = np.asarray(stack)
     aligned = np.empty_like(arr)
@@ -1965,6 +2005,7 @@ def _align_stack_multi_roi_cumulative(
     if progress_callback is not None:
         progress_callback(done, n_images)
 
+    steps = transforms.copy()  # multiplied, as they were measured
     last = reference_index  # the last layer that was measured for certain
     for index in range(reference_index + 1, n_images):
         step_transform, step_model, base = _step_from_measured(
@@ -1972,14 +2013,11 @@ def _align_stack_multi_roi_cumulative(
             last,
             index - 1,
         )
-        transforms[index] = (
-            np.asarray(step_transform, dtype=np.float32)
-            @ transforms[base]
-        )
+        steps[index] = np.asarray(step_transform, dtype=np.float32) @ steps[base]
         if _drift_certain(step_model):
             last = index
-        shifts[index] = _shift_from_transform(transforms[index])
-        transform_models[index] = f"{step_model} cumulative"
+        shifts[index], transforms[index] = _placed(steps[index], upsample_factor)
+        transform_models[index] = _cumulative_model(step_model, transform_models[base])
         aligned[index] = apply_shift(
             arr[index],
             shifts[index],
@@ -1998,14 +2036,11 @@ def _align_stack_multi_roi_cumulative(
             last,
             index + 1,
         )
-        transforms[index] = (
-            np.asarray(step_transform, dtype=np.float32)
-            @ transforms[base]
-        )
+        steps[index] = np.asarray(step_transform, dtype=np.float32) @ steps[base]
         if _drift_certain(step_model):
             last = index
-        shifts[index] = _shift_from_transform(transforms[index])
-        transform_models[index] = f"{step_model} cumulative"
+        shifts[index], transforms[index] = _placed(steps[index], upsample_factor)
+        transform_models[index] = _cumulative_model(step_model, transform_models[base])
         aligned[index] = apply_shift(
             arr[index],
             shifts[index],
@@ -2063,7 +2098,8 @@ def align_stack_multi_roi_translation(
 
     arr = np.asarray(stack)
     moving = {"interpolation_order": interpolation_order, "mode": mode, "cval": cval}
-    options = {"method": method_key, "upsample_factor": upsample_factor, **moving}
+    by_steps = str(reference_mode).strip().casefold() == ALIGNMENT_REFERENCE_CUMULATIVE
+    options = {"method": method_key, "upsample_factor": None if by_steps else upsample_factor, **moving}
 
     def aligner(regions: Sequence[ROI]) -> Callable[[int, int], tuple]:
         prepared: dict[int, list] = {}  # of the last base
@@ -2087,15 +2123,17 @@ def align_stack_multi_roi_translation(
                 return whole
         return found
 
-    if str(reference_mode).strip().casefold() == ALIGNMENT_REFERENCE_CUMULATIVE:
+    if by_steps:
         return _align_stack_multi_roi_cumulative(
-            stack, reference_index, align_step, progress_callback=progress_callback, **moving
+            stack, reference_index, align_step, progress_callback=progress_callback,
+            upsample_factor=upsample_factor if method_key == ALIGNMENT_METHOD_PHASE else None, **moving
         )
     result = _align_stack_multi_roi_global(
         stack, reference_index, rois, num_workers=num_workers, progress_callback=progress_callback, **options
     )
     return _aligned_another_way(
         arr, reference_index, result, in_regions, in_whole=in_whole,
+        small=len(rois) == 1 and min(_region_of(rois[0], arr.shape[1:])[2:]) < SMALLEST_REGION,
         move=lambda image, matrix, _model: apply_shift(
             image, _shift_from_transform(matrix), order=interpolation_order, mode=mode, cval=cval
         ),
@@ -2112,6 +2150,7 @@ def _aligned_another_way(
     *,
     move: Callable[[np.ndarray, np.ndarray, str], np.ndarray],
     in_whole: Optional[Callable[[int, int], tuple]] = None,
+    small: bool = False,
     num_workers: int = 1,
     progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
@@ -2121,7 +2160,8 @@ def _aligned_another_way(
     measured, as the contrast of a layer can fade or change with the energy
     until it is like the reference's no more. ``align(base, index)`` aligns
     the layer ``index`` to the layer ``base``, ``move`` moves a layer by the
-    matrix that this makes."""
+    matrix that this makes. In a ``small`` region an uncertain layer stays so:
+    another one, as small a part of the sample, only adds its own error."""
     aligned, shifts, transforms, models = result
 
     def away(index: int) -> int:
@@ -2131,7 +2171,8 @@ def _aligned_another_way(
         if progress_callback is not None:
             progress_callback(len(models), len(models))
 
-    missing = sorted((index for index in range(len(models)) if not _drift_certain(models[index])), key=away)
+    enough = drift_measured if small else _drift_certain
+    missing = sorted((index for index in range(len(models)) if not enough(models[index])), key=away)
     if missing and in_whole is not None:
         in_whole(reference_index, missing[0])  # what is worked out of the reference, once
         with side_by_side(_useful_workers(num_workers, min(stack.shape[1:])), stack.shape[1:]) as threads:
@@ -2186,6 +2227,9 @@ def _align_stack_cumulative(
     if progress_callback is not None:
         progress_callback(done, n_images)
 
+    if method != ALIGNMENT_METHOD_PHASE:
+        upsample_factor = None
+    steps = transforms.copy()  # multiplied, as they were measured
     last = reference_index  # the last layer that was measured for certain
     for index in range(reference_index + 1, n_images):
         step_transform, step_model, base = _step_from_measured(
@@ -2194,7 +2238,7 @@ def _align_stack_cumulative(
                 arr[index],
                 roi=roi,
                 method=method,
-                upsample_factor=upsample_factor,
+                upsample_factor=None,
                 allow_rotation=allow_rotation,
                 allow_scale=allow_scale,
                 allow_skew=allow_skew,
@@ -2205,14 +2249,11 @@ def _align_stack_cumulative(
             last,
             index - 1,
         )
-        transforms[index] = (
-            np.asarray(step_transform, dtype=np.float32)
-            @ transforms[base]
-        )
+        steps[index] = np.asarray(step_transform, dtype=np.float32) @ steps[base]
         if _drift_certain(step_model):
             last = index
-        shifts[index] = _shift_from_transform(transforms[index])
-        transform_models[index] = f"{step_model} cumulative"
+        shifts[index], transforms[index] = _placed(steps[index], upsample_factor)
+        transform_models[index] = _cumulative_model(step_model, transform_models[base])
         if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
             aligned[index] = apply_shift(
                 arr[index],
@@ -2240,7 +2281,7 @@ def _align_stack_cumulative(
                 arr[index],
                 roi=roi,
                 method=method,
-                upsample_factor=upsample_factor,
+                upsample_factor=None,
                 allow_rotation=allow_rotation,
                 allow_scale=allow_scale,
                 allow_skew=allow_skew,
@@ -2251,14 +2292,11 @@ def _align_stack_cumulative(
             last,
             index + 1,
         )
-        transforms[index] = (
-            np.asarray(step_transform, dtype=np.float32)
-            @ transforms[base]
-        )
+        steps[index] = np.asarray(step_transform, dtype=np.float32) @ steps[base]
         if _drift_certain(step_model):
             last = index
-        shifts[index] = _shift_from_transform(transforms[index])
-        transform_models[index] = f"{step_model} cumulative"
+        shifts[index], transforms[index] = _placed(steps[index], upsample_factor)
+        transform_models[index] = _cumulative_model(step_model, transform_models[base])
         if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
             aligned[index] = apply_shift(
                 arr[index],
@@ -2416,7 +2454,8 @@ def align_stack_to_reference(
         return apply_warp(image, matrix, mode=mode, cval=cval)
 
     return _aligned_another_way(
-        np.asarray(stack), reference_index, result, align, move=move, progress_callback=progress_callback
+        np.asarray(stack), reference_index, result, align, move=move, progress_callback=progress_callback,
+        small=min(_region_of(normalize_alignment_roi(roi, np.shape(stack)[1:]), np.shape(stack)[1:])[2:]) < SMALLEST_REGION,
     )
 
 
