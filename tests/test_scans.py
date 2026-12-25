@@ -11,10 +11,13 @@ import io
 import ntpath
 import os
 import posixpath
+import re
+import shutil
 import tempfile
 import threading
 import time
 import unittest
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -966,7 +969,7 @@ class OtherNotesTests(OtherNamesCase):
         """As the window has them, for the scans that were found last."""
         notes = Notes(str(self.root), self.local, self.finder.rules)
         notes.read()
-        found = {scan.key: scan for scan in self.look().values()}
+        found = {scan.key: scan for scan in self.finder.look().scans}
         notes.set_series(found.values())
         return notes, found
 
@@ -1096,6 +1099,82 @@ class OtherNotesTests(OtherNamesCase):
         self.type("Co", "")
         self.type("Co first", "bad")
         self.assertEqual([self.texts(), self.texts()], [{"Co first": "bad"}] * 2)  # nothing is put back on the new one
+
+    def test_a_scan_in_a_folder_with_the_old_name_of_another(self) -> None:
+        """The same where the file names say the scans, without a session."""
+        def shown() -> dict[str, tuple[str, str]]:
+            notes, found = self.notes()
+            which = list(found), lambda key: scans.started_of(found[key])
+            texts, marks = notes.texts(*which), notes.marks.texts(*which)
+            self.assertEqual(notes.of_nothing(*which), [])
+            return {key[0]: (texts.get(key, ""), marks.get(key, "")) for key in {*texts, *marks}}
+
+        def type_on(path: str, text: str, star: bool = False) -> None:
+            notes, found = self.notes()
+            texts = notes.texts(found, lambda key: scans.started_of(found[key]))
+            scan = next(scan for scan in found.values() if scan.path == path)
+            notes.type(scan, text, texts.get(scan.key, ""))
+            if star:
+                notes.mark([(scan, "", "")], True)
+            self.assertTrue(notes.write())
+
+        for name, pattern in (("Co", "{name}_{number}"), ("run1", "run{scan}_{number}")):
+            with self.subTest(pattern=pattern):
+                self.file.unlink(missing_ok=True)
+                self.local.path.unlink(missing_ok=True)
+                today, first = f"today {name}", f"{name} first"
+                self.save(f"{today}/{name}_1.tif")
+                self.save(f"{today}/{name}_2.tif", 1)
+                self.read_with(pattern)
+                type_on(today, "bad focus", star=True)
+                (self.root / today).rename(self.root / first)
+                self.assertEqual(shown(), {first: ("bad focus", "yes")})
+                self.save(f"{today}/{name}_1.tif", 9)
+                self.assertEqual(shown(), {first: ("bad focus", "yes")})
+                type_on(today, "sharp")
+                right = {first: ("bad focus", "yes"), today: ("sharp", "")}
+                self.assertEqual([shown(), shown()], [right] * 2)
+                self.local.path.unlink()
+                self.assertEqual(shown(), right)  # from the folder alone
+
+    def test_the_first_image_of_a_scan_is_put_elsewhere(self) -> None:
+        """The note stays with the scan, though its time goes with that image."""
+        for number in range(3):
+            self.save(f"today/Co_{number}.tif", number)
+        self.read_with("{name}_{number}")
+        self.type("Co", "good")
+        (self.root / "bad").mkdir()
+        (self.root / "today" / "Co_0.tif").rename(self.root / "bad" / "Co_0.tif")
+        notes, found = self.notes()
+        texts = notes.texts(found, lambda key: scans.started_of(found[key]))
+        self.assertEqual({key[0]: text for key, text in texts.items()}, {"today": "good"})
+
+    def test_the_first_image_of_a_scan_with_a_copy(self) -> None:
+        """Taken away, or saved again: the note stays, though the copy has the
+        time of the note now."""
+        for number in range(3):
+            self.save(f"today/Co_{number}.tif", number)
+        self.read_with("{name}_{number}")
+        self.type("Co", "good")
+        shutil.copytree(self.root / "today", self.root / "backup")  # with the times
+
+        def shown() -> dict[str, str]:
+            notes, found = self.notes()
+            texts = notes.texts(found, lambda key: scans.started_of(found[key]))
+            return {key[0]: text for key, text in texts.items()}
+
+        self.assertEqual(shown(), {"today": "good"})
+        self.save("today/Co_0.tif", 50)
+        self.assertEqual(shown(), {"today": "good"})
+        (self.root / "today" / "Co_0.tif").unlink()
+        self.assertEqual(shown(), {"today": "good"})
+        notes, found = self.notes()
+        shown_first = notes.texts(found, lambda key: scans.started_of(found[key]))
+        scan = next(scan for scan in found.values() if scan.path == "today")
+        notes.type(scan, "very good", shown_first[scan.key])
+        self.assertTrue(notes.write())
+        self.assertEqual(shown(), {"today": "very good"})
+        self.assertEqual(len(lines(self.file.read_bytes())), 2)
 
     def test_a_series_that_is_measured_downwards(self) -> None:
         """Its first image is another one each time."""
@@ -1256,6 +1335,281 @@ class OtherNotesTests(OtherNamesCase):
         self.assertEqual(self.texts(), {"over.tif": "good"})
 
 
+class Person:
+    """An athina with the list that it has found last."""
+
+    def __init__(self, case: OtherNamesCase, home: str) -> None:
+        self.case = case
+        self.notes = Notes(str(case.root), LocalNotes(case.root.parent / home / NOTES_NAME), case.finder.rules)
+        self.look()
+
+    def look(self) -> Person:
+        rules = self.case.finder.rules
+        found = Finder(str(self.case.root), rules, clock=self.case.clock).look(everything=True).scans
+        self.found = {scan.key: scan for scan in found}
+        self.notes.read()
+        self.notes.set_series(self.found.values())
+        self.show()
+        return self
+
+    def show(self) -> None:
+        which = list(self.found), lambda key: scans.started_of(self.found[key])
+        self.texts, self.marks = self.notes.texts(*which), self.notes.marks.texts(*which)
+        self.on_no_row = [note.text for note in self.notes.of_nothing(*which)]
+
+    def shown(self) -> dict[str, str]:
+        """By the path; "*" is the star."""
+        starred = {key: " *" if mark == "yes" else "" for key, mark in self.marks.items()}
+        found = {key[0]: self.texts.get(key, "") + starred.get(key, "") for key in {*self.texts, *starred}}
+        return {path: text for path, text in found.items() if text}
+
+    def scan(self, path: str) -> Scan:
+        return next(scan for scan in self.found.values() if scan.path == path)
+
+    def type(self, path: str, text: str, *, write: bool = True) -> None:
+        scan = self.scan(path)
+        self.case.assertEqual(self.notes.type(scan, text, self.texts.get(scan.key, "")), "")
+        self.written() if write else self.show()
+
+    def star(self, path: str, on: bool = True) -> None:
+        scan = self.scan(path)
+        self.notes.mark([(scan, self.marks.get(scan.key, ""), self.texts.get(scan.key, ""))], on)
+        self.written()
+
+    def written(self) -> None:
+        self.case.assertTrue(self.notes.write(), self.notes.problem)
+        self.show()
+
+
+class SeveralWritersTests(OtherNamesCase):
+    """Notes and stars where folders are renamed and copied, and others write."""
+
+    PLACES = (("today", "Fe film", "backup"), ("today/over view.tif", "Fe film/over view.tif", "backup/over view.tif"))
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.new_one()
+        self.read_with("{name}_{number}")
+
+    def new_one(self, minutes: float = 0.0) -> None:
+        """A scan and a single image."""
+        for number in range(2):
+            self.save(f"today/Co_{number}.tif", minutes + number)
+        self.save("today/over view.tif", minutes + 5)
+
+    def again(self) -> None:
+        """Another folder, for the next case."""
+        shutil.rmtree(self.root)
+        self.root.mkdir()
+        self.new_one()
+
+    def _only_here(self, path: Path, change, real=scans.rewrite) -> bytes:
+        """The folder is protected, this computer is not."""
+        if path == self.root / NOTES_NAME:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path, change)
+
+    def everybody_sees(self, right: dict[str, str], *persons: Person) -> None:
+        for person in persons * 2:
+            person.look()
+            person.written()
+        elsewhere = Person(self, uuid.uuid4().hex)
+        self.assertEqual([person.shown() for person in (*persons, elsewhere)], [right] * (len(persons) + 1))
+
+    def test_the_other_athina_here_has_typed_while_a_note_was_open(self) -> None:
+        """And the folder cannot be written: both texts stay, also when this one
+        has looked, or has tried to write, before Return is pressed."""
+        for was in ("", "Fe"):
+            for between in (Notes.read, Notes.write):
+                with self.subTest(was=was, between=between.__name__):
+                    self.again()
+                    home = uuid.uuid4().hex
+                    one = Person(self, home)
+                    if was:
+                        one.type("today", was)
+                    two = Person(self, home)
+                    two.type("today", f"{was}; drift".strip("; "), write=False)
+                    with patch("pyathina.scans.rewrite", self._only_here):
+                        between(one.notes)
+                        one.type("today", f"{was}; sharp".strip("; "), write=False)
+                    self.assertEqual([note.text for note in one.notes.kept_both], [f"{was}; drift; sharp".strip("; ")])
+                    one.written()
+                    self.everybody_sees({"today": f"{was}; drift; sharp".strip("; ")}, one, two)
+
+    def test_a_note_on_the_row_from_before_a_renaming_with_a_new_one_there(self) -> None:
+        """Somebody else has noted the renamed one: both notes are on that, and
+        none is on what has its old name now."""
+        for today, renamed, _backup in self.PLACES:
+            for typed in ("before", "after"):
+                with self.subTest(today, typed=typed):
+                    self.again()
+                    one, two = Person(self, uuid.uuid4().hex), Person(self, uuid.uuid4().hex)
+                    if typed == "before":  # and it waits for the drive
+                        two.type(today, "drift", write=False)
+                    (self.root / "today").rename(self.root / "Fe film")
+                    self.new_one(300)
+                    one.look().type(renamed, "good")
+                    if typed == "before":
+                        two.look().written()
+                    else:
+                        two.type(today, "drift")
+                    self.everybody_sees({renamed: "good; drift"}, one, two)
+
+    def test_a_note_waits_and_a_new_one_of_the_old_name_is_noted(self) -> None:
+        """Each keeps its own note, whether the list was drawn anew or not."""
+        for today, renamed, _backup in self.PLACES:
+            for looks in (False, True):
+                with self.subTest(today, looks=looks):
+                    self.again()
+                    one, two = Person(self, uuid.uuid4().hex), Person(self, uuid.uuid4().hex)
+                    two.type(today, "first", write=False)
+                    (self.root / "today").rename(self.root / "Fe film")
+                    self.new_one(300)
+                    one.look().type(today, "second")
+                    if looks:
+                        two.look()
+                    two.written()
+                    self.assertEqual(Person(self, uuid.uuid4().hex).shown(), {renamed: "first", today: "second"})
+                    self.everybody_sees({renamed: "first", today: "second"}, one, two)
+
+    def test_a_waiting_note_is_typed_over_on_the_renamed_one_and_the_new_one_is_noted(self) -> None:
+        """What was typed over stays away: it does not join the note of what
+        has the old name now."""
+        for today, renamed, _backup in self.PLACES:
+            with self.subTest(today):
+                self.again()
+                one = Person(self, uuid.uuid4().hex)
+                one.type(today, "first", write=False)
+                (self.root / "today").rename(self.root / "Fe film")
+                self.new_one(300)
+                one.look().type(renamed, "better", write=False)
+                one.look().type(today, "second", write=False)
+                one.written()
+                self.everybody_sees({renamed: "better", today: "second"}, one)
+
+    def test_a_note_on_a_scan_whose_first_image_was_saved_again(self) -> None:
+        """Somebody has noted the copy of it, which has the old time: the notes
+        stay apart."""
+        one, two = Person(self, "one"), Person(self, "two")
+        shutil.copytree(self.root / "today", self.root / "backup")
+        one.look().type("backup", "good")
+        self.save("today/Co_0.tif", 300)
+        two.type("today", "drift")
+        self.everybody_sees({"backup": "good", "today": "drift"}, one, two)
+
+    def test_a_new_one_under_the_old_name_of_what_was_renamed_and_copied(self) -> None:
+        """It does not get the note and the star: they are on no row, as before."""
+        for today, renamed, _backup in self.PLACES:
+            with self.subTest(today):
+                self.again()
+                one = Person(self, uuid.uuid4().hex)
+                one.type(today, "first")
+                one.star(today)
+                (self.root / "today").rename(self.root / "Fe film")
+                shutil.copytree(self.root / "Fe film", self.root / "backup")
+                self.new_one(300)
+                one.look()
+                self.assertEqual((one.shown(), one.on_no_row), ({}, ["first"]))
+                shutil.rmtree(self.root / "backup")
+                self.everybody_sees({renamed: "first *"}, one)
+
+    def test_a_new_scan_under_the_old_name_where_the_copy_has_a_note(self) -> None:
+        one = Person(self, "one")
+        one.type("today", "first")
+        (self.root / "today").rename(self.root / "Fe film")
+        shutil.copytree(self.root / "Fe film", self.root / "backup")
+        one.look().type("backup", "copy")
+        self.new_one(300)
+        self.everybody_sees({"Fe film": "first", "backup": "copy"}, one)
+
+    def test_a_scan_with_two_copies_whose_first_image_was_saved_again(self) -> None:
+        """It keeps its note: the other images are in all three."""
+        one = Person(self, "one")
+        one.type("today", "good")
+        for name in ("backup", "backup 2"):
+            shutil.copytree(self.root / "today", self.root / name)
+        self.save("today/Co_0.tif", 300)
+        self.everybody_sees({"today": "good"}, one)
+
+    def test_an_old_copy_is_saved_and_a_star_set_after_a_renaming(self) -> None:
+        """The star gives the line the new path. The newer note is put back."""
+        for today, renamed, _backup in self.PLACES:
+            for who in ("here", "elsewhere"):
+                with self.subTest(today, who=who):
+                    self.again()
+                    home = uuid.uuid4().hex
+                    one = Person(self, home)
+                    one.type(today, "good")
+                    opened = (self.root / NOTES_NAME).read_bytes()  # in Excel, say
+                    one.type(today, "focus is off")
+                    (self.root / "today").rename(self.root / "Fe film")
+                    (self.root / NOTES_NAME).write_bytes(opened)
+                    one = Person(self, home)  # its first look has no list yet
+                    (one if who == "here" else Person(self, uuid.uuid4().hex)).star(renamed)
+                    one.look()
+                    self.assertEqual([note.text for note in one.notes.put_back], ["focus is off"])
+                    one.written()
+                    self.everybody_sees({renamed: "focus is off *"}, one)
+
+    def test_an_old_copy_from_before_a_note_was_changed_and_its_folder_renamed(self) -> None:
+        """What the note said under the old path is known as its own, and does
+        not come back beside the new text."""
+        for today, renamed, _backup in self.PLACES:
+            with self.subTest(today):
+                self.again()
+                one = Person(self, uuid.uuid4().hex)
+                one.type(today, "good")
+                opened = (self.root / NOTES_NAME).read_bytes()  # in Excel, say
+                one.type(today, "focus is off")
+                (self.root / "today").rename(self.root / "Fe film")
+                one.look().type(renamed, "only the edge is sharp")
+                (self.root / NOTES_NAME).write_bytes(opened)
+                one.look().written()
+                self.everybody_sees({renamed: "only the edge is sharp"}, one)
+
+    def test_two_athinas_here_have_noted_a_scan_before_and_after_a_renaming(self) -> None:
+        """Both notes wait: whichever of the two writes them, they are on the
+        same row."""
+        for today, renamed, _backup in self.PLACES:
+            for old_types_first in (False, True):
+                for old_writes in (False, True):
+                    with self.subTest(today, old_types_first=old_types_first, old_writes=old_writes):
+                        self.again()
+                        home = uuid.uuid4().hex
+                        old = Person(self, home)
+                        (self.root / "today").rename(self.root / "Fe film")
+                        new = Person(self, home)
+                        some = [(new, renamed, "good"), (old, today, "drift")]
+                        for person, path, text in reversed(some) if old_types_first else some:
+                            person.type(path, text, write=False)
+                        (old if old_writes else new).written()
+                        shown = Person(self, uuid.uuid4().hex)
+                        self.assertEqual(shown.on_no_row, [])
+                        self.assertEqual({path: set(text.split("; ")) for path, text in shown.shown().items()}, {renamed: {"good", "drift"}})
+                        self.everybody_sees(shown.shown(), old, new)
+
+    def test_a_note_or_a_star_on_a_copy_of_what_was_renamed(self) -> None:
+        """The first one keeps its own."""
+        for today, renamed, backup in self.PLACES:
+            for star in (False, True):
+                with self.subTest(today, star=star):
+                    self.again()
+                    one = Person(self, uuid.uuid4().hex)
+                    one.type(today, "first")
+                    one.star(today)
+                    (self.root / "today").rename(self.root / "Fe film")
+                    shutil.copytree(self.root / "Fe film", self.root / "backup")
+                    one.look()
+                    self.assertEqual((one.shown(), one.on_no_row), ({}, ["first"]))  # nobody can tell
+                    if star:
+                        one.star(backup)
+                    else:
+                        one.type(backup, "copy")
+                    one.look()
+                    self.assertNotIn("first", one.shown()[backup])
+                    self.assertIn("first", " ".join([*one.on_no_row, *one.shown().values()]))
+
+
 class NotesTests(NotesCase):
     def test_a_note_is_a_line_of_a_table(self) -> None:
         self.assertFalse(self.file.exists())  # nothing is written before a note is typed
@@ -1264,7 +1618,7 @@ class NotesTests(NotesCase):
         raw = self.file.read_bytes()
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))  # by which Excel knows UTF-8
         self.assertEqual(lines(raw)[0], ["Session", "ScanID", "Path", "Started", "Files", "Notes", "Marked"])
-        self.assertEqual(lines(raw)[1], ["20260610", "0390", "#0 XAS LH/raw", "2026-06-12 10:15:30", "3", "good, small drift", ""])
+        self.assertEqual(lines(raw)[1], ["20260610", "0390", "#0 XAS LH/raw", "\t2026-06-12 10:15:30", "3", "good, small drift", ""])
         self.assertEqual([lines(raw)[2][at] for at in (0, 1, 2, 4, 5)], ["", "", "overview.dat", "1", "where the flakes are: 5 µm, åäö"])
         self.assertEqual(self.texts(self.open()), {"0390": "good, small drift", "overview.dat": "where the flakes are: 5 µm, åäö"})
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), sorted(["#0 XAS LH", "#1 XAS LV", "overview.dat", NOTES_NAME]))
@@ -1328,6 +1682,38 @@ class NotesTests(NotesCase):
                 own = [line for line in written.splitlines() if "overview" in line]
                 self.assertEqual([line for line in self.file.read_text(letters).splitlines() if "overview" in line], own)
                 self.assertEqual(len([line for line in self.file.read_text(letters).splitlines() if "XAS LH/raw" in line]), 1)
+
+    def test_the_times_are_text_to_excel(self) -> None:
+        """Of a time it saves the day in its own order, and no seconds; then an
+        image that was renamed was not known any more."""
+        def excel_saves() -> None:
+            rows = lines(self.file.read_bytes())
+            for row in rows[1:]:
+                for at, cell in enumerate(row):
+                    if re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", cell):
+                        row[at] = f"{datetime.fromisoformat(cell):%d/%m/%Y %H:%M}"
+            out = io.StringIO(newline="")
+            csv.writer(out).writerows(rows)
+            self.file.write_text(out.getvalue(), "utf-8-sig", newline="")
+
+        def shown() -> dict[str, str]:
+            found = {scan.key: scan for scan in self.finder.look(everything=True).scans}
+            texts = self.elsewhere().texts(found, lambda key: scans.started_of(found[key]))
+            return {key[0]: text for key, text in texts.items()}
+
+        self.type("overview.dat", "50 um")
+        # As an athina before had written it: its lines are made so with the next note.
+        self.file.write_bytes(self.file.read_bytes().replace(b"\t", b""))
+        self.type("0391", "blurred")
+        excel_saves()
+        os.utime(self.root / "overview.dat", (1_600_000_000,) * 2)
+        self.found = self.look(everything=True)
+        self.type("overview.dat", "50 um, sharp")
+        excel_saves()
+        (self.root / "overview.dat").rename(self.root / "overview before.dat")
+        self.assertEqual(shown(), {"overview before.dat": "50 um, sharp", "#1 XAS LV/raw": "blurred"})
+        (self.root / "overview.dat").write_bytes(b"UKSOFT2001")
+        self.assertEqual(shown(), {"overview before.dat": "50 um, sharp", "#1 XAS LV/raw": "blurred"})
 
     def test_what_somebody_else_wrote_stays(self) -> None:
         self.file.write_text(
@@ -1825,6 +2211,58 @@ class MoreNotesTests(NotesCase):
         self.assertIn("repeat", self.texts(self.elsewhere())["0390"])
         self.assertIn("beam dump at image 40", self.texts(self.elsewhere())["0390"])
 
+    def test_a_note_that_the_other_athina_here_has_changed(self) -> None:
+        """What this one has read of it before is not written over it."""
+        for waits in ("waits", "while it is written", "written"):
+            for text in ("very good", ""):
+                with self.subTest(waits=waits, text=text):
+                    self.file.unlink(missing_ok=True)
+                    self.local.path.unlink(missing_ok=True)
+                    one, two = self.open(), self.open()
+                    self.type("0390", "good", notes=one, write=waits == "written")
+                    two.read()
+                    self.assertEqual(self.texts(two), {"0390": "good"})
+
+                    def change_it() -> None:
+                        self.assertTrue(one.write())
+                        self.type("0390", text, notes=one)
+
+                    def meanwhile(path, change, real=scans.rewrite) -> bytes:
+                        if path == self.file and changes:
+                            changes.pop()()
+                        return real(path, change)
+
+                    changes = [change_it]
+                    if waits != "while it is written":
+                        changes.pop()()
+                    with patch("pyathina.scans.rewrite", meanwhile):
+                        self.assertTrue(two.write())  # its look began before
+                    self.assertEqual(changes, [])
+                    two.read()
+                    self.assertTrue(two.write())
+                    right = {"0390": text} if text else {}
+                    for notes in (one, two, self.elsewhere()):
+                        notes.read()
+                        self.assertEqual((self.texts(notes), notes.put_back, notes.kept_both), (right, [], []))
+
+    def test_a_star_that_the_other_athina_here_has_taken_away(self) -> None:
+        one, two = self.open(), self.open()
+        scan = self.found["0390"]
+        one.mark([(scan, "", "")], True)
+        two.read()
+        self.assertTrue(one.write())
+        one.mark([(scan, "yes", "")], False)
+        self.assertTrue(one.write())
+        self.assertTrue(two.write())
+        self.assertEqual(self.elsewhere().marks.texts([scan.key]), {scan.key: "no"})
+
+    def test_what_waits_stays_when_the_table_on_this_computer_is_gone(self) -> None:
+        self.type("0390", "good", write=False)
+        self.local.path.unlink()
+        self.notes.read()
+        self.assertTrue(self.notes.write())
+        self.assertEqual(self.texts(self.elsewhere()), {"0390": "good"})
+
     @unittest.skipIf(scans.fcntl is None, "Windows has another lock")
     def test_they_wait_for_each_other(self) -> None:
         self.type("0390", "good")
@@ -1891,6 +2329,37 @@ class MoreNotesTests(NotesCase):
         self.assertEqual(self.texts(self.elsewhere()), {"0390": "good, but a drift"})
         self.assertEqual([note.state for note in self.local.of(str(self.root))], [scans.IN_THE_FOLDER])
 
+    def test_half_a_note_of_another_athina_that_runs(self) -> None:
+        """It is that one's as long as it runs, and is taken up when it is gone."""
+        scan = self.found["0390"]
+        beside = self.local.path.parent
+
+        def other() -> Notes:
+            """A second athina on this computer opens the list."""
+            notes = Notes(str(self.root), LocalNotes(self.local.path))
+            notes.read()
+            self.assertTrue(notes.write())
+            return notes
+
+        for text in ("", "drift, good"):
+            with self.subTest(text=text):
+                one = self.open()
+                one.being_typed(scan, "dri", "")
+                two = other()
+                self.assertEqual((self.texts(two), self.waits(), self.file.exists()), ({}, [], False))
+                if text:
+                    self.type("0390", text, notes=one)
+                else:
+                    one.typing_ended()  # Esc
+                two.read()
+                right = {"0390": text} if text else {}
+                self.assertEqual((self.texts(two), self.texts(other()), one.kept_both), (right, right, []))
+                self.assertEqual(list(beside.glob("*.typing")) + list(beside.glob(".*.typing")), [])
+        one.being_typed(self.found["0391"], "blur", "")
+        [line] = [note for note in self.local.of(str(self.root)) if note.state == scans.BEING_TYPED]
+        self.local.typing_ended()  # the lock goes with the athina that has it
+        self.assertEqual(self.texts(other()), {"0390": "drift, good", "0391": "blur"})
+
     def test_the_table_on_this_computer_has_a_limit(self) -> None:
         self.type("0390", "waits", write=False)
         with patch("pyathina.scans.MOST_KEPT", 5):
@@ -1898,6 +2367,58 @@ class MoreNotesTests(NotesCase):
                 self.local.keep("/f", Note(f"{number}.dat", text="good", state=scans.IN_THE_FOLDER))
         self.assertEqual([note.path for note in self.local.of("/f")], [f"{number}.dat" for number in range(4, 9)])
         self.assertEqual([note.text for note in self.waits()], ["waits"])
+
+    def test_the_other_athina_here_has_changed_a_note_and_the_table_is_full(self) -> None:
+        """What waits is never cut from it: missing there, it waits no longer."""
+        with patch("pyathina.scans.MOST_KEPT", 2):
+            for number in range(3):
+                self.local.keep("/f", Note(f"{number}.dat", text="good", state=scans.IN_THE_FOLDER))
+            one = self.open()
+            self.type("0390", "good", notes=one, write=False)
+            two = self.open()
+            self.assertTrue(one.write())
+            self.type("0390", "very good", notes=one)
+            self.assertTrue(two.write())
+            self.assertEqual((self.texts(self.elsewhere()), two.kept_both), ({"0390": "very good"}, []))
+
+    def test_a_star_on_two_rows_of_one_scan(self) -> None:
+        """Set before and after its folder was renamed, where somebody else has
+        set it, too: it waits no longer once it is written."""
+        old = self.found["0390"]
+        (self.root / old.path).parent.rename(self.root / "Fe film")
+        self.found = self.look(everything=True)
+        new = self.found["0390"]
+        other = self.elsewhere()
+        other.mark([(new, "", "")], True)
+        self.assertTrue(other.write())
+        for scan, shown, on in ((old, "", True), (new, "yes", False), (new, "no", True)):
+            self.notes.marks.texts([new.key])
+            self.notes.mark([(scan, shown, "")], on)
+        self.assertTrue(self.notes.write(), self.notes.problem)
+        self.assertFalse(self.notes.waits())
+        self.assertEqual([note.state for note in self.local.of_marks().of(str(self.root))], [scans.IN_THE_FOLDER])
+        self.assertEqual(self.elsewhere().marks.texts([new.key]), {new.key: "yes"})
+
+    def test_an_image_saved_again_and_the_row_of_another_of_its_time(self) -> None:
+        """Both notes are written at once, each on its own image."""
+        for name in ("first.dat", "second.dat"):
+            (self.root / name).write_bytes(b"UKSOFT2001")
+            os.utime(self.root / name, (1_600_000_000,) * 2)
+
+        def look() -> None:
+            self.found = {scan.path: scan for scan in self.finder.look(everything=True).scans}
+            self.notes.texts([scan.key for scan in self.found.values()], lambda key: scans.started_of(self.found[key[0]]))
+
+        look()
+        self.type("first.dat", "good")
+        second = self.found["second.dat"]
+        os.utime(self.root / "first.dat", (1_600_000_500,) * 2)
+        (self.root / "second.dat").unlink()
+        look()
+        self.notes.type(self.found["first.dat"], "sharp", "good")
+        self.notes.type(second, "drift", "")
+        self.assertTrue(self.notes.write(), self.notes.problem)
+        self.assertEqual({line[2]: line[5] for line in lines(self.file.read_bytes())[1:]}, {"first.dat": "sharp", "second.dat": "drift"})
 
     def test_a_file_that_somebody_is_about_to_write(self) -> None:
         """Emptied first: replaced then, all that comes would have gone."""
@@ -1969,6 +2490,87 @@ class MoreNotesTests(NotesCase):
         self.type("0390", "very good")
         [_titles, line] = lines(self.file.read_bytes())
         self.assertEqual((line[2], line[5]), ("#0 XAS LH, the good one/raw", "very good"))
+
+    def test_typed_on_a_row_from_before_a_renaming(self) -> None:
+        """Somebody else has noted the scan where it is now: both texts stay, on
+        one line with the path of now, whoever writes first."""
+        for looked, first in ((True, "theirs"), (False, "theirs"), (False, "mine")):
+            for before in ("", "good"):
+                with self.subTest(looked=looked, first=first, before=before):
+                    self.file.unlink(missing_ok=True)
+                    self.local.path.unlink(missing_ok=True)
+                    old = self.found["0390"]
+                    if before:
+                        self.type("0390", before, notes=self.elsewhere())
+                    mine, theirs = self.open(), self.elsewhere()
+                    self.texts(mine)
+                    (self.root / old.path).parent.rename(self.root / f"Fe {looked} {first} {before}")
+                    self.found = self.look(everything=True)
+                    self.assertNotEqual(self.found["0390"].path, old.path)
+                    if looked:
+                        self.texts(mine)  # the row stays while the note is open in it
+                    for who in (first, "mine" if first == "theirs" else "theirs"):
+                        if who == "mine":
+                            mine.type(old, "drift", before)
+                            self.assertTrue(mine.write(), mine.problem)
+                        else:
+                            self.texts(theirs)
+                            theirs.type(self.found["0390"], "sharp", before)
+                            self.assertTrue(theirs.write(), theirs.problem)
+                    for notes in (mine, theirs, mine, theirs):  # their next looks
+                        notes.read()
+                        self.texts(notes)
+                        self.assertTrue(notes.write())
+                    [_titles, line] = lines(self.file.read_bytes())
+                    both = "sharp; drift" if first == "theirs" else "drift; sharp"
+                    self.assertEqual((line[2], line[5]), (self.found["0390"].path, both))
+                    self.assertEqual((mine.put_back, theirs.put_back, self.waits()), ([], [], []))
+                    for notes in (mine, theirs, self.elsewhere()):
+                        self.assertEqual(self.texts(notes), {"0390": both})
+
+    def test_typed_on_the_row_of_an_image_from_before_it_was_renamed(self) -> None:
+        """Not where another image is of the same second: that could be it."""
+        for others in (0, 1):
+            with self.subTest(others=others):
+                (self.root / f"first {others}.dat").write_bytes(b"UKSOFT2001")
+                os.utime(self.root / f"first {others}.dat", (1_600_000_000 + others,) * 2)
+                if others:
+                    (self.root / "second.dat").write_bytes(b"UKSOFT2001")
+                    os.utime(self.root / "second.dat", (1_600_000_000 + others,) * 2)
+                now = {scan.key: scan for scan in self.finder.look(everything=True).scans}
+                old = next(scan for scan in now.values() if scan.path == f"first {others}.dat")
+                self.notes.texts(now, lambda key: scans.started_of(now[key]))
+                (self.root / old.path).rename(self.root / f"best {others}.dat")
+                now = {scan.key: scan for scan in self.finder.look(everything=True).scans}
+                new = next(scan for scan in now.values() if scan.path == f"best {others}.dat")
+                other = self.elsewhere()
+                other.texts(now, lambda key: scans.started_of(now[key]))
+                other.type(new, "sharp", "")
+                self.assertTrue(other.write())
+                self.notes.type(old, "drift", "")
+                self.assertTrue(self.notes.write())
+                texts = self.elsewhere().texts(now, lambda key: scans.started_of(now[key]))
+                self.assertEqual(texts[new.key], "sharp" if others else "sharp; drift")
+
+    def test_typed_on_a_row_from_before_a_renaming_beside_a_copy(self) -> None:
+        """The copy keeps its own note, and the scan gets what was typed."""
+        scan_files(self.root / "copy", "0390", 3)
+        now = {scan.key: scan for scan in self.finder.look(everything=True).scans}
+        old = next(scan for scan in now.values() if scan.path == "#0 XAS LH/raw")
+        copy = next(scan for scan in now.values() if scan.path == "copy")
+        other = self.elsewhere()
+        other.texts(now)
+        other.type(copy, "the copy", "")
+        self.assertTrue(other.write())
+        (self.root / "#0 XAS LH").rename(self.root / "Fe film")
+        for looked in (False, True):
+            if looked:
+                now = {scan.key: scan for scan in self.finder.look(everything=True).scans}
+            self.notes.texts(now)
+            self.notes.type(old, f"drift {looked}", "" if not looked else "drift False")
+            self.assertTrue(self.notes.write())
+        texts = self.elsewhere().texts(now)
+        self.assertEqual({key[0]: text for key, text in texts.items()}, {"copy": "the copy", "Fe film/raw": "drift True"})
 
     def test_a_copy_of_a_scan_has_a_note_of_its_own(self) -> None:
         scan_files(self.root / "copy", "0390", 3)

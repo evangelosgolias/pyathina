@@ -43,6 +43,8 @@ import stat
 import statistics
 import threading
 import time
+import uuid
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -1011,6 +1013,7 @@ class Note:
     earlier: tuple[str, ...] = ()  # what the file has said since the note was begun
     state: str = ""  # "": it waits for the folder
     put_back: bool = False  # it was gone from the folder once
+    is_typed_elsewhere: bool = False  # half a note, in another athina that runs
     is_text: bool = False  # the ScanID, also one of digits
     is_mark: bool = False  # the text is that of the column of the marks
     beside: str = ""  # of a mark: the note that the list showed there
@@ -1055,9 +1058,33 @@ def _is_exact(key: Key) -> bool:
 
 
 def _is_known_by_time(key: Key) -> bool:
-    """A single image, or a folder that is a scan: when it is renamed, another
-    one can have its old name, and only the time tells them apart."""
-    return key[2] is None or key[2] == key[0].rpartition("/")[2]
+    """A single image, or a scan without a session: when it or its folder is
+    renamed, another one can have its old name, and only the time tells them
+    apart."""
+    return key[2] is None or key[1] is None or _is_folder(key)
+
+
+def _is_folder(key: Key) -> bool:
+    """Whether a scan is called as its folder: so is one that is the folder."""
+    return key[2] is not None and key[2] == key[0].rpartition("/")[2]
+
+
+def _of_time(note: Note, others: Sequence[Key]) -> list[Key]:
+    """Those of the scans or images of a note's time that can be its own under
+    another name. A folder that is a scan has another ScanID then; one that the
+    file names say has not."""
+    if note.key[2] is None:
+        return list(others)
+    return [key for key in others if key[2] == note.key[2] or _is_folder(key) and _is_folder(note.key)]
+
+
+def _signs_elsewhere(key: Key, started: str) -> list[tuple]:
+    """By what a scan or an image is known when its folder was renamed: the
+    surest of what :func:`match` goes by, first. An image that was renamed itself
+    by its time alone: others can be of the same second."""
+    if key[2] is None:
+        return [("image", key[0].rpartition("/")[2], started), ("time", started)] if started else []
+    return [_sign(key, started), *([("folder", started)] if started and _is_folder(key) else [])]
 
 
 def _more_signs(key: Key, started: str) -> list[tuple]:
@@ -1088,7 +1115,8 @@ def _may_be_one(one: Key, other: Key) -> bool:
 
 
 def match(
-    keys: Iterable[Key], notes: Iterable[Note], started: Callable[[Key], str] = lambda _key: ""
+    keys: Iterable[Key], notes: Iterable[Note], started: Callable[[Key], str] = lambda _key: "",
+    stays: Callable[[Key, Note], bool] = lambda _key, _note: False,
 ) -> dict[Key, Note]:
     """Which note belongs to which scan: the first with its session, ScanID and
     path. Else, where the folder was renamed or moved, the only one with its
@@ -1098,8 +1126,9 @@ def match(
 
     A single image has no ScanID. After its folder or itself was renamed it is
     known by its time (``started``) and its name, or by its time alone. So it is
-    when another image was saved under its old name since; and so is a folder
-    that is a scan."""
+    when another image was saved under its old name since; and so is a scan
+    without a session. ``stays``: whether a note is still on what has its old
+    name, though this scan has its time."""
     keys = set(keys)
     found: dict[Key, Note] = {}
     left: list[Note] = []
@@ -1116,18 +1145,31 @@ def match(
         for key in keys:
             if _is_known_by_time(key):
                 by_time.setdefault((key[2] is None, started(key)), []).append(key)
-        times = Counter(
-            (note.key[2] is None, note.started) for note in (*left, *of_another_time) if _is_known_by_time(note.key)
-        )
+        times: dict[tuple[bool, str], list[Key]] = {}
+        for note in (*left, *of_another_time):
+            if _is_known_by_time(note.key):
+                times.setdefault((note.key[2] is None, note.started), []).append(note.key)
+        at_home = set(found)
         for note in of_another_time:
             time = note.key[2] is None, note.started
-            there = by_time.get(time, ())
-            if len(there) == times[time] == 1:
+            there = _of_time(note, by_time.get(time, ()))
+            is_image = note.key[2] is None
+            if len(there) > 1 and not is_image:  # (a copy can have its own by now)
+                there = [key for key in there if key not in at_home] or there
+            if len(there) == len(_of_time(note, times[time])) == 1 and not stays(there[0], note):
                 if there[0] not in found:
                     found[there[0]] = note
                     continue
                 if note.text in found[there[0]].earlier:
                     continue  # it has been changed there since
+            # Renamed and copied: nobody can tell which of them has the note, but this one has it not.
+            # (An image can have been saved again: two others of its name and time without a note say more.)
+            copies = there if not is_image else [
+                key for key in there
+                if key not in at_home and key[0].rpartition("/")[2] == note.key[0].rpartition("/")[2]
+            ]
+            if len(copies) > is_image and not any(stays(key, note) for key in copies):
+                continue
             found.setdefault(note.key, note)  # the same image, saved again; or the scan has another first image
     if not left:
         return found
@@ -1347,6 +1389,8 @@ class NotesTable:
         self._other = MARKED if what == NOTES else NOTES
         # Whether a line, the first, is known to be on another scan or image than a note.
         self.is_of_another: Callable[[Note, Note], bool] = lambda _line, _note: False
+        # Whether a line with another path is on the scan of a note: one of the two paths is of before a renaming.
+        self.is_renamed: Callable[[Note, Note], bool] = lambda _line, _note: False
         self.first_line = ""  # "sep=;", which tells Excel the delimiter
         self.above: list[list[str]] = []  # the titles of the columns
         self.titles: list[str] = []
@@ -1371,6 +1415,7 @@ class NotesTable:
         self.titles += [column for column in ours if _title(column) not in there]
         self._at = {_title(cell): at for at, cell in reversed(list(enumerate(self.titles)))}
         self._of_key: dict[Key, list[list[str]]] = {}  # the lines of each scan, once line_of() has asked
+        self._of_sign: dict[tuple, list[list[str]]] = {}  # the same, by _signs_elsewhere()
 
     @staticmethod
     def _are_titles(cells: set[str]) -> bool:
@@ -1396,7 +1441,7 @@ class NotesTable:
             self.titles.append(column)
         line += [""] * (at + 1 - len(line))
         text = storable(text)
-        line[at] = for_excel(text) if _title(column) in ("path", "notes") else text
+        line[at] = for_excel(text) if _title(column) in ("path", "notes", "started") else text
 
     def note(self, line: list[str]) -> Note:
         at, text = self._at["scanid"], clean(self.cell(line, self.what))
@@ -1419,18 +1464,25 @@ class NotesTable:
     def line_of(self, note: Note) -> list[str] | None:
         """The line of its scan. One with another path is it only when it says
         what the list showed as this scan's note: a copy of the scan can lie
-        there, with a note of its own. (It can say the same.) A mark goes to the
-        note that the list showed with it."""
+        there, with a note of its own. (It can say the same.) Or when the scan is
+        at one of the two paths no longer: somebody else has noted it since its
+        folder was renamed. A mark goes to the note that the list showed with it."""
         if not self._of_key:
+            self._of_sign.clear()
             for line in self.lines:
-                self._of_key.setdefault(self.note(line).key, []).append(line)
+                there = self.note(line)
+                self._of_key.setdefault(there.key, []).append(line)
+                for sign in _signs_elsewhere(there.key, there.started):
+                    self._of_sign.setdefault(sign, []).append(line)
         own = [line for line in self._of_key.get(note.key, ()) if not self.is_of_another(self.note(line), note)]
         without = next(iter(own), None)
         for line in own:
             if not self._is_of_the_other(line):
                 return line
+        renamed = self._renamed(note)
         if not note.before and (without is not None or not note.beside):
-            return without  # (hundreds may be marked at once: only what was renamed needs all the lines)
+            # (Hundreds may be marked at once: only what was renamed needs all the lines.)
+            return renamed if renamed is not None else without
         moved, with_note = [], []
         for line in self.lines:
             other = self.note(line)
@@ -1448,7 +1500,19 @@ class NotesTable:
                 with_note.append(line)
         if len(moved) == 1:
             return moved[0]
+        if renamed is not None:
+            return renamed
         return with_note[0] if without is None and len(with_note) == 1 else without
+
+    def _renamed(self, note: Note) -> list[str] | None:
+        """The only line on the same scan with another path, where it is known
+        that this is no copy of it."""
+        some = {
+            id(line): line for sign in _signs_elsewhere(note.key, note.started) for line in self._of_sign.get(sign, ())
+            if not self._is_of_the_other(line)
+        }
+        found = [line for line in some.values() if (other := self.note(line)).key != note.key and self.is_renamed(other, note)]
+        return found[0] if len(found) == 1 else None
 
     @staticmethod
     def _is_same(other: Note, note: Note) -> bool:
@@ -1493,8 +1557,13 @@ class NotesTable:
             line = [""] * len(self.titles)
             self.lines.append(line)
             self._of_key.setdefault(note.key, []).append(line)
-        elif self.note(line).key != note.key:
+            for sign in _signs_elsewhere(note.key, note.started):
+                self._of_sign.setdefault(sign, []).append(line)
+        elif (there := self.note(line)).key != note.key:
             self._of_key.clear()
+        elif there.started != note.started:  # (the image was saved again; its old time finds it still)
+            for sign in _signs_elsewhere(note.key, note.started):
+                self._of_sign.setdefault(sign, []).append(line)
         for column, value in {
             "Session": note.session, "ScanID": self._scan_id(note), "Path": note.path, "Started": note.started,
             "Files": note.files, self.what: text, **more,
@@ -1504,7 +1573,13 @@ class NotesTable:
 
     def written(self) -> bytes:
         """The file: in UTF-8 with the mark by which Excel knows it, or in the
-        letters it came in."""
+        letters it came in. The times that athina to 1.70.2 has written
+        become text to Excel, too: it saves them without the seconds, and by them
+        an image is known when it was renamed."""
+        at = self._at.get("started")
+        for line in self.lines if at is not None else ():
+            if at < len(line) and not getattr(line, "raw", b"") and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", line[at]):
+                line[at] = for_excel(line[at])
         out = StringIO(newline="")
         writer = csv.writer(out, delimiter=self.delimiter)
         codec = "utf-8" if self.written_in == "utf-8-sig" else self.written_in
@@ -1608,6 +1683,49 @@ def _only_one_athina(path: Path) -> Iterator[None]:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+class _Sign:
+    """A file beside the table that is locked as long as this athina types a note:
+    where athina ends in the middle of it, the lock is gone with it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "ab")
+        self.take_away = weakref.finalize(self, self._take_away, handle, path)
+        self._lock(handle)
+
+    @staticmethod
+    def _lock(handle) -> None:
+        """OSError when another one has locked it."""
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+    @staticmethod
+    def _take_away(handle, path: Path) -> None:
+        handle.close()
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass  # (an empty file stays)
+
+    @classmethod
+    def is_held(cls, path: Path) -> bool:
+        """Whether the athina that has put it there still runs."""
+        try:
+            with open(path, "rb+") as handle:
+                cls._lock(handle)
+        except OSError as error:  # (not every home folder has locks: that is no sign)
+            return error.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
 # What the table on this computer says of a note.
 WAITING = ""
 IN_THE_FOLDER = "in the folder"  # written there; kept, for it can be lost there
@@ -1625,15 +1743,30 @@ class LocalNotes:
     athinas may write in it. The marks have a table of their own beside it: an
     athina that knows none would drop them with the note on the same scan."""
 
-    COLUMNS = ("Folder", *_OF_SCAN, NOTES, "State", "Before", "Earlier", "Put back")
+    COLUMNS = ("Folder", *_OF_SCAN, NOTES, "State", "Before", "Earlier", "Put back", "Typed by")
     _one_at_a_time = threading.Lock()
 
     def __init__(self, path: str | Path, what: str = NOTES) -> None:
         self.path, self.what = Path(path), what
         self.columns = tuple(what if column == NOTES else column for column in self.COLUMNS)
+        self._name = uuid.uuid4().hex[:12]  # by which other athinas here know what is being typed in this one
+        self._sign: _Sign | None = None
+        self.is_found = False  # whether of() has found a table: all that waits is in it
+        self.is_whole = False  # and whether no more is in it than it can hold
 
     def of_marks(self) -> LocalNotes:
         return LocalNotes(self.path.with_name(MARKS_NAME), MARKED)
+
+    def _sign_of(self, name: str) -> Path:
+        return self.path.with_name(f".{self.path.stem}.{name}.typing")
+
+    def _is_typed_elsewhere(self, table: NotesTable, line: list[str]) -> bool:
+        """Whether another athina that still runs is typing this note."""
+        name = table.cell(line, "Typed by")
+        return (
+            self._state(table, line) == BEING_TYPED and name != self._name and name.isalnum()
+            and _Sign.is_held(self._sign_of(name))
+        )
 
     def _table(self, raw: bytes) -> NotesTable:
         return NotesTable(raw, columns=self.columns, what=self.what)
@@ -1659,6 +1792,7 @@ class LocalNotes:
             folder, note.session, table._scan_id(note), note.path, note.started, note.files, note.text,
             f"{OF_TEXT}: {note.state}" if note.is_text else note.state, note.before,
             json.dumps(note.earlier, ensure_ascii=False) if note.earlier else "", "yes" if note.put_back else "",
+            self._name if note.state == BEING_TYPED else "",
         )):
             table._put(line, column, value)
         table.lines.append(line)
@@ -1672,12 +1806,19 @@ class LocalNotes:
 
     def of(self, folder: str) -> list[Note]:
         """All that is kept on it. OSError when it cannot be read."""
+        self.is_found = self.is_whole = False
         try:
             with self._one_at_a_time:  # (Windows does not replace a file that is being read)
-                table = self._table(self.path.read_bytes())
+                raw = self.path.read_bytes()
         except FileNotFoundError:
             return []
-        return [self._note(table, line) for line in table.lines if self._is_on(table, line, folder)]
+        table = self._table(raw)
+        self.is_found = bool(raw)
+        self.is_whole = self.is_found and sum(self._state(table, line) == IN_THE_FOLDER for line in table.lines) < MOST_KEPT
+        return [
+            replace(self._note(table, line), is_typed_elsewhere=self._is_typed_elsewhere(table, line))
+            for line in table.lines if self._is_on(table, line, folder)
+        ]
 
     def keep(self, folder: str, note: Note, own: str = "") -> tuple[Note, bool]:
         """Keep a note, in place of the one before on the same scan. ``own``: the
@@ -1724,7 +1865,18 @@ class LocalNotes:
             self._add(table, folder, replace(note, state=BEING_TYPED))
             return table.written()
 
+        if self._sign is None:
+            try:
+                self._sign = _Sign(self._sign_of(self._name))
+            except OSError as error:
+                LOGGER.info("No sign that a note is being typed: %s", error)
         self._change(change)
+
+    def typing_ended(self) -> None:
+        """Nothing is being typed in this athina now."""
+        if self._sign is not None:
+            self._sign.take_away()
+            self._sign = None
 
     def not_typed(self, folder: str, key: Key) -> None:
         """The typing has ended, and nothing was changed."""
@@ -1752,8 +1904,11 @@ class LocalNotes:
                     continue  # another athina here has added something, which waits still
                 for line in lines:
                     table.lines.remove(line)
+                    there[note.key].remove(line)
                 if note.text:
                     self._add(table, folder, note)
+                    # (Typed on two rows, before and after a renaming, it comes twice.)
+                    there.setdefault(note.key, []).append(table.lines[-1])
             return self._written(table)
 
         if notes:
@@ -1824,6 +1979,7 @@ class Notes:
         self.folder, self.path = folder, Path(folder) / NOTES_NAME
         self.local, self.delimiter, self.letters = local, delimiter, letters
         self.rules = rules  # by which the scans of the list are found
+        self._files: dict[Key, tuple[ImageFile, ...]] = {}  # of each scan of the list
         self._series: dict[str, str] = {}  # the folders with images in the list, and what series_in() says of each
         self.known: list[Note] = []  # what the file said when it was read last
         self.waiting: dict[Key, Note] = {}
@@ -1839,6 +1995,7 @@ class Notes:
         # another one has that by now: which each is on.
         self._of_others: dict[Key, tuple[Key, Note]] = {}
         self._listed: dict[Key, str] = {}  # the scans and images of the list, and when each was begun
+        self._old_key: dict[Key, Key] = {}  # of those whose note says another path: they were renamed since
         self._coming: set[Key] = set()  # of the marks: the scans whose line the notes take back (_taken_back())
         # For what waits, here and on this computer; never held for the drive.
         self._memory = threading.Lock()
@@ -1846,22 +2003,35 @@ class Notes:
         self._take_up(typed=True)
 
     def _take_up(self, typed: bool = False) -> None:
-        """What is on this computer, from here or from another athina. ``typed``:
-        with a note that was being typed when athina ended."""
+        """What is on this computer, from here or from another athina; and no
+        longer what another one has written into the folder since, or taken away.
+        ``typed``: with a note that was being typed when athina ended."""
         try:
             there = self.local.of(self.folder)
         except OSError as error:
             LOGGER.warning("%s cannot be read: %s", self.local.path, error)
             return
-        for note in there:
-            if note.state == WAITING and note.key not in self.nowhere:
-                self.waiting[note.key] = note
-            elif note.state == IN_THE_FOLDER:
-                self._in_file[note.key] = note
+        waiting = {note.key: note for note in there if note.state == WAITING}
+        in_file = {note.key: note for note in there if note.state == IN_THE_FOLDER}
+        if self.local.is_found:
+            for key in [key for key in self.waiting if key not in waiting and key not in self.nowhere]:
+                del self.waiting[key]
+        if self.local.is_whole:  # (else a note can be missing there for another reason)
+            for key in [key for key in self._in_file if key not in in_file]:
+                del self._in_file[key]
+        for key, note in waiting.items():
+            own = self.waiting.get(key)
+            # (The own one knows more, see ``beside``.)
+            if key not in self.nowhere and (own is None or (own.text, own.before) != (note.text, note.before)):
+                self.waiting[key] = note
+        self._in_file.update(in_file)
         for note in there if typed else ():
-            if note.state == BEING_TYPED:
+            if note.state == BEING_TYPED and not note.is_typed_elsewhere:
                 before = self.waiting.get(note.key)
-                self._keep(replace(note, state=WAITING, before=before.before if before is not None else note.before))
+                self._keep(
+                    replace(note, state=WAITING, before=before.before if before is not None else note.before),
+                    shown=[note.before],
+                )
 
     def texts(self, keys: Iterable[Key], started: Callable[[Key], str] = lambda _key: "") -> dict[Key, str]:
         """The note on each scan that has one: what was typed here, else what
@@ -1871,6 +2041,7 @@ class Notes:
             waiting = list(self.waiting.values())
         found = {**self._match(keys, self.known, started), **self._match(keys, waiting, started)}
         self._listed = {key: started(key) for key in keys}
+        self._old_key = {key: note.key for key, note in found.items() if note.key != key}
         self._of_others = {
             note.key: (key, note) for key, note in found.items() if note.key != key and note.key in self._listed
         }
@@ -1879,11 +2050,27 @@ class Notes:
     def set_series(self, scans: Iterable[Scan]) -> None:
         """Which folders of the list are a scan: before :meth:`texts` is asked."""
         series: dict[str, str] = {}
+        files: dict[Key, tuple[ImageFile, ...]] = {}
         for scan in scans:
+            files[scan.key] = scan.files
             path = scan.key[0] if scan.is_scan else scan.key[0].rpartition("/")[0] or "."
             series[path] = scan.series or series.get(path, "")
         for one in self._both():
-            one._series = series
+            one._series, one._files = series, files
+
+    def _stays(self, key: Key, note: Note) -> bool:
+        """Whether a note is on the scan of its old name still, though that has
+        another first image now, and this scan of the list the time of the note:
+        this is a copy of it, and other images are in both. Or it has fewer files
+        than the note says: the first images only, put elsewhere."""
+        there, here = self._files.get(key), self._files.get(note.key, ())
+        if key[2] is None or there is None:
+            return False
+        if key != note.key and len(here) > 1:
+            images = {(file.name, int(file.modified)) for file in there}
+            if any((file.name, int(file.modified)) in images for file in here):
+                return True
+        return not _is_folder(note.key) and len(there) < (number_of(note.files) or 0)
 
     def is_in_a_scan(self, note: Note) -> bool:
         """Whether a note is on an image that is part of a scan now."""
@@ -1897,7 +2084,7 @@ class Notes:
         on a folder that is there and a scan no longer. They wait for that to
         change back: no other image of the same second gets them, and no copy of
         the folder."""
-        found = match(keys, [note for note in notes if not self.is_in_a_scan(note)], started)
+        found = match(keys, [note for note in notes if not self.is_in_a_scan(note)], started, self._stays)
         return {
             key: note for key, note in found.items()
             if key[0] == note.key[0] or note.key[2] is None or self._series.get(note.key[0]) != ""
@@ -1920,8 +2107,27 @@ class Notes:
         keys = set(keys)
         with self._memory:
             notes = [*self.known, *self.waiting.values()]
-        shown = {note.key for note in self._match(keys, notes, started).values()} | keys
-        return list({note.key: note for note in notes if note.text and note.key not in shown}.values())
+            waiting = dict(self.waiting)
+        found = list(self._match(keys, notes, started).values())
+        shown = {note.key for note in found}
+        with_time = {(note.key, note.started) for note in found}
+
+        def is_of_none(note: Note) -> bool:
+            if note.key not in keys:
+                return note.key not in shown
+            # What has its name now is another one, where match() has given it to none of its time.
+            if (
+                not _is_known_by_time(note.key) or not note.started or (note.key, note.started) in with_time
+                or started(note.key) in ("", note.started)
+                or note.key in waiting and waiting[note.key].before == note.text
+                or any(note.text in one.earlier for one in found)
+            ):
+                return False
+            same = [key for key in keys if (key[2] is None) == (note.key[2] is None) and started(key) == note.started]
+            there = _of_time(note, [key for key in same if _is_known_by_time(key)])
+            return bool(there) and not any(self._stays(key, note) for key in there)
+
+        return list({note.key: note for note in notes if note.text and is_of_none(note)}.values())
 
     def mark(self, scans: Iterable[tuple[Scan, str, str]], on: bool) -> str:
         """The star of these was set or cleared. With each scan: what the mark
@@ -1937,6 +2143,7 @@ class Notes:
     def _type(self, typed: Iterable[tuple[Scan, str, str, str]]) -> str:
         """Each: the scan, the text, what the list showed, and of a mark the note
         beside it."""
+        typed = list(typed)
         with self._memory:
             notes = []
             for scan, text, shown, beside in typed:
@@ -1945,11 +2152,31 @@ class Notes:
                 self._make_way(scan.key)
                 waits, was = self.waiting.get(scan.key), self._in_file.get(scan.key)
                 note = note_on(scan, text, waits.before if waits is not None else clean(shown))
-                earlier = [text for one in (was, waits) if one is not None for text in (*one.earlier, one.text)]
+                old = self._old_key.get(scan.key)  # (what was written under that is of this scan, too)
+                some = (self._in_file.get(old), self.waiting.get(old), was, waits)
+                earlier = [text for one in some if one is not None for text in (*one.earlier, one.text)]
+                self._typed_over(old, note, clean(shown))
                 notes.append(replace(
                     note, earlier=_earlier(*earlier, clean(shown)), is_mark=self.marks is None, beside=beside,
                 ))
-            return self._keep(*notes)
+            why = self._keep(*notes, shown=[clean(shown) for _scan, _text, shown, _beside in typed])
+            if not why:
+                self.local.typing_ended()
+            return why
+
+    def _typed_over(self, old: Key | None, note: Note, shown: str) -> None:
+        """A note that waits under the old name of a renamed scan or image was
+        shown on its row and is typed over there: it waits no longer. Else it
+        would join the note of what has the old name now."""
+        stale = self.waiting.get(old) if old is not None else None
+        if stale is None or stale.text != shown or "" in (stale.started, note.started) or stale.started != note.started:
+            return
+        del self.waiting[old]
+        self.nowhere.discard(old)
+        try:
+            self.local.forget(self.folder, [old], {WAITING})
+        except OSError as error:
+            LOGGER.warning("%s cannot be changed: %s", self.local.path, error)
 
     def _make_way(self, key: Key) -> None:
         """The note that has this name is on another image or folder, which had it
@@ -1988,6 +2215,7 @@ class Notes:
         key, self._typed = self._typed, None
         try:
             self.local.not_typed(self.folder, key)
+            self.local.typing_ended()
         except OSError as error:
             LOGGER.warning("%s cannot be changed: %s", self.local.path, error)
 
@@ -2016,13 +2244,16 @@ class Notes:
         """Why something waits still."""
         return next((one.problem for one in self._both() if one.waiting and one.problem), "")
 
-    def _keep(self, *notes: Note) -> str:
-        before = [self.waiting.get(note.key) for note in notes]
+    def _keep(self, *notes: Note, shown: Sequence[str] | None = None) -> str:
+        """``shown``: what the list showed when each was opened, where a person
+        has typed it. Only that is replaced: another athina here can have written
+        something else since, which was taken up and not seen."""
+        if shown is None:
+            before = [self.waiting.get(note.key) for note in notes]
+            shown = [was.text if was is not None else "" for was in before]
         self.waiting.update({note.key: note for note in notes})
         try:
-            kept = self.local.keep_all(
-                self.folder, [(note, was.text if was is not None else "") for note, was in zip(notes, before)]
-            )
+            kept = self.local.keep_all(self.folder, list(zip(notes, shown)))
         except OSError as error:
             LOGGER.warning("A note cannot be kept on this computer: %s", error)
             self.nowhere.update(note.key for note in notes)
@@ -2100,19 +2331,126 @@ class Notes:
     def _table(self, raw: bytes) -> NotesTable:
         table = NotesTable(raw, delimiter=self.delimiter, letters=self.letters, what=self.local.what)
         listed = self._listed
-        times = Counter((key[2] is None, begun) for key, begun in listed.items() if _is_known_by_time(key))
+        times: dict[tuple[bool, str], list[Key]] = {}
+        for key, begun in listed.items():
+            if _is_known_by_time(key):
+                times.setdefault((key[2] is None, begun), []).append(key)
 
         def is_of_another(line: Note, note: Note) -> bool:
             if line.key != note.key:  # a copy, say, that is there itself
                 return line.key in listed and (not _is_known_by_time(line.key) or listed[line.key] == line.started)
             # An image or a folder that was renamed, and this one has its old name.
-            return (
-                _is_known_by_time(line.key) and line.started != note.started
-                and listed.get(note.key) == note.started and times[line.key[2] is None, line.started] == 1
-            )
+            here = listed.get(note.key)
+            if not _is_known_by_time(line.key) or line.started == note.started or here not in (line.started, note.started):
+                return False
+            renamed = line if here == note.started else note
+            there = _of_time(renamed, times.get((line.key[2] is None, renamed.started), ()))
+            return len(there) == 1 and not self._stays(there[0], renamed)
 
         table.is_of_another = is_of_another
         return table
+
+    def _gone(self) -> Callable[[Note], bool]:
+        """Whether a scan or an image is no longer where a note says. This asks
+        the drive, each folder once; what it does not tell counts as there."""
+        found: dict[str, set[tuple] | None] = {}  # None: the folder is not there
+        replaced: dict[tuple[Key, str], bool] = {}
+
+        def is_replaced(note: Note, path: str) -> bool:
+            which = note.key, note.started
+            if which not in replaced:
+                replaced[which] = self._is_replaced(note, path)
+            return replaced[which]
+
+        def is_gone(note: Note) -> bool:
+            path = os.path.join(self.folder, note.path)
+            try:
+                if note.key[2] is None:
+                    os.stat(path)
+                    return is_replaced(note, path)
+                if path not in found:
+                    try:
+                        found[path] = self._scans_in(path)
+                    except (FileNotFoundError, NotADirectoryError):
+                        found[path] = None
+                there = found[path]
+                return there is None or note.key[1:] not in there or is_replaced(note, path)
+            except (FileNotFoundError, NotADirectoryError):
+                return True
+            except (OSError, ValueError):
+                return False
+
+        return is_gone
+
+    def _is_replaced(self, note: Note, path: str) -> bool:
+        """Whether a note's scan or image was renamed and another one has its old
+        name now: that has another time, and no image of the one in the list
+        with the time of the note. Asks the drive."""
+        if not _is_known_by_time(note.key) or not note.started:
+            return False
+        listed = self._listed
+        same = [note.key] if listed.get(note.key) == note.started else []
+        for sign in _signs_elsewhere(note.key, note.started) if not same else ():
+            same = same or [
+                key for key, begun in listed.items() if begun == note.started and sign in _signs_elsewhere(key, begun)
+            ]
+        if len(same) != 1:
+            return False
+        there = self._images_at(note, path)
+        if not there or started_of(Scan("", "", there)) == note.started:
+            return False
+        if note.key[2] is None:
+            return True
+        # (Else its first image was saved again, or put elsewhere.)
+        own = {(file.name, int(file.modified)) for file in self._files.get(same[0], ())}
+        return (
+            bool(own) and own.isdisjoint((file.name, int(file.modified)) for file in there)
+            and (_is_folder(note.key) or len(own) >= (number_of(note.files) or 0))
+        )
+
+    def _images_at(self, note: Note, path: str) -> tuple[ImageFile, ...]:
+        """The images of a note's scan that are in this folder now, the first of
+        them first; or the image at this path."""
+        if note.key[2] is None:
+            return (ImageFile("", 0, os.stat(path).st_mtime),)
+        images = [(name, scan_name(name, self.rules)) for name in os.listdir(path) if may_be_image(name)]
+        own = [one for one in images if one[1] is not None and one[1].which == note.key[1:]]
+        files = [ImageFile(name, 0, os.stat(os.path.join(path, name)).st_mtime, said) for name, said in own or images]
+        return tuple(sorted(files, key=lambda file: file.order))
+
+    def _scans_in(self, path: str) -> set[tuple]:
+        """Session and ScanID of all that is in a folder now."""
+        said = [scan_name(name, self.rules) for name in os.listdir(path) if may_be_image(name)]
+        found = {one.which for one in said if one is not None}
+        if self.rules.folders and None in said:
+            found.add(of_folder(os.path.normpath(path)).which)
+        return found
+
+    def _is_on_its_row(self, note: Note) -> bool:
+        """Whether the list has a note's scan where the note says. (What has the
+        old name now can have another time.)"""
+        begun = self._listed.get(note.key)
+        return begun is not None and (not _is_known_by_time(note.key) or "" in (note.started, begun) or begun == note.started)
+
+    def _is_renamed(self, line: Note, note: Note, is_gone: Callable[[Note], bool]) -> bool:
+        """Whether a line with another path is on the scan or image of a note,
+        and on no copy of it: the list was made before the folder was renamed, or
+        the note was being typed then, and somebody else has noted it since."""
+        listed = self._listed
+        if self._is_on_its_row(line) and self._is_on_its_row(note):
+            return False
+        signs = _signs_elsewhere(line.key, line.started)
+        sign = next((sign for sign in _signs_elsewhere(note.key, note.started) if sign in signs), None)
+        if sign is None:
+            return False  # the line has got another time since
+        same = [key for key, begun in listed.items() if sign in _signs_elsewhere(key, begun)]
+        if self._is_on_its_row(line):
+            # (Of the line, too: this list can be the older one, and another athina here has typed the note.)
+            return same == [line.key] and (is_gone(note) or is_gone(line))
+        if sign[0] == "time" and len(same) > 1:
+            return False
+        # (With a copy of it in the list nobody can tell which of them the line is on.)
+        return len(same) < 2 and is_gone(line) or note.key in listed and is_gone(note)
 
     def _is_there(self) -> bool:
         """Whether this is the folder with the data. Where a drive was there can
@@ -2134,18 +2472,35 @@ class Notes:
             more = _more_signs(there.key, there.started) if there.key[2] is not None else ()
             for what in (there.key, _which(there), *more):
                 lines.setdefault(what, []).append(there)
+        rows: dict[tuple, list[Key]] = {}  # of the list, by what tells a scan wherever it is
+
+        def is_of_another(line: Note, note: Note) -> bool:
+            """A line with another path that is in the list is on a copy, or on
+            the scan itself, after its folder was renamed: then the list has no
+            other."""
+            if not table.is_of_another(line, note):
+                return False
+            if line.key == note.key or self._is_on_its_row(note):
+                return True
+            if not rows:
+                for row, begun in self._listed.items():
+                    for sign in _signs_elsewhere(row, begun):
+                        rows.setdefault(sign, []).append(row)
+            same = next((rows[sign] for sign in _signs_elsewhere(note.key, note.started) if sign in rows), [])
+            return same != [line.key] or self._stays(line.key, note)
+
         found = []
         for key, note in self._in_file.items():
             if key in self.waiting or note.text == NO and note.is_mark:
                 continue
             # (As NotesTable.line_of() finds it. And what it said earlier can
             # stand at the path that the scan had then.)
-            there = next((one for one in lines.get(key, ()) if not table.is_of_another(one, note)), None)
-            some = [one for one in lines.get(_which(note), ()) if there is None and not table.is_of_another(one, note)]
+            there = next((one for one in lines.get(key, ()) if not is_of_another(one, note)), None)
+            some = [one for one in lines.get(_which(note), ()) if there is None and not is_of_another(one, note)]
             if there is None and not some and not _is_exact(note.key) and note.key[2] is not None:
                 some = [
                     one for sign in _more_signs(note.key, note.started) for one in lines.get(sign, ())
-                    if _may_be_one(one.key, note.key) and not table.is_of_another(one, note)
+                    if _may_be_one(one.key, note.key) and not is_of_another(one, note)
                 ][:1]
             for text in (note.text, *reversed(note.earlier)) if some else ():
                 same = [one for one in some if text and (one.text == text or without_letters(one.text, text))]
@@ -2171,18 +2526,14 @@ class Notes:
         def is_there(note: Note) -> bool:
             path = os.path.join(self.folder, note.path)
             if note.key[2] is None:
-                image = ImageFile("", 0, os.stat(path).st_mtime)
                 # (Another time: saved again, or it was renamed, and another one has its old name.)
-                return started_of(Scan("", "", (image,))) == note.started or _which(note) not in others
+                return started_of(Scan("", "", self._images_at(note, path))) == note.started or _which(note) not in others
             if _is_known_by_time(note.key) and note.started in folders:  # it was renamed: is this another one?
-                written = [os.stat(os.path.join(path, name)).st_mtime for name in os.listdir(path) if may_be_image(name)]
-                if not written or started_of(Scan("", "", (ImageFile("", 0, min(written)),))) != note.started:
+                files = self._images_at(note, path)
+                if not files or started_of(Scan("", "", files)) != note.started:
                     return False
             if path not in listed:
-                said = [scan_name(name, self.rules) for name in os.listdir(path) if may_be_image(name)]
-                listed[path] = {one.which for one in said if one is not None}
-                if self.rules.folders and None in said:
-                    listed[path].add(of_folder(os.path.normpath(path)).which)
+                listed[path] = self._scans_in(path)
             return note.key[1:] in listed[path]
 
         theirs = {there.key for _note, there in lost}
@@ -2190,7 +2541,7 @@ class Notes:
         others = {_which(note) for note in there}
         folders = {note.started for note in there if note.key[2] is not None and _is_known_by_time(note.key)}
         in_list = self._listed
-        moved = match(in_list, [note for note, _there in lost if _which(note) not in others], lambda key: in_list[key])
+        moved = match(in_list, [note for note, _there in lost if _which(note) not in others], lambda key: in_list[key], self._stays)
         place = {id(note): key[0] for key, note in moved.items()}
         found = []
         for note, there in lost:
@@ -2229,23 +2580,42 @@ class Notes:
     def _write(self) -> bool:
         with self._file:
             with self._memory:
+                self._take_up()
                 notes = list(self.waiting.values())
             both: list[Note] = []
             now: dict[Key, Note] = {}  # each as it is in the file then
             moved: set[Key] = set()  # what had these paths has another one by now
+            is_gone = self._gone()
 
             def change(raw: bytes) -> bytes:
                 both.clear()
                 moved.clear()
+                now.clear()
+                with self._memory:
+                    self._take_up()  # another athina here can have written some just now
+                    notes[:] = [note for note in notes if note.key in self.waiting]
+                if not notes:
+                    return raw
                 table = self._table(raw)
+                table.is_renamed = lambda line, note: self._is_renamed(line, note, is_gone)
+                in_list = table.is_of_another
+                # (The list can be older than the renaming.)
+                table.is_of_another = lambda line, note: in_list(line, note) or (
+                    line.key == note.key and _is_known_by_time(line.key) and "" not in (line.started, note.started)
+                    and line.started != note.started and is_gone(note) and not is_gone(line)
+                )
                 for note in notes:
                     line = table.line_of(note)
                     was = table.note(line) if line is not None else None
                     said = was.text if was is not None else ""
                     text, theirs = merged(note, said)
+                    key = note.key
+                    if was is not None and was.key != key and is_gone(note) and not is_gone(was):
+                        # Typed on a row from before a renaming: the line has the right path.
+                        note = replace(note, path=was.path, scan_id=was.scan_id, is_text=was.is_text)
                     if theirs:
                         both.append(replace(note, text=text))
-                    now[note.key] = replace(
+                    now[key] = replace(
                         note, text=text, before="", state=IN_THE_FOLDER, earlier=_earlier(*note.earlier, note.before, said)
                     )
                     table.put(note, text)
@@ -2277,8 +2647,10 @@ class Notes:
                     if key in now:
                         now[key] = replace(now[key], text="")
                 for note in notes:
-                    if now[note.key].text:
-                        self._in_file[note.key] = now[note.key]
+                    self._in_file.pop(note.key, None)
+                for note in now.values():
+                    if note.text:
+                        self._in_file[note.key] = note
                     else:
                         self._in_file.pop(note.key, None)
                 done = [note for note in notes if self.waiting.get(note.key) == note]
@@ -2287,7 +2659,12 @@ class Notes:
                     self.nowhere.discard(note.key)
                 try:
                     self.local.forget(self.folder, moved, {IN_THE_FOLDER})  # (what was typed meanwhile waits)
-                    self.local.written(self.folder, [(note.text, now[note.key]) for note in done])
+                    self.local.written(self.folder, [
+                        (note.text, there) for note in done
+                        for there in (
+                            *((replace(note, text=""),) if now[note.key].key != note.key else ()), now[note.key]
+                        )
+                    ])
                 except OSError as error:  # (the next time the same words are merged again)
                     LOGGER.warning("%s cannot be changed: %s", self.local.path, error)
                 for note in notes:
