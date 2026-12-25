@@ -171,6 +171,28 @@ class XMLDFitTests(unittest.TestCase):
             with self.subTest(expression=expression):
                 np.testing.assert_allclose(fitted.chi_square, reference.chi_square, rtol=1e-6, atol=1e-12)
 
+    def test_a_wave_that_is_not_the_same_with_its_sign_changed(self) -> None:
+        # Every start had K1 > 0: data with K1 < 0 ended in a poorer minimum
+        # with K2 about 90° off, told as a success.
+        angles = np.deg2rad(np.arange(0.0, 360.0, 20.0))
+        k2 = np.linspace(-1.4, 1.4, 24).reshape(4, 6)
+        turned = angles[:, None, None]
+        waves = {
+            "K0 + K1*cos(x - K2)^4": np.cos(turned - k2) ** 4,
+            "K0 + K1*sin(x + K2)^4": np.sin(turned + k2) ** 4,
+            "K0 + K1*abs(cos(x - K2))": np.abs(np.cos(turned - k2)),
+        }
+        window = "K2 > -pi/2\nK2 <= pi/2"
+        for function, wave in waves.items():
+            for k1, bounds in ((-1.2, window), (-1.2, "K1 <= 0\n" + window), (1.2, window)):
+                with self.subTest(function=function, k1=k1, bounds=bounds):
+                    result = fit_xmld_map(7.0 + k1 * wave, angles, fit_function=function, constraints=bounds)
+                    self.assertEqual(result.error_count, 0)
+                    self.assertLess(float(result.chi_square.max()), 1e-6)
+                    off = (result.coefficients[2] - k2 + 0.5 * np.pi) % np.pi - 0.5 * np.pi
+                    self.assertLess(float(np.abs(off).max()), 1e-3)
+                    np.testing.assert_allclose(result.coefficients[1], k1, atol=1e-3)
+
     def test_multiple_initial_values_choose_lowest_chi_square(self) -> None:
         angles = np.deg2rad(np.linspace(-90.0, 90.0, 13))
         phase = 0.7

@@ -248,6 +248,74 @@ def tougaard_xps_background(
     return _interpolate_background(x_values, region_x, background), details
 
 
+def moved_by_its_ends(
+    x_values, y_values, background, details: dict, *, ev_per_unit: float = 1.0
+) -> tuple[np.ndarray, np.ndarray]:
+    """How much a Shirley or Tougaard ``background`` (as :func:`xps_background`
+    found it from the finite points, with its ``details``) moves at each point
+    when its first end (at the lowest x) or its last is 1 higher: exact for
+    small changes. Not the ends in proportion only: the line above the
+    background, from which it is found, changes as well."""
+    order = np.argsort(np.asarray(x_values, dtype=np.float64), kind="stable")
+    x = np.asarray(x_values, dtype=np.float64)[order]
+    curve = np.asarray(background, dtype=np.float64)[order]
+    above = np.asarray(y_values, dtype=np.float64)[order] - curve
+    # The points of an end ("edge_points" of them) move with it.
+    points = min(int(details["edge_points"]), x.size)
+    at_first = (np.arange(x.size) < points).astype(np.float64)
+    at_last = at_first[::-1]
+    if details["method"] == "shirley":
+        # B = last + (first - last) * I(y - B) / I0(y - B), I the integral up
+        # to the last point, I0 the whole one: the equation of a change of B,
+        # from point to point.
+        halves = 0.5 * np.diff(x)
+        areas = halves * (above[:-1] + above[1:])
+        whole = float(np.sum(areas))
+        ratio = float(curve[0] - curve[-1]) / whole if whole else 0.0
+        with np.errstate(all="ignore"):
+            half = ratio * halves
+            sources = np.column_stack([
+                areas, half * (at_first[:-1] + at_first[1:]), half * (at_last[:-1] + at_last[1:])
+            ])
+            moves = np.zeros((x.size, 3))
+            moves[-1, 2] = 1.0
+            for index in range(x.size - 2, -1, -1):
+                moves[index] = (moves[index + 1] * (1.0 - half[index]) + sources[index]) / (1.0 + half[index])
+            line = moves[:, 0] / moves[0, 0]
+            first = moves[:, 1] + (1.0 - moves[0, 1]) * line
+            last = moves[:, 2] - moves[0, 2] * line
+    else:
+        energies = x * float(ev_per_unit)
+        # B = near + (far - near) * S(y - near) / S(y - near) at the far end.
+        to_high = bool(details["integrate_to_high_x"])
+        near, far = (-1, 0) if to_high else (0, -1)
+        summed = np.column_stack([
+            above + curve - curve[near], at_first if to_high else at_last, (at_last if to_high else at_first) - 1.0
+        ]) * np.abs(np.gradient(energies))[:, None]
+        sums = np.empty((x.size, 3))
+        # The kernel of some points at a time: of all at once it is 14 GB
+        # with 24 000 points.
+        rows = max(1, 250_000 // x.size)
+        for start in range(0, x.size, rows):
+            transfer = energies[None, :] - energies[start:start + rows, None]
+            transfer = np.maximum(transfer if to_high else -transfer, 0.0)
+            with np.errstate(all="ignore"):
+                kernel = transfer / ((details["c"] + details["c_d"] * transfer**2) ** 2 + details["d"] * transfer**2)
+            sums[start:start + rows] = kernel @ summed
+        shape, from_far, from_near = sums.T
+        with np.errstate(all="ignore"):
+            line = shape / shape[far]
+            of_far = line + float(details["scale"]) * (from_far - line * from_far[far])
+            of_near = 1.0 - line + float(details["scale"]) * (from_near - line * from_near[far])
+        first, last = (of_far, of_near) if to_high else (of_near, of_far)
+    if not (np.all(np.isfinite(first)) and np.all(np.isfinite(last))):
+        # Nothing above the background: a straight line between the ends.
+        first = np.linspace(1.0, 0.0, x.size)
+        last = 1.0 - first
+    back = np.argsort(order, kind="stable")
+    return first[back], last[back]
+
+
 def xps_background(
     x_values,
     y_values,

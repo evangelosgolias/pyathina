@@ -375,9 +375,7 @@ def _linear_fit(
             if per_pixel_background and template.background in pf.DATA_BACKGROUNDS:
                 areas = np.abs(shares @ (matrix @ coefficients + fixed[:, None]))
                 for column, details in enumerate(found):
-                    details["area_uncertainty"] = pf.area_uncertainty(
-                        backgrounds[:, column], details["end_error"], felt, areas[column]
-                    )
+                    details["area_uncertainty"] = pf.area_uncertainty(details, felt, areas[column])
                     flags["unsure"][chosen[column]] = pf.background_unsure(details)
             for row, (kind, uid) in enumerate(keys):
                 if kind == "height":

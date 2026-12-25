@@ -520,11 +520,13 @@ def data_background(model: FitModel, x, y) -> np.ndarray | None:
 def data_background_details(model: FitModel, x, y) -> tuple[np.ndarray | None, dict]:
     """:func:`data_background`, and how it was found: the details of
     :func:`xps_background.xps_background`, with ``end_error``, the error of
-    its two ends, each the mean of ``model.end_points`` points."""
+    its two ends, each the mean of ``model.end_points`` points, and
+    ``moved_by_ends``, what each end does to it
+    (:func:`xps_background.moved_by_its_ends`)."""
     method = DATA_BACKGROUNDS.get(model.background)
     if method is None:
         return None, {}
-    from pyathina.xps_background import xps_background
+    from pyathina.xps_background import moved_by_its_ends, xps_background
 
     background, details = xps_background(
         x,
@@ -538,6 +540,8 @@ def data_background_details(model: FitModel, x, y) -> tuple[np.ndarray | None, d
     details["end_error"] = noise_sigma(np.asarray(y)[np.argsort(x, kind="stable")]) / math.sqrt(
         max(1, min(int(model.end_points), np.size(x)))
     )
+    if np.all(np.isfinite(x)) and np.all(np.isfinite(y)):
+        details["moved_by_ends"] = moved_by_its_ends(x, y, background, details, ev_per_unit=model.ev_per_unit)
     return np.asarray(background, dtype=np.float64), details
 
 
@@ -547,14 +551,13 @@ def area_shares(x) -> np.ndarray:
     return 0.5 * (np.r_[gaps, 0.0] + np.r_[0.0, gaps])
 
 
-def area_uncertainty(background, end_error, felt, area) -> float:
+def area_uncertainty(details, felt, area) -> float:
     """The share of the ``area`` of the lines that is uncertain because the
-    ends of a ``background`` from the data hang on noise (``end_error``).
-    ``felt``: how much a change of the background at each point changes the
-    area that the fit finds."""
-    step = float(background[0] - background[-1])
-    first = (background - background[-1]) / step if step else np.linspace(1.0, 0.0, background.size)
-    error = float(end_error) * math.hypot(float(felt @ first), float(felt @ (1.0 - first)))
+    ends of a background from the data hang on noise (its ``details``, from
+    :func:`data_background_details`). ``felt``: how much a change of the
+    background at each point changes the area that the fit finds."""
+    first, last = details["moved_by_ends"]
+    error = float(details["end_error"]) * math.hypot(float(felt @ first), float(felt @ last))
     return error / area if area > 0.0 else (math.inf if error > 0.0 else 0.0)
 
 
@@ -832,7 +835,7 @@ def fit_model(
             felt = area_shares(xs) @ result.jac @ np.linalg.pinv(result.jac)
             curves = evaluate(work, xs, fixed_background).total - fixed_background
             background_details["area_uncertainty"] = area_uncertainty(
-                fixed_background, background_details["end_error"], felt, abs(float(area_shares(xs) @ curves))
+                background_details, felt, abs(float(area_shares(xs) @ curves))
             )
         even = np.sqrt(np.diag(covariances[0])) * units
         errors = np.sqrt(np.max([np.diag(each) for each in covariances], axis=0)) * units

@@ -15,8 +15,10 @@ from PyQt6.QtWidgets import QApplication
 from pyathina.xps_background import (
     XPSBackgroundSubtractionWindow,
     linear_xps_background,
+    moved_by_its_ends,
     shirley_xps_background,
     tougaard_xps_background,
+    xps_background,
 )
 from tests.qt_cleanup import dispose
 
@@ -46,6 +48,52 @@ class XPSBackgroundTests(unittest.TestCase):
         flat, details = shirley_xps_background(x, np.full_like(x, 3.0))
         self.assertTrue(details["converged"])
         np.testing.assert_allclose(flat, 3.0)
+
+    def test_what_the_ends_do_to_a_background(self) -> None:
+        x = np.r_[np.arange(0.0, 6.0, 0.1), np.arange(6.0, 14.05, 0.125)]
+        line = np.exp(-(((x - 8.0) / 0.8) ** 2))
+        y = 100.0 * (line + 0.5 + 0.3 * np.cumsum(line) / np.sum(line))
+        for method, to_high, points in (
+            ("shirley", True, 3), ("shirley", True, 1), ("tougaard", True, 3), ("tougaard", False, 3), ("tougaard", False, 1),
+        ):
+            for values in (y, y[::-1]):  # the step up, and down
+                with self.subTest(method=method, to_high=to_high, points=points, up=values is y):
+                    how = dict(method=method, edge_points=points, integrate_to_high_x=to_high, tolerance=1e-12, max_iterations=500)
+                    background, details = xps_background(x, values, **how)
+                    told = moved_by_its_ends(x, values, background, details)
+                    for part, found in zip((slice(None, points), slice(-points, None)), told):
+                        up, down = values.copy(), values.copy()
+                        up[part] += 0.01
+                        down[part] -= 0.01
+                        right = (xps_background(x, up, **how)[0] - xps_background(x, down, **how)[0]) / 0.02
+                        np.testing.assert_allclose(found, right, atol=1e-4 * np.abs(right).max())
+
+    def test_what_the_ends_do_to_a_long_tougaard_background(self) -> None:
+        # The kernel of every point with every other was held at once: 216 MB
+        # with 3000 points, 14 GB with 24 000, where the background itself
+        # needs none of it.
+        import tracemalloc
+
+        x = np.linspace(0.0, 300.0, 3000)
+        line = np.exp(-(((x - 200.0) / 4.0) ** 2))
+        for to_high in (True, False):
+            with self.subTest(to_high=to_high):
+                values = 100.0 * (line + 0.5 + 0.3 * np.cumsum(line if to_high else line[::-1]) / np.sum(line))
+                how = dict(method="tougaard", edge_points=3, integrate_to_high_x=to_high)
+                background, details = xps_background(x, values, **how)
+                tracemalloc.start()
+                try:
+                    told = moved_by_its_ends(x, values, background, details)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertLess(peak, 20e6)
+                for part, found in zip((slice(None, 3), slice(-3, None)), told):
+                    up, down = values.copy(), values.copy()
+                    up[part] += 0.01
+                    down[part] -= 0.01
+                    right = (xps_background(x, up, **how)[0] - xps_background(x, down, **how)[0]) / 0.02
+                    np.testing.assert_allclose(found, right, atol=1e-6 * np.abs(right).max())
 
     def test_linear_background_uses_selected_edge_averages(self) -> None:
         x = np.arange(6, dtype=float)

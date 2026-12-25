@@ -818,7 +818,10 @@ def _phase_starts(
     x, subtracted from it, or added to 2x, in a sine or a cosine of either
     sign. Those the model itself describes ``y`` best with, inside the
     bounds, after the one of ``sin(2*(x + K2))``: the start athina had until
-    1.33, so that no fit ends worse than it did there."""
+    1.33, so that no fit ends worse than it did there. After them as many
+    with K1 negative, where the bounds allow it: a wave that is not the same
+    with -K1 and K2 turned by 90° (``cos(x - K2)^4``) has minima of its own
+    there."""
     design = np.column_stack([np.ones_like(x), np.cos(2.0 * x), np.sin(2.0 * x)])
     try:
         (offset, cosine, sine), *_rest = np.linalg.lstsq(design, y, rcond=None)
@@ -827,9 +830,9 @@ def _phase_starts(
     if not np.all(np.isfinite((offset, cosine, sine))):
         return []
 
-    def seed_at(phase: float) -> np.ndarray:
+    def seed_at(phase: float, sign: float = 1.0) -> np.ndarray:
         seed = np.array(start, dtype=np.float64, copy=True)
-        seed[:3] = offset, float(np.hypot(cosine, sine)), phase
+        seed[:3] = offset, sign * float(np.hypot(cosine, sine)), phase
         return np.clip(seed, lower, upper)
 
     # K1 sin(2x + 2 K2) = K1 sin 2K2 cos 2x + K1 cos 2K2 sin 2x
@@ -838,17 +841,21 @@ def _phase_starts(
     largest = 0.5 * float(np.arctan2(sine, cosine))
     phases = [sign * largest + turn * 0.25 * np.pi for sign in (1.0, -1.0) for turn in range(8)]
     phases += [2.0 * sign * largest + turn * 0.5 * np.pi for sign in (1.0, -1.0) for turn in range(4)]
-    seeds = np.array([seed_at((phase + np.pi) % (2.0 * np.pi) - np.pi) for phase in phases])
-    with np.errstate(all="ignore"):
-        misfits = np.sum(np.square(model.at_each(x, seeds) - y), axis=1)
-    chosen = [seed_at(sine_phase)]
-    for index in np.argsort(misfits, kind="stable"):
-        seed = seeds[index]
-        if np.isfinite(misfits[index]) and all(abs(seed[2] - other[2]) > 1e-9 for other in chosen):
-            chosen.append(seed)
-            if len(chosen) == 1 + _PHASE_STARTS:
-                break
-    return chosen
+
+    def add_best(chosen: list[np.ndarray], sign: float, count: int) -> list[np.ndarray]:
+        seeds = np.array([seed_at((phase + np.pi) % (2.0 * np.pi) - np.pi, sign) for phase in phases])
+        with np.errstate(all="ignore"):
+            misfits = np.sum(np.square(model.at_each(x, seeds) - y), axis=1)
+        for index in np.argsort(misfits, kind="stable"):
+            seed = seeds[index]
+            if np.isfinite(misfits[index]) and all(abs(seed[2] - other[2]) > 1e-9 for other in chosen):
+                chosen.append(seed)
+                if len(chosen) == count:
+                    break
+        return chosen
+
+    starts = add_best([seed_at(sine_phase)], 1.0, 1 + _PHASE_STARTS)
+    return starts + add_best([], -1.0, _PHASE_STARTS) if lower[1] < 0.0 else starts
 
 
 def _form_start(
@@ -1233,7 +1240,7 @@ def fit_xmld_map(
         for guess in guesses:
             best = better(guess, best)
         for guess in phases:
-            if best is None or abs(guess[2] - best[0][2]) >= _SAME_PHASE:
+            if best is None or abs(guess[2] - best[0][2]) >= _SAME_PHASE or guess[1] * best[0][1] < 0.0:
                 best = better(guess, best)
         if best is not None and len(initial) > 2 and np.isfinite(upper[2] - lower[2]):
             # A phase that ran into one end of its range may go on from the
