@@ -47,11 +47,16 @@ JOINS = {
     "soft": "Soft crossover", "middle": "At the middle of the overlap", "mean": "Mean",
 }
 MOST_WINDOWS = 40
+# The result has the finest step measured, but not for more points than this: then
+# some were measured again and again at one energy, which is no fine step.
+MOST_POINTS = 20000
 # The noise is that of points up to this many, and this many eV, apart: further
 # as long as the variance grows by so much from one distance to the next.
 MOST_APART, WIDEST_APART, STILL_GROWS = 8, 0.1, 1.15
 # An overlap needs this many points of each window to be matched.
 FEWEST_POINTS = 8
+# A window whose step is less than this share of another's is the finer one.
+FINER = 0.7
 # A factor less certain than this, with an offset beside it: the overlap is flat.
 UNCERTAIN_FACTOR = 0.1
 # No detector, corrected or not, and no energy scale is better than this. Beside an
@@ -74,6 +79,9 @@ DISAGREE = 2.0
 # The detector's sensitivity needs this many windows, that overlap this much.
 SENSITIVITY_WINDOWS = 3
 SENSITIVITY_OVERLAP = 0.38
+# And this much of what is used, without the ends left out: with less, the factors
+# were uncertain by 20 % and more in trials, with 25 % by a few.
+SENSITIVITY_OVERLAP_USED = 0.2
 _BENDS = (2, 3, 4)  # the Legendre polynomials of its logarithm
 # Slow differences of more than this many times their noise are told; of more than
 # this share of the signal, the windows do not agree.
@@ -132,6 +140,13 @@ class Window:
     def step(self) -> float:
         """The spacing of its closest points (a tenth of them may be closer)."""
         return float(np.percentile(np.diff(self.energy), 10))
+
+    @property
+    def finest(self) -> float:
+        """The step of its finest part, however short that is: the smallest that
+        three steps in a row keep to. (Two points nearly at one energy are none.)"""
+        steps = np.diff(self.energy)
+        return float(np.min(np.maximum(np.maximum(steps[:-2], steps[1:-1]), steps[2:])))
 
     def without_ends(self, share: float) -> Window:
         """Without the points in ``share`` of its range at each end."""
@@ -328,6 +343,24 @@ def _basis(at: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
     )
 
 
+def _knot_step(steps: list[tuple[float, float, float]], low: float, high: float) -> float:
+    """The step that the knots of the spectrum go by between ``low`` and ``high``,
+    from (step, start, end) of the windows there: that of the coarsest. But where
+    finer windows lie over all of it, they show the spectrum between the points
+    of the others: knots by the coarsest step cannot follow a line with only a few
+    of its points, and what the curve misses makes the factor wrong."""
+    coarsest = max(step for step, _start, _end in steps)
+    ends = sorted(end for _step, start, stop in steps for end in (start, stop))
+    first, last = max(low, ends[0]), min(high, ends[-1])
+    ends = [first, *(end for end in ends if first < end < last), last]
+    over = [
+        [step for step, start, stop in steps if start <= middle <= stop]
+        for middle in ((one + other) / 2.0 for one, other in zip(ends, ends[1:]))
+    ]
+    finer = max(min(there, default=coarsest) for there in over)
+    return finer if finer < FINER * coarsest else coarsest
+
+
 class _Fit:
     """The windows of one part, and the spectrum in their overlaps. It is fitted
     to the points that lie in the overlaps at the start: the same ones wherever
@@ -352,8 +385,9 @@ class _Fit:
             for window, shift in zip(windows, shifts):
                 inside = window.energy[(window.energy + shift >= low) & (window.energy + shift <= high)]
                 if inside.size >= FEWEST_POINTS:
-                    steps.append(float(np.median(np.diff(inside))))
-            step = max(steps)
+                    own = float(np.median(np.diff(inside)))  # up to the next point it still counts as there
+                    steps.append((own, inside[0] + shift - own, inside[-1] + shift + own))
+            step = _knot_step(steps, low, high)
             spacing = max(2.5 * step, min(8.0 * step, 0.08))
             knots = max(1, int((high - low) / spacing))
             spacing, more = (high - low) / knots, 0
@@ -758,10 +792,16 @@ def stitch(
     states = [""] * count
     pairs = _pairs(chosen, shifts)
     bends = None
+    enough_left = len(_parts(count, pairs)) == 1 and _least_overlap(chosen) >= SENSITIVITY_OVERLAP_USED
     if correct_sensitivity:
         why_not = no_sensitivity([windows[i] for i in used])
         if why_not or match == "nothing":
             raise ValueError(why_not or "The detector's sensitivity needs windows that are matched.")
+        if not enough_left:
+            raise ValueError(
+                "The windows overlap too little to find the detector's sensitivity"
+                + (" when their ends are left out: leave out less, or untick it." if leave_out else ": untick it.")
+            )
         chosen, bends = _without_sensitivity(chosen, match, fixed_one, correct_shifts)
     uneven = None
     parts = _parts(count, pairs) if match != "nothing" else [[i] for i in range(count)]
@@ -781,7 +821,7 @@ def stitch(
         if np.any(g <= 0.0) or not np.all(np.isfinite([g, b, s])):
             raise ValueError("These windows cannot be matched by a factor: it would be negative. Match by the offset.")
         grown = _grown(members, (g, b, s, covariance))
-        if bends is None and not no_sensitivity([windows[i] for i in used]):  # so all are in this part
+        if bends is None and enough_left and not no_sensitivity([windows[i] for i in used]):
             uneven = _uneven(members, g, b, s, columns)
         for k, i in enumerate(part):
             factors[i], offsets[i], shifts[i] = 1.0 / g[k], 0.0 - b[k] / g[k], s[k]
@@ -812,13 +852,28 @@ def no_sensitivity(windows: list[Window]) -> str:
         return "Only for the layers of a stack, measured by the same pixels."
     if len(windows) < SENSITIVITY_WINDOWS:
         return "It needs three windows or more."
-    ordered = sorted(windows, key=lambda one: one.low)
-    if any(
-        first.high - second.low < SENSITIVITY_OVERLAP * min(first.high - first.low, second.high - second.low)
-        for first, second in zip(ordered, ordered[1:])
-    ):
+    if _least_overlap(windows) < SENSITIVITY_OVERLAP:
         return "It needs windows that overlap by about 40 % or more."
     return ""
+
+
+def _least_overlap(windows: list[Window]) -> float:
+    """The smallest overlap of a window with the next one, as a share of the
+    shorter one."""
+    ordered = sorted(windows, key=lambda one: one.low)
+    return min(
+        (first.high - second.low) / min(first.high - first.low, second.high - second.low)
+        for first, second in zip(ordered, ordered[1:])
+    )
+
+
+def sensitivity_range(windows: list[Window], bends: np.ndarray) -> tuple[float, float]:
+    """The lowest and the highest sensitivity in the part of the line that is
+    used, 1 on average there: the curve is not known beyond, at ends left out."""
+    places = [end for window in windows for end in (window.position.min(), window.position.max())]
+    along = sensitivity(np.linspace(min(places), max(places), 201), bends)
+    along /= along.mean()
+    return float(along.min()), float(along.max())
 
 
 def _uneven(windows, g, b, shifts, columns) -> tuple[float, float] | None:
@@ -828,13 +883,13 @@ def _uneven(windows, g, b, shifts, columns) -> tuple[float, float] | None:
     own = [np.array([(name, k) in columns for k in range(len(windows))]) for name in ("factor", "offset")]
     pairs = _pairs(windows, shifts)
     g, b, bends, *_rest = _Fit(windows, pairs, shifts).solve(g, b, shifts, _Free(*own, True))
-    along = sensitivity(np.linspace(-1.0, 1.0, 101), bends)
-    if np.ptp(along) <= UNEVEN_SAID or np.any(g <= 0.0):
+    lowest, highest = sensitivity_range(windows, bends)
+    if highest - lowest <= UNEVEN_SAID or np.any(g <= 0.0):
         return None
     divided = [window.divided(bends) for window in windows]
     overlaps = [_overlap(divided, 1.0 / g, -b / g, shifts, pair) for pair in pairs if pair[4]]
     agree = max(one.apart for one in overlaps) <= DISAGREE
-    return (float(along.min()), float(along.max())) if agree else None
+    return (lowest, highest) if agree else None
 
 
 def _without_sensitivity(windows, match: str, fixed: int, correct_shifts: bool) -> tuple[list[Window], np.ndarray]:
@@ -867,8 +922,11 @@ def _joined(windows, factors, offsets, shifts, join: str) -> tuple[np.ndarray, n
     NaN where none measured."""
     low = min(window.low + shift for window, shift in zip(windows, shifts))
     high = max(window.high + shift for window, shift in zip(windows, shifts))
-    step = min(window.step for window in windows)
-    if (high - low) / step > 4 * sum(window.energy.size for window in windows):
+    finest, most = min(window.finest for window in windows), 4 * sum(window.energy.size for window in windows)
+    step = min(finest, *(window.step for window in windows))
+    if (high - low) / step > most:
+        step = finest
+    if (high - low) / step > max(most, MOST_POINTS):
         step = min(float(np.median(np.diff(window.energy))) for window in windows)
     energy = low + step * np.arange(int((high - low) / step + 1e-6) + 1)
     total, weights, noise, own_noise = (np.zeros(energy.size) for _ in range(4))

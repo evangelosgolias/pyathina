@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import unittest
 from unittest.mock import patch
 
@@ -229,6 +230,27 @@ class MatchingTests(unittest.TestCase):
             self.assertIsNone(corrected.uneven)
             np.testing.assert_allclose(corrected.factors, 1.0, atol=0.06)
 
+    def test_the_sensitivity_without_the_ends(self) -> None:
+        def dome(place):
+            return 1.0 - 0.12 * place**2
+
+        def windows(seed):
+            return measured(np.random.default_rng(seed), many_lines, overlap=0.5, points=500, response=dome)
+
+        for leave_out in (0.0, 0.04, 0.1):
+            used = dome(np.linspace(2.0 * leave_out - 1.0, 1.0 - 2.0 * leave_out, 201))
+            used /= used.mean()
+            for seed in range(4):
+                told = st.stitch(windows(seed), leave_out=leave_out).uneven
+                np.testing.assert_allclose(told, (used.min(), used.max()), atol=0.03)
+            corrected = st.stitch(windows(0), leave_out=leave_out, correct_sensitivity=True)
+            np.testing.assert_allclose(corrected.factors, 1.0, atol=0.06)
+        for leave_out in (0.2, 0.25, 0.3):  # they overlap by 17 % of what is left, or not at all
+            for seed in range(4):
+                self.assertIsNone(st.stitch(windows(seed), leave_out=leave_out).uneven)
+                with self.assertRaisesRegex(ValueError, "leave out less"):
+                    st.stitch(windows(seed), leave_out=leave_out, correct_sensitivity=True)
+
     def test_the_sensitivity_of_noisy_windows_is_found(self) -> None:
         # It was refused for one in six: every round made a tenth of its way.
         for seed in range(20):
@@ -384,6 +406,55 @@ class MatchingTests(unittest.TestCase):
         weights = [(10.0 - here[inside]) / variance[0], (here[inside] - 6.0) / variance[1]]
         np.testing.assert_allclose(share, weights[1] / (weights[0] + weights[1]), atol=0.03)
 
+    def test_a_fine_window_and_a_coarse_one(self) -> None:
+        # Two or three coarse points on the width of a line: the factor was up to 8 % wrong.
+        def shape(energy):
+            return 1000.0 + 2.0 * (energy - 700.0) + 800.0 * line(energy, 703.0, 0.6) + 500.0 * line(energy, 708.0, 0.7)
+
+        rng = np.random.default_rng(21)
+        fine = 700.0 + 0.02 * np.arange(301)
+        for match, offset, within in (("both", 30.0, 0.015), ("factor", 0.0, 0.003)):
+            for start in (0.0, 0.05, 0.1, 0.15):
+                for shift in (0.0, 0.15):
+                    coarse = 701.0 + start + 0.2 * np.arange(60)
+                    values = [shape(fine), 0.8 * shape(coarse + shift) + offset]
+                    windows = [
+                        st.Window(energy, one + 0.05 * np.sqrt(one) * rng.standard_normal(one.size))
+                        for energy, one in zip((fine, coarse), values)
+                    ]
+                    result = st.stitch(windows, match=match, fixed=0, correct_shifts=shift > 0.0)
+                    with self.subTest(match=match, start=start, shift=shift):
+                        self.assertAlmostEqual(result.factors[1] * 0.8, 1.0, delta=within)
+                        self.assertAlmostEqual(result.shifts[1], shift, delta=0.01)
+
+    def test_a_fine_part_keeps_its_step(self) -> None:
+        # Fine steps on an edge only, half or a tenth of the points, as absorption is measured.
+        def shape(energy):
+            return 1.0 + 2.5 * line(energy, 707.4, 0.3) + 0.01 * (energy - 700.0)
+
+        for around in (0.5, 0.05 * 5):
+            for far in (715.0, 760.0):
+                first = np.concatenate([
+                    np.arange(700.0, 706.99, around), 707.0 + 0.05 * np.arange(20), np.arange(708.0, far, around)
+                ])
+                second = np.arange(far - 5.0, far + 10.0, around)
+                windows = [st.Window(first, shape(first)), st.Window(second, shape(second))]
+                for match in ("nothing", "factor"):
+                    result = st.stitch(windows, match=match)
+                    with self.subTest(around=around, far=far, match=match):
+                        self.assertAlmostEqual(float(np.diff(result.energy).max()), 0.05, places=6)
+                        there = np.interp(first, result.energy, result.values)
+                        np.testing.assert_allclose(there, shape(first), atol=2e-3)
+                        self.assertLess(result.interpolated, 0.999)  # what the history says
+
+    def test_points_measured_again_are_no_fine_step(self) -> None:
+        energy = 700.0 + 0.1 * np.arange(101)
+        again = np.concatenate([energy, energy + 1e-6])
+        dwell = np.concatenate([700.0 + 1e-6 * np.arange(1, 6), energy])
+        for first in (energy, again, dwell):
+            result = st.stitch([st.Window(first, spectrum(first)), st.Window(energy + 6.0, spectrum(energy + 6.0))])
+            self.assertAlmostEqual(float(np.diff(result.energy).max()), 0.1, places=4)
+
     def test_the_ends_left_out(self) -> None:
         windows = measured(None)
         result = st.stitch(windows, leave_out=0.1)
@@ -405,11 +476,11 @@ class StitchWindowTests(MainWindowTestCase):
         super().setUp()
         self.window._suppress_close_save_prompt = True
 
-    def stack(self, voltages=(702.0, 704.6, 707.2), g=(1.0, 0.8, 1.2), recorded=True):
+    def stack(self, voltages=(702.0, 704.6, 707.2), g=(1.0, 0.8, 1.2), recorded=True, response=1.0):
         """Kinetic energies along x, 0.02 eV per pixel, STV at pixel 160."""
         rng = np.random.default_rng(1)
         energy = (np.arange(321) - 160) * 0.02
-        rows = [one * spectrum(voltage + energy) for one, voltage in zip(g, voltages)]
+        rows = [response * one * spectrum(voltage + energy) for one, voltage in zip(g, voltages)]
         data = rng.poisson(np.repeat(np.array(rows)[:, None, :], 9, axis=1)).astype(float)
         array = ImageStack(data, name="Fe").data_array
         if recorded:
@@ -491,6 +562,24 @@ class StitchWindowTests(MainWindowTestCase):
         self.assertGreater(energy[0], energy[-1])
         self.assertAlmostEqual(energy[0], 1000.0 - 4.27 - 698.8, places=6)
         self.assertEqual(energy_axis_kind(self.window._set_spectrum(saved.item_id).x_label), "binding")
+
+    def test_the_corrected_sensitivity_is_told_for_the_part_used(self) -> None:
+        # With ends left out it was read off the curve beyond them too, where nothing holds it.
+        place = np.linspace(-1.0, 1.0, 321)
+        dome = 1.0 - 0.12 * place**2
+        item = self.stack(700.0 + 3.2 * np.arange(6), np.ones(6), response=dome)
+        self.window.open_stitch_layers(self.profile(item))
+        window, = self.window.stitch_windows
+        window.chk_sensitivity.setChecked(True)
+        for percent in (0, 10, 15):
+            window.spin_leave_out.setValue(max(percent, 1))
+            window.chk_leave_out.setChecked(percent > 0)
+            used = dome[np.abs(place) <= 1.0 - percent / 50.0]
+            with self.subTest(percent=percent):
+                told = re.search(r"Sensitivity along the line(.*): ([0-9.]+) to ([0-9.]+)\.", window.lbl_notes.text())
+                true = (used.min() / used.mean(), used.max() / used.mean())
+                np.testing.assert_allclose((float(told[2]), float(told[3])), true, atol=0.02)
+                self.assertEqual("without the ends left out" in told[1], percent > 0)
 
     def test_start_voltages_that_nobody_recorded_are_asked_for(self) -> None:
         profile = self.profile(self.stack(recorded=False))

@@ -11,6 +11,7 @@ from io import StringIO
 from unittest.mock import patch
 
 import numpy as np
+import xarray as xr
 from PyQt6.QtCore import QEvent, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtTest import QTest
@@ -22,6 +23,7 @@ from pyathina.chunks import ChunkRunCancelled
 from pyathina.experiment import Experiment
 from pyathina.history_macro import Words, written
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, angle_period
+from pyathina.models import ImageStack
 from pyathina.stitch_images_window import PIN, X, Y
 from pyathina.wave_console import PyAthinaSession, WaveConsole
 from tests.main_window_case import MainWindowTestCase
@@ -42,6 +44,13 @@ def scene(size: int, seed: int, kind: str = "domains") -> np.ndarray:
             (at_x, at_y), radius = rng.uniform(0, size, 2), rng.uniform(3, 7)
             values[np.hypot(x - at_x, y - at_y) < radius] = 0.4
     return gaussian_filter(values, 1.0)
+
+
+def scanned(values: np.ndarray, energies, name: str = "Fe"):
+    """A stack with a layer at each energy."""
+    stack = stack_of(values, name)
+    z = xr.DataArray(np.asarray(energies, dtype=float), dims=("z",), attrs={"units": "eV"})
+    return ImageStack.from_xarray(stack.data_array.assign_coords(z=z), name=name)
 
 
 def cut(values: np.ndarray, place, side: int = SIDE) -> np.ndarray:
@@ -339,6 +348,19 @@ class MapTests(unittest.TestCase):
         with self.assertRaisesRegex(st.NotStitched, "equally many layers"):
             st.map_of([stacks[0], stack_of(np.ones((10, 20)))], None, [(0, 0), (1, 1)], "ab")
 
+    def test_layers_of_one_energy_come_together(self) -> None:
+        # By number, the 700 eV layer had the 702 eV image of a stack scanned downwards.
+        up, down = (scanned(np.ones((3, 6, 8)) * np.array(e)[:, None, None], e) for e in ([700, 701, 702], [702, 701, 700]))
+        for stacks, energies in (([up, down], [700, 701, 702]), ([down, up, down], [702, 701, 700])):
+            made = st.map_of(stacks, None, [(8 * k, 0) for k in range(len(stacks))], "abc")
+            np.testing.assert_array_equal(made.z_coords, energies)
+            for k in range(len(stacks)):
+                np.testing.assert_allclose(made.data[:, 2, 8 * k + 4], energies)
+        # Layers that only have numbers do not tell: in their order.
+        for stack in (up, down):
+            stack.data_array.coords["z"].attrs["units"] = ""
+        np.testing.assert_allclose(st.map_of([up, down], None, [(0, 0), (8, 0)], "ab").data[:, 2, 12], [702, 701, 700])
+
 
 class WindowTests(MainWindowTestCase):
     CLEAR_SETTINGS = ("stitch_images",)
@@ -414,6 +436,101 @@ class WindowTests(MainWindowTestCase):
         np.testing.assert_array_equal(again.data, item.stack.data)
         np.testing.assert_allclose(again.x_coords, item.stack.x_coords)
         self.assertEqual(again.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][0]["places_xy"], step["places_xy"])
+
+    def in_units(self, units, name: str) -> list[str]:
+        """The three pieces on axes that begin at 5, 19 and 33 µm (y: 2, 1.6 and 2.4), each in a unit of its own."""
+        ids = []
+        for number, (image, unit, x, y) in enumerate(zip(self.images, units, (5, 19, 33), (2, 1.6, 2.4))):
+            scale = {"µm": 1, "nm": 1000}[unit]
+            ids.append(self.window.add_stack_to_experiment(stack_of(
+                image, f"{name}_{number + 1}", units=(unit, unit),
+                x=(x + np.arange(SIDE) * 0.1) * scale, y=(y + np.arange(SIDE) * 0.1) * scale,
+            )))
+        return ids
+
+    def test_the_axes_are_right_when_the_first_piece_has_another_unit_and_is_not_ticked(self) -> None:
+        for units, scale in ((("µm", "nm", "nm"), 1000), (("nm", "µm", "nm"), 1), (("µm", "µm", "nm"), 1)):
+            with self.subTest(units=units):
+                self.window.workspace.select_datasets(self.in_units(units, "Fe"))
+                self.window.stitch_images()
+                window = self.window.stitch_images_windows[-1]
+                window.settle()
+                np.testing.assert_allclose(window.places, [(0, 0), (140, -4), (280, 4)], atol=1e-3)
+                window.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+                window.save()
+                saved = self.newest()[0]
+                self.assertEqual(saved.stack.axis_units("x"), units[1])
+                np.testing.assert_allclose(saved.stack.x_coords[[0, -1]], np.array([19, 52.9]) * scale)
+                np.testing.assert_allclose(saved.stack.y_coords[[0, -1]], np.array([1.6, 22.3]) * scale)
+                places = np.array(window.places[1:])
+                window.close()
+                self.window.workspace.select_datasets([saved.item_id])  # opened again, they lie as they did
+                self.window.stitch_images()
+                again = self.window.stitch_images_windows[-1]
+                np.testing.assert_allclose(again.places, places - places[0], atol=0.01)
+                again.close()
+
+    def test_the_map_of_the_other_set_is_on_its_own_axes(self) -> None:
+        ids, others = self.in_units(["µm"] * 3, "Fe"), self.in_units(["nm"] * 3, "Co")
+        self.window.workspace.select_datasets(ids)
+        self.window.stitch_images()
+        window = self.window.stitch_images_windows[-1]
+        self.window.workspace.select_datasets(others)
+        window.choose_other(tuple(type(window.sources[0])(other, 0) for other in others))
+        window.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+        window.save()
+        for saved, scale in zip(self.newest(2), (1, 1000)):
+            np.testing.assert_allclose(saved.stack.x_coords[[0, -1]], np.array([19, 52.9]) * scale)
+            np.testing.assert_allclose(saved.stack.y_coords[[0, -1]], np.array([1.6, 22.3]) * scale)
+
+    def test_the_first_piece_keeps_its_axes_wherever_it_lies(self) -> None:
+        window = self.opened(x=np.arange(SIDE) * 0.1 + 5, y=np.arange(SIDE) * 0.1 + 2)
+        other = self.window.add_stack_to_experiment(stack_of(  # the other helicity, with axes of its own
+            np.array(self.images) * 1.1, "Co_CR", x=np.arange(SIDE) * 0.1 + 50, y=np.arange(SIDE) * 0.1 + 20
+        ))
+        window.place_all()
+        window.choose_other(tuple(type(window.sources[0])(other, layer) for layer in range(3)))
+
+        def begins(item) -> tuple[float, float]:
+            """The axes of the map at the first piece's first pixel."""
+            places = np.array(self.steps(item)["places_xy"])
+            column, row = (places[0] - np.floor(places.min(axis=0))).astype(int)
+            return float(item.stack.x_coords[column]), float(item.stack.y_coords[row])
+
+        def saved() -> list:
+            window.save()
+            items = self.newest(2)
+            np.testing.assert_allclose(begins(items[0]), (5, 2))
+            np.testing.assert_allclose(begins(items[1]), (50, 20))
+            return items
+
+        as_placed = saved()[0]
+        x, y = window.places[0]
+        window.move_piece(0, x + 30, y - 7)  # alone
+        saved()
+        for index in (1, 2):  # and the others with it: the same map again
+            x, y = window.places[index]
+            window.move_piece(index, x + 30, y - 7)
+        moved = saved()[0]
+        np.testing.assert_allclose(moved.stack.x_coords, as_placed.stack.x_coords)
+        np.testing.assert_allclose(moved.stack.y_coords, as_placed.stack.y_coords)
+        # The view of the map has the axes of the saved one; it stays where it is on the screen.
+        seen = window.view.viewRect()
+        window.set_view("stitched")
+        shown = window.map_picture.mapRectToParent(window.map_picture.boundingRect())
+        self.assertAlmostEqual(shown.left(), float(moved.stack.x_coords[0]) - 0.05, places=6)
+        self.assertAlmostEqual(shown.top(), float(moved.stack.y_coords[0]) - 0.05, places=6)
+        self.assertAlmostEqual(window.view.viewRect().left(), seen.left() - 3, places=6)
+        window.set_view("pieces")
+        self.assertAlmostEqual(window.view.viewRect().left(), seen.left(), places=6)
+        # Opened again from the map and saved: the same axes.
+        window.close()
+        self.window.workspace.select_datasets([moved.item_id])
+        self.window.stitch_images()
+        window = self.window.stitch_images_windows[-1]
+        window.save()
+        np.testing.assert_allclose(self.newest()[0].stack.x_coords, moved.stack.x_coords)
+        np.testing.assert_allclose(self.newest()[0].stack.y_coords, moved.stack.y_coords)
 
     def test_moving_by_numbers_keys_and_undo(self) -> None:
         window = self.opened()
@@ -597,6 +714,32 @@ class WindowTests(MainWindowTestCase):
         np.testing.assert_allclose(item.stack.data[1], 2 * item.stack.data[0], rtol=1e-5)
         self.assertIsNone(self.steps(item)["layers"])
 
+    def test_every_layer_of_a_stack_scanned_the_other_way(self) -> None:
+        light = np.array([[1, 1.5], [1.2, 1], [1, 1.3]])  # of each piece at the two energies
+        self.ids = []
+        for number, (image, by) in enumerate(zip(self.images, light)):
+            values, energies = np.stack([by[0] * image, 2 * by[1] * image]), [700, 710]
+            if number == 1:
+                values, energies = values[::-1], energies[::-1]
+            self.ids.append(self.window.add_stack_to_experiment(scanned(values, energies, f"region_{number + 1}")))
+        self.window.workspace.select_datasets(self.ids)
+        self.window.stitch_images()
+        window = self.window.stitch_images_windows[-1]
+        window.settle()
+        window.place_all()
+        window.choose_other(None)
+        window.cmb_own.setCurrentIndex(window.cmb_own.findData(True))
+        wrong, factors, _offsets, _said = window._other_brightness(window.other_set())
+        self.assertEqual(wrong, "")
+        seen = factors * light.T
+        np.testing.assert_allclose(seen[0] / seen[0, 0], seen[1] / seen[1, 0], rtol=0.02)
+        window.save()
+        item, = self.newest()
+        np.testing.assert_array_equal(item.stack.z_coords, [700, 710])
+        ratio = item.stack.data[1] / item.stack.data[0]
+        ratio = ratio[np.isfinite(ratio)]
+        np.testing.assert_allclose(ratio, np.median(ratio), rtol=0.02)
+
     def test_the_layers_of_one_stack_are_pieces(self) -> None:
         stack = self.window.add_stack_to_experiment(stack_of(np.array(self.images), "tiles"))
         self.window.workspace.select_datasets([stack])
@@ -642,6 +785,14 @@ class WindowTests(MainWindowTestCase):
         self.window._refresh_stitching()
         self.assertIn("no longer there", window.lbl_agree.text())
         self.assertFalse(window.btn_save.isEnabled())
+
+    def test_a_piece_that_went_without_a_word_is_said_when_saving(self) -> None:
+        window = self.opened()
+        self.window.experiment.remove(self.ids[0])  # and the window was not told
+        count = len(self.window.experiment.items())
+        window.save()
+        self.assertIn("no longer in the experiment", window.lbl_agree.text())
+        self.assertEqual(len(self.window.experiment.items()), count)
 
     def test_cancel_leaves_all_as_it_was(self) -> None:
         window = self.opened()

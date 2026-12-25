@@ -10,7 +10,7 @@ in :mod:`pyathina.stitching`, and Save Image works on the images themselves.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pyqtgraph as pg
@@ -40,7 +40,7 @@ from pyathina.cursors import wait_cursor
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number, no_unit
 from pyathina.models import ImageStack
-from pyathina.overlay import shades
+from pyathina.overlay import layer_of, shades
 from pyathina.overlay_window import _blue_white_red, _Graph, _ramp
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
@@ -73,6 +73,7 @@ from pyathina.stitching import (
     comparable,
     difference,
     field_of_view,
+    layers_side_by_side,
     kind_of,
     misses,
     overlapping,
@@ -229,6 +230,9 @@ class StitchImagesWindow(QMainWindow):
         if start is not None and start.origin is not None:  # here the first piece's own axes count
             by = [(a - b) / size for a, b, size in zip(start.origin, pieces.first_pixel(0), pieces.pixel)]
             self.places = [(round(x + by[0], 2) + 0.0, round(y + by[1], 2) + 0.0) for x, y in self.places]
+        # Where the first piece lies when its first pixel has its own values on the axes of the map.
+        self._first_at: Place = (0.0, 0.0) if start is None else self.places[0]
+        self._map_from: Place = (0.0, 0.0)  # how far the map's axes are from those of the view Pieces
         self.used, self.pinned = set(range(len(self.sources))), set()
         self._undo: list[tuple] = []
         self._redo: list[tuple] = []
@@ -565,6 +569,15 @@ class StitchImagesWindow(QMainWindow):
         (left, top), (across, down) = self._pieces.first_pixel(0), self._pieces.pixel
         return QRectF(left + (x - 0.5) * across, top + (y - 0.5) * down, columns * across, rows * down)
 
+    def _moved_axes(self, pieces: Pieces) -> Place:
+        """How far the axes of the map go the other way when the first piece
+        was moved: its pixels keep their own x and y. (One that is left out may
+        lie anywhere: it moves no axes.)"""
+        if 0 not in self.used:
+            return 0.0, 0.0
+        (x, y), (x0, y0), (across, down) = self.places[0], self._first_at, pieces.pixel
+        return (x0 - x) * across, (y0 - y) * down
+
     def _frame(self, index: int) -> QRectF:
         rows, columns = self.images[index].shape
         return self._on_axes(*self.places[index], columns, rows)
@@ -612,7 +625,7 @@ class StitchImagesWindow(QMainWindow):
         for index in self.used:
             whole = whole.united(self._frame(index))
         if not whole.isEmpty():
-            self.view.setRange(whole, padding=0.03)
+            self.view.setRange(whole.translated(*self._map_from), padding=0.03)
         labels = self._pieces.layers[0].labels
         self.graph.setLabel("bottom", labels[0])
         self.graph.setLabel("left", labels[1])
@@ -640,6 +653,12 @@ class StitchImagesWindow(QMainWindow):
         """The map or the difference, of the reduced pieces."""
         self._strongest, self._too_large = 0.0, False
         self.map_picture.clear()
+        # (The map has its own axes; what is seen stays where it is.)
+        before, self._map_from = self._map_from, (
+            (0.0, 0.0) if self._view_name == PIECES else self._moved_axes(self._pieces)
+        )
+        if self._map_from != before:
+            self.view.translateBy(x=self._map_from[0] - before[0], y=self._map_from[1] - before[1])
         if self._view_name == PIECES or not self.used:
             return
         step = self._shown_step
@@ -663,7 +682,8 @@ class StitchImagesWindow(QMainWindow):
         left, top, *_ = layout.rect
         rows, columns = values.shape
         # (The first of the reduced pixels has its middle beside that of the first pixel.)
-        self.map_picture.setRect(self._on_axes(left * step, top * step, columns * step, rows * step))
+        rect = self._on_axes(left * step, top * step, columns * step, rows * step)
+        self.map_picture.setRect(rect.translated(*self._map_from))
 
     # ---------------------------------------------------------- moving the pieces
     def selected(self) -> int:
@@ -888,8 +908,9 @@ class StitchImagesWindow(QMainWindow):
         neutral = np.ones(len(self.sources)), np.zeros(len(self.sources))
         try:
             if other.sources is None:
-                count = min(self._stack_for(source.item_id).n_images for source in self.sources)
-                sets = [tuple(Source(source.item_id, layer) for source in self.sources) for layer in range(count)]
+                # (As the map takes them, whose first piece is the first one used.)
+                rows = layers_side_by_side([self._stack_for(source.item_id) for source in self.sources], min(used, default=0))
+                sets = [tuple(Source(source.item_id, layer) for source, layer in zip(self.sources, row)) for row in rows]
             else:
                 sets = [other.sources]
             factors, offsets, said, most = [], [], "", 0.0
@@ -1130,21 +1151,34 @@ class StitchImagesWindow(QMainWindow):
         return " ".join(filter(None, said))
 
     # -------------------------------------------------------------------- saving
+    def _origin(self, sources: Sequence[Source], pieces: Pieces) -> Place | None:
+        """The axes of a map of these at the place (0, 0), in the unit of the
+        first piece that is ticked: the map has that one. None: its own."""
+        number = min(self.used)
+        source = sources[number]
+        stack = self._stack_for(source.item_id)
+        if stack is None:  # it went and the window was not told
+            raise NotStitched("A piece is no longer in the experiment.")
+        shown = layer_of(stack, source.layer)
+        pieces = replace(pieces, layers=tuple(layer.on_axes_of(shown) or layer for layer in pieces.layers))
+        first = tuple(place + by for place, by in zip(pieces.first_pixel(0), self._moved_axes(pieces)))
+        own = pieces.first_pixel(number)
+        return None if np.allclose(first, own, rtol=1e-12, atol=0) else first
+
     def _requests(self) -> list[Request]:
         used = sorted(self.used)
-        first = self._pieces.first_pixel(0)
-        own = self._pieces.first_pixel(used[0])
         settings = {
             "blend": self.blend(), "order": 0 if self.blend() == SHARP or self.kind == ANGLES else self._order(),
-            "origin": None if np.allclose(first, own, rtol=1e-12, atol=0) else first,
             "without_rim": self._rim is not None and self.chk_rim.isChecked(),
         }
 
         def request(sources, every_layer: bool, factors, offsets) -> Request:
             by, up = (np.asarray(one)[..., used] for one in (factors, offsets))
+            origin = self._origin(sources, self._pieces if sources is self.sources else self._read(sources))
             return Request(
                 tuple(sources[index] for index in used), every_layer, tuple(self.places[index] for index in used),
-                {**settings, "factors": by.tolist(), "offsets": up.tolist()}, self.verdict()[0].removeprefix("✓ "),
+                {**settings, "origin": origin, "factors": by.tolist(), "offsets": up.tolist()},
+                self.verdict()[0].removeprefix("✓ "),
             )
 
         other = self.other_set()

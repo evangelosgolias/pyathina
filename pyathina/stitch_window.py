@@ -395,8 +395,9 @@ class StitchWindow(QMainWindow):
         else:
             first, rest = said, []
         if self.result.bends is not None:
-            along = st.sensitivity(np.linspace(-1.0, 1.0, 101), self.result.bends)
-            notes.append(f"Sensitivity along the line: {along.min():.3f} to {along.max():.3f}.")
+            lowest, highest = st.sensitivity_range(self.result.windows, self.result.bends)
+            part = " without the ends left out" if self.chk_leave_out.isChecked() else ""
+            notes.append(f"Sensitivity along the line{part}: {lowest:.3f} to {highest:.3f}.")
         elif self.chk_sensitivity.isChecked() and self.chk_sensitivity.isVisibleTo(self):
             notes.append(f"The detector's sensitivity is not corrected. {self.chk_sensitivity.toolTip()}")
         if self._from_a_line() and self.result.match != "nothing":

@@ -32,7 +32,7 @@ from scipy.ndimage import maximum_filter
 from pyathina import drift
 from pyathina.formatting import no_unit, same_unit
 from pyathina.image_operations import _IMAGE_SPACE_METADATA_KEYS, PER_LAYER_METADATA_KEYS, subset_layer_metadata
-from pyathina.models import ImageStack, even_grid
+from pyathina.models import ImageStack, even_grid, scanned_oppositely
 from pyathina.overlay import Layer, layer_of
 from pyathina.processing import apply_shift
 from pyathina.shift_measurement import dark_surroundings, in_pixels
@@ -1126,6 +1126,17 @@ def agreement(
 
 
 # ------------------------------------------------------------------ the dataset
+def layers_side_by_side(stacks: Sequence[ImageStack], first: int = 0) -> list[list[int]]:
+    """Which layer of each stack goes into each layer of a map of whole
+    stacks that have equally many: by number, and of a stack scanned the other
+    way than the ``first`` (energies down, not up) from its end, as XMCD takes
+    it."""
+    axis = stacks[first].z_coords, stacks[first].axis_units("z")
+    turned = [scanned_oppositely(stack.z_coords, stack.axis_units("z"), *axis) for stack in stacks]
+    count = min(stack.n_images for stack in stacks)
+    return [[count - 1 - layer if other_way else layer for other_way in turned] for layer in range(count)]
+
+
 def map_of(
     stacks: Sequence[ImageStack], layers: Sequence[int] | None, places: Sequence[Place], names: Sequence[str], *,
     factors=None, offsets=None, blend: str = SOFT, order: int = 1, origin: Place | None = None,
@@ -1148,8 +1159,8 @@ def map_of(
         for given, neutral in ((factors, 1.0), (offsets, 0.0))
     )
     data = layout = rim = None
-    for layer in range(count):
-        pieces = pieces_of(stacks, [layer] * len(stacks) if every else layers, names)
+    for layer, taken in enumerate(layers_side_by_side(stacks) if every else [layers]):
+        pieces = pieces_of(stacks, taken, names)
         images = pieces.images
         kind = kind_of(images, pieces.period)
         if kind == ANGLES and (np.any(by != 1) or np.any(up != 0)):
