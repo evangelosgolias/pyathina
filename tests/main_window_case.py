@@ -17,7 +17,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog
 
@@ -47,6 +47,17 @@ SETTINGS_KEYS = (
     COMMAND_SHORTCUTS_SETTINGS_KEY,
     ALIGNMENT_SETTINGS_KEY,
 )
+
+
+def place_asked_for(dialog: QDialog) -> QRect:
+    """Where the system is asked to make the window of a dialog that is about
+    to be shown: where athina put it, else centred on the window it belongs to
+    (as Qt does on the Mac), which is beyond the screen for a dialog wider
+    than a narrow window at the edge."""
+    asked = QRect(dialog.pos(), dialog.size())
+    if not dialog.testAttribute(Qt.WidgetAttribute.WA_Moved):
+        asked.moveCenter(dialog.parentWidget().window().geometry().center())
+    return asked
 
 
 def set_scaling(window: MainWindow, item, x_range, y_range, unit: str = "µm") -> None:

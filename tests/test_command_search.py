@@ -27,7 +27,7 @@ from pyathina.app_subject_menus import Button, Cmd, places
 from pyathina.command_search import Entry
 from pyathina.models import ImageStack
 from pyathina.ui_features import CommandPaletteDialog, UserCommand, returns_count, returns_wait
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, place_asked_for
 from tests.qt_cleanup import dispose
 
 P = "button:processing."
@@ -451,6 +451,20 @@ class InAthinaTests(MainWindowTestCase):
 
         with patch.object(CommandPaletteDialog, "exec", exec_):
             self.window.show_command_palette()
+
+    def test_it_opens_on_the_screen_of_a_narrow_data_browser(self) -> None:
+        """Wider than the Data Browser at the left edge of the screen, it was
+        first made centred on it: beyond the screen, as Qt said on the Mac."""
+        window = self.window
+        window.resize(300, 500)
+        window.move(0, 40)
+        window.show()
+        asked = []
+        with patch.object(CommandPaletteDialog, "exec", lambda dialog: asked.append(place_asked_for(dialog))):
+            window.show_command_palette()
+        self.assertLess(window.width(), asked[0].width())
+        screen = window.screen().availableGeometry()
+        self.assertTrue(screen.contains(asked[0]), (asked[0], screen))
 
     def test_a_panel_button_runs_and_can_be_a_favorite(self) -> None:
         window = self.window

@@ -43,7 +43,7 @@ from pyathina.ui_features import (
     ShortcutEditorDialog,
     UserCommand,
 )
-from pyathina.window_placement import show_remembered
+from pyathina.window_placement import place_beside, show_remembered
 
 COMMAND_SHORTCUTS_SETTINGS_KEY = "commands/shortcuts"
 # The entries of File, Edit and Utilities that are no commands of the registry,
@@ -1143,6 +1143,10 @@ class CommandsMixin:
             self,
         )
         dialog.favorite_toggled.connect(self.set_command_favorite)
+        # Its place before it is shown: wider than a narrow Data Browser at the
+        # left edge of the screen, its window was first made centred on it,
+        # beyond the screen.
+        place_beside(dialog, self)
         dialog.exec()
         command_id = dialog.chosen_command
         dialog.deleteLater()

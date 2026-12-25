@@ -816,6 +816,9 @@ class MainWindow(
             )
         dialog = PreferencesDialog(preferences, self)
         dialog.applied.connect(self._apply_preferences)
+        # (Its place before it is shown: on a narrow Data Browser at the edge
+        # of the screen its window was first made beyond the screen.)
+        place_beside(dialog, self)
         try:
             dialog.exec()
         finally:
