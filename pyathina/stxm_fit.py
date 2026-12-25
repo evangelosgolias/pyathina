@@ -44,7 +44,7 @@ import xarray as xr
 from pyathina.formatting import name_part
 from pyathina.models import ImageStack
 from pyathina.stxm import STXM_METADATA_KEY
-from pyathina.text_spectra import WRITTEN_OUT, find_columns, plain_signs, read_lines
+from pyathina.text_spectra import WRITTEN_OUT, find_columns, own_export, plain_signs, read_lines
 
 REFERENCE_FIT_KIND = "reference fit"
 REFERENCE_KINDS = {
@@ -186,6 +186,12 @@ def read_reference_file(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     (text_spectra.find_columns). ValueError when there are not two such
     lines."""
     path = Path(path)
+    own = own_export(path)
+    if own is not None:
+        x, y = own.x, own.columns[0][2]
+        keep = np.isfinite(y)  # (nan is no number of a line below either)
+        if keep.sum() >= 2:
+            return x[keep], y[keep]
     lines = read_lines(path)
     found = find_columns(lines)
     energies, values = [], []

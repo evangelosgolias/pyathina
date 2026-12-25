@@ -496,6 +496,31 @@ class WorkspaceTests(MainWindowTestCase):
                 profile_path.read_text(encoding="utf-8"),
             )
 
+    def test_layers_joined_in_an_animated_picture_are_told(self) -> None:
+        # A GIF or WebP file holds layers in a row that look alike as one
+        # frame: the numbers of those after them were others, without a word.
+        values = np.zeros((5, 8, 8), np.float32)
+        for layer, value in enumerate((0.0, 1.0, 1.0, 2.0, 3.0)):
+            values[layer, 2:5, 2:5] = value
+        item = self.window.experiment.add_stack(ImageStack(values, name="Co"), name="Co")
+        self.window._refresh_browser(select_id=item.item_id)
+        told = "; layers in a row that look alike are one frame: 4 frames for 5 layers"
+        with tempfile.TemporaryDirectory() as directory:
+            for form, scope, said in (
+                ("GIF", "stack", told), ("WebP", "stack", told), ("PDF", "stack", ""),
+                ("TIFF", "stack", ""), ("GIF", "image", ""), ("PNG", "image", ""),
+            ):
+                with self.subTest(form, scope=scope):
+                    path = Path(directory) / f"{scope}.{form.lower()}"
+                    dialog = MagicMock()
+                    dialog.exec.return_value = QDialog.DialogCode.Accepted
+                    dialog.export_settings.return_value = (path, form, scope, 300)
+                    with patch("pyathina.app_export.DatasetImageExportDialog", return_value=dialog):
+                        self.assertTrue(self.window.export_image_dialog())
+                    message = self.window.statusBar().currentMessage()
+                    self.assertTrue(message.startswith(f"Exported Co to {path.name}"), message)
+                    self.assertEqual(message.partition(";")[1] + message.partition(";")[2], said)
+
     def test_an_export_asks_before_it_replaces_a_file(self) -> None:
         # Two datasets of one name: the second export replaced the first.
         with tempfile.TemporaryDirectory() as directory:

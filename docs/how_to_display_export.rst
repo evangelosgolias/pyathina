@@ -201,7 +201,8 @@ processing:
 
 * single images can be exported as common image files;
 * stacks can be exported as multi-image TIFF, multi-page PDF, animated GIF, or
-  animated WebP;
+  animated WebP (these two hold layers in a row that look alike as one frame,
+  and athina says so after the export);
 * TIFF keeps numerical values, coordinates, and metadata, and athina reads
   them back when the file is loaded again;
 * the other formats show the image as its window does, also when x or y is
@@ -409,7 +410,8 @@ they follow the mouse.
 example the images of the other helicity: a stack with as many layers as there
 are pieces, or datasets that you select in the Data Browser while the window is
 open, as many as pieces, in the order of their names. When the pieces are stacks,
-**Every layer of the pieces** makes the map a stack. The other set needs pixels
+**Every layer of the pieces** makes the map a stack; of pieces scanned in opposite
+directions, layers of the same energy come together. The other set needs pixels
 of the same size. If the sample drifted between the two sets, correct that first,
 piece by piece: the places are the same, so a drift stays in the maps.
 **Its factors** is then a choice:

@@ -293,6 +293,47 @@ class FitTests(unittest.TestCase):
                 self.assertGreater(said, 0.4 * np.std(areas) / np.mean(areas))
                 self.assertNotIn("The areas are uncertain", " ".join(sum((r.remarks() for r in results), [])))
 
+    def test_the_uncertainty_of_the_areas_with_a_real_step(self) -> None:
+        # The ends moved the finished background only in proportion: with a
+        # step of 0.6 of the line Shirley told a third of what they do to the
+        # areas (the remark stayed away), Tougaard three times too much.
+        x = np.r_[np.arange(0.0, 6.0, 0.1), np.arange(6.0, 15.05, 0.125)]
+        line = pf.voigt(x, 9.0, 1.0, 1.4, 0.3)
+        whole = np.cumsum(line * np.gradient(x))
+        for background, step in (("shirley_data", 0.6), ("tougaard_data", 0.3)):
+            for binding in (True, False):
+                with self.subTest(background=background, binding=binding):
+                    level = 0.5 + step * whole / whole[-1]
+                    clean = 400.0 * (line + level)
+                    y = clean + np.random.default_rng(3).normal(0.0, 0.2, x.size) * np.sqrt(clean)
+                    at = x if binding else 15.0 - x
+                    model = pf.FitModel(
+                        [pf.Component(
+                            shape="voigt", position=pf.Parameter(9.0 if binding else 6.0),
+                            height=pf.Parameter(400.0), fwhm_g=pf.Parameter(1.4), fwhm_l=pf.Parameter(0.3, True),
+                        )],
+                        background=background, binding_energy=binding, end_points=3,
+                    )
+                    result = pf.fit_model(model, at, y)
+                    end = result.background_details["end_error"]
+                    changes = []
+                    for part in (slice(None, 3), slice(-3, None)):
+                        areas = []
+                        for sign in (1.0, -1.0):
+                            moved = y.copy()
+                            moved[part] += sign * 0.5 * end
+                            left = y - pf.data_background(model, at, moved)
+                            alone = model.copy()
+                            alone.background = "none"
+                            areas.append(pf.component_table(pf.fit_model(alone, at, left).model)[0]["area"])
+                        changes.append(areas[0] - areas[1])
+                    right = np.hypot(*changes) / pf.component_table(result.model)[0]["area"]
+                    said = result.background_details["area_uncertainty"]
+                    self.assertLess(abs(said / right - 1.0), 0.15, (said, right))
+                    # The order of the points changes nothing.
+                    turned = pf.fit_model(model, at[::-1], y[::-1]).background_details["area_uncertainty"]
+                    self.assertAlmostEqual(turned, said, delta=1e-4 * said)
+
     def test_even_noise_leaves_the_errors(self) -> None:
         # With one and the same noise everywhere there is little to add,
         # also with few points.

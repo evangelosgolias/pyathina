@@ -175,7 +175,8 @@ pixels measured every window, so what stays the same along the line is the
 detector, and what moves with the energy is the spectrum. athina finds a smooth
 curve of the sensitivity and divides by it. It needs three windows or more that
 overlap by about 40 %. If these show that the detector is uneven by more than
-2.5 %, the sentence says so: then tick this.
+2.5 %, the sentence says so: then tick this. Ends that are left out shorten the
+overlaps: with less than 20 % left, the sensitivity cannot be found.
 
 What to know about the result:
 

@@ -1075,13 +1075,16 @@ def commands(console) -> list[Callable]:
             raise ValueError(f"A stack cannot be a {form} picture: use .tif, .pdf, .gif or .webp, or one layer, w[0].")
         if np.iscomplexobj(data.data):
             raise ValueError("Export writes real values: abs(w), or np.angle(w), of complex ones.")
-        from pyathina.image_export import export_image_item
+        from pyathina.image_export import export_image_item, joined_layers_text
 
         item = _unstored(name, stack=data)
         session.long_work("Export", lambda _progress: export_image_item(
             item, path, format_name=form, scope="stack" if data.is_4d or data.n_images > 1 else "image",
         ))
         session.note_written(path)
+        joined = joined_layers_text(path, data.n_images)
+        if joined:
+            print(f"{path.name}: {joined}")
         return path
 
     def _storable_or_error(wave):

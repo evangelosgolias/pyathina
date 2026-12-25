@@ -334,6 +334,14 @@ class OtherStepsTests(_Console, unittest.TestCase):
         ]
         self.assertEqual(steps, ["xmcd", "remove_background_by_flattening", "remove_background", "rotate_image"])
 
+    def test_export_tells_of_layers_joined_in_a_gif(self) -> None:
+        self.line("alike = w * 0")
+        layers = len(self.data("alike"))
+        self.assertGreater(layers, 1)
+        said = self.line(f"Export(alike, {str(self.folder / 'alike.gif')!r})")
+        self.assertIn(f"look alike are one frame: 1 frame for {layers} layers", said)
+        self.assertNotIn("alike are", self.line(f"Export(alike, {str(self.folder / 'alike.tif')!r})"))
+
     def test_export_writes_what_load_reads(self) -> None:
         tif, txt = self.folder / "w.tif", self.folder / "s.txt"
         self.assertIn("written to", self.line(f"Export(w, {str(tif)!r})"))

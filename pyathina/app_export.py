@@ -20,7 +20,7 @@ from pyathina.export_dialogs import (
     may_export_to,
 )
 from pyathina.figure_window import FigureWindow
-from pyathina.image_export import export_image_item
+from pyathina.image_export import export_image_item, joined_layers_text
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import source_data_paths
 from pyathina.stack_display import StackDisplayWindow
@@ -159,6 +159,7 @@ class ExportMixin:
                 dpi=dpi,
                 part=part,
             )
+            joined = joined_layers_text(destination, item.stack.n_images if scope == "stack" else 1)
         except Exception as exc:
             logger.exception("Image export failed")
             QMessageBox.critical(self, "Image export error", str(exc))
@@ -171,6 +172,7 @@ class ExportMixin:
         self.statusBar().showMessage(
             f"Exported {item.name}{part_text} to {destination.name}"
             + in_folder(destination, offered.parent)
+            + (f"; {joined}" if joined else "")
         )
         return True
 

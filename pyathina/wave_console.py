@@ -268,6 +268,129 @@ def _in_double(ufunc, values):
     ]
 
 
+def _numpy_functions(names: str) -> frozenset:
+    """Those of ``names`` that the numpy in use has."""
+    found = (functools.reduce(lambda part, name: getattr(part, name, None), text.split("."), np) for text in names.split())
+    return frozenset(function for function in found if function is not None)
+
+
+# numpy's functions that multiply, subtract or add up in the number type of
+# what they are given: of 16-bit counts np.diff gave 65436 for -100.
+_ARITHMETIC = _numpy_functions(
+    "diff ediff1d unwrap ptp trapezoid trapz prod nanprod cumprod nancumprod cumulative_prod dot inner vdot outer kron "
+    "tensordot cross einsum convolve correlate polyadd polysub polymul polyval vander quantile nanquantile percentile "
+    "nanpercentile piecewise apply_along_axis apply_over_axes "
+    "linalg.outer linalg.cross linalg.tensordot linalg.matrix_power linalg.multi_dot "
+    # (To be filled or added up in: total = np.zeros_like(w1[0]).)
+    "zeros_like ones_like empty_like full_like"
+)
+# Where those that have them take dtype= and out= without the name.
+_DTYPE_PLACE = {
+    **dict.fromkeys(_numpy_functions("prod nanprod cumprod nancumprod full_like"), 2),
+    **dict.fromkeys(_numpy_functions("zeros_like ones_like empty_like"), 1),
+}
+_OUT_PLACE = {
+    **dict.fromkeys(_numpy_functions("ptp dot outer"), 2),
+    **dict.fromkeys(_numpy_functions("prod nanprod cumprod nancumprod quantile nanquantile percentile nanpercentile"), 3),
+}
+# Those that only take the shape: the number type is enough, no copy in double.
+_OF_ITS_SHAPE = _numpy_functions("zeros_like ones_like empty_like full_like")
+# Those that interpolate between two neighbours of the sorted counts: without
+# a sign nothing wraps around (the larger minus the smaller), and no copy in
+# double is needed, which for a stack took eight times its memory.
+_BETWEEN_NEIGHBOURS = _numpy_functions("quantile nanquantile percentile nanpercentile")
+# Those that hand the counts on to a function of the user's.
+_WITH_A_FUNCTION = _numpy_functions("apply_along_axis apply_over_axes")
+# numpy's functions, and xarray's methods, that put given numbers among those of
+# a wave, in its number type (-1 among 16-bit counts became 65535): the places
+# and names of the arguments that hold values, not conditions or widths.
+_PUTTING = {
+    np.where: ((1, 2), ()),
+    np.select: ((1, 2), ("choicelist", "default")),
+    np.choose: ((1,), ("choices",)),
+    np.pad: ((0,), ("array", "constant_values", "end_values")),
+    np.insert: ((0, 2), ("arr", "values")),
+    "where": ((1,), ("other",)),
+    "shift": ((1,), ("fill_value",)),
+    "pad": ((3, 4), ("constant_values", "end_values")),
+    "reindex": ((), ("fill_value",)),
+    "reindex_like": ((), ("fill_value",)),
+}
+# Those that find a number type for all the arrays they are given.
+_TYPE_FOR_ALL = {np.where, np.select, np.choose, "where"}
+# xarray's methods that do.
+_ARITHMETIC_METHODS = {
+    "diff", "integrate", "cumulative_integrate", "prod", "cumprod", "quantile", "reduce", "coarsen", "weighted",
+    "groupby", "groupby_bins", "resample", "rolling", "cumulative",
+}
+
+
+def _double(values):
+    """Whole numbers (of an array or xarray data) as double. True/false stay."""
+    return values.astype(np.float64) if values.dtype.kind in "iu" else values
+
+
+def _counts_in_double(value, kinds: str = "iu"):
+    """What a function of numpy is given, its waves of whole numbers as waves
+    in double (as arrays, np.prod(w1, axis=0) lost the axes and the name).
+    ``kinds``: "i" leaves those without a sign as they are."""
+    if isinstance(value, Wave) and value.dtype.kind in kinds:
+        return Wave._like([value], value._da.values.astype(np.float64))
+    if type(value) in (list, tuple) and any(isinstance(item, Wave) for item in value):
+        return type(value)(_counts_in_double(item, kinds) for item in value)
+    return value
+
+
+def _whole_types(value) -> set:
+    """The number types of the waves of whole numbers in ``value``."""
+    if isinstance(value, Wave):
+        return {value.dtype} if value.dtype.kind in "iu" else set()
+    if isinstance(value, (list, tuple)):
+        return set().union(*map(_whole_types, value))
+    return set()
+
+
+def _fits(value, dtype: np.dtype, arrays: bool) -> bool:
+    """Whether whole numbers of ``dtype`` can hold the numbers in ``value``
+    (``arrays``: those of arrays, too)."""
+    if isinstance(value, dict):
+        return all(_fits(one, dtype, arrays) for one in value.values())
+    if isinstance(value, (list, tuple)):
+        return all(_fits(one, dtype, arrays) for one in value)
+    if value is None or (np.ndim(value) and not arrays):
+        return True
+    numbers = np.asarray(_unwrap(value))
+    if numbers.dtype == dtype or not numbers.size:
+        return True
+    if numbers.dtype.kind not in "iuf":
+        return numbers.dtype.kind != "O"  # (a whole number beyond 64 bits)
+    limits = np.iinfo(dtype)
+    if not (numbers.min() >= limits.min and numbers.max() <= limits.max):  # (nor NaN)
+        return False
+    return numbers.dtype.kind != "f" or bool(np.all(numbers == np.floor(numbers)))
+
+
+def _all_fit(function, args, kwargs, dtypes) -> bool:
+    """Whether the numbers ``function`` (of _PUTTING) is given fit."""
+    places, names = _PUTTING[function]
+    values = [args[place] for place in places if place < len(args)] + [kwargs[name] for name in names if name in kwargs]
+    return all(_fits(values, dtype, function not in _TYPE_FOR_ALL) for dtype in dtypes)
+
+
+class _ForNumpyOnly:
+    """A method numpy finds, which looks for it in the class, and nobody who
+    asks the wave: xarray keeps whatever has an ``__array_function__`` as it
+    is, and xr.DataArray(w1) would hold the wave in place of its values."""
+
+    def __init__(self, function) -> None:
+        self._function = function
+
+    def __get__(self, instance, owner=None):
+        if instance is not None:
+            raise AttributeError("__array_function__")
+        return self._function
+
+
 def _wrap(value, name: str = ""):
     """xarray results as waves, zero-dimensional results as numbers."""
     if isinstance(value, xr.DataArray):
@@ -277,6 +400,46 @@ def _wrap(value, name: str = ""):
     if isinstance(value, np.ndarray) and value.ndim == 0:
         return value.item()
     return value
+
+
+# xarray's methods that give windows of a wave, to take the mean or so of.
+_WINDOWS = {"rolling", "rolling_exp", "coarsen", "cumulative", "weighted"}
+
+
+class _Windows:
+    """What they give, and what is worked out of it as a wave: xarray's own
+    data went on in a macro, and the next command took no such thing."""
+
+    def __init__(self, made, wave: "Wave") -> None:
+        self._made, self._wave = made, wave
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        attribute = getattr(self._made, name)
+        if not callable(attribute):
+            return attribute
+
+        @functools.wraps(attribute)
+        def call(*args, **kwargs):
+            result = self._wave._result_of(attribute(*_unwrap(args), **kwargs))
+            if isinstance(result, Wave) and result.shape != self._wave.shape:
+                result._layers, result._widths = None, (1.0, 1.0)  # (not layer for layer)
+            return result
+
+        return call
+
+    def __iter__(self):
+        return iter(self._made)
+
+    def __len__(self) -> int:
+        return len(self._made)
+
+    def __dir__(self):
+        return dir(self._made)
+
+    def __repr__(self) -> str:
+        return repr(self._made)
 
 
 class _Count(int):
@@ -366,6 +529,48 @@ class Wave(NDArrayOperatorsMixin):
             return np.array(values, dtype=dtype, copy=True)
         return np.asarray(values, dtype=dtype)
 
+    @_ForNumpyOnly
+    def __array_function__(self, function, types, args, kwargs):
+        """numpy's functions do with a wave what they did without this, those
+        that calculate with its counts in double, as the operators."""
+        implementation = getattr(function, "_implementation", function)
+        if function in _ARITHMETIC:
+            given = {
+                key: kwargs.get(key, args[places[function]] if places.get(function, len(args)) < len(args) else None)
+                for key, places in (("dtype", _DTYPE_PLACE), ("out", _OUT_PLACE))
+            }
+            out = given["out"]
+            # An array of whole numbers to be filled takes no double: numpy's own.
+            if given["dtype"] is None and not (isinstance(out, np.ndarray) and out.dtype.kind in "iu"):
+                if function in _OF_ITS_SHAPE and args and isinstance(args[0], Wave):
+                    if args[0].dtype.kind in "iu":
+                        place = _DTYPE_PLACE[function]
+                        if len(args) > place:
+                            args = (*args[:place], np.float64, *args[place + 1:])
+                        else:
+                            kwargs = {**kwargs, "dtype": np.float64}
+                    return implementation(*args, **kwargs)
+                if function in _BETWEEN_NEIGHBOURS:
+                    args = tuple(value if value is out else _counts_in_double(value, "i") for value in args)
+                    kwargs = {key: value if value is out else _counts_in_double(value, "i") for key, value in kwargs.items()}
+                    result = implementation(*args, **kwargs)
+                    # (A count itself, as method="nearest" gives, goes on as double all the same.)
+                    return result.astype(np.float64) if out is None and getattr(result, "dtype", np.dtype(float)).kind in "iu" else result
+                counts = args, kwargs
+                # (out itself, not a copy of it, is to be filled.)
+                args = tuple(value if value is out else _counts_in_double(value) for value in args)
+                kwargs = {key: value if value is out else _counts_in_double(value) for key, value in kwargs.items()}
+                if function in _WITH_A_FUNCTION:
+                    try:
+                        return implementation(*args, **kwargs)
+                    except TypeError:  # a function that takes whole numbers only (np.bincount): as they are
+                        return implementation(*counts[0], **counts[1])
+        elif function in _PUTTING and not _all_fit(function, args, kwargs, _whole_types((*args, *kwargs.values()))):
+            places, names = _PUTTING[function]
+            args = tuple(_counts_in_double(value) if place in places else value for place, value in enumerate(args))
+            kwargs = {key: _counts_in_double(value) if key in names else value for key, value in kwargs.items()}
+        return implementation(*args, **kwargs)
+
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         out = kwargs.pop("out", None)
         # where= with out=: numpy leaves the other points of out as they
@@ -382,8 +587,11 @@ class Wave(NDArrayOperatorsMixin):
             out[0]._follow()
         templates = [value for value in inputs if isinstance(value, Wave)]
         values = _unwrap(inputs)
-        if method == "__call__" and "dtype" not in kwargs and (out is None or isinstance(out[0], Wave)):
-            values = _in_double(ufunc, values)
+        if kwargs.get("dtype") is None and (out is None or isinstance(out[0], Wave)):
+            if method in ("__call__", "outer"):
+                values = _in_double(ufunc, values)
+            elif method in ("reduce", "accumulate", "reduceat") and ufunc in (np.subtract, np.multiply):
+                values = (*_in_double(ufunc, values[:1]), *values[1:])  # (the others are places)
         if where is not True and out is None:
             kwargs["where"] = where
         result = getattr(ufunc, method)(*values, **kwargs)
@@ -756,13 +964,14 @@ class Wave(NDArrayOperatorsMixin):
         """numpy's method: xarray adds up along every axis where numpy counts
         through all points in a row, and warns of its argmax. By the name of an
         axis (``cumsum("z")``, ``dim="z"``) it is xarray's."""
+        data = _double(self._da) if name == "cumprod" and kwargs.get("dtype") is None else self._da
         if isinstance(axis, str) or "dim" in kwargs:
             dim = kwargs.pop("dim", axis)
-            return self._result_of(getattr(self._da, name)(dim, **kwargs))
+            return self._result_of(getattr(data, name)(dim, **kwargs))
         if isinstance(axis, tuple):  # along several axes, which numpy cannot
-            return self._result_of(getattr(self._da, name)(axis=axis, **kwargs))
+            return self._result_of(getattr(data, name)(axis=axis, **kwargs))
         values = self._da.values
-        if name in ("cumsum", "cumprod") and values.dtype.kind in "iub" and "dtype" not in kwargs:
+        if name in ("cumsum", "cumprod") and values.dtype.kind in "iub" and kwargs.get("dtype") is None:
             values = values.astype(np.float64)  # as all arithmetic of waves
         # NaN (the border a drift correction leaves) counts for nothing, as in
         # max() and sum(): numpy's argmax gave the place of the first NaN.
@@ -783,8 +992,11 @@ class Wave(NDArrayOperatorsMixin):
 
     def dot(self, other, **kwargs):
         if isinstance(other, xr.DataArray):  # by the names of the axes: xarray's
-            return self._result_of(self._da.dot(other, **kwargs))
-        result = _wrap(np.dot(self._da.values, np.asarray(_unwrap(other)), **kwargs))
+            return self._result_of(_double(self._da).dot(_double(other), **kwargs))
+        values = self._da.values, np.asarray(_unwrap(other))
+        if kwargs.get("out") is None:
+            values = tuple(_double(one) for one in values)
+        result = _wrap(np.dot(*values, **kwargs))
         return result._made_of(self, other) if isinstance(result, Wave) else result
 
     def transpose(self, *axes, **kwargs):
@@ -857,7 +1069,18 @@ class Wave(NDArrayOperatorsMixin):
                     args, kwargs = (), {"axis": args[0], **kwargs}  # w.any(0), as in numpy
                 if name in _SELECTIONS and "z" in self._da.dims:
                     return self._selected(name, *_unwrap(args), **kwargs)
-                return self._result_of(attribute(*_unwrap(args), **kwargs))
+                method = attribute
+                # (A quantile lies between two neighbours: without a sign nothing wraps around.)
+                if name in _ARITHMETIC_METHODS and self.dtype.kind in ("i" if name == "quantile" else "iu") and kwargs.get("dtype") is None:
+                    method = getattr(_double(self._da), name)
+                elif name in _PUTTING and not _all_fit(name, args, kwargs, _whole_types(self)):
+                    method = getattr(_double(self._da), name)
+                args = _unwrap(args)
+                if name == "weighted":  # the sum of the weights wraps around, too
+                    args = [_double(one) if isinstance(one, xr.DataArray) else one for one in args]
+                    kwargs = {key: _double(one) if isinstance(one, xr.DataArray) else one for key, one in kwargs.items()}
+                result = method(*args, **kwargs)
+                return _Windows(result, self) if name in _WINDOWS else self._result_of(result)
 
             call.__doc__ = getattr(attribute, "__doc__", None)
             return call

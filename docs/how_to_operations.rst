@@ -345,7 +345,9 @@ feature of the sample that is clear of it, and look at the result.
    Estimates drift frame-to-frame and composes transforms back to the
    reference. This can help when contrast changes gradually through a stack.
    A layer that cannot be measured (blank, say) is passed over: the next one
-   is compared with the last layer that was measured.
+   is compared with the last layer that was measured. Where that one does not match
+   either (the contrast changed for good), the layers from there on are aligned
+   to each other only, and named as uncertain.
    The small errors of all steps add up: a long series whose layers look alike
    is corrected more exactly without it.
 

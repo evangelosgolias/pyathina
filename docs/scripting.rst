@@ -101,9 +101,13 @@ start with ``#``.
 
 A wave has the methods of a numpy array (``w1.reshape(3, -1)``, ``w1.ravel()``,
 ``w1.sort()``), and functions of numpy, scipy or scikit-image take it as one
-(``threshold_otsu(w1)``). What differs from an array: 8- and 16-bit counts are
-worked out in double precision, and ``isinstance(w1, np.ndarray)`` is False:
-where a function insists, give it ``np.asarray(w1)``.
+(``threshold_otsu(w1)``). What differs from an array: arithmetic, the wave's
+methods and numpy's functions (``np.diff(w1, axis=0)``, ``np.dot(w1, w2)``) work
+8- and 16-bit counts out in double precision, and ``isinstance(w1, np.ndarray)``
+is False: where a function insists, give it ``np.asarray(w1)``. Functions of
+scipy and scikit-image, and yours in ``w1.pipe(f)``, get the counts as they are,
+and some of scipy's (``ndimage.sobel``) then give whole numbers of the same size,
+which wrap around: give those ``w1.astype(float)``.
 
 .. _console-folders:
 

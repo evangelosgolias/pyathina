@@ -686,7 +686,19 @@ class _Writer:
                 if isinstance(getattr(np, method, None), np.ufunc) and node.args:
                     return next((form for form in ("stack", "image", "array") if form in {self.form_of(one) for one in node.args}), "number")
                 return "image" if method in _REDUCE and node.args and self.form_of(node.args[0]) != "array" else "array"
-            return self.form_of(of) if method in ("copy", "astype", "clip", "where", "fillna", "round") else "image"
+            if method in ("isel", "sel"):  # a range or a list of layers, as [0:2]; z=0 takes the layers away
+                taken = [word.value for word in node.keywords if word.arg not in ("method", "tolerance", "drop", "missing_dims")]
+                ranges = [
+                    isinstance(one, ast.List)
+                    or isinstance(one, ast.Call) and isinstance(one.func, ast.Name) and one.func.id == "slice"
+                    for one in taken
+                ]
+                return self.form_of(of) if ranges and all(ranges) and not node.args else "image"
+            windows = isinstance(of, ast.Call) and isinstance(of.func, ast.Attribute) and of.func.attr
+            if windows in ("rolling", "rolling_exp", "cumulative", "coarsen") and method != "construct":
+                return self.form_of(of.func.value)  # w.rolling(z=2).mean()
+            keep = ("copy", "astype","clip", "where", "fillna", "round", "sortby", "head", "tail", "thin")
+            return self.form_of(of) if method in keep else "image"
         return "array" if isinstance(node, ast.Attribute) and node.attr in ("values", "data", "xr") else "image"
 
     def fits(self, line: str) -> None:
@@ -1175,6 +1187,50 @@ def _called_next(history: list[dict], index: int, called: str) -> str:
 
 
 # ------------------------------------------------------ lines of the console
+_GIVE_TRUTH = frozenset({
+    "isnan", "isfinite", "isinf", "isclose", "isin", "isnull", "notnull", "logical_and", "logical_or", "logical_not", "logical_xor",
+    "greater", "greater_equal", "less", "less_equal", "equal", "not_equal",
+})
+
+
+def _gives_truth(node: ast.expr) -> bool:
+    """Whether a line of Python gives true and false, which a dataset keeps as
+    1 and 0."""
+    if isinstance(node, ast.Compare):
+        return True
+    if isinstance(node, ast.UnaryOp):
+        return isinstance(node.op, ast.Invert) and _gives_truth(node.operand)
+    if isinstance(node, ast.BinOp):
+        return (
+            isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.BitXor, ast.Add, ast.Mult))
+            and _gives_truth(node.left) and _gives_truth(node.right)
+        )
+    if isinstance(node, ast.Subscript):
+        return _gives_truth(node.value)
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _GIVE_TRUTH
+
+
+def _as_numbers(node: ast.expr) -> ast.expr:
+    """``node.astype(float)``: 1 and 0 for true and false."""
+    return ast.Call(ast.Attribute(node, "astype", ast.Load()), [ast.Name("float", ast.Load())], [])
+
+
+class _IgorCounts(ast.NodeTransformer):
+    """In Igor (a > 1) + (b > 1) is 0, 1 or 2; in Python it is an "or"."""
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.BinOp:
+        self.generic_visit(node)
+        if isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)) and _gives_truth(node.left) and _gives_truth(node.right):
+            node.left = _as_numbers(node.left)
+        return node
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.UnaryOp:
+        self.generic_visit(node)
+        if isinstance(node.op, ast.USub) and _gives_truth(node.operand):
+            node.operand = _as_numbers(node.operand)
+        return node
+
+
 class _Typed:
     """A line or a cell of the console, or the call of a macro, with the names
     of the datasets in it replaced by the variables that hold them."""
@@ -1226,11 +1282,15 @@ class _Typed:
         value = self._expression(statement.value)
         if self.writer.form_of(value) == "number":
             raise _CannotWrite("a number for every pixel")
+        if _gives_truth(statement.value):
+            # As the dataset was: into true and false, stack[0] = 5 put a 1.
+            value = f"({value}).astype(float)"
         return self._result(value)
 
     def _of_igor(self, statement: ast.stmt, name: str, changed: str | None) -> tuple[ast.stmt, str | None]:
         """``w1 = w2`` in Igor mode gives the values of w2 to w1, point by
         point, and w1 keeps its size and its axes: w1[...] = w2 in Python."""
+        statement.value = _IgorCounts().visit(statement.value)
         shape = _without_ones(self.parameters.get("shape") or ())
         for source in map(self.writer.whole, self.sources):
             other = _without_ones(source.get("shape") or shape)
@@ -1723,7 +1783,9 @@ def compared(item: ExperimentItem, theirs, told: Callable[[], None] | None = Non
         return False, f"Not the same: {gaps} pixels have a value in one of them only."
     axes = _axes_apart(ours, theirs)
     if beyond:
-        low, high = min(float(np.nanmin(row.real, initial=np.inf)) for row in rows), max(float(np.nanmax(row.real, initial=-np.inf)) for row in rows)
+        # (As double: numpy puts no infinity beside whole numbers.)
+        low = min(float(np.nanmin(row.real.astype(np.float64), initial=np.inf)) for row in rows)
+        high = max(float(np.nanmax(row.real.astype(np.float64), initial=-np.inf)) for row in rows)
         return False, (
             f"Not the same: {beyond} of {one.size} values of {item.name} differ, by up to {largest:.3g} "
             f"(they go from {low:.4g} to {high:.4g})."

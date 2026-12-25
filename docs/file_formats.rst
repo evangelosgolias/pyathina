@@ -161,7 +161,9 @@ several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
   columns; blank lines inside it are skipped. Lines above it (titles,
   comments starting with ``#``, ``%``, ``!`` or ``//``) are kept in the
   dataset's record. Other runs of numbers (several regions in one file)
-  are left out, and the status bar says how many.
+  are left out, and the status bar says how many. A line with a cell that
+  is no number (``#DIV/0!``, ``--``), or with one missing, ends a run; the
+  status bar names such lines, and single lines they cut off.
 * The **line just above the numbers** names the columns when it has a name
   for each: ``Energy (eV),TEY,FY`` or Athena's ``# energy norm nbkg``.
   Units in brackets (``Energy (eV)``, ``Energy [eV]``) or after a slash
@@ -170,6 +172,8 @@ several (columns ``µ+`` and ``µ-`` as ``<file>_µ_plus`` and
   athina guesses no units a file does not give.
 * A **last line without an end** may be cut off within its last number (a
   file still being written, a copy that stopped): the status bar says so.
+* **athina's own text export** is read as it was written: its values, names
+  and units come back as they were, without the rules above.
 
 Each dataset records the file, its column, the separator and the header
 lines (``text_spectrum`` in its metadata). Spectra are no images: **Load as
