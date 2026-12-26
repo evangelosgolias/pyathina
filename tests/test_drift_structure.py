@@ -20,7 +20,7 @@ from pyathina.processing import (
     estimate_shift_correlation,
     estimate_shift_phase_correlation,
 )
-from pyathina.shift_measurement import Region, measure_shift, single_spikes
+from pyathina.shift_measurement import Measured, Region, measure_shift, single_spikes
 
 SIDE = 256
 SHIFTS = np.array([(0.0, 0.0), (1.2, -0.4), (2.3, 0.5), (-0.4, -0.8), (4.9, -6.0), (-3.1, 5.4)])
@@ -48,6 +48,49 @@ def uneven(side: int = SIDE) -> np.ndarray:
 
 def found(stack: np.ndarray, **options) -> drift.Corrected:
     return drift.corrected(ImageStack(stack, name="made"), largest=1e9, **options)
+
+
+def edge_scan(seed: int, domains: str, *, flat: bool = True, helicity: bool = False, particles: int = 60) -> tuple[np.ndarray, np.ndarray]:
+    """An energy scan over an L3 edge (or layers at it, of alternating
+    helicity) in a round field of view, and what puts each layer onto the
+    first: particles of 5 %, and domains that only the layers at the edge show."""
+    side, rng = 128, np.random.default_rng(seed)
+    y, x = np.mgrid[: side + 40, : side + 40]
+    sample = np.zeros(y.shape)
+    for _particle in range(particles):
+        top, left = rng.uniform(5, side + 35, 2)
+        size = rng.uniform(1.5, 4.0)
+        sample += rng.uniform(0.5, 1.5) * np.exp(-((y - top) ** 2 + (x - left) ** 2) / (2 * size**2))
+    rng.standard_normal(y.shape)
+    magnetization = np.ones(y.shape)
+    if domains == "two":
+        magnetization = np.where(x < side / 2 + 20 + 4 * np.sin(y / 9.0) + rng.uniform(-10, 10), 1.0, -1.0)
+    elif domains == "maze":
+        magnetization = np.where(gaussian_filter(rng.standard_normal(y.shape), 10.0) > 0, 1.0, -1.0)
+    magnetization = gaussian_filter(magnetization, 0.8)
+    y, x = np.mgrid[:side, :side]
+    camera = 1 + 0.25 * ((x - side / 2) / side - 0.6 * (y - side / 2) / side)
+    camera *= np.exp(-0.5 * ((x - 0.55 * side) ** 2 + (y - 0.45 * side) ** 2) / (2 * (0.6 * side) ** 2))
+    camera *= 1 + 0.04 * rng.standard_normal(y.shape)
+    camera *= np.hypot(x - side / 2 + 0.5, y - side / 2 + 0.5) < 0.46 * side
+    energies = np.full(12, 708.5) if helicity else np.arange(703.0, 714.01, 0.75)
+    drift_y = np.linspace(0, 4.0, energies.size) + 0.08 * np.cumsum(rng.standard_normal(energies.size))
+    drift_x = np.linspace(0, -2.4, energies.size) + 0.08 * np.cumsum(rng.standard_normal(energies.size))
+    shifts = -np.column_stack([drift_y - drift_y[0], drift_x - drift_x[0]])
+    flat_field = rng.poisson(30000.0 * camera)
+    line = 1 / (1 + ((energies - 708.5) / 0.7) ** 2)
+    edge = 1 + 0.27 * (0.5 + np.arctan((energies - 708.0) / 0.5) / np.pi)
+    layers = []
+    for index, shift in enumerate(shifts):
+        grains, sign = (nd_shift(one, -shift, order=3, mode="nearest")[20:-20, 20:-20] for one in (np.clip(sample, 0, 2), magnetization))
+        sign = np.clip(sign, -1, 1) * (-1 if helicity and index % 2 else 1)
+        counts = rng.poisson(3000 * camera * (edge[index] + 3 * (1 - 0.07 * sign) * line[index]) * (1 - 0.05 * grains))
+        layers.append(counts / np.maximum(flat_field, 1.0) * 30000 if flat else counts)
+    return np.asarray(layers, dtype=np.float32), shifts
+
+
+def off(result: drift.Corrected, shifts: np.ndarray) -> np.ndarray:
+    return np.linalg.norm(np.asarray(result.shifts) - shifts, axis=1)
 
 
 class StandingStillTests(unittest.TestCase):
@@ -197,6 +240,54 @@ class SamplesTests(unittest.TestCase):
             with self.subTest(**options):
                 np.testing.assert_allclose(found(stack, **options).shifts, SHIFTS, atol=0.5)
 
+    def test_domains_that_the_reference_does_not_show(self) -> None:
+        # A pre-edge layer shows the particles alone, a layer at the edge two
+        # domains with them: these drew the shift along their contrast.
+        side = 128
+        for seed in range(3):
+            rng = np.random.default_rng(seed)
+            y, x = np.mgrid[: side + 32, : side + 32]
+            sample = np.ones(y.shape)
+            for _particle in range(55):
+                size, depth, top, left = rng.uniform((1.5, 0.15, 5, 5), (4, 0.5, side + 27, side + 27))
+                sample -= depth * np.exp(-((y - top) ** 2 + (x - left) ** 2) / (2 * size**2))
+            sample = np.clip(sample, 0.2, None)
+            domains = 1 + 0.18 * np.where(x < side / 2 + 16 + 4 * np.sin(y / 9), 1, -1)
+            with_domains = series(sample * domains, light=uneven(side), noise=0.02, seed=seed)
+            stack = np.concatenate([series(sample, light=uneven(side), noise=0.02, seed=seed)[:1], with_domains[1:]])
+            for options in ({}, {"region": "all"}):
+                with self.subTest(seed=seed, **options):
+                    np.testing.assert_allclose(found(stack, **options).shifts, SHIFTS, atol=0.3)
+
+    def test_small_structures_that_agree_are_not_overruled(self) -> None:
+        # The particles alone gave the shift of the last layer as the whole
+        # image did; a wider look, less certain, then moved it by 0.25 px.
+        side = 128
+        rng = np.random.default_rng(0)
+        y, x = np.mgrid[: side + 32, : side + 32]
+        sample = np.ones(y.shape)
+        for _particle in range(55):
+            size, depth, top, left = rng.uniform((1.5, 0.15, 5, 5), (4, 0.5, side + 27, side + 27))
+            sample -= depth * np.exp(-((y - top) ** 2 + (x - left) ** 2) / (2 * size**2))
+        sample = np.clip(sample, 0.2, None)
+        domains = 1 + 0.18 * np.where(x < side / 2 + 16 + 4 * np.sin(y / 9), 1, -1)
+        with_domains = series(sample * domains, light=uneven(side), noise=0.02, seed=0)
+        stack = np.concatenate([series(sample, light=uneven(side), noise=0.02, seed=0)[:1], with_domains[1:]])
+        np.testing.assert_allclose(found(stack, region="all").shifts[5], SHIFTS[5], atol=0.15)
+
+    def test_domains_of_the_other_helicity_beside_particles(self) -> None:
+        # The domains of every second layer are inverted, the particles are
+        # not: these were looked for inverted, too, and so not found.
+        for seed in (0, 1, 3):
+            particles = 1 + 0.03 * blobs(2.5, seed=seed + 7)
+            domains = 0.1 * gaussian_filter(np.sign(blobs(25, seed=seed + 5)), 1.0)
+            stack = np.concatenate([
+                series(particles * (1 + sign * domains), light=uneven(), noise=0.03, gain=0.017, shifts=[step], seed=index)
+                for index, (sign, step) in enumerate(zip([1, -1, 1, -1, 1, -1], SHIFTS))
+            ])
+            with self.subTest(seed=seed):
+                np.testing.assert_allclose(found(stack, region="all").shifts, SHIFTS, atol=0.25)
+
     def test_a_straight_edge_shows_no_shift_along_it(self) -> None:
         y, x = np.mgrid[:288, :288]
         stack = series(1 + 0.3 * np.tanh((x - 0.3 * y - 100) / 2), noise=0.04)
@@ -260,7 +351,7 @@ class NotMeasuredTests(unittest.TestCase):
                 result = found(stack, **options)
                 self.assertEqual(result.details["unaligned_layers"], [])
                 np.testing.assert_allclose(result.shifts, SHIFTS, atol=1.2)  # (it adds up a little)
-                self.assertIn("through layer", result.models[5])
+                self.assertRegex(result.models[5], "through layer|with its neighbours")
                 # The values are moved by that shift.
                 again = apply_shift(stack[5], result.shifts[5])
                 np.testing.assert_allclose(result.stack.data[5], again, atol=15.0)  # (OpenCV: 1/32 px)
@@ -305,7 +396,7 @@ class NotMeasuredTests(unittest.TestCase):
         with patch("pyathina.processing.UNCERTAIN", 0.0):
             result = found(stack, region="all")
         self.assertEqual(result.details["uncertain_layers"], [1, 2, 3, 4, 5])
-        self.assertIn("5 layers uncertain by more than a pixel", result.summary())
+        self.assertIn("5 layers uncertain, may be wrong by a pixel or more (1, 2", result.summary())
         np.testing.assert_allclose(result.shifts, SHIFTS, atol=0.3)
 
     def test_a_small_region_that_is_uncertain_is_told(self) -> None:

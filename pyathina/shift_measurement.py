@@ -22,6 +22,10 @@ strictest one (small tiles, much smoothing) comes first; a more precise one
 replaces it only while the two agree within their uncertainties. If they do
 not, something that stands still pulls the second. At last it is asked whether
 something as strong as the sample stands still (:func:`_what_moves`).
+
+Magnetic domains show at an absorption edge and not before it. Beside them the
+particles that both images show are matched without what is wide
+(:func:`_by_small_structures`).
 """
 
 from __future__ import annotations
@@ -72,6 +76,8 @@ class Measured:
     smoothing: float  # pixels
     tile: int
     ridge: bool = False  # it matches nearly as well along a line (stripe domains)
+    beside_still: bool = False  # something as strong as the sample clearly stands still
+    maybe_drawn: bool = False  # it may, or a cosmic ray looks like the sample: other pairs do not tell
 
 
 def dark_surroundings(image: np.ndarray) -> tuple[np.ndarray, int] | None:
@@ -379,6 +385,7 @@ class _Image:
         self.dark = dark_surroundings(self.values) if clear_of_surroundings else None
         self._looked: tuple | None = None  # see _spikes
         self.gain: float | None = None  # for the one region it is compared with, see Region.gain
+        self.gain_doubtful = False  # it can be a sharp sample that stands still
 
     def _spikes(self, y0: int, y1: int, x0: int, x1: int) -> tuple:
         """The single pixels, rows and columns that are the camera's in a
@@ -433,6 +440,42 @@ class _Image:
             values[inside] = np.where(there, found - found[there].mean(dtype=np.float64), 0.0)
         known[inside] = there
         return values, known
+
+
+# Pixels: what is narrower than half of them is a small structure, no domain.
+_DOMAIN_WINDOWS = (13, 25)
+
+
+def _areas(values: np.ndarray, known: np.ndarray, window: int) -> np.ndarray:
+    """What an image shows of areas wider than ``window``, magnetic domains
+    for instance, with their steps: the median around every pixel, which a
+    particle does not change, and which has no less of a step."""
+    if not known.any():
+        return np.zeros_like(values)
+    if not known.all():
+        blur = lambda image: cv2.GaussianBlur(image, (0, 0), window / 2, borderType=cv2.BORDER_REFLECT)
+        weight = blur(known.astype(np.float32))
+        around = blur(np.where(known, values, np.float32(0))) / np.maximum(weight, 1e-6)
+        values = np.where(known, values, np.where(weight > 1e-6, around, np.float32(0)))
+    low, high = np.percentile(values[known], (0.2, 99.8))
+    if not high > low:
+        return np.zeros_like(values)
+    # (OpenCV knows wide medians of 8 bits only; what these round is even again.)
+    levels = np.rint(np.clip((values - low) / (high - low), 0, 1) * 255).astype(np.uint8)
+    areas = cv2.GaussianBlur(cv2.medianBlur(levels, window).astype(np.float32), (0, 0), 0.8)
+    return (low + (high - low) / 255 * areas).astype(np.float32)
+
+
+class _WithoutAreas(_Image):
+    """An image without its :func:`_areas`: its small structures alone."""
+
+    def __init__(self, image: _Image, window: int) -> None:
+        super().__init__(image.values, clear_of_surroundings=False)
+        self.dark, self._looked, self.window = image.dark, image._looked, window
+
+    def part(self, y: int, x: int, rows: int, cols: int) -> tuple[np.ndarray, np.ndarray]:
+        values, known = super().part(y, x, rows, cols)
+        return np.where(known, values - _areas(values, known, self.window), np.float32(0)), known
 
 
 def _binned(values: np.ndarray, known: np.ndarray, step: int) -> tuple[np.ndarray, np.ndarray]:
@@ -574,8 +617,7 @@ class Region:
     def gain(self, moving: "_Image") -> float:
         """What the gain of the camera's single pixels, the same in both
         images, adds to the mean product of their values in this region (a
-        large one: in its middle). 0 when it is not clear, and in images so
-        alike that it is the sample."""
+        large one: in its middle). 0 when it is not clear."""
         if moving.gain is None:
             x, y, width, height = self.roi
             rows, cols = min(height, 1024), min(width, 1024)
@@ -586,8 +628,16 @@ class Region:
             common, alone = _spike(first, second), max(own, 0.0) * max(other, 0.0)
             # (Never less than nothing: a sharp sample moved by one pixel
             # matches better beside no shift than there.)
-            clear = 5 * np.sqrt(1.5 * alone / pixels) < common < 0.7 * np.sqrt(alone)
+            clear = 5 * np.sqrt(1.5 * alone / pixels) < common
             moving.gain = common / pixels if clear else 0.0
+            if clear and common >= 0.7 * np.sqrt(alone):
+                # With many counts the camera's pixels are as alike as a sharp
+                # sample that stands still (_measured tries both). What a
+                # smooth sample leaves there is twice as much or more between
+                # pixels twice as far apart; and an image is itself.
+                moving.gain_doubtful = _spike(first, second, 2) < 1.5 * common < 1.5 * 0.999 * np.sqrt(alone)
+                if not moving.gain_doubtful:
+                    moving.gain = 0.0
         return moving.gain
 
     @staticmethod
@@ -630,10 +680,10 @@ def _cut_smoothed(image: _Image, y: int, x: int, rows: int, cols: int, smoothing
     return values[inner].astype(np.float64), good[inner]
 
 
-def _spike(first: np.ndarray, second: np.ndarray) -> float:
+def _spike(first: np.ndarray, second: np.ndarray, step: int = 1) -> float:
     """How much more two images match (the sum of their products) at no shift
-    than what one and two pixels from it tells: a smooth structure adds
-    nothing to it."""
+    than what ``step`` pixels from it and twice as many tell: a smooth
+    structure adds nothing to it."""
 
     def match(dy: int, dx: int) -> float:
         """At a shift and the opposite one."""
@@ -641,7 +691,9 @@ def _spike(first: np.ndarray, second: np.ndarray) -> float:
         here, there = (slice(dy, rows), slice(dx, cols)), (slice(0, rows - dy), slice(0, cols - dx))
         return sum(float(np.vdot(a, b)) for a, b in ((first[here], second[there]), (first[there], second[here]))) / 2
 
-    return match(0, 0) - (2 * (match(1, 0) + match(0, 1)) - (match(2, 0) + match(0, 2)) / 2) / 3
+    return match(0, 0) - (
+        2 * (match(step, 0) + match(0, step)) - (match(2 * step, 0) + match(0, 2 * step)) / 2
+    ) / 3
 
 
 def _top(values: np.ndarray) -> np.ndarray:
@@ -1145,52 +1197,57 @@ def _first_estimates(region: Region, moving: _Image, by_phase: bool) -> list[tup
     return [peaks[rank] for rank in range(3) for peaks in found if rank < len(peaks)]
 
 
-def measure_shift(region: Region, moving: np.ndarray, *, by_phase: bool = False, thorough: bool = True) -> Measured:
+def measure_shift(
+    region: Region, moving: np.ndarray, *, by_phase: bool = False, thorough: bool = True, domains: bool = True
+) -> Measured:
     """How to move ``moving`` onto the region of the reference. ``by_phase``:
     the first estimate by phase correlation; not ``thorough``: a structure
     finer than the strictest smoothing leaves is not looked for (there are
-    other regions), nor something as strong that stands still. Raises NotMeasured where nothing can be trusted."""
+    other regions), nor something as strong that stands still; not
+    ``domains``: nor whether one of the images shows some that the other does
+    not (:func:`_by_small_structures`).
+    Raises NotMeasured where nothing can be trusted."""
     moving = np.asarray(moving)
     clear, other = _without_rays(region, moving)
     if clear is region and other is moving:
-        return _shift_measured(region, moving, by_phase, thorough)
+        return _shift_measured(region, moving, by_phase, thorough, domains)
     try:
-        found = _shift_measured(clear, other, by_phase, thorough)
+        found = _shift_measured(clear, other, by_phase, thorough, domains)
         if len(_left_out(region, moving, found.shift)[2]) < len(_left_out(region, moving)[2]):
             # A spot that moved as the rest of the image did is no ray: with
             # it, the shift is the better known.
-            return _shift_measured(*_without_rays(region, moving, found.shift), by_phase, thorough)
+            return _shift_measured(*_without_rays(region, moving, found.shift), by_phase, thorough, domains)
         moved = _particle_moved(region, moving) if np.linalg.norm(found.shift) < 0.5 else np.inf
         if moved <= max(8.0, 0.1 * min(moving.shape)):
             # What stands still may be the camera's, the spot the sample.
             raise NotMeasured("Only a spot like a cosmic ray moves.")
         if np.isfinite(moved):  # so far, two rays are likelier
-            found.error = max(found.error, 1.01 * UNCERTAIN)
+            found.error, found.maybe_drawn = max(found.error, 1.01 * UNCERTAIN), True
         return found
     except ValueError:
         # Nothing else to see: a ray, or the one sharp particle there is.
-        found = _shift_measured(region, moving, by_phase, thorough)
-        found.error = max(found.error, 1.01 * UNCERTAIN)
+        found = _shift_measured(region, moving, by_phase, thorough, domains)
+        found.error, found.maybe_drawn = max(found.error, 1.01 * UNCERTAIN), True
         return found
 
 
-def _shift_measured(region: Region, moving: np.ndarray, by_phase: bool, thorough: bool) -> Measured:
+def _shift_measured(region: Region, moving: np.ndarray, by_phase: bool, thorough: bool, domains: bool) -> Measured:
     round_field = region.image.dark is not None
     other = _Image(moving, clear_of_surroundings=round_field)
     if not round_field:
-        return _measured(region, other, by_phase, thorough)
+        return _measured(region, other, by_phase, thorough, domains)
     # The rim of a round field of view stands still, that of a bright sample
     # on dark ground moves with it: without the rim, if that is enough.
     found = with_rim = None
     try:
-        found = _measured(region, other, by_phase, thorough)
+        found = _measured(region, other, by_phase, thorough, domains)
         if found.error < 0.05 or found.error < 0.15 and not _rim_moves(region.image, moving, found.shift):
             return found
     except ValueError:
         pass
     plain = region.keep("plain", lambda: Region.of(region.image.values, region.roi, clear_of_surroundings=False))
     try:
-        with_rim = _measured(plain, _Image(moving, clear_of_surroundings=False), by_phase, thorough)
+        with_rim = _measured(plain, _Image(moving, clear_of_surroundings=False), by_phase, thorough, domains)
     except ValueError:
         if found is None:
             raise
@@ -1212,7 +1269,7 @@ def is_field_of_view(image: np.ndarray, others) -> bool:
     moves = []
     for other in others:
         try:
-            moves.append(_rim_moves(with_dark, other, _measured(region, _Image(other, clear_of_surroundings=False), False, True).shift))
+            moves.append(_rim_moves(with_dark, other, _measured(region, _Image(other, clear_of_surroundings=False), False, True, False).shift))
         except ValueError:
             continue
     return 2 * sum(moves) <= len(moves)
@@ -1246,16 +1303,125 @@ def _rim_moves(image: _Image, moving: np.ndarray, shift: np.ndarray) -> bool:
     return bool(rim.any()) and apart(moved) < 0.6 * apart(second)
 
 
-def _measured(region: Region, moving: _Image, by_phase: bool, thorough: bool) -> Measured:
-    found = _matched(region, moving, by_phase, thorough)
+def _measured(region: Region, moving: _Image, by_phase: bool, thorough: bool, domains: bool) -> Measured:
+    try:
+        found = _matched(region, moving, by_phase, thorough)
+    except NotMeasured:
+        if not moving.gain_doubtful:
+            raise
+        # The pixels are the sample's, then, which stands still. It can be the
+        # camera, too.
+        moving.gain, moving.gain_doubtful = 0.0, False
+        found = _matched(region, moving, by_phase, thorough)
+        if np.linalg.norm(found.shift) > 0.1 + 2 * found.error:
+            raise
+        found.error, found.maybe_drawn = max(found.error, 1.01 * UNCERTAIN), True
+    if domains:
+        found = _by_small_structures(region, moving, found)
     if thorough and found.score > 0 and not found.ridge:
         moves, clear = _what_moves(region, moving, found.shift)
         apart = 0.0 if moves is None else np.linalg.norm(moves - found.shift)
         if clear and apart > max(0.8, 4 * found.error):  # (it is less exact itself)
-            found.shift, found.error = moves, max(found.error, 0.5)
+            found.shift, found.error, found.beside_still = moves, max(found.error, 0.5), True
         elif apart > 1.0:
-            found.error = max(found.error, 1.01 * UNCERTAIN)
+            found.error, found.maybe_drawn = max(found.error, 1.01 * UNCERTAIN), True
     return found
+
+
+def _other_areas(region: Region, moving: _Image, found: Measured) -> bool:
+    """Whether the two images, one put onto the other, differ in their wide
+    areas by about as much as they show of anything: domains, bright and dark
+    at one energy, that the other does not show."""
+    x, y, width, height = region.roi
+    dy, dx = np.rint(found.shift).astype(int)
+    side = min(found.tile, TILES[0])  # (the light is even in so small ones)
+    tiles, window = region.tiles(side, 1), _DOMAIN_WINDOWS[-1]
+
+    def parts(image: _Image, y: int, x: int) -> tuple:
+        values, known = image.part(y, x, height, width)
+        areas = _areas(values, known, window)
+        small = cv2.GaussianBlur(np.where(known, values - areas, np.float32(0)), (0, 0), 1.0)
+        return tiles.cut(areas), tiles.cut(small), tiles.cut(known)
+
+    first, _small, known = region.keep(("areas", side), lambda: parts(region.image, y, x))
+    second, small, there = parts(moving, y - dy, x - dx)
+    known = known & there
+    first, second, small = tiles.rests((first, second, small), None if known.all() else known)
+    size = np.vdot(first, first)
+    rest = second - (np.vdot(first, second) / size * first if size > 0 else 0)
+    # (What a wide median leaves of the noise is 0.18 to 0.25 of ``small``.)
+    own = np.vdot(rest, rest)
+    return bool(own > 0.25**2 * np.vdot(small, small) and own > 0.35**2 * np.vdot(second, second))
+
+
+def _drawn_to_the_camera(region: Region, moving: _Image, found: Measured, before: np.ndarray) -> bool:
+    """Whether the shift ``found`` is nearer to none than the one ``before``
+    because the camera's pattern matches there, too: at no shift the images
+    match better than the sample does when it is moved so far."""
+    size, still = np.linalg.norm(before), np.linalg.norm(found.shift)
+    if size == 0 or size - found.shift @ before / size < 0.3:
+        return False
+    if still < 0.5 or still > 6:  # (so far from there the two matches are apart)
+        return still < 0.5 < size - still
+    pairs = [_Pair(region, image, 2.0, (0.0, 0.0), 1) for image in (moving, region.image)]
+    first, (rows, cols) = pairs[0].first, pairs[0].first.shape
+
+    def alike(pair: _Pair, shift) -> float:
+        other = _between(pair.second, *(pair.reach - np.asarray(shift, dtype=float)), rows, cols)
+        return float(np.vdot(first, other) / max(np.linalg.norm(first) * np.linalg.norm(other), 1e-300))
+
+    there = alike(pairs[0], found.shift)
+    return alike(pairs[0], (0.0, 0.0)) / (there or 1e-300) > alike(pairs[1], -found.shift) + 0.1
+
+
+def _by_small_structures(region: Region, moving: _Image, found: Measured) -> Measured:
+    """What was ``found``, or the shift of the small structures alone where
+    that is the better known one. Domains that only one of the images shows
+    are no noise, whose mean is nothing: beside them the match of the
+    particles that both show was drawn some tenths of a pixel to more than
+    one along the contrast of the domains. Not those that are far from there,
+    or stand still, as they can be the camera's: then the shift is told to be
+    less certain."""
+    if found.ridge or found.error > UNCERTAIN:
+        return found
+    # (In a small region the border of a domain can look like a slope of the
+    # light: the small structures have to be much the better there.)
+    shown = _other_areas(region, moving, found)
+    if not shown and not (region.side < TILES[1] and found.error > 0.12):
+        return found
+    best, doubt, agreed = found, 0.0, np.inf
+    # (Domains of the other helicity are inverted, the particles are not.)
+    sign = 1 if found.score > 0 else -1
+    for window in _DOMAIN_WINDOWS:
+        # (With less smoothing the camera's pattern would count, too.)
+        smoothings = [one for one in region.smoothings() if 2 <= one <= window / 6]
+        if not smoothings:
+            break
+        image = _WithoutAreas(moving, window)
+        alone = region.keep(("alone", window), lambda: Region(_WithoutAreas(region.image, window), region.roi))
+        try:
+            other = _measured_from(alone, image, smoothings, [(found.shift, sign), (found.shift, -sign)])
+        except NotMeasured:
+            continue
+        apart = np.linalg.norm(other.shift - found.shift)
+        if apart > 2.0 or _drawn_to_the_camera(alone, image, other, found.shift):
+            if best is found and other.error < found.error:
+                doubt = max(doubt, apart / 2)
+            continue
+        clear = apart > 2 * np.hypot(other.error, found.error)
+        enough = (0.7 if shown else 0.5) * found.error
+        if not clear:
+            agreed = min(agreed, other.error)
+        elif shown and other.error < agreed:  # (domains draw the shift by more than its error)
+            # (Not where smaller structures, better known, gave the same shift.)
+            enough = max(found.error, min(3 * found.error, 0.25))
+        if other.error < (enough if best is found else 0.7 * best.error):
+            best = other
+        if best is not found and best.error < 0.15:
+            break
+    if best is found:
+        found.error = max(found.error, doubt)  # one of the two is wrong
+    return best
 
 
 def pulled(region: Region, moving: np.ndarray, shift: np.ndarray, error: float) -> bool:
@@ -1579,6 +1745,50 @@ def _measured_from(region: Region, moving: _Image, smoothings: list[float], esti
     # blocks: errors came out about half as large as they were.
     alone = best.side >= region.side
     return Measured(best.shift + 0.0, sign * best.score, best.error * (2 if alone else 1), best.pair.smoothing, best.side, best.ridge > 1)
+
+
+def shifts_in_agreement(pairs: dict[tuple[int, int], Measured], layers: int, reference: int) -> tuple[np.ndarray, np.ndarray]:
+    """The shifts of the layers of a stack onto the ``reference`` that agree
+    best with what was measured between ``pairs`` (base, layer) of them, and
+    their uncertainties: infinite for a layer that no measurement joins to the
+    reference.
+
+    One pair can be wrong by more than its error, as where domains show in one
+    of the two images only; the ways around it tell. (Errors come out two to
+    three times too small in small, noisy images: how far the ways to a layer
+    are apart counts, too.)"""
+    joined, before = {reference}, 0
+    while len(joined) > before:
+        before = len(joined)
+        joined |= {one for pair in pairs if joined.intersection(pair) for one in pair}
+    order = sorted(joined - {reference})
+    shifts, errors = np.zeros((layers, 2)), np.full(layers, np.inf)
+    errors[reference] = 0.0
+    used = [(pair, found) for pair, found in pairs.items() if pair[0] in joined]
+    if not order:
+        return shifts, errors
+    place = {layer: number for number, layer in enumerate(order)}
+    signs = np.zeros((len(used), len(order)))
+    for row, ((base, layer), _found) in zip(signs, used):
+        if base in place:
+            row[place[base]] = -1.0
+        if layer in place:
+            row[place[layer]] = 1.0
+    measured = np.array([found.shift for _pair, found in used], dtype=float)
+    certain = np.array([1.0 / (found.error**2 + 0.1**2) for _pair, found in used])
+    weights = certain
+    for _round in range(30):  # one that is wrong by many pixels counts little
+        root = np.sqrt(weights)[:, None]
+        best = np.linalg.lstsq(signs * root, measured * root, rcond=None)[0]
+        apart = np.linalg.norm(signs @ best - measured, axis=1)
+        weights = certain / np.maximum(apart, 1.0) ** 2
+    free = max(len(used) - len(order), 1) / len(used)
+    off = certain * np.minimum(apart, 2.0) ** 2 / 2 / free
+    near = np.array([off[column != 0].mean() for column in signs.T])
+    spread = np.diag(np.linalg.pinv(signs.T @ (signs * weights[:, None])))
+    shifts[order] = best
+    errors[order] = np.sqrt(spread * np.maximum(1.0, np.maximum(near, 0.5 * off.mean())))
+    return shifts, errors
 
 
 def _resized(mask: np.ndarray, step: int, wanted: int, roi: ROI) -> np.ndarray:

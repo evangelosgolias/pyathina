@@ -128,6 +128,40 @@ def _save_output_stack(path: Path, stack: np.ndarray) -> None:
         save_stack_tiff(path, stack)
 
 
+def _holds(dtype: np.dtype, value: float) -> bool:
+    """Whether images of ``dtype`` can have ``value`` as a pixel."""
+    if dtype.kind in "iu":
+        limits = np.iinfo(dtype)
+        return bool(np.isfinite(value)) and value == int(value) and int(limits.min) <= int(value) <= int(limits.max)
+    return dtype.kind not in "fc" or not np.isfinite(value) or abs(value) <= float(np.finfo(dtype).max)
+
+
+def _what_the_type_loses(data: np.ndarray, dtype: np.dtype) -> tuple[str, bool]:
+    """The range of the file's values when ``dtype`` cannot hold them (else
+    ""), and whether it drops fractions."""
+    whole = dtype.kind in "iu"
+    limits = np.iinfo(dtype) if whole else np.finfo(dtype)
+    low, high = np.inf, -np.inf
+    missing = fractions = False
+    for layer in data:
+        known = layer[np.isfinite(layer)]
+        missing |= known.size < layer.size
+        if known.size:
+            low, high = min(low, float(known.min())), max(high, float(known.max()))
+            fractions |= whole and bool((known != np.trunc(known)).any())
+    lowest, highest = float(limits.min), float(limits.max)
+    # A whole number drops the fraction beyond its limit; float16 rounds to
+    # its largest value up to half a step (16) beyond it.
+    margin = 1.0 if whole else (highest - float(np.nextafter(limits.max, dtype.type(0)))) / 2
+    # (The limits themselves: next to those of 64 bits float64 has no number
+    # to compare with, and a file of such whole numbers was refused.)
+    held = (low > lowest - margin or low == lowest) and (high < highest + margin or high == highest)
+    if held and not (whole and missing):
+        return "", fractions
+    said = f"{low:.7g} to {high:.7g}" if low <= high else ""
+    return " and ".join(filter(None, (said, "NaN or infinite" if whole and missing else ""))), fractions
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -155,6 +189,8 @@ def main(argv: list[str] | None = None) -> int:
         if str(whole_path(path)).casefold() in (str(whole_path(other)).casefold() for other in outputs[:index]):
             parser.error(f"{path} is given for two results: give each its own name")
 
+    if args.save_auto_roi and not args.auto_roi:
+        parser.error("--save-auto-roi saves what --auto-roi chose, and that is not given")
     unused = [f"--allow-{name}" for name in ("rotation", "scale", "skew") if getattr(args, f"allow_{name}")]
     if args.auto_roi and args.auto_roi_count > 1:
         # Several ROIs are combined into shifts: these were left out silently.
@@ -172,10 +208,31 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     dtype = np.dtype(args.dtype)
+    if dtype.kind in "iu" or dtype == np.float16:
+        # Values beyond the type wrapped round (70000 counts became 4464 in
+        # uint16), and the run went on as if they were the file's.
+        read = load_stack_auto(
+            args.input_path, dataset_path=args.dataset_path,
+            dtype=np.float32 if dtype.itemsize <= 2 else np.float64,
+        )
+        # (Complex data stay complex; a 4D dataset is refused below.)
+        if not read.is_4d and not np.iscomplexobj(read.data):
+            beyond, fractions = _what_the_type_loses(read.data, dtype)
+            if beyond:
+                parser.error(f"--dtype {dtype} cannot hold the values of the file ({beyond}); float32 can")
+            if fractions:
+                print(f"--dtype {dtype} drops the fractions of the values", file=sys.stderr, flush=True)
+        del read
     stack = load_stack_auto(args.input_path, dataset_path=args.dataset_path, dtype=dtype)
 
     if stack.is_4d:
         parser.error("the input holds a 4D dataset; alignment needs one stack of images")
+    if args.mode == "constant" and not _holds(stack.data.dtype, args.cval):
+        # NaN became 0 counts in uint16, and 70000 became 65535: a border like data.
+        parser.error(
+            f"--cval {args.cval:g} is no value of the images, which are {stack.data.dtype}: "
+            "give another, or another --dtype"
+        )
     remarks = import_remarks([stack])
     if remarks:  # what the file lacks
         print(remarks.removeprefix("; "), file=sys.stderr, flush=True)

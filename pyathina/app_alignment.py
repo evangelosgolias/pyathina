@@ -38,7 +38,7 @@ from pyathina.experiment import (
     GLOBAL_DRIFT_REFERENCE_METADATA_KEY,
 )
 from pyathina.formatting import same_units
-from pyathina.image_operations import angles_wrap
+from pyathina.image_operations import angles_wrap, is_numbered_map
 from pyathina.models import ImageStack, physical_memory, scanned_oppositely
 from pyathina.operands import operand_metadata
 from pyathina.preferences import Preferences
@@ -880,10 +880,13 @@ class AlignmentMixin:
         of a pixel: as Rotate, it takes the nearest pixel's angle, since the
         numbers between 179° and -179° are no angles between them; else "".
         Phases that stay far from the wrap are interpolated: half a pixel is
-        much for two images to be subtracted. ``stack``: every chunk."""
-        if self.processing.whole_pixels_enabled() or not angles_wrap(stack):
+        much for two images to be subtracted. A map of numbered domains or
+        particles gets no numbers of others. ``stack``: every chunk."""
+        if self.processing.whole_pixels_enabled():
             return ""
-        return " (a map of angles: each pixel its nearest pixel's angle)"
+        if angles_wrap(stack):
+            return " (a map of angles: each pixel its nearest pixel's angle)"
+        return " (a map of numbers: each pixel its nearest pixel's number)" if is_numbered_map(stack) else ""
 
     def _apply_manual_drift_shifts(
         self,
@@ -1392,7 +1395,8 @@ class AlignmentMixin:
         allow_skew = self.processing.chk_allow_skew.isChecked() and not whole_pixels
         angles = self._moved_angles_note(item.full_stack)
         if angles:
-            self._alignment_method_note += " A map of angles: each pixel gets its nearest pixel's angle."
+            kind, one = ("angles", "angle") if angles_wrap(item.full_stack) else ("numbers", "number")
+            self._alignment_method_note += f" A map of {kind}: each pixel gets its nearest pixel's {one}."
         interpolation_order = (
             0 if whole_pixels or angles
             # Registrations warp, which is always linear.
@@ -2012,7 +2016,7 @@ class AlignmentMixin:
             )
         if uncertain:
             count, names = layers_text(uncertain)
-            notes.append(f"the shift of {count} layer(s) is uncertain by more than a pixel: {names}")
+            notes.append(f"the shift of {count} layer(s) is uncertain, it may be wrong by a pixel or more: {names}")
         if notes:
             self.notify(
                 f"Drift correction finished, but {'; '.join(notes)}.{method_note}",

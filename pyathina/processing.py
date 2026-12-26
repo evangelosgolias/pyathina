@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
 from contextlib import contextmanager
 from typing import Callable, Optional, Sequence, Tuple
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 import os
 
 import cv2
@@ -24,11 +25,12 @@ from pyathina.shift_measurement import (
     prepared_correlation,
     pulled,
     refined_transform,
+    shifts_in_agreement,
     small_region_error,
     structure,
     turned_without_rays,
 )
-from pyathina.thread_limits import one_matrix_thread
+from pyathina.thread_limits import one_matrix_thread, with_one_matrix_thread
 
 
 ROI = Tuple[int, int, int, int]
@@ -108,10 +110,11 @@ def _align_single_image(
     mode: str,
     cval: float,
     prepared: Optional[dict] = None,
+    keep: Optional[Callable[[Measured], None]] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
     """A layer aligned to a reference (``prepared``: what
     :func:`prepare_correlation_reference` made of it), its shift, its matrix
-    and its model. Phase correlation shifts it where a registration fails."""
+    and its model. ``keep`` is told what was measured. Phase correlation shifts it where a registration fails."""
     if method not in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION, ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE):
         raise ValueError(f"Unknown alignment method: {method}")
     fallback = ""
@@ -141,6 +144,8 @@ def _align_single_image(
             prepared = prepare_correlation_reference(reference, roi)
         by_phase = method != ALIGNMENT_METHOD_CORRELATION
         found = measured_shift(prepared, moving, by_phase=by_phase)
+        if keep is not None:
+            keep(found)
         shift = _to_a_fraction(found.shift, upsample_factor) if by_phase else np.asarray(found.shift, dtype=np.float64)
         aligned = apply_shift(moving, shift, order=interpolation_order, mode=mode, cval=cval)
         return aligned, shift, translation_transform_from_shift(shift), f"{WARP_MODEL_TRANSLATION}{fallback}{_doubt(found.error)}"
@@ -231,10 +236,14 @@ def _align_stack_parallel(
     allow_skew: bool = False,
     num_workers: int = 1,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    pairs: Optional[dict] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Each layer aligned to one. ``pairs`` is filled with what was measured:
+    (reference, layer) -> its Measured."""
     n_images = _validate_alignment_inputs(stack, reference_index)
     roi = normalize_alignment_roi(roi, stack.shape[1:])
     arr = np.asarray(stack)
+    pairs = {} if pairs is None else pairs
 
     aligned = np.empty_like(arr)
     shifts = np.zeros((n_images, 2), dtype=np.float64)
@@ -270,6 +279,7 @@ def _align_stack_parallel(
             mode=mode,
             cval=cval,
             prepared=prepared,
+            keep=lambda found: pairs.__setitem__((reference_index, index), found),
         )
         aligned[index] = np.asarray(aligned_image, dtype=arr.dtype)
         return index, shift, transform, model_name
@@ -513,6 +523,7 @@ def _more_drift(inner: list[ROI], rois: list[ROI], measured: dict[ROI, dict]) ->
     return gain > 0.5 and 2 * agreed >= len(layers)
 
 
+@with_one_matrix_thread
 def suggest_alignment_rois(
     stack: np.ndarray,
     reference_index: int = 0,
@@ -698,7 +709,7 @@ def _choose_alignment_rois(
 
     def look(roi: ROI, index: int) -> Measured | None:
         try:
-            return measured_shift(prepared[roi], arr[index], thorough=False)
+            return measured_shift(prepared[roi], arr[index], thorough=False, domains=False)
         except ValueError:
             return None
 
@@ -1006,7 +1017,9 @@ def estimate_shift_correlation(
     return (float(found.shift[0]), float(found.shift[1])), float(found.score)
 
 
-def measured_shift(prepared: dict, moving: np.ndarray, *, by_phase: bool = False, thorough: bool = True) -> Measured:
+def measured_shift(
+    prepared: dict, moving: np.ndarray, *, by_phase: bool = False, thorough: bool = True, domains: bool = True
+) -> Measured:
     """The shift of a region (:func:`prepare_correlation_reference`) with its
     uncertainty."""
     roi = prepared["roi"]
@@ -1026,7 +1039,7 @@ def measured_shift(prepared: dict, moving: np.ndarray, *, by_phase: bool = False
     if crop_to_roi(moving, roi).shape != prepared["shape"]:
         raise ValueError("Reference and moving correlation regions must match")
     _refuse_one_value(moving, roi, "Correlation")
-    return measure_shift(prepared["region"], moving, by_phase=by_phase, thorough=thorough)
+    return measure_shift(prepared["region"], moving, by_phase=by_phase, thorough=thorough, domains=domains)
 
 
 def apply_shift(
@@ -1055,7 +1068,8 @@ def apply_shift(
             values,
             shift=shift_yx,
             order=spline_order,
-            mode=mode,
+            # ("wrap" of scipy leaves one row and column out at the border.)
+            mode="grid-wrap" if mode == "wrap" else mode,
             cval=0.0 if is_mask else cval,
             prefilter=(spline_order > 1),
         )
@@ -1817,6 +1831,7 @@ def _align_single_multi_roi_translation(
     interpolation_order: int,
     mode: str,
     cval: float,
+    keep: Optional[Callable[[Measured], None]] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
     try:
         shift, inlier_count, measurement_count, error = _estimate_shift_multi_roi(
@@ -1825,6 +1840,8 @@ def _align_single_multi_roi_translation(
             method=method,
             upsample_factor=upsample_factor,
         )
+        if keep is not None:
+            keep(Measured(np.asarray(shift, dtype=np.float64), 0.0, error, 0.0, 0, maybe_drawn=error > UNCERTAIN))
     except Exception:
         LOGGER.debug(
             "Multi-ROI drift estimate failed; using identity fallback.",
@@ -1878,6 +1895,7 @@ def _align_stack_multi_roi_global(
     cval: float,
     num_workers: int,
     progress_callback: Optional[Callable[[int, int], None]],
+    pairs: dict,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
     n_images = _validate_alignment_inputs(stack, reference_index)
     arr = np.asarray(stack)
@@ -1913,6 +1931,7 @@ def _align_stack_multi_roi_global(
             interpolation_order=interpolation_order,
             mode=mode,
             cval=cval,
+            keep=lambda found: pairs.__setitem__((reference_index, index), found),
         )
         aligned[index] = np.asarray(image, dtype=arr.dtype)
         return index, shift, transform, model
@@ -2055,6 +2074,7 @@ def _align_stack_multi_roi_cumulative(
     return aligned, shifts, transforms, transform_models
 
 
+@with_one_matrix_thread
 def align_stack_multi_roi_translation(
     stack: np.ndarray,
     rois: Sequence[ROI],
@@ -2108,10 +2128,27 @@ def align_stack_multi_roi_translation(
             if base not in prepared:
                 prepared.clear()
                 prepared[base] = _prepared_regions(arr[base], regions)
-            return _align_single_multi_roi_translation(prepared[base], arr[index], **options)
+            return _align_single_multi_roi_translation(
+                prepared[base], arr[index], **options,
+                keep=lambda found: pairs.__setitem__((base, index), found),
+            )
 
         return align
 
+    def measured_on(base: int) -> Callable[[int], Measured]:
+        regions = _prepared_regions(arr[base], _normalize_alignment_rois(rois, arr.shape[1:]))
+
+        def measured(index: int) -> Measured:
+            shift, _inliers, _count, error = _estimate_shift_multi_roi(
+                regions, arr[index], method=method_key, upsample_factor=None
+            )
+            return Measured(shift, 0.0, error, 0.0, 0)
+
+        return measured
+
+    pairs: dict = {}
+    small = len(rois) == 1 and min(_region_of(rois[0], arr.shape[1:])[2:]) < SMALLEST_REGION
+    progress = _Progress(progress_callback, len(arr), pairs, checks=not small)
     in_regions = aligner(_normalize_alignment_rois(rois, arr.shape[1:]))
     in_whole = aligner([(0, 0, arr.shape[2], arr.shape[1])])
 
@@ -2123,23 +2160,32 @@ def align_stack_multi_roi_translation(
                 return whole
         return found
 
+    def move(image: np.ndarray, matrix: np.ndarray, _model: str) -> np.ndarray:
+        return apply_shift(image, _shift_from_transform(matrix), order=interpolation_order, mode=mode, cval=cval)
+
+    checks = {
+        "move": move, "small": small, "progress": progress,
+        # (By the image's side, not a region's: the check looks at the whole image, too.)
+        "num_workers": _useful_workers(num_workers, min(arr.shape[1:])),
+        "upsample_factor": upsample_factor if method_key == ALIGNMENT_METHOD_PHASE else None,
+    }
     if by_steps:
-        return _align_stack_multi_roi_cumulative(
-            stack, reference_index, align_step, progress_callback=progress_callback,
+        result = _align_stack_multi_roi_cumulative(
+            stack, reference_index, align_step, progress_callback=progress,
             upsample_factor=upsample_factor if method_key == ALIGNMENT_METHOD_PHASE else None, **moving
         )
+        return _agreeing_with_neighbours(arr, reference_index, result, pairs, measured_on, **checks)
     result = _align_stack_multi_roi_global(
-        stack, reference_index, rois, num_workers=num_workers, progress_callback=progress_callback, **options
+        stack, reference_index, rois, num_workers=num_workers, progress_callback=progress, pairs=pairs, **options
     )
-    return _aligned_another_way(
+    result = _aligned_another_way(
         arr, reference_index, result, in_regions, in_whole=in_whole,
-        small=len(rois) == 1 and min(_region_of(rois[0], arr.shape[1:])[2:]) < SMALLEST_REGION,
-        move=lambda image, matrix, _model: apply_shift(
-            image, _shift_from_transform(matrix), order=interpolation_order, mode=mode, cval=cval
-        ),
+        small=small,
+        move=move,
         num_workers=num_workers,
-        progress_callback=progress_callback,
+        progress_callback=progress,
     )
+    return _agreeing_with_neighbours(arr, reference_index, result, pairs, measured_on, **checks)
 
 
 def _aligned_another_way(
@@ -2196,6 +2242,156 @@ def _aligned_another_way(
     return result
 
 
+# Pixels: a layer moves to where its neighbours tell only when that is so far
+# from where it was; stacks whose layers are all as well known as the second
+# are not measured again. A layer is told uncertain when more than three
+# standard deviations are UNCERTAIN.
+_APART, _WELL_KNOWN = 0.3, 0.1
+
+
+def _well_known(pairs: dict) -> bool:
+    """Whether all pairs of layers were measured so well that none is checked."""
+    return all(one is not None and one.error <= _WELL_KNOWN for one in list(pairs.values()))
+
+
+class _Progress:
+    """How far an alignment is, told as so many of its ``layers``. Called with
+    the layers done and their number, as a progress_callback; ``steps`` more
+    measurements of a layer may follow. As soon as a layer is not well known
+    there is room for the check against the neighbours, too (``checks``: it
+    may be made): the bar moves in it, and never goes back."""
+
+    def __init__(
+        self, callback: Optional[Callable[[int, int], None]], layers: int, pairs: dict, *, checks: bool, steps: int = 0
+    ) -> None:
+        self.callback, self.layers, self.pairs, self.steps = callback, layers, pairs, steps
+        self.checks, self.room, self.share = checks and layers >= 3, 0, 0.0  # the room for them, and what was told
+
+    def __call__(self, done: int, total: int) -> None:
+        missing = not self.steps and len(self.pairs) < done - 1  # one could not be measured
+        self._left(total - done + self.steps, None, not missing and _well_known(self.pairs))
+
+    def steps_left(self, count: int, found: dict) -> None:
+        self._left(count, None, _well_known(found))
+
+    def checks_left(self, count: int, _found: Optional[dict] = None) -> None:
+        self._left(0, count, False)
+
+    def end(self) -> None:
+        """Nothing was to be checked."""
+        if self.share < 1:
+            self.checks_left(0)
+
+    def _left(self, steps: int, checks: Optional[int], well_known: bool) -> None:
+        if self.callback is None:
+            return
+        if self.checks and not well_known:
+            self.room = 2 * self.layers
+        total = self.layers + self.steps + self.room
+        done = total - steps - (self.room if checks is None else min(checks, self.room))
+        self.share = max(self.share, done / total)
+        self.callback(int(self.share * self.layers + 1e-9), self.layers)
+
+
+def _pairs_measured(
+    measured_on: Callable[[int], Callable[[int], Measured]],
+    wanted: dict[int, list[int]],
+    workers: int,
+    shape: Sequence[int],
+    left: Callable[[int, dict], None],
+) -> dict[tuple[int, int], Measured]:
+    """(base, layer) -> what ``measured_on(base)(layer)`` found, for the
+    layers ``wanted`` of each base; without those that raise ValueError. Side
+    by side, and ``left`` hears after each how many are left, and what was
+    found (None: nothing). The first layer
+    of a base goes ahead of its others: what is worked out of the base for it
+    serves them too."""
+
+    def measure(base: int, index: int, measured) -> tuple:
+        try:
+            measured = measured or measured_on(base)
+            return measured, measured(index)
+        except ValueError:
+            return measured, None
+
+    pairs = [(base, index) for base, layers in wanted.items() for index in layers]
+    found: dict = {}
+    ready = deque((base, layers[0], None) for base, layers in wanted.items() if layers)
+    running: dict = {}
+    left(len(pairs), found)
+    with side_by_side(max(1, min(workers, len(pairs))), shape) as threads:
+        while ready or running:
+            while ready and len(running) < workers:
+                one = ready.popleft()
+                running[threads.submit(measure, *one)] = one
+            for future in wait(running, return_when=FIRST_COMPLETED).done:
+                base, index, before = running.pop(future)
+                measured, found[base, index] = future.result()
+                if measured is None:  # nothing to measure by in this base
+                    found.update({(base, other): None for other in wanted[base]})
+                elif before is None:  # (next, so that no base is kept for long)
+                    ready.extendleft((base, other, measured) for other in reversed(wanted[base][1:]))
+                left(len(pairs) - len(found), found)
+    return {pair: found[pair] for pair in pairs if found[pair] is not None}
+
+
+def _agreeing_with_neighbours(
+    stack: np.ndarray,
+    reference_index: int,
+    result: tuple[np.ndarray, np.ndarray, np.ndarray, list[str]],
+    pairs: dict[tuple[int, int], Measured],
+    measured_on: Callable[[int], Callable[[int], Measured]],
+    *,
+    move: Callable[[np.ndarray, np.ndarray, str], np.ndarray],
+    small: bool,
+    upsample_factor: Optional[int],
+    num_workers: int,
+    progress: _Progress,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """The ``result`` of an alignment by shifts, each layer checked against
+    those beside it. At an absorption edge a layer can match the reference, or
+    the one before it, at a wrong place, and as well as at the right one. So
+    every layer is measured on the reference and on the two before it
+    (``pairs``: what is known already; ``measured_on(base)(layer)``), and one
+    that does not fit the others goes where all of them agree best
+    (:func:`~pyathina.shift_measurement.shifts_in_agreement`), or is told
+    uncertain where they do not agree. Not where a pattern as strong as the
+    sample stands still: it draws small steps to none, and those agree."""
+    aligned, shifts, transforms, models = result
+    layers = len(models)
+    if small or layers < 3 or all(_drift_certain(model) for model in models) and _well_known(pairs):
+        progress.end()
+        return result
+    wanted: dict[int, list[int]] = {}
+    for base, index in (
+        *((reference_index, index) for index in range(layers) if index != reference_index),
+        *((index - away, index) for away in (1, 2) for index in range(away, layers)),
+    ):
+        if (base, index) not in pairs and (index, base) not in pairs and index not in wanted.get(base, ()):
+            if base == reference_index or index != reference_index:
+                wanted.setdefault(base, []).append(index)
+    pairs = {**pairs, **_pairs_measured(
+        measured_on, wanted, num_workers, stack.shape[1:], progress.checks_left
+    )}
+    if any(one.beside_still for one in pairs.values()):
+        return result
+    best, errors = shifts_in_agreement(pairs, layers, reference_index)
+    for index in range(layers):
+        if index == reference_index or not np.isfinite(errors[index]):
+            continue
+        onto = pairs.get((reference_index, index))
+        model, doubt = models[index], errors[index] > 0.3 * UNCERTAIN or onto is not None and onto.maybe_drawn
+        apart = np.linalg.norm(best[index] - shifts[index]) > _APART
+        if not drift_measured(model) or apart and not (doubt and _drift_certain(model)):
+            shift = best[index] if upsample_factor is None else _to_a_fraction(best[index], upsample_factor)
+            shifts[index], transforms[index] = shift, translation_transform_from_shift(shift)
+            model = f"{WARP_MODEL_TRANSLATION} with its neighbours"
+            aligned[index] = move(stack[index], transforms[index], model)
+        model = model.replace(_doubt(np.inf), "")
+        models[index] = f"{model}{_doubt(np.inf)}" if doubt else model
+    return result
+
+
 def _align_stack_cumulative(
     stack: np.ndarray,
     reference_index: int = 0,
@@ -2209,7 +2405,9 @@ def _align_stack_cumulative(
     allow_scale: bool = False,
     allow_skew: bool = False,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    pairs: Optional[dict] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    pairs = {} if pairs is None else pairs  # as in _align_stack_parallel
     n_images = _validate_alignment_inputs(stack, reference_index)
     roi = normalize_alignment_roi(roi, stack.shape[1:])
     arr = np.asarray(stack)
@@ -2245,6 +2443,7 @@ def _align_stack_cumulative(
                 interpolation_order=interpolation_order,
                 mode=mode,
                 cval=cval,
+                keep=lambda found: pairs.__setitem__((base, index), found),
             ),
             last,
             index - 1,
@@ -2288,6 +2487,7 @@ def _align_stack_cumulative(
                 interpolation_order=interpolation_order,
                 mode=mode,
                 cval=cval,
+                keep=lambda found: pairs.__setitem__((base, index), found),
             ),
             last,
             index + 1,
@@ -2356,6 +2556,7 @@ def _apply_alignment_to_complex(
     return aligned
 
 
+@with_one_matrix_thread
 def align_stack_to_reference(
     stack: np.ndarray,
     reference_index: int = 0,
@@ -2416,8 +2617,43 @@ def align_stack_to_reference(
             cval=cval,
         )
         return aligned, shifts, transforms, models
+    allowed = {"allow_rotation": allow_rotation, "allow_scale": allow_scale, "allow_skew": allow_skew}
+    region = _region_of(normalize_alignment_roi(roi, np.shape(stack)[1:]), np.shape(stack)[1:])
+    small = min(region[2:]) < SMALLEST_REGION
+    registers = method in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE)
+    pairs: dict = {}
+
+    def move(image: np.ndarray, matrix: np.ndarray, model: str) -> np.ndarray:
+        if _only_shifted(method, model, matrix):
+            return apply_shift(image, _shift_from_transform(matrix), order=interpolation_order, mode=mode, cval=cval)
+        return apply_warp(image, matrix, mode=mode, cval=cval)
+
+    def measured_on(base: int) -> Callable[[int], Measured]:
+        prepared = prepare_correlation_reference(np.asarray(stack[base]), roi)
+        return lambda index: measured_shift(prepared, np.asarray(stack[index]), by_phase=method == ALIGNMENT_METHOD_PHASE)
+
+    turns = registers and any(allowed.values())  # (a turn is not told by the shifts)
+    checks = not small and not turns and len(stack) >= 3
+    # (A registration tells no error of its own: that is measured after it.)
+    workers = _useful_workers(num_workers, min(region[2:]))
+    progress = _Progress(progress_callback, len(stack), pairs, checks=checks, steps=len(stack) - 1 if registers and checks else 0)
+
+    def checked(result: tuple, base_of: Callable[[int], int]) -> tuple:
+        if turns:
+            return result
+        if registers and checks:
+            steps: dict[int, list[int]] = {}
+            for index in others:
+                steps.setdefault(base_of(index), []).append(index)
+            pairs.update(_pairs_measured(measured_on, steps, workers, region[2:], progress.steps_left))
+        return _agreeing_with_neighbours(
+            np.asarray(stack), reference_index, result, pairs, measured_on, move=move, small=small, num_workers=workers,
+            upsample_factor=upsample_factor if method == ALIGNMENT_METHOD_PHASE else None, progress=progress,
+        )
+
+    others = [index for index in range(len(stack)) if index != reference_index]
     if reference_mode_key == ALIGNMENT_REFERENCE_CUMULATIVE:
-        return _align_stack_cumulative(
+        return checked(_align_stack_cumulative(
             stack,
             reference_index=reference_index,
             roi=roi,
@@ -2429,10 +2665,10 @@ def align_stack_to_reference(
             allow_rotation=allow_rotation,
             allow_scale=allow_scale,
             allow_skew=allow_skew,
-            progress_callback=progress_callback,
-        )
+            progress_callback=progress,
+            pairs=pairs,
+        ), lambda index: index - 1 if index > reference_index else index + 1)
 
-    allowed = {"allow_rotation": allow_rotation, "allow_scale": allow_scale, "allow_skew": allow_skew}
     options = {"upsample_factor": upsample_factor, "interpolation_order": interpolation_order, "mode": mode, "cval": cval}
     result = _align_stack_parallel(
         stack,
@@ -2440,7 +2676,8 @@ def align_stack_to_reference(
         roi=roi,
         method=method,
         num_workers=int(num_workers),
-        progress_callback=progress_callback,
+        progress_callback=progress,
+        pairs=pairs,
         **options,
         **allowed,
     )
@@ -2448,15 +2685,10 @@ def align_stack_to_reference(
     def align(base: int, index: int) -> tuple:
         return _align_single_image(np.asarray(stack[base]), np.asarray(stack[index]), roi=roi, method=method, **options, **allowed)
 
-    def move(image: np.ndarray, matrix: np.ndarray, model: str) -> np.ndarray:
-        if _only_shifted(method, model, matrix):
-            return apply_shift(image, _shift_from_transform(matrix), order=interpolation_order, mode=mode, cval=cval)
-        return apply_warp(image, matrix, mode=mode, cval=cval)
-
-    return _aligned_another_way(
-        np.asarray(stack), reference_index, result, align, move=move, progress_callback=progress_callback,
-        small=min(_region_of(normalize_alignment_roi(roi, np.shape(stack)[1:]), np.shape(stack)[1:])[2:]) < SMALLEST_REGION,
-    )
+    return checked(_aligned_another_way(
+        np.asarray(stack), reference_index, result, align, move=move, progress_callback=progress,
+        small=small,
+    ), lambda _index: reference_index)
 
 
 def _only_shifted(method: str, model: str, matrix: np.ndarray) -> bool:

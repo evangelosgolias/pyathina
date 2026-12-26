@@ -175,7 +175,7 @@ class DriftCorrectionTests(MainWindowTestCase):
             self.assertNotIn("unshifted", message)
             self.assertEqual((record["unaligned_layers"], record["layers_by_phase_correlation"]), ([], [2]))
         message, record = finished(["translation", "translation [uncertain]", "translation [uncertain] through layer 1"])
-        self.assertIn("but the shift of 2 layer(s) is uncertain by more than a pixel: 1, 2.", message)
+        self.assertIn("but the shift of 2 layer(s) is uncertain, it may be wrong by a pixel or more: 1, 2.", message)
         self.assertEqual((record["unaligned_layers"], record["uncertain_layers"]), ([], [1, 2]))
         self.assertEqual(finished(["translation", "euclidean", "affine"])[0], "Drift correction finished.")
 

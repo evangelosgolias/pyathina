@@ -105,6 +105,65 @@ class BatchAlignTests(unittest.TestCase):
                 self.assertEqual(batch_align.main([source, target, "--workers", "1", *options]), 0)
             self.assertIn(model, said.getvalue().splitlines()[-1])
 
+    def test_a_type_that_cannot_hold_the_values_is_refused(self) -> None:
+        # 70000 counts became 4464, -100 became 65436: exit code 0.
+        pattern = np.round(self.stack / np.abs(self.stack).max() * 100)
+        gap = pattern + 200
+        gap[1, 3, 4] = np.nan
+        for name, values, dtype, said_range in (
+            ("negative", pattern, "uint16", f"{pattern.min():.0f} to {pattern.max():.0f}"),
+            ("large", pattern + 70000, "uint16", f"{pattern.min() + 70000:.0f} to {pattern.max() + 70000:.0f}"),
+            ("large, half", pattern + 70000, "float16", f"{pattern.min() + 70000:.0f} to "),
+            ("8 bits", pattern + 200, "uint8", f"to {pattern.max() + 200:.0f}"),
+            ("a gap", gap, "uint16", "NaN"),
+        ):
+            with self.subTest(name):
+                np.save(self.folder / "in.npy", values.astype(np.float32))
+                code, said = self.run_main("out.npy", "--dtype", dtype)
+                self.assertEqual(code, 2, said)
+                self.assertIn(f"--dtype {dtype} cannot hold the values of the file", said)
+                self.assertIn(said_range, said)
+                self.assertFalse((self.folder / "out.npy").exists())
+
+    def test_a_type_that_holds_the_values_is_used(self) -> None:
+        counts = np.round(self.stack / np.abs(self.stack).max() * 100) + 200
+        counts[0, 0, 0], counts[0, 0, 1] = 0, 65535  # the limits themselves
+        for values, dtype, fractions in (
+            (counts, "uint16", False), (counts + 0.25 * (counts < 65535), "uint16", True),
+            (counts, "int32", False), (counts + 1j, "uint16", False),
+        ):
+            with self.subTest(dtype, fractions=fractions):
+                np.save(self.folder / "in.npy", values)
+                code, said = self.run_main("out.npy", "--dtype", dtype)
+                self.assertEqual(code, 0, said)
+                self.assertEqual("drops the fractions" in said, fractions)
+                aligned = np.load(self.folder / "out.npy")
+                self.assertEqual(aligned.dtype, np.complex64 if np.iscomplexobj(values) else np.dtype(dtype))
+                np.testing.assert_array_equal(aligned[0].real, np.trunc(values[0].real))
+
+    def test_the_limits_of_a_type_are_held(self) -> None:
+        # A file of 64-bit whole numbers with the least or the largest of them
+        # was refused as int64; so was 65510 as float16, which rounds to its
+        # largest value, 65504 (65520 is the first that becomes infinite).
+        counts = (np.round(self.stack / np.abs(self.stack).max() * 100) + 200).astype(np.int64)
+        for dtype, corners in (("int64", (np.iinfo(np.int64).min, np.iinfo(np.int64).max)), ("uint64", (0, np.iinfo(np.uint64).max))):
+            values = counts.astype(dtype)
+            values[0, 0, :2] = corners
+            with self.subTest(dtype):
+                np.save(self.folder / "in.npy", values)
+                code, said = self.run_main("out.npy", "--dtype", dtype)
+                self.assertEqual(code, 0, said)
+                aligned = np.load(self.folder / "out.npy")
+                self.assertEqual(aligned.dtype, np.dtype(dtype))
+                self.assertEqual(tuple(int(value) for value in aligned[0, 0, :2]), tuple(int(value) for value in corners))
+        for largest, held in ((65510.0, True), (65519.0, True), (65520.0, False), (-65519.0, True), (-65520.0, False)):
+            with self.subTest(largest=largest):
+                values = np.full((2, 6, 7), 100.0)
+                values[1, 2, 3] = largest
+                self.assertEqual(np.isfinite(values.astype(np.float16)).all(), held)
+                beyond, _fractions = batch_align._what_the_type_loses(values, np.dtype(np.float16))
+                self.assertEqual(beyond == "", held, beyond)
+
     def test_a_missing_folder_is_refused_before_the_run(self) -> None:
         # All frames were aligned, and then nothing could be saved.
         missing = str(self.folder / "missing" / "x.npy")
@@ -130,6 +189,36 @@ class BatchAlignTests(unittest.TestCase):
         align.assert_not_called()
         # Partly inside: the part inside, as before.
         self.assertEqual(self.run_main("out.npy", "--roi", "30", "30", "90", "90")[0], 0)
+
+    def test_wrap_goes_round_the_edges(self) -> None:
+        # One row and one column were left out at the border by the two
+        # correlations; the registrations were right.
+        for method in ("correlation", "phase_correlation", "image_registration"):
+            with self.subTest(method):
+                self.assertEqual(self.run_main("out.npy", "--mode", "wrap", "--method", method)[0], 0)
+                aligned = np.load(self.folder / "out.npy")
+                np.testing.assert_allclose(aligned[1], self.stack[0], atol=0.03)
+
+    def test_a_border_value_the_images_cannot_have_is_refused(self) -> None:
+        # NaN became 0 counts, 70000 became 65535: a border like data.
+        np.save(self.folder / "in.npy", np.rint(self.stack * 1000 + 5000).astype(np.uint16))
+        constant = ("--mode", "constant", "--dtype", "uint16")
+        for value in ("nan", "70000", "-1", "0.5", "inf"):
+            with self.subTest(value):
+                code, said = self.run_main("out.npy", *constant, "--cval", value)
+                self.assertEqual(code, 2)
+                self.assertIn(f"--cval {value} is no value of the images, which are uint16", said)
+                self.assertFalse((self.folder / "out.npy").exists())
+        self.assertEqual(self.run_main("out.npy", *constant, "--cval", "65535")[0], 0)
+        self.assertEqual(int(np.load(self.folder / "out.npy")[1].max()), 65535)
+        self.assertEqual(self.run_main("out.npy", "--mode", "constant", "--cval", "nan")[0], 0)  # float32
+        self.assertTrue(np.isnan(np.load(self.folder / "out.npy")[1]).any())
+
+    def test_diagnostics_of_no_automatic_roi_are_refused(self) -> None:
+        code, said = self.run_main("out.npy", "--save-auto-roi", str(self.folder / "roi.json"))
+        self.assertEqual(code, 2)
+        self.assertIn("--save-auto-roi", said.splitlines()[-1])
+        self.assertFalse((self.folder / "out.npy").exists())
 
 
 if __name__ == "__main__":

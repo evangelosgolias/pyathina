@@ -65,13 +65,13 @@ class CancelTests(unittest.TestCase):
         """Those that no region measured, by the whole image: all of them, here."""
         blank = _drifting(30)
         blank.data[1:] = np.random.default_rng(1).normal(1000, 5, blank.data[1:].shape)
-        whole = []
+        told = []
 
         def progress(done: int, total: int) -> None:
-            if done == total:  # the bar is at its end, the work is not
-                whole.append(1)
-                if len(whole) == 3:
-                    raise _Stopped
+            told.append(done)
+            if len(told) == 33:  # each was measured in the regions, the work is not at its end
+                self.assertLess(done, total)
+                raise _Stopped
 
         with self.assertRaises(_Stopped):
             processing.align_stack_multi_roi_translation(
@@ -87,6 +87,120 @@ class CancelTests(unittest.TestCase):
         self.assertEqual(told[-1][0], 100)
         self.assertGreater(len(told), 20)
         np.testing.assert_allclose(done.shifts, [(i % 8, i % 4) for i in range(6)], atol=0.1)
+
+
+class CheckedAgainstTheNeighboursTests(unittest.TestCase):
+    """The second part of the work, where the layers are not known to a tenth of a pixel."""
+
+    WAYS = (
+        {"method": "registration"}, {"method": "registration", "step_by_step": True},
+        {"region": "all"}, {"region": "all", "step_by_step": True}, {}, {"step_by_step": True},
+    )
+
+    def _heard(self, stack: ImageStack, options: dict) -> tuple[list, list]:
+        """The bar's course, and how many measurements there were at each word of it."""
+        measured, told, at = [], [], []
+        real = processing.measured_shift
+
+        def counted(*args, **kwargs):
+            measured.append(1)
+            return real(*args, **kwargs)
+
+        def progress(done: int, total: int) -> None:
+            told.append(done / total)
+            at.append(len(measured))
+
+        # As if nothing were known well enough: all layers are checked.
+        with mock.patch.object(processing, "measured_shift", counted), mock.patch.object(processing, "_WELL_KNOWN", 0.0), \
+                mock.patch.object(drift, "available_worker_count", lambda: 2):
+            drift.corrected(stack, progress=progress, **options)
+        return told, at + [len(measured)]
+
+    def test_the_bar_moves_and_cancel_is_heard(self) -> None:
+        stack = _drifting(24)
+        for options in self.WAYS:
+            with self.subTest(**options):
+                told, at = self._heard(stack, options)
+                self.assertEqual(told, sorted(told))
+                self.assertEqual(told[-1], 1.0)
+                # A layer (in up to five regions) for each of two threads, and those they
+                # went on to: in the check, of which more layers wait than threads work.
+                regions = 1 if options.get("region") or options.get("method") else 5
+                self.assertLessEqual(max(np.diff(at[-40:])), 6 * regions)
+                self.assertEqual(told.count(1.0), 1)
+
+    def test_what_is_worked_out_of_the_reference_serves_all_layers(self) -> None:
+        stack = _drifting(24)
+        prepared = []
+        real = processing.prepare_correlation_reference
+
+        def counted(image, roi=None):
+            prepared.append(1)
+            return real(image, roi)
+
+        for method in ("registration", "feature"):
+            with self.subTest(method), mock.patch.object(processing, "prepare_correlation_reference", counted):
+                prepared.clear()
+                drift.corrected(stack, method=method)
+                self.assertLess(len(prepared), 5)
+
+    def test_the_result_does_not_depend_on_the_threads(self) -> None:
+        stack = _drifting(12)
+        stack.data[5] = 1000.0  # nothing to measure by in this one
+        for options in ({}, {"step_by_step": True, "region": "all"}, {"method": "registration", "step_by_step": True}):
+            with self.subTest(**options), mock.patch.object(processing, "_WELL_KNOWN", 0.0):
+                many = drift.corrected(stack, **options)
+                with mock.patch.object(drift, "available_worker_count", lambda: 1):
+                    one = drift.corrected(stack, **options)
+                np.testing.assert_allclose(many.shifts, one.shifts, atol=1e-9)
+                self.assertEqual(many.models, one.models)
+
+    def test_regions_in_a_large_image_are_checked_by_all_threads(self) -> None:
+        """The check looks at the whole image, too: with three threads, as for the
+        regions alone, it took longer in 2048 pixels than one task for each base did."""
+        stack = _drifting(4, side=512)
+        asked = []
+        real = processing._pairs_measured
+
+        def counted(measured_on, wanted, workers, shape, left):
+            asked.append(workers)
+            return real(measured_on, wanted, workers, shape, left)
+
+        with mock.patch.object(processing, "_pairs_measured", counted), mock.patch.object(processing, "_WELL_KNOWN", 0.0):
+            processing.align_stack_multi_roi_translation(
+                stack.data, [(16, 16, 120, 120), (300, 40, 120, 120), (60, 320, 120, 120)], num_workers=8
+            )
+            processing.align_stack_multi_roi_translation(
+                stack.data[:, :300, :300], [(16, 16, 120, 120), (150, 150, 120, 120)], num_workers=8
+            )
+        self.assertEqual(asked, [8, 3])
+
+    def test_measurements_side_by_side(self) -> None:
+        """Each once, in the order asked for, but those of a base that shows nothing."""
+        bases, asked, left = [], [], []
+
+        def measured_on(base: int):
+            bases.append(base)
+            if base == 7:
+                raise ValueError("one value")
+
+            def measured(index: int):
+                asked.append((base, index))
+                if index == 3:
+                    raise ValueError("noise")
+                return base, index
+
+            return measured
+
+        wanted = {0: [1, 2, 3, 4, 5], 7: [8, 9], 2: [3], 4: [5, 6]}
+        for workers in (1, 3):
+            bases.clear(), asked.clear(), left.clear()
+            found = processing._pairs_measured(measured_on, wanted, workers, (64, 64), lambda count, _found: left.append(count))
+            self.assertEqual(list(found), [(0, 1), (0, 2), (0, 4), (0, 5), (4, 5), (4, 6)])
+            self.assertTrue(all(pair == one for pair, one in found.items()))
+            self.assertEqual(sorted(asked), sorted((base, one) for base in (0, 2, 4) for one in wanted[base]))
+            self.assertEqual(sorted(bases), [0, 2, 4, 7])
+            self.assertEqual((left[0], left[-1], left), (10, 0, sorted(left, reverse=True)))
 
 
 class MemoryTests(unittest.TestCase):
@@ -120,7 +234,9 @@ class MemoryTests(unittest.TestCase):
 
         before = [one["num_threads"] for one in threadpool_info() if one["user_api"] == "blas"]
         with mock.patch.object(processing, "measured_shift", looked_at):
-            drift.corrected(_drifting(4))
+            for step_by_step in (False, True):
+                for region in ("all", None):
+                    drift.corrected(_drifting(4), region=region, step_by_step=step_by_step)
         self.assertLessEqual(set(seen), {1})  # (none at all with the Mac's own library)
         self.assertEqual([one["num_threads"] for one in threadpool_info() if one["user_api"] == "blas"], before)
 

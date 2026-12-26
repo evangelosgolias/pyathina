@@ -15,7 +15,7 @@ from scipy.ndimage import distance_transform_edt
 
 from pyathina.console_lines import changes_values_alone, command_of
 from pyathina.experiment import VALUES_ONLY_OPERATIONS
-from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, angles_wrap
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, moved_by_nearest_pixels
 from pyathina.models import ImageStack
 from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
@@ -475,7 +475,7 @@ class Corrected:
                 if self.details.get("reference_mode") == ALIGNMENT_REFERENCE_CUMULATIVE else "not measured, left as it was",
             ),
             (layers_where(self.models, drift_by_phase_correlation), "by phase correlation instead"),
-            (layers_where(self.models, drift_uncertain), "uncertain by more than a pixel"),
+            (layers_where(self.models, drift_uncertain), "uncertain, may be wrong by a pixel or more"),
         ):
             if layers:
                 count, names = layers_text(layers)
@@ -561,7 +561,7 @@ def corrected(
                 f"{shape[1]} × {shape[0]} pixels: give x, y, width and height in pixels."
             )
         roi = normalize_alignment_roi((x, y, width, height), shape)
-    angles = angles_wrap(stack)  # moved to the nearest pixel: no mean of two angles
+    nearest = moved_by_nearest_pixels(stack)  # no mean of two angles, or of two numbers of things
     options = {
         "reference_index": reference,
         "method": key,
@@ -587,7 +587,7 @@ def corrected(
 
         return _corrected_chunk(
             chunk.data, onto, roi, int(regions) if by_regions else 0, {**options, **(turns if registers else {})},
-            whole_pixels, angles, told, rois=rois,
+            whole_pixels, nearest, told, rois=rois,
         )
 
     problems = {}
@@ -632,7 +632,7 @@ def corrected(
         **turns,
         "num_workers": options["num_workers"],
         "interpolation_order": (
-            0 if whole_pixels or angles
+            0 if whole_pixels or nearest
             else 1 if registers
             else int(interpolation_order)
         ),
