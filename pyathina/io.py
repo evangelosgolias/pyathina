@@ -18,14 +18,16 @@ import xarray as xr
 
 from pyathina import file_formats
 from pyathina.file_checks import is_file, is_folder, whole_path
-from pyathina.formatting import composed, plain_digits, same_unit
+from pyathina.formatting import composed, plain_digits, python_scalar, same_unit
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
 from pyathina.hdf5_parallel import unwritten_images
 from pyathina.elmitec import (
     build_elmitec_axis_info,
     build_elmitec_import_metadata,
+    elmitec_fields_of_view,
     infer_elmitec_z_axis,
+    is_scanned,
     read_elmitec_dat,
 )
 
@@ -258,7 +260,7 @@ def _decode_h5_value(value: Any) -> Any:
         # Keep metadata JSON-friendly: complex scalars become [real, imag].
         return [float(value.real), float(value.imag)]
     if isinstance(value, np.generic):
-        return _decode_h5_value(value.item())
+        return _decode_h5_value(python_scalar(value))
     return value
 
 
@@ -400,6 +402,30 @@ def h5_is_list(node) -> bool:
     return isinstance(node, h5py.Dataset) and sum(size != 1 for size in node.shape or ()) <= 1
 
 
+def h5_text(value: Any) -> str:
+    """The text of an HDF5 attribute, or of a list of them."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, h5py.Empty):
+        return ""  # an attribute without a value: its unit was "Empty(dtype=…)"
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        return h5_text(value[()])
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return " ".join(h5_text(item) for item in value)
+    return str(value)
+
+
+def h5_units(node) -> str:
+    """The unit an HDF5 dataset names for its values; "" when it names none."""
+    for key in ("units", "unit", "Units"):
+        if key in node.attrs:
+            try:
+                return h5_text(node.attrs[key]).strip()
+            except (OSError, TypeError):  # of a kind h5py cannot read
+                return ""
+    return ""
+
+
 def _h5_axis_info_from_import_profile(
     h5: h5py.File,
     shape: tuple[int, int, int],
@@ -443,7 +469,11 @@ def _h5_axis_info_from_import_profile(
                 # could not be drawn.
                 axis_info[axis]["problem"] = f"{path} gives {np.count_nonzero(known)} of {size} values"
                 continue
-            axis_info[axis]["values"] = values[:size]
+            # The unit of the file, unless the profile names one. "px", "index"
+            # and "layer" are those of numbered axes: 0 to 2.5 mm were 2.5 px.
+            axis_info[axis].update(values=values[:size], units=h5_units(node))
+            if axis == "z":
+                axis_info[axis]["label"] = path.rstrip("/").rsplit("/", 1)[-1]
         label = str(mapping.get("label", "")).strip()
         units = str(mapping.get("units", "")).strip()
         if label:
@@ -522,8 +552,10 @@ def _h5_metadata_from_import_profile(
         if not path:
             continue
         label = str(mapping.get("label", "")).strip() or Path(path).name or f"metadata_{index + 1}"
-        units = str(mapping.get("units", "")).strip()
         node = _h5_node(h5, path)
+        units = str(mapping.get("units", "")).strip()
+        if not units and isinstance(node, h5py.Dataset):
+            units = h5_units(node)  # else 0.7 keV was read as 0.7 eV
         if isinstance(node, h5py.Dataset) and (node.size or 0) > METADATA_VALUES_MAX:
             continue  # images, put there by mistake (as the preview says)
         value = _read_optional_h5_value(h5, path)
@@ -1841,6 +1873,13 @@ def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
     axis_info = build_elmitec_axis_info(parsed)
     coords = _build_coords_from_axis_info(data.shape, axis_info)
     metadata = build_elmitec_import_metadata(parsed, path)
+    fields_of_view = elmitec_fields_of_view(parsed)
+    if len(fields_of_view) > 1:
+        sizes = ", ".join(f"{size:g}" for size in fields_of_view[:3])
+        metadata[IMPORT_NOTE_KEY] = (
+            f"{path.name}: images of different fields of view "
+            f"({sizes}{', …' if len(fields_of_view) > 3 else ''} µm), x and y are in pixels"
+        )
     data_array = _build_xarray_from_numpy(
         data,
         name="intensity",
@@ -2307,6 +2346,20 @@ def _combined_z_axis(
     values = np.concatenate([item[0] for item in candidates])
     if len(labels) == 1 and len(units) == 1 and np.unique(values).size > 1:
         return values, candidates[0][1], candidates[0][2]
+    # DAT files of one start voltage each, over the photon energy, say.
+    for name in ("Start Voltage", "Photon Energy"):
+        entries = [stack.data_array.attrs.get(name) for stack in stacks]
+        if not all(isinstance(entry, dict) and isinstance(entry.get("units"), str) for entry in entries):
+            continue
+        recorded = [
+            _as_float_1d_array(np.atleast_1d(entry.get("value")), expected_size=stack.n_images)
+            for stack, entry in zip(stacks, entries)
+        ]
+        if any(values is None or not np.isfinite(values).all() for values in recorded):
+            continue
+        values = np.concatenate(recorded)
+        if len({entry["units"] for entry in entries}) == 1 and is_scanned(values):
+            return values, name, entries[0]["units"]
     return (
         np.arange(sum(item.n_images for item in stacks), dtype=np.float64),
         "layer",

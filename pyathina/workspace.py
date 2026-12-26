@@ -588,6 +588,8 @@ class WorkspaceDock(QWidget):
             self._emit_selected_browse_paths
         )
         self.file_tree.doubleClicked.connect(self._load_double_clicked_file)
+        self.file_tree.collapsed.connect(self._update_loader_selection_actions)
+        self.file_tree.expanded.connect(self._update_loader_selection_actions)
         self.file_tree.selectionModel().selectionChanged.connect(
             self._update_loader_selection_actions
         )
@@ -910,8 +912,10 @@ class WorkspaceDock(QWidget):
         self.root_edit.setText(resolved)
         root_index = self.file_model.setRootPath(resolved)
         self.file_tree.setRootIndex(root_index)
+        # A new folder: what was selected is gone, and so is its note. Qt keeps
+        # the selection, unseen, and Load brought the file of the folder before.
+        self.file_tree.clearSelection()
         self._update_loader_navigation()
-        # A new folder: what was selected is gone, and so is its note.
         if hasattr(self, "loader_help_text"):
             self._update_loader_selection_actions()
         self.root_changed.emit(resolved)
@@ -991,10 +995,21 @@ class WorkspaceDock(QWidget):
             return paths[0]
         return None
 
+    def _row_shows(self, index: QModelIndex) -> bool:
+        """Whether the folders above a row of the Import list are open. Qt
+        keeps the files of a closed one selected (and a Shift-click selects
+        there), and Load brought files that did not show."""
+        root, above = self.file_tree.rootIndex(), index.parent()
+        while above.isValid() and above != root:
+            if not self.file_tree.isExpanded(above):
+                return False
+            above = above.parent()
+        return above == root
+
     def _selected_paths(self) -> list[str]:
         paths: list[str] = []
         for index in self.file_tree.selectionModel().selectedRows(0):
-            if not self._importable_index(index):
+            if not self._importable_index(index) or not self._row_shows(index):
                 continue
             path = self.file_model.filePath(index)
             if path and path not in paths:

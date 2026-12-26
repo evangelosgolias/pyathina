@@ -88,7 +88,11 @@ def _parse_number(text) -> int | float:
     text = plain_number(text)
     if text.casefold() in {"nan", ""}:
         return float("nan")
-    return int(text) if _INTEGER_TEXT.fullmatch(text) else float(text)
+    if not _INTEGER_TEXT.fullmatch(text):
+        return float(text)
+    number = int(text)
+    float(number)  # an OverflowError here, not at Apply: no data can hold it
+    return number
 
 
 def _fits(dtype: np.dtype, number) -> bool:
@@ -106,7 +110,11 @@ def _fits(dtype: np.dtype, number) -> bool:
         if np.issubdtype(dtype, np.floating):
             value = float(number)
             # NaN and infinities exist in every floating-point type.
-            return not math.isfinite(value) or abs(value) <= float(np.finfo(dtype).max)
+            if not math.isfinite(value):
+                return True
+            if abs(value) > float(np.finfo(dtype).max):
+                return False
+            return not value or bool(dtype.type(value))  # one too small became 0
     except (OverflowError, TypeError, ValueError):
         return False
     return False
@@ -397,7 +405,7 @@ class DataEditorWindow(QMainWindow):
     def result_dtype(self) -> np.dtype:
         """The data type after Apply: the data's own type, or float64 when an
         edit does not fit it (a fraction or NaN in integer data, a value out
-        of range), so nothing is cut off or wrapped."""
+        of range, one that would be 0), so nothing is cut off or wrapped."""
         if all(_fits(self.dtype, number) for number in self._edits.values()):
             return self.dtype
         return np.dtype(np.float64)

@@ -33,7 +33,7 @@ from pyathina.experiment import (
 )
 from pyathina import ondemand
 from pyathina.file_checks import write_protected
-from pyathina.formatting import storable
+from pyathina.formatting import python_scalar, storable
 from pyathina.hdf5_parallel import compressed_nbytes, read_array, write_compressed
 from pyathina.hdf5_writing import HDF5Output
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
@@ -79,7 +79,7 @@ def _json_value(value: Any) -> Any:
             encoded["data"] = base64.b64encode(array.tobytes()).decode("ascii")
         return encoded
     if isinstance(value, np.generic):
-        return _json_value(value.item())
+        return _json_value(python_scalar(value))
     if isinstance(value, bytes):
         return {
             "__type__": "bytes",
@@ -293,6 +293,14 @@ def _write_data_array(
         dim_group = coords_group.create_group(dim)
         dim_group.create_dataset("values", data=np.asarray(coord.values))
         _write_json(dim_group, "attrs", dict(coord.attrs))
+    # What else is known of the points (a temperature for each, one angle).
+    others = [
+        (name, coord.dims, np.asarray(coord.values), dict(coord.attrs))
+        for name, coord in data_array.coords.items()
+        if name not in data_array.dims
+    ]
+    if others:
+        _write_json(group, "other_coords", others)
 
 
 def _read_data_array(group: h5py.Group) -> xr.DataArray:
@@ -305,6 +313,8 @@ def _read_data_array(group: h5py.Group) -> xr.DataArray:
             dims=(dim,),
             attrs=_read_json(dim_group, "attrs"),
         )
+    for name, along, values, attrs in _read_json(group, "other_coords") if "other_coords" in group else ():
+        coords[name] = xr.DataArray(values, dims=along, attrs=attrs)
     return xr.DataArray(
         read_array(group["data"]),
         dims=dims,
@@ -402,6 +412,55 @@ def is_experiment_file(path: str | Path) -> bool:
         return False
 
 
+def _write_item(
+    group: h5py.Group,
+    item: ExperimentItem,
+    *,
+    progress: Callable[[int], None],
+    check: Callable[[], None],
+) -> None:
+    group.attrs["name"] = _plain_text(item.name)
+    group.attrs["parent_id"] = item.parent_id
+    group.attrs["kind"] = _plain_text(item.kind)
+    group.attrs["added_utc"] = item.added_utc
+    group.attrs["modified_utc"] = item.modified_utc
+    if item.profile is not None:
+        group.attrs["item_type"] = "line_profile"
+        _write_data_array(
+            group.create_group("profile"),
+            item.profile,
+            progress=progress,
+            check=check,
+        )
+    else:
+        stack = item.full_stack
+        assert stack is not None
+        assert item.original_stack is not None
+        group.attrs["item_type"] = "image"
+        if stack.is_4d:
+            group.attrs["chunk_index"] = int(item.current_chunk)
+            # Whether processing applies to every chunk.
+            group.attrs["all_chunks"] = bool(item.all_chunks)
+        current_group = group.create_group("current")
+        _write_stack(
+            current_group, stack,
+            progress=progress, check=check,
+        )
+        original_group = group.create_group("original")
+        shared_data = (
+            current_group["data"]
+            if _same_data(stack, item.original_stack)
+            else None
+        )
+        _write_stack(
+            original_group,
+            item.original_stack,
+            shared_data=shared_data,
+            progress=progress,
+            check=check,
+        )
+
+
 def save_experiment_hdf5(
     experiment: Experiment,
     path: str | Path,
@@ -480,47 +539,11 @@ def save_experiment_hdf5(
             items_group = h5.create_group("datasets", track_order=True)
             for item in experiment.items():
                 check_cancelled()
-                group = items_group.create_group(item.item_id)
-                group.attrs["name"] = _plain_text(item.name)
-                group.attrs["parent_id"] = item.parent_id
-                group.attrs["kind"] = _plain_text(item.kind)
-                group.attrs["added_utc"] = item.added_utc
-                group.attrs["modified_utc"] = item.modified_utc
-                if item.profile is not None:
-                    group.attrs["item_type"] = "line_profile"
-                    _write_data_array(
-                        group.create_group("profile"),
-                        item.profile,
-                        progress=advance,
-                        check=check_cancelled,
-                    )
-                else:
-                    stack = item.full_stack
-                    assert stack is not None
-                    assert item.original_stack is not None
-                    group.attrs["item_type"] = "image"
-                    if stack.is_4d:
-                        group.attrs["chunk_index"] = int(item.current_chunk)
-                        # Whether processing applies to every chunk.
-                        group.attrs["all_chunks"] = bool(item.all_chunks)
-                    current_group = group.create_group("current")
-                    _write_stack(
-                        current_group, stack,
-                        progress=advance, check=check_cancelled,
-                    )
-                    original_group = group.create_group("original")
-                    shared_data = (
-                        current_group["data"]
-                        if _same_data(stack, item.original_stack)
-                        else None
-                    )
-                    _write_stack(
-                        original_group,
-                        item.original_stack,
-                        shared_data=shared_data,
-                        progress=advance,
-                        check=check_cancelled,
-                    )
+                try:
+                    _write_item(items_group.create_group(item.item_id), item, progress=advance, check=check_cancelled)
+                except (TypeError, RecursionError) as exc:
+                    # Of all the datasets, which one keeps the file from being written.
+                    raise TypeError(f"The dataset '{item.name}' cannot be saved: {exc}") from exc
         check_cancelled()
         _keep_permissions(destination, temporary)
         os.replace(temporary, destination)

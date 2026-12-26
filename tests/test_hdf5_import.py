@@ -73,6 +73,38 @@ class HDF5ImportProfileTests(unittest.TestCase):
             self.assertEqual(metadata["Temperature"]["units"], "K")
             self.assertEqual(metadata["Polarization"]["value"], "left")
 
+    def test_the_unit_of_the_file_where_the_profile_names_none(self) -> None:
+        # Positions of 0 to 6 mm were 0 to 6 px, and energies "layer (index)".
+        profile = {
+            "axes": {axis: {"path": f"/scan/axes/{name}"} for axis, name in (("z", "energy"), ("y", "y"), ("x", "x"))},
+            "metadata": [{"path": "/scan/metadata/temperature", "label": "Temperature"}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "custom.h5"
+            _write_custom_hdf5(path)
+            with h5py.File(path, "a") as h5:
+                h5["/scan/axes/energy"].attrs["units"] = "eV"
+                h5["/scan/axes/x"].attrs["unit"] = np.bytes_("mm")
+                h5["/scan/metadata/temperature"].attrs["units"] = "K"
+            stack = load_stack_from_h5(path, import_profile=profile)
+            self.assertEqual(stack.x_coords.tolist(), [10.0, 11.0, 12.0, 13.0])
+            # y names no unit: none, and not px.
+            self.assertEqual([stack.axis_units(axis) for axis in "zyx"], ["eV", "", "mm"])
+            self.assertEqual(stack.axis_label("z"), "energy (eV)")
+            self.assertEqual(stack.data_array.attrs["h5_mapped_metadata"]["Temperature"]["units"], "K")
+            # The profile's own come first; without a path the axis is numbered.
+            profile["axes"] = {"z": {"path": "/scan/axes/energy", "label": "hv", "units": "keV"}}
+            stack = load_stack_from_h5(path, import_profile=profile)
+            self.assertEqual([stack.axis_label(axis) for axis in "zyx"], ["hv (keV)", "y (px)", "x (px)"])
+            # A units attribute without a value names none: it was "Empty(dtype=…)".
+            with h5py.File(path, "a") as h5:
+                h5["/scan/axes/energy"].attrs["units"] = h5py.Empty("S1")
+                h5["/scan/metadata/temperature"].attrs["units"] = h5py.Empty("S1")
+            profile["axes"] = {"z": {"path": "/scan/axes/energy"}}
+            stack = load_stack_from_h5(path, import_profile=profile)
+            self.assertEqual((stack.axis_units("z"), stack.axis_label("z")), ("", "energy"))
+            self.assertEqual(stack.data_array.attrs["h5_mapped_metadata"]["Temperature"]["units"], "")
+
     def test_axes_that_do_not_fit_the_images(self) -> None:
         # Two layers. Numbers that are no energies must not be called eV.
         numbered = ([0.0, 1.0], "layer (index)")

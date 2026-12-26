@@ -223,6 +223,8 @@ class AutosaveManager(QObject):
     * ``project_seen()`` — the version of that file last read or saved
       (experiment_versions), or None;
     * ``busy()`` — True while long processing runs (autosave waits);
+    * ``nothing_to_save()`` — True for a new experiment nothing was done in
+      (the test of the question when athina closes);
     * ``state_key()`` — a cheap value that changes whenever the experiment
       does (dirty counter plus a light fingerprint).
     """
@@ -240,6 +242,7 @@ class AutosaveManager(QObject):
         busy: Callable[[], bool],
         state_key: Callable[[], object],
         project_seen: Callable[[], dict | None] = lambda: None,
+        nothing_to_save: Callable[[], bool] = lambda: False,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -247,6 +250,7 @@ class AutosaveManager(QObject):
         self._experiment = experiment
         self._project_path = project_path
         self._project_seen = project_seen
+        self._nothing_to_save = nothing_to_save
         self._busy = busy
         self._state_key = state_key
         self._session = uuid.uuid4().hex[:12]
@@ -295,9 +299,13 @@ class AutosaveManager(QObject):
             self.skipped.emit("Autosave postponed: processing is running.")
             return False
         experiment = self._experiment()
-        if experiment is None or len(experiment) == 0 and not (experiment.notebooks() or experiment.figures()):
+        if experiment is None:
             return False
         self._prepare()
+        # Not by the number of datasets: folders with notes and kept scan
+        # notes, typed before the first image, were left out without a word.
+        if self._nothing_to_save():
+            return False
         key = self._state_key()
         if key == self._last_saved_key:
             return False

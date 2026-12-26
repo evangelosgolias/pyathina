@@ -12,6 +12,7 @@ import h5py
 import numpy as np
 import xarray as xr
 
+from pyathina import browser_items, formatting, io, text_export, tiff_export
 from pyathina.experiment import (
     SAVED_ROI_VIEW_METADATA_KEY,
     USER_NOTE_METADATA_KEY,
@@ -49,6 +50,55 @@ class ProjectIOTests(unittest.TestCase):
         np.testing.assert_array_equal(restored.metadata["structured"], structured)
         self.assertEqual(restored.metadata["structured"].dtype, structured.dtype)
         self.assertEqual(restored.get(item.item_id).metadata["objects"][0, 0], "sample A")
+
+    def test_a_long_double_in_the_metadata(self) -> None:
+        # It is itself again as a plain number: writing it never came to an end.
+        experiment = Experiment()
+        item = experiment.add_stack(ImageStack(np.zeros((1, 2, 2))))
+        item.metadata.update(mean=np.longdouble(1.5), field=np.clongdouble(1 + 2j))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "metadata.h5"
+            save_experiment_hdf5(experiment, path)
+            restored = load_experiment_hdf5(path).get(item.item_id).metadata
+        self.assertEqual((restored["mean"], restored["field"]), (1.5, 1 + 2j))
+        for shown in (
+            formatting.compact_metadata_value, browser_items._summarize_metadata_value, io._decode_h5_value,
+            text_export._json_compatible, tiff_export._metadata_value,
+        ):  # the tooltip and Details, an imported file, the exports
+            with self.subTest(shown=shown.__name__):
+                self.assertEqual(float(shown(np.longdouble(1.5))), 1.5)
+
+    def test_all_coordinates_of_a_curve_are_kept(self) -> None:
+        # Only its axis was written: the others were gone after Open.
+        curve = xr.DataArray(
+            [1.0, 2.0, 3.0],
+            dims=("field",),
+            coords={
+                "field": [-1.0, 0.0, 1.0],
+                "temperature": ("field", [300.0, 290.0, 280.0], {"units": "K"}),
+                "sample": ("field", ["Fe", "Fe", "Co"]),
+                "angle": 16.0,
+                "start": np.datetime64("2026-01-01T10:00", "ns"),
+            },
+        )
+        experiment = Experiment()
+        item = experiment.add_profile(curve, name="loop", kind="scripted")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "loop.h5"
+            save_experiment_hdf5(experiment, path)
+            restored = load_experiment_hdf5(path).get(item.item_id).profile
+        xr.testing.assert_identical(restored, curve)
+
+    def test_a_dataset_that_cannot_be_written_is_named(self) -> None:
+        experiment = Experiment()
+        for name in ("Fe", "Co"):
+            item = experiment.add_profile(xr.DataArray(np.zeros(2), dims=("x",)), name=name, kind="scripted")
+        item.profile = xr.DataArray(np.array(["a", "b"]), dims=("x",))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "exp.h5"
+            with self.assertRaisesRegex(TypeError, "The dataset 'Co' cannot be saved"):
+                save_experiment_hdf5(experiment, path)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_metadata_keys_that_are_numbers_stay_numbers(self) -> None:
         # Domain segmentation counts pixels per label, keyed by the label;

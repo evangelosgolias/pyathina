@@ -522,6 +522,57 @@ class ImportWindowTests(MainWindowTestCase):
             workspace._load_double_clicked_file(data_index)
             self.assertEqual([[Path(path) for path in paths] for paths in requested], [[data]])
 
+    def test_only_files_that_show_stay_selected(self) -> None:
+        # Qt keeps a selection that no longer shows: after a change of folder,
+        # or with the folder closed in the list, Load brought those files.
+        workspace, model = self.window.workspace, self.window.workspace.file_model
+        tree = workspace.file_tree
+        rows = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for name in ("monday", "tuesday"):
+                (root / name / "more").mkdir(parents=True)
+                for file in ("Fe.npy", "more/Co.npy"):
+                    np.save(root / name / file, np.zeros((3, 4), dtype=np.float32))
+
+            def index_of(path: str):
+                folder = model.index(str((root / path).parent))
+                if model.canFetchMore(folder):
+                    model.fetchMore(folder)
+                self.assertTrue(self._wait_until(lambda: model.rowCount(folder) > 0))
+                return model.index(str(root / path))
+
+            def selected() -> list[str]:
+                return [Path(path).relative_to(root).as_posix() for path in workspace._selected_paths()]
+
+            workspace.set_root_path(root / "monday")
+            tree.selectionModel().select(index_of("monday/Fe.npy"), rows)
+            self.assertEqual(selected(), ["monday/Fe.npy"])
+            workspace.set_root_path(root / "tuesday")
+            self.assertEqual(selected(), [])
+
+            # Set root on a selected folder: that folder itself stayed selected.
+            workspace.set_root_path(root)
+            tree.selectionModel().select(index_of("monday"), rows)
+            workspace._set_root()
+            self.assertEqual(selected(), [])
+            with patch.object(workspace, "_choose_root") as ask:
+                workspace._set_root()
+            ask.assert_called_once_with()
+
+            # Nor what is in a folder closed in the list, at any depth; open
+            # again, it shows selected and counts.
+            workspace.set_root_path(root)
+            for path in ("monday/Fe.npy", "monday/more/Co.npy", "tuesday/Fe.npy"):
+                tree.setExpanded(index_of(path).parent().parent(), True)
+                tree.setExpanded(index_of(path).parent(), True)
+                tree.selectionModel().select(index_of(path), rows)
+            self.assertEqual(len(selected()), 3)
+            tree.collapse(model.index(str(root / "monday")))
+            self.assertEqual(selected(), ["tuesday/Fe.npy"])
+            tree.expand(model.index(str(root / "monday")))
+            self.assertEqual(len(selected()), 3)
+
     def test_the_list_stays_with_a_folder_that_was_only_just_made(self) -> None:
         # Qt was listing the folder above when this one was made: it dropped
         # it, and the list showed the computer's top level, "/".
@@ -1623,10 +1674,10 @@ class ImportWindowTests(MainWindowTestCase):
                         if row.text(0) == name and (parent == "root" or row.parent().text(0) == parent)
                     ]
                     before = {item.item_id for item in self.window.experiment.items()}
-                    self.window.import_experiment_nodes(
-                        {"source_path": str(path), "nodes": [row.data(0, Qt.ItemDataRole.UserRole)]},
-                        self.window.experiment.root_folder_id,
-                    )
+                    # The row selected, and the button: what the user does.
+                    tree.clearSelection()
+                    row.setSelected(True)
+                    self.window.experiment_browser_windows[0].btn_take.click()
                     [new] = [item for item in self.window.experiment.items() if item.item_id not in before]
                     self.assertEqual(float(new.stack.data.flat[0]), value)
 

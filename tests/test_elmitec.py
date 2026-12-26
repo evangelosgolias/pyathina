@@ -10,6 +10,7 @@ import numpy as np
 from pyathina.elmitec import build_elmitec_axis_info, read_elmitec_dat
 from pyathina.image_operations import layer_labels
 from pyathina.io import (
+    import_remarks,
     list_dat_files_in_folder,
     load_dat_folder,
     load_stack_auto,
@@ -452,6 +453,79 @@ class ElmitecReaderTests(unittest.TestCase):
             self.assertEqual(parsed.recipe, recipe)
             self.assertFalse(parsed.warnings)
             self.assertEqual(parsed.data.shape, (2, 2, 3))
+
+    @staticmethod
+    def _write_images(path: Path, *images: tuple[float, float | None, str]) -> None:
+        """Images of (start voltage, photon energy, field of view)."""
+        content = _file_header(width=3, height=2, images=len(images))
+        for voltage, energy, fov in images:
+            header = bytearray(_image_header(start_voltage=voltage, fov_text=fov))
+            if energy is not None:
+                end = 28 + header[28:268].rstrip(b"\x00").rfind(b"\xff")
+                field = _standard_field(43, "Photon Energy", "0", energy) + b"\xff"
+                header[end : end + len(field)] = field
+            content += bytes(header) + np.arange(6, dtype="<u2").tobytes()
+        path.write_bytes(content)
+
+    def test_images_of_different_fields_of_view_have_no_scale(self) -> None:
+        # All had that of the first: a length on the second was half of it.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "zoom.dat"
+            self._write_images(path, (1.0, None, "10 um"), (2.0, None, "20 um"))
+            stack = load_stack_auto(path)
+            self.assertEqual([stack.axis_label("x"), stack.axis_label("y")], ["x (px)", "y (px)"])
+            self.assertEqual(stack.x_coords.tolist(), [0.0, 1.0, 2.0])
+            self.assertEqual(
+                import_remarks([stack]),
+                "; zoom.dat: images of different fields of view (10, 20 µm), x and y are in pixels",
+            )
+            self.assertEqual(stack.data_array.attrs["FOV"]["value"], [10.0, 20.0])
+            self._write_images(path, (1.0, None, "10 um"), (2.0, None, "10000 nm"))
+            stack = load_stack_auto(path)
+            self.assertEqual((stack.x_coords[-1], stack.axis_label("x")), (10.0, "x (µm)"))
+            self.assertEqual(import_remarks([stack]), "")
+
+    def test_a_scan_of_the_photon_energy_at_one_start_voltage(self) -> None:
+        # Its layers were numbered: the start voltage, looked at first, is
+        # recorded too, and the same for all.
+        energies = [706.0, 707.0, 708.0]
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self._write_images(folder / "scan.dat", *((1.5, energy, "5 um") for energy in energies))
+            paths = [folder / f"single_{index}.dat" for index in range(3)]
+            for path, energy in zip(paths, energies):
+                self._write_images(path, (1.5, energy, "5 um"))
+            for stack in (load_stack_auto(folder / "scan.dat"), load_stacks_from_files(paths)):
+                self.assertEqual(stack.z_coords.tolist(), energies)
+                self.assertTrue(stack.axis_label("z").startswith("Photon Energy"), stack.axis_label("z"))
+            # Two images at each energy, read back a little different.
+            energies = [706.0, 706.002, 707.001, 707.0, 708.0, 708.001]
+            self._write_images(folder / "scan.dat", *((1.5, energy, "5 um") for energy in energies))
+            np.testing.assert_allclose(load_stack_auto(folder / "scan.dat").z_coords, energies, atol=1e-4)
+            # A scan of the start voltage as before; and nothing scanned: numbers.
+            for images, z in (
+                (((1.0, 706.0, "5 um"), (2.0, 707.0, "5 um")), [1.0, 2.0]),
+                (((1.5, 706.0, "5 um"), (1.5, 706.0, "5 um")), [0.0, 1.0]),
+            ):
+                self._write_images(folder / "scan.dat", *images)
+                for path, one in zip(paths, images):
+                    self._write_images(path, one)
+                for stack in (load_stack_auto(folder / "scan.dat"), load_stacks_from_files(paths[:2])):
+                    self.assertEqual(stack.z_coords.tolist(), z)
+
+    def test_images_at_one_photon_energy_stay_numbered(self) -> None:
+        # The energy is read back a little different for each image: a Z
+        # profile over time was a knot of lines within 0.01 eV.
+        images = [(1.5, 707.0 + error, "5 um") for error in (0.001, 0.0024, 0.001, -0.004)]
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self._write_images(folder / "series.dat", *images)
+            paths = [folder / f"single_{index}.dat" for index in range(4)]
+            for path, image in zip(paths, images):
+                self._write_images(path, image)
+            for stack in (load_stack_auto(folder / "series.dat"), load_stacks_from_files(paths)):
+                self.assertEqual(stack.z_coords.tolist(), [0.0, 1.0, 2.0, 3.0])
+                self.assertEqual(stack.axis_label("z"), "layer (index)")
 
     def test_dat_folder_loads_naturally_sorted_files_as_one_stack(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

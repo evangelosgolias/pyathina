@@ -192,6 +192,24 @@ def _same_array(first: ImageStack, second: ImageStack | None) -> bool:
     )
 
 
+def require_numbers(profile: xr.DataArray, name: str) -> None:
+    """Refuse a curve over dates or with text in it: an experiment file has
+    no place for them, and one such curve kept the whole experiment, and its
+    recovery copy, from being saved."""
+    for what, values in (("values", profile), *((f"axis '{dim}'", profile[dim]) for dim in profile.dims)):
+        kind = values.dtype.kind
+        if kind in "mM":
+            raise ValueError(
+                f"'{name}' has dates or times as its {what}, and a dataset holds numbers. "
+                "Seconds, for times t: (t - t[0]) / np.timedelta64(1, 's')."
+            )
+        if kind not in "biufcS":
+            raise ValueError(
+                f"'{name}' has {'text' if kind in 'UT' else 'something else than numbers'} as its {what}, "
+                "and a dataset holds numbers. If they are numbers: np.asarray(values, float)."
+            )
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -1026,6 +1044,7 @@ class Experiment:
     ) -> ExperimentItem:
         if not isinstance(profile, xr.DataArray) or profile.ndim != 1:
             raise ValueError("Line profiles must be one-dimensional xarray data.")
+        require_numbers(profile, name)
         parent = self._folder_or_current(parent_id)
         item_name = self._unique_name(
             name,
@@ -1147,12 +1166,18 @@ class Experiment:
     def layer_provenance(
         self,
         item_id: str,
+        *,
+        as_recorded: bool = False,
     ) -> tuple[list[str], list[dict]]:
+        """The names of a dataset's layers, and where each is written back to
+        by Unpack to source: the dataset it was stacked from. The layers of a
+        dataset that others were inserted into are its own, all of them, at
+        the places they have now; ``as_recorded``: as its metadata has them."""
         item = self._items[str(item_id)]
         if not item.is_image:
             raise ValueError("Only image datasets have layer provenance.")
         assert item.stack is not None
-        from pyathina.image_operations import layers_known
+        from pyathina.image_operations import layer_orders, layers_known
 
         attrs = item.stack.data_array.attrs
         known = layers_known(attrs)
@@ -1168,6 +1193,19 @@ class Experiment:
                     for index in range(item.stack.n_images)
                 ]
             )
+        path = self.item_path(item.item_id)
+        orders = layer_orders(attrs, range(item.stack.n_images))
+        sources = [
+            {
+                "source_item_id": item.item_id,
+                "source_name": item.name,
+                "data_browser_path": path,
+                "source_layer": index,
+                "source_order": orders[index],
+                **({"source_chunk": item.current_chunk} if item.is_4d else {}),
+            }
+            for index in range(item.stack.n_images)
+        ]
         existing_sources = attrs.get(
             STACKED_IMAGE_SOURCES_METADATA_KEY
         )
@@ -1177,18 +1215,14 @@ class Experiment:
             and len(existing_sources) == item.stack.n_images
             and all(isinstance(entry, dict) for entry in existing_sources)
         ):
-            return labels, deepcopy(list(existing_sources))
-        path = self.item_path(item.item_id)
-        sources = [
-            {
-                "source_item_id": item.item_id,
-                "source_name": item.name,
-                "data_browser_path": path,
-                "source_layer": index,
-                **({"source_chunk": item.current_chunk} if item.is_4d else {}),
-            }
-            for index in range(item.stack.n_images)
-        ]
+            existing = deepcopy(list(existing_sources))
+            if as_recorded or all(entry.get("source_item_id") != item.item_id for entry in existing):
+                return labels, existing
+            # Its numbers are those from before the insertion; and a layer
+            # put in from 4D data has that dataset's chunk.
+            for entry in existing:
+                entry.pop("source_chunk", None)
+            sources = [{**entry, **own} for entry, own in zip(existing, sources)]
         return labels, sources
 
     def rename_item(

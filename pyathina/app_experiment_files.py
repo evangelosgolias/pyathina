@@ -79,6 +79,7 @@ class ExperimentFilesMixin:
                 self._experiment_light_fingerprint(),
             ),
             project_seen=self._project_version_note,
+            nothing_to_save=self._nothing_to_save,
             parent=self,
         )
         self.autosave.saved.connect(
@@ -1120,6 +1121,27 @@ class ExperimentFilesMixin:
         else:
             self.notify("Saved; changes made while saving are not saved yet.", 8000)
         return True
+
+    def _prepare_script_save(self, destination: Path, named: bool) -> None:
+        """Before session.save() writes (the console, a notebook, a macro): as
+        File > Save, with an error where that asks. It replaced what another
+        athina had saved, made a renamed folder again, and left out what was
+        typed in open notebooks."""
+        if not named and not is_folder(destination.parent):
+            raise FileNotFoundError(
+                f"The folder {destination.parent} is no longer there, or cannot be reached: "
+                "nothing was saved. Name a file: session.save('…')."
+            )
+        seen = self._versions_seen.get(destination)
+        if seen is not None and is_another_version(destination, seen):
+            raise ValueError(
+                f"{destination.name} has been saved by another athina since you opened it "
+                "here: nothing was saved. Save under another name, session.save('…'), or "
+                "with File > Save, which asks before it replaces that version."
+            )
+        self._commit_open_notebooks()
+        self._commit_open_notes(ask=False)
+        self._settle_figures()
 
     def _ask_before_saving(self, text: str, *others: str) -> str:
         """A question before a save that should not go to its file as it is:

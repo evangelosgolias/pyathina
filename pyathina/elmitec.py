@@ -11,7 +11,7 @@ from typing import Any, BinaryIO
 
 import numpy as np
 
-from pyathina.models import ev_in
+from pyathina.models import ev_in, runs_one_way
 
 
 FILE_HEADER_SIZE = 104
@@ -700,12 +700,31 @@ def _fov_micrometers(metadata: dict[str, Any]) -> float | None:
     return value * factor if factor is not None else None
 
 
+def elmitec_fields_of_view(parsed: ElmitecDAT) -> list[float]:
+    """The fields of view (µm) of the images, each once, in their order."""
+    found: list[float] = []
+    for metadata in parsed.image_metadata:
+        value = _fov_micrometers(metadata)
+        if value is not None and not any(np.isclose(value, other, rtol=1e-6, atol=0.0) for other in found):
+            found.append(value)
+    return found
+
+
+def is_scanned(values: np.ndarray) -> bool:
+    """Whether the values recorded with images go one way, up or down, as in a
+    scan. Read back for images taken at one energy, they only scatter."""
+    return np.unique(values).size > 1 and runs_one_way(values)
+
+
 def infer_elmitec_z_axis(
     image_metadata: list[dict[str, Any]],
 ) -> tuple[np.ndarray, str, str] | None:
-    """Return a calibrated z axis inferred from per-image LEEM metadata."""
+    """Return a calibrated z axis inferred from per-image LEEM metadata: the
+    first that is recorded, or when that is the same for all images the next
+    one that was scanned."""
     if not image_metadata:
         return None
+    same_for_all = None
     for candidate in (
         "Start Voltage",
         "Start Energy",
@@ -727,8 +746,15 @@ def infer_elmitec_z_axis(
             and len(set(units)) == 1
             and np.all(np.isfinite(np.asarray(values, dtype=np.float64)))
         ):
-            return np.asarray(values, dtype=np.float64), candidate, units[0]
-    return None
+            axis = np.asarray(values, dtype=np.float64), candidate, units[0]
+            if same_for_all is None:
+                if len(values) == 1 or np.unique(axis[0]).size > 1:
+                    return axis
+                # The start voltage of a scan of the photon energy, say.
+                same_for_all = axis
+            elif is_scanned(axis[0]):
+                return axis
+    return same_for_all
 
 
 def build_elmitec_axis_info(
@@ -758,7 +784,9 @@ def build_elmitec_axis_info(
     }
 
     fov_um = _fov_micrometers(parsed.image_metadata[0])
-    if fov_um is not None:
+    # Images of different fields of view have no scale in common: lengths on
+    # the second one were those of the first.
+    if fov_um is not None and len(elmitec_fields_of_view(parsed)) == 1:
         axis_info["x"] = {
             "values": _inclusive_axis(fov_um, nx),
             "label": "x",

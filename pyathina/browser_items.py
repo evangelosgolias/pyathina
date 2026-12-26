@@ -27,7 +27,7 @@ from pyathina.experiment import (
     ExperimentItem,
     format_size,
 )
-from pyathina.formatting import compact_metadata_value, compact_number
+from pyathina.formatting import compact_metadata_value, compact_number, python_scalar
 from pyathina.icons import icon
 from pyathina.models import ImageStack
 from pyathina.theme import tokens as theme_tokens
@@ -380,7 +380,7 @@ def _summarize_metadata_value(value):
             )
         return summary + ")"
     if isinstance(value, np.generic):
-        return compact_metadata_value(value.item())
+        return compact_metadata_value(python_scalar(value))
     if isinstance(value, float):
         return compact_number(value)
     if isinstance(value, dict):

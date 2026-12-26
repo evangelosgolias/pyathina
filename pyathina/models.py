@@ -431,7 +431,8 @@ class ImageStack:
                     "ImageStack.data must have shape (n_images, ny, nx) "
                     "or (n_chunks, n_images, ny, nx)"
                 )
-            if not np.issubdtype(arr.dtype, np.number):
+            # (NumPy counts differences of times, "m", as whole numbers.)
+            if arr.dtype.kind == "m" or not np.issubdtype(arr.dtype, np.number):
                 raise TypeError("ImageStack.data must be numeric")
             self.data_array = self._build_default_data_array(arr)
         else:
@@ -445,7 +446,7 @@ class ImageStack:
             if tuple(data_array.dims) != axes:
                 data_array = data_array.transpose(*axes)
             arr = np.asarray(data_array.data)
-            if not np.issubdtype(arr.dtype, np.number):
+            if arr.dtype.kind == "m" or not np.issubdtype(arr.dtype, np.number):
                 raise TypeError("ImageStack.data_array must be numeric")
             self.data_array = self._ensure_coords_and_attrs(data_array)
         if self.data_array.ndim == 4 and self.data_array.sizes["t"] == 1:

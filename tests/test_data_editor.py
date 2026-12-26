@@ -158,6 +158,22 @@ class DataEditorTests(MainWindowTestCase):
         self.assertEqual(stored[0, 0, 0], 2.5)
         self.assertEqual(stored.dtype, np.float64)
 
+    def test_numbers_too_small_or_too_large_for_the_data(self) -> None:
+        # 1e-50 became 0 in float32 data, without a word; a whole number of
+        # 400 digits was taken, and Apply then failed with every other edit.
+        data = np.ones((1, 2, 2), dtype=np.float32)
+        item_id = self.window.add_stack_to_experiment(ImageStack(data, name="small"))
+        editor = self.open_editor(item_id)
+        model = editor.model
+        self.assertFalse(model.setData(model.index(0, 0), "1" + 400 * "0"))
+        self.assertTrue(model.setData(model.index(0, 1), "0"))
+        self.assertEqual(editor.result_dtype(), np.float32)
+        self.assertTrue(model.setData(model.index(1, 0), "1e-50"))
+        self.assertTrue(editor.apply())
+        stored = self.window.experiment.get(item_id).stack.data
+        self.assertEqual(stored.dtype, np.float64)
+        np.testing.assert_array_equal(stored[0], [[1.0, 0.0], [1e-50, 1.0]])
+
     def test_profile_values_can_be_edited(self) -> None:
         profile = xr.DataArray(
             np.array([1.0, 2.0, 3.0]), dims=("energy",),

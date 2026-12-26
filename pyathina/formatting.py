@@ -235,10 +235,19 @@ def parse_finite_range(
     return low, high
 
 
+def python_scalar(value: np.generic) -> Any:
+    """A NumPy number as Python's own. ``item()`` of a long double is a long
+    double again: what asked until it is none never came to an end."""
+    plain = value.item()
+    if isinstance(plain, np.generic):
+        return complex(plain) if isinstance(plain, np.complexfloating) else float(plain)
+    return plain
+
+
 def compact_metadata_value(value: Any, significant_digits: int = 10) -> Any:
     """Return metadata with numeric scalars formatted for display only."""
     if isinstance(value, np.generic):
-        return compact_metadata_value(value.item(), significant_digits)
+        return compact_metadata_value(python_scalar(value), significant_digits)
     if isinstance(value, bool):
         return value
     if isinstance(value, int):

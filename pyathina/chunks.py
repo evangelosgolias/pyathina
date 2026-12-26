@@ -24,8 +24,10 @@ from pyathina.image_operations import (
     CHUNKS_METADATA_KEY,
     angle_period,
     forget_layer_values,
+    keep_every_layer_marks,
     keep_shared_layer_values,
     mean_direction,
+    period_record,
     unlike_values,
 )
 from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value, runs_one_way
@@ -237,6 +239,9 @@ def swap_z_and_t(stack: ImageStack) -> ImageStack:
     }
     attrs = deepcopy(dict(da.attrs))
     forget_layer_values(attrs, stack.n_images)
+    # A mark on one layer was on that layer of every chunk, which is a chunk
+    # now: no layer of the result holds its images.
+    keep_every_layer_marks(attrs)
     data_array = xr.DataArray(
         values,
         dims=AXES_4D,
@@ -322,13 +327,25 @@ def _region_mask(stack: ImageStack, mask: np.ndarray) -> np.ndarray:
     return mask
 
 
-def _region_statistic(values: np.ndarray, statistic: str) -> np.ndarray:
+def region_angle_period(stack: ImageStack, statistic: str, part=None) -> float | None:
+    """The period of the angles a region's mean is taken of, as in the
+    Z-profile: None for other values, a sum and an unwrapped phase."""
+    if statistic != "mean":
+        return None
+    if part is not None and complex_data.is_complex(stack.data):
+        if part.part != "phase" or part.unwrap:
+            return None
+        return 360.0 if part.degrees else 2.0 * np.pi
+    return angle_period(stack)
+
+
+def _region_statistic(values: np.ndarray, statistic: str, period: float | None = None) -> np.ndarray:
     """Mean (or sum) over the last axis, the region's pixels, NaN pixels
     skipped; NaN where none has a value (a sum of none was 0). The same
     rule as the Z-profile (analysis.area_statistic)."""
     from pyathina.analysis import area_statistic
 
-    return area_statistic(values, statistic)
+    return area_statistic(values, statistic, period=period)
 
 
 def _region_by_chunk(
@@ -346,13 +363,14 @@ def _region_by_chunk(
     if layer is not None and not 0 <= int(layer) < stack.n_images:
         raise ValueError(f"Layer {layer} is outside 0..{stack.n_images - 1}.")
     data = np.asarray(stack.data)
+    period = region_angle_period(stack, statistic, part)
     rows = []
     for t in range(stack.n_chunks):
         chunk = data[t] if layer is None else data[t, int(layer)]
         if part is not None and complex_data.is_complex(chunk):
             chunk = part.values(chunk)  # unwrapping needs whole images
         values = chunk[:, mask] if layer is None else chunk[mask]
-        rows.append(_region_statistic(np.asarray(values, dtype=np.float64), statistic))
+        rows.append(_region_statistic(np.asarray(values, dtype=np.float64), statistic, period))
     return np.stack(rows)
 
 
@@ -413,6 +431,7 @@ def tz_map(
                     "statistic": str(statistic),
                     "pixel_count": int(np.count_nonzero(mask)),
                     "source": stack.name,
+                    **period_record(region_angle_period(stack, statistic, part)),
                     **numbered,
                 }
             ],

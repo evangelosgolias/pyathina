@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 from pyathina import chunks as chunk_ops
 from pyathina.analysis import source_metadata
 from pyathina.cursors import wait_cursor
+from pyathina.drawing import saved_records
 from pyathina.experiment import ExperimentItem
 from pyathina.image_frame import image_frame_record
 from pyathina.image_operations import circular_mean_record, unlike_values
@@ -218,9 +219,17 @@ class ChunksMixin:
         item.chunk_index = layer
         for window in self._stack_displays_for_item(item.item_id):
             window.current_index = chunk
-        self._replace_active_processed_stack(item, display, result, whole=True)
+        drawings = [saved_records(item.full_stack.data_array.attrs)] + [
+            window.own_drawing or [] for window in self._stack_displays_for_item(item.item_id)
+        ]
+        marks = sum(record.get("layer") is not None for records in drawings for record in records)
+        # (-1: no layer now holds the images of an old one, whose marks go.)
+        self._replace_active_processed_stack(
+            item, display, result, whole=True, layers=[-1] * result.n_images
+        )
+        gone = f", without the mark{'s' * (marks > 1)} on one layer" if marks else ""
         self.statusBar().showMessage(
-            f"Swapped layers and chunks of {item.name}; backup retained."
+            f"Swapped layers and chunks of {item.name}{gone}; backup retained."
         )
 
     def reduce_active_chunks(self, how: str) -> None:

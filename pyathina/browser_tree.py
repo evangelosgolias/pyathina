@@ -162,7 +162,12 @@ class ExperimentSourceTree(QTreeWidget):
             node = item.data(0, Qt.ItemDataRole.UserRole)
             if isinstance(node, dict) and (node.get("type"), node.get("id")) not in seen:
                 seen.add((node.get("type"), node.get("id")))
-                nodes.append({key: str(node.get(key, "")) for key in ("type", "id", "path")})
+                # With the names one by one: two datasets can share a path, as
+                # Igor waves may have a slash in their names.
+                nodes.append(
+                    {key: str(node.get(key, "")) for key in ("type", "id", "path")}
+                    | {"names": list(node.get("names") or [])}
+                )
 
         def hides(item: QTreeWidgetItem) -> bool:
             children = [item.child(index) for index in range(item.childCount())]

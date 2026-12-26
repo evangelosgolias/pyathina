@@ -72,6 +72,20 @@ class AutosaveTests(MainWindowTestCase):
         self.assertFalse(self.autosave.autosave_if_changed())
         self.assertFalse(self.autosave.recovery_path().exists())
 
+    def test_folders_and_notes_alone_are_copied_too(self) -> None:
+        # Without a dataset autosave made no copy, though athina asked about
+        # the changes when it closed; a new experiment needs none.
+        self.autosave.configure(True, 10)
+        self.assertFalse(self.autosave.autosave_if_changed())
+        folder = self.window.experiment.create_folder("Plan")
+        self.window.save_folder_note(folder.folder_id, "Fe first, then Co")
+        self.assertTrue(self.window._experiment_has_unsaved_changes())
+        self.assertTrue(self.autosave.autosave_if_changed())
+        self.wait_for_write()
+        copy = load_experiment_hdf5(self.autosave.recovery_path())
+        self.assertEqual([one.note for one in copy.folders() if one.name == "Plan"], ["Fe first, then Co"])
+        self.assertFalse(self.autosave.autosave_if_changed())  # nothing new
+
     def test_interval_follows_preferences(self) -> None:
         self.window._apply_preferences(
             Preferences(autosave_enabled=True, autosave_minutes=3)

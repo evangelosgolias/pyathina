@@ -12,6 +12,7 @@ from functools import partial
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina.analysis import moves_undone
 from pyathina.app_sum_rules import on_other_axes
 from pyathina.experiment import ExperimentItem, format_size, pixels_stayed, rescaled_since
 from pyathina.repeat_processing import history as operation_history
@@ -119,6 +120,9 @@ class BackupsMixin:
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot restore backup", str(exc))
             return
+        moves_undone(
+            self.experiment, source.item_id, before.data_array.attrs, source.full_stack.data_array.attrs
+        )
         # (An axis given the other way round is no Reverse here, whatever
         # became of the values.)
         axes = [self._stack_xy_values(stack) for stack in (before, source.full_stack)] if rescaled_only else ()
