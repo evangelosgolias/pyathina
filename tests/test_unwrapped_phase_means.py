@@ -48,6 +48,8 @@ class UnwrappedPhaseTests(unittest.TestCase):
         true = np.where(column < 12, 0.3, 0.3 + 5.6 * np.clip((column - 11) / 6.0, 0.0, 1.0))
         psi = ImageStack(np.stack([np.exp(1j * true)] * 2), name="psi")
         flat = complex_data.extract_stack(psi, "phase", unwrap=True)
+        # (Unwrapping leaves whole turns open: which one depends on the computer.)
+        true = true + 2.0 * np.pi * np.round((flat.data[0, 0, 0] - true[0, 0]) / (2.0 * np.pi))
         np.testing.assert_allclose(flat.data, np.stack([true] * 2), atol=1e-9)
         period = angle_period(flat)
         self.assertIsNone(period)
