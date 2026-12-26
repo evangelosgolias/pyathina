@@ -1,27 +1,25 @@
 """The Data Browser's side of the drawing layer: the floating drawing tools
-(⌘T) and the image window they work on, keeping a drawing and its marks in
+(⌘T) and the image window or graph they work on, keeping a drawing and its marks in
 the dataset's metadata, and the marks of an image's saved profiles. MainWindow
 takes these methods from :class:`DrawingMixin`; the layer itself is
 :mod:`pyathina.drawing`, the tools :mod:`pyathina.drawing_palette`."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import weakref
 
+from PyQt6 import sip
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.analysis import ANALYSIS_ANNOTATION_KEY, get_analysis_metadata, mark_has_place
 from pyathina.data_browser_menu import show_shortcut_hint
-from pyathina.drawing import PROFILE_KIND, PROFILE_STYLE, normalize_style, with_drawing
+from pyathina.drawing import PROFILE_KIND, PROFILE_STYLE, DrawingLayer, normalize_style, with_drawing
 from pyathina.drawing_palette import DrawingPalette
 from pyathina.experiment import ExperimentItem
 from pyathina.measurement_marks import mark_units
 from pyathina.window_placement import place_beside
 from pyathina.qt_signals import signals_blocked
-
-if TYPE_CHECKING:
-    from pyathina.workspace import StackDisplayWindow
 
 
 class DrawingMixin:
@@ -31,58 +29,85 @@ class DrawingMixin:
     def _init_drawing_tools(self) -> None:
         # One floating drawing-tools panel; it works on the active window.
         self.drawing_palette: DrawingPalette | None = None
+        # The graph that came to the front last; None once an image did.
+        self._graph_in_front: weakref.ref | None = None
 
     # ------------------------------------------------------ drawing tools
-    def _drawing_target(self) -> StackDisplayWindow | None:
-        """The image window the drawing tools work on: the active one,
-        unless it shows a protected backup."""
-        window = self._active_stack_display_window
-        if window is None:
+    def _drawing_layer_of(self, window) -> DrawingLayer | None:
+        """What is drawn on in a window: an image, unless it shows a protected
+        backup, or a graph (of all saved profiles, the one shown)."""
+        if window is None or sip.isdeleted(window):  # closed meanwhile
             return None
-        try:
-            window.isVisible()
-        except RuntimeError:  # closed meanwhile
-            return None
+        if hasattr(window, "graph_look"):
+            look = window.graph_look
+            return look.drawing if look is not None else None
         item = self.experiment.get(str(window.item_id))
         if item is None or item.kind == "backup" or item.stack is None:
             return None
-        return window
+        return window.viewer.drawing_layer
+
+    def _drawing_target(self):
+        """The window the drawing tools work on: the graph or the image window
+        that was in front last."""
+        graph = self._graph_in_front() if self._graph_in_front is not None else None
+        window = graph if graph is not None else self._active_stack_display_window
+        return window if self._drawing_layer_of(window) is not None else None
+
+    def _note_drawing_window(self, window) -> None:
+        """An image window or a graph came to the front."""
+        if hasattr(window, "graph_look"):
+            self._graph_in_front = weakref.ref(window)
+            self._retarget_drawing_palette()
+        elif hasattr(window, "item_id"):  # (an image is active in a moment)
+            self._graph_in_front = None
+
+    def _forget_drawing_window(self, window) -> None:
+        """A graph was closed, or a space hides it."""
+        if self._graph_in_front is not None and self._graph_in_front() is window:
+            self._graph_in_front = None
+            self._retarget_drawing_palette()
+
+    def _offer_drawing_tools(self, look) -> None:
+        """Drawing tools in the right-click menu of a graph."""
+        look.add_to_menu(
+            "Drawing tools", lambda: self.toggle_drawing_tools(look.window),
+            lambda action: self._update_drawing_tools_action(action, look.window),
+        )
 
     def _drawing_tools_open_on(self, window) -> bool:
         palette = self.drawing_palette
         return bool(
             palette is not None
             and palette.isVisible()
-            and window is not None
-            and palette.layer is window.viewer.drawing_layer
+            and palette.layer is not None
+            and palette.layer is self._drawing_layer_of(window)
         )
 
-    def toggle_drawing_tools(
-        self, window: StackDisplayWindow | None = None
-    ) -> None:
-        """Show or hide the drawing tools (⌘T): text, arrows, shapes,
-        scale bars and color wheels on the active image window, or on
-        ``window`` (its right-click menu). While open they follow the
-        active image window."""
+    def toggle_drawing_tools(self, window=None) -> None:
+        """Show or hide the drawing tools (⌘T): text, arrows and shapes on the
+        image window or graph in front, scale bars and color wheels on images,
+        or on ``window`` (its right-click menu). While open they follow the
+        window in front."""
         palette = self.drawing_palette
         if window is None:
             if palette is not None and palette.isVisible():
                 palette.close()
                 return
-            target = self._drawing_target()
-        else:
-            if self._drawing_tools_open_on(window):
-                palette.close()
-                return
-            item = self.experiment.get(str(window.item_id))
-            if item is None or item.kind == "backup":
-                QMessageBox.information(
-                    self,
-                    "Backup is protected",
-                    "Make a copy of regular data to draw on it.",
-                )
-                return
-            target = window
+            window = self._drawing_target()
+        elif self._drawing_tools_open_on(window):
+            palette.close()
+            return
+        elif self._drawing_layer_of(window) is None:
+            QMessageBox.information(
+                self,
+                "Backup is protected",
+                "Make a copy of regular data to draw on it.",
+            )
+            return
+        self._open_drawing_tools(window)
+
+    def _open_drawing_tools(self, target) -> None:
+        palette = self.drawing_palette
         if palette is None:
             palette = DrawingPalette(self)
             # Still visible while it closes: Edit goes off.
@@ -90,10 +115,7 @@ class DrawingMixin:
                 lambda: self._sync_marking_edit_button(False)
             )
             self.drawing_palette = palette
-        palette.set_layer(
-            target.viewer.drawing_layer if target is not None else None,
-            target.windowTitle() if target is not None else "",
-        )
+        self._draw_on(target)
         if not palette.isVisible():
             palette.adjustSize()
             place_beside(palette, target if target is not None else self)
@@ -101,24 +123,27 @@ class DrawingMixin:
         palette.raise_()
         self._sync_marking_edit_button()
         if target is not None:
+            place = "graph" if palette.layer.on_graph else "image"
             self.statusBar().showMessage(
-                "Drawing tools: pick a tool and draw on the image. "
-                "Done gives the mouse back to the image."
+                f"Drawing tools: pick a tool and draw on the {place}. "
+                f"Done gives the mouse back to the {place}."
             )
 
-    def _retarget_drawing_palette(self) -> None:
-        """While open, the drawing tools follow the active image window."""
-        palette = self.drawing_palette
-        if palette is None or not palette.isVisible():
-            return
-        target = self._drawing_target()
-        palette.set_layer(
-            target.viewer.drawing_layer if target is not None else None,
+    def _draw_on(self, target) -> None:
+        self.drawing_palette.set_layer(
+            self._drawing_layer_of(target),
             target.windowTitle() if target is not None else "",
         )
 
+    def _retarget_drawing_palette(self) -> None:
+        """While open, the drawing tools follow the window in front."""
+        palette = self.drawing_palette
+        if palette is not None and palette.isVisible():
+            self._draw_on(self._drawing_target())
+            self._sync_marking_edit_button()
+
     def _update_drawing_tools_action(self, action, window) -> None:
-        """The image menu's Drawing tools item: checked while open there."""
+        """The Drawing tools item of a window's menu: checked while open there."""
         action.setCheckable(True)
         action.setChecked(self._drawing_tools_open_on(window))
         show_shortcut_hint(
@@ -131,23 +156,28 @@ class DrawingMixin:
         the drawing tools on the image with the selection tool, where marks
         move, relabel (double-click), restyle and delete. Edit off closes
         them."""
-        palette = self.drawing_palette
-        is_open = palette is not None and palette.isVisible()
-        if enabled and not is_open:
-            self.toggle_drawing_tools()
-            palette = self.drawing_palette
-            if palette is not None and palette.layer is not None:
-                palette.layer.set_tool("select")
-        elif not enabled and is_open:
-            palette.close()
+        if enabled and not self._drawing_on_image():
+            self._graph_in_front = None
+            self._open_drawing_tools(self._drawing_target())
+            if self.drawing_palette.layer is not None:
+                self.drawing_palette.layer.set_tool("select")
+        elif not enabled and self._drawing_on_image():
+            self.drawing_palette.close()
         self._sync_marking_edit_button()
 
-    def _sync_marking_edit_button(self, checked: bool | None = None) -> None:
-        """Edit (Measurements) is checked while the drawing tools are open."""
+    def _drawing_on_image(self) -> bool:
+        """Whether the drawing tools are open, and not for a graph."""
         palette = self.drawing_palette
+        return palette is not None and palette.isVisible() and (
+            palette.layer is None or palette.layer is self._drawing_layer_of(self._active_stack_display_window)
+        )
+
+    def _sync_marking_edit_button(self, checked: bool | None = None) -> None:
+        """Edit (Measurements) is checked while the drawing tools are open on
+        an image."""
         button = self.processing.btn_edit_measurement_markings
         if checked is None:
-            checked = bool(palette is not None and palette.isVisible())
+            checked = self._drawing_on_image()
         if button.isChecked() != checked:
             with signals_blocked(button):
                 button.setChecked(checked)

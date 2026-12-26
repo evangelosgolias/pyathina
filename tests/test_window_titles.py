@@ -300,8 +300,10 @@ class WindowTitleTests(MainWindowTestCase):
             ["Across the wall"],
         )
         self.assertIn("Across the wall", window.spaces_panel.lbl_window.text())
-        window._set_active_window(image.item_id, image)
-        window.toggle_drawing_tools()
+        window.toggle_drawing_tools()  # on the window in front
+        self.assertIn("Across the wall", window.drawing_palette.lbl_target.text())
+        image.activateWindow()
+        QTest.qWait(20)
         with self.in_front(image):
             self.ask("Domains")
         self.assertIn("Domains", window.drawing_palette.lbl_target.text())

@@ -2,6 +2,8 @@
 
 Objects belong to the dataset: their records are kept in the dataset's
 metadata (``DRAWING_METADATA_KEY``) and drawn on every layer of a stack.
+Those on a graph of curves or a plane profile belong to its window
+(:class:`pyathina.graph_look.GraphLook` keeps them).
 
 Each object is pinned either to the image (points in data coordinates, so
 it stays on a feature when zooming) or to the window (points as fractions of
@@ -22,7 +24,7 @@ A record::
                 | "scalebar" | "colorwheel" | "distance" | "angle",
         "pin": "image" | "window",
         "points": [[x, y], …],   # text: its top-left corner
-        "text": "…",             # text only
+        "text": "…",             # text only; codes as in pyathina.graph_text
         "style": {…},            # see DEFAULT_STYLE
     }
 
@@ -76,7 +78,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRectF, QSizeF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QBrush,
@@ -118,6 +120,7 @@ from pyathina.color_wheel import (
 )
 from pyathina.direction_maps import degrees_text, wheel_turn_fields
 from pyathina.formatting import plain_number
+from pyathina.graph_text import paint_runs, runs, runs_width
 from pyathina.measurement_marks import (
     MARK_COLORS,
     MARK_KINDS,
@@ -230,6 +233,7 @@ _TEXT_PADDING = 4.0
 _BAR_OUTLINE = 2.0  # black edge around a scale bar, pixels
 _LABEL_GAP = 3.0  # between a scale bar and its label
 _LABEL_PADDING = (5.0, 2.0)  # around a scale bar's label (x, y)
+SMALL = 2.0 / 3.0  # of a letter in _{…} or ^{…}
 _MIN_WHEEL_RADIUS = 8.0
 _MAX_WHEEL_RADIUS = 400.0
 _MARK_DOT = 4.0  # radius of a mark's end points, pixels
@@ -856,6 +860,17 @@ def text_font(style: dict) -> QFont:
     return font
 
 
+def _written(text: str) -> tuple[list, str | None]:
+    """The lines of a typed text, each in pieces on the line, raised or
+    lowered (graph_text.runs), and the text itself where none is."""
+    lines = [runs(line) for line in str(text).split("\n")]
+    if not any(lines):  # nothing in its braces: as typed, or nobody finds it
+        return lines, str(text)
+    if any(level for line in lines for _piece, level in line):
+        return lines, None
+    return lines, "\n".join("".join(piece for piece, _level in line) for line in lines)
+
+
 @dataclass(frozen=True)
 class FigureLook:
     """How a drawing is painted on a figure page (:mod:`pyathina.figure_panels`):
@@ -865,6 +880,7 @@ class FigureLook:
 
     font: QFont  # of all text; a bold one stays bold
     pixel: float  # how many units one pixel of the window is
+    small: float  # the size of a small letter, of the text
     least_line: float
     least_bar: float  # the thickness of a scale bar
 
@@ -1003,13 +1019,22 @@ class DrawingItem(pg.GraphicsObject):
             self._layout_profile()
         self._update_bounds()
 
+    def _small(self) -> float:
+        """The size of a small letter, of the text."""
+        figure = self.layer.figure
+        return SMALL if figure is None else figure.small
+
     def _text_box(self, font: QFont, padding: float) -> QRectF:
         """The text in ``font`` from its point to the right and down."""
-        size = QFontMetricsF(font).boundingRect(
-            QRectF(0.0, 0.0, 100000.0, 100000.0),
-            int(_text_flags()),
-            self.record.get("text", ""),
-        ).size()
+        metrics = QFontMetricsF(font)
+        lines, plain = _written(self.record.get("text", ""))
+        if plain is not None:
+            size = metrics.boundingRect(
+                QRectF(0.0, 0.0, 100000.0, 100000.0), int(_text_flags()), plain
+            ).size()
+        else:
+            widest = max(runs_width(line, metrics, self._small()) for line in lines)
+            size = QSizeF(widest, len(lines) * metrics.lineSpacing())
         return QRectF(
             self._points[0],
             QPointF(
@@ -1450,7 +1475,8 @@ class DrawingItem(pg.GraphicsObject):
                 painter.drawEllipse(_rect(self._points))
             elif self.kind == "polygon":
                 painter.drawPolygon(QPolygonF(self._points))
-        if self.selected and self.layer.decorations_visible:
+        # (No widget: a copy or a file, without the handles.)
+        if self.selected and self.layer.decorations_visible and widget is not None:
             self._paint_selection(painter)
 
     def _paint_text(self, painter: QPainter) -> None:
@@ -1462,11 +1488,16 @@ class DrawingItem(pg.GraphicsObject):
         painter.setFont(self._font())
         painter.setPen(QColor(style["line_color"]))
         padding = self._beside_text(_TEXT_PADDING)
-        painter.drawText(
-            self._text_rect.adjusted(padding, padding, -padding, -padding),
-            int(_text_flags()),
-            self.record.get("text", ""),
-        )
+        inside = self._text_rect.adjusted(padding, padding, -padding, -padding)
+        lines, plain = _written(self.record.get("text", ""))
+        if plain is not None:
+            painter.drawText(inside, int(_text_flags()), plain)
+            return
+        metrics = QFontMetricsF(self._font())
+        y = inside.top() + metrics.ascent()
+        for line in lines:
+            paint_runs(painter, inside.left(), y, line, metrics, self._small())
+            y += metrics.lineSpacing()
 
     def _paint_scale_bar(self, painter: QPainter) -> None:
         style = self.style
@@ -2067,6 +2098,11 @@ class DrawingLayer(QObject):
         self._active = False
         self._tool = "select"
         self.pin = "image"  # for new objects
+        # A graph of curves: "image" pins to its place in the data, and there
+        # is no scale bar and no color wheel.
+        self.on_graph = False
+        # Whether x and y are log axes: the view has the log10 of the points.
+        self.log_axes: Callable[[], tuple[bool, bool]] = lambda: (False, False)
         self.default_style = dict(DEFAULT_STYLE)
         self.decorations_visible = True
         self._undo: list[list[dict]] = []
@@ -2382,6 +2418,8 @@ class DrawingLayer(QObject):
             return QPointF(
                 area.left() + x * area.width(), area.top() + y * area.height()
             )
+        # (Zero and less have no place on a log axis: far below it.)
+        x, y = (math.log10(max(value, 1e-300)) if log else value for value, log in zip((x, y), self.log_axes()))
         mapped = self.view_box.mapFromView(QPointF(x, y))
         return QPointF(mapped) if mapped is not None else QPointF(x, y)
 
@@ -2395,7 +2433,7 @@ class DrawingLayer(QObject):
                 (position.y() - area.top()) / height,
             ]
         mapped = self.view_box.mapToView(QPointF(position))
-        return [float(mapped.x()), float(mapped.y())]
+        return [10.0 ** min(value, 300.0) if log else float(value) for value, log in zip((mapped.x(), mapped.y()), self.log_axes())]
 
     # ------------------------------------------------------------ records
     def records(self) -> list[dict]:
@@ -3253,7 +3291,9 @@ class DrawingLayer(QObject):
         only_marks = bool(selected) and all(
             item.kind in MEASURE_KINDS for item in selected
         )
-        for pin, text in (("image", "Pin to image"), ("window", "Pin to window")):
+        for pin, text in (
+            ("image", "Pin to graph" if self.on_graph else "Pin to image"), ("window", "Pin to window")
+        ):
             action = QAction(text, menu)
             action.setCheckable(True)
             action.setChecked(pins == {pin})

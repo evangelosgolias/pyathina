@@ -1,13 +1,14 @@
 """The floating drawing-tools panel.
 
 One panel for the whole application. It works on the drawing layer of the
-active image window (``set_layer``); while the panel is shown that layer is
-active, so the mouse draws and edits objects there. Closing the panel (or
-Done) gives the mouse back to the image.
+image window or graph in front (``set_layer``); while the panel is shown that
+layer is active, so the mouse draws and edits objects there. Closing the panel
+(or Done) gives the mouse back to the image or graph.
 """
 
 from __future__ import annotations
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
@@ -32,13 +33,14 @@ from pyathina.drawing import (
     DrawingLayer,
     normalize_style,
 )
+from pyathina.graph_text import TYPE_LIKE
 from pyathina.icons import set_icon
 from pyathina.plain_text import plain_label
 from pyathina.theme import set_button_role, set_label_role, set_themed_style, tokens
 
 TOOL_BUTTONS = (
     ("select", "pointer", "Select, move and resize (Esc)"),
-    ("text", "text", "Text: click where it goes"),
+    ("text", "text", f"Text: click where it goes\n{TYPE_LIKE}"),
     ("line", "line", "Line: drag (Shift: 45° steps)"),
     ("arrow", "arrow", "Arrow: drag from tail to head (Shift: 45° steps)"),
     ("rectangle", "rectangle", "Rectangle: drag (Shift: square)"),
@@ -220,20 +222,19 @@ class DrawingPalette(QWidget):
         self.pin_group.setExclusive(True)
         self.btn_pin_image = QPushButton("Image")
         self.btn_pin_window = QPushButton("Window")
-        for button, pin, tooltip in (
-            (self.btn_pin_image, "image",
-             "Pinned to the image: stays on the feature when zooming"),
-            (self.btn_pin_window, "window",
-             "Pinned to the window: stays at its place on screen"),
+        for button, pin in (
+            (self.btn_pin_image, "image"), (self.btn_pin_window, "window"),
         ):
             button.setCheckable(True)
             set_button_role(button, "toggle", padding="2px 10px")
-            button.setToolTip(tooltip)
             button.clicked.connect(
                 lambda _checked=False, pin=pin: self._choose_pin(pin)
             )
             self.pin_group.addButton(button)
         self.btn_pin_image.setChecked(True)
+        self.btn_pin_window.setToolTip(
+            "Pinned to the window: stays at its place on screen"
+        )
 
         self.btn_front = self._small_button("front", "Bring to front")
         self.btn_back = self._small_button("back", "Send to back")
@@ -270,17 +271,30 @@ class DrawingPalette(QWidget):
         self.btn_clear_all = QPushButton("Clear all")
         set_button_role(self.btn_clear_all, "danger", padding="4px 14px")
         set_icon(self.btn_clear_all, "trash", size=15, color="danger")
-        self.btn_clear_all.setToolTip(
-            "Remove everything drawn on this image: shapes, text, the scale "
-            "bar, color wheel and this layer's measurement marks, and hide "
-            "the saved profiles' marks (⌘Z brings it back)"
-        )
         self.btn_clear_all.clicked.connect(lambda: self._call("clear_all"))
 
         self.btn_done = QPushButton("Done")
         set_button_role(self.btn_done, "primary", padding="3px 14px")
-        self.btn_done.setToolTip("Close the tools; the mouse works the image again")
         self.btn_done.clicked.connect(self.close)
+
+    def _name_place(self, on_graph: bool) -> None:
+        """What differs between an image and a graph of curves."""
+        place = "graph" if on_graph else "image"
+        self.btn_pin_image.setText(place.capitalize())
+        self.btn_pin_image.setToolTip(
+            "Pinned to the graph: stays at its place in the data when zooming"
+            if on_graph else "Pinned to the image: stays on the feature when zooming"
+        )
+        self.btn_clear_all.setToolTip(
+            "Remove everything drawn on this graph (⌘Z brings it back)"
+            if on_graph else
+            "Remove everything drawn on this image: shapes, text, the scale "
+            "bar, color wheel and this layer's measurement marks, and hide "
+            "the saved profiles' marks (⌘Z brings it back)"
+        )
+        self.btn_done.setToolTip(f"Close the tools; the mouse works the {place} again")
+        for button in (self.btn_add_scale_bar, self.btn_add_color_wheel):
+            button.setEnabled(self.layer is not None and not on_graph)
 
     def _section(self, text: str) -> QLabel:
         label = QLabel(text)
@@ -383,13 +397,13 @@ class DrawingPalette(QWidget):
         )
 
     def set_layer(self, layer: DrawingLayer | None, title: str = "") -> None:
-        """Work on ``layer`` (None: no image window)."""
+        """Work on ``layer`` (None: no image window or graph)."""
         if layer is self.layer and layer is not None:
             self._set_target_text(title)
             return
         old = self.layer  # None too at first: its buttons are to be greyed
         self.layer = None
-        if old is not None:
+        if old is not None and not sip.isdeleted(old):  # (with its graph)
             for signal, slot in self._layer_signals(old):
                 try:
                     signal.disconnect(slot)
@@ -408,6 +422,7 @@ class DrawingPalette(QWidget):
         self._set_target_text(title)
         for widget in self._controls():
             widget.setEnabled(layer is not None)
+        self._name_place(layer is not None and layer.on_graph)
         self._tool_changed(layer.tool() if layer is not None else "select")
         self._refresh()
 
@@ -418,11 +433,11 @@ class DrawingPalette(QWidget):
 
     def _set_target_text(self, title: str) -> None:
         if self.layer is None:
-            text = "Open or click an image window to draw"
+            text = "Click an image or a graph to draw"
         elif title:
             text = f"Drawing on: {title}"
         else:
-            text = "Drawing on the active image"
+            text = "Drawing on the window in front"
         # One line: long window titles are shortened in the middle.
         margins = self.layout().contentsMargins() if self.layout() else None
         width = self.width() - (
