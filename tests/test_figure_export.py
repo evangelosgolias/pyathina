@@ -4,10 +4,12 @@ Save Graphics."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import tempfile
+import tracemalloc
 import unittest
 import xml.etree.ElementTree as ElementTree
 import zlib
@@ -32,7 +34,7 @@ from pyathina.export_dialogs import GRAPHICS_EXPORT_SETTINGS_KEY, ExportGraphics
 from pyathina.figure_export import POINTS_PER_UNIT, FigureLayout, FigureSettings
 from pyathina.settings import app_settings
 from pyathina.models import ImageStack
-from pyathina.viewer import ImageAxisItem
+from pyathina.viewer import ImageAxisItem, _enlarged
 from tests.main_window_case import MainWindowTestCase
 
 
@@ -318,6 +320,73 @@ class ExportGraphicsTests(MainWindowTestCase):
         matrix = [float(value) for value in re.findall(r"[-\d.e]+", group.get("transform").partition("(")[2])]
         self.assertAlmostEqual(float(image.get("width")) * matrix[0], layout.plot.width() - 0.5, delta=0.2)
         self.assertAlmostEqual(float(image.get("height")) * matrix[3], layout.plot.height() - 0.5, delta=0.2)
+
+    def test_pixels_of_a_pdf_and_svg_stand_at_their_place_in_color(self) -> None:
+        # Qt enlarges a picture with a color table in coarse steps: a column at
+        # the far end stood a pixel or more beside its place on the axes.
+        columns = np.arange(10, 200, 20)
+        for kind, table, hole in (("f4", "viridis", False), ("f4", "viridis", True), ("f4", "grey", False), ("u1", "grey", False)):
+            data = np.zeros((1, 5, 200), dtype=kind)
+            data[:, :, columns] = 200
+            if hole:  # a pixel without a value: the picture has no color table then
+                data[:, 0, 5] = np.nan
+            display = self._display(data)
+            display.chk_lock_aspect.setChecked(False)
+            display.viewer.hist.gradient.loadPreset(table)
+            display.viewer.hist.setLevels(0.0, 200.0)
+            for name in ("PDF", "SVG"):
+                with self.subTest(kind=kind, table=table, hole=hole, format=name):
+                    path, _layout = display.write_figure(
+                        self.directory / f"places.{name.lower()}",
+                        FigureSettings(format=name, width_pt=8 * CM, height_pt=6 * CM, square_pixels=False, dpi=300),
+                    )
+                    row = self._embedded_row(path)
+                    bright = row > (int(row.min()) + int(row.max())) / 2
+                    edges = np.flatnonzero(np.diff(np.concatenate(([0], bright.astype(int), [0]))))
+                    seen = display.viewer.plot.vb.viewRect().normalized().intersected(display.viewer._image_rect().normalized())
+                    centers = seen.left() + (edges[::2] + edges[1::2]) / 2 / len(row) * seen.width()
+                    self.assertEqual(len(centers), len(columns))
+                    # As in the axes, to a tenth of a pixel.
+                    x = np.asarray(display.stack.data_array.coords["x"].values, dtype=float)
+                    np.testing.assert_allclose(centers, x[columns], rtol=0, atol=0.1 * (x[1] - x[0]))
+
+    def _embedded_row(self, path) -> np.ndarray:
+        """The red values (gray: the values) along the middle of the picture in
+        a PDF or SVG file."""
+        data = path.read_bytes()
+        if path.suffix == ".svg":
+            [text] = re.findall(rb'base64,([^"]+)"', data)
+            image = QImage.fromData(base64.b64decode(text))
+            return rgb(image)[image.height() // 2, :, 0]
+        pictures = []
+        for found in re.finditer(rb"/Subtype /Image\s*/Width (\d+)\s*/Height (\d+)", data):
+            width, height = (int(value) for value in found.groups())
+            start = data.index(b"stream\n", found.end()) + len(b"stream\n")
+            pixels = np.frombuffer(zlib.decompressobj().decompress(data[start:]), dtype=np.uint8)
+            if len(pixels) >= width * height:  # (its mask has a bit a pixel)
+                pictures.append(pixels.reshape(height, width, -1)[height // 2, :, 0])
+        [row] = pictures
+        return row
+
+    def test_enlarging_a_strip_takes_no_room_for_the_rest_of_the_picture(self) -> None:
+        # Zoomed onto a few columns of a large image: the rows were first
+        # repeated as wide as the whole picture, eight times the file's own.
+        rng = np.random.default_rng(2)
+        for kind, size in ((QImage.Format.Format_ARGB32, 4), (QImage.Format.Format_RGB888, 3), (QImage.Format.Format_Grayscale16, 2)):
+            with self.subTest(format=kind.name):
+                source = rng.integers(0, 256, (1024, 1024 * size), dtype=np.uint8)
+                image = QImage(source.data, 1024, 1024, 1024 * size, kind).copy()
+                columns, rows = 500 + np.arange(16 * 8) // 8, np.arange(1024 * 8) // 8
+                tracemalloc.start()
+                try:
+                    large = _enlarged(image, columns, rows)
+                    most = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertLess(most, 3 * 1024 * 1024 * size)  # the picture and its part, not eight of them
+                self.assertEqual((large.width(), large.height(), large.format()), (128, 8192, kind))
+                for x, y in ((0, 0), (7, 7), (8, 8), (127, 8191), (64, 4001)):
+                    self.assertEqual(large.pixel(x, y), image.pixel(int(columns[x]), int(rows[y])))
 
     def test_a_pdf_or_svg_that_cannot_be_written_is_an_error(self) -> None:
         # Nothing was written, and the window said "Exported figure.pdf".

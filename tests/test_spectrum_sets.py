@@ -40,6 +40,7 @@ from pyathina.analysis import (
     z_profile_data_array,
 )
 from pyathina.experiment import Experiment
+from pyathina.lineprofile import LineProfileWindow
 from pyathina.models import ImageStack
 from pyathina.peak_fit_window import PeakFitWindow
 from pyathina.profile_operations import ProfileOperationsBar, operation_label, repeat_operation
@@ -283,6 +284,40 @@ class RepeatTests(unittest.TestCase):
             np.testing.assert_allclose(again[0], values)
             self.assertEqual(again[1], name)
             self.assertEqual(again[2], details)
+
+    def test_a_region_in_the_unit_of_each_spectrum(self) -> None:
+        # -1 to 2 eV was taken as -1 to 2 meV and keV, without a word.
+        x = np.linspace(-5.0, 5.0, 101)
+        y = 2.0 + 0.5 * x
+        region = {
+            "kind": "region", "operation": "normalize", "statistic": "mean",
+            "region": [-1.0, 2.0], "x_label": "Binding energy (eV)",
+        }
+        expected, _name, details = repeat_operation(region, x, y, "Binding energy (eV)")
+        self.assertEqual(details["region"], [-1.0, 2.0])
+        for scale, unit in ((1000.0, "meV"), (0.001, "keV")):
+            values, _name, details = repeat_operation(region, x * scale, y, f"Binding energy ({unit})")
+            np.testing.assert_allclose(values, expected, rtol=1e-12)
+            np.testing.assert_allclose(details["region"], [-scale, 2.0 * scale])
+        # Without a unit by its numbers; other quantities are refused.
+        np.testing.assert_allclose(repeat_operation(region, x, y, "x")[0], expected)
+        with self.assertRaisesRegex(ValueError, "in nm, the region in eV"):
+            repeat_operation(region, x, y, "distance (nm)")
+        with self.assertRaisesRegex(ValueError, "kinetic energy, the region is of a binding"):
+            repeat_operation(region, x, y, "Kinetic energy (eV)")
+
+    def test_a_region_on_a_scaled_line_profile(self) -> None:
+        # Its curve stays in µm; the axis, and what is saved of it, are in nm.
+        window = LineProfileWindow()
+        self.addCleanup(dispose, window)
+        x, y = np.arange(11.0), 2.0 + np.arange(11.0)
+        window.set_profile(x, y, 0.0, "Fe", ((0.0, 0.0), (10.0, 0.0)), 1, x_label="distance (µm)")
+        window.scale_to_line_length(25.0, "nm")
+        bar = window.operations_bar
+        self.assertTrue(bar.normalize_in_range("mean", 2.0, 4.0))
+        for scale, label in ((2.5, "distance (nm)"), (0.0025, "distance (µm)")):
+            values, _name, _details = repeat_operation(bar.last_operation, scale * x, y, label)
+            np.testing.assert_allclose(values, y / 5.0)
 
     def test_what_cannot_be_made(self) -> None:
         region = {"kind": "region", "operation": "normalize", "statistic": "mean", "region": [83.0, 85.0]}
@@ -1070,6 +1105,31 @@ class OperationsSetTests(AppTestCase):
         self.assertEqual(refresh.call_count, 1)
         folder = self.window.experiment.get(saved[0].item_id).parent_id
         self.assertEqual(self.window.workspace.selected_folder_id(), folder)
+
+    def test_apply_to_all_on_spectra_in_other_units(self) -> None:
+        window = self.window
+        folder = window.experiment.create_folder("units").folder_id
+        x = np.linspace(-5.0, 5.0, 101)
+        ids = [
+            window.experiment.add_profile(
+                xr.DataArray(2.0 + 0.5 * x, dims=("energy",), coords={"energy": ("energy", x * scale, attrs)}),
+                name=name, kind="x", parent_id=folder,
+            ).item_id
+            for name, scale, attrs in (
+                ("a", 1.0, {"units": "eV"}), ("b", 1000.0, {"units": "meV"}), ("c", 1.0, {}), ("d", 1.0, {"units": "nm"})
+            )
+        ]
+        window._show_set_member(ids[0])
+        self.assertTrue(self.panel.operations_bar.normalize_in_range("mean", -1.0, 2.0))
+        spectrum_set = next(s for s in find_sets(window.experiment) if s.key == f"folder:{folder}")
+        operation = self.panel.operations_bar.last_operation
+        with patch.object(QMessageBox, "information") as information:
+            saved = window.apply_operation_to_set(spectrum_set, operation)
+        for item in saved[:3]:
+            np.testing.assert_allclose(item.profile.values, (2.0 + 0.5 * x) / 2.25)
+        self.assertIn("in nm, the region in eV", information.call_args.args[2])
+        said = window.statusBar().currentMessage()
+        self.assertIn("by its numbers: c", said)
 
     def test_apply_to_all_says_what_failed(self) -> None:
         spectrum_set = self.area_set(self.image_id)

@@ -301,16 +301,7 @@ def area_curve(stack: ImageStack, axis: str, across: str, up: str, bounds: tuple
     values = cut_layers(stack, axis)[:, mask]
     if not mask.any():
         return np.full(values.shape[0], np.nan)
-    period = angle_period(stack)
-    if period is None:
-        return area_statistic(values, "mean")
-    turn = 2.0 * np.pi / period
-    values = values.astype(np.float64)
-    finite = np.isfinite(values)
-    with np.errstate(invalid="ignore"):
-        c = np.nanmean(np.where(finite, np.cos(turn * values), np.nan), axis=1)
-        s = np.nanmean(np.where(finite, np.sin(turn * values), np.nan), axis=1)
-    return mean_direction(c, s, period, positive=not np.any(values[finite] < 0.0))
+    return area_statistic(values, "mean", period=angle_period(stack))
 
 
 def _axis_attrs(stack: ImageStack, axis: str) -> dict:

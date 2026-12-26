@@ -671,6 +671,23 @@ class FileTests(unittest.TestCase):
                 self.assertEqual(tuple(row[int((left + 0.7 * wide) * dots)]), (0, 0, 255))
                 self.assertEqual(tuple(row[int((left + 0.3 * wide) * dots)]), (255, 255, 255))
 
+    def test_a_fill_goes_to_the_low_end_of_a_log_axis(self) -> None:
+        # A level curve in the middle: below it blue; above it where y runs down.
+        x = np.linspace(0.0, 1.0, 11)
+        style = ProfileCurveStyle(color="#ff0000", fill_enabled=True, fill_color="#0000ff", fill_opacity=1.0)
+        for inverted in (False, True):
+            view = pg.ViewBox(enableMenu=False)
+            view.setRange(xRange=(0.0, 1.0), yRange=(1.0, 5.0), padding=0.0)
+            view.invertY(inverted)
+            axis = pg.AxisItem("left")
+            axis.setLogMode(True)
+            content = GraphPanel([Curve("c", "c", x, np.full(11, 3.0), style)], view, {"left": axis, "bottom": pg.AxisItem("bottom")}, {})
+            laid = self.laid({"a": content})
+            picture, dots = qimage_rgb_array(files.bitmap(laid, 300.0)), 300.0 / 25.4
+            left, top, wide, high = laid.panels[0].box.place
+            low, far = (tuple(picture[int((top + share * high) * dots), int((left + 0.5 * wide) * dots)]) for share in ((0.25, 0.75) if inverted else (0.75, 0.25)))
+            self.assertEqual((low, far), ((0, 0, 255), (255, 255, 255)), f"inverted: {inverted}")
+
     def test_exponents_are_digits_of_the_font(self) -> None:
         view = pg.ViewBox(enableMenu=False)
         view.setRange(xRange=(0.0, 1.0), yRange=(-12.0, -7.0), padding=0.0)

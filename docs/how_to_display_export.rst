@@ -308,7 +308,7 @@ far apart, move the second one near its place first. **Reset** puts it back.
 beside it; a stack with all its layers, 4D data with all chunks. A shift of
 whole pixels keeps the values as they are. Parts of a pixel are interpolated as
 **Preferences** say; maps of angles take the nearest pixel, because a mean of
-two angles can be wrong. The rows and columns that come in at a border repeat the
+two angles can be wrong, and so do maps of numbered particles or domains. The rows and columns that come in at a border repeat the
 values of the border. The step in the history is the one of ``Shift`` in the
 console, so **Macros > From History** writes it, and **Apply saved** in the
 Drift tab moves another stack by the same shift.

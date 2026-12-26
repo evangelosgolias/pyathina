@@ -10,6 +10,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -18,6 +19,7 @@ from pyathina.settings import app_settings, use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+import scipy.optimize
 import xarray as xr
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
@@ -373,6 +375,46 @@ class AppTests(MainWindowTestCase):
         self.window._remove_items_now([saved[0]])
         self.window._refresh_browser()
         self.assertEqual(quantify.fits, [])
+
+    def test_a_fit_that_did_not_converge_is_pointed_out_also_when_it_is_saved(self) -> None:
+        # Only its own window said so: once that was closed, atomic % of an
+        # area far off stood there without a word (2026-12-26).
+        item = self.au4f_profile()
+        self.window.display_experiment_item(item.item_id)
+        self.app.processEvents()
+        self.window.open_peak_fit(self.window.saved_profile_windows[item.item_id], "saved")
+        fit_window = self.window.peak_fit_windows[0]
+        fit_window.add_element_line("Au", "4f").splitting.value = 3.67
+        self.window.open_quantify()
+        quantify = self.window.quantify_window
+
+        whole = scipy.optimize.least_squares
+
+        def stopped(*args, **kwargs):
+            return whole(*args, **{**kwargs, "max_nfev": 1})
+
+        with mock.patch("scipy.optimize.least_squares", stopped):
+            fit_window.run_fit()
+        self.assertFalse(fit_window.result.success)
+        self.assertFalse(quantify.lbl_warnings.isHidden())
+        self.assertIn(f"The fit {fit_window.source_name} did not converge", quantify.lbl_warnings.text())
+        fit_window.save_fit()
+        fit_window.close()
+        self.app.processEvents()
+        self.assertEqual([entry.name for entry in quantify.fits], ["Au4f_fit"])
+        self.assertIn("The fit Au4f_fit did not converge", quantify.lbl_warnings.text())
+        # A line that is not counted needs no word; a record that does not say
+        # whether its fit converged gives none.
+        quantify.table.item(0, LINE).setCheckState(Qt.CheckState.Unchecked)
+        self.app.processEvents()
+        self.assertTrue(quantify.lbl_warnings.isHidden())
+        quantify.table.item(0, LINE).setCheckState(Qt.CheckState.Checked)
+        self.app.processEvents()
+        self.assertFalse(quantify.lbl_warnings.isHidden())
+        saved = next(i for i in self.window.experiment.items() if saved_fit_record(i) is not None)
+        saved_fit_record(saved)["statistics"] = None
+        quantify.refresh_fits()
+        self.assertTrue(quantify.lbl_warnings.isHidden())
 
     def test_a_saved_fit_run_again_is_listed_once(self) -> None:
         # It was counted twice: its element's share was too high (2026-12-13).

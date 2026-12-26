@@ -41,12 +41,12 @@ from pyathina.analysis import (
 )
 from pyathina.direction_maps import whole_turn_levels, without_place
 from pyathina.experiment import ExperimentItem
-from pyathina.image_operations import shared_value_attrs
-from pyathina.info_cursor import shown_values
+from pyathina.image_operations import angle_period, period_record, shared_value_attrs
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow, rows_are_values
 from pyathina.models import format_axis_value
 from pyathina.operands import kept_history
+from pyathina.plot_options import range_to_keep
 from pyathina.processing import (
     line_slice_from_stack,
 )
@@ -155,6 +155,7 @@ class LiveProfilesMixin:
         if context is None:
             return
         _item, display = context
+        self._give_up_waiting_background(display.item_id)  # the line is for this
         profile_window = self._ensure_line_profile_window()
         viewer = display.viewer
         viewer.set_line_endpoint_labels_visible(True)
@@ -192,13 +193,10 @@ class LiveProfilesMixin:
 
     def _live_profile_layout_state(self) -> dict:
         result = {}
-        z_window = self.z_profile_window
-        if (
-            z_window is not None
-            and self._keep_in_layout(z_window)
-            and z_window._y.size
-        ):
-            result["z_profile"] = {
+        for name, z_window in (("z_profile", self.z_profile_window), ("t_profile", self.t_profile_window)):
+            if z_window is None or not self._keep_in_layout(z_window) or not z_window._y.size:
+                continue
+            result[name] = {
                 "geometry": self._geometry_text(z_window),
                 **title_state(z_window),
                 "raw_x": z_window._raw_x.tolist(),
@@ -214,7 +212,7 @@ class LiveProfilesMixin:
                 "analysis_metadata": z_window._analysis_metadata,
                 "annotation_color": z_window._annotation_color,
                 "curve_style": z_window.profile_curve_style_state("main"),
-                "view_range": shown_values(z_window.plot_widget.plotItem),
+                "view_range": range_to_keep(z_window.plot_widget.plotItem),
                 "current_value": float(z_window.current_index_line.value()),
                 "current_frame_index": z_window._current_frame_index,
                 "current_raw_value": z_window._current_raw_value,
@@ -246,7 +244,7 @@ class LiveProfilesMixin:
                 "source_name": line_window._source_name,
                 "analysis_metadata": line_window._analysis_metadata,
                 "curve_style": line_window.profile_curve_style_state("main"),
-                "view_range": shown_values(line_window.plot_widget.plotItem),
+                "view_range": range_to_keep(line_window.plot_widget.plotItem),
             }
         slice_window = self.line_slice_window
         if (
@@ -297,6 +295,69 @@ class LiveProfilesMixin:
             display = self.stack_display_windows.get(source_id)
         return display
 
+    def _restore_area_profile(self, state: dict, ensure_window) -> None:
+        """The window of a kept z- or t-profile."""
+        geometry = state.get("selection_geometry")
+        window = ensure_window()
+        parameters = (state.get("analysis_metadata") or {}).get("parameters") or {}
+        # Or its image, coming to the front, made a sum the mean that the
+        # panel starts with.
+        self._set_zprofile_statistic(parameters.get("statistic"))
+        window.set_profile(
+            state.get("y", []),
+            state.get("raw_x", state.get("x", [])),
+            state.get("roi", (0.0, 0.0, 0.0, 0.0)),
+            state.get("stack_name", ""),
+            x_label=state.get("x_label", "z"),
+            y_label=state.get("y_label", "Value"),
+            title=state.get("title", ""),
+            statistic_text=str(parameters.get("statistic_label") or "value"),
+            export_column_name=state.get(
+                "export_column_name",
+                "value",
+            ),
+            source_name=state.get("source_name", ""),
+            analysis_metadata=state.get("analysis_metadata"),
+        )
+        window._selection_geometry = geometry if isinstance(geometry, dict) else None
+        window.set_annotation_color(
+            state.get("annotation_color", "#000000")
+        )
+        curve_style = state.get("curve_style")
+        if not isinstance(curve_style, dict):
+            curve_style = {
+                "color": state.get("annotation_color", "#000000"),
+                "width": int(state.get("line_width", 2)),
+            }
+        window.set_profile_curve_style_state(
+            "main",
+            curve_style,
+            default_color=state.get("annotation_color", "#000000"),
+        )
+        z_display_scale = state.get("z_display_scale")
+        if isinstance(z_display_scale, dict):
+            window.set_z_display_scale(
+                start=float(z_display_scale.get("start", 0.0)),
+                step=float(z_display_scale.get("step", 1.0)),
+                end=float(z_display_scale.get("end", 0.0)),
+                calculated=str(
+                    z_display_scale.get("calculated", "end")
+                ),
+                autoscale=False,
+            )
+        if state.get("current_frame_index") is not None:
+            window.set_current_frame(
+                int(state.get("current_frame_index", 0)),
+                raw_value=state.get("current_raw_value"),
+            )
+        else:
+            window.set_current_value(float(state.get("current_value", 0.0)))
+        restore_title(window, state)
+        self._restore_geometry_text(window, state.get("geometry"))
+        self._restore_plot_range(window.plot_widget, state)
+        window.show()
+        window.raise_()
+
     def _restore_live_profile_layouts(self, states) -> None:
         if not isinstance(states, dict):
             return
@@ -311,72 +372,20 @@ class LiveProfilesMixin:
                 self._put_profile_line(
                     display, state["line_points"], state.get("profile_width", 1)
                 )
-        state = states.get("z_profile")
-        geometry = state.get("selection_geometry") if isinstance(state, dict) else None
-        if isinstance(geometry, dict):
-            display = self._display_of_kept_profile(state)
+        area_profiles = [
+            (states[name], ensure_window)
+            for name, ensure_window in (
+                ("z_profile", self._ensure_z_profile_window), ("t_profile", self._ensure_t_profile_window)
+            )
+            if isinstance(states.get(name), dict)
+        ]
+        for state, _ensure_window in area_profiles:  # their areas on the images
+            geometry = state.get("selection_geometry")
+            display = self._display_of_kept_profile(state) if isinstance(geometry, dict) else None
             if display is not None:
                 display.viewer.set_selection_geometry(geometry)
-        if isinstance(state, dict):
-            window = self._ensure_z_profile_window()
-            parameters = (state.get("analysis_metadata") or {}).get("parameters") or {}
-            # Or its image, coming to the front, made a sum the mean that the
-            # panel starts with.
-            self._set_zprofile_statistic(parameters.get("statistic"))
-            window.set_profile(
-                state.get("y", []),
-                state.get("raw_x", state.get("x", [])),
-                state.get("roi", (0.0, 0.0, 0.0, 0.0)),
-                state.get("stack_name", ""),
-                x_label=state.get("x_label", "z"),
-                y_label=state.get("y_label", "Value"),
-                title=state.get("title", ""),
-                statistic_text=str(parameters.get("statistic_label") or "value"),
-                export_column_name=state.get(
-                    "export_column_name",
-                    "value",
-                ),
-                source_name=state.get("source_name", ""),
-                analysis_metadata=state.get("analysis_metadata"),
-            )
-            window._selection_geometry = geometry if isinstance(geometry, dict) else None
-            window.set_annotation_color(
-                state.get("annotation_color", "#000000")
-            )
-            curve_style = state.get("curve_style")
-            if not isinstance(curve_style, dict):
-                curve_style = {
-                    "color": state.get("annotation_color", "#000000"),
-                    "width": int(state.get("line_width", 2)),
-                }
-            window.set_profile_curve_style_state(
-                "main",
-                curve_style,
-                default_color=state.get("annotation_color", "#000000"),
-            )
-            z_display_scale = state.get("z_display_scale")
-            if isinstance(z_display_scale, dict):
-                window.set_z_display_scale(
-                    start=float(z_display_scale.get("start", 0.0)),
-                    step=float(z_display_scale.get("step", 1.0)),
-                    end=float(z_display_scale.get("end", 0.0)),
-                    calculated=str(
-                        z_display_scale.get("calculated", "end")
-                    ),
-                    autoscale=False,
-                )
-            if state.get("current_frame_index") is not None:
-                window.set_current_frame(
-                    int(state.get("current_frame_index", 0)),
-                    raw_value=state.get("current_raw_value"),
-                )
-            else:
-                window.set_current_value(float(state.get("current_value", 0.0)))
-            restore_title(window, state)
-            self._restore_geometry_text(window, state.get("geometry"))
-            self._restore_plot_range(window.plot_widget, state)
-            window.show()
-            window.raise_()
+        for state, ensure_window in area_profiles:
+            self._restore_area_profile(state, ensure_window)
         state = states.get("line_profile")
         if isinstance(state, dict):
             window = self._ensure_line_profile_window()
@@ -698,6 +707,7 @@ class LiveProfilesMixin:
         message: str,
     ) -> None:
         mode_key = str(mode).strip().lower()
+        self._give_up_waiting_background(display.item_id)
         self._pending_profile_after_draw[str(display.item_id)] = str(
             pending_kind
         )
@@ -1200,12 +1210,14 @@ class LiveProfilesMixin:
                 raise ValueError("The active selection contains no pixels.")
             if not np.any(mask):
                 self._say_area_off_image(self.z_profile_window, "z-profile")
-            selected = np.asarray(self._values_stack(item, display).data)[:, mask]
+            shown = self._values_stack(item, display)
+            selected = np.asarray(shown.data)[:, mask]
             mode = str(
                 self.processing.cmb_zprofile_stat.currentData() or "mean"
             )
+            period = angle_period(shown) if mode == "mean" else None
             if mode == "mean":
-                profile = area_statistic(selected, "mean")
+                profile = area_statistic(selected, "mean", period=period)
                 y_label = "Mean value"
                 title = "Mean value vs z"
                 statistic = "mean value"
@@ -1234,6 +1246,7 @@ class LiveProfilesMixin:
             parameters={
                 "statistic": mode,
                 "statistic_label": statistic,
+                **period_record(period),
                 **self._chunk_details(item),
                 **self._part_details(item, display),
             },
@@ -1425,7 +1438,15 @@ class LiveProfilesMixin:
         viewer = display.viewer
         shown = viewer.has_line_profile_roi()
         if shown or viewer.line_profile_is_defined():
-            viewer._set_line_roi_points(QPointF(*end_xy), QPointF(*start_xy))
+            # Both ends at once: with one moved after the other the line had no
+            # length in between, and a scale set by hand was lost with that.
+            viewer.line_roi.blockSignals(True)
+            try:
+                viewer._set_line_roi_points(QPointF(*end_xy), QPointF(*start_xy))
+            finally:
+                viewer.line_roi.blockSignals(False)
+            viewer.line_roi.sigRegionChanged.emit(viewer.line_roi)
+            viewer.line_roi.sigRegionChangeFinished.emit(viewer.line_roi)
         if shown:
             viewer.set_line_profile_defined(True)
         else:  # hidden (Draw > Circle), it tells nobody; given up, it is the profile's own
@@ -2117,10 +2138,9 @@ class LiveProfilesMixin:
         full = item.full_stack
         layer = int(display.current_index)
         mode = str(self.processing.cmb_zprofile_stat.currentData() or "mean")
+        part = self._shown_part(item, display)
         if np.any(mask):
-            values = chunk_ops.t_profile(
-                full, mask, layer, statistic=mode, part=self._shown_part(item, display)
-            )
+            values = chunk_ops.t_profile(full, mask, layer, statistic=mode, part=part)
         else:
             self._say_area_off_image(self.t_profile_window, "t profile")
             values = np.full(full.n_chunks, np.nan)
@@ -2139,6 +2159,7 @@ class LiveProfilesMixin:
                 "statistic_label": statistic,
                 "layer": layer,
                 "layer_value": float(full.z_value(layer)),
+                **period_record(chunk_ops.region_angle_period(full, mode, part)),
                 **self._part_details(item, display),
             },
             result={

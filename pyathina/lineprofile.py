@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyathina import plot_options
 from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
@@ -41,6 +42,7 @@ from pyathina.profile_measurement import (
 )
 from pyathina.info_cursor import LogModeWatcher, from_view, label_parts, log_axes, to_view
 from pyathina.plain_text import plain_label
+from pyathina.plot_options import GuideLine
 from pyathina.point_trace import PointTrace, point_trace_button
 from pyathina.qt_signals import signals_blocked
 
@@ -762,22 +764,38 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         return self._y_scale
 
     def _update_axis_labels(self) -> None:
-        bottom = self.plot_widget.getAxis("bottom")
         if self.is_calibrated():
             unit = self._calibration_unit
             name, _natural_unit = label_parts(self._x_label)
             label = f"calibrated {name} ({unit})" if unit else f"calibrated {name}"
-            # Curve data stays in natural units; only the axis numbers are
-            # shown scaled, matching the calibrated measurement read-outs.
-            bottom.setScale(self.x_scale())
         else:
             label = self._x_label
-            bottom.setScale(1.0)
+        self._update_axis_scales()
         self.plot_widget.setLabel("bottom", label)
         self.plot_widget.setLabel("left", "Signal")
         self._place_added_curves()
         self._info_cursor_traces_changed()  # it reads this axis
         self._refresh_scale_hint()
+
+    def _update_axis_scales(self) -> None:
+        """Curve data stays in natural units; only the axis numbers are shown
+        scaled, matching the calibrated measurement read-outs. The right-click
+        menu's Plot Options draw other numbers than the data."""
+        scale = self.x_scale() if self.is_calibrated() else 1.0
+        x_scale, y_scale = plot_options.drawn_scales(self.plot_widget.getPlotItem(), scale)
+        for name, drawn, data in (("bottom", x_scale, scale), ("left", y_scale, 1.0)):
+            axis = self.plot_widget.getAxis(name)
+            axis.data_scale = data
+            axis.setScale(drawn)
+
+    def drawn_scales(self) -> tuple[float, float]:
+        """What the axes multiply the x and y drawn by."""
+        return tuple(float(self.plot_widget.getAxis(name).scale) for name in ("bottom", "left"))
+
+    def _plot_option_toggled(self, _checked: bool = False) -> None:
+        if self.is_calibrated():
+            self._update_axis_scales()
+        super()._plot_option_toggled()
 
     def is_calibrated(self) -> bool:
         return self._scale_kind is not None
@@ -798,6 +816,10 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             return own
         return scaled / self.x_scale()
 
+    def _x_by_numbers(self, x):
+        # (x = 3 stood at 6.97 of an axis with a scale of 2.32.)
+        return x / self.x_scale() if self.is_calibrated() else x
+
     def _shown_x_unit(self) -> str:
         return self.calibration_unit() if self.is_calibrated() else self.own_x_unit()
 
@@ -813,6 +835,9 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
                 "Place the two cursors on features a known distance apart, "
                 "then press Calibrate."
             )
+            return
+        if not plot_options.shows_own_x(self.plot_widget.getPlotItem()):
+            self.measurement_label.setText(plot_options.NOT_OWN_X.format(again="press Calibrate"))
             return
         (x1, _y1), (x2, _y2) = self._measure_points_raw
         raw_dx = abs(x2 - x1)
@@ -917,6 +942,9 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def _show_scale_dialog(self) -> None:
         if not self._default_measurement_mode_active():
             return
+        if not plot_options.shows_own_x(self.plot_widget.getPlotItem()):
+            self.measurement_label.setText(plot_options.NOT_OWN_X.format(again="press Scale"))
+            return
         can_calibrate = len(self._measure_points_raw) == 2
         if can_calibrate:
             (x1, y1), (x2, y2) = self._measure_points_raw
@@ -946,6 +974,9 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     ) -> None:
         if len(self._measure_points_raw) != 2:
             raise ValueError("Two crosshair positions are required.")
+        plot = self.plot_widget.getPlotItem()
+        if not plot_options.shows_own_x(plot):
+            raise ValueError(plot_options.NOT_OWN_X.format(again="set the scale"))
         (x1, y1), (x2, y2) = self._measure_points_raw
         raw_dx = abs(x2 - x1)
         raw_dy = abs(y2 - y1)
@@ -958,7 +989,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         if raw_dy > 0.0:
             if known_dy <= 0.0:
                 raise ValueError("Known Δy must be positive.")
-            y_scale = float(known_dy) / raw_dy
+            # With dy/dx on the cursors are apart by a slope.
+            y_scale = float(known_dy) / (raw_dy * plot_options.drawn_scales(plot, x_scale)[1])
         self._x_scale = x_scale
         self._y_scale = y_scale
         self._scale_kind = (
@@ -1104,7 +1136,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
 
     def _reported_distance(self, axis_distance: float, axis: str) -> float:
         distance = abs(float(axis_distance))
-        scale = self.x_scale() if axis == "x" else self.y_scale()
+        scale = self._distance_scales()[0 if axis == "x" else 1]
         reciprocal = self.btn_reciprocal_mode.isChecked()
         direct_domain = (
             self._scale_kind == ("reciprocal" if reciprocal else "real")
@@ -1120,12 +1152,18 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             value = np.inf if value == 0.0 else 1.0 / value
         return float(value)
 
+    def _distance_scales(self) -> tuple[float, float]:
+        """What distances on the graph are multiplied by, as its Plot Options
+        are: those along x and those along y."""
+        return plot_options.drawn_scales(self.plot_widget.getPlotItem(), self.x_scale(), self.y_scale())
+
     def _distance_name(self, axis: str) -> str:
         delta = f"Δ{axis}"
         if self.btn_reciprocal_mode.isChecked():
             return f"Reciprocal {delta}"
-        # Calibrate and Scale of a line profile leave y as it is.
-        if self._scale_kind is not None and (axis == "x" or self.y_scale() != 1.0):
+        # Calibrate and Scale of a line profile leave y as its axis has it.
+        axis_scale = self.plot_widget.getAxis("left").scale
+        if self._scale_kind is not None and (axis == "x" or self._distance_scales()[1] != axis_scale):
             return f"Scaled {delta}"
         return delta
 
@@ -1354,8 +1392,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             return
         (x1, y1), (x2, y2) = self._measure_points_raw  # values: curves
         pen = pg.mkPen("#d32f2f", width=2, style=Qt.PenStyle.DashLine)
-        horizontal = pg.PlotDataItem([x1, x2], [y1, y1], pen=pen)
-        vertical = pg.PlotDataItem([x2, x2], [y1, y2], pen=pen)
+        horizontal = GuideLine([x1, x2], [y1, y1], pen=pen)
+        vertical = GuideLine([x2, x2], [y1, y2], pen=pen)
         for item in (horizontal, vertical):
             self.plot_widget.addItem(item, ignoreBounds=True)
             self._measure_items.append(item)
@@ -1381,8 +1419,8 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         is_calibrated = getattr(self, "is_calibrated", None)
         if is_calibrated is None or not is_calibrated():
             return list(self._measure_points_raw)
-        scale = self.x_scale()
-        return [(x * scale, y) for x, y in self._measure_points_raw]
+        x_scale, y_scale = self.drawn_scales()
+        return [(x * x_scale, y * y_scale) for x, y in self._measure_points_raw]
 
     def _scaled_measurement_point(
         self,
@@ -1476,7 +1514,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         _watch_log_mode(self)
         color = "#1565c0"
         pen = pg.mkPen(color, width=3)
-        line = pg.PlotDataItem([x1, x2], [y, y], pen=pen)
+        line = GuideLine([x1, x2], [y, y], pen=pen)
         label = pg.TextItem(
             f"Scale = {self._reported_distance(abs(x2 - x1), 'x'):.6g}",
             color=color,
@@ -1501,11 +1539,11 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             x1, y1 = first_raw
             x2, y2 = second_raw
             if axis == "x":
-                marker = pg.PlotDataItem([x1, x2], [y1, y1], pen=pen)
+                marker = GuideLine([x1, x2], [y1, y1], pen=pen)
                 label_position = (x2, y1)
                 axis_distance = abs(x2 - x1)
             else:
-                marker = pg.PlotDataItem([x1, x1], [y1, y2], pen=pen)
+                marker = GuideLine([x1, x1], [y1, y2], pen=pen)
                 label_position = (x1, y2)
                 axis_distance = abs(y2 - y1)
             label = pg.TextItem(

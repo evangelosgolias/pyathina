@@ -148,8 +148,11 @@ class ProfileGraphMixin(OwnTitle):
         action = QAction("Copy values", self)
         action.setShortcut(keys)
         action.triggered.connect(lambda _checked=False: self.copy_profile_values())
-        menu = self.plot_widget.getPlotItem().getViewBox().menu
+        plot = self.plot_widget.getPlotItem()
+        menu = plot.getViewBox().menu
         menu.insertAction(menu.actions()[0] if menu.actions() else None, action)
+        for box in (plot.ctrl.fftCheck, plot.ctrl.derivativeCheck, plot.ctrl.phasemapCheck):
+            box.toggled.connect(self._plot_option_toggled)
         self._copy_values_shortcut = QShortcut(keys, self)
         self._copy_values_shortcut.activated.connect(self.copy_profile_values)
         native = keys.toString(QKeySequence.SequenceFormat.NativeText)
@@ -157,13 +160,18 @@ class ProfileGraphMixin(OwnTitle):
             f"{self.btn_copy_figure.toolTip()}\n{native} copies the values as text"
         )
 
+    def _plot_option_toggled(self, _checked: bool = False) -> None:
+        """What Measure says is of what the graph draws now."""
+        if self._scale_kind is not None:
+            self._refresh_measurement_outputs()
+
     def profile_values_text(self) -> str:
         """The curves as tab-separated text, as the axes count them: a
         column of x and one of y for the profile and for each curve added
         to the graph, under their names."""
         x, y, extra = self._operation_profile_data()
         plot = self.plot_widget.getPlotItem()
-        scales = [float(plot.getAxis(name).scale) for name in ("bottom", "left")]
+        scales = [float(getattr(axis := plot.getAxis(name), "data_scale", axis.scale)) for name in ("bottom", "left")]
         labels = [str(plot.getAxis(name).labelText or default) for name, default in (("bottom", "x"), ("left", "y"))]
         columns = [(labels[0], np.asarray(x) * scales[0]), (labels[1], np.asarray(y) * scales[1])]
         # A complex profile shown as Real + imaginary draws two curves.
@@ -174,9 +182,12 @@ class ProfileGraphMixin(OwnTitle):
             _x, values = imaginary.getOriginalDataset()
             if values is not None:
                 columns.append((f"{labels[1]} (imaginary)", np.asarray(values) * scales[1]))
+        given = {id(entry["x"]): entry["given_x"] for entry in self._dropped_profiles if entry["by_numbers"]}
         for name, other_x, other_y, *unlike in extra:
             if unlike:  # not on this graph's axis: its own numbers and unit
-                columns.append((f"{name} x ({unlike[0][0]})", np.asarray(other_x)))
+                columns.append((f"{name} x ({unlike[0][0]})", np.asarray(given.get(id(other_x), other_x))))
+            elif id(other_x) in given:
+                columns.append((f"{name} {labels[0]}", given[id(other_x)]))
             else:
                 columns.append((f"{name} {labels[0]}", np.asarray(other_x) * scales[0]))
             columns.append((str(name), np.asarray(other_y) * scales[1]))
@@ -490,16 +501,26 @@ class ProfileGraphMixin(OwnTitle):
         ``calibrated``: in the unit of a scale set by hand."""
         return in_units(x, unit, self.own_x_unit())
 
+    def _x_by_numbers(self, x):
+        """x values that cannot be converted, where the axis shows their numbers."""
+        return x
+
     def _place_added_curve(self, entry: dict) -> None:
         unit, x = entry["unit"], entry["given_x"]
-        placed = x if unit is None else self._x_on_own_axis(x, unit, entry["calibrated"])
+        as_own = unit is None or no_unit(unit) and entry.get("taken_as_own", False)
+        placed = x if as_own else self._x_on_own_axis(x, unit, entry["calibrated"])
+        if placed is None and "by_numbers" not in entry and no_unit(unit) and self._x_by_numbers(x) is x:
+            # Added without a unit, it is said to be taken in that of the
+            # graph: a scale set by hand later is one of this curve, too.
+            entry["taken_as_own"] = True
         shown = self._shown_x_unit()
         # Without a unit on either axis: by the numbers, in calculations too.
         entry["unlike"] = (unit, shown) if placed is None and not (no_unit(unit) or no_unit(shown)) else None
         if entry["unlike"] is None:
             entry["unlike"] = unlike_energies(entry["label"], self._shown_x_label())
-        entry["x"] = x if placed is None else placed
-        entry["converted"] = entry["x"] is not x and in_units(x, unit, shown) is not x
+        entry["by_numbers"] = placed is None
+        entry["x"] = self._x_by_numbers(x) if placed is None else placed
+        entry["converted"] = placed is not None and placed is not x and in_units(x, unit, shown) is not x
 
     def _place_added_curves(self) -> None:
         """This graph's own axis got another unit or scale: the added curves

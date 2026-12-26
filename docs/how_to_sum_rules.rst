@@ -30,7 +30,10 @@ Work through it in this order:
    them; else w1 is the image in front and w2 another stack of its size,
    one of the same folder first. **Match w2 to w1** scales and shifts w2
    so its levels at the pre- and post-edge points are those of w1: it
-   removes a different I₀ or gain of the two helicities. **Subtract a line
+   removes a different I₀ or gain of the two helicities. It takes the
+   dichroism to be zero at both points: where some is left (a pre-edge point
+   on the foot of the white line), m\ :sub:`orb` shifts, and the ± does not
+   say so. **Subtract a line
    through the pre-edge** is for a background that falls over the scan
    (:ref:`pre-edge-line`).
 2. **Edge.** The edge and the element are guessed from the energy range
@@ -129,11 +132,13 @@ Error bars and checks
    One standard deviation from the noise of the spectra: the noise of w1
    and w2 is estimated from what a smoothing leaves, and the analysis is
    repeated on 40 copies of the spectra with as much noise again added
-   (the points kept). It does not hold the systematic errors: the points,
+   (the points kept). A w2 at energies of its own is put on those of w1; its
+   noise is taken and added at its own energies. It does not hold the systematic errors: the points,
    n\ :sub:`h`, P\ :sub:`c` and θ. It is the point-to-point noise only: slow
    changes of the light (ring current, beam position) are not in it and can
    be 10 times larger, so divide both spectra by I₀ first. Take the spectra
-   as measured: smoothing or interpolating them makes the ± too small.
+   as measured: smoothing or interpolating them beforehand makes the ± too
+   small.
 ``Post-edge point ± 2 eV``
    The summary line under the moments says how much they change when the
    post-edge point moves by 2 eV either way: a large change means the
@@ -214,7 +219,8 @@ In the dialog:
 ``Leave out``
    Pixels whose edge step is below this share of the median edge step (no
    sample, a shadow, a dead corner) come out empty (NaN) instead of as
-   huge noise.
+   huge noise. So does a pixel that has the same count at every energy
+   in w1 or w2.
 ``Maps`` and ``Save in``
    Which maps, and the name of the new folder (in the current data folder)
    they go to. Each map keeps how it was made: w1 and w2, the settings,

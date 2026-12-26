@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import QWidget
 from pyathina.drawing import above_drawing
 from pyathina.info_cursor import from_view, log_axes, to_view
 from pyathina.plot_defaults import plot_defaults
+from pyathina.plot_options import boxes, modes_on, shows_own_x, transformed
 from pyathina.profile_measurement import CURSOR_COLORS
 from pyathina.toolbar import ToolButton
 
@@ -198,8 +199,12 @@ class PointTrace(QObject):
         self.button.toggled.connect(self._toggled)
         self.graph_dot = pg.ScatterPlotItem(pxMode=True)
         self.graph_dot.setZValue(60)
+        self.graph_dot.not_a_curve = True  # for Export
         self.graph_dot.hide()
         plot.addItem(self.graph_dot, ignoreBounds=True)
+        if curve is not None:  # (Transforms change nothing on a plane profile)
+            for box in boxes(plot).values():
+                box.toggled.connect(self._options_changed)
         plot.scene().sigMouseMoved.connect(self._mouse_moved)
         self._viewport = view.viewport() if hasattr(view, "viewport") else view
         self._viewport.installEventFilter(self)
@@ -214,6 +219,9 @@ class PointTrace(QObject):
 
     def _toggled(self, _enabled: bool) -> None:
         self._hover_x = None  # the mouse is on the button, not the graph
+        self.update()
+
+    def _options_changed(self, _on: bool) -> None:
         self.update()
 
     # ------------------------------------------------------------- mouse
@@ -241,11 +249,16 @@ class PointTrace(QObject):
             self.update()
         return False
 
+    def _knows_places(self) -> bool:
+        """Whether an x of the graph is a place on the line: not a frequency
+        of the Fourier transform, nor the signal with Y vs. Y'."""
+        return self._curve is None or shows_own_x(self.plot)
+
     # ------------------------------------------------------------- dots
     def hover_index(self) -> int | None:
         """The sample under the mouse (None when the mouse is away): the
         nearest on screen, so on a log axis the nearest in log10."""
-        if self._hover_x is None:
+        if self._hover_x is None or not self._knows_places():
             return None
         if not log_axes(self.plot)[0]:
             return nearest_sample(self._samples(), self._hover_x)
@@ -266,7 +279,7 @@ class PointTrace(QObject):
         index = self.hover_index()
         if index is not None:
             dots.append((*point_on_line(line, sample_fraction(index, samples.size)), "hover"))
-        for number, x in enumerate(list(self._cursors())[:2], start=1):
+        for number, x in enumerate(list(self._cursors())[:2] if self._knows_places() else [], start=1):
             fraction = axis_fraction(samples, float(x))
             if fraction is not None:
                 dots.append((*point_on_line(line, fraction), f"cursor{number}"))
@@ -282,7 +295,8 @@ class PointTrace(QObject):
         if index is None or self._curve is None:
             self.graph_dot.hide()
             return
-        xs, ys = self._curve()
+        modes = modes_on(self.plot)
+        xs, ys = transformed(*self._curve(), modes) if any(modes.values()) else self._curve()
         if index >= len(xs) or index >= len(ys) or not np.isfinite(ys[index]):
             self.graph_dot.hide()
             return

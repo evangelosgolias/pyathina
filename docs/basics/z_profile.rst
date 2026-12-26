@@ -75,6 +75,8 @@ Good to know
   over energies, all points count together, however often they were scanned.
 * **Marquee on the graph**: zoom, plus **Trace calcs** (pull to zero,
   normalize to one, maximum to one, normalise to a profile, custom formula).
+  A region needs the graph's own x axis: with **Power Spectrum (FFT)** or
+  **Y vs. Y'** on (right-click > **Plot Options > Transforms**) it is refused.
 * Fitting, baselines, smoothing and normalization: **Process ▾**, or
   **Analysis > Spectra** (or the 1D Data Processing panel) for the active curve.
 

@@ -96,7 +96,10 @@ def _has_its_spectrum(area: ExperimentItem, stack: ImageStack, grid: list | None
     if not mask.any():
         return False
     layers = np.unique(np.linspace(0, saved.size - 1, 8).round().astype(int))  # enough, of a large stack
-    now = area_statistic(np.stack([np.asarray(stack.data[layer])[mask] for layer in layers]), spectrum_statistic(area))
+    selected = np.stack([np.asarray(stack.data[layer])[mask] for layer in layers])
+    # (Of angles the circular mean, as its record says; until 1.70.3 the plain one.)
+    parameters = (stored_analysis_metadata(area) or {}).get("parameters") or {}
+    now = area_statistic(selected, spectrum_statistic(area), period=parameters.get("angle_period"))
     return bool(np.allclose(now, saved[layers], rtol=1e-5, atol=0.0, equal_nan=True))
 
 

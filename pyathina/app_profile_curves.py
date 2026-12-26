@@ -32,6 +32,7 @@ from pyathina.formatting import (
     one_unit_missing,
     unlike_units_text,
 )
+from pyathina.image_operations import angle_period
 from pyathina.lineslice import LineSliceWindow
 from pyathina.models import format_axis_value, scanned_oppositely
 from pyathina.profile_operations import on_same_points
@@ -206,10 +207,11 @@ class ProfileCurvesMixin:
         be converted into that of its axis, or is missing."""
         note = ""
         for entry in window._dropped_profiles:
-            units = (entry["unit"], window._shown_x_unit())
+            as_own = entry.get("taken_as_own", False)
+            units = (entry["unit"], window.own_x_unit() if as_own else window._shown_x_unit())
             if entry["unlike"]:
                 note += f". {entry['name']}: {unlike_units_text(*entry['unlike'])}; drawn by its numbers"
-            elif entry["unit"] is not None and entry["x"] is entry["given_x"] and one_unit_missing(*units):
+            elif entry["unit"] is not None and (entry["by_numbers"] or as_own) and one_unit_missing(*units):
                 note += f". {entry['name']}: {missing_unit_text(*units)}"
         return note
 
@@ -432,7 +434,7 @@ class ProfileCurvesMixin:
                 return
             selected = np.asarray(stack.data)[:, mask]
             if mode == "mean":
-                profile = area_statistic(selected, "mean")
+                profile = area_statistic(selected, "mean", period=angle_period(stack))
                 label = "Comparison mean"
             else:
                 profile = area_statistic(selected, "sum")

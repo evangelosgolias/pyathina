@@ -28,7 +28,8 @@ from pyathina.analysis import (
 from pyathina.drawing import coordinate_map
 from pyathina.experiment import SAVED_XPS_PROFILE_METADATA_KEY, ExperimentItem
 from pyathina.image_operations import recorded_layer_values
-from pyathina.models import ev_in, recorded_ev_in
+from pyathina.models import ev_in, is_uneven, recorded_ev_in
+from pyathina.point_trace import point_on_line
 from pyathina.profile_sampling import (
     sample_xps_profile_from_points,
     sample_xps_profile_from_surface,
@@ -297,6 +298,7 @@ class XPSProfilesMixin:
             # (the menu's command is greyed there, the panel's button not).
             self.notify("The interactive window shows a preview: save its result, then use the dataset saved.")
             return
+        self._give_up_waiting_background(display.item_id)  # the line is for this
         window = self._ensure_xps_profile_window(item.item_id)
         window.set_layer_count(item.stack.n_images)
         window.set_current_layer(
@@ -458,16 +460,42 @@ class XPSProfilesMixin:
             display = self._active_stack_display_window
         return display if isinstance(display, StackDisplayWindow) else None
 
-    @staticmethod
-    def _line_point_at_fraction(
-        start_xy: tuple[float, float],
-        end_xy: tuple[float, float],
-        fraction: float,
-    ) -> tuple[float, float]:
-        f = min(max(float(fraction), 0.0), 1.0)
-        x0, y0 = (float(value) for value in start_xy)
-        x1, y1 = (float(value) for value in end_xy)
-        return x0 + f * (x1 - x0), y0 + f * (y1 - y0)
+    def _uneven_stack(self, display):
+        """The images of a window when an axis of theirs is uneven, else None.
+        A spectrum is sampled evenly in pixels, so there a share of the line
+        is one of its pixels, not of its length in the axes' units."""
+        item = self.experiment.get(getattr(display, "item_id", None))
+        stack = None if item is None else item.stack
+        if stack is None or not (is_uneven(stack.x_coords) or is_uneven(stack.y_coords)):
+            return None
+        return stack
+
+    def _xps_point_at_fraction(self, display, start_xy, end_xy, fraction: float) -> tuple[float, float]:
+        """Where the spectrum's sample at this share of its line was taken."""
+        stack = self._uneven_stack(display)
+        if stack is None:
+            return point_on_line((start_xy, end_xy), fraction)
+        x, y = point_on_line(stack.physical_line_to_pixel(start_xy, end_xy), fraction)
+        return stack.pixel_to_coord_float("x", x), stack.pixel_to_coord_float("y", y)
+
+    def _xps_fraction_for_point(self, display, point_xy, start_xy, end_xy) -> float:
+        """The share of the line whose sample lies nearest to a point."""
+        stack = self._uneven_stack(display)
+        if stack is not None:
+            point_xy = stack.physical_line_to_pixel(point_xy, point_xy)[0]
+            start_xy, end_xy = stack.physical_line_to_pixel(start_xy, end_xy)
+        return self._line_fraction_for_point(point_xy, start_xy, end_xy)
+
+    def _xps_point_trace_dots(self, display, window: XPSProfileWindow, dots) -> list:
+        """Point trace's dots, which are at shares of the line's length, on
+        the pixels where the spectrum's samples were taken."""
+        line = window.line_points()
+        if line is None or self._uneven_stack(display) is None:
+            return dots
+        return [
+            (*self._xps_point_at_fraction(display, *line, self._line_fraction_for_point((x, y), *line)), kind)
+            for x, y, kind in dots
+        ]
 
     @staticmethod
     def _line_fraction_for_point(
@@ -516,7 +544,7 @@ class XPSProfilesMixin:
         if fraction is None:
             fraction = 0.5
             window.set_trace_fraction(fraction)
-        x, y = self._line_point_at_fraction(start_xy, end_xy, fraction)
+        x, y = self._xps_point_at_fraction(display, start_xy, end_xy, fraction)
         display.viewer.show_xps_trace_marker(x, y)
 
     def _on_xps_trace_toggled(
@@ -549,7 +577,7 @@ class XPSProfilesMixin:
         except ValueError:
             display.viewer.hide_xps_trace_marker()
             return
-        x, y = self._line_point_at_fraction(start_xy, end_xy, fraction)
+        x, y = self._xps_point_at_fraction(display, start_xy, end_xy, fraction)
         display.viewer.show_xps_trace_marker(x, y)
 
     def _on_xps_trace_marker_moved(
@@ -576,8 +604,8 @@ class XPSProfilesMixin:
         except ValueError:
             display.viewer.hide_xps_trace_marker()
             return
-        fraction = self._line_fraction_for_point((x, y), start_xy, end_xy)
-        projected = self._line_point_at_fraction(start_xy, end_xy, fraction)
+        fraction = self._xps_fraction_for_point(display, (x, y), start_xy, end_xy)
+        projected = self._xps_point_at_fraction(display, start_xy, end_xy, fraction)
         window.set_trace_fraction(fraction)
         display.viewer.show_xps_trace_marker(*projected)
 

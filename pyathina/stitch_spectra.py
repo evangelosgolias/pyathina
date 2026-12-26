@@ -272,6 +272,7 @@ class Stitched:
     shift_errors: np.ndarray
     flat: dict[int, str]  # windows with a flat overlap: "factor" or "offset", what was matched alone
     shift_states: list[str]  # "" (not asked for) | "found" | "none" | "not found"
+    unanchored: list[int]  # their shift is only against a window whose own was not found
     parts: list[list[int]]  # windows matched to each other
     kept: list[int]  # the window of each part that keeps its values
     gaps: list[tuple[float, float]]  # nothing was measured here
@@ -287,6 +288,10 @@ class Stitched:
         return (
             window.energy + self.shifts[index], self.factors[index] * window.values + self.offsets[index]
         )
+
+    def moved_unanchored(self) -> list[int]:
+        """The windows moved to agree with one that may be shifted itself."""
+        return [k for k in self.unanchored if self.shift_states[k] == "found"]
 
     def worst(self) -> Overlap | None:
         return max((one for one in self.overlaps if one.matched), key=lambda one: one.apart, default=None)
@@ -605,17 +610,20 @@ def _match_part(windows: list[Window], match: str, fixed: int, correct_shifts: b
     """The numbers of windows that all overlap: g, b, what is left of the
     ``bends`` of the detector's sensitivity, the covariance, the
     columns of that, what was matched alone where an overlap is flat, what the
-    detector adds to the errors, and the shifts, their errors and what was found
-    of them."""
+    detector adds to the errors, and the shifts, their errors, what was found of
+    them, and the windows whose shift is only against one that has none."""
     count = len(windows)
     others = np.arange(count) != fixed
     free = _Free(others & (match in ("both", "factor")), others & (match in ("both", "offset")), bends)
     shifts, errors, states = np.zeros(count), np.zeros(count), [""] * count
+    unanchored: list[int] = []
     if correct_shifts:
         for window, neighbour, *_errors in _outwards(windows, _pairs(windows, shifts), shifts, fixed):
             found = _shift(windows, window, neighbour, shifts, match)
             states[window] = "not found"
             if found is not None:
+                if states[neighbour] == "not found" or neighbour in unanchored:
+                    unanchored.append(window)
                 shift, error = found[0], math.hypot(found[1], errors[neighbour])
                 states[window] = "none"
                 if CLEAR_SHIFT * error < abs(shift) <= LARGEST_SHIFT:
@@ -649,7 +657,7 @@ def _match_part(windows: list[Window], match: str, fixed: int, correct_shifts: b
     more = np.zeros((2, count))
     if match == "both" and np.all(result[0] > 0.0):
         more = _by_the_detector(windows, pairs, shifts, order, 1.0 / result[0], -result[1] / result[0], flat)
-    return *result[:-1], free.columns(), flat, more, shifts, errors, states
+    return *result[:-1], free.columns(), flat, more, shifts, errors, states, unanchored
 
 
 def _shift(windows, window: int, neighbour: int, shifts, match: str) -> tuple[float, float] | None:
@@ -790,6 +798,7 @@ def stitch(
     errors = {name: np.zeros(count) for name in ("factor", "offset", "shift")}
     flat: dict[int, str] = {}
     states = [""] * count
+    unanchored: list[int] = []
     pairs = _pairs(chosen, shifts)
     bends = None
     enough_left = len(_parts(count, pairs)) == 1 and _least_overlap(chosen) >= SENSITIVITY_OVERLAP_USED
@@ -815,7 +824,7 @@ def stitch(
         own = min(part, key=lambda i: (i != fixed_one, abs(chosen[i].low + chosen[i].high - middle)))
         kept.append(own)
         members = [chosen[i] for i in part]
-        g, b, _bends, covariance, columns, alone, detector, s, shift_errors, found = _match_part(
+        g, b, _bends, covariance, columns, alone, detector, s, shift_errors, found, loose = _match_part(
             members, match, part.index(own), correct_shifts, bends is not None
         )
         if np.any(g <= 0.0) or not np.all(np.isfinite([g, b, s])):
@@ -823,6 +832,7 @@ def stitch(
         grown = _grown(members, (g, b, s, covariance))
         if bends is None and enough_left and not no_sensitivity([windows[i] for i in used]):
             uneven = _uneven(members, g, b, s, columns)
+        unanchored += [part[k] for k in loose]
         for k, i in enumerate(part):
             factors[i], offsets[i], shifts[i] = 1.0 / g[k], 0.0 - b[k] / g[k], s[k]
             states[i], errors["shift"][i] = found[k], shift_errors[k]
@@ -840,7 +850,7 @@ def stitch(
     energy, values, interpolated = _joined(chosen, factors, offsets, shifts, join)
     return Stitched(
         chosen, used, match, join, fixed_one, factors, offsets, shifts, errors["factor"], errors["offset"],
-        errors["shift"], flat, states, parts if match != "nothing" else _parts(count, pairs), kept,
+        errors["shift"], flat, states, sorted(unanchored), parts if match != "nothing" else _parts(count, pairs), kept,
         _gaps(chosen, shifts), overlaps, energy, values, interpolated, bends, uneven,
     )
 
@@ -1021,6 +1031,13 @@ def agreement(result: Stitched) -> tuple[bool, list[str]]:
         said.append(
             f"The detector is uneven: its sensitivity goes from {result.uneven[0]:.2f} to {result.uneven[1]:.2f} "
             "along the line. Tick Correct the detector's sensitivity."
+        )
+    if moved := result.moved_unanchored():
+        good = False
+        ranges = " and ".join(range_text(result.windows[k].low, result.windows[k].high) for k in moved)
+        said.append(
+            f"{ranges} eV: moved to agree with a neighbour, but whether that one is shifted itself was not found. "
+            "The shift from the fixed window is not known."
         )
     for alone, right in RIGHT_ALONE.items():
         flat = [result.windows[index] for index in sorted(result.flat) if result.flat[index] == alone]

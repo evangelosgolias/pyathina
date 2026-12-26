@@ -58,6 +58,7 @@ class Population:
     include: bool = True
     uid: str = ""  # the component's: names can repeat (two chemical states)
     fit: str = ""  # its fit's key: two fits can have one name
+    converged: bool = True  # False: its fit stopped before it got to the end
 
 
 @dataclass
@@ -184,6 +185,11 @@ def _single_lines(line: str) -> tuple[str, ...]:
     return (_doublet_levels(line) or (line,)) if len(line) == 2 else (line,)
 
 
+def _named(names: list[str]) -> str:
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    return ", ".join(names[:3]) + more
+
+
 def atomic_percent(
     populations: list[Population], *, source: str = "yeh_lindau", photon_energy: float | None = None
 ) -> Quantification:
@@ -218,6 +224,18 @@ def atomic_percent(
             key = row.population.element or row.population.name
             amounts[key] = amounts.get(key, 0.0) + row.amount
         elements = {key: 100.0 * (amount / total) for key, amount in amounts.items()}
+    # A fit that stopped on the way has areas of no meaning (R² 0.07 gave 14 %
+    # Fe for Fe2O3), and only its own window said so.
+    stopped = {
+        row.population.fit or row.population.source: row.population.source
+        for row in counted if not row.population.converged
+    }
+    if stopped:
+        one = len(stopped) == 1
+        warnings.append(
+            f"The {'fit' if one else 'fits'} {_named(list(stopped.values()))} did not converge: "
+            f"the areas can be far off. Fit again, or leave {'its' if one else 'their'} lines out."
+        )
     lines_seen: dict[str, set[str]] = {}
     for row in counted:
         lines_seen.setdefault(row.population.element, set()).add(_subshell(row.population.lines[0]) if row.population.lines else "")
@@ -255,10 +273,8 @@ def atomic_percent(
             fits_seen.setdefault(level, {})[population.fit or population.source] = population.source
     for (element, level), fits in fits_seen.items():
         if len(fits) > 1:
-            names = list(fits.values())
-            more = f" and {len(names) - 3} more" if len(names) > 3 else ""
             warnings.append(
-                f"{element} {level} is counted from {len(names)} fits ({', '.join(names[:3])}{more}): "
+                f"{element} {level} is counted from {len(fits)} fits ({_named(list(fits.values()))}): "
                 "leave all but one out."
             )
     return Quantification(rows, elements, warnings)

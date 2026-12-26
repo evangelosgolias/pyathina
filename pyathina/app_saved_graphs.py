@@ -16,13 +16,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from PyQt6 import sip
+from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu, QMessageBox
 
 from pyathina import saved_graphs as graphs
 from pyathina.arrow_map import ArrowMapSettings
 from pyathina.console_lines import command_of, points_stay
-from pyathina.direction_maps import directions_on_image, wheels_along
+from pyathina.direction_maps import is_direction_map, wheels_along
 from pyathina.drawing import (
     PROFILE_KIND,
     coordinate_map,
@@ -31,7 +32,7 @@ from pyathina.drawing import (
     saved_records,
     with_drawing,
 )
-from pyathina.image_operations import layer_images, layers_known
+from pyathina.image_operations import fitted_directions, layer_images, layers_known
 from pyathina.measurement_marks import mark_units
 from pyathina.repeat_processing import history
 from pyathina.ui_features import add_menu_entry
@@ -191,6 +192,32 @@ def _axes_changed_since(record: dict, stack: ImageStack):
     return tuple(old), tuple(new)
 
 
+def _rect_of(view_range) -> QRectF | None:
+    try:
+        (x0, x1), (y0, y1) = ((float(low), float(high)) for low, high in view_range)
+    except (TypeError, ValueError):
+        return None
+    if not all(map(math.isfinite, (x0, x1, y0, y1))) or x0 == x1 or y0 == y1:
+        return None
+    return QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+
+
+def _on_image(rect: QRectF, image: QRectF) -> bool:
+    shown = rect.intersected(image)
+    return shown.width() > 0.0 and shown.height() > 0.0
+
+
+def _with_all_for_a_lost_place(record: dict, window) -> tuple[dict, bool]:
+    """The record of a saved graph with the whole image in view, and True, when
+    nothing of the place it showed is on ``window``'s image any more: the
+    dataset was given a scale and also cropped or binned, say."""
+    place, image = _rect_of(record.get("view_range")), window.viewer._image_rect().normalized()
+    if place is None or image.isEmpty() or _on_image(place, image):
+        return record, False
+    whole = [[image.left(), image.right()], [image.top(), image.bottom()]]
+    return {**record, "view_range": whole}, True
+
+
 def _rounding(stack: ImageStack) -> float:
     """A millionth of a pixel."""
     coords = stack.data_array.coords
@@ -245,15 +272,15 @@ class SavedGraphsMixin:
         }
 
     def _directions_state(self, window: StackDisplayWindow) -> dict:
-        """How the directions of a map of directions lay on its image, and
-        those the arrows show on theirs: the map may be turned before this
-        state is shown again."""
-        state, directions = {}, directions_on_image(window.stack)
+        """How the directions of a map of directions, or of an XMLD fit's
+        angles, lay on its image, and those the arrows show on theirs: the map
+        may be turned before this state is shown again."""
+        state, directions = {}, fitted_directions(window.stack)
         if directions is not None:
             state["directions"] = list(directions)
         if getattr(window, "arrow_map_settings", None):
             settings = ArrowMapSettings.from_dict(window.arrow_map_settings)
-            if self._directions_shown(settings) and (lying := self._light_directions(settings)) is not None:
+            if (lying := self._light_directions(settings)) is not None:
                 state["arrow_directions"] = list(lying)
         return state
 
@@ -448,6 +475,9 @@ class SavedGraphsMixin:
         window = self.display_experiment_item(item.item_id)
         if window is None:
             return None
+        record, lost = _with_all_for_a_lost_place(record, window)
+        if lost:
+            gone += " The place it showed is not on the image any more, so all of it is shown."
         self._restore_image_window_state(window, record)
         if apart:
             window.use_own_drawing(drawing)
@@ -488,9 +518,9 @@ class SavedGraphsMixin:
                     continue  # the mark went with its layer
                 existing = {**existing, "layer": layer}
             kept.append(existing)
-        lay = record.get("directions")  # of a map of directions, which may have been turned since
+        lay = record.get("directions")  # of a map that may have been turned since
         if isinstance(lay, (list, tuple)):
-            kept = wheels_along(kept, tuple(lay), directions_on_image(stack))
+            kept = wheels_along(kept, tuple(lay), fitted_directions(stack), whole=is_direction_map(stack))
         return record, kept, gone
 
     @staticmethod

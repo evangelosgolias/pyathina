@@ -199,6 +199,37 @@ class QuantifyTests(unittest.TestCase):
             ["Fe 2p is counted from 5 fits (S0, S1, S2 and 2 more): leave all but one out."],
         )
 
+    def test_a_fit_that_did_not_converge_is_pointed_out(self) -> None:
+        # Fe2O3 with an Fe 2p fit that had stopped on the way (R² 0.07) was
+        # 14 % Fe, without a word (2026-12-26).
+        def fit(name: str, *components, converged: bool = False) -> list[qt.Population]:
+            populations = qt.populations_from_model(model_of(*components), name, photon_energy=900.0)
+            for population in populations:
+                population.fit, population.converged = name, converged
+            return populations
+
+        iron = fit("Fe2p", self.fe)
+        oxygen = fit("O1s", self.lattice, self.hydroxide, converged=True)
+        result = qt.atomic_percent(iron + oxygen)
+        self.assertEqual(
+            result.warnings,
+            ["The fit Fe2p did not converge: the areas can be far off. Fit again, or leave its lines out."],
+        )
+        # The numbers stay, and nothing is said of a line that is not counted.
+        good = qt.atomic_percent(fit("Fe2p", self.fe, converged=True) + oxygen)
+        self.assertEqual((good.elements, good.warnings), (result.elements, []))
+        iron[0].include = False
+        self.assertEqual(qt.atomic_percent(iron + oxygen).warnings, [])
+        # A fit of two lines is named once, and of many fits the first three.
+        oxygen = fit("O1s", self.lattice, self.hydroxide)
+        self.assertIn("The fit O1s did not", qt.atomic_percent(oxygen).warnings[0])
+        many = [population for n in range(5) for population in fit(f"S{n}", self.fe)]
+        self.assertEqual(
+            qt.atomic_percent(many).warnings[0],
+            "The fits S0, S1, S2 and 2 more did not converge: the areas can be far off. "
+            "Fit again, or leave their lines out.",
+        )
+
     def test_an_element_alone_is_exactly_100_percent(self) -> None:
         # 100 · a / a is 99.99999999999999 for some amounts, such as 762.282
         # (GitLab's x86-64 runners fitted one for Au 4f): the fraction first.

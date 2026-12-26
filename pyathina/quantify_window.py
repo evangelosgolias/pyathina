@@ -66,7 +66,8 @@ class FitEntry:
     or a saved dataset); ``name`` is shown; ``photon_energy`` is the fit's
     own, when its spectrum's metadata has one; ``fit_id`` is the same for
     the fit of a window and the datasets saved from it; ``fitted_again``:
-    the lines (uids) that a later fit of that window counts."""
+    the lines (uids) that a later fit of that window counts;
+    ``converged``: False for a fit that stopped before it got to the end."""
 
     key: str
     name: str
@@ -74,6 +75,7 @@ class FitEntry:
     photon_energy: float | None = None
     fit_id: str = ""
     fitted_again: frozenset[str] = frozenset()
+    converged: bool = True
 
 
 def _number(value: float | None, thousands: str = ",") -> str:
@@ -306,6 +308,7 @@ class QuantifyWindow(QMainWindow):
                 if population.uid and population.uid in entry.fitted_again:
                     continue
                 population.fit = entry.key
+                population.converged = entry.converged
                 key = (entry.key, population.uid or population.name)
                 population.sigma = self._sigmas.get(key)
                 population.factor = self._factors.get(entry.key, 1.0)

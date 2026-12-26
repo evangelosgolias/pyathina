@@ -184,6 +184,7 @@ class SumRulesWindow(QMainWindow):
         self._x = np.zeros(0)
         self._w1 = np.zeros(0)
         self._w2 = np.zeros(0)
+        self._w2_measured = None
         self._x_label = "Photon energy (eV)"
         self._names = ("w1", "w2")
         self._sources: dict = {}
@@ -793,7 +794,8 @@ class SumRulesWindow(QMainWindow):
         ``w2_x``). The points stay where they are while they fit the new
         spectra; else they are found again."""
         try:
-            xs, first, second = sr.common_grid(x, w1, x if w2_x is None else w2_x, w2)
+            w2_x = x if w2_x is None else w2_x
+            xs, first, second = sr.common_grid(x, w1, w2_x, w2)
         except ValueError as exc:
             self.clear_spectra(str(exc))
             return
@@ -802,6 +804,7 @@ class SumRulesWindow(QMainWindow):
             return
         same_energies = np.array_equal(self._x, xs)
         self._x, self._w1, self._w2 = xs, first, second
+        self._w2_measured = sr.as_measured(xs, w2_x, w2)
         unit_before = self._x_unit()
         self._x_label = str(x_label or "Photon energy (eV)")
         rescaled = self._settings_in_unit_of_axis(unit_before)
@@ -895,7 +898,9 @@ class SumRulesWindow(QMainWindow):
                 (x1, y1), (x2, y2) = spectra["curves"]
                 xs, first, second = sr.common_grid(x1, y1, x2, y2)
                 result = sr.analyse(xs, first, second, settings)
-                said = " ".join(sr.remarks(xs, first, second, settings, result, self._ev_per_unit()))
+                said = " ".join(sr.remarks(
+                    xs, first, second, settings, result, self._ev_per_unit(), w2_measured=sr.as_measured(xs, x2, y2)
+                ))
             except ValueError as exc:
                 self._set_results[item_id] = (name, pixels, None, str(exc))
                 return
@@ -1019,6 +1024,7 @@ class SumRulesWindow(QMainWindow):
         self._x = np.zeros(0)
         self._w1 = np.zeros(0)
         self._w2 = np.zeros(0)
+        self._w2_measured = None
         self.result = None
         self.lbl_heading.setText("No spectra")
         self.lbl_region.setText("")
@@ -1521,8 +1527,12 @@ class SumRulesWindow(QMainWindow):
                 ).moments
             except ValueError:
                 pass
-        self.uncertainty = sr.noise_uncertainty(self._x, self._w1, self._w2, self.settings)
-        self.remarks = sr.remarks(self._x, self._w1, self._w2, self.settings, self.result, self._ev_per_unit())
+        self.uncertainty = sr.noise_uncertainty(
+            self._x, self._w1, self._w2, self.settings, w2_measured=self._w2_measured
+        )
+        self.remarks = sr.remarks(
+            self._x, self._w1, self._w2, self.settings, self.result, self._ev_per_unit(), w2_measured=self._w2_measured
+        )
         self._draw()
         self._show_results()
 

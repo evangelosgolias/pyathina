@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.hdf5_profile_guess import guess_import_profile
-from pyathina.io import METADATA_VALUES_MAX, _h5_axis_info_from_import_profile, h5_is_list
+from pyathina.io import METADATA_VALUES_MAX, _h5_axis_info_from_import_profile, h5_is_list, h5_units
 from pyathina.models import AXES_4D
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
@@ -770,6 +770,10 @@ class HDF5ImportProfileDialog(QDialog):
                     _h5_axis_info_from_import_profile(h5, shape, {"axes": lists}) or {}
                     if len(shape) in (3, 4) else {}
                 )
+                for axis, (_path, _label, units_edit) in self.axis_fields.items():
+                    # What an empty field stands for: the unit of the file, say.
+                    numbered = "px" if axis in {"x", "y"} else "index"
+                    units_edit.setPlaceholderText(taken.get(axis, {}).get("units", numbered))
                 for axis, fields in axes.items():
                     path = str(fields.get("path", "")) if isinstance(fields, dict) else ""
                     if not path:
@@ -817,7 +821,7 @@ class HDF5ImportProfileDialog(QDialog):
                         value = h5[path][()]
                         if isinstance(value, bytes):
                             value = value.decode("utf-8", errors="replace")
-                        units = str(mapping.get("units", "")).strip()
+                        units = str(mapping.get("units", "")).strip() or h5_units(h5[path])
                         suffix = f" {units}" if units else ""
                         lines.append(f"{label}: {value}{suffix}")
                     elif path:

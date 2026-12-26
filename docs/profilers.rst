@@ -83,8 +83,8 @@ of an ordinary spatial line profile.
 
 On a map of angles (units degrees or radians) and on a phase, a point takes the
 nearest pixel's angle, and a wider strip the circular mean, as ``Binning`` does:
-179° and −179° are 2° apart, and between them lies 180°, not 0°. A phase that
-goes on beyond one turn (unwrapped) is interpolated as other values are.
+179° and −179° are 2° apart, and between them lies 180°, not 0°. An
+unwrapped phase is interpolated as other values are.
 
 For example, draw across a domain boundary and move the endpoints beyond both
 sides. Begin with a narrow strip, then increase width while checking that the
@@ -111,6 +111,13 @@ centres lie inside. Pixels without a value (NaN, as in the empty corners of a
 rotated image) are left out of the mean and the sum; a layer with no value in
 the area shows NaN. Where the number of such pixels changes from layer to layer,
 the sum changes with it (the line below the graph says so): use the mean.
+
+On a map of angles and on a phase the mean is the circular one, as for a wide
+line above: 179° and −179° average to 180°. So it is in the t profile, the t–z
+map, the console's ``Spectrum`` and the mean of a particle (**Particle
+analysis**); an unwrapped phase has its ordinary mean. **ROI stats** keeps Igor's
+plain numbers and adds the mean of the angles where the two differ
+(:doc:`basics/image_window`).
 
 The horizontal axis uses actual Z coordinates: energy, time, angle, or layer
 index according to the dataset. Moving through layers changes the current-layer

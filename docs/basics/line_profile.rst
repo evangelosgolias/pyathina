@@ -45,7 +45,9 @@ With **Point trace** on, moving the mouse along the graph moves a magenta dot
 along the line on the image: the dot marks the sample under the mouse, and
 the graph shows the same dot on the curve. With **Measure** on, the two
 cursors show on the line too, as dots in their colors: red for cursor 1,
-blue for cursor 2. Press **Point trace** to turn the dots off. A new
+blue for cursor 2. With **Power Spectrum (FFT)** or **Y vs. Y'** on
+(right-click > **Plot Options > Transforms**) the graph shows no places of
+the line, and there are no dots. Press **Point trace** to turn the dots off. A new
 profile window starts with it on; **Preferences > Plots** can start it off
 (:ref:`plot-defaults`).
 
@@ -76,6 +78,18 @@ Good to know
   every mark and spacing line and brings the cursors back into view.
   **Scale** and **Calibrate** set a distance scale. It stays while the line
   moves on its image; the profile of another image starts without it.
+  With **Power Spectrum (FFT)** or **dy/dx** on (right-click > **Plot Options
+  > Transforms**) the axes count per that distance: 1/µm along x, or the signal
+  per µm. **Calibrate** and the regions of **Trace calcs** and **Normalize**
+  need the distances themselves, so turn **Power Spectrum (FFT)** and
+  **Y vs. Y'** off for them; so does **Scale** in the graphs of a z-profile
+  and of a saved profile.
+* **Export…** in the graph's right-click menu writes the curves shown, with
+  **Compare**'s, as CSV or HDF5: their own numbers, whatever Plot Options draw
+  of them, with x as the axis counts it.
+* **Average** (right-click > **Plot Options**) draws the mean of the curves
+  shown, at the same x: between the points of a curve with other ones, and
+  only where every curve has a value.
 * **Compare** overlays the same line of another dataset, on the layer of the
   same number; of a stack scanned in the opposite direction, on the layer of
   the same energy, as **XMC(L)D** pairs two stacks. The legend names the layer

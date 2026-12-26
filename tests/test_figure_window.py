@@ -240,6 +240,48 @@ class FollowingTests(FigureTestCase):
         np.testing.assert_allclose(own.viewer.hist.getLevels(), before)
         self.assertEqual(image.viewer.hist.getLevels(), (0.3, 0.5))
 
+    def test_a_panel_takes_new_levels_whatever_the_units(self) -> None:
+        # 50 µm in nm, and currents in A: the levels were compared to within a
+        # millionth of the axes, or 1e-12.
+        for unit, step, first, then in (
+            ("nm", 2000.0, (-0.05, 0.05), (-0.005, 0.005)),
+            ("µm", 2.0, (-5e-13, 5e-13), (-1e-13, 1e-13)),
+            ("µm", 2.0, (1e6, 1e6 + 2.0), (1e6, 1e6 + 1.0)),
+        ):
+            with self.subTest(unit=unit, first=first):
+                data = np.linspace(*first, 24 * 24).reshape(24, 24)
+                image = self.image("levels", data, unit=unit, step=step)
+                image.viewer.hist.setLevels(*first)
+                figure = self.figure()
+                figure._timer.stop()
+                [number] = [n for n, panel in enumerate(figure.page.panels()) if panel.item_id == image.item_id]
+                image.viewer.hist.setLevels(*then)
+                figure.look_again(at_once=True)
+                np.testing.assert_allclose(self.content(figure, number).levels, then, rtol=1e-12)
+                steps = len(figure._undo)
+                figure.look_again(at_once=True)
+                self.assertEqual(len(figure._undo), steps)
+                figure.close()
+                image.close()
+
+    def test_what_counts_as_the_same_look(self) -> None:
+        def image(area=(0.0, 5e4, 0.0, 5e4), levels=(-0.05, 0.05), width=2.0):
+            return {"area": list(area), "display_state": {"levels": list(levels)}, "drawing": [{"width": width}]}
+
+        def graph(x=(700.0, 730.0), y=(0.0, 1.0)):
+            return {"view_range": [list(x), list(y)], "curves": []}
+
+        # Rounding, also of an end at zero, is no change ...
+        self.assertTrue(same_look(image(), image(area=(1e-9, 5e4, -1e-9, 5e4))))
+        self.assertTrue(same_look(image(levels=(0.0, 1.0)), image(levels=(1e-17, 1.0))))
+        self.assertTrue(same_look(graph(), graph(x=(700.0 + 1e-10, 730.0))))
+        # ... and what can be seen is one, of every size and far from zero too.
+        self.assertFalse(same_look(image(), image(levels=(-0.049, 0.05))))
+        self.assertFalse(same_look(image(), image(width=2.04)))
+        self.assertFalse(same_look(image(area=(0.0, 5e4, 0.0, 0.05)), image(area=(0.0, 5e4, 0.0, 0.04))))
+        self.assertFalse(same_look(graph(y=(0.0, 5e-13)), graph(y=(0.0, 1e-13))))
+        self.assertFalse(same_look(graph(x=(1.7e9, 1.7e9 + 100.0)), graph(x=(1.7e9, 1.7e9 + 50.0))))
+
     def test_two_layers_of_one_window(self) -> None:
         image = self.image("s", np.stack([np.full((12, 12), n / 6.0) for n in range(6)]))
         image.viewer.hist.setLevels(0.0, 1.0)
@@ -590,6 +632,34 @@ class NamesTests(FigureTestCase):
         self.assertEqual(stack.data_array.attrs["long_name"], "optical density")
         self.assertNotIn("long_name", sharpen_stack(stack_of(np.eye(9)), "second", ("x",)).data_array.attrs)
 
+    def test_a_scaled_line_profile_with_plot_options_shows_the_same_part(self) -> None:
+        columns = np.mgrid[0:40, 0:60][1]
+        source = self.image("Fe", 100 + 50 * np.sin(2 * np.pi * columns / 8.0))
+        source.viewer._set_line_roi_points(QPointF(0.5, 1.0), QPointF(5.0, 1.0))
+        source.viewer.set_line_profile_defined(True)
+        self.window.plot_line_profile(source_display=source)
+        profile = self.window.line_profile_window
+        profile.scale_to_line_length(2.0, "µm")
+        plot = profile.plot_widget.getPlotItem()
+
+        def part(ends, values):
+            """Where the view begins and ends, as shares of the curve."""
+            values = values[np.isfinite(values)]
+            return [(end - values.min()) / np.ptp(values) for end in sorted(ends)]
+
+        for name in ("logXCheck", "logYCheck", "fftCheck", "derivativeCheck", "phasemapCheck"):
+            getattr(plot.ctrl, name).setChecked(True)
+            x, y = (np.asarray(values, dtype=float) for values in profile.curve.getData())
+            x_ends, y_ends = ([v.min() + share * np.ptp(v) for share in (0.2, 0.7)] for v in (x[np.isfinite(x)], y[np.isfinite(y)]))
+            plot.vb.setRange(xRange=x_ends, yRange=y_ends, padding=0.0)
+            panel = self.window._figure_panel_of(profile)
+            shown = self.window._hidden_graph(panel, self.window.experiment.get(panel.item_id))
+            curve_x, curve_y = (np.asarray(values, dtype=float) for values in shown.curve.getData())
+            ranges = shown.plot_widget.getPlotItem().vb.viewRange()
+            np.testing.assert_allclose(part(ranges[0], curve_x), [0.2, 0.7], atol=1e-6, err_msg=name)
+            np.testing.assert_allclose(part(ranges[1], curve_y), [0.2, 0.7], atol=1e-6, err_msg=name)
+            getattr(plot.ctrl, name).setChecked(False)
+
     def test_a_graph_of_the_derivative_says_so(self) -> None:
         wanted = {
             "derivativeCheck": ("d(Intensity)/d(Photon energy) (counts/eV)", "Photon energy (eV)"),
@@ -611,7 +681,7 @@ class NamesTests(FigureTestCase):
         options.derivativeCheck.setChecked(True)
         figure.look_again(at_once=True)
         self.assertTrue(any("axis has no name" in problem for problem in figure.problems()))
-        self.assertTrue(any("C+ has no curve" in problem for problem in figure.problems()))
+        self.assertFalse(any("C+ has no curve" in problem for problem in figure.problems()))
         self.assertNotIn(b"name?", svg_file(figure.laid))
         key = figure.page.panels()[0].key
         for word in ("left", "bottom"):

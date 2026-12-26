@@ -1,0 +1,219 @@
+"""Plot Options > Transforms of a graph's right-click menu, on its curves.
+
+pyqtgraph draws the Fourier transform, the slope, the signal along x or the
+signal without its mean in place of a curve's own numbers. Here is what that
+makes of the numbers of a graph, and what pyqtgraph got wrong of it: the
+transform of points in falling order, a slope of the transform, the mean of a
+curve with a missing point, Clip to View where x does not rise, and the last
+points, missing points and log axes under Downsample.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pyqtgraph as pg
+from pyqtgraph.graphicsItems.PlotDataItem import PlotDataset
+
+from pyathina.info_cursor import shown_values
+
+NOT_OWN_X = (
+    "The graph shows no distances now: turn Power Spectrum (FFT) and "
+    "Y vs. Y' off in Plot Options, then {again}."
+)
+# In pyqtgraph's words: the boxes of the menu and the modes of a curve.
+_BOXES = {
+    "subtractMeanMode": "subtractMeanCheck",
+    "fftMode": "fftCheck",
+    "derivativeMode": "derivativeCheck",
+    "phasemapMode": "phasemapCheck",
+}
+
+
+class GuideLine(pg.PlotDataItem):
+    """A line of Measure: it is between two places of the graph, whatever Plot
+    Options make of the curves. The Fourier transform of an upright one, with
+    no length along x, was an error at every cursor set."""
+
+    not_a_curve = True  # no numbers for a file
+
+    def _leave(self, _state) -> None:
+        pass
+
+    setFftMode = setDerivativeMode = setPhasemapMode = setSubtractMeanMode = _leave
+
+
+def boxes(plot) -> dict:
+    """The boxes of the menu by the mode they set. (pyqtgraph 0.13 is allowed
+    too, and its first releases have no Subtract Mean.)"""
+    found = {mode: getattr(plot.ctrl, box, None) for mode, box in _BOXES.items()}
+    return {mode: box for mode, box in found.items() if box is not None}
+
+
+def modes_on(plot) -> dict[str, bool]:
+    ticked = {mode: box.isChecked() for mode, box in boxes(plot).items()}
+    return {mode: ticked.get(mode, False) for mode in _BOXES}
+
+
+def shows_own_x(plot) -> bool:
+    """Whether the x axis counts what the curves have along x, and not
+    frequencies or the signal."""
+    modes = modes_on(plot)
+    return not (modes["fftMode"] or modes["phasemapMode"])
+
+
+def drawn_scales(plot, x_scale: float, y_scale: float = 1.0) -> tuple[float, float]:
+    """What the x and y drawn are multiplied by where the curves' own x and y
+    are by ``x_scale`` and ``y_scale``: a frequency is per distance and so is
+    a slope, and Y vs. Y' has the signal itself along x."""
+    modes = modes_on(plot)
+    if modes["phasemapMode"]:  # (pyqtgraph draws it before the others)
+        return y_scale, y_scale / x_scale
+    if modes["fftMode"]:
+        x_scale = 1.0 / x_scale
+    return x_scale, y_scale / x_scale if modes["derivativeMode"] else y_scale
+
+
+def range_to_keep(plot) -> list[list[float]]:
+    """The x and y ranges a graph shows, for an experiment's layout. Plot
+    Options are not kept, so neither is a range of what they draw."""
+    return [] if any(modes_on(plot).values()) else shown_values(plot)
+
+
+def _fourier(x, y) -> tuple[np.ndarray, np.ndarray]:
+    """pyqtgraph's transform. It is a method of a curve before pyqtgraph 0.14,
+    which needs no curve for it, and a function of the class since."""
+    own = pg.PlotDataItem.__dict__["_fourierTransform"]
+    return own.__func__(x, y) if isinstance(own, staticmethod) else own(None, x, y)
+
+
+def _slope(x, y) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.diff(y) / np.diff(x)
+
+
+def transformed(x, y, modes: dict, log_x: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """The x and y drawn of a curve, before the log10 of log axes."""
+    x, y = (values.astype(np.float64) if values.dtype.kind in "biu" else values for values in map(np.asarray, (x, y)))
+    if modes["phasemapMode"]:
+        return y[:-1], _slope(x, y)
+    if modes["derivativeMode"] and not modes["fftMode"]:
+        return x[:-1], _slope(x, y)
+    if modes["subtractMeanMode"] and (finite := np.isfinite(y)).any():
+        y = y - np.mean(y[finite])
+    if modes["fftMode"]:
+        if x.size and x[-1] < x[0]:
+            x, y = x[::-1], y[::-1]
+        x, y = _fourier(x, y)
+        if log_x:  # the constant part, at frequency 0
+            x, y = x[1:], y[1:]
+        if modes["derivativeMode"]:
+            x, y = x[:-1], _slope(x, y)
+    return x, y
+
+
+def thinned(x, y, count: int, method: str, log_y: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Downsample's Mean, or its Peak (the highest and the lowest value), of
+    every ``count`` points, before the log10 of log axes. pyqtgraph left out
+    the last points where they fill no group, and a whole group for one
+    missing point: a peak could be gone with either."""
+    groups = -(-x.size // count)
+    drawable = np.isfinite(x) & np.isfinite(y)
+    if log_y and method == "peak":  # the lowest that a log axis can show
+        drawable &= y > 0.0
+    padded = np.full(groups * count, np.nan)
+    padded[: x.size] = np.where(drawable, y, np.nan)
+    padded = padded.reshape(groups, count)
+    # The point in the middle of each group; the last can be a shorter one.
+    first = np.arange(groups) * count
+    places = x[first + np.minimum(count, x.size - first) // 2]
+    if method == "peak":
+        both = np.fmax.reduce(padded, axis=1), np.fmin.reduce(padded, axis=1)
+        return np.repeat(places, 2), np.column_stack(both).ravel()
+    known = np.isfinite(padded)
+    with np.errstate(invalid="ignore"):
+        return places, np.where(known, padded, 0.0).sum(axis=1) / known.sum(axis=1)
+
+
+def _points_per_group(curve) -> int:
+    """How many points Downsample makes one of: the number typed, or with Auto
+    pyqtgraph's own for the width of the graph."""
+    options = curve.opts
+    count = options["downsample"] if isinstance(options["downsample"], int) else 1
+    if not options["autoDownsample"]:
+        return count
+    x, view = curve._datasetMapped.x, curve.getViewBox()
+    x = x[np.isfinite(x)]
+    if view is not None and x.size > 1 and x[-1] != x[0] and view.width():
+        step = abs(float(x[-1] - x[0])) / (x.size - 1)
+        wanted = view.viewRect().width() / step / (view.width() * options["autoDownsampleFactor"])
+        if np.isfinite(wanted):
+            count = int(max(1.0, wanted))
+    # The last one where they hardly differ, or the graph never comes to rest.
+    if abs(count - curve._adsLastValue) <= 0.01 * max(count, curve._adsLastValue):
+        count = curve._adsLastValue
+    curve._adsLastValue = count
+    return count
+
+
+def _display_thinned(curve, modes: dict):
+    """The points drawn with Downsample's Mean or Peak on: pyqtgraph clips
+    what :func:`thinned` leaves of the curve."""
+    options, mapped = curve.opts, curve._datasetMapped
+    if options["autoDownsample"] and curve.property("xViewRangeWasChanged"):
+        curve._datasetDisplay = None
+    count = _points_per_group(curve)
+    made_of, (last, last_mapped, few) = (count, options["downsampleMethod"]), getattr(curve, "_thinned", (None,) * 3)
+    if count > 1 and (last_mapped is not mapped or last != made_of):
+        x, y = transformed(curve._dataset.x, curve._dataset.y, modes, options["logMode"][0])
+        few = PlotDataset(*thinned(x, y, count, options["downsampleMethod"], options["logMode"][1]))
+        if True in options["logMode"]:
+            few.applyLogMapping(options["logMode"])
+        curve._thinned = made_of, mapped, few
+    kept = {name: options[name] for name in ("downsample", "autoDownsample")}
+    options.update(downsample=1, autoDownsample=False)
+    if count > 1:
+        curve._datasetMapped = few
+    try:
+        return _display_clipped(curve)
+    finally:
+        options.update(kept)
+        curve._datasetMapped = mapped
+
+
+_display_dataset = pg.PlotDataItem._getDisplayDataset
+
+
+def _dataset_drawn(curve):
+    """In place of pyqtgraph's _getDisplayDataset."""
+    options = curve.opts
+    thins = (
+        (options["autoDownsample"] or options["downsample"] != 1) and options["downsampleMethod"] in ("mean", "peak")
+        and curve._dataset is not None and np.shape(curve._dataset.x) == np.shape(curve._dataset.y)
+        and not isinstance(options["connect"], np.ndarray)
+    )
+    modes = {mode: bool(options.get(mode)) for mode in _BOXES}
+    if curve._dataset is None or not (options["clipToView"] or thins or any(modes.values())):
+        return _display_dataset(curve)
+    if curve._datasetMapped is None:
+        dataset = PlotDataset(*transformed(curve._dataset.x, curve._dataset.y, modes, options["logMode"][0]))
+        if True in options["logMode"]:
+            dataset.applyLogMapping(options["logMode"])
+        curve._datasetMapped = dataset
+    return _display_thinned(curve, modes) if thins else _display_clipped(curve)
+
+
+def _display_clipped(curve):
+    options = curve.opts
+    if not options["clipToView"] or np.all(np.diff(curve._datasetMapped.x) >= 0.0):
+        return _display_dataset(curve)
+    # It looks for the ends of the view in x as if that rose: of a falling
+    # axis, or of a signal along x, no point was left.
+    options["clipToView"] = False
+    try:
+        return _display_dataset(curve)
+    finally:
+        options["clipToView"] = True
+
+
+def install() -> None:
+    pg.PlotDataItem._getDisplayDataset = _dataset_drawn

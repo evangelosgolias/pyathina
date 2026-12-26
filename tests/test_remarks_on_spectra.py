@@ -124,6 +124,55 @@ class SumRuleTests(unittest.TestCase):
         window.clear_spectra("none")
         self.assertTrue(window.lbl_remarks.isHidden())
 
+    def test_the_noise_of_a_w2_at_energies_of_its_own(self) -> None:
+        # The program put w2 on the energies of w1 and took the noise from
+        # there: 0.0003 for 0.004, the ± a third of what repeats scatter by,
+        # and w2 half a step beside was called smoothed (2026-12-26).
+        window = SumRulesWindow()
+        self.addCleanup(dispose, window)
+        clean1, clean2 = fe_pair()
+        for label, energies in (("half a step", E - 0.1), ("coarse", np.arange(694.9, 740.5, 0.5))):
+            with self.subTest(label):
+                measured2 = np.interp(energies, E, clean2)
+                rng = np.random.default_rng(4)
+                found, told, noise, remarks = [], [], [], set()
+                for index in range(40):
+                    w1 = clean1 + rng.normal(0.0, 0.005, E.size)
+                    w2 = measured2 + rng.normal(0.0, 0.005, energies.size)
+                    window.set_spectra(E, w1, w2, w2_x=energies)
+                    if index == 0:
+                        window.settings = fe_settings()
+                        window.refresh()
+                    found.append([window.result.moments[name] for name in ("orbital", "spin")])
+                    told.append([window.uncertainty[name] for name in ("orbital", "spin")])
+                    noise.append(window.record()["noise_uncertainty"]["noise_sigma_w1_w2"][1])
+                    remarks.update(window.remarks)
+                self.assertTrue(0.004 < np.median(noise) < 0.009, np.median(noise))
+                ratio = np.median(told, axis=0) / np.std(found, axis=0, ddof=1)
+                self.assertTrue(np.all((ratio > 0.7) & (ratio < 1.9)), ratio)
+                self.assertEqual(remarks, set())
+        # At the energies of w1 nothing is interpolated, also with a point missing.
+        w2 = clean2.copy()
+        w2[30] = np.nan
+        self.assertIsNone(sr.as_measured(sr.common_grid(E, clean1, E, w2)[0], E, w2))
+        self.assertIsNone(sr.as_measured(E[20:], E[::-1], clean2[::-1]))
+
+    def test_the_edge_step_against_the_noise_of_such_a_w2(self) -> None:
+        # What each energy of w2 counts in a level of the interpolated curve.
+        rng = np.random.default_rng(2)
+        energies = np.sort(rng.uniform(694.0, 741.0, 60))
+        values, weights = rng.normal(size=60), rng.normal(size=E.size)
+        own = sr._weights_as_measured(weights, E, energies)
+        self.assertAlmostEqual(float(own @ values), float(weights @ np.interp(E, energies, values)), places=10)
+        w1, w2 = fe_pair(noise=0.005)
+        for changes in ({"match": False}, {"swap": True}, {"swap": True, "line": (695.0, 701.0)}, {"line": (695.0, 701.0)}):
+            settings = fe_settings(**changes)
+            result = sr.analyse(E, w1, w2, settings)
+            result.jump = 1e-9  # so that the noise of the step is said
+            texts = [sr.remarks(E, w1, w2, settings, result, w2_measured=own_w2) for own_w2 in (None, (E, w2))]
+            self.assertIn("hardly more than its noise", " ".join(texts[0]))
+            self.assertEqual(*texts)
+
     def test_moment_maps_count_the_pixels(self) -> None:
         maps = {}
         for fall in (0.0, 1.5):

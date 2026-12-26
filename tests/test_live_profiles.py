@@ -33,6 +33,7 @@ from pyathina.models import ImageStack
 from pyathina.processing import line_slice_from_stack
 from pyathina.profile_sampling import sample_line_profile_from_surface
 from pyathina.profileviewer import SavedProfileWindow
+from pyathina.slice_profiles import area_curve
 from pyathina.theme import widget_role
 from pyathina.viewer import (
     LINE_END_COLOR,
@@ -817,7 +818,10 @@ class LiveProfileTests(MainWindowTestCase):
         b_id = make("Fe edge B", [3.0, 2.0, 1.0])
         c_id = make("Fe edge C", [2.0, 2.5, 3.0])
         self.window.display_experiment_item(first_id)
-        self.window.saved_profile_windows[first_id].profiles_dropped.emit([b_id, c_id])
+        viewer = self.window.saved_profile_windows[first_id]
+        viewer.profiles_dropped.emit([b_id, c_id])
+        legend = not viewer._profile_legend_visible  # (Style > Show legend)
+        viewer._set_profile_legend_visible(legend)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "curves.h5"
             self.assertTrue(self.window.save_experiment_file(path))
@@ -827,6 +831,7 @@ class LiveProfileTests(MainWindowTestCase):
             [(entry["item_id"], entry["name"]) for entry in viewer._dropped_profiles],
             [(b_id, "Fe edge B"), (c_id, "Fe edge C")],
         )
+        self.assertEqual(viewer.legend.isVisible(), legend)
         np.testing.assert_array_equal(viewer._dropped_profiles[0]["y"], [3.0, 2.0, 1.0])
         # A curve whose profile is gone is left out, without a message.
         layout = self.window._current_workspace_layout_state()
@@ -1655,6 +1660,48 @@ class LiveProfileTests(MainWindowTestCase):
         profile.close()  # closed, it still takes its line along
         self.app.processEvents()
         self.assertFalse(display.viewer.has_line_profile_roi())
+
+    def test_the_z_profile_of_angles_is_their_circular_mean(self) -> None:
+        """178° and -178° average to 180°, as in the Slice viewer: the
+        plain mean of the area was near 0° (-35.6° here)."""
+
+        def angles(first: float, second: float, name: str) -> str:
+            data = np.empty((3, 8, 8))
+            for k in range(3):  # each layer is turned by one more degree
+                data[k, :, :4], data[k, :, 4:] = first + k, second + k
+            data[1, 2, 2] = np.nan
+            stack = ImageStack(data, name=name)
+            stack.data_array.attrs["units"] = "deg"
+            return self.window.add_stack_to_experiment(stack)
+
+        item_id, other_id = angles(178.0, -178.0, "angles"), angles(358.0, 2.0, "others")
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.show_roi(True)
+        display.viewer.set_roi(1.6, 1.6, 4.8, 4.8)  # 5 rows of 2 and 3 pixels
+        self.window.plot_z_profile()
+        z_profile = self.window.z_profile_window
+
+        def mean(first: float, ones: int, second: float, others: int) -> float:
+            first, second = np.radians([first, second])
+            return np.degrees(np.arctan2(
+                ones * np.sin(first) + others * np.sin(second), ones * np.cos(first) + others * np.cos(second)
+            ))
+
+        right = [mean(178.0, 10, -178.0, 15), mean(179.0, 9, -177.0, 15), mean(180.0, 10, -176.0, 15)]
+        np.testing.assert_allclose(z_profile._y, right, atol=1e-9)  # -179.6, -178.5, -177.6
+        stack = self.window.experiment.get(item_id).stack
+        np.testing.assert_allclose(area_curve(stack, "z", "x", "y", (1.6, 1.6, 4.8, 4.8)), right, atol=1e-9)
+        self.window.save_z_profile()
+        saved = list(self.window.experiment.items())[-1]
+        np.testing.assert_allclose(saved.profile.values, right, rtol=1e-6)
+        parameters = get_analysis_metadata(saved.profile)["parameters"]
+        self.assertEqual((parameters["mean"], parameters["angle_period"]), ("circular", 360.0))
+        # Compare, with a map whose angles go from 0° to 360°.
+        z_profile.edit_compare_path.setText(self.window.experiment.item_path(other_id))
+        z_profile.chk_compare_profile.setChecked(True)
+        self.window.update_z_profile_comparison()
+        np.testing.assert_allclose(z_profile._comparison_y, np.add(right, 180.0), atol=1e-9)
 
     def test_z_profile_and_its_comparison_take_the_same_pixels(self) -> None:
         # The same data twice: the comparison is the profile itself, for the
@@ -3079,6 +3126,54 @@ class LiveProfileTests(MainWindowTestCase):
 
         self.assertTrue(slice_window.copy_displayed_image_to_clipboard())
         self.assertFalse(QApplication.clipboard().image().isNull())
+
+    def test_saved_sums_and_means_get_graphs_of_their_own(self) -> None:
+        # One graph said "Mean value" beside a sum of thousands.
+        values = np.random.default_rng(2).random((5, 12, 14)) + 1.0
+        item_id = self.window.add_stack_to_experiment(ImageStack(values, name="Co"))
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        display.show_roi(True)
+        display.viewer.set_roi(2, 3, 5, 4)
+        statistic = self.window.processing.cmb_zprofile_stat
+        for mode in ("sum", "mean", "mean"):
+            statistic.setCurrentIndex(statistic.findData(mode))
+            self.window.plot_z_profile()
+            self.window.save_z_profile()
+        self.window.show_saved_profiles_overview(item_id)
+        overview = self.window.saved_profile_overview_windows[item_id]
+        shown = {
+            plot.getAxis("left").labelText: [len(overview.curve_items[key]), overview.curve_types[key]]
+            for key, plot in overview.curve_plots.items()
+        }
+        self.assertEqual(shown, {"Summed ROI intensity": [1, "z_profile"], "Mean value": [2, "z_profile"]})
+        self.assertIn("Z profiles: Mean value", [overview.tabs.tabText(i) for i in range(overview.tabs.count())])
+
+    def test_reverse_keeps_a_scale_set_by_hand(self) -> None:
+        # On axes of unlike units it was gone: one end was moved after the
+        # other, and the line of no length in between has another distance.
+        for units in ({"x": "1/Å", "y": "eV"}, {"x": "µm", "y": "µm"}):
+            values = np.arange(20.0 * 30.0).reshape(1, 20, 30)
+            item_id = self.window.add_stack_to_experiment(
+                ImageStack(values, name="Fe").with_linear_axis_ranges(
+                    x_range=(0.0, 2.9), y_range=(0.0, 1.9), axis_units=units
+                )
+            )
+            self.window.display_experiment_item(item_id)
+            display = self.window.stack_display_windows[item_id]
+            display.viewer._set_line_roi_points(QPointF(0.4, 0.3), QPointF(2.5, 1.6))
+            display.viewer.set_line_profile_defined(True)
+            self.window.plot_line_profile(source_display=display)
+            window = self.window.line_profile_window
+            window.btn_measure.setChecked(True)
+            window.calibrate_distance(5, "nm")
+            scale, before = window.x_scale(), window._y.copy()
+            self.assertNotEqual(scale, 1.0)
+            window.btn_reverse_line.click()
+            np.testing.assert_allclose(window._y, before[::-1])
+            self.assertEqual(window.x_scale(), scale)
+            self.assertIn("(nm)", window.plot_widget.getAxis("bottom").labelText)
+            window.reset_scale()
 
     def test_the_plane_s_measure_inverts_distances_in_metres(self) -> None:
         item_id = self.window.add_stack_to_experiment(

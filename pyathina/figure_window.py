@@ -93,6 +93,7 @@ _NOT_SEEN = frozenset({
     "plot", "view_range", "key_place", "hist_visible", "lock_contrast", "tight_display", "contrast_mode", "axes",
     "axis_units", "layers", "chunks", "shape", "extent", "contrast_mode_before", "gradient_before",
 })
+_RANGES = frozenset({"area", "levels"})  # of a look: pairs of ends, compared by what lies between them
 
 
 @dataclass
@@ -133,18 +134,32 @@ class FigureContext:
     source_files: Callable[[], Collection[Path]]
 
 
-def _alike(one, other, slack: float = 0.0) -> bool:
+def _alike(one, other) -> bool:
     """The same but for rounding."""
     if isinstance(one, bool) or isinstance(other, bool):
         return one is other
     if isinstance(one, (int, float)) and isinstance(other, (int, float)):
-        return math.isclose(one, other, rel_tol=1e-6, abs_tol=max(slack, 1e-12))
+        return math.isclose(one, other, rel_tol=1e-6, abs_tol=1e-12)
     if isinstance(one, dict) and isinstance(other, dict):
         keys = (one.keys() | other.keys()) - _NOT_SEEN
-        return all(key in one and key in other and _alike(one[key], other[key], slack) for key in keys)
+        return all(
+            key in one and key in other and (_same_ranges if key in _RANGES else _alike)(one[key], other[key]) for key in keys
+        )
     if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
-        return len(one) == len(other) and all(_alike(a, b, slack) for a, b in zip(one, other))
+        return len(one) == len(other) and all(_alike(a, b) for a, b in zip(one, other))
     return one == other
+
+
+def _same_ranges(one, other) -> bool:
+    """The same ends, two by two, but for a millionth of what lies between
+    them: 1e-13 A and 1e9 s are ranges too."""
+    ends, others = _flat(one), _flat(other)
+    if len(ends) != len(others) or len(ends) % 2 or not all(type(end) in (int, float) for end in ends + others):
+        return _alike(one, other)
+    return all(
+        math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-6 * abs(ends[n | 1] - ends[n & ~1]))
+        for n, (a, b) in enumerate(zip(ends, others))
+    )
 
 
 def same_look(one: dict, other: dict) -> bool:
@@ -154,13 +169,7 @@ def same_look(one: dict, other: dict) -> bool:
     ranges = "area" if "area" in one or "area" in other else "view_range"
     if ranges not in one or ranges not in other:
         return False
-    ends = [value for value in _flat(one[ranges]) if isinstance(value, (int, float))]
-    slack = 1e-6 * (max(ends) - min(ends)) if ends else 0.0
-    if ranges == "view_range" and not all(
-        _alike(a, b, 1e-6 * abs(a[1] - a[0])) for a, b in zip(one[ranges], other[ranges])
-    ):
-        return False
-    return _alike(one, other, slack if ranges == "area" else 0.0)
+    return _same_ranges(one[ranges], other[ranges]) and _alike(one, other)
 
 
 def _same_but_for_the_view(one: dict, other: dict, ranges: tuple[str, ...] = ("area",)) -> bool:

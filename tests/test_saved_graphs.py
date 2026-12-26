@@ -568,11 +568,12 @@ class SavedGraphWindowTests(MainWindowTestCase):
         recreated = self.recreate("Graph")  # only the scale changed: not asked
         self.settle(recreated)
         self.assert_view(recreated, ((2.0, 4.5), (1.0, 3.0)))
-        # A graph of athina 1.42.12 or earlier has no axes: as it was saved.
+        # A graph of athina 1.42.12 or earlier has no axes: nobody can tell
+        # that 20-45 were pixels, and that is not on the image: all of it.
         axes = find_graph(self.window.experiment.metadata, "Graph").pop("axes")
         beside = self.recreate("Graph")
         self.settle(beside)
-        self.assert_view(beside, ((20.0, 45.0), (10.0, 30.0)))
+        self.assert_view(beside, ((-0.05, 4.95), (0.05, 4.05)))
         find_graph(self.window.experiment.metadata, "Graph")["axes"] = axes
         beside.close()
         recreated.close()
@@ -705,6 +706,30 @@ class SavedGraphWindowTests(MainWindowTestCase):
             [item.object_id for item in recreated.viewer.drawing_layer.items()],
             ["t1", "a1"],
         )
+
+    def test_a_place_that_is_gone_from_the_image_shows_all_of_it(self) -> None:
+        item_id, display = self.show_image()
+        display.viewer.plot.setXRange(20.0, 45.0, padding=0)
+        display.viewer.plot.setYRange(10.0, 30.0, padding=0)
+        self.app.processEvents()
+        self.save_graph(display)
+        display.close()
+        # Given a scale of 0.1 µm per pixel and then cropped: other axes on
+        # another number of pixels, and none of the old place.
+        values = np.asarray(self.window.experiment.get(item_id).stack.data)[:, :, 10:]
+        cropped = ImageStack(values, name="Fe_L3").with_linear_axis_ranges(x_range=(1.0, 4.9), y_range=(0.0, 3.9))
+        self.window.experiment.update_stack(item_id, cropped)
+        with patch.object(self.window, "notify") as notify:
+            again = self.recreate("Graph")
+        self.assertIn("all of it is shown", notify.call_args.args[0])
+        # Show Window of a figure's panel made from the graph, too.
+        panel = self.window._figure_panel_of_graph("Graph")
+        for shown in (again, self.window._figure_show_window(panel)):
+            self.settle(shown)
+            view = shown.viewer.plot.vb.viewRect().normalized()
+            image = shown.viewer._image_rect().normalized()
+            self.assertTrue(view.adjusted(-1e-6, -1e-6, 1e-6, 1e-6).contains(image), (view, image))
+            self.assertLess(view.width() * view.height(), 9.0 * image.width() * image.height())
 
 
 if __name__ == "__main__":

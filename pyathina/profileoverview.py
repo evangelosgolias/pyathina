@@ -22,6 +22,7 @@ from pyathina.analysis import (
     ANALYSIS_ANNOTATION_KEY,
     analysis_tag,
     get_analysis_metadata,
+    mark_has_place,
 )
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
@@ -206,21 +207,23 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         )
         graphs = []
         for analysis_type, title in groups:
-            # Pixels and µm, or kinetic and binding energies, go on graphs of
-            # their own: one axis has one label.
-            by_label: dict[str, list[ExperimentItem]] = {}
+            # Pixels and µm, kinetic and binding energies, or sums and means
+            # go on graphs of their own: one axis has one label.
+            by_label: dict[tuple[str, str], list[ExperimentItem]] = {}
             for item in self.analyses:
                 metadata = get_analysis_metadata(item) or {}
                 if item.profile is None or metadata.get("analysis_type") != analysis_type:
                     continue
-                label = str(metadata.get("result", {}).get("x_label", item.profile.dims[0]))
-                by_label.setdefault(label, []).append(item)
-            for label, items in by_label.items():
-                several = len(by_label) > 1
-                key = f"{analysis_type}: {label}" if several else analysis_type
+                result = metadata.get("result", {})
+                labels = str(result.get("x_label", item.profile.dims[0])), str(result.get("y_label", "Signal"))
+                by_label.setdefault(labels, []).append(item)
+            several = [len(set(names)) > 1 for names in zip(*by_label)]
+            for labels, items in by_label.items():
+                own = ", ".join(label for label, tell in zip(labels, several) if tell)
+                key = f"{analysis_type}: {own}" if own else analysis_type
                 self.curve_types[key] = analysis_type
-                graphs.append((key, f"{title}: {label}" if several else title, label, items))
-        for key, title, label, items in graphs:
+                graphs.append((key, f"{title}: {own}" if own else title, labels, items))
+        for key, title, labels, items in graphs:
             panel = QWidget()
             panel_layout = QVBoxLayout(panel)
             source_row = QHBoxLayout()
@@ -254,12 +257,8 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
                     connect="finite",
                 )
                 curves[item.item_id] = curve
-                result = metadata.get("result", {})
-            plot.setLabel("bottom", label)
-            plot.setLabel(
-                "left",
-                str(result.get("y_label", "Signal")),
-            )
+            plot.setLabel("bottom", labels[0])
+            plot.setLabel("left", labels[1])
             plot.autoRange()
             selector.currentIndexChanged.connect(
                 lambda _index, key=key: self._refresh_curve_legend(key)
@@ -454,7 +453,8 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         self._draw_marks()
 
     def _draw_marks(self) -> None:
-        """Every saved profile's mark on the source image, in its color."""
+        """Every saved profile's mark on the source image, in its color,
+        but for one measured before the image's pixels moved."""
         for mark in self._drawn_marks:  # also of a profile that is gone
             self.image_viewer.remove_analysis_annotation(mark)
         self._drawn_marks.clear()
@@ -465,7 +465,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             if not isinstance(annotation, dict) or not isinstance(
                 geometry,
                 dict,
-            ):
+            ) or not mark_has_place(annotation, self.source_stack.data_array.attrs):
                 continue
             source = metadata.get("source", {})
             self._drawn_marks.add(str(annotation["id"]))

@@ -4,6 +4,7 @@ import pyqtgraph as pg
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
+from pyathina.plot_options import GuideLine
 from pyathina.viewer import LinkedCrosshairLine
 
 
@@ -136,8 +137,8 @@ class TwoCursorMeasurement:
             "#6a1b9a", width=1.5, style=Qt.PenStyle.DashLine
         )
         self.guides = [
-            pg.PlotDataItem([x1, x2], [y1, y1], pen=guide_pen),
-            pg.PlotDataItem([x2, x2], [y1, y2], pen=guide_pen),
+            GuideLine([x1, x2], [y1, y1], pen=guide_pen),
+            GuideLine([x2, x2], [y1, y2], pen=guide_pen),
         ]
         for item in self.guides:
             self.plot.addItem(item)

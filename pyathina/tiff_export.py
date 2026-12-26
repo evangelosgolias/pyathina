@@ -17,6 +17,7 @@ import tifffile
 from pyathina import complex_data
 from pyathina.experiment import ExperimentItem
 from pyathina.file_checks import can_make
+from pyathina.formatting import python_scalar
 from pyathina.project_io import _keep_permissions
 
 
@@ -27,7 +28,7 @@ def _metadata_value(value: Any) -> Any:
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
-        return _metadata_value(value.item())
+        return _metadata_value(python_scalar(value))
     if isinstance(value, bytes):
         return {"bytes_hex": value.hex()}
     if isinstance(value, Path):
@@ -70,7 +71,7 @@ def replaced_when_whole(destination: Path) -> Iterator[Path]:
     if target.exists() and not os.access(target, os.W_OK):
         # Putting another file in its place would pass over its protection.
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(destination))
-    # With its endings: tifffile writes another kind of file for .ome.tif.
+    # With its endings, by which programs tell the kind of a file.
     beside = target.with_name(f".{uuid4().hex[:8]}{''.join(target.suffixes[-2:])}")
     if target.exists() and not can_make(beside):
         yield target
@@ -173,6 +174,9 @@ def export_image_item_tiff(
             photometric="minisblack",
             metadata=metadata,
             description=description,
+            # Under a name ending in .ome.tif, tifffile wrote its own OME text
+            # in place of this metadata: axes, units and note were lost.
+            ome=False,
             resolution=(int(dpi), int(dpi)),
             resolutionunit="INCH",
         )

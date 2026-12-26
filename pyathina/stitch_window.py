@@ -424,6 +424,10 @@ class StitchWindow(QMainWindow):
             "not found": "No line in its overlap shows clearly whether it is shifted: it was not moved.",
             "none": "A line in its overlap shows that it needs no shift.",
         }.get(state, "")
+        if k in result.unanchored:
+            # The neighbour may show a shift itself, or "none": beyond a window that was not found.
+            note = f"{note} Its shift is only against its neighbour, whose own from the fixed window is not known."
+            note = note.strip()
         if k in result.flat:
             note = (
                 "The signal varies too little in its overlap to tell a factor from an offset. "
@@ -439,6 +443,9 @@ class StitchWindow(QMainWindow):
             for row, window in enumerate(windows):
                 cells, note = self._cells(row)
                 orange = self.result is not None and row in [self.result.used[k] for k in self.result.flat]
+                loose = self.result is not None and row in [
+                    self.result.used[k] for k in self.result.moved_unanchored()
+                ]
                 for column, text in enumerate([st.range_text(window.low, window.high), *cells]):
                     item = QTableWidgetItem(text)
                     item.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -449,7 +456,7 @@ class StitchWindow(QMainWindow):
                         item.setForeground(QBrush(QColor(self.color(row))))
                     elif not self._ticked[row]:
                         item.setForeground(QBrush(QColor(tokens().muted)))
-                    elif orange and column in (FACTOR, OFFSET):
+                    elif orange and column in (FACTOR, OFFSET) or loose and column == SHIFT:
                         item.setForeground(QBrush(QColor(tokens().warning)))
                     self.table.setItem(row, column, item)
         finally:

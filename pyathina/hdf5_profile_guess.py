@@ -6,17 +6,19 @@ reviews and edits every field before saving the profile.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import h5py
 import numpy as np
 
-from pyathina.io import _is_numeric_image_dataset, choose_h5_dataset
+from pyathina.io import _is_numeric_image_dataset, choose_h5_dataset, h5_text, h5_units
 
 # Dataset names that usually hold each axis (lower case, compared to the
 # last path component).
 AXIS_NAME_HINTS = {
+    "t": ("t", "time", "chunk", "chunks"),
     "z": (
         "energy",
         "photon_energy",
@@ -39,23 +41,6 @@ AXIS_NAME_HINTS = {
 }
 
 
-def _text(value: Any) -> str:
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    if isinstance(value, np.ndarray) and value.ndim == 0:
-        return _text(value[()])
-    if isinstance(value, (list, tuple, np.ndarray)):
-        return " ".join(_text(item) for item in value)
-    return str(value)
-
-
-def _units(obj) -> str:
-    for key in ("units", "unit", "Units"):
-        if key in obj.attrs:
-            return _text(obj.attrs[key]).strip()
-    return ""
-
-
 def _nexus_signal(h5: h5py.File) -> tuple[str | None, list[str]]:
     """The first NXdata group's signal with images, and the paths of its
     axes, one per dimension ("" where the group names none)."""
@@ -64,21 +49,21 @@ def _nexus_signal(h5: h5py.File) -> tuple[str | None, list[str]]:
     def visit(name, obj):
         if not isinstance(obj, h5py.Group):
             return
-        if _text(obj.attrs.get("NX_class", "")) != "NXdata":
+        if h5_text(obj.attrs.get("NX_class", "")) != "NXdata":
             return
         signal = obj.attrs.get("signal")
         # Not a counter's or a spectrum's group, which may come first.
-        if signal is None or not _is_numeric_image_dataset(obj.get(_text(signal))):
+        if signal is None or not _is_numeric_image_dataset(obj.get(h5_text(signal))):
             return
         axes = obj.attrs.get("axes", [])
         axes_list = (
-            [_text(axis) for axis in axes]
+            [h5_text(axis) for axis in axes]
             if isinstance(axes, (list, tuple, np.ndarray))
-            else [_text(axes)]
+            else [h5_text(axes)]
         )
         found.append(
             (
-                f"{obj.name.rstrip('/')}/{_text(signal)}",
+                f"{obj.name.rstrip('/')}/{h5_text(signal)}",
                 [
                     f"{obj.name.rstrip('/')}/{axis}"
                     if axis and axis != "." and axis in obj
@@ -108,44 +93,94 @@ def _numeric_1d(h5: h5py.File) -> list[h5py.Dataset]:
     return datasets
 
 
-def _guess_axis(
-    axis: str,
-    size: int,
+def _last_name(dataset: h5py.Dataset) -> str:
+    return dataset.name.rsplit("/", 1)[-1].casefold()
+
+
+def _partly_named(name: str, axis: str, names: set[str], shared: bool) -> bool:
+    """Whether ``name`` holds a hint for ``axis`` ("motor_x", "samy"). With
+    another axis as long (``shared``), one letter says little ("intensity"
+    holds a y): it stands on its own then, or the file has the twin ("samx"
+    beside "samy")."""
+    twin = name.translate(str.maketrans("xy", "yx"))
+    return any(
+        hint in name
+        and (
+            len(hint) > 1
+            or not shared
+            or hint in re.split(r"[^a-z]+", name)
+            or hint in "xy" and twin != name and twin in names
+        )
+        for hint in AXIS_NAME_HINTS[axis][:3]
+    )
+
+
+def _guess_axes(
+    dims: dict[str, int],
     candidates: list[h5py.Dataset],
     data_parent: str,
     used: set[str],
-) -> h5py.Dataset | None:
-    hints = AXIS_NAME_HINTS[axis]
+) -> dict[str, h5py.Dataset]:
+    """A dataset for each axis of ``dims`` (its size), as far as names and
+    sizes tell. The names are looked at for all axes first: of square images
+    the list "x" went to y, whose size it has too."""
+    found: dict[str, h5py.Dataset] = {}
+    names = {_last_name(dataset) for dataset in candidates}
 
-    def score(dataset: h5py.Dataset) -> tuple[int, int, int]:
-        name = dataset.name.rsplit("/", 1)[-1].casefold()
-        hint_rank = hints.index(name) if name in hints else len(hints)
-        partial = 0 if any(hint in name for hint in hints[:3]) else 1
-        near = 0 if dataset.name.startswith(data_parent) else 1
-        return (hint_rank if hint_rank < len(hints) else len(hints) + partial, near, len(dataset.name))
+    def fitting(axis: str) -> list[h5py.Dataset]:
+        return [
+            dataset
+            for dataset in candidates
+            if dataset.size == dims[axis] and dataset.name not in used
+        ]
 
-    matching = [
-        dataset
-        for dataset in candidates
-        if dataset.size == size and dataset.name not in used
-    ]
-    if not matching:
-        return None
-    best = min(matching, key=score)
-    best_name = best.name.rsplit("/", 1)[-1].casefold()
-    # Without a name hint, only accept a unique size match.
-    if best_name not in hints and not any(hint in best_name for hint in hints[:3]):
-        if len(matching) != 1:
-            return None
-    return best
+    def order(dataset: h5py.Dataset) -> tuple[int, int]:
+        return (0 if dataset.name.startswith(data_parent) else 1, len(dataset.name))
+
+    def take(axis: str, dataset: h5py.Dataset) -> None:
+        found[axis] = dataset
+        used.add(dataset.name)
+
+    for axis in dims:
+        hints = AXIS_NAME_HINTS[axis]
+        named = [dataset for dataset in fitting(axis) if _last_name(dataset) in hints]
+        if named:
+            take(axis, min(named, key=lambda dataset: (hints.index(_last_name(dataset)), *order(dataset))))
+    for axis in dims:
+        shared = list(dims.values()).count(dims[axis]) > 1
+        named = [
+            dataset for dataset in fitting(axis)
+            if axis not in found and _partly_named(_last_name(dataset), axis, names, shared)
+        ]
+        if named:
+            take(axis, min(named, key=order))
+
+    def names_another(name: str, axis: str) -> bool:
+        return any(
+            name in AXIS_NAME_HINTS[other] or _partly_named(name, other, names, True)
+            for other in ("y", "x")
+            if other != axis
+        )
+
+    # Without a name hint, only the one list that fits, and one axis alone.
+    left = [axis for axis in dims if axis not in found]
+    for axis in left:
+        matching = fitting(axis)
+        if (
+            len(matching) == 1
+            and [dims[other] for other in left].count(dims[axis]) == 1
+            and not names_another(_last_name(matching[0]), axis)
+        ):
+            take(axis, matching[0])
+    return found
 
 
 def guess_import_profile(path: str | Path) -> dict[str, Any]:
     """Return a profile dict guessed from one HDF5 file.
 
-    Keys: ``name``, ``data_path``, ``data_shape``, ``axes`` (z/y/x with
-    ``path``, ``label``, ``units``) and ``metadata`` (every scalar or short
-    string dataset, with ``path``, ``label`` and ``units``).
+    Keys: ``name``, ``data_path``, ``data_shape``, ``axes`` (z/y/x, and t of
+    4D data, with ``path``, ``label``, ``units``) and ``metadata`` (every
+    scalar or short string dataset, with ``path``, ``label`` and ``units``).
     """
     source = Path(path)
     with h5py.File(source, "r") as h5:
@@ -158,19 +193,15 @@ def guess_import_profile(path: str | Path) -> dict[str, Any]:
         shape: tuple[int, ...] = ()
         if data_path and data_path in h5:
             shape = tuple(int(size) for size in h5[data_path].shape)
-        dims = {}
-        if len(shape) == 3:
-            dims = {"z": shape[0], "y": shape[1], "x": shape[2]}
-        elif len(shape) == 2:
-            dims = {"y": shape[0], "x": shape[1]}
+        # Axes are listed in data-dimension order, by NeXus too.
+        order = ["t", "z", "y", "x"][-len(shape):] if 2 <= len(shape) <= 4 else []
+        dims = dict(zip(order, shape))
 
         axes = {
             axis: {"path": "", "label": "", "units": ""}
-            for axis in ("z", "y", "x")
+            for axis in (*(("t",) if len(shape) == 4 else ()), "z", "y", "x")
         }
         used: set[str] = {data_path} if data_path else set()
-        # NeXus lists axes in data-dimension order.
-        order = ["z", "y", "x"][-len(shape):] if shape else []
         for axis, axis_path in zip(order, nexus_axes):
             if axis_path and axis_path in h5 and h5[axis_path].size == dims.get(axis):
                 dataset = h5[axis_path]
@@ -178,23 +209,18 @@ def guess_import_profile(path: str | Path) -> dict[str, Any]:
                 axes[axis] = {
                     "path": axis_path,
                     "label": axis_path.rsplit("/", 1)[-1],
-                    "units": _units(dataset),
+                    "units": h5_units(dataset),
                 }
                 used.update((axis_path, dataset.name))
         candidates = _numeric_1d(h5)
         parent = data_path.rsplit("/", 1)[0] if data_path else "/"
-        for axis in ("z", "y", "x"):
-            if axes[axis]["path"] or axis not in dims:
-                continue
-            dataset = _guess_axis(axis, dims[axis], candidates, parent, used)
-            if dataset is None:
-                continue
+        open_dims = {axis: size for axis, size in dims.items() if not axes[axis]["path"]}
+        for axis, dataset in _guess_axes(open_dims, candidates, parent, used).items():
             axes[axis] = {
                 "path": dataset.name,
                 "label": dataset.name.rsplit("/", 1)[-1],
-                "units": _units(dataset),
+                "units": h5_units(dataset),
             }
-            used.add(dataset.name)
 
         metadata: list[dict[str, str]] = []
 
@@ -214,7 +240,7 @@ def guess_import_profile(path: str | Path) -> dict[str, Any]:
                 {
                     "path": obj.name,
                     "label": obj.name.rsplit("/", 1)[-1],
-                    "units": _units(obj),
+                    "units": h5_units(obj),
                 }
             )
 

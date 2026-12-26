@@ -20,9 +20,9 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QPointF
-from PyQt6.QtWidgets import QDialog
+from PyQt6.QtWidgets import QDialog, QMessageBox
 
-from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata
+from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata, mark_has_place
 from pyathina.drawing import DRAWING_METADATA_KEY, PROFILE_KIND, saved_records
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
@@ -317,6 +317,122 @@ class ProfileMarkTests(MainWindowTestCase):
         np.testing.assert_allclose(geometry["xps_scale"]["high_ke_physical"], [0.9, 0.3])
         mark = self.layer.item(self.mark_id(box))
         np.testing.assert_allclose(mark.record["points"], [[0.2, 0.3], [0.7, 0.7]])
+
+    def moved(self, what: str) -> None:
+        """Do ``what`` to the source: turn it, restore it, or a console line."""
+        yes = patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)
+        with yes, patch.object(QMessageBox, "information"), patch.object(QMessageBox, "warning"):
+            if what == "turn":
+                self.window._overwrite_with_rotation(self.source_id, 90.0, False)
+            elif what == "restore":
+                self.window.restore_experiment_backup(self.source_id)
+            elif what == "undo":
+                console = self.window._console_window().console
+                console._undo(console._undo_stack.pop())
+            else:
+                self.window._console_window().run_igor_command(what)
+        self.app.processEvents()
+
+    def test_a_mark_goes_when_the_pixels_move_and_comes_back_with_them(self) -> None:
+        # It stayed at its old numbers, round pixels it was not measured on.
+        item = self.save_profile(RECTANGLE)
+        viewer = self.open_saved(item)
+        self.window.show_saved_profiles_overview(self.source_id)
+        overview = self.window.saved_profile_overview_windows[self.source_id]
+        there = shown_marks(self.display)
+        self.assertEqual(list(there), ["zprof"])
+        for move, back in (
+            ("turn", "restore"),
+            ("DeletePoints/M=0 0,2, src", "undo"),
+            ("DeletePoints/M=1 0,2, src", "undo"),
+            ("ImageTransform flipRows src", "undo"),
+            ("ImageTransform flipCols src", "undo"),
+        ):
+            with self.subTest(move):
+                self.moved(move)
+                self.assertEqual(shown_marks(self.display), {})
+                self.assertEqual(overview._drawn_marks, set())
+                self.assertFalse(viewer.chk_show_source.isChecked())
+                self.assertIn("the mark of 1 saved profile", self.window.statusBar().currentMessage())
+                viewer.chk_show_source.click()  # says why, and stays off
+                self.assertFalse(viewer.chk_show_source.isChecked())
+                self.assertEqual(shown_marks(self.display), {})
+                self.assertIn("no place", self.window.statusBar().currentMessage())
+                self.moved(back)
+                self.assertEqual(shown_marks(self.display), there)
+                self.assertEqual(len(overview._drawn_marks), 1)
+                self.assertTrue(viewer.chk_show_source.isChecked())
+
+    def test_what_was_measured_on_the_turned_image_goes_with_it(self) -> None:
+        early = self.save_profile(RECTANGLE)
+        self.moved("turn")
+        self.save_profile(ELLIPSE, "src_late")
+        self.moved("src = src*2")
+        # A profile made from the early one was measured where that was.
+        self.window._annotate_saved_analysis(early)
+        self.assertEqual(list(shown_marks(self.display)), ["late"])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "turned.h5"
+            save_experiment_hdf5(self.window.experiment, path)
+            opened = load_experiment_hdf5(path)
+        image = opened.get(self.source_id).metadata
+        self.assertEqual(
+            {
+                item.name: mark_has_place(get_analysis_metadata(item)["annotation"], image)
+                for item in opened.items() if item.profile is not None
+            },
+            {"src_zprof": False, "src_late": True},
+        )
+        self.moved("restore")
+        self.assertEqual(list(shown_marks(self.display)), ["zprof"])
+        # A second turn has no more place for either.
+        self.moved("turn")
+        self.assertEqual(shown_marks(self.display), {})
+
+    def test_undo_with_no_window_of_the_image_takes_off_what_was_measured_since(self) -> None:
+        # Only an open window of the image told the saved profiles of the Undo.
+        self.save_profile(RECTANGLE)
+        self.moved("ImageTransform flipRows src")
+        self.save_profile(ELLIPSE, "src_late")
+        self.assertEqual(list(shown_marks(self.display)), ["late"])
+        self.display.close()
+        self.app.processEvents()
+        self.assertEqual(self.window._stack_displays_for_item(self.source_id), [])
+        self.moved("undo")
+        self.window.display_experiment_item(self.source_id)
+        self.app.processEvents()
+        display = self.window.stack_display_windows[self.source_id]
+        self.assertEqual(list(shown_marks(display)), ["zprof"])
+        # As with the image as it was put in its place (w = other in Python).
+        early = self.window.experiment.get(self.source_id).full_stack.data_array.copy(deep=True)
+        self.moved("ImageTransform flipCols src")
+        self.save_profile(POINT, "src_dot")
+        self.assertEqual(list(shown_marks(display)), ["dot"])
+        display.close()
+        self.app.processEvents()
+        self.window.script_session.replace("src", early, operation="console")
+        self.window.display_experiment_item(self.source_id)
+        self.app.processEvents()
+        display = self.window.stack_display_windows[self.source_id]
+        self.assertEqual(list(shown_marks(display)), ["zprof"])
+
+    def test_a_mark_stays_where_the_coordinates_go_with_the_pixels(self) -> None:
+        self.save_profile(RECTANGLE)
+        there = shown_marks(self.display)
+        session = self.window.script_session
+        whole = self.window.experiment.get(self.source_id).full_stack.data_array.copy(deep=True)
+        for name, part, stays in (
+            ("cut out", whole[:, 2:10, 1:12], True),
+            ("binned", whole.coarsen(x=2, y=2).mean(), True),
+            ("without its first rows, as numpy counts", whole.values[:, 2:], False),
+        ):
+            with self.subTest(name):
+                self.moved("Smooth 3, src")  # a step before it
+                session.replace("src", whole, operation="whole")
+                self.app.processEvents()
+                session.replace("src", part, operation="part")
+                self.app.processEvents()
+                self.assertEqual(shown_marks(self.display), there if stays else {})
 
     def test_delete_and_clear_all_hide_marks_and_undo_brings_them_back(self) -> None:
         box = self.save_profile(RECTANGLE)

@@ -25,7 +25,16 @@ from PyQt6.QtWidgets import QMenu, QMessageBox
 from pyathina import band_sharpen, command_search, complex_data, journals
 from pyathina import saved_graphs as graphs
 from pyathina.analysis import get_analysis_metadata
-from pyathina.app_saved_graphs import _axes_changed_since, _axis_values, _saved_axes, _saved_numbering, _whole_number
+from pyathina.app_saved_graphs import (
+    _axes_changed_since,
+    _axis_values,
+    _on_image,
+    _rect_of,
+    _saved_axes,
+    _saved_numbering,
+    _whole_number,
+    _with_all_for_a_lost_place,
+)
 from pyathina.console_lines import calculates_nothing
 from pyathina.drawing import PROFILE_KIND, normalize_records, saved_records
 from pyathina.experiment import Experiment, ExperimentFigure, ExperimentItem, with_new_ids
@@ -34,6 +43,7 @@ from pyathina.figure_panels import Curve, GraphPanel, ImagePanel, range_texts
 from pyathina.figure_window import FigureContext, FigureWindow, OpenWindow, ask_figure_name
 from pyathina.formatting import attrs_unit, in_units, same_unit
 from pyathina.image_operations import layer_images
+from pyathina.info_cursor import log_axes
 from pyathina.models import _coord_edges, format_axis_value
 from pyathina.profile_style import ProfileCurveStyle
 from pyathina.profileviewer import SavedProfileWindow
@@ -524,7 +534,12 @@ class FiguresMixin:
         look["curves"][0]["item_id"] = item.item_id
         if window is self.line_profile_window and window.is_calibrated():
             # Saved in the unit its axis shows; the view is in the image's.
-            look["view_range"][0] = [end * window.x_scale() for end in look["view_range"][0]]
+            # (On a log axis that is the log10, and a scale moves it.)
+            logs = log_axes(window.plot_widget.getPlotItem())
+            look["view_range"] = [
+                [end + math.log10(scale) if log else end * scale for end in ends]
+                for ends, scale, log in zip(look["view_range"], window.drawn_scales(), logs, strict=True)
+            ]
         look["extent"] = None  # (of the numbers as they are saved: at the next look)
         if window._profile_graph_comparison_entry() is not None:
             self.notify("Compare's curve is of no dataset and stays out of the figure.", 6000)
@@ -864,6 +879,7 @@ class FiguresMixin:
                 round(window.viewer.height() + float(wanted[1]) - plot.height()),
             )
         geometry = self._geometry_text(window)
+        look, _lost = _with_all_for_a_lost_place(look, window)
         self._restore_image_window_state(window, {**look, "geometry": geometry})
         # The dataset's own drawing is left as it is.
         if not window.shows_image_drawing or saved_records(item.stack.data_array.attrs) != drawing:
@@ -900,16 +916,6 @@ class FiguresMixin:
         if files:
             parts.append("from " + ", ".join(files[:6]) + (f" and {len(files) - 6} more" if len(files) > 6 else ""))
         return "; ".join(part for part in parts if part)
-
-
-def _rect_of(view_range) -> QRectF | None:
-    try:
-        (x0, x1), (y0, y1) = ((float(low), float(high)) for low, high in view_range)
-    except (TypeError, ValueError):
-        return None
-    if not all(map(math.isfinite, (x0, x1, y0, y1))) or x0 == x1 or y0 == y1:
-        return None
-    return QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
 
 
 def _axis_units(stack) -> list[str]:
@@ -955,11 +961,6 @@ def _panel_entries(record: dict) -> list[dict]:
         panel for row in lists(record.get("rows")) if isinstance(row, dict)
         for cell in lists(row.get("cells")) for panel in lists(cell) if isinstance(panel, dict)
     ]
-
-
-def _on_image(rect: QRectF, image: QRectF) -> bool:
-    shown = rect.intersected(image)
-    return shown.width() > 0.0 and shown.height() > 0.0
 
 
 def _extent_of(curves) -> list | None:

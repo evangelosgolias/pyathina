@@ -20,13 +20,15 @@ import numpy as np
 import xarray as xr
 from scipy.ndimage import gaussian_filter1d
 from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina import stitch_spectra as st
 from pyathina.analysis import get_analysis_metadata
 from pyathina.energy_calibration import energy_axis_kind
 from pyathina.models import ImageStack
-from pyathina.stitch_window import StartVoltagesDialog, with_error
+from pyathina.stitch_window import SHIFT, StartVoltagesDialog, with_error
+from pyathina.theme import tokens
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
 
@@ -47,6 +49,16 @@ def spectrum(energy):
 
 def many_lines(energy):
     return 700.0 + 5.0 * (energy - 700.0) + sum(500.0 * line(energy, c, 1.0) for c in np.arange(701.0, 740.0, 3.3))
+
+
+def one_overlap_without_a_line(energy):
+    """Lines in all overlaps but the second, 707.8 to 710.4 eV."""
+    return 700.0 + sum(500.0 * line(energy, c, 1.0) for c in (705.2, 713.0, 717.0))
+
+
+def third_overlap_without_a_line(energy):
+    """Lines in all overlaps but the third, 711.7 to 714.3 eV."""
+    return 700.0 + sum(500.0 * line(energy, c, 1.0) for c in (705.2, 709.1, 717.0))
 
 
 def flat(energy):
@@ -355,6 +367,44 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(list(smooth.shifts), [0.0] * 5)
         self.assertIn("not found", smooth.shift_states)
 
+    def test_a_shift_beyond_a_window_that_shows_none_is_told(self) -> None:
+        # No line where windows 1 and 2 (the fixed one) overlap: window 0 is moved
+        # by 0.15 eV to agree with window 1, which is the one that is wrong.
+        rng = np.random.default_rng(21)
+        shifts = np.array([0.0, 0.15, 0.0, -0.2, 0.1])
+        result = st.stitch(measured(rng, one_overlap_without_a_line, shifts=shifts), correct_shifts=True)
+        self.assertEqual(result.shift_states, ["found", "not found", "", "found", "found"])
+        self.assertAlmostEqual(result.shifts[0], -0.15, delta=0.03)
+        self.assertEqual(result.unanchored, [0])
+        good, said = st.agreement(result)
+        self.assertFalse(good)
+        told = [one for one in said if "whether that one is shifted itself was not found" in one]
+        self.assertEqual([one[:15] for one in told], ["700.0–706.5 eV:"])
+        # Window 1 is not found here either, but nothing is moved after it.
+        shifts[1] = 0.0
+        result = st.stitch(measured(rng, one_overlap_without_a_line, shifts=shifts), correct_shifts=True)
+        self.assertEqual(result.shift_states, ["none", "not found", "", "found", "found"])
+        self.assertTrue(st.agreement(result)[0], st.agreement(result)[1])
+
+    def test_shifts_further_beyond_a_window_that_shows_none_are_told(self) -> None:
+        # Window 3 is fixed and window 2 shows no line towards it: windows 1 and 0,
+        # one after the other, are both placed by window 2 alone.
+        rng = np.random.default_rng(22)
+        shifts = np.array([0.0, 0.0, 0.15, 0.0, 0.1])
+        result = st.stitch(measured(rng, third_overlap_without_a_line, shifts=shifts), correct_shifts=True, fixed=3)
+        self.assertEqual(result.shift_states, ["found", "found", "not found", "", "found"])
+        self.assertEqual(result.unanchored, [0, 1])
+        good, said = st.agreement(result)
+        self.assertFalse(good)
+        told = [one for one in said if "The shift from the fixed window is not known." in one]
+        self.assertEqual([one[:31] for one in told], ["700.0–706.5 and 703.9–710.4 eV:"])
+        # Window 1 agrees with window 2 and stays: window 0 is still placed by it.
+        shifts = np.array([0.3, 0.15, 0.15, 0.0, 0.0])
+        result = st.stitch(measured(rng, third_overlap_without_a_line, shifts=shifts), correct_shifts=True, fixed=3)
+        self.assertEqual(result.shift_states, ["found", "none", "not found", "", "none"])
+        self.assertEqual((result.unanchored, result.moved_unanchored()), ([0, 1], [0]))
+        self.assertFalse(st.agreement(result)[0])
+
     def test_no_shift_where_there_is_none_with_the_noise_of_a_camera(self) -> None:
         # One window in eight was moved, by up to 0.05 eV.
         pulls = []
@@ -642,6 +692,51 @@ class StitchWindowTests(MainWindowTestCase):
         names = [i.name for i in self.window.experiment.items() if "stitched" in i.name]
         self.assertEqual(names, ["a_stitched"])
         self.assertAlmostEqual(window.result.factors[1], 1 / 6, delta=0.01)
+
+    def test_a_shift_from_the_fixed_window_that_is_not_known_is_orange(self) -> None:
+        ids = []
+        for name, made in zip("abc", measured(
+            np.random.default_rng(21), one_overlap_without_a_line, count=3, shifts=[0.0, 0.15, 0.0]
+        )):
+            ids.append(self.window.experiment.add_profile(
+                xr.DataArray(made.values, dims=("x",), coords={
+                    "x": ("x", made.energy, {"long_name": "Kinetic energy", "units": "eV"})
+                }), name=name, kind="profile",
+            ).item_id)
+        window = self.stitch(ids)
+        window.cmb_fixed.setCurrentIndex(window.cmb_fixed.findData(2))
+        window.chk_shifts.setChecked(True)
+        self.assertEqual(window.result.shift_states, ["found", "not found", ""])
+        colors = [window.table.item(row, SHIFT).foreground().color().name() for row in range(3)]
+        orange = QColor(tokens().warning).name()
+        self.assertEqual([color == orange for color in colors], [True, False, False])
+        self.assertIn("whose own from the fixed window is not known", window.table.item(0, SHIFT).toolTip())
+        self.assertIn("The shift from the fixed window is not known.", window.lbl_agreement.text())
+        self.assertIn("The shift from the fixed window is not known.", " ".join(window.record()["remarks"]))
+
+    def test_the_note_of_a_shift_is_true_of_a_neighbour_that_shows_a_shift_or_none(self) -> None:
+        # Beyond a window that was not found, the neighbour is not always that one:
+        # the note said of every neighbour that its shift was not found.
+        ids = []
+        for name, made in zip("abcd", measured(
+            np.random.default_rng(22), third_overlap_without_a_line, count=4, shifts=[0.3, 0.15, 0.15, 0.0]
+        )):
+            ids.append(self.window.experiment.add_profile(
+                xr.DataArray(made.values, dims=("x",), coords={
+                    "x": ("x", made.energy, {"long_name": "Kinetic energy", "units": "eV"})
+                }), name=name, kind="profile",
+            ).item_id)
+        window = self.stitch(ids)
+        window.cmb_fixed.setCurrentIndex(window.cmb_fixed.findData(3))
+        window.chk_shifts.setChecked(True)
+        self.assertEqual(window.result.shift_states, ["found", "none", "not found", ""])
+        notes = [window.table.item(row, SHIFT).toolTip() for row in range(4)]
+        self.assertEqual(["from the fixed window is not known" in note for note in notes], [True, True, False, False])
+        self.assertIn("needs no shift", notes[1])
+        self.assertEqual(["was not found" in note for note in notes], [False] * 4)
+        orange = QColor(tokens().warning).name()
+        colors = [window.table.item(row, SHIFT).foreground().color().name() for row in range(4)]
+        self.assertEqual([color == orange for color in colors], [True, False, False, False])
 
     def test_what_cannot_be_stitched_is_refused_in_words(self) -> None:
         binding = self.add_spectrum("binding", 700.0, 708.0)

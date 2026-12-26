@@ -177,6 +177,23 @@ def common_grid(x1, y1, x2, y2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return xs, y1[keep][order], np.interp(xs, xs2, ys2)
 
 
+def as_measured(x, x2, y2) -> tuple[np.ndarray, np.ndarray] | None:
+    """The second spectrum at energies of its own (sorted, finite) when
+    :func:`common_grid` interpolated it onto ``x``: neighbouring points of
+    the interpolated curve share their noise, so the noise is told by this
+    one. None when every energy of ``x`` is one of its own."""
+    x = np.asarray(x, dtype=np.float64).reshape(-1)
+    x2 = np.asarray(x2, dtype=np.float64).reshape(-1)
+    y2 = np.asarray(y2, dtype=np.float64).reshape(-1)
+    keep = np.isfinite(x2) & np.isfinite(y2)
+    order = np.argsort(x2[keep], kind="stable")
+    x2, y2 = x2[keep][order], y2[keep][order]
+    right = np.clip(np.searchsorted(x2, x), 1, x2.size - 1)
+    if np.all(np.minimum(np.abs(x - x2[right - 1]), np.abs(x - x2[right])) <= 1e-9):
+        return None
+    return x2, y2
+
+
 def match_to(x, reference, other, steps: xe.EdgeSteps) -> np.ndarray:
     """``other`` scaled and shifted so that its pre- and post-edge levels
     equal those of ``reference`` (different I₀ or gain of the helicities)."""
@@ -513,12 +530,27 @@ def _level_weights(x, at: float, half: float) -> np.ndarray:
     return weights
 
 
-def remarks(x, w1, w2, settings: SumRuleSettings, result: SumRuleResult, ev_per_unit: float = 1.0) -> list[str]:
+def _weights_as_measured(weights, x, x2) -> np.ndarray:
+    """What each energy of ``x2`` counts in a sum with ``weights`` over the
+    values interpolated from ``x2`` onto ``x`` (both ascending)."""
+    right = np.clip(np.searchsorted(x2, x), 1, x2.size - 1)
+    gap = x2[right] - x2[right - 1]
+    share = np.clip((x - x2[right - 1]) / np.where(gap > 0, gap, 1.0), 0.0, 1.0)
+    own = np.zeros(x2.size)
+    np.add.at(own, right - 1, weights * (1.0 - share))
+    np.add.at(own, right, weights * share)
+    return own
+
+
+def remarks(
+    x, w1, w2, settings: SumRuleSettings, result: SumRuleResult, ev_per_unit: float = 1.0, *, w2_measured=None
+) -> list[str]:
     """What stands against the numbers of ``result``, in words (none for
     spectra as they should be): white lines that point against the edge
     step, an edge step lost in its noise, a pre-edge line on too short a
     region, on the foot of the edge or too steep to go on (``ev_per_unit``: eV
-    in one unit of x), smoothed spectra."""
+    in one unit of x), smoothed spectra. ``w2_measured``: :func:`as_measured`,
+    for the noise of a w2 interpolated onto ``x``."""
     said = []
     if result.r <= 0:
         # (Not a step below zero alone: transmitted intensities have one, with
@@ -529,36 +561,49 @@ def remarks(x, w1, w2, settings: SumRuleSettings, result: SumRuleResult, ev_per_
             + ("" if settings.line is not None else " Does the light or the background fall over the scan?")
         )
     x = np.asarray(x, dtype=np.float64)
-    first, second = noise_sigma(w1), noise_sigma(w2)
-    if settings.match:  # both have the edge step of μ+
-        sigma = second if settings.swap else first
-    else:
-        sigma = 0.5 * math.hypot(first, second)
+    order = np.argsort(x, kind="stable")
+    own_w2 = w2 if w2_measured is None else w2_measured[1]
+    first, second = noise_sigma(w1), noise_sigma(own_w2)
+    average = settings.steps.average
+
+    def length(weights) -> float:
+        """Of the noise of w2, summed with ``weights`` (energies ascending)."""
+        if w2_measured is not None:
+            weights = _weights_as_measured(weights, x[order], w2_measured[0])
+        return float(np.linalg.norm(weights))
+
     points = [
         max(1, int(np.count_nonzero(np.abs(x - at) <= settings.steps.average + 1e-12)))
         for at in (settings.steps.pre, settings.steps.post)
     ]
-    error = sigma * math.sqrt(1.0 / points[0] + 1.0 / points[1])
+    averaged1 = averaged2 = math.sqrt(1.0 / points[0] + 1.0 / points[1])
+    if w2_measured is not None:
+        averaged2 = length(
+            _level_weights(x[order], settings.steps.post, average) - _level_weights(x[order], settings.steps.pre, average)
+        )
+    if settings.match:  # both have the edge step of μ+
+        error = second * averaged2 if settings.swap else first * averaged1
+    else:
+        error = 0.5 * math.hypot(first * averaged1, second * averaged2)
     if settings.line is not None:
-        order = np.argsort(x, kind="stable")
         x, ys = x[order], [np.asarray(y, dtype=np.float64)[order] for y in (w1, w2)]
+        order = slice(None)  # (x is in order now)
         middle, height1, height2, share = shared_line(x, *ys, settings.line)
         # Of the line, carried on to the post-edge point, too.
-        average = settings.steps.average
         level = _level_weights(x, settings.steps.post, average) - _level_weights(x, settings.steps.pre, average)
         slope = float(level @ x) * line_weights(x, settings.line)[1]
         part = float(height1 / (height1 + height2))  # of w1 in the line's slope
         if not settings.match:
-            error = math.hypot(first, second) * 0.5 * float(np.linalg.norm(level - slope))
+            error = 0.5 * math.hypot(first * float(np.linalg.norm(level - slope)), second * length(level - slope))
         elif settings.swap:
             error = math.hypot(
-                second * float(np.linalg.norm(level - (1.0 - part) * slope)),
+                second * length(level - (1.0 - part) * slope),
                 first * (1.0 - part) * float(np.linalg.norm(slope)),
             )
         else:
             error = math.hypot(
                 first * float(np.linalg.norm(level - part * slope)),
-                second * part * float(np.linalg.norm(slope)),
+                second * part * length(slope),
             )
     if abs(result.jump) < 5.0 * error:
         said.append(
@@ -584,19 +629,21 @@ def remarks(x, w1, w2, settings: SumRuleSettings, result: SumRuleResult, ev_per_
                 "The line through the pre-edge changes by more than the spectra are high there: it is "
                 "too steep to go on over the scan. (Was a background taken off before?)"
             )
-    if looks_smoothed(w1) or looks_smoothed(w2):
+    if looks_smoothed(w1) or looks_smoothed(own_w2):
         said.append("The spectra look smoothed or interpolated: the ± are too small.")
     return said
 
 
 def noise_uncertainty(
-    x, w1, w2, settings: SumRuleSettings, *, runs: int = NOISE_RUNS, seed: int = 0
+    x, w1, w2, settings: SumRuleSettings, *, runs: int = NOISE_RUNS, seed: int = 0, w2_measured=None
 ) -> dict | None:
     """How much the noise of the spectra moves the results: the standard
     deviation of the moments and integrals over ``runs`` copies of w1 and
     w2 with noise as large as their own added (the points and the split
     kept; the same draws each time, so the numbers stay put while nothing
-    changes). None when the spectra cannot be analysed."""
+    changes). ``w2_measured`` (:func:`as_measured`): the noise of a w2 that
+    was interpolated onto ``x`` is told and added at its own energies, and
+    interpolated like w2. None when the spectra cannot be analysed."""
     x = np.asarray(x, dtype=np.float64).reshape(-1)
     first = np.asarray(w1, dtype=np.float64).reshape(-1)
     second = np.asarray(w2, dtype=np.float64).reshape(-1)
@@ -608,13 +655,15 @@ def noise_uncertainty(
         return None
     fixed = settings.copy()
     fixed.split = base.split
-    sigmas = (noise_sigma(first), noise_sigma(second))
+    own_x2, own_w2 = (x, second) if w2_measured is None else w2_measured
+    sigmas = (noise_sigma(first), noise_sigma(own_w2))
     generator = np.random.default_rng(seed)
     names = ("orbital", "spin", "ratio", "total")
     samples: dict[str, list[float]] = {name: [] for name in (*names, "p", "q", "r")}
     for _run in range(max(int(runs), 2)):
         noisy1 = first + generator.normal(0.0, sigmas[0], first.size)
-        noisy2 = second + generator.normal(0.0, sigmas[1], second.size)
+        noise2 = generator.normal(0.0, sigmas[1], own_w2.size)
+        noisy2 = second + (noise2 if w2_measured is None else np.interp(x, own_x2, noise2))
         try:
             other = analyse(x, noisy1, noisy2, fixed)
         except ValueError:

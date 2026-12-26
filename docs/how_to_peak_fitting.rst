@@ -433,7 +433,8 @@ it out, for instance when an element was measured at two core levels, when the
 two lines of a doublet were fitted as a component each (Fe 2p3/2 and Fe 2p1/2:
 either gives all the atoms), or when one level is in several fits (two
 samples, or a spectrum fitted in a second window): a line under the table
-points out all three. A line without σ (a satellite, a component named
+points out all three. It also names the fits that did not converge, open or
+saved, as long as a line of them is counted: their areas can be far off. A line without σ (a satellite, a component named
 "Peak 1") is not counted until you type one. **Copy table** and **Export…**
 give the table and the totals. The transmission of the analyser and the mean
 free path of the electrons are not included: type a σ that includes them when

@@ -55,6 +55,7 @@ from pyathina.info_cursor import shown_values
 from pyathina.models import ImageStack
 from pyathina.moment_maps import bin_stack
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
+from pyathina.plot_options import shows_own_x
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.quantify import parse_line
 from pyathina.quantify_window import FitEntry, QuantifyWindow
@@ -127,6 +128,12 @@ def saved_fit_record(item: ExperimentItem) -> dict | None:
     ):
         return record
     return None
+
+
+def _converged(record: dict) -> bool:
+    """Whether a saved fit converged; True where its record does not say."""
+    statistics = record.get("statistics")
+    return not isinstance(statistics, dict) or bool(statistics.get("converged", True))
 
 
 def _same(first, second) -> bool:
@@ -458,6 +465,7 @@ class PeakFitMixin:
                     model=result.model,
                     photon_energy=window.photon_energy,
                     fit_id=window.fit_key(),
+                    converged=result.success,
                 )
             )
             items.append(self.experiment.get(str(window.dataset_id or "")))
@@ -505,6 +513,7 @@ class PeakFitMixin:
                     photon_energy=photon_energy,
                     fit_id=fit_id,
                     fitted_again=frozenset().union(*again),
+                    converged=_converged(record),
                 )
             )
             items.append(item)
@@ -839,7 +848,10 @@ class PeakFitMixin:
         # In eV, as the dialog's references (a keV axis took eV shifts).
         per_unit = ev_per_unit(x_label)
         x = x * per_unit
-        shown = tuple(per_unit * value for value in shown_values(target.plot_widget.getPlotItem())[0])
+        plot = target.plot_widget.getPlotItem()
+        shown = (np.nanmin(x), np.nanmax(x))
+        if shows_own_x(plot):  # (not the frequencies of a Fourier transform)
+            shown = tuple(per_unit * value for value in shown_values(plot)[0])
         fermi = None
         if axis != "xas":
             # "Energy (eV)" does not say on which side of the edge the

@@ -19,11 +19,13 @@ from PyQt6.QtWidgets import QApplication
 
 from pyathina.browser_tree import ExperimentBrowserWindow
 from pyathina.experiment import Experiment
+from pyathina.graph_dialogs import _curves_of
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.models import ImageStack
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.zprofile import ZProfileWindow
 from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
 
 
 class CopyValuesTests(unittest.TestCase):
@@ -63,6 +65,50 @@ class CopyValuesTests(unittest.TestCase):
         self.assertEqual(rows[0][0], "distance (µm)")
         np.testing.assert_array_equal([float(row[1]) for row in rows[1:]], distance**2)
         self.assertIn("values as text", window.btn_copy_figure.toolTip())
+
+    def test_curves_by_their_numbers_on_a_scaled_axis(self) -> None:
+        # x = 3 of a curve in eV, or in no unit, stood at 7.5 of an axis with
+        # a scale of 2.5, and was 7.5 in Export's file but 3 in this text.
+        window = LineProfileWindow()
+        self.addCleanup(dispose, window)
+        x = np.arange(4.0)
+        window.set_profile(x, x, 0.0, "Fe", ((0.0, 0.0), (3.0, 0.0)), 1, x_label="distance (µm)")
+        window.scale_to_line_length(7.5, "nm")
+        for unit in ("eV", "", "nm", None):
+            window.add_dropped_profile(str(unit), f"in {unit}", x, x, unit=unit, label=f"q ({unit})")
+        text = [line.split("\t") for line in window.profile_values_text().splitlines()]
+        axis = window.plot_widget.getPlotItem().getAxis("bottom")
+        for number, last in enumerate((3.0, 3.0, 3.0, 7.5)):
+            entry = window._dropped_profiles[number]
+            self.assertAlmostEqual(entry["curve"].xData[-1] * axis.scale, last)
+            self.assertAlmostEqual(_curves_of(window.plot_widget.getPlotItem())[number + 1][1][-1], last)
+            self.assertAlmostEqual(float(text[4][2 + 2 * number]), last)
+        self.assertEqual(text[4][2:5:2], ["3.0", "3.0"])
+        # Without the scale they are where they were given.
+        window.reset_scale()
+        np.testing.assert_allclose(window._dropped_profiles[0]["curve"].xData, x)
+
+    def test_a_curve_without_a_unit_keeps_its_points_when_the_graph_is_scaled(self) -> None:
+        # "Taken in the graph's (µm)", it stayed at its numbers when the
+        # axis went to nm, and w1 - w2 was one of other points.
+        window = LineProfileWindow()
+        self.addCleanup(dispose, window)
+        x = np.arange(4.0)
+        window.set_profile(x, x, 0.0, "Fe", ((0.0, 0.0), (3.0, 0.0)), 1, x_label="distance (µm)")
+        window.add_dropped_profile("Co", "Co", x, x, unit="", label="q")
+        for length in (7.5, 30.0):
+            window.scale_to_line_length(length, "nm")
+            _x, _y, ((_name, other_x, _other_y),) = window._operation_profile_data()
+            np.testing.assert_array_equal(other_x, x)
+            np.testing.assert_array_equal(window._dropped_profiles[0]["curve"].xData, x)
+            last = window.profile_values_text().splitlines()[-1].split("\t")
+            self.assertEqual([float(last[0]), float(last[2])], [length, length])
+        # Its dataset was given a unit since.
+        window.update_dropped_profile("Co", "Co", 10.0 * x, x, unit="nm", label="q (nm)")
+        np.testing.assert_allclose(window._dropped_profiles[0]["curve"].xData, x)
+        window.update_dropped_profile("Co", "Co", x, x, unit="", label="q")
+        window.reset_scale()
+        np.testing.assert_array_equal(window._dropped_profiles[0]["curve"].xData, x)
 
 
 class CopyComplexValuesTests(unittest.TestCase):

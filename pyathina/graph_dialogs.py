@@ -20,6 +20,7 @@ import logging
 import re
 import sys
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +33,8 @@ from pyqtgraph.graphicsItems.GradientEditorItem import GradientEditorItem
 from pyqtgraph.GraphicsScene.exportDialog import ExportDialog
 from pyqtgraph.GraphicsScene.GraphicsScene import GraphicsScene
 
+from pyathina import plot_options
+
 logger = logging.getLogger(__name__)
 
 _svg = sys.modules[SVGExporter.__module__]
@@ -43,7 +46,7 @@ _select_color = ColorButton.selectColor
 _export_csv = CSVExporter.export
 _export_hdf5 = HDF5Exporter.export
 _export_image = ImageExporter.export
-_average_with = PlotItem.addAvgCurve
+_remove_item = PlotItem.removeItem
 
 
 def _view_of(scene):
@@ -164,13 +167,24 @@ def _file_chosen(exporter, file_name: str) -> None:
 
 
 def _curves_of(plot) -> list[tuple[str | None, np.ndarray, np.ndarray]]:
-    """(name, x, y) of each curve that has numbers: the curve's own, not the
-    points drawn (their log10 on log axes, thinned out, or only those shown)."""
+    """(name, x, y) of each curve shown that has numbers: the curve's own, not
+    the points drawn (their log10 on log axes, thinned out, or only those
+    shown), with x as the axis of a scaled line profile counts it. Compare's
+    is in a view of its own beside the graph's, which the axis at the right
+    is of; the lines of Measure and the dot of Point trace are no curves."""
+    items = [(item, item.name()) for item in plot.curves]
+    right = plot.getAxis("right")
+    beside = right.linkedView()
+    if beside is not None and beside is not plot.getViewBox() and beside.isVisible():
+        items += [(item, item.name() or right.labelText or None) for item in beside.addedItems if isinstance(item, PlotDataItem)]
+    scale = float(getattr(plot.getAxis("bottom"), "data_scale", 1.0))
     curves = []
-    for item in plot.curves:
+    for item, name in items:
+        if not item.isVisible() or getattr(item, "not_a_curve", False):
+            continue
         x, y = item.getOriginalDataset() if hasattr(item, "getOriginalDataset") else item.getData()
         if x is not None and y is not None and len(x):
-            curves.append((item.name(), np.asarray(x), np.asarray(y)))
+            curves.append((name, np.asarray(x) if scale == 1.0 else np.asarray(x) * scale, np.asarray(y)))
     if not curves:
         raise ValueError("this graph has no curve with numbers.")
     return curves
@@ -292,9 +306,74 @@ def _not_for_this_item(_item, *_args) -> None:
 
 
 def _average_with_curve(plot, curve) -> None:
-    # (Average failed at an empty curve, and at what is no curve.)
-    if isinstance(curve, PlotDataItem) and curve.getData()[0] is not None:
-        _average_with(plot, curve)
+    """Average of Plot Options: the curves shown at the same x, and made again
+    when one of them changes. pyqtgraph took them point by point whatever
+    their x, began again where one had another number of points, averaged
+    the logarithms on log axes, and kept the line when a curve changed."""
+    if not _is_averaged(curve):
+        return
+    if not getattr(curve, "_average_follows", False):
+        curve._average_follows = True
+        curve.sigPlotChanged.connect(_average_again)
+        curve.visibleChanged.connect(partial(_average_again, curve))
+    if not plot.avgCurves:
+        line = PlotDataItem()
+        line.is_an_average = True
+        line.setPen(plot.avgPen)
+        line.setShadowPen(plot.avgShadowPen)
+        line.setZValue(100)
+        plot.addItem(line, skipAverage=True)
+        line.setAlpha(1.0, False)
+        plot.avgCurves[()] = [0, line]
+    _draw_average(plot)
+
+
+def _is_averaged(curve) -> bool:
+    return isinstance(curve, PlotDataItem) and not (
+        getattr(curve, "not_a_curve", False) or getattr(curve, "is_an_average", False)
+    )
+
+
+def _average_again(curve) -> None:
+    view = None if sip.isdeleted(curve) else curve.getViewBox()
+    plot = view.parentItem() if view is not None else None
+    if isinstance(plot, PlotItem) and curve in plot.curves:
+        _draw_average(plot)
+
+
+def _draw_average(plot) -> None:
+    if not plot.avgCurves or not plot.ctrl.averageGroup.isChecked():
+        return
+    line = plot.avgCurves[()][1]
+    if line not in plot.items:  # (the graph is being emptied)
+        return
+    data = [(curve, *curve.getOriginalDataset()) for curve in plot.curves if _is_averaged(curve) and curve.isVisible()]
+    data = [(curve, x, y) for curve, x, y in data if x is not None and len(y)]
+    try:
+        line.setData(*_mean_curve([(x, y) for _curve, x, y in data]), stepMode=data[0][0].opts["stepMode"])
+    except (ValueError, IndexError):  # no curve, or none that can be told apart
+        line.setData([], [])
+
+
+def _mean_curve(curves) -> tuple[np.ndarray, np.ndarray]:
+    """The mean of curves at the x of the first, or of the first field loop:
+    between the points of the others, and missing where one of them has no
+    value. ValueError with two loops over unlike fields (which branch?)."""
+    # (profile_operations needs this module's graphs.)
+    from pyathina.profile_operations import aligned_profile_values, there_and_back
+
+    x = np.asarray(curves[0][0])
+    if any(not np.array_equal(own_x, x, equal_nan=True) for own_x, _y in curves):
+        x = next((np.asarray(own_x) for own_x, _y in curves if there_and_back(own_x)), x)
+        curves = [(x, aligned_profile_values(x, own_x, y)) for own_x, y in curves]
+    return x, np.mean([y for _x, y in curves], axis=0)
+
+
+def _removed(plot, item) -> None:
+    was_averaged = item in plot.curves
+    _remove_item(plot, item)
+    if was_averaged:
+        _draw_average(plot)
 
 
 def _show_button_color_dialog(button, *_checked) -> None:
@@ -324,6 +403,7 @@ def without_frame(scene):
 
 def install() -> None:
     """From now on, for the graphs that are made after this."""
+    plot_options.install()
     GraphicsScene.showExportDialog = _show_export_dialog
     Exporter.fileSaveDialog = _show_file_dialog
     Exporter.fileSaveFinished = _file_chosen
@@ -333,6 +413,7 @@ def install() -> None:
     _svg.correctCoordinates = _coordinates_of_closed_paths
     GradientEditorItem.raiseColorDialog = _show_color_dialog
     PlotItem.addAvgCurve = _average_with_curve
+    PlotItem.removeItem = _removed
     for kind in (BarGraphItem, PlotCurveItem, ScatterPlotItem):
         for name in ("setFftMode", "setDownsampling", "setClipToView", "setAlpha"):
             if not hasattr(kind, name):

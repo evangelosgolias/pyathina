@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import re
 from collections.abc import Callable
 from functools import reduce
@@ -29,10 +30,11 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pyathina.energy_calibration import energy_axis_kind, without_accents
-from pyathina.formatting import axis_unit, typed_list, unlike_units_text
+from pyathina.energy_calibration import energy_axis_kind, unlike_energies, without_accents
+from pyathina.formatting import axis_unit, in_units, one_unit_missing, same_unit, typed_list, unlike_units_text
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
 from pyathina.info_cursor import from_view, log_axes, to_view
+from pyathina.plot_options import NOT_OWN_X, shows_own_x
 from pyathina.models import ev_in
 from pyathina.plain_text import html_text
 from pyathina.plot_marquee import install_marquee
@@ -106,6 +108,24 @@ class _ProfileAxisItem(pg.AxisItem):
         # setLabel() resets these ranges in recent pyqtgraph releases.
         # Profile axes should always retain the dataset's displayed units.
         return ()
+
+    # What the values of the data themselves are multiplied by; ``scale`` is
+    # for what is drawn, which may be their Fourier transform or derivative.
+    data_scale = 1.0
+
+    def tickValues(self, minVal, maxVal, size):
+        """On a log axis a scale moves the ticks; pyqtgraph multiplies the
+        log10 by it, so nearly all of them were gone."""
+        scale = float(self.scale)
+        if not self.logMode or scale == 1.0 or not scale > 0.0:
+            return super().tickValues(minVal, maxVal, size)
+        shift = math.log10(scale)
+        self.scale = 1.0
+        try:
+            levels = super().tickValues(minVal + shift, maxVal + shift, size)
+        finally:
+            self.scale = scale
+        return [(spacing, [value - shift for value in values]) for spacing, values in levels]
 
 
 class ProfileDropPlotWidget(pg.PlotWidget):
@@ -550,6 +570,10 @@ def _loess_smooth(
     robust_count = max(0, int(robust_iterations))
     robust_weights = np.ones(finite_count, dtype=np.float64)
     fitted = ys.copy()
+    # What rounding leaves of a line through a point, in any unit of the
+    # values. (Under a fixed 2e-16 a flat stretch of 1000 counts set every
+    # point of a step or a peak beside it aside, one of 0.001 none.)
+    rounding = 1e-12 * float(np.max(np.abs(ys)))
     for iteration in range(robust_count + 1):
         for index in range(finite_count):
             distances = np.abs(xs - xs[index])
@@ -614,11 +638,15 @@ def _loess_smooth(
         residuals = ys - fitted
         abs_residuals = np.abs(residuals - np.median(residuals))
         median_abs = float(np.median(abs_residuals))
-        if median_abs <= np.finfo(float).eps:
-            positive = abs_residuals[abs_residuals > np.finfo(float).eps]
-            median_abs = float(np.median(positive)) if positive.size else 0.0
-        if median_abs <= np.finfo(float).eps:
+        # Lines through every point leave only rounding, which grows with the
+        # numbers: 1e-13 of counts of 1000 set good points aside, others in
+        # other units.
+        if np.max(abs_residuals) <= rounding:
             break
+        if np.max(abs_residuals[robust_weights > 0.0], initial=0.0) <= rounding:
+            median_abs = rounding  # what was set aside stays so
+        elif median_abs <= rounding:  # most points on their lines: by the others
+            median_abs = float(np.median(abs_residuals[abs_residuals > rounding]))
         scaled_residuals = residuals / (6.0 * median_abs)
         robust_weights = np.where(
             np.abs(scaled_residuals) < 1.0,
@@ -802,10 +830,31 @@ def operation_label(operation: dict | None) -> str:
     return ""
 
 
-def repeat_operation(operation: dict, x, y) -> tuple[np.ndarray, str, dict]:
+def _region_on(operation: dict, x_label: str | None) -> tuple[float, float]:
+    """The region of an operation as numbers of the axis ``x_label``: -1 to
+    2 eV is -1000 to 2000 on a spectrum in meV. By its numbers where one of
+    the two axes has no unit; ValueError where the axes are of two kinds."""
+    low, high = sorted(float(value) for value in operation["region"])
+    made_on = operation.get("x_label")
+    if made_on is None or x_label is None:
+        return low, high
+    kinds = unlike_energies(x_label, made_on)
+    if kinds is not None:
+        raise ValueError(f"Its x axis is a {kinds[0]}, the region is of a {kinds[1]}.")
+    unit, wanted = axis_unit(x_label).strip(), axis_unit(made_on).strip()
+    if same_unit(unit, wanted) or one_unit_missing(unit, wanted):
+        return low, high
+    region = in_units(np.array([low, high]), wanted, unit)
+    if region is None:
+        raise ValueError(f"Its x axis is in {unit}, the region in {wanted}.")
+    return float(region[0]), float(region[1])
+
+
+def repeat_operation(operation: dict, x, y, x_label: str | None = None) -> tuple[np.ndarray, str, dict]:
     """An operation of the 1D operations (``last_operation``) made again on
-    another spectrum: (values, the result's name, the record the operation
-    keeps). ValueError when it cannot be made on it."""
+    another spectrum, whose x axis is called ``x_label``: (values, the
+    result's name, the record the operation keeps). ValueError when it
+    cannot be made on it."""
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     if x.shape != y.shape or y.ndim != 1 or y.size == 0:
@@ -833,8 +882,10 @@ def repeat_operation(operation: dict, x, y) -> tuple[np.ndarray, str, dict]:
             "reference_value": average, "target_value": 0.0,
         }
     if kind == "region":
-        low, high = sorted(float(value) for value in operation["region"])
-        mask = (x >= low) & (x <= high) & np.isfinite(y)
+        low, high = _region_on(operation, x_label)
+        # In another unit the point at an end can differ by its last digit.
+        edge = 0.0 if [low, high] == sorted(operation["region"]) else 1e-9 * max(abs(low), abs(high))
+        mask = (x >= low - edge) & (x <= high + edge) & np.isfinite(y)
         if not np.any(mask):
             raise ValueError(f"It has no data between {low:.6g} and {high:.6g}.")
         if operation.get("operation") == "offset":
@@ -1342,6 +1393,15 @@ class ProfileOperationsBar(QWidget):
         if index >= 0:
             self.remove_profile_requested.emit(index)
 
+    def _region_as_shown(self, low: float, high: float) -> dict:
+        """A region as the graph's x axis counts it (that of a scaled line
+        profile has another unit than the curve), and what that is called."""
+        if self.plot_widget is None:
+            return {"region": [float(low), float(high)]}
+        axis = self.plot_widget.getPlotItem().getAxis("bottom")
+        scale = float(getattr(axis, "data_scale", 1.0))
+        return {"region": [float(low) * scale, float(high) * scale], "x_label": axis.labelText}
+
     def _over_energies(self) -> bool:
         """Whether the graph is over energies, by their unit or their name (a
         start voltage is in V): scanned up and down they have no branches."""
@@ -1539,6 +1599,8 @@ class ProfileOperationsBar(QWidget):
                 "Activate a profile plot before normalizing.",
             )
             return
+        if self._refuse_other_x(self.plot_widget):
+            return
         self.cancel_region_operation()
         # Where the graph has them: on a log axis at their log10.
         log_x = log_axes(self.plot_widget.getPlotItem())[0]
@@ -1575,11 +1637,21 @@ class ProfileOperationsBar(QWidget):
     def _apply_normalization(self) -> None:
         if self._region is None or self._pending_normalization is None:
             return
+        if self._refuse_other_x(self._region_plot_widget):
+            return
         log_x = log_axes(self._region_plot_widget.getPlotItem())[0]
         low, high = sorted(from_view(value, log_x) for value in self._region.getRegion())
         statistic = self._pending_normalization
         if self.normalize_in_range(statistic, low, high):
             self.cancel_region_operation()
+
+    def _refuse_other_x(self, plot_widget) -> bool:
+        """A region of the frequencies of a Fourier transform, or of the
+        signal along x, is not one of the curve: said, and nothing done."""
+        if shows_own_x(plot_widget.getPlotItem()):
+            return False
+        QMessageBox.information(self, "Region of the curve", NOT_OWN_X.format(again="mark the region"))
+        return True
 
     # ------------------------------------------- marquee "Trace calcs"
     def _install_trace_calcs(self, plot_widget) -> None:
@@ -1590,10 +1662,10 @@ class ProfileOperationsBar(QWidget):
             return
         plot_widget._trace_calcs_bar = self
 
-        def run(method):
+        def run(method, in_region: bool = True):
             def callback(rect) -> None:
                 bar = getattr(plot_widget, "_trace_calcs_bar", None)
-                if bar is not None:
+                if bar is not None and not (in_region and bar._refuse_other_x(plot_widget)):
                     log_x = log_axes(plot_widget.getPlotItem())[0]
                     method(bar, *sorted(from_view(x, log_x) for x in (rect.left(), rect.right())))
             return callback
@@ -1606,12 +1678,12 @@ class ProfileOperationsBar(QWidget):
             marquee.add_action(text, run(method), submenu="Trace calcs")
         marquee.add_action(
             "Normalise to profile…",
-            run(lambda bar, _low, _high: bar.normalize_to_profile()),
+            run(lambda bar, _low, _high: bar.normalize_to_profile(), in_region=False),
             submenu="Trace calcs",
         )
         marquee.add_action(
             "Custom calculation…",
-            run(lambda bar, _low, _high: bar._show_formula_dialog()),
+            run(lambda bar, _low, _high: bar._show_formula_dialog(), in_region=False),
             submenu="Trace calcs",
         )
 
@@ -1639,7 +1711,7 @@ class ProfileOperationsBar(QWidget):
         reference = float(np.mean(w1[mask]))
         self.last_operation = {
             "kind": "region", "operation": "offset", "statistic": "mean",
-            "region": [float(low), float(high)],
+            **self._region_as_shown(low, high),
         }
         self.result_ready.emit(
             x.copy(),
@@ -1700,7 +1772,7 @@ class ProfileOperationsBar(QWidget):
         }
         self.last_operation = {
             "kind": "region", "operation": "normalize", "statistic": statistic,
-            "region": [float(low), float(high)],
+            **self._region_as_shown(low, high),
         }
         self.result_ready.emit(x.copy(), result, name, details)
         return True

@@ -1210,7 +1210,9 @@ class GraphPanel:
         frame = (-FAR, -FAR, width + FAR, height + FAR)
         if style.fill_enabled and not curve.dashed:
             (y0, y1) = self._y_ends
-            base = height if self._log_y else (0.0 - y0) / (y1 - y0) * height
+            # A log axis has no zero: to its low end, the upper edge where y runs down.
+            low_end = height if y0 > y1 else 0.0
+            base = low_end if self._log_y else (0.0 - y0) / (y1 - y0) * height
             painted.setPen(QPen(Qt.PenStyle.NoPen))
             painted.setBrush(QBrush(_color(style.fill_color, style.fill_opacity)))
             for run in _runs(x, y):

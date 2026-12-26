@@ -131,6 +131,68 @@ class GuessTests(unittest.TestCase):
         self.assertEqual(guessed["axes"]["x"]["path"], "")
         self.assertEqual(guessed["axes"]["y"]["path"], "")
 
+    def _guessed(self, shape: tuple[int, ...], **lists: int) -> dict[str, str]:
+        path = self.dir / "lists.h5"
+        with h5py.File(path, "w") as h5:
+            h5["data"] = np.zeros(shape)
+            for name, size in lists.items():
+                h5[name] = np.arange(float(size))
+        return {axis: found["path"] for axis, found in guess_import_profile(path)["axes"].items()}
+
+    def test_a_list_that_names_an_axis_goes_to_no_other(self) -> None:
+        # Of square images, y took the list "x": it was the first asked for.
+        for lists, y, x in (
+            ({"x": 6}, "", "/x"),
+            ({"motor_x": 6}, "", "/motor_x"),
+            ({"y": 6}, "/y", ""),
+            ({"x": 6, "sample_x": 6}, "", "/x"),
+            ({"samx": 6, "samy": 6}, "/samy", "/samx"),
+            # Which of the two these belong to is not known.
+            ({"histogram": 6}, "", ""),
+            ({"intensity": 6}, "", ""),
+        ):
+            with self.subTest(lists=lists):
+                self.assertEqual(
+                    self._guessed((3, 6, 6), energy=3, **lists), {"z": "/energy", "y": y, "x": x}
+                )
+        # Of other images the size tells, as before.
+        self.assertEqual(
+            self._guessed((3, 5, 6), mono=3, samy=5, temperature=5, across=6),
+            {"z": "/mono", "y": "/samy", "x": "/across"},
+        )
+        self.assertEqual(self._guessed((5, 6), energy=5, angle=6), {"z": "", "y": "/energy", "x": "/angle"})
+
+    def test_the_axes_of_4d_data(self) -> None:
+        # Nothing was guessed, though the file names all four.
+        path = self.dir / "nexus4d.h5"
+        with h5py.File(path, "w") as h5:
+            data = h5.create_group("entry")
+            data.attrs.update({"NX_class": "NXdata", "signal": "counts"})
+            data.attrs["axes"] = ["delay", "energy", "y", "x"]
+            data["counts"] = np.zeros((2, 3, 4, 5))
+            data["delay"] = [10.0, 20.0]
+            data["energy"] = [700.0, 701.0, 703.0]
+            data["y"], data["x"] = np.arange(4) * 0.5, np.arange(5) * 0.5
+            for name, unit in (("delay", "ps"), ("energy", "eV"), ("y", "um"), ("x", "um")):
+                data[name].attrs["units"] = unit
+        guessed = guess_import_profile(path)
+        self.assertEqual(
+            {axis: found["path"] for axis, found in guessed["axes"].items()},
+            {"t": "/entry/delay", "z": "/entry/energy", "y": "/entry/y", "x": "/entry/x"},
+        )
+        stack = load_stack_from_h5(path, import_profile=guessed)
+        self.assertEqual(
+            [stack.axis_label(axis) for axis in ("t", "z", "y", "x")],
+            ["delay (ps)", "energy (eV)", "y (um)", "x (um)"],
+        )
+        self.assertEqual(stack.data_array.t.values.tolist(), [10.0, 20.0])
+        self.assertEqual(stack.z_coords.tolist(), [700.0, 701.0, 703.0])
+        # And without NeXus, by their names.
+        self.assertEqual(
+            self._guessed((3, 3, 4, 5), time=3, energy=3, y=4, x=5),
+            {"t": "/time", "z": "/energy", "y": "/y", "x": "/x"},
+        )
+
 
 class DialogTests(unittest.TestCase):
     @classmethod
@@ -173,6 +235,25 @@ class DialogTests(unittest.TestCase):
                 profile["metadata"],
             )
 
+
+    def test_an_empty_units_field_shows_the_unit_of_the_file(self) -> None:
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "plain.h5"
+            _write_plain(path)
+            dialog = HDF5ImportProfileDialog(path)
+            self.addCleanup(dispose, dialog)
+            dialog.data_path.setText("/scan/detector/images")
+            for axis, name in (("z", "photon_energy"), ("x", "sample_x")):
+                dialog.axis_fields[axis][0].setText(f"/scan/axes/{name}")
+                dialog.axis_fields[axis][2].clear()
+            dialog.axis_fields["y"][0].clear()
+            dialog._update_preview()
+            shown = {axis: fields[2].placeholderText() for axis, fields in dialog.axis_fields.items()}
+            self.assertEqual(shown, {"t": "index", "z": "eV", "y": "px", "x": "mm"})
+            stack = load_stack_from_h5(path, import_profile=dialog.profile())
+            self.assertEqual([stack.axis_units(axis) for axis in "zyx"], ["eV", "px", "mm"])
 
     def test_linked_datasets_are_named_by_their_path_in_this_file(self) -> None:
         from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog

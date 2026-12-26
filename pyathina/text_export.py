@@ -8,7 +8,7 @@ from typing import Any, TextIO
 import numpy as np
 
 from pyathina.experiment import ExperimentItem
-from pyathina.formatting import storable
+from pyathina.formatting import python_scalar, storable
 from pyathina.tiff_export import replaced_when_whole
 
 
@@ -19,7 +19,7 @@ def _json_compatible(value: Any) -> Any:
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
-        return _json_compatible(value.item())
+        return _json_compatible(python_scalar(value))
     if isinstance(value, bytes):
         return {"bytes_hex": value.hex()}
     if isinstance(value, Path):

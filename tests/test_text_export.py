@@ -71,6 +71,37 @@ class TextExportTests(unittest.TestCase):
             self.assertEqual(earlier[1].read_bytes(), b"a new figure")
             self.assertEqual(sorted(folder.iterdir()), earlier)
 
+    def test_a_tiff_under_an_ome_name_keeps_its_axes_and_metadata(self) -> None:
+        # The name athina offers for an imported OME-TIFF. The file held the
+        # pixel values alone.
+        data = xr.DataArray(
+            np.arange(60, dtype=np.uint16).reshape(3, 4, 5),
+            dims=("z", "y", "x"),
+            coords={
+                "z": ("z", [700.0, 701.0, 703.0], {"units": "eV", "long_name": "Energy"}),
+                "y": ("y", np.arange(4) * 0.25, {"units": "µm", "long_name": "y"}),
+                "x": ("x", np.arange(5) * 0.25, {"units": "µm", "long_name": "x"}),
+            },
+            attrs={"units": "counts", "note": "Fe L3"},
+        )
+        item = Experiment().add_stack(ImageStack.from_xarray(data, name="run.ome.tif"))
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("run.ome.tif", "run.OME.TIFF", "run.tif"):
+                path = Path(directory) / name
+                for frame in (None, 1):
+                    with self.subTest(name, frame=frame):
+                        export_image_item_tiff(item, path, frame_index=frame)
+                        back = load_stack_auto(path)
+                        layers = slice(None) if frame is None else slice(frame, frame + 1)
+                        np.testing.assert_array_equal(back.data, data.values[layers])
+                        if frame is None:
+                            self.assertEqual(back.z_coords.tolist(), [700.0, 701.0, 703.0])
+                            self.assertEqual(back.axis_label("z"), "Energy (eV)")
+                        self.assertEqual(back.x_coords.tolist(), data.x.values.tolist())
+                        self.assertEqual(back.axis_label("x"), "x (µm)")
+                        self.assertEqual(back.data_array.attrs["units"], "counts")
+                        self.assertEqual(back.data_array.attrs["note"], "Fe L3")
+
     def test_a_disk_that_fills_up_leaves_the_earlier_export(self) -> None:
         # The file was written straight over the earlier one, which was gone.
         item = Experiment().add_stack(ImageStack(np.ones((2, 20, 30), np.float32), name="a"))

@@ -214,6 +214,8 @@ class DatasetImageExportDialog(QDialog):
         *,
         stack_size: int,
         current_index: int = 0,
+        chunks: int = 1,
+        chunk: int = 0,
         complex_part: str = "",
         source_files: Collection[Path] = (),
         parent=None,
@@ -233,6 +235,8 @@ class DatasetImageExportDialog(QDialog):
             0,
             min(int(current_index), self.stack_size - 1),
         )
+        # 4D data: how many chunks there are, and the one shown.
+        self.chunks, self.chunk = max(1, int(chunks)), int(chunk)
         self.setWindowTitle("Export image/stack")
         self.setMinimumWidth(760)
         layout = QVBoxLayout(self)
@@ -246,13 +250,17 @@ class DatasetImageExportDialog(QDialog):
         layout.addLayout(path_row)
         form = QFormLayout()
         self.cmb_scope = QComboBox()
-        if self.stack_size > 1:
+        if self.stack_size > 1 or self.chunks > 1:
+            images = f"{self.stack_size} image{'' if self.stack_size == 1 else 's'}"
             self.cmb_scope.addItem(
-                f"Entire stack ({self.stack_size} images)",
+                f"Entire stack ({images})" if self.chunks == 1
+                else f"Entire dataset ({self.chunks} chunks of {images})",
                 "stack",
             )
+            shown = f"layer {self.current_index}"
             self.cmb_scope.addItem(
-                f"Current image (layer {self.current_index})",
+                f"Current image ({shown})" if self.chunks == 1
+                else f"Current image (chunk {self.chunk}, {shown})",
                 "image",
             )
         else:
@@ -309,6 +317,11 @@ class DatasetImageExportDialog(QDialog):
                 "original numerical values and metadata; other formats are "
                 "normalized grayscale renderings with a metadata sidecar."
             )
+            if self.chunks > 1:
+                text = (
+                    f"Only TIFF holds all {self.chunks} chunks; PDF, GIF and WebP "
+                    f"hold chunk {self.chunk} alone, the one shown. " + text
+                )
         else:
             text = (
                 "TIFF preserves the original numerical values and metadata. "

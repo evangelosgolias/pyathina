@@ -21,7 +21,10 @@ from pyathina.analysis import (
     ANALYSIS_METADATA_KEY,
     analysis_tag,
     get_analysis_metadata,
+    history_in,
     line_profile_data_array,
+    mark_has_place,
+    PIXELS_MOVED_KEY,
     stored_analysis_metadata,
     z_profile_data_array,
 )
@@ -76,7 +79,7 @@ class SavedProfilesMixin:
     @staticmethod
     def _curve_styles_state(window) -> dict:
         """How a graph draws its curves, by Style and the legend: {"styles":
-        {item_id: {"style": ..., "visible": ...}}}."""
+        {item_id: {"style": ..., "visible": ...}}, "legend": ...}."""
         styles = {}
         for target in window._profile_graph_style_targets():
             if target["id"] == "main":
@@ -85,7 +88,8 @@ class SavedProfilesMixin:
                 entry = window._dropped_profiles[int(target["id"].partition(":")[2])]
                 shown = {"style": target["style"], "visible": bool(entry.get("visible", True))}
                 styles.setdefault(str(entry["item_id"]), shown)
-        return {"styles": styles}
+        legend = {"legend": bool(window._profile_legend_visible)} if window._has_profile_legend_entries() else {}
+        return {"styles": styles, **legend}
 
     @staticmethod
     def _restore_curve_styles(window, styles) -> None:
@@ -138,6 +142,8 @@ class SavedProfilesMixin:
                 if dropped:
                     self._add_dropped_profiles(window, dropped)
                 self._restore_curve_styles(window, state.get("styles"))
+                if isinstance(state.get("legend"), bool):
+                    window._set_profile_legend_visible(state["legend"])
                 self._restore_plot_range(window.plot_widget, state)
         overviews = layout.get("profile_overviews", {})
         if isinstance(overviews, dict):
@@ -411,7 +417,11 @@ class SavedProfilesMixin:
     def _refresh_profile_overviews(self, item_ids) -> None:
         """The overviews of images that changed, were renamed or show another
         chunk, or whose saved profiles did: they drew the old values, while
-        their operations took the new ones."""
+        their operations took the new ones. And the On image buttons, when
+        the pixels of an image moved or came back."""
+        for item_id in item_ids:
+            for item in self._saved_analyses_for_source(item_id):
+                self._sync_source_buttons(item.item_id, self._profile_mark_shown(item))
         for source_id, window in list(self.saved_profile_overview_windows.items()):
             source = self.experiment.get(source_id)
             if source is None or source.stack is None or source.stack.is_empty:
@@ -464,7 +474,7 @@ class SavedProfilesMixin:
 
     def _profile_mark_shown(self, item: ExperimentItem) -> bool:
         """Whether a saved profile's mark shows on its image (never when
-        the image is gone, nor for a backup)."""
+        the image is gone or its pixels moved, nor for a backup)."""
         resolved = None if item.kind == "backup" else self._analysis_annotation(item)
         if resolved is None or not resolved[1].get("shown", False):
             return False
@@ -474,7 +484,25 @@ class SavedProfilesMixin:
             if isinstance(source, dict)
             else None
         )
-        return source_item is not None and source_item.stack is not None
+        return (
+            source_item is not None
+            and source_item.stack is not None
+            and mark_has_place(resolved[1], source_item.full_stack.data_array.attrs)
+        )
+
+    def _marks_off_note(self, source_id: str) -> str:
+        """For the status bar after a step that moved the pixels of an image:
+        the marks of its saved profiles that went off it."""
+        attrs = self.experiment.get(source_id).metadata
+        last = len(history_in(attrs))
+        count = 0
+        for item in self._saved_analyses_for_source(source_id):
+            annotation = self._stored_analysis_metadata(item)[ANALYSIS_ANNOTATION_KEY]
+            moved = annotation.get(PIXELS_MOVED_KEY) or {}
+            count += bool(annotation.get("shown")) and moved.get("step") == last and not mark_has_place(annotation, attrs)
+        if not count:
+            return ""
+        return f"; its pixels moved, so the mark{'s' * (count > 1)} of {count} saved profile{'s' * (count > 1)} went off the image"
 
     @staticmethod
     def _store_analysis_metadata(item: ExperimentItem, metadata: dict) -> None:
@@ -544,6 +572,13 @@ class SavedProfilesMixin:
                     "present in the experiment.",
                 )
             self._sync_source_buttons(analysis_item.item_id, False)
+            return
+        if visible and not mark_has_place(annotation, source_item.full_stack.data_array.attrs):
+            self._sync_source_buttons(analysis_item.item_id, False)
+            self.statusBar().showMessage(
+                f"The pixels of {source_item.name} moved since {analysis_item.name} was measured: "
+                "its mark has no place on the image."
+            )
             return
         if bool(annotation.get("shown", False)) != bool(visible):
             annotation["shown"] = bool(visible)

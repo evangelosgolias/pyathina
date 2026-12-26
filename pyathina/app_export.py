@@ -140,6 +140,8 @@ class ExportMixin:
             offered,
             stack_size=item.stack.n_images,
             current_index=current_index,
+            chunks=item.full_stack.n_chunks,
+            chunk=item.current_chunk,
             complex_part=part.text() if part is not None else "",
             source_files=self._source_data_paths(),
             parent=self,
@@ -169,6 +171,8 @@ class ExportMixin:
             str(destination.parent),
         )
         part_text = f" ({part.text()})" if part is not None else ""
+        if item.full_stack.n_chunks > 1 and not (scope == "stack" and format_name == "TIFF"):
+            part_text += f", chunk {item.current_chunk} alone,"
         self.statusBar().showMessage(
             f"Exported {item.name}{part_text} to {destination.name}"
             + in_folder(destination, offered.parent)

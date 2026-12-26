@@ -245,6 +245,51 @@ class PointTraceWindowTests(MainWindowTestCase):
         self.assertIn((2.0, 3.0, "cursor1"), self.dots())
         self.assertIn((6.0, 3.0, "cursor2"), self.dots())
 
+    def test_xps_dots_on_the_sampled_pixels_of_an_uneven_axis(self) -> None:
+        # Column c lies at x = c + c²/40 and holds the value c, so the
+        # spectrum's value is the column that the dot belongs on. The dots of
+        # Dispersion and Point trace stood at that share of the line's length.
+        array = ImageStack(np.ones((1, 12, 41)) * np.arange(41.0), name="uneven").data_array
+        for turned in (False, True):
+            with self.subTest(x_backwards=turned):
+                place = lambda c: (c + c**2 / 40.0) * (-1.0 if turned else 1.0)
+                stack = ImageStack.from_xarray(array.assign_coords(x=place(np.arange(41.0))), name="uneven")
+                item_id = self.window.add_stack_to_experiment(stack)
+                self.window.display_experiment_item(item_id)
+                self.display = self.window.stack_display_windows[item_id]
+                self.window._set_active_window(item_id)
+                self.draw_line((place(0.0), 2.0), (place(40.0), 10.0))
+                self.window.launch_xps_profile()
+                xps = self.window.xps_profile_windows[item_id]
+                self.display.viewer.show_xps_scale_markers((place(10.0), 6.0), (place(30.0), 6.0))
+                xps.spin_epp.setValue(0.5)
+                self.window.set_xps_scale_from_markers(xps)
+                xps.show()
+                self.app.processEvents()
+
+                def right(column):
+                    # Between two columns, as far between their places.
+                    return float(np.interp(column, np.arange(41.0), place(np.arange(41.0)))), 2.0 + column / 5.0
+
+                marker = self.display.viewer
+                energy_of = lambda column: float(np.interp(column, xps._y, xps._x))
+                xps.btn_trace_dispersion.setChecked(True)
+                np.testing.assert_allclose(marker.xps_trace_marker_position(), right(20.0))
+                xps._trace_line.setPos(energy_of(10.0))
+                np.testing.assert_allclose(marker.xps_trace_marker_position(), right(10.0))
+                # The dot dragged on the image: the energy of its pixel.
+                marker.xps_trace_marker.setPos(*right(30.0))
+                self.assertAlmostEqual(xps._trace_line.value(), energy_of(30.0))
+                np.testing.assert_allclose(marker.xps_trace_marker_position(), right(30.0))
+
+                sample = xps._x.size // 4
+                self.hover(xps, float(xps._x[sample]))
+                xps.btn_measure.setChecked(True)
+                xps._move_crosshair(0, energy_of(30.0), 0.0)
+                dots = {kind: (x, y) for x, y, kind in self.dots()}
+                np.testing.assert_allclose(dots["hover"], right(xps._y[sample]), atol=1e-6)
+                np.testing.assert_allclose(dots["cursor1"], right(30.0), atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

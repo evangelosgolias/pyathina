@@ -14,11 +14,13 @@ use_isolated_settings()
 import numpy as np
 from PyQt6.QtWidgets import QApplication, QDialog
 
+from pyathina import graph_dialogs
 from pyathina.lineprofile import (
     DistanceCalibrationDialog,
     LineCalibrationDialog,
     LineProfileWindow,
 )
+from tests.qt_cleanup import dispose
 
 
 class LineProfileMeasurementTests(unittest.TestCase):
@@ -38,7 +40,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
-        self.window.close()
+        dispose(self.window)
 
     def test_axis_scales_transform_curve_and_measurement(self) -> None:
         self.assertEqual(self.window.btn_save_profile.text(), "Save")
@@ -460,7 +462,7 @@ class LineCalibrationTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
-        self.window.close()
+        dispose(self.window)
 
     def test_calibrate_uses_profile_cursors_and_second_press_resets(self) -> None:
         window = self.window
@@ -630,6 +632,62 @@ class LineCalibrationTests(unittest.TestCase):
             window.btn_scale_line.click()
         self.assertFalse(window.is_calibrated())
         self.assertEqual(window.x_scale(), 1.0)
+
+    def _wave(self, **options):
+        """64 points, a wave of 8 points, 1 point = 0.25 µm by Scale."""
+        graph_dialogs.install()  # as the main window does
+        window, x = self.window, np.arange(64.0)
+        y = 100 + 50 * np.sin(2 * np.pi * x / 8)
+        window.set_profile(x, y, 0.0, "test", ((0.0, 0.0), (63.0, 0.0)), 1, x_label="distance (px)")
+        window.scale_to_line_length(15.75, "µm")
+        for name, on in options.items():
+            getattr(window.plot_widget.getPlotItem().ctrl, name).setChecked(on)
+        x, y = window.curve.getData()
+        return window, np.asarray(x), np.asarray(y)
+
+    def test_plot_options_of_a_scaled_profile_have_their_own_numbers(self) -> None:
+        window, x, y = self._wave(fftCheck=True)
+        peak = x[1 + np.argmax(y[1:])]
+        axes = [window.plot_widget.getAxis(name) for name in ("bottom", "left")]
+        self.assertAlmostEqual(peak * axes[0].scale, 0.5)  # per µm: a wave is 2 µm long
+        self.assertEqual(axes[1].scale, 1.0)
+        window, _x, y = self._wave(fftCheck=False, derivativeCheck=True)
+        self.assertEqual((axes[0].scale, axes[1].scale), (0.25, 4.0))
+        self.assertAlmostEqual(y.max() * axes[1].scale, 50 * np.sin(np.pi / 4) / 0.25)
+        self._wave(derivativeCheck=False, phasemapCheck=True)  # the signal along x
+        self.assertEqual((axes[0].scale, axes[1].scale), (1.0, 4.0))
+        self._wave(phasemapCheck=False)
+        self.assertEqual((axes[0].scale, axes[1].scale), (0.25, 1.0))
+        window.plot_widget.getPlotItem().ctrl.fftCheck.setChecked(True)
+        window.reset_scale()
+        self.assertEqual((axes[0].scale, axes[1].scale), (1.0, 1.0))
+
+    def test_measurements_and_copied_values_with_plot_options_on(self) -> None:
+        window, _x, _y = self._wave()
+        before = window.profile_values_text()
+        self._wave(fftCheck=True)
+        # Copy values copies the profile itself, whatever the graph draws of it.
+        self.assertEqual(window.profile_values_text(), before)
+        window.btn_measure.setChecked(True)
+        window._measure_points_raw = [(0.125, 0.0), (0.25, 2.0)]
+        self.assertEqual(window._displayed_cursor_points(), [(0.5, 0.0), (1.0, 2.0)])
+        self.assertEqual(window._reported_distance(0.125, "x"), 0.5)
+        window.reset_scale()
+        with patch("pyathina.lineprofile.LineCalibrationDialog") as dialog_type:
+            window.btn_set_scale.click()  # the cursors are on frequencies
+            dialog_type.assert_not_called()
+        self.assertIn("no distances", window.measurement_label.text())
+        self._wave(fftCheck=False, derivativeCheck=True)
+        self.assertEqual(window._displayed_cursor_points(), [(0.03125, 0.0), (0.0625, 8.0)])
+        self.assertEqual(window._reported_distance(2.0, "y"), 8.0)
+
+    def test_the_log_axis_of_a_scaled_profile_has_its_ticks(self) -> None:
+        window, _x, _y = self._wave()
+        axis = window.plot_widget.getAxis("bottom")
+        window.plot_widget.getPlotItem().ctrl.logXCheck.setChecked(True)
+        values = [value for _spacing, level in axis.tickValues(0.0, np.log10(63.0), 500) for value in level]
+        shown = sorted(set(np.round(10 ** np.array(values) * 0.25, 9)))
+        np.testing.assert_allclose(shown, [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, *range(1, 11)])
 
 
 if __name__ == "__main__":

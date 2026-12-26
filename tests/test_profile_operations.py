@@ -867,5 +867,44 @@ class ExpressionErrorTests(unittest.TestCase):
         np.testing.assert_allclose(evaluate_profile_expression("w1 * 8**(1/3)", w1), 2.0 * w1)
 
 
+class LoessTests(unittest.TestCase):
+    def test_the_same_curve_in_other_counts(self) -> None:
+        # 20 points and 15 %: the lines go through every point, and what
+        # rounding left of them set good points of the peak aside (4326 and
+        # 6795 both became 5560.5), others with the counts x 1000.
+        x = 705.5 + 0.1 * np.arange(20)
+        rng = np.random.default_rng(3)
+        for _spectrum in range(30):
+            y = np.round(1000.0 + 9000.0 * np.exp(-(((x - 707.0) / 0.35) ** 2)) + rng.normal(0.0, 40.0, x.size))
+            for scale in (1.0, 1000.0, 1e-3):
+                smooth, _details = smooth_profile(x, y * scale, algorithm="loess", span_percent=15.0, robust_iterations=2)
+                np.testing.assert_allclose(smooth, y * scale, rtol=1e-9)
+
+    def test_a_flat_stretch_in_other_counts(self) -> None:
+        # Most points lie on their lines, up to rounding: that set the edge of
+        # a step and a peak aside with counts of 1000 (the step came back
+        # unsmoothed, the peak cut to its neighbours), and not with 0.001.
+        x = 700.0 + 0.1 * np.arange(40)
+        step = np.where(np.arange(40) < 20, 100.0, 700.0)
+        peak = np.full(21, 1000.0)
+        peak[9:12] += [300.0, 900.0, 300.0]
+        for y, span, passes in ((step, 30.0, 2), (peak, 15.0, 1)):
+            curves = [
+                smooth_profile(x[: y.size], y * scale, algorithm="loess", span_percent=span, robust_iterations=passes)[0]
+                / scale
+                for scale in (1.0, 1000.0, 1e-6, 7.3)
+            ]
+            for curve in curves[1:]:
+                np.testing.assert_allclose(curve, curves[0], rtol=1e-9)
+        self.assertGreater(curves[0][10], 1400.0)  # the top of the peak, not 1300
+
+    def test_a_wrong_point_is_still_set_aside(self) -> None:
+        x = np.arange(60.0)
+        y = 1000.0 + 5.0 * x + np.tile([1.0, -1.0], 30)
+        y[30] = 5000.0
+        smooth, _details = smooth_profile(x, y, algorithm="loess", span_percent=15.0, robust_iterations=2)
+        self.assertLess(abs(smooth[30] - 1150.0), 5.0)
+
+
 if __name__ == "__main__":
     unittest.main()
