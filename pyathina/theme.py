@@ -579,6 +579,9 @@ THEMED_STYLES = {
     "disabled_spinbox": disabled_spinbox_style,
     "small_hint": small_hint_style,
     "rule": rule_style,
+    # A value that athina chose, beside those the user set (the Axis dialog).
+    "automatic": lambda: "color: #8a8f98;",
+    "set": lambda: "",
 }
 
 

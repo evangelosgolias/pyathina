@@ -291,7 +291,6 @@ class ProfileStylePanel(QFrame):
 
         self.chk_legend = QCheckBox("Show legend")
         self.chk_legend.setToolTip("Show or hide labels for all plotted profiles")
-        self.chk_legend.setEnabled(False)
         form.addRow("Legend", self.chk_legend)
 
         color_row = QHBoxLayout()
@@ -397,11 +396,10 @@ class ProfileStylePanel(QFrame):
             self._updating = False
         self._target_changed()
 
-    def set_legend_state(self, *, enabled: bool, checked: bool) -> None:
+    def set_legend_state(self, checked: bool) -> None:
         self._updating = True
         try:
-            self.chk_legend.setEnabled(bool(enabled))
-            self.chk_legend.setChecked(bool(enabled) and bool(checked))
+            self.chk_legend.setChecked(bool(checked))
         finally:
             self._updating = False
 

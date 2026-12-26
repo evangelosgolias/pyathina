@@ -41,6 +41,7 @@ from pyathina.analysis import (
 )
 from pyathina.direction_maps import whole_turn_levels, without_place
 from pyathina.experiment import ExperimentItem
+from pyathina.graph_look import look_state
 from pyathina.image_operations import angle_period, period_record, shared_value_attrs
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow, rows_are_values
@@ -213,6 +214,7 @@ class LiveProfilesMixin:
                 "annotation_color": z_window._annotation_color,
                 "curve_style": z_window.profile_curve_style_state("main"),
                 "view_range": range_to_keep(z_window.plot_widget.plotItem),
+                **look_state(z_window.graph_look),
                 "current_value": float(z_window.current_index_line.value()),
                 "current_frame_index": z_window._current_frame_index,
                 "current_raw_value": z_window._current_raw_value,
@@ -245,6 +247,7 @@ class LiveProfilesMixin:
                 "analysis_metadata": line_window._analysis_metadata,
                 "curve_style": line_window.profile_curve_style_state("main"),
                 "view_range": range_to_keep(line_window.plot_widget.plotItem),
+                **look_state(line_window.graph_look),
             }
         slice_window = self.line_slice_window
         if (
@@ -267,6 +270,7 @@ class LiveProfilesMixin:
                 "source_name": slice_window._source_name,
                 "analysis_metadata": slice_window._analysis_metadata,
                 "view_range": slice_window.plot.vb.viewRange(),
+                **look_state(slice_window.graph_look),
                 "current_value": float(
                     slice_window.current_index_line.value()
                 ),
@@ -354,6 +358,7 @@ class LiveProfilesMixin:
             window.set_current_value(float(state.get("current_value", 0.0)))
         restore_title(window, state)
         self._restore_geometry_text(window, state.get("geometry"))
+        window.graph_look.restore(state.get("graph_look"))
         self._restore_plot_range(window.plot_widget, state)
         window.show()
         window.raise_()
@@ -405,6 +410,7 @@ class LiveProfilesMixin:
                 window.set_profile_curve_style_state("main", state["curve_style"])
             restore_title(window, state)
             self._restore_geometry_text(window, state.get("geometry"))
+            window.graph_look.restore(state.get("graph_look"))
             self._restore_plot_range(window.plot_widget, state)
             window.show()
             window.raise_()
@@ -426,6 +432,7 @@ class LiveProfilesMixin:
             window.set_current_value(float(state.get("current_value", 0.0)))
             restore_title(window, state)
             self._restore_geometry_text(window, state.get("geometry"))
+            window.graph_look.restore(state.get("graph_look"))
             self._restore_plot_range(window.plot, state)
             window.show()
             window.raise_()

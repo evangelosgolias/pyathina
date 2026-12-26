@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -270,3 +271,46 @@ def compact_metadata_value(value: Any, significant_digits: int = 10) -> Any:
             for item in value
         )
     return value
+
+
+MOST_DECIMALS = 4  # after the first digit of a number with a power of ten
+_SUPERSCRIPT = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
+
+
+def power_of_ten(exponent: int) -> str:
+    return "10" + str(exponent).translate(_SUPERSCRIPT)
+
+
+def digits_after_the_first(largest: float, step: float) -> int:
+    """How many digits after its first one tell ``largest`` from the next
+    number ``step`` away."""
+    if not (step > 0 and largest > 0):
+        return 0
+    return math.floor(math.log10(largest) + 1e-12) - math.floor(math.log10(step) + 1e-9)
+
+
+def number_texts(values: Sequence[float], step: float) -> list[str]:
+    """The numbers of an axis with ticks every ``step``, each with the digits
+    that tell it from the next one, and a minus sign (not a hyphen)."""
+    places = max(0, math.ceil(-math.log10(step) - 1e-9)) if step > 0 else 0
+    # (A step of 0.25 needs one digit more than its size says.)
+    while places < 15 and step > 0 and abs(step * 10.0**places - round(step * 10.0**places)) > 1e-6 * step * 10.0**places:
+        places += 1
+    # With a power of ten only where that is shorter: 1000001, not
+    # 1.000001×10⁶, and never ×10⁰.
+    largest = max(map(abs, values), default=0.0)
+    powers = largest < 1e-3 if places > 5 else digits_after_the_first(largest, step) <= MOST_DECIMALS
+    texts = []
+    for value in values:
+        if abs(value) < 1e-6 * step or value == 0:
+            texts.append("0")
+        elif powers and (abs(value) >= 0.9999995e6 or places > 5):
+            exponent = math.floor(math.log10(abs(value)) + 1e-12)
+            digits = max(0, places + exponent)
+            mantissa = f"{value / 10.0**exponent:.{digits}f}"
+            mantissa = mantissa.rstrip("0").rstrip(".") if "." in mantissa else mantissa
+            power = power_of_ten(exponent)
+            texts.append(power if mantissa == "1" else f"-{power}" if mantissa == "-1" else f"{mantissa}×{power}")
+        else:
+            texts.append(f"{value:.{places}f}")
+    return [text.replace("-", "−") for text in texts]

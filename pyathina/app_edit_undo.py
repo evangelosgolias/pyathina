@@ -163,6 +163,9 @@ class EditUndoMixin:
         if isinstance(front, (PeakFitWindow, SumRulesWindow, FigureWindow)):
             name = {PeakFitWindow: "Fit Change", SumRulesWindow: "Sum Rules Change"}.get(type(front), "Figure Change")
             return UndoTarget(name, front.can_undo, front.undo, front.can_redo, front.redo)
+        look = getattr(front, "graph_look", None)
+        if look is not None and look.drawing.is_active():
+            return self._drawing_undo_target(look.drawing)
         if isinstance(front, StackDisplayWindow):
             layer = front.viewer.drawing_layer
             if layer.is_active():

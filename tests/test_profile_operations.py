@@ -846,7 +846,7 @@ class ProfileOperationTests(unittest.TestCase):
         window.remove_dropped_profile(0)
         self.assertTrue(window.operations_bar.extra_profiles.isHidden())
         self.assertFalse(window.legend.isVisible())
-        self.assertFalse(window._profile_style_panel.chk_legend.isEnabled())
+        self.assertFalse(window._profile_style_panel.chk_legend.isChecked())
         self.assertFalse(window.btn_curve_menu.isEnabled())
 
 

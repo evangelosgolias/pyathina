@@ -380,7 +380,7 @@ class SavedProfilesOverviewTests(ProfileWindowCase):
         self._console("A_zprof *= 100")
         np.testing.assert_allclose(drawn(), (300.0, 400.0, 500.0, 600.0))
         self.window.rename_experiment_item(first, "peak1")
-        legend = [label.text for _sample, label in overview.curve_legends["z_profile"].items]
+        legend = [label.text for _sample, label in overview.graph_looks["z_profile"].legend.items]
         self.assertEqual(legend, ["w1 · A_zprof_0", "w2 · peak1"])
 
         self._console("A = 7")

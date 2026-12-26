@@ -177,6 +177,16 @@ def guess_angle_unit(values, units: str = "") -> str:
     return "degrees"
 
 
+def one_degree(levels, units: str = "") -> float:
+    """One degree in the unit of a map's values, for its color wheel: on a map
+    in radians every direction had the color of an end. Without a unit from the
+    ``levels``: a wheel needs those of a map in degrees to span many of them."""
+    unit = str(units or "").strip().casefold()
+    if unit in {"mrad", "milliradian", "milliradians"}:
+        return 1000.0 * np.pi / 180.0
+    return np.pi / 180.0 if guess_angle_unit(levels, unit) == "radians" else 1.0
+
+
 def map_values(
     directions, lowest: float, highest: float, period: int = 180, *, axes: bool = True
 ) -> np.ndarray:

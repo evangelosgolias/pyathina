@@ -291,6 +291,7 @@ def energy_per_pixel_from_metadata(
 
 
 class XPSProfileWindow(LineProfileWindow):
+    graph_kind = "xps"
     scale_requested = pyqtSignal()
     stitch_requested = pyqtSignal()
     energy_settings_changed = pyqtSignal()

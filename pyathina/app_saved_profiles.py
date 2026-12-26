@@ -142,8 +142,12 @@ class SavedProfilesMixin:
                 if dropped:
                     self._add_dropped_profiles(window, dropped)
                 self._restore_curve_styles(window, state.get("styles"))
-                if isinstance(state.get("legend"), bool):
-                    window._set_profile_legend_visible(state["legend"])
+                window.graph_look.restore(state.get("graph_look"))
+                if isinstance(state.get("legend"), bool) and window.graph_look.legend_shown is None:
+                    # Shown or not as it was, by the preference of then: nobody
+                    # chose it here, and a figure keeps its own usual.
+                    window._profile_legend_default = state["legend"]
+                    window.graph_look.set_legend(None)
                 self._restore_plot_range(window.plot_widget, state)
         overviews = layout.get("profile_overviews", {})
         if isinstance(overviews, dict):
@@ -159,6 +163,9 @@ class SavedProfilesMixin:
                 self._restore_geometry_text(window, state.get("geometry"))
                 window.spin_layer.setValue(int(state.get("layer", 0)))
                 window.tabs.setCurrentIndex(int(state.get("tab", 0)))
+                looks = state.get("graph_looks")
+                # (Without one: as athina draws it, not with the default of new graphs.)
+                window.restore_looks({**dict.fromkeys(window.graph_looks), **(looks if isinstance(looks, dict) else {})})
 
     def _close_saved_profile_windows(self) -> None:
         for _profile_id, window in list(self._all_saved_profile_entries()):
@@ -390,6 +397,7 @@ class SavedProfilesMixin:
             parent=self,
             source_stack=self._values_stack(source_item),
             list_names=lambda items: self.experiment.list_names(items),
+            graph_made=self._offer_drawing_tools,
         )
         window.closed.connect(
             lambda closed_id: self.saved_profile_overview_windows.pop(
@@ -405,7 +413,8 @@ class SavedProfilesMixin:
         window.operation_target_changed.connect(
             lambda target=window: self._refresh_1d_operations_target(target)
         )
-        for changed in (window.spin_layer.valueChanged, window.tabs.currentChanged):
+        window.operation_target_changed.connect(self._retarget_drawing_palette)
+        for changed in (window.spin_layer.valueChanged, window.tabs.currentChanged, window.look_changed):
             changed.connect(self._window_view_changed)  # both are saved
         self.saved_profile_overview_windows[source_id] = window
         place_beside(window, self._placement_anchor())

@@ -173,6 +173,7 @@ class ZProfileScaleDialog(QDialog):
 
 
 class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
+    graph_kind = "z"
     hidden = pyqtSignal()
     save_requested = pyqtSignal()
     comparison_requested = pyqtSignal()
@@ -409,6 +410,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.comparison_view.hide()
         self.plot_widget.getAxis("right").setLabel("Comparison")
         self.plot_widget.hideAxis("right")
+        self._make_graph_look()
         self.plot_widget.getViewBox().sigResized.connect(
             self._update_comparison_view
         )
@@ -470,7 +472,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.btn_measure.setChecked(False)
         self.operations_bar.cancel_region_operation()
         self.clear_dropped_profiles()
-        self._set_profile_legend_visible(False)
+        self.graph_look.set_legend(None)
         self._raw_x = np.array([], dtype=np.float64)
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
@@ -692,6 +694,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         elif end is None:
             end = float(start) + float(step) * interval_count
         self._z_scale_calculated = str(calculated or "end")
+        self._forget_x_look()
         self._z_display_scale = {
             "start": float(start),
             "step": float(step),
@@ -701,8 +704,12 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._apply_z_display_scale(autoscale=autoscale)
 
     def clear_z_display_scale(self, *, autoscale: bool = True) -> None:
+        self._forget_x_look()
         self._z_display_scale = None
         self._apply_z_display_scale(autoscale=autoscale)
+
+    def _forget_x_look(self) -> None:
+        self.graph_look.forget(self.graph_look.axes["bottom"])
 
     def _show_z_scale_dialog(self) -> None:
         values = self._current_z_scale_values()
@@ -982,6 +989,7 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.comparison_view.enableAutoRange(x=False, y=False)
         self._fix_zero_width_ranges()
+        self.graph_look.put_ranges()
 
     def _fix_zero_width_ranges(self) -> None:
         """The x-axis runs exactly from the first to the last value of the
@@ -1045,9 +1053,10 @@ class ZProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             self.plot_widget.hideAxis("right")
 
     def _update_comparison_view(self) -> None:
-        self.comparison_view.setGeometry(
-            self.plot_widget.getViewBox().sceneBoundingRect()
-        )
+        # (sceneBoundingRect() is half a pixel larger: the curve stood two
+        # pixels beside its place on an axis turned round.)
+        view = self.plot_widget.getViewBox()
+        self.comparison_view.setGeometry(view.mapRectToScene(view.rect()))
         self.comparison_view.linkedViewChanged(
             self.plot_widget.getViewBox(),
             self.comparison_view.XAxis,
@@ -1103,6 +1112,7 @@ class TProfileWindow(ZProfileWindow):
     profile was dropped on the graph.
     """
 
+    graph_kind = "t"
     _TITLES = {None: "t profile"}
 
     def __init__(self, parent=None) -> None:
@@ -1119,8 +1129,8 @@ class TProfileWindow(ZProfileWindow):
         )
         self._update_z_scale_note()
 
-    def _update_legend_controls(self, has_entries: bool | None = None) -> None:
-        super()._update_legend_controls(has_entries)
+    def _update_legend_controls(self) -> None:
+        super()._update_legend_controls()
         self.btn_curve_menu.setVisible(bool(self._dropped_profiles))
 
     def _scale_note_text(self) -> str:

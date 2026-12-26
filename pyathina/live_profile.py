@@ -47,6 +47,11 @@ class LiveProfileHideMixin(OwnTitle):
             return
         # Closed: the next profile shown here is another one.
         self.set_own_title("")
+        look = self.graph_look
+        shown = look.legend_shown
+        look.begin()
+        if look.legend is not None and self._has_profile_legend_entries():
+            look.set_legend(shown)  # the other curves stay, and so does what was chosen for their legend
         panel = getattr(self, "_profile_style_panel", None)
         if panel is not None:  # (a pop-up of its own window, ⌘W left it)
             panel.hide()

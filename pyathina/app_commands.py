@@ -1103,7 +1103,7 @@ class CommandsMixin:
             texts["check_updates"] = ("athina", *texts["check_updates"][1:])
         front = self._front_window()
         graph = front is not None and front is self._one_d_operations_target
-        for_graphs = {"peak_fit", "tip:calibrate", "tip:compare"}
+        for_graphs = {"peak_fit", "tip:calibrate", "tip:compare", "tip:axis"}
         shortcuts = self._effective_command_shortcuts()
         found = []
         for command in self._commands.values():

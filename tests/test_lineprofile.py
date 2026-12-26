@@ -205,7 +205,7 @@ class LineProfileMeasurementTests(unittest.TestCase):
         self.window.clear_comparison_profile()
         self.assertFalse(right_axis.isVisible())
         self.assertFalse(self.window.legend.isVisible())
-        self.assertFalse(self.window._profile_style_panel.chk_legend.isEnabled())
+        self.assertFalse(self.window._profile_style_panel.chk_legend.isChecked())
 
     def test_measure_average_uses_consecutive_scaled_x_distances(self) -> None:
         self.window._add_measurement_point(0.0, 0.0)

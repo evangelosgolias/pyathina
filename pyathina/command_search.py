@@ -137,7 +137,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "apply_display_settings": ("paste contrast", "paste colormap", "same look", "same contrast"),
     "square_image": ("aspect ratio", "square pixels"),
     "info_cursor": ("pixel value", "coordinates", "readout", "value under the mouse"),
-    "drawing_tools": ("scale bar", "annotate", "annotation", "text on image", "arrow", "label", "color wheel", "rectangle", "draw"),
+    "drawing_tools": ("scale bar", "annotate", "annotation", "text on image", "text on graph", "annotate graph", "arrow", "label", "color wheel", "rectangle", "draw"),
     "linked_view": ("synchronize windows", "compare images", "side by side", "same zoom"),
     "overlay": (
         "transparency", "opacity", "transparent", "alpha", "compare images", "compare two images", "blink",
@@ -415,6 +415,12 @@ TIPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
         "tip:compare", "Compare spectra: drag saved profiles from the Data Browser onto a graph", "basics/z_profile.html",
         ("overlay spectra", "add curve", "append curve", "append to graph", "AppendToGraph", "several spectra in one graph"),
+    ),
+    (
+        "tip:axis", "Axis or legend of a graph: right-click it, or double-click its numbers, its title or a name in the legend", "how_to_axes_legend.html#graph-look",
+        ("axis title", "axis label", "axis range", "ticks", "tick marks", "minor ticks", "decimals", "legend", "graph frame", "Modify Axis",
+         "ModifyGraph", "SetAxis", "rename curve", "text size", "font size", "grid lines", "subscript", "superscript", "Greek letters", "special characters",
+         "show legend"),
     ),
     (
         "tip:calibrate", "Calibrate energies: Process ▾ > Calibrate energy… in the window of a spectrum", "how_to_peak_fitting.html",

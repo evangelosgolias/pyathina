@@ -224,6 +224,16 @@ def general_entries() -> list[CheatsheetEntry]:
             ),
             CheatsheetEntry(
                 MOUSE_CATEGORY,
+                "Double-click a curve of a profile",
+                "Profile Style: color, line and symbols",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
+                "Double-click an axis of a graph",
+                "Title, range, ticks, decimals, text size and frame",
+            ),
+            CheatsheetEntry(
+                MOUSE_CATEGORY,
                 f"{shift}Drag",
                 "Draw a rectangular ROI on an image",
             ),

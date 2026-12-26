@@ -534,6 +534,10 @@ class OperationsWindowsMixin:
         window._zoom_is_watched = True
         plot = window.plot if isinstance(window, LineSliceWindow) else window.plot_widget.plotItem
         plot.vb.sigRangeChanged.connect(self._window_view_changed)
+        window.graph_look.changed.connect(self._window_view_changed)
+        self._offer_drawing_tools(window.graph_look)
+        # Not in the Width box, where a Mac began: ⌘T and the letters are typed there.
+        plot.getViewWidget().setFocus()
 
     def _show_processing_panel_sidecar(
         self,

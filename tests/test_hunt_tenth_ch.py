@@ -49,6 +49,7 @@ from pyathina.journals import JOURNALS
 from pyathina.macros import Argument, Macro, Outcome
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
+from pyathina.profileviewer import SavedProfileWindow
 from pyathina.ui_features import UserCommand
 from pyathina.waves_dialogs import RedimensionDialog
 from tests.main_window_case import MainWindowTestCase
@@ -289,7 +290,12 @@ class DefaultButtonTests(MainWindowTestCase):
         waves = (window._waves_context(),)
         profile = xr.DataArray(np.ones(9), dims=("energy",))
         shown = window.display_experiment_item(ids[0])
+        graph = SavedProfileWindow(
+            "p", "p", [0.0, 1.0], [0.0, 1.0], x_label="x", y_label="y", profile_type="z profile", source_name="s"
+        )
+        self.addCleanup(dispose, graph)
         return {
+            "AxisDialog": ((graph.graph_look,), {}),
             "ImageCalculationDialog": (tuple(items), {}),
             "ArrowMapDialog": (("s", [("a", "s")], [("a", "s")], ArrowMapSettings(angle_item_id="a")), {}),
             "CalibrateDialog": (("C1s", [("C 1s", 285.2, 0.01)]), {"dataset_name": "C1s"}),

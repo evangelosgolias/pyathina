@@ -9,8 +9,8 @@ from PyQt6.QtWidgets import QApplication, QMenu
 from pyathina.energy_calibration import unlike_energies
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
+from pyathina.graph_look import GraphLook
 from pyathina.info_cursor import InfoCursor, default_traces, insert_bar_after, log_axes
-from pyathina.plain_text import html_text
 from pyathina.plot_defaults import plot_defaults
 from pyathina.profile_operations import on_same_points, profile_curve_color
 from pyathina.profile_style import (
@@ -40,6 +40,8 @@ PROCESS_ACTIONS = (
 class ProfileGraphMixin(OwnTitle):
     """Shared appended-curve controls for 1D profile graph windows."""
 
+    graph_kind = "saved"  # graphs of one kind share a default look
+
     def _init_profile_graph_state(self) -> None:
         self._dropped_profiles: list[dict] = []
         self._profile_curve_styles: dict[str, ProfileCurveStyle] = {}
@@ -47,7 +49,41 @@ class ProfileGraphMixin(OwnTitle):
         # Preferences > Plots: the legend shows once there is a second
         # curve; this graph keeps the default it was made with.
         self._profile_legend_default = plot_defaults().legend
-        self._profile_legend_visible = self._profile_legend_default
+        self._had_profile_legend_entries = False
+        self._legend_of_one: bool | None = None
+
+    def _make_graph_look(self) -> None:
+        """How the axes and the legend are drawn (:mod:`pyathina.graph_look`)."""
+        self.graph_look = GraphLook(
+            self, self.plot_widget.getPlotItem(), self.graph_kind, self.autoscale,
+            legend=self.legend, curve_clicked=self._curve_double_clicked,
+            legend_usual=lambda: self._profile_legend_default and self._has_profile_legend_entries(),
+        )
+        self.graph_look.changed.connect(self._sync_profile_style_panel_legend)
+        beside = getattr(self, "comparison_view", None)
+        if beside is not None:  # Compare's curve is linked along x, not turned round with the axis
+            view = self.plot_widget.getViewBox()
+
+            def turn(*_args) -> None:
+                if beside.xInverted() != view.xInverted():
+                    beside.invertX(view.xInverted())
+                    self._update_comparison_view()
+
+            view.sigXRangeChanged.connect(turn)
+
+    def _curve_double_clicked(self, scene_pos) -> bool:
+        """Profile Style for the curve there, if there is one."""
+        if self.btn_measure_avg.isChecked():
+            return False  # clicks set the lines of Spacing
+        for target in reversed(self._profile_graph_style_targets()):
+            curve = self._profile_graph_curve_for_target(target["id"])
+            line, points = curve.curve, curve.scatter
+            if line.isVisible() and line.mouseShape().contains(line.mapFromScene(scene_pos)) or (
+                points.isVisible() and len(points.pointsAt(points.mapFromScene(scene_pos)))
+            ):
+                self._show_profile_style_panel(target["id"])
+                return True
+        return False
 
     def _create_profile_graph_controls(self) -> None:
         self.btn_curve_menu = ToolButton(
@@ -141,7 +177,7 @@ class ProfileGraphMixin(OwnTitle):
 
     def _connect_profile_graph_controls(self) -> None:
         self.curve_menu.aboutToShow.connect(self._rebuild_profile_curve_menu)
-        self.btn_style.clicked.connect(self._show_profile_style_panel)
+        self.btn_style.clicked.connect(lambda _checked=False: self._show_profile_style_panel())
         # The numbers as text, to paste into Igor or a spreadsheet: in the
         # graph's right-click menu and by ⇧⌘C (Copy and ⌘C copy the picture).
         keys = QKeySequence(self.COPY_VALUES_SHORTCUT)
@@ -153,6 +189,8 @@ class ProfileGraphMixin(OwnTitle):
         menu.insertAction(menu.actions()[0] if menu.actions() else None, action)
         for box in (plot.ctrl.fftCheck, plot.ctrl.derivativeCheck, plot.ctrl.phasemapCheck):
             box.toggled.connect(self._plot_option_toggled)
+        self.graph_look.begin()
+        self._refresh_profile_legend()
         self._copy_values_shortcut = QShortcut(keys, self)
         self._copy_values_shortcut.activated.connect(self.copy_profile_values)
         native = keys.toString(QKeySequence.SequenceFormat.NativeText)
@@ -387,7 +425,7 @@ class ProfileGraphMixin(OwnTitle):
             )
         return targets
 
-    def _show_profile_style_panel(self) -> None:
+    def _show_profile_style_panel(self, current_id: str = "") -> None:
         if self._profile_style_panel is None:
             self._profile_style_panel = ProfileStylePanel(self)
             self._profile_style_panel.style_changed.connect(
@@ -396,14 +434,11 @@ class ProfileGraphMixin(OwnTitle):
             self._profile_style_panel.legend_toggled.connect(
                 self._set_profile_legend_visible
             )
-        current_id = "main"
-        if self._profile_style_panel.isVisible():
-            current_id = str(
-                self._profile_style_panel.cmb_target.currentData() or "main"
-            )
+        if not current_id and self._profile_style_panel.isVisible():
+            current_id = str(self._profile_style_panel.cmb_target.currentData() or "")
         self._profile_style_panel.set_targets(
             self._profile_graph_style_targets(),
-            current_id=current_id,
+            current_id=current_id or "main",
         )
         self._sync_profile_style_panel_legend()
         position = self.btn_style.mapToGlobal(
@@ -614,7 +649,14 @@ class ProfileGraphMixin(OwnTitle):
     def remove_dropped_profile(self, index: int, *, legend: bool = True) -> None:
         if not 0 <= int(index) < len(self._dropped_profiles):
             return
+        keys = self._added_curve_keys()[int(index) + 1:]
         entry = self._dropped_profiles.pop(int(index))
+        names = self.graph_look.names
+        for key, now in zip(keys, self._added_curve_keys()[int(index):]):
+            if now != key:  # the same dataset once more: its typed name stays with it
+                names.pop(now, None)
+                if key in names:
+                    names[now] = names.pop(key)
         self.plot_widget.removeItem(entry["curve"])
         if legend:  # as in add_dropped_profile
             self.refresh_added_curves()
@@ -652,65 +694,55 @@ class ProfileGraphMixin(OwnTitle):
     def _profile_graph_main_legend_label(self) -> str:
         return str(getattr(self, "_profile_name", "") or "main line")
 
+    def _added_curve_keys(self, *before: str) -> list[str]:
+        """Of the names typed in the legend for the added curves. One dataset
+        can be here twice, with a name typed for each. ``before``: datasets
+        that are counted already."""
+        keys, seen = [], dict.fromkeys(before, 1)
+        for entry in self._dropped_profiles:
+            key = str(entry["item_id"])
+            count = seen[key] = seen.get(key, 0) + 1
+            keys.append(f"{key}:{count}" if count > 1 else key)
+        return keys
+
     def _refresh_profile_legend(self) -> None:
         self._info_cursor_traces_changed()
-        self.legend.clear()
-        has_entries = self._has_profile_legend_entries()
-        if not has_entries:
-            self._update_legend_controls(False)
-            return
-        self.legend.addItem(
-            self.curve,
-            html_text(f"w1 · {self._profile_graph_main_legend_label()}"),
-        )
-        next_index = 2
+        rows = [(self.curve, "main", f"w1 · {self._profile_graph_main_legend_label()}")]
         comparison = self._profile_graph_comparison_entry()
         if comparison is not None and comparison.get("curve") is not None:
-            self.legend.addItem(
-                comparison["curve"],
-                html_text(f"w{next_index} · {comparison['name']}"),
-            )
-            next_index += 1
-        for entry in self._dropped_profiles:
+            rows.append((comparison["curve"], f"comparison:{comparison['name']}", f"w2 · {comparison['name']}"))
+        first = len(rows) + 1
+        for number, (key, entry) in enumerate(zip(self._added_curve_keys(), self._dropped_profiles), start=first):
             if entry.get("visible", True):
-                self.legend.addItem(
-                    entry["curve"],
-                    html_text(f"w{next_index} · {entry['name']}"),
-                )
-            next_index += 1
-        self._update_legend_controls(True)
+                rows.append((entry["curve"], key, f"w{number} · {entry['name']}"))
+        several = self._has_profile_legend_entries()
+        if several and not self._had_profile_legend_entries:
+            self._legend_of_one = self.graph_look.legend_shown
+        elif self._had_profile_legend_entries and not several:
+            self.graph_look.legend_shown = self._legend_of_one  # not what was chosen for the curves that are gone
+        self._had_profile_legend_entries = several
+        self.graph_look.show_legend(rows)
+        self._update_legend_controls()
 
     def _has_profile_legend_entries(self) -> bool:
         return self._profile_graph_comparison_entry() is not None or bool(
             self._dropped_profiles
         )
 
-    def _update_legend_controls(self, has_entries: bool | None = None) -> None:
-        if has_entries is None:
-            has_entries = self._has_profile_legend_entries()
-        has_entries = bool(has_entries)
-        has_dropped = bool(self._dropped_profiles)
-        if not has_entries:
-            self._profile_legend_visible = self._profile_legend_default
-        self.btn_curve_menu.setEnabled(has_dropped)
-        self.legend.setVisible(has_entries and self._profile_legend_visible)
+    def _update_legend_controls(self) -> None:
+        self.btn_curve_menu.setEnabled(bool(self._dropped_profiles))
         self._sync_profile_style_panel_legend()
 
+    @property
+    def _profile_legend_visible(self) -> bool:
+        return self.graph_look.has_legend()
+
     def _set_profile_legend_visible(self, visible: bool) -> None:
-        self._profile_legend_visible = (
-            bool(visible) and self._has_profile_legend_entries()
-        )
-        self._refresh_profile_legend()
+        self.graph_look.set_legend(bool(visible))
 
     def _sync_profile_style_panel_legend(self) -> None:
-        panel = self._profile_style_panel
-        if panel is None:
-            return
-        has_entries = self._has_profile_legend_entries()
-        panel.set_legend_state(
-            enabled=has_entries,
-            checked=has_entries and self._profile_legend_visible,
-        )
+        if self._profile_style_panel is not None:
+            self._profile_style_panel.set_legend_state(self._profile_legend_visible)
 
     def _set_dropped_profile_color(self, index: int, color: str) -> None:
         if not 0 <= int(index) < len(self._dropped_profiles):

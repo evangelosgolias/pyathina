@@ -121,6 +121,7 @@ from pyathina.experiment_versions import FileVersion
 from pyathina.fft_filter import FFTFilterWindow
 from pyathina.file_checks import is_folder
 from pyathina.image_rotation import ImageRotationWindow
+from pyathina.info_cursor import log_axes
 from pyathina.pca_background import PCABackgroundWindow
 from pyathina.figure_clipboard import install_figure_copy_shortcut
 from pyathina.qt_exit import install_application_event_filter
@@ -1376,6 +1377,7 @@ class MainWindow(
                 self._select_image_in_front()
             if isinstance(watched, OwnTitle):  # for Window Title…
                 self._last_titled_window = weakref.ref(watched)
+                self._note_drawing_window(watched)
             if watched not in {self, self.spaces_panel}:
                 key = self._space_key_for_window(watched)
                 if key is not None and key not in SPACE_UTILITY_WINDOW_KEYS:
@@ -1393,11 +1395,14 @@ class MainWindow(
             self._mark_window_layout_dirty(watched)
         elif kind == QEvent.Type.Hide:
             self._mark_window_layout_dirty(watched)
+            if not event.spontaneous():
+                self._forget_drawing_window(watched)
             # Any window: one that closed has left the lists already.
             if watched.isWidgetType() and watched.isWindow():
                 self._schedule_spaces_orphan_update()
         elif kind == QEvent.Type.WindowTitleChange and watched is self._spaces_last_window:
             self.spaces_panel.set_top_window(watched.windowTitle())
+            self._retarget_drawing_palette()  # it says the title
         elif kind in {
             QEvent.Type.Move,
             QEvent.Type.Resize,
@@ -1659,6 +1664,7 @@ class MainWindow(
             window.viewer.plot.vb.sigRangeChanged,
             window.viewer.hist.sigLevelsChanged,
             window.viewer.hist.gradient.sigGradientChanged,
+            window.viewer.look.changed,
             window.chk_lock_levels.toggled,
             window.chk_tight_area.toggled,
         ):
@@ -2242,12 +2248,17 @@ class MainWindow(
             (left, right), (bottom, top) = box.viewRange()
             x_auto, y_auto = (bool(flag) for flag in box.autoRangeEnabled())
             # A window's auto range is off from its start (and after
-            # Autoscale): a view that showed the whole curve was not zoomed.
-            old_x, old_y = np.asarray(viewer._x), np.asarray(viewer._y)
-            seen = np.isfinite(old_x) & np.isfinite(old_y)
-            whole = not seen.any() or (
-                left <= float(old_x[seen].min()) and right >= float(old_x[seen].max())
-                and bottom <= float(old_y[seen].min()) and top >= float(old_y[seen].max())
+            # Autoscale): a view that showed the whole curve, or what the
+            # typed ends of the axes leave of it, was not zoomed.
+            with np.errstate(divide="ignore", invalid="ignore"):
+                old = [
+                    np.log10(values) if log else values
+                    for values, log in zip((viewer._x, viewer._y), log_axes(viewer.plot_widget.getPlotItem()))
+                ]
+            seen = np.isfinite(old[0]) & np.isfinite(old[1])
+            whole = not seen.any() or all(
+                viewer.graph_look.shows_whole(number, ends, (float(values[seen].min()), float(values[seen].max())))
+                for number, (ends, values) in enumerate(zip(box.viewRange(), old))
             )
             viewer.set_profile(x, profile.values, x_label=x_label, x_unit=x_unit)
             viewer.set_profile_name(item.name)

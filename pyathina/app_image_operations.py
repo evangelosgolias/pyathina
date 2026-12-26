@@ -523,6 +523,7 @@ class ImageOperationsMixin:
             return
         # The drawing stays as it is: no backup is made here that would keep
         # it, and the same rotation again puts it back on its features.
+        self._forget_axis_looks(item.item_id)
         self._replace_active_processed_stack(item, display, result)
         counted = (
             f"; {z_label} turns back, so {'xy'[permutation.index('Z')]} counts the layers{self._backup_note(item)}"

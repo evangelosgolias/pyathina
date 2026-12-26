@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
 from pyathina.energy_calibration import energy_axis_kind, unlike_energies, without_accents
 from pyathina.formatting import axis_unit, in_units, one_unit_missing, same_unit, typed_list, unlike_units_text
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
+from pyathina.graph_axis import LookAxis
 from pyathina.info_cursor import from_view, log_axes, to_view
 from pyathina.plot_options import NOT_OWN_X, shows_own_x
 from pyathina.models import ev_in
@@ -103,7 +104,7 @@ def profile_curve_color_name(color: str) -> str:
     return PROFILE_CURVE_COLOR_NAMES.get(str(color).lower(), str(color))
 
 
-class _ProfileAxisItem(pg.AxisItem):
+class _ProfileAxisItem(LookAxis):
     def getSIPrefixEnableRanges(self):
         # setLabel() resets these ranges in recent pyqtgraph releases.
         # Profile axes should always retain the dataset's displayed units.

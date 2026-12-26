@@ -26,6 +26,8 @@ from pyathina.analysis import (
 )
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.models import ImageStack
 from pyathina.plain_text import html_text
 from pyathina.plot_defaults import show_grid
@@ -48,6 +50,7 @@ from pyathina.window_titles import OwnTitle
 class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
     closed = pyqtSignal(str)
     operation_target_changed = pyqtSignal()
+    look_changed = pyqtSignal()
 
     def __init__(
         self,
@@ -57,10 +60,12 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         *,
         source_stack: ImageStack | None = None,
         list_names: Callable[[list], list[str]] | None = None,
+        graph_made: Callable[[GraphLook], None] = lambda look: None,
     ) -> None:
         """``source_stack`` is what to show of a complex source (the part its
         window shows); without it the source's own values. ``list_names``
-        names datasets in a list, their own names else."""
+        names datasets in a list, their own names else; ``graph_made`` is told
+        of each graph."""
         super().__init__(parent, Qt.WindowType.Window)
         if source.stack is None:
             raise ValueError("Saved profile overview requires an image source.")
@@ -68,6 +73,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         self.source_stack = source.stack if source_stack is None else source_stack
         self.analyses = list(analyses)
         self._list_names = list_names or (lambda items: [item.name for item in items])
+        self._graph_made = graph_made
         self._names: dict[str, str] = {}  # what the lists show, by dataset id
         self.setWindowTitle(f"Saved profiles - {source.name}")
         self.resize(1450, 780)
@@ -107,12 +113,18 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             ),
             enabled=lambda: self.source_stack.n_images > 1,
         )
+        # ⌘A, ⌘Z and ⇧⌘Z come to the image; they are the drawing's while its
+        # tools are open for the graph shown.
+        self.image_viewer.marquee.shortcut_handler = lambda command, run: (
+            self.graph_look is not None and self.graph_look.drawing_shortcut(command, run)
+        )
         content.addWidget(self.image_viewer, stretch=1)
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)  # its titles widen no window
         content.addWidget(self.tabs, stretch=1)
         outer.addLayout(content, stretch=1)
         self.setCentralWidget(central)
+        self.image_viewer.setFocus()  # not in the Layer box: ⌘T is typed there
 
         self._drawn_marks: set[str] = set()
         self._build_tabs()
@@ -130,7 +142,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         self.curve_items: dict[str, dict[str, pg.PlotDataItem]] = {}
         self.curve_sources: dict[str, list[ExperimentItem]] = {}
         self.operation_selectors: dict[str, QComboBox] = {}
-        self.curve_legends: dict[str, pg.LegendItem] = {}
+        self.graph_looks: dict[str, GraphLook] = {}
         self.curve_pages: dict[str, QWidget] = {}
         self.plane_items: list[ExperimentItem] = []
         self._names = self._listed_names()
@@ -168,20 +180,29 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             if self.plane_items and self.btn_plane_hist.isChecked() else None
         )
         self.analyses = list(analyses)
+        looks = {}
+        for key, look in self.graph_looks.items():
+            looks[key] = looks[self._shown_in(key)] = look.state()
+            look.close_dialog()
         with signals_blocked(self.tabs):
             while self.tabs.count():
                 page = self.tabs.widget(0)
                 self.tabs.removeTab(0)
                 page.deleteLater()
             self._build_tabs()
+            # A graph's key changes when its type gets a second; what it shows
+            # changes when its profile is scaled.
+            for key, look in self.graph_looks.items():
+                state = looks.get(self._shown_in(key), looks.get(key))
+                if state is not None:
+                    look.restore(state)
             shown = self.curve_pages.get(graph)
             for key, selector in self.operation_selectors.items():
                 for old_key, item_id in w1.items():
                     index = selector.findData(item_id)
                     if index >= 0:
                         selector.setCurrentIndex(index)
-                        # A graph's key changes when its type gets a second.
-                        if old_key == graph and shown is None:
+                        if old_key == graph and shown is None:  # under another key
                             shown = self.curve_pages[key]
             if self.plane_items:
                 self.cmb_plane.setCurrentIndex(max(0, self.cmb_plane.findData(plane)))
@@ -197,6 +218,21 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
                 self.tabs.setCurrentWidget(shown)
         self._draw_marks()
         self.operation_target_changed.emit()
+
+    def _shown_in(self, key: str) -> tuple[str, ...]:
+        """What a graph shows: its analysis type and the labels of its axes."""
+        look = self.graph_looks[key]
+        return self.curve_types[key], *map(look.usual, look.axes)
+
+    def look_state(self) -> dict:
+        """How its graphs are drawn, by graph, for an experiment."""
+        states = {key: state for key, look in self.graph_looks.items() if (state := look.state())}
+        return {"graph_looks": states} if states else {}
+
+    def restore_looks(self, states) -> None:
+        for key, state in states.items() if isinstance(states, dict) else ():
+            if key in self.graph_looks:
+                self.graph_looks[key].restore(state)
 
     def _build_curve_tabs(self) -> None:
         groups = (
@@ -236,7 +272,9 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             source_row.addStretch()
             panel_layout.addLayout(source_row)
 
-            plot = pg.PlotWidget()
+            plot = pg.PlotWidget(axisItems=look_axes())
+            for side in ("left", "bottom"):  # 0.5, not 500 (x0.001), as in the other profile windows
+                plot.getAxis(side).enableAutoSIPrefix(False)
             apply_plot_theme(plot)
             add_corner_copy_button(plot)
             show_grid(plot)
@@ -260,6 +298,10 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             plot.setLabel("bottom", labels[0])
             plot.setLabel("left", labels[1])
             plot.autoRange()
+            look = GraphLook(self, plot.getPlotItem(), "saved", legend=legend)
+            look.begin()
+            look.changed.connect(self.look_changed)
+            self._graph_made(look)
             selector.currentIndexChanged.connect(
                 lambda _index, key=key: self._refresh_curve_legend(key)
             )
@@ -271,7 +313,7 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             self.curve_items[key] = curves
             self.curve_sources[key] = items
             self.operation_selectors[key] = selector
-            self.curve_legends[key] = legend
+            self.graph_looks[key] = look
             self.curve_pages[key] = panel
             self._refresh_curve_legend(key)
             self.tabs.addTab(panel, title)
@@ -279,6 +321,11 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
     @property
     def plot_widget(self):
         return self.curve_plots.get(self.current_graph())
+
+    @property
+    def graph_look(self) -> GraphLook | None:
+        """That of the graph shown."""
+        return self.graph_looks.get(self.current_graph())
 
     def current_graph(self) -> str | None:
         """The key of the graph shown (see curve_types)."""
@@ -333,18 +380,14 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
         )
 
     def _refresh_curve_legend(self, graph: str) -> None:
-        legend = self.curve_legends.get(graph)
+        look = self.graph_looks.get(graph)
         curves = self.curve_items.get(graph, {})
-        if legend is None:
+        if look is None:
             return
-        legend.clear()
-        for index, item in enumerate(
-            self._ordered_operation_items(graph),
-            start=1,
-        ):
-            legend.addItem(
-                curves[item.item_id], html_text(f"w{index} · {self._names[item.item_id]}")
-            )
+        look.show_legend([
+            (curves[item.item_id], item.item_id, f"w{index} · {self._names[item.item_id]}")
+            for index, item in enumerate(self._ordered_operation_items(graph), start=1)
+        ])
 
     def operation_result_payload(
         self,

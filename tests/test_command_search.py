@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -56,6 +57,8 @@ QUERIES = {
     "crop to ROI": P + "btn_partition_stack", "image histogram": "range_panel", "FOV": "scaling", "μm per pixel": "scaling",
     "image profile": "line_profile", "make backup": "tip:backup", "zoom in": "tip:zoom", "zoom": "tip:zoom", "auto scale": "tip:autoscale",
     "change colormap": "tip:colormap", "grey scale": P + "btn_rgb_to_grayscale", "µm per pixel": "scaling", "pixel size": P + "waves_buttons.scaling",
+    "tick marks": "tip:axis", "axis title": "tip:axis", "legend": "tip:axis",
+    "superscript": "tip:axis", "greek letters": "tip:axis", "font size": "tip:axis",
     "calibration": "tip:calibrate", "save": "action_save_experiment", "save as": "action_save_experiment_as", "open": "action_open_experiment",
     "import": "action_show_import", "load stack": "action_show_import", "history": "metadata", "ROI": P + "btn_draw_rectangle",
     "manual": "manual", "help": "manual", "sort by date": "tip:sort",
@@ -70,6 +73,13 @@ AT_A_GRAPH = {
 
 
 class WordsTests(unittest.TestCase):
+    def test_the_manual_has_the_places_that_tips_open(self) -> None:
+        docs = Path(__file__).resolve().parents[1] / "docs"
+        for tip, _text, address, _words in command_search.TIPS:
+            page, _, label = address.partition("#")
+            text = (docs / page.replace(".html", ".rst")).read_text(encoding="utf-8")
+            self.assertIn(f".. _{label}:" if label else "", text, tip)
+
     ENTRIES = [
         Entry(("Average active stack", "Average Stack"), "Image", ("mean image",)),
         Entry(("Normalise: By Image",), "Image > Normalise", ("flat field", "detector gain")),

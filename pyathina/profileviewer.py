@@ -201,6 +201,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.plot_widget.getViewBox().sigRangeChanged.connect(
             self._sync_measurement_edge_handles
         )
+        self._make_graph_look()
         self._show_whole_curves()
 
         layout.addWidget(self.info_label)

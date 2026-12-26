@@ -261,6 +261,7 @@ class DistanceCalibrationDialog(QDialog):
 
 
 class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
+    graph_kind = "line"
     hidden = pyqtSignal()
     profile_width_changed = pyqtSignal(int)
     save_requested = pyqtSignal()
@@ -480,6 +481,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.comparison_view.hide()
         self.plot_widget.getAxis("right").setLabel("Comparison")
         self.plot_widget.hideAxis("right")
+        self._make_graph_look()
         self.plot_widget.getViewBox().sigResized.connect(
             self._update_comparison_view
         )
@@ -561,7 +563,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def clear_profile(self) -> None:
         self.operations_bar.cancel_region_operation()
         self.clear_dropped_profiles()
-        self._set_profile_legend_visible(False)
+        self.graph_look.set_legend(None)
         self._x = np.array([], dtype=np.float64)
         self._y = np.array([], dtype=np.float64)
         self._stack_name = ""
@@ -679,6 +681,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self.comparison_view.autoRange()
         self.plot_widget.enableAutoRange(x=False, y=False)
         self.comparison_view.enableAutoRange(x=False, y=False)
+        self.graph_look.put_ranges()  # (the view of Compare moved this one)
 
     def _refresh_curve(self) -> None:
         self.curve.setData(
@@ -715,9 +718,10 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             self.plot_widget.hideAxis("right")
 
     def _update_comparison_view(self) -> None:
-        self.comparison_view.setGeometry(
-            self.plot_widget.getViewBox().sceneBoundingRect()
-        )
+        # (sceneBoundingRect() is half a pixel larger: the curve stood two
+        # pixels beside its place on an axis turned round.)
+        view = self.plot_widget.getViewBox()
+        self.comparison_view.setGeometry(view.mapRectToScene(view.rect()))
         self.comparison_view.linkedViewChanged(
             self.plot_widget.getViewBox(),
             self.comparison_view.XAxis,
@@ -1171,6 +1175,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         if self._syncing_measure_buttons:
             return
         if enabled:
+            self.graph_look.drawing.set_active(False)  # one mouse mode at a time
             self._measure_points_raw = _starting_cursor_points(
                 self.plot_widget.getViewBox(), _plot_log(self)
             )
@@ -1194,6 +1199,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         if self._syncing_measure_buttons:
             return
         if enabled:
+            self.graph_look.drawing.set_active(False)
             if not self.btn_measure.isChecked():
                 self._syncing_measure_buttons = True
                 try:
@@ -1260,7 +1266,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
     def _plot_mouse_clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        if not self.btn_measure_avg.isChecked():
+        if not self.btn_measure_avg.isChecked() or self.graph_look.drawing.is_active():
             return
         view_box = self.plot_widget.getViewBox()
         if not view_box.sceneBoundingRect().contains(event.scenePos()):

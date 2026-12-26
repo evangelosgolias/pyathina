@@ -9,6 +9,7 @@ from __future__ import annotations
 from PyQt6.QtCore import QByteArray, QTimer
 from PyQt6.QtWidgets import QApplication
 
+from pyathina.graph_look import look_state
 from pyathina.plot_options import range_to_keep
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.window_placement import stays_where_it_is_put
@@ -69,6 +70,7 @@ class WindowLayoutMixin:
                 # Saved profiles dropped onto its graph, as more curves.
                 "dropped": [str(entry["item_id"]) for entry in window._dropped_profiles],
                 **self._curve_styles_state(window),
+                **look_state(window.graph_look),
             }
             for profile_id, window in self._all_saved_profile_entries()
             if window.isVisible() or getattr(window, "_hidden_by_spaces_view", False)
@@ -79,6 +81,7 @@ class WindowLayoutMixin:
                 **title_state(window),
                 "layer": int(window.spin_layer.value()),
                 "tab": int(window.tabs.currentIndex()),
+                **window.look_state(),
             }
             for source_id, window in self.saved_profile_overview_windows.items()
             if window.isVisible() or getattr(window, "_hidden_by_spaces_view", False)
