@@ -921,6 +921,7 @@ class NotesCase(FolderCase):
         (self.root / "overview.dat").write_bytes(b"UKSOFT2001")
         self.found = self.look()
         self.local = LocalNotes(self.root.parent / "settings" / NOTES_NAME)
+        self.addCleanup(self.local.typing_ended)  # Windows removes no file that is open
         self.file = self.root / NOTES_NAME
         self.notes = self.open()
 
@@ -963,6 +964,7 @@ class OtherNotesTests(OtherNamesCase):
     def setUp(self) -> None:
         super().setUp()
         self.local = LocalNotes(self.root.parent / "local" / NOTES_NAME)
+        self.addCleanup(self.local.typing_ended)  # Windows removes no file that is open
         self.file = self.root / NOTES_NAME
 
     def notes(self) -> tuple[Notes, dict]:

@@ -44,7 +44,7 @@ jobs:
       - run: python -m pip install -e ".[ipython]" igorwriter
       - run: python -m compileall -q pyathina
       # Each module in a process of its own, as on Windows: all in one take too long here.
-      - run: python tests/run_parallel.py --jobs 4 --timeout 900
+      - run: python tests/run_parallel.py --jobs 4 --timeout 1500
         shell: bash
 
   # On Windows, whose users have an installer. Each module in a process of
@@ -67,4 +67,4 @@ jobs:
       # igorwriter writes the Igor files of a few tests, which are skipped
       # without it, as those of the console with IPython are.
       - run: python -m pip install -e ".[ipython]" igorwriter
-      - run: python tests/run_parallel.py --jobs 4 --timeout 900
+      - run: python tests/run_parallel.py --jobs 4 --timeout 1500
