@@ -37,6 +37,8 @@ or opening another experiment, when there are unsaved changes.
   both.
 * **Write-protected** experiments (read-only, or *Locked* in the Finder) are
   not replaced: athina says so and offers **Save As…**.
+* **session.save()** in the console, a notebook or a macro saves in the same
+  way, with an error instead of a question: nothing is saved then.
 * **Free space:** the new file needs room beside the old one. When the disk
   has too little, athina says how much is needed and free before it starts,
   and your file stays as it is.

@@ -472,6 +472,16 @@ class OverlayTests(MainWindowTestCase):
         expected = (self.second[1, :, 1:] + self.second[1, :, :-1]) / 2 + 10
         np.testing.assert_allclose(saved.chunk(1).data[1][:, 1:], expected, rtol=1e-5)
 
+    def test_save_moved_of_numbered_domains_takes_the_nearest_pixel(self) -> None:
+        values = np.zeros((80, 80))
+        values[20:40, 24:44] = 2.0  # no 1, a negative domain, beside it
+        numbers = stack_of(values, "domains")
+        numbers.data_array.attrs["DomainSegmentation"] = {"method": "threshold"}
+        overlay = self.opened([self.ids[0], self.window.add_stack_to_experiment(numbers)])
+        overlay.set_shift(0.5, 0.25)
+        overlay.save_moved()
+        self.assertEqual(np.unique(self.window.experiment.items()[-1].full_stack.data).tolist(), [0.0, 2.0])
+
     def test_exchange_keeps_them_on_each_other(self) -> None:
         overlay = self.opened()
         overlay.rows[1].layer.setValue(2)

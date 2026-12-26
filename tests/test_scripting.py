@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 import tifffile
+import xarray as xr
 
 from pyathina import __version__
 from pyathina.cli import main as cli_main
@@ -65,6 +66,28 @@ class ScriptingTests(unittest.TestCase):
         )
         self.assertEqual(provenance["parameters"], {"z": 1, "y": 2, "x": 3})
         self.assertEqual(changed, [result])
+
+    def test_a_curve_that_no_file_could_hold_is_refused(self) -> None:
+        # One curve over dates kept the whole experiment from being saved.
+        session = PyAthinaSession(Experiment())
+        values, times = np.array([300.0, 290.0]), np.array(["2026-01-01T10:00", "2026-01-01T10:05"], "M8[ns]")
+        curve = session.add(xr.DataArray(values, dims=("t",), coords={"t": [0.0, 300.0]}), name="cooling")
+        for bad, said in (
+            (xr.DataArray(values, dims=("t",), coords={"t": times}), "dates or times as its axis 't'"),
+            (xr.DataArray(times, dims=("t",)), "dates or times as its values"),
+            (np.array(["Fe", "Co"]), "text as its values"),
+            (np.array([1, None], dtype=object), "something else than numbers"),
+        ):
+            with self.subTest(said=said):
+                with self.assertRaisesRegex(ValueError, said):
+                    session.add(bad, name="bad")
+                with self.assertRaisesRegex(ValueError, said):
+                    session.replace(curve, bad)
+        with self.assertRaisesRegex(TypeError, "must be numeric"):  # images too
+            session.add(np.zeros((2, 3, 4), "m8[s]"), name="bad")
+        self.assertEqual([item.name for item in session.experiment.items()], ["cooling"])
+        with tempfile.TemporaryDirectory() as directory:
+            session.save(Path(directory) / "exp.h5")
 
     def test_data_collection_returns_a_defensive_xarray_copy(self) -> None:
         experiment = Experiment()
@@ -210,6 +233,110 @@ class ScriptingTests(unittest.TestCase):
         session.apply("filter", "source", method="median", size=3, passes=1)
         session.apply("Remove-Layers", "source", indices=[0])
         self.assertEqual(len(experiment), 4)
+
+    def test_layers_are_numbers_not_true_and_false(self) -> None:
+        # energy > 706 was read as the layers 1 and 0: remove_layers kept
+        # those that were to go.
+        experiment = Experiment()
+        experiment.add_stack(ImageStack(np.arange(4 * 2 * 2.0).reshape(4, 2, 2), name="source"))
+        session = PyAthinaSession(experiment)
+        mask = np.array([700.0, 705.0, 710.0, 715.0]) > 706
+        for operation in ("select_layers", "remove_layers"):
+            for given in (mask, list(mask), mask.tolist()):
+                with self.assertRaisesRegex(ValueError, r"True and False: np\.flatnonzero"):
+                    session.apply(operation, "source", indices=given)
+            # (xarray's True and False, of an axis of the dataset, are no bool one by one.)
+            energy = xr.DataArray([700.0, 705.0, 710.0, 715.0], dims="z")
+            for given in (energy > 706, list(energy > 706), [np.array(False), np.array(True)]):
+                with self.assertRaisesRegex(ValueError, r"True and False: np\.flatnonzero"):
+                    session.apply(operation, "source", indices=given)
+            with self.assertRaisesRegex(ValueError, r"must be a whole number, not 2\.9\.$"):
+                session.apply(operation, "source", indices=[2.9])
+        self.assertEqual(len(experiment), 1)
+        kept = session.apply("select_layers", "source", indices=np.flatnonzero(mask))
+        np.testing.assert_array_equal(kept.stack.data[:, 0, 0], [8.0, 12.0])
+        kept = session.apply("select_layers", "source", indices=xr.DataArray([3, 0], dims="z"))
+        np.testing.assert_array_equal(kept.stack.data[:, 0, 0], [12.0, 0.0])
+
+    def test_apply_refuses_fractions_of_pixels_and_a_parameter_given_twice(self) -> None:
+        # bin x=1.9 made a dataset "source [bin]" that was not binned.
+        experiment = Experiment()
+        experiment.add_stack(ImageStack(np.zeros((2, 4, 6)), name="source"))
+        session = PyAthinaSession(experiment)
+        for operation, given in (
+            ("bin", {"x": 1.9}), ("bin", {"factors": (1, 2.5, 2)}), ("bin", {"x": True}),
+            ("crop", {"roi": (0.9, 0, 2, 2)}), ("resample", {"shape": (2, 2.5, 3)}),
+        ):
+            with self.subTest(operation, **given), self.assertRaisesRegex(ValueError, "must be a whole number, not "):
+                session.apply(operation, "source", **given)
+        for operation, given in (
+            ("bin", {"factors": (1, 2, 2), "z": 2}), ("crop", {"roi": (0, 0, 2, 2), "roi_pixel": (0, 0, 1, 1)}),
+            ("resample", {"shape": (2, 2, 3), "target_shape": (2, 4, 6)}),
+        ):
+            with self.subTest(operation, **given), self.assertRaisesRegex(ValueError, ", not both"):
+                session.apply(operation, "source", **given)
+        self.assertEqual(len(experiment), 1)
+        self.assertEqual(session.apply("bin", "source", x=2.0).stack.data.shape, (2, 4, 3))
+        # What rounding leaves is no fraction: "must be a whole number, not 3."
+        self.assertEqual(session.apply("bin", "source", x=0.3 / 0.1).stack.data.shape, (2, 4, 2))
+        self.assertEqual(session.apply("crop", "source", roi=(0, 0, 0.1 * 3 * 10, 2)).stack.data.shape, (2, 2, 3))
+
+    def test_replace_keeps_the_values_it_was_given(self) -> None:
+        # The dataset went on with the script's own array.
+        session = PyAthinaSession(Experiment())
+        for shape in ((3, 4), (2, 3, 4), (2, 2, 3, 4)):
+            values = np.arange(np.prod(shape), dtype=float).reshape(shape)
+            for given in (xr.DataArray(values.copy(), dims=("t", "z", "y", "x")[-len(shape):]), values.copy()):
+                with self.subTest(shape=shape, kind=type(given).__name__):
+                    item = session.add(np.zeros((1, 2, 2)), name="w")
+                    session.replace(item, given)
+                    given -= 5
+                    np.testing.assert_array_equal(session.get(item).values.reshape(shape), values)
+
+    def test_masked_points_are_nan(self) -> None:
+        # A hot pixel that was masked came back.
+        session = PyAthinaSession(Experiment())
+        image = np.ma.masked_greater(np.array([[1, 2], [3, 60000]], np.uint16), 1000)
+        for item in (session.add(image, name="a"), session.replace(session.add(np.ones((2, 2)), name="b"), image)):
+            np.testing.assert_array_equal(session.get(item).values[0], [[1.0, 2.0], [3.0, np.nan]])
+        for item in (session.add(image[1], name="c"), session.replace(session.add(np.ones(2), name="d"), image[1])):
+            np.testing.assert_array_equal(session.get(item).values, [3.0, np.nan])
+
+    def test_cli_writes_over_no_other_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project, other, notes = root / "week2.h5", root / "week1.h5", root / "notes.txt"
+            for path, name in ((project, "Fe"), (other, "Co")):
+                PyAthinaSession(Experiment()).save(path)
+                np.save(root / f"{name}.npy", np.arange(24.0).reshape(1, 4, 6))
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(cli_main(["import", str(path), str(root / f"{name}.npy"), "--name", name]), 0)
+            notes.write_text("my notes")
+            command = ["apply", str(project), "bin", "Fe", "--param", "x=2", "--output"]
+            for path in (other, notes):
+                said = StringIO()
+                with redirect_stdout(StringIO()), redirect_stderr(said):
+                    self.assertEqual(cli_main([*command, str(path)]), 1)
+                self.assertIn("exists already, and is left as it is", said.getvalue())
+            self.assertEqual([item.name for item in load_experiment_hdf5(other).items()], ["Co"])
+            self.assertEqual(notes.read_text(), "my notes")
+            for path in (root / "new.h5", project):  # (its own file: as without --output)
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(cli_main([*command, str(path)]), 0)
+                self.assertEqual([item.name for item in load_experiment_hdf5(path).items()], ["Fe", "Fe [bin]"])
+
+    def test_cli_import_names_several_files(self) -> None:
+        # --name counted for nothing when there were two files.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            PyAthinaSession(Experiment()).save(root / "a.h5")
+            files = [str(root / f"{name}.npy") for name in ("Fe", "Co")]
+            for file in files:
+                np.save(file, np.zeros((1, 2, 2)))
+            with redirect_stdout(StringIO()):
+                self.assertEqual(cli_main(["import", str(root / "a.h5"), *files, "--name", "Series"]), 0)
+            names = [item.name for item in load_experiment_hdf5(root / "a.h5").items()]
+            self.assertEqual(names, ["Series", "Series_0"])
 
     def test_session_save_updates_project_path(self) -> None:
         experiment = Experiment()

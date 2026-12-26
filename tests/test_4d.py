@@ -577,6 +577,30 @@ class ChunkOperationTests(unittest.TestCase):
         # value in the region looked like one without signal).
         self.assertTrue(np.isnan(image.data[0, 2]).all())
 
+    def test_the_region_mean_of_angles_is_circular(self) -> None:
+        """179° and -179° average to 180°; the plain mean said 0°."""
+        values = np.empty((3, 2, 5, 6))
+        for t, turned in enumerate((0.0, 90.0, -90.0)):
+            values[t, 0], values[t, 1] = turned, turned + 180.0  # layer 1 points the other way
+        values[..., ::2] -= 1.0
+        values[..., 1::2] += 1.0
+        values = (values + 180.0) % 360.0 - 180.0
+        values[2, 1, 0, 0] = np.nan
+        stack = ImageStack(values, name="angles")
+        stack.data_array.attrs["units"] = "deg"
+        mask = np.zeros((5, 6), dtype=bool)
+        mask[1:4, 1:5] = True  # as many of the ones as of the others
+
+        def off(found, wanted) -> np.ndarray:
+            return (np.asarray(found) - wanted + 180.0) % 360.0 - 180.0
+
+        np.testing.assert_allclose(off(chunks.t_profile(stack, mask, 1), [180.0, -90.0, 90.0]), 0.0, atol=1e-9)
+        image = chunks.tz_map(stack, mask)
+        np.testing.assert_allclose(off(image.data[0], [[0.0, 180.0], [90.0, -90.0], [-90.0, 90.0]]), 0.0, atol=1e-4)
+        self.assertEqual(image.data_array.attrs[chunks.CHUNKS_METADATA_KEY][-1]["mean"], "circular")
+        # A sum stays a sum.
+        np.testing.assert_allclose(chunks.t_profile(stack, mask, 1, "sum"), values[:, 1][:, mask].sum(axis=1))
+
     def test_t_profile_and_tz_map(self) -> None:
         profile = chunks.t_profile(self.stack, self.mask, layer=2)
         np.testing.assert_allclose(profile, hyper()[:, 2][:, self.mask].mean(axis=1))
@@ -744,6 +768,43 @@ class AppTests(MainWindowTestCase):
             self.item, lambda stack: ImageStack(np.asarray(stack.data)[:2]), in_place=True
         )
         np.testing.assert_array_equal(result.data, hyper()[:, :2])
+
+    def test_the_export_of_an_image_offers_all_chunks_and_says_when_it_takes_one(self) -> None:
+        one_layer = self.window.add_stack_to_experiment(hyper_stack(name="one", nz=1))
+        self.window.display_experiment_item(one_layer)
+        seen = {}
+
+        def press_save(dialog):
+            seen["offered"] = [dialog.cmb_scope.itemText(row) for row in range(dialog.cmb_scope.count())]
+            seen["note"] = dialog.note.text()
+            dialog.cmb_format.setCurrentText(name)
+            dialog.edit_path.setText(str(path))
+            dialog.accept()
+            return dialog.result()
+
+        with tempfile.TemporaryDirectory() as directory:
+            for item_id, name, images, said in (
+                (one_layer, "TIFF", 3, ""), (one_layer, "PDF", 1, "chunk 1 alone"),
+                (self.item_id, "TIFF", 12, ""), (self.item_id, "PDF", 4, "chunk 1 alone"),
+            ):
+                path = Path(directory) / f"{item_id}{'.tiff' if name == 'TIFF' else '.pdf'}"
+                self.window._set_active_window(item_id)
+                self.window.set_item_chunk(item_id, 1)
+                item = self.window.experiment.get(item_id)
+                with patch("pyathina.app_export.DatasetImageExportDialog.exec", press_save), patch.object(
+                    self.window, "_image_export_item", return_value=item
+                ):
+                    self.assertTrue(self.window.export_image_dialog())
+                layers = "1 image" if item_id == one_layer else "4 images"
+                self.assertEqual(seen["offered"][0], f"Entire dataset (3 chunks of {layers})")
+                self.assertIn("Only TIFF holds all 3 chunks", seen["note"])
+                if name == "TIFF":
+                    self.assertEqual(tifffile.imread(path).reshape(-1, 5, 6).shape[0], images)
+                else:
+                    self.assertEqual(path.read_bytes().count(b"/Type /Page\n"), images)
+                message = self.window.statusBar().currentMessage()
+                self.assertEqual("alone" in message, bool(said), message)
+                self.assertIn(said, message)
 
     def test_save_layer_takes_the_chunk_shown_or_every_chunk(self) -> None:
         self.window.set_item_chunk(self.item_id, 1)
@@ -1298,6 +1359,26 @@ class AppUITests(MainWindowTestCase):
         # The same image is still shown: chunk 1 layer 3 → chunk 3 layer 1.
         np.testing.assert_array_equal(self.display.stack.data[self.display.current_index], hyper()[2, 3])
 
+    def test_swap_takes_the_marks_of_one_layer_off(self) -> None:
+        # A mark on layer 2 (of every chunk) showed on layer 2 after it, which
+        # was chunk 2; one on layer 3 of three chunks stayed on no layer.
+        second = self.window.display_experiment_item(self.item_id)
+        ends = [[1.0, 1.0], [4.0, 1.0]]
+        for display in (self.display, second):
+            for layer in (2, 3):
+                display.viewer.drawing_layer.add_record({"kind": "distance", "points": ends, "layer": layer})
+            display.viewer.drawing_layer.add_record({"kind": "text", "points": [[2.0, 2.0]], "text": "all"})
+        self.window.swap_active_layers_and_chunks()
+        self.assertEqual(self.item.full_stack.data.shape[:2], (4, 3))
+        for display in (self.display, second):
+            self.assertEqual([record["kind"] for record in display.drawing_records()], ["text"])
+        self.assertIn("without the marks on one layer", self.window.statusBar().currentMessage())
+        with patch("PyQt6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.restore_experiment_backup(self.item_id)
+        for display in (self.display, second):
+            layers = [record.get("layer") for record in display.drawing_records()]
+            self.assertCountEqual(layers, [2, 3, None])
+
     def test_t_profile_and_tz_map_of_the_region(self) -> None:
         self.display.viewer.set_roi(1.0, 1.0, 2.0, 2.0)
         self.display.show_roi(True)
@@ -1326,6 +1407,38 @@ class AppUITests(MainWindowTestCase):
         self.window.make_active_tz_map()
         (image,) = self.items_named("hs_tz")
         self.assertEqual(image.full_stack.data.shape, (1, 3, 4))
+
+    def test_the_t_profile_comes_back_after_open(self) -> None:
+        # The z profile did, the t profile was gone without a word.
+        self.display.viewer.set_roi(1.0, 1.0, 2.0, 2.0)
+        self.display.show_roi(True)
+        self.window.set_item_chunk(self.item_id, 1)
+        self.display.set_frame(2)
+        statistic = self.window.processing.cmb_zprofile_stat
+        statistic.setCurrentIndex(statistic.findData("sum"))
+        self.window.plot_z_profile()
+        self.window.plot_t_profile()
+        was = {name: getattr(self.window, name)._y.copy() for name in ("z_profile_window", "t_profile_window")}
+        title = self.window.t_profile_window._title
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "t.h5"
+            self.assertTrue(self.window.save_experiment_file(path))
+            self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+            self.app.processEvents()
+            for name, values in was.items():
+                window = getattr(self.window, name)
+                self.assertTrue(window.isVisible(), name)
+                np.testing.assert_allclose(window._y, values)
+            window = self.window.t_profile_window
+            self.assertEqual((window._title, window.current_index_line.value()), (title, 1.0))
+            np.testing.assert_array_equal(window._x, [0, 1, 2])
+            # It follows its image again.
+            display = self.window.stack_display_windows[self.item_id]
+            mask = display.viewer.selection_mask()
+            display.set_frame(3)
+            expected = chunks.t_profile(self.window.experiment.get(self.item_id).full_stack, mask, 3, "sum")
+            self.window.plot_t_profile(show_errors=False, source_display=display)
+            np.testing.assert_allclose(window._y, expected)
 
     def test_profiles_follow_the_chunk_of_their_own_dataset(self) -> None:
         # The chunk of the dataset in front moved the t-profile's mark and

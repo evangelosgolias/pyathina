@@ -50,6 +50,7 @@ from pyathina.region_operations import partition_pixels
 from pyathina.repeat_processing import NOT_REPEATED, REPEATS, _by_sigma, settings_of
 
 NO_COMMAND = "there is no command for it yet"
+BY_SCRIPT = "made by a script (session, or the command line), whose steps are not written"
 _LINE = 100  # characters: longer ones are broken
 _MADE_OF_TWO = frozenset({"xmcd", "interactive_xmcd", "image_calculation", "interactive_image_calculation"})
 _WITHIN_A_STACK = frozenset({"two_layer_xmcd", "split_stack_xmcd"})
@@ -1019,7 +1020,7 @@ class _Writer:
             raise _CannotWrite(f"made on chunk {', '.join(str(index) for index in record['chunks'])} only")
         write = _WRITE.get(operation)
         if write is None:
-            raise _CannotWrite(NOT_REPEATED.get(operation, NO_COMMAND))
+            raise _CannotWrite(NOT_REPEATED.get(operation, BY_SCRIPT if "interface" in record else NO_COMMAND))
         return self.let(stack, word, write(self, record, stack))
 
     def in_place(self, stack: _Code, word: str) -> _Code:

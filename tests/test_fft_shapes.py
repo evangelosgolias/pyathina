@@ -80,6 +80,27 @@ class FFTFilterValueTests(unittest.TestCase):
         self.assertEqual(editor._frequency_label("y"), "ky (cycles/pixel)")
         self.assertAlmostEqual(float(editor._frequency_x.min()), -0.5 / 0.2)
 
+    def test_the_status_line_says_when_the_image_is_not_filtered(self) -> None:
+        # "Filtering preview applied. …" stayed over the image as it was.
+        stack = ImageStack(np.random.default_rng(2).normal(100.0, 10.0, (3, 32, 32)), name="three")
+        editor = FFTFilterWindow("source", stack)
+        self.addCleanup(editor.close)
+
+        def filtered() -> None:
+            editor._finish_shape({"type": "rectangle", "bounds": [2.0, 2.0, 6.0, 6.0]})
+            editor.apply_filtering()
+            self.assertIn("applied", editor.status.text())
+
+        filtered()
+        editor.spin_layer.setValue(1)
+        np.testing.assert_allclose(editor.image_item.image, stack.data[1])
+        self.assertEqual(editor.status.text(), "This layer is shown unfiltered. Draw the mask again.")
+        for change in (editor.clear_mask, editor.undo_shape, lambda: editor.cmb_effect.setCurrentIndex(1)):
+            filtered()
+            change()
+            np.testing.assert_allclose(editor.image_item.image, stack.data[1])
+            self.assertNotIn("applied", editor.status.text())
+
 
 class FFTShapeTests(unittest.TestCase):
     @classmethod

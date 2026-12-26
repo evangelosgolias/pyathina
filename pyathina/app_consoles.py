@@ -11,7 +11,7 @@ import logging
 from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from pyathina.analysis import get_analysis_metadata
+from pyathina.analysis import get_analysis_metadata, moves_undone
 from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.cloud_files import online_only_files
 from pyathina.console_steps import Stopped
@@ -67,7 +67,10 @@ class ConsolesMixin:
             select_id=item.item_id if item is not None and not removed else None
         )
         if item is not None:
-            self.statusBar().show_here(f"Console {'removed' if removed else 'updated'} {item.name}")
+            self.statusBar().show_here(
+                f"Console removed {item.name}" if removed
+                else f"Console updated {item.name}{self._marks_off_note(item.item_id)}"
+            )
 
     def _script_image_to_new_axes(self, item: ExperimentItem, change: tuple | None) -> None:
         """The console or a script changed ``item``: its windows show it.
@@ -79,6 +82,10 @@ class ConsolesMixin:
         have no place any more."""
         stack = item.full_stack
         windows = self._stack_displays_for_item(item.item_id)
+        if windows and stack is not None:
+            moves_undone(
+                self.experiment, item.item_id, windows[0].stack.data_array.attrs, stack.data_array.attrs
+            )
         if change is None and windows and stack is not None:
             # Undo in the console puts the old image back as it was (a window
             # shows one chunk of a 4D dataset).

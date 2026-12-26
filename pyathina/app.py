@@ -443,6 +443,7 @@ class MainWindow(
         self.script_session.interpolation_order = (
             lambda: Preferences.load(self.settings).interpolation_order
         )
+        self.script_session.before_saving = self._prepare_script_save
         self.script_session.file_saved = self._note_experiment_version
         # Igor's ModifyImage imCmplxMode and ModifyGraph cmplxMode (the Igor
         # console runs in this thread).
@@ -1835,8 +1836,7 @@ class MainWindow(
         # What waited for an ROI or a line here is off: one drawn after the
         # image was opened again ran a background removal given up before.
         self._pending_profile_after_draw.pop(item_id, None)
-        if (self._pending_background_removal or {}).get("item_id") == item_id:
-            self._pending_background_removal = None
+        self._give_up_waiting_background(item_id)
         self._close_live_profiles_for_closed_source(item_id)
         xps_window = self.xps_profile_windows.pop(item_id, None)
         if xps_window is not None:

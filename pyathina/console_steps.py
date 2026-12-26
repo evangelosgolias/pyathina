@@ -30,12 +30,16 @@ from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LeftOut,
     STACKED_IMAGE_SOURCES_METADATA_KEY,
+    angle_period,
     angles_wrap,
     append_operation_name,
     interpolation_for,
+    is_numbered_map,
+    moved_by_nearest_pixels,
     normalize_stack_by_image,
     normalize_stack_by_line,
     normalize_stack_by_stack,
+    period_record,
     remove_background,
     remove_background_by_flattening,
     rotate_stack,
@@ -477,14 +481,14 @@ def commands(console) -> list[Callable]:
             if done is None:
                 raise ValueError(f"{name} has these corrections already: ApplyDrift(another stack, {name}).")
         whole = whole_pixel_shifts_from_transforms(transforms) if whole_pixels else None
-        angles = angles_wrap(stack)
+        nearest = moved_by_nearest_pixels(stack)
         ranks = drift.saved_drift_ranks(saved, transforms, models)
-        spline = 0 if angles else _spline(order)
+        spline = 0 if nearest else _spline(order)
         def moved(chunk: ImageStack, told) -> ImageStack:
             if done is not None and chunk.chunk_info is not None and chunk.chunk_info.index == done:
                 return chunk.copy(deep=True)  # it has them
             return drift.moved_as_saved(
-                chunk, transforms, ranks, measured_on=measured_on, whole_shifts=whole, interpolation_order=spline, angles=angles,
+                chunk, transforms, ranks, measured_on=measured_on, whole_shifts=whole, interpolation_order=spline, angles=nearest,
                 progress=told,
             )
 
@@ -496,7 +500,7 @@ def commands(console) -> list[Callable]:
         warped = max(ranks, default=0) == 2 and whole is None
         return with_step(
             result, wave, "apply_saved_drift_corrections", "apply_warp" if warped else "apply_shift", others=(corrected,),
-            interpolation_order=0 if whole is not None or angles else 1 if warped else spline,
+            interpolation_order=0 if whole is not None or nearest else 1 if warped else spline,
             correction_source=operand(corrected), saved_method=str(saved.get("method", "")),
             shifts_yx=(shifts if whole is None else np.asarray(whole)).tolist(),
             transforms=(
@@ -524,7 +528,7 @@ def commands(console) -> list[Callable]:
             by[:] = dy, dx
         if not np.isfinite(by).all():
             raise ValueError("Shift: dy and dx are numbers of pixels.")
-        spline = 0 if angles_wrap(stack) else _spline(order)
+        spline = 0 if moved_by_nearest_pixels(stack) else _spline(order)
 
         result = worked_out(
             wave, "Shift",
@@ -545,19 +549,23 @@ def commands(console) -> list[Callable]:
             raise ValueError("Warp needs two rows of three numbers, [[1, 0, 0], [0, 1, 0]] for no warp.")
         if angles_wrap(console._stack_of(wave)):
             raise ValueError("Warp interpolates: no mean of two angles is right on a map of angles.")
+        order = 0 if is_numbered_map(console._stack_of(wave)) else 1  # (as Rotate: the nearest pixels)
 
         def warped(stack: ImageStack, told) -> ImageStack:
             layers = []
             for layer in stack.data:
                 told(len(layers), stack.n_images)
-                layers.append(_warp_image_with_affine(np.asarray(layer), numbers))
+                layers.append(_warp_image_with_affine(np.asarray(layer), numbers, order))
             return _with_values(stack, np.stack(layers))
 
         result = worked_out(wave, "Warp", every_layer(warped))
         keep_drawing_keys(result.data_array.attrs)
         for key in drift.DRIFT_KEYS:
             result.data_array.attrs.pop(key, None)
-        return with_step(result, wave, "warp_image", "_warp_image_with_affine", affine_matrix_xy=numbers.tolist())
+        return with_step(
+            result, wave, "warp_image", "_warp_image_with_affine", affine_matrix_xy=numbers.tolist(),
+            **({} if order else {"interpolation_order": 0}),
+        )
 
     def Repeat(wave, step, **settings):
         """Repeat(w, "threshold_image", method="otsu"): a step as a history names it with its settings, made again as Repeat Processing does."""
@@ -861,7 +869,8 @@ def commands(console) -> list[Callable]:
                 f"The rectangle ({x}, {y}, {width}, {height}) is not inside the image of {columns} × {rows} pixels."
             )
         area = np.asarray(stack.data[:, y : y + height, x : x + width])
-        values = area_statistic(area.reshape(stack.n_images, -1), statistic)
+        period = angle_period(stack) if statistic == "mean" else None
+        values = area_statistic(area.reshape(stack.n_images, -1), statistic, period=period)
         profile = z_profile_data_array(
             stack.z_coords, values, metadata={}, z_attrs=dict(stack.data_array.coords["z"].attrs)
         )
@@ -872,7 +881,10 @@ def commands(console) -> list[Callable]:
             "region_pixel": [x, y, width, height],
         }
         spectrum = Wave(profile, name=f"{wave.name or 'w'}_spectrum")._made_of(wave)
-        add_step(spectrum, wave, "spectrum", "area_statistic", region_pixel=[x, y, width, height], statistic=statistic)
+        add_step(
+            spectrum, wave, "spectrum", "area_statistic", region_pixel=[x, y, width, height], statistic=statistic,
+            **period_record(period),
+        )
         return spectrum
 
     def MakeStack(images, values=None, unit=""):

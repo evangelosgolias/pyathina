@@ -13,10 +13,9 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
-from pyathina.analysis import source_metadata, stored_analysis_metadata
+from pyathina.analysis import history_in, source_metadata, stored_analysis_metadata
 from pyathina.console_lines import BY_COMMAND
 from pyathina.experiment import ExperimentItem
-from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY
 
 # The histories in a history hold others in turn, and a = a * b, b = b * a ...
@@ -25,13 +24,6 @@ STEPS_MOST = 60
 _LOOKED_AT = 20  # records: where the same dataset's history is looked for
 _FILES = "source_files"
 _PART = "h5_dataset_path"
-
-
-def history_in(attrs: Mapping) -> list[dict]:
-    """The steps in the metadata of a dataset, oldest first."""
-    records = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
-    records = [records] if isinstance(records, dict) else records
-    return [record for record in records if isinstance(record, dict)] if isinstance(records, (list, tuple)) else []
 
 
 def operands_of(record: Mapping) -> list[dict]:

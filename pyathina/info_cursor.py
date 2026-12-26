@@ -761,7 +761,8 @@ class InfoCursor(QObject):
     def _axis_value(self, x: float) -> float:
         """x as the axis counts it: the curve of a scaled line profile stays
         in its own units, only the numbers of its axis are scaled."""
-        return x * float(self.plot.getAxis("bottom").scale)
+        axis = self.plot.getAxis("bottom")
+        return x * float(getattr(axis, "data_scale", axis.scale))
 
     # ------------------------------------------------------------- moves
     def _dragged(self, *_args) -> None:

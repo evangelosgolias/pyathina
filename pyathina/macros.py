@@ -886,7 +886,9 @@ class SessionOfMacros:
         self._console._helpers["killwaves"](self._console.session.resolve(reference))
 
     def rename(self, reference, name: str):
-        self._console._helpers["rename"](self._console.session.resolve(reference), name)
+        item = self._console.session.resolve(reference)
+        self._console._helpers["rename"](item, name)
+        return item
 
     def replace(self, reference, data, **_options):
         from pyathina.models import ImageStack
@@ -897,6 +899,51 @@ class SessionOfMacros:
         if values is None:
             raise TypeError("Only waves and arrays of numbers can be the data of a dataset.")
         self._console._replace(item, values, data)
+        return item
+
+
+class SessionOfConsole(SessionOfMacros):
+    """``session`` in a line of the console and in a notebook: the session's
+    own, and ``Undo()`` knows what it removes, renames and replaces (it took
+    back the command before instead)."""
+
+    def __dir__(self):
+        return sorted({*super().__dir__(), *dir(self._console.session)})
+
+    def __setattr__(self, name: str, value) -> None:
+        if name == "_console":
+            super().__setattr__(name, value)
+        else:
+            setattr(self._console.session, name, value)
+
+    def __repr__(self) -> str:
+        return repr(self._console.session)
+
+    def remove(self, reference, **options):
+        console = self._console
+        before = {item.item_id for item in console.experiment.items()}
+        item = console.session.remove(reference, **options)
+        if item.item_id in before:  # (or gone with its dataset)
+            console._cache.pop(item.item_id, None)
+            console._transaction.append(("remove", item))
+        return item
+
+    def restore(self, item):
+        console = self._console
+        there = console.experiment.get(item.item_id) is not None
+        found = console.session.restore(item)
+        if not there:
+            taken = [entry for entry in console._transaction if entry[0] == "remove" and entry[1] is item]
+            if taken:  # by this line: nothing of it is left to take back
+                console._transaction.remove(taken[-1])
+            else:
+                console._transaction.append(("add", item.item_id))
+        return found
+
+    def replace(self, reference, data, **options):
+        console = self._console
+        item = console.session.resolve(reference)
+        console.replaced(item, lambda: console.session.replace(item, data, **options))
         return item
 
 

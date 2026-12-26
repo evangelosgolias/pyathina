@@ -14,7 +14,7 @@ import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.experiment import ExperimentItem
-from pyathina.formatting import name_part
+from pyathina.formatting import axis_unit, name_part, one_unit_missing
 from pyathina.profile_operations import operation_label, repeat_operation
 from pyathina.spectrum_sets import SpectrumSet, find_sets
 
@@ -87,6 +87,7 @@ class SetsMixin:
             return []
         made = []
         failed = []
+        by_numbers = []  # the region taken by its numbers: one has no unit
         for item in members:
             profile = item.profile
             axis = profile.dims[0]
@@ -96,12 +97,16 @@ class SetsMixin:
             )
             try:
                 values, name, details = repeat_operation(
-                    operation, x, self._profile_values(item)
+                    operation, x, self._profile_values(item), self._profile_axis_label(profile)
                 )
             except ValueError as exc:
                 failed.append(f"{spectrum_set.name_of(item.item_id)}: {exc}")
                 continue
             made.append((item, x, values, name, details))
+            if operation.get("kind") == "region" and one_unit_missing(
+                self._profile_x_unit(profile), axis_unit(operation.get("x_label") or "").strip()
+            ) and operation.get("x_label") is not None:
+                by_numbers.append(spectrum_set.name_of(item.item_id))
         saved = []
         if made:
             result_name = made[0][3]
@@ -121,6 +126,7 @@ class SetsMixin:
             self.statusBar().showMessage(
                 f"{label}: {len(saved)} spectra saved in "
                 f"{self.experiment.folder_path(folder.folder_id)}"
+                + (f". No unit to compare, the region taken by its numbers: {', '.join(by_numbers)}" if by_numbers else "")
             )
         if failed:
             QMessageBox.information(

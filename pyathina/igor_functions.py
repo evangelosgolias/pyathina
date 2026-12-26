@@ -614,7 +614,7 @@ def _waveexists(call, node):
         if isinstance(node, (Ref, Dollar)):
             # A name, or $"name": 0 when no wave has it, as for a null
             # wave reference in Igor.
-            return 1.0 if call.runtime.resolve(node, call.ctx)[0] == "wave" else 0.0
+            return 1.0 if call.runtime.resolve_wave(node, call.ctx)[0] == "wave" else 0.0
         return 1.0 if isinstance(call.runtime.eval(node, call.ctx), Wave) else 0.0
     except IgorError:
         return 0.0

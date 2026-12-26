@@ -122,6 +122,10 @@ class IgorConsoleTests(_Console):
         # What all have alike stays one value, and the sources keep theirs.
         self.assertEqual({"value": 40.0, "units": "µm"}, self.data("pair").attrs["user_metadata"]["Aperture"])
         self.assertEqual([10.0], voltages("one"))
+        # An image without any, first: the others keep theirs.
+        self.add("bare", np.zeros((4, 5)))
+        self.assertEqual("", self.run_lines("Concatenate {bare, two}, late"))
+        self.assertEqual([None, 11.0], voltages("late"))
 
     def test_levels_and_peaks_of_an_image_are_at_an_x(self) -> None:
         # The image as one dimension, as WaveStats and /R=(x1,x2) take it:

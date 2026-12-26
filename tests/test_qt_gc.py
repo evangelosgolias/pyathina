@@ -70,7 +70,25 @@ SCRIPT = textwrap.dedent(
 )
 
 
-def _run(install: bool) -> str:
+# The tests of a single window, which make no MainWindow, as unittest finds
+# them by name (tests.test_lineprofile) and by "discover -s tests".
+LOADED_TESTS = textwrap.dedent(
+    """
+    import gc, sys, unittest
+
+    loader = unittest.TestLoader()
+    if sys.argv[1] == "name":
+        suite = loader.loadTestsFromName("tests.test_lineprofile")
+    else:
+        suite = loader.discover("tests", pattern="test_lineprofile.py")
+    from pyathina import qt_gc
+    print("tests", suite.countTestCases() > 1, "errors", loader.errors)
+    print("installed", qt_gc.installed(), "automatic", gc.isenabled())
+    """
+)
+
+
+def _run(install: bool, script: str = SCRIPT, *arguments: str) -> str:
     environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     environment["PYTHONPATH"] = os.pathsep.join(
         [str(PROJECT_ROOT), environment.get("PYTHONPATH", "")]
@@ -80,7 +98,7 @@ def _run(install: bool) -> str:
     else:
         environment.pop("PYATHINA_TEST_INSTALL", None)
     result = subprocess.run(
-        [sys.executable, "-c", SCRIPT],
+        [sys.executable, "-c", script, *arguments],
         capture_output=True,
         text=True,
         timeout=120,
@@ -105,6 +123,15 @@ class GuiThreadGarbageCollectionTests(unittest.TestCase):
         self.assertIn("installed True automatic False", out)
         self.assertIn("inside 0", out)  # never inside boundingRect
         self.assertIn("collected True", out)  # the timer still collects
+
+    def test_tests_without_a_main_window_run_with_it(self) -> None:
+        """Closed profile windows, freed while the next test's window was
+        painted, crashed the tests run by plain unittest."""
+        for way in ("name", "discover"):
+            with self.subTest(way):
+                out = _run(False, LOADED_TESTS, way)
+                self.assertIn("tests True errors []", out)
+                self.assertIn("installed True automatic False", out)
 
 
 if __name__ == "__main__":

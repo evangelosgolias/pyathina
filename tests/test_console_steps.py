@@ -311,7 +311,24 @@ class OtherStepsTests(_Console, unittest.TestCase):
         self.line("s = Spectrum(w)")
         np.testing.assert_allclose(self.data("s"), self.values.mean(axis=(1, 2)), rtol=1e-14)
         self.assertIn("not inside the image of 40 × 30", self.line("Spectrum(w, 35, 0, 10, 5)"))
+        # Of angles the circular mean, as the Z profile: 179 and -179 are 2 apart.
+        angles = np.where(np.arange(40) < 20, 179.0, -179.0) * np.ones((4, 30, 1))
+        self.experiment.add_stack(stack_of(angles, "a", self.energies, "eV"))
+        self.console.find_wave("a").stack.data_array.attrs["units"] = "deg"
+        self.line("s = Spectrum(a)")
+        np.testing.assert_allclose(np.abs(self.data("s")), np.full(4, 180.0))
         self.assertIn("or none of them", self.line("Spectrum(w, 3)"))
+
+    def test_the_spectrum_of_a_map_of_angles_is_circular(self) -> None:
+        """As the Z profile: 179° and -179° average to 180°, not to 0°."""
+        turned = np.array([0.0, 30.0, 60.0, 90.0])
+        self.line("a = w * 0")
+        angles = self.console.find_wave("a").stack
+        angles.data_array.attrs["units"] = "deg"
+        angles.data[..., ::2] = (179.0 + turned[:, None, None] + 180.0) % 360.0 - 180.0
+        angles.data[..., 1::2] = (-179.0 + turned[:, None, None] + 180.0) % 360.0 - 180.0
+        self.line("s = Spectrum(a, 5, 6, 10, 8)")
+        np.testing.assert_allclose((self.data("s") - turned) % 360.0, 180.0, atol=1e-9)
 
     def test_xmcd_flatten_background_and_rotation(self) -> None:
         self.line("m = XMCD(w, flat)")
@@ -611,6 +628,32 @@ class CorrectedTests(unittest.TestCase):
         self.assertGreaterEqual(available_worker_count(), 1)
         np.testing.assert_array_equal(many.stack.data, one.stack.data)
         np.testing.assert_array_equal(average_stack(many.stack).data, average_stack(one.stack).data)
+
+
+class MapsOfNumbersMovedTests(_Console, unittest.TestCase):
+    def test_a_map_of_domains_gets_no_numbers_of_others(self) -> None:
+        # Between 0 (none) and 2 (a positive domain) came a rim of 1, a
+        # negative one, that is not there.
+        values = np.zeros((2, 64, 64), dtype=np.float32)
+        values[:, 20:40, 24:44] = 2.0
+        numbers = stack_of(values, "dom")
+        numbers.data_array.attrs["DomainSegmentation"] = {"method": "threshold"}
+        self.experiment.add_stack(numbers)
+        self.experiment.add_stack(stack_of(frames(((0.0, 0.0), (1.5, -2.5)), size=64), "img"))
+        for line in (
+            "r = ApplyDrift(dom, Drift(img))", "r = ApplyDrift(dom, Drift(img, method='Registration', allow='rotation'))",
+            "r = Shift(dom, 0.5, 0)", "r = Warp(dom, [[1, 0, 0.4], [0, 1, 0]])", "r = Warp(dom, [[1, 0.1, 0], [0, 1, 0]])",
+            "r = Drift(dom, reference=1, region='all')",
+        ):
+            with self.subTest(line):
+                self.assertNotIn("Error", self.line(line))
+                self.assertEqual(np.unique(self.data("r")).tolist(), [0.0, 2.0])
+        self.line("r = Shift(dom, 0.4, 1)")
+        np.testing.assert_array_equal(self.data("r")[:, 1:, 1:], values[:, 1:, :-1])
+        # Counts are interpolated as before.
+        self.line("r = Warp(img, [[1, 0, 0.5], [0, 1, 0]])")
+        counts = self.data("img").astype(np.float64)
+        np.testing.assert_allclose(self.data("r")[:, :, 1:], (counts[:, :, 1:] + counts[:, :, :-1]) / 2, rtol=1e-5)
 
 
 if __name__ == "__main__":

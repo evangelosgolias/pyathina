@@ -305,7 +305,7 @@ Data Browser selection when the Data Browser is in front.
   **Export CSV** exports measurements.
 
 Robust PCA background, Particle analysis and FFT filtering stay open while
-you process their image: **Run**, **Update**, **Apply** and **Save** take the
+you process their image: **Run**, **Update**, **Apply**, **Save** and **Export CSV** take the
 values it has then, and the window shows them. (After a change, Robust PCA is
 to be run again before it saves.) Spectral PCA works on a copy.
 

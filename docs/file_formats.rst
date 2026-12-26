@@ -32,6 +32,10 @@ Imported image formats
 ``.dat``
    Elmitec/UView images and stacks with calibrated axes and instrument
    metadata.
+   The scale comes from the field of view; when the images of one file have
+   different ones, x and y are in pixels and the status bar says so. The layers
+   are at the start voltage, or at the photon energy when that was scanned at
+   one start voltage.
 
 ``.nxs``
    NeXus files are HDF5 files and open as such; an HDF import profile

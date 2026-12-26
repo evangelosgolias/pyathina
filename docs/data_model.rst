@@ -122,6 +122,9 @@ calibrated X and Y sampling intervals and reports centroids in the dataset
 coordinate system. Perimeter and circularity are counted along the pixels, so
 they stay empty where the pixels are not square (by more than 1 %) or an axis
 is uneven (a pixel more than half a step from its place on an even one).
+Where x and y have different units (µm and nm, µm and eV), lengths along them do
+not compare: perimeter, circularity and eccentricity stay empty.
+**Export CSV** and **Save map** measure the dataset as it is then.
 Available segmentation stages include global or adaptive
 thresholds, rolling-ball background correction, Gaussian smoothing,
 morphology cleanup, border exclusion, and distance-transform watershed
@@ -133,7 +136,11 @@ narrow (by lengths on the image where the pixels are not square and x and y have
 one unit, so round particles stay whole there). The ball rolls under bright particles and over dark ones; a **Manual**
 threshold counts from the background then. For balls larger than 10 pixels the
 rolling-ball background is computed on a shrunken image and interpolated back
-(as ImageJ's Subtract Background does), which is tens of times faster.
+(as ImageJ's Subtract Background does), which is tens of times faster. The ball's
+radius is as many grey levels as pixels. An image whose values span 255 or more is
+taken as it is (as in ImageJ); one that spans less, a normalised image for example, is
+stretched to 255 grey levels for the ball, as an 8-bit picture: the ball finds
+the particles that it finds in the same image saved in 8 bits.
 
 Every automatic threshold splits the grey levels, also when there is only noise: an
 image without any particle gives hundreds. The status line says when the particles

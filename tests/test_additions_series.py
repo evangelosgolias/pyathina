@@ -403,6 +403,52 @@ class XMLDFitWindowTests(MainWindowTestCase):
         self.window.show_angle_histogram()
         self.assertEqual((histogram.target.item_id, only.currentText()), (angles[1], "All pixels"))
 
+    def test_the_map_for_only_where_must_lie_as_the_image(self) -> None:
+        """The angle map alone turned by 180°, of the same size: the
+        significance picked the pixels of the old places, without a word."""
+        maps = self.fit(self.add(series()))
+        angle, significance = maps["XMLD angle"], maps[SIGNIFICANCE]
+        display = self.show(angle.item_id)
+        self.window.show_angle_histogram()
+        histogram = self.window.angle_histogram_window
+
+        def said() -> str:
+            histogram.set_target(self.window.stack_display_windows[angle.item_id])
+            histogram.refresh()
+            return histogram.lbl_error.text()
+
+        histogram._fill_only_where()
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findText(SIGNIFICANCE))
+        self.assertIs(histogram.target, display)
+        self.assertEqual(said(), "")
+        total = histogram.histogram.total
+
+        def turn(item) -> None:
+            self.show(item.item_id)
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                self.window._overwrite_with_rotation(item.item_id, 180.0, False)
+
+        turn(angle)
+        self.show(angle.item_id)
+        self.assertEqual(histogram.cmb_only.currentData(), significance.item_id)
+        self.assertIn(f"⚠ {significance.name} lies turned against this image", said())
+        # Of a series: each dataset that lies otherwise than the map.
+        others = [angle.item_id, maps["XMLD amplitude"].item_id]
+        with patch.object(self.window.workspace, "selected_item_ids", return_value=others), patch.object(
+            QMessageBox, "information"
+        ) as box:
+            histogram.show_dataset_series()
+        [call] = box.call_args_list
+        self.assertIn(f"lies turned against {angle.name}", call.args[2])
+        self.assertNotIn(maps["XMLD amplitude"].name, call.args[2])
+        self.assertEqual(len(histogram.series_windows), 1)
+        # Both turned alike.
+        turn(significance)
+        self.show(angle.item_id)
+        histogram._fill_only_where()  # the map itself, shown to be turned, cannot be its own
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(significance.item_id))
+        self.assertEqual((said(), histogram.histogram.total), ("", total))
+
     def test_a_copy_of_a_map_has_its_name(self) -> None:
         maps = self.fit(self.add(series()))
         twin = self.window.experiment.add_stack(maps["XMLD amplitude"].stack.copy(deep=True), name="amplitude copy")

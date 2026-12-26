@@ -105,6 +105,8 @@ chunks**.
    Exchanges layers and chunks: layer *k* of chunk *n* becomes layer *n* of
    chunk *k*, axes included. With one layer per chunk, for example after
    **Average stack** of every chunk, the result is an ordinary stack along t.
+   Marks drawn on one layer go, as no layer holds their images any more; the
+   backup keeps them.
 
 **Average chunks**, **Sum chunks**
    The mean or sum of all chunks, point by point, as a new stack
@@ -154,7 +156,8 @@ Saving and large files
   athina 1.3 or later; projects without stay readable by earlier versions.
 * **Export > TIFF** of the whole dataset writes all chunks (axes ``TZYX``,
   read back as 4D by athina and tifffile); one image comes from the chunk
-  shown.
+  shown, and so does a PDF, GIF or WebP file. The dialog and the status bar
+  say so.
 * 4D data of 1 GB or more are not loaded into memory: from HDF5, NumPy,
   TIFF and Igor files, and from a saved experiment when it is opened again.
   athina copies them once, a chunk at a time, into a temporary file on the

@@ -14,7 +14,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina import __version__
-from pyathina.analysis import hide_copied_mark, stored_analysis_metadata
+from pyathina.analysis import hide_copied_mark, moves_undone, pixels_moved, stored_analysis_metadata
 from pyathina.console_lines import AFTER_COMMAND
 from pyathina.experiment import (
     BACKUP_SUFFIX,
@@ -22,6 +22,7 @@ from pyathina.experiment import (
     Experiment,
     ExperimentItem,
     keep_drawing_keys,
+    require_numbers,
 )
 from pyathina.file_checks import whole_path
 from pyathina.formatting import composed
@@ -90,6 +91,57 @@ def _operation_parameters(key: str) -> tuple[tuple[str, ...], tuple[str, ...]] |
     )
 
 
+# Two names of one parameter: with both, one counted for nothing.
+_ONE_OR_THE_OTHER = {
+    "bin": (("factors",), ("z", "y", "x")),
+    "crop": (("roi",), ("roi_pixel",)),
+    "resample": (("shape",), ("target_shape",)),
+}
+
+
+def _true_or_false(value: Any) -> bool:
+    """Whether ``value`` is True or False, or an array of them: numpy's and
+    xarray's too (``energy > 706`` of an axis is xarray's, and none of its
+    points is a ``bool``)."""
+    return isinstance(value, (bool, np.bool_)) or getattr(getattr(value, "dtype", None), "kind", "") == "b"
+
+
+def whole_number(value: Any, what: str) -> int:
+    """``value`` as a whole number, as pixels and layers are counted. 1.9 was
+    cut down to 1 without a word, and images binned by 1.9 were not binned."""
+    if _true_or_false(value):
+        raise ValueError(f"{what} must be a whole number, not {bool(value)}.")
+    if isinstance(value, (str, int)):
+        return int(value)
+    number = float(value)
+    # (0.3 / 0.1 is 2.9999999999999996: a whole number but for the last digits.)
+    if not np.isfinite(number) or abs(number - round(number)) > 1e-6:
+        raise ValueError(f"{what} must be a whole number, not {number:g}.")
+    return round(number)
+
+
+def layer_numbers(values: Iterable[Any]) -> list[int]:
+    """The numbers of layers. True and False for each (``energy > 706``) were
+    read as layers 1 and 0."""
+    masked = _true_or_false(values)
+    if not masked and hasattr(values, "as_dataset") and getattr(getattr(values, "dtype", None), "kind", "") not in ("i", "u"):
+        # A wave of the console: a mask kept as one is 0.0 and 1.0, which
+        # were the layers 0 and 1. (Whole numbers are those of flatnonzero,
+        # and one with other numbers, 0.0, 2.0 and 5.0, is no mask.)
+        if np.isin(np.asarray(values), (0, 1)).all():
+            raise TypeError(
+                "Layers are given by their numbers, not by a wave: "
+                "np.flatnonzero(mask) gives those where a mask is 1."
+            )
+    found = [] if masked else list(values)
+    if masked or any(_true_or_false(value) for value in found):
+        raise ValueError(
+            "Layers are given by their numbers, not by True and False: "
+            "np.flatnonzero(mask) gives the numbers where a mask is True."
+        )
+    return [whole_number(value, "A layer's number") for value in found]
+
+
 def _check_parameters(operation: str, parameters: Mapping[str, Any]) -> None:
     """Refuse a parameter the operation does not take (a misspelt one would
     leave the operation at its default without a word), and say which one it
@@ -111,6 +163,11 @@ def _check_parameters(operation: str, parameters: Mapping[str, Any]) -> None:
     missing = [name for name in required if name not in parameters]
     if missing:
         raise ValueError(f"{key} needs {', '.join(missing)}.")
+    given = [
+        [name for name in names if parameters.get(name) is not None] for names in _ONE_OR_THE_OTHER.get(key, ())
+    ]
+    if given and all(given):
+        raise ValueError(f"{key} takes {', '.join(given[0])} or {', '.join(given[1])}, not both.")
 
 
 class DatasetCollection(Mapping[str, xr.DataArray]):
@@ -143,6 +200,27 @@ class DatasetCollection(Mapping[str, xr.DataArray]):
             self._session.experiment.item_path(item.item_id)
             for item in self._session.experiment.items()
         ]
+
+
+def masked_as_nan(values: np.ndarray) -> np.ndarray:
+    """A masked array of numpy with NaN for what is masked. A dataset holds no
+    mask: the values hidden behind it came back, some of them not even worked
+    out (numpy leaves them alone in arithmetic)."""
+    if not isinstance(values, np.ma.MaskedArray):
+        return values
+    if not np.ma.is_masked(values):
+        return values.data
+    return (values if values.dtype.kind in "fc" else values.astype(np.float64)).filled(np.nan)
+
+
+def _given(data):
+    """What a dataset is made of, as a script gave it: a wave of the console
+    with its axes, and NaN where an array is masked."""
+    as_dataset = getattr(data, "as_dataset", None)
+    if as_dataset is not None and not isinstance(data, (ImageStack, xr.DataArray)):
+        stored = as_dataset()
+        return data if stored is None else stored
+    return masked_as_nan(data)
 
 
 def _as_profile(data) -> xr.DataArray | None:
@@ -228,6 +306,40 @@ def image_axes_change(before: ImageStack | None, after: ImageStack | None):
     return old, new
 
 
+def _coordinates_hold(before: ImageStack, after: ImageStack) -> bool:
+    """Whether what lies at an x and y of ``before`` lies there in ``after``
+    too, which has other rows or columns: cut out with its coordinates
+    (w[:, 5:20, 5:20]), rows more or less at the end, binned or resampled;
+    not when rows were taken out before others (DeletePoints), which moved up."""
+    old = [np.asarray(before.data_array.coords[axis].values, dtype=np.float64) for axis in ("y", "x")]
+    new = [np.asarray(after.data_array.coords[axis].values, dtype=np.float64) for axis in ("y", "x")]
+    if all(np.isin(b, a).all() or np.isin(a, b).all() for a, b in zip(old, new)):
+        # The same grid: its values tell. (With other layers, the first.)
+        rows, columns = (np.intersect1d(a, b, return_indices=True)[1:] for a, b in zip(old, new))
+        images = [stack.data.reshape(-1, *stack.data.shape[-2:]) for stack in (before, after)]
+        if before.data.shape[:-2] != after.data.shape[:-2]:
+            images = [layers[:1] for layers in images]
+        return all(
+            np.array_equal(
+                one[rows[0][:, None], columns[0]], other[rows[1][:, None], columns[1]], equal_nan=True
+            )
+            for one, other in zip(*images)
+        )
+
+    def covers(a: np.ndarray, b: np.ndarray) -> bool:
+        if min(a.size, b.size) < 2:
+            return False
+        step, wider = a[1] - a[0], b[1] - b[0]
+        near = 0.01 * abs(step)
+        if abs(b[0] - a[0]) < near and abs(b[-1] - a[-1]) < near:
+            return True  # as many points between the same ends
+        start = (b[0] - wider / 2) - (a[0] - step / 2)
+        left = ((a[-1] + step / 2) - (b[-1] + wider / 2)) / wider  # rows that filled no bin
+        return bool(abs(start) < near and -0.01 < left < 1)
+
+    return all(map(covers, old, new))
+
+
 class PyAthinaSession:
     """Controlled scripting facade for a live or file-backed experiment.
 
@@ -263,6 +375,10 @@ class PyAthinaSession:
         # Images whose next replace() moves the pixels under the same axes
         # (rows or columns flipped): nothing can tell from the axes.
         self.pixels_moved: set[str] = set()
+        # Set by the GUI: called in its thread before :meth:`save` writes, with
+        # the file and whether the script named it; stores what is typed in
+        # open windows, and an error of it stops the save.
+        self.before_saving: Callable[[Path, bool], None] = lambda _destination, _named: None
         # Set by the GUI: told of each file :meth:`save` wrote.
         self.file_saved: Callable[[Path], None] | None = None
         # Set by the GUI: opens a viewer for a dataset (``Display`` command).
@@ -379,6 +495,7 @@ class PyAthinaSession:
             source_items = [
                 self.resolve(source) for source in (sources or [])
             ]
+            data = _given(data)
             if (
                 isinstance(data, xr.DataArray)
                 and data.ndim == 1
@@ -479,10 +596,13 @@ class PyAthinaSession:
         sources: list[str | ExperimentItem] | None = None,
         operation: str = "session.replace",
         parameters: dict[str, Any] | None = None,
+        copy: bool = True,
     ) -> ExperimentItem:
         """Overwrite a dataset's values in place and record provenance.
 
-        Images stay images and profiles stay profiles.
+        Images stay images and profiles stay profiles. The dataset takes a
+        copy of ``data``; without ``copy``, ``data`` itself, which the caller
+        then must not change any more.
         """
         with self._lock:
             item = self.resolve(reference)
@@ -494,13 +614,17 @@ class PyAthinaSession:
                     "it cannot be changed."
                 )
             source_items = [self.resolve(source) for source in (sources or [])]
-            data = _keep_calibration(item, data)
+            given = _given(data)
+            copied = given is not data
+            data = _keep_calibration(item, given)
+            copied = copied or data is not given
             if item.profile is not None:
                 profile = _as_profile(data)
                 if profile is None:
                     raise ValueError(
                         f"'{item.name}' is a profile; assign one-dimensional data."
                     )
+                require_numbers(profile, item.name)
                 profile.attrs = self._provenance_attrs(
                     dict(profile.attrs),
                     source_items=source_items,
@@ -516,6 +640,8 @@ class PyAthinaSession:
                         "four-dimensional data."
                     )
                 stack = self._as_stack(data, name=item.name)
+                if copy and not copied and not isinstance(data, ImageStack):
+                    stack = stack.owned_copy()
                 self._record_provenance(
                     stack,
                     source_items=source_items,
@@ -525,6 +651,13 @@ class PyAthinaSession:
                 )
                 self._drift_follows(item, stack)
                 self._drawing_follows(item, stack)
+                if item.full_stack is not None:
+                    # With the history of another image (w = other in Python),
+                    # without a step that moved the pixels of this one: what
+                    # was measured since has no place, window or not.
+                    moves_undone(
+                        self.experiment, item.item_id, item.full_stack.data_array.attrs, stack.data_array.attrs
+                    )
                 hide_copied_mark(stack.data_array.attrs, stored_analysis_metadata(item))
                 # The whole dataset, whatever its chunks: not one chunk.
                 self.experiment.update_stack(
@@ -561,7 +694,8 @@ class PyAthinaSession:
         rows or columns, text, shapes and marks have no place any more (only
         scale bars and color wheels stay)."""
         change = image_axes_change(item.full_stack, stack)
-        if item.item_id in self.pixels_moved and item.full_stack is not None:
+        moved_by_command = item.item_id in self.pixels_moved
+        if moved_by_command and item.full_stack is not None:
             self.pixels_moved.discard(item.item_id)
             before = item.full_stack.data_array.coords
             change = (tuple(np.asarray(before[axis].values) for axis in ("x", "y")), None)
@@ -570,6 +704,10 @@ class PyAthinaSession:
         old_xy, new_xy = change
         if new_xy is None:
             keep_drawing_keys(stack.data_array.attrs)
+            if moved_by_command or not _coordinates_hold(item.full_stack, stack):
+                pixels_moved(
+                    self.experiment, item.item_id, item.full_stack.data_array.attrs, stack.data_array.attrs
+                )
         else:
             # Lazily: the drawing module needs Qt, a script may not.
             from pyathina.drawing import rescaled_drawing
@@ -722,7 +860,11 @@ class PyAthinaSession:
         # As File > Save writes it, as it is now: a dataset moved into a new
         # folder meanwhile was written without its folder, and the file could
         # not be opened.
-        snapshot = self.between_actions(lambda: self.experiment.snapshot(copy_arrays=False))
+        def state() -> Experiment:
+            self.before_saving(destination, path is not None)
+            return self.experiment.snapshot(copy_arrays=False)
+
+        snapshot = self.between_actions(state)
         saved = save_experiment_hdf5(snapshot, destination)
         self.project_path = whole_path(saved)
         if self.file_saved is not None:
@@ -815,10 +957,11 @@ class PyAthinaSession:
         parameters: dict[str, Any],
         replaced: ExperimentItem | None = None,
     ) -> None:
-        from pyathina.direction_maps import directions_on_image, wheels_follow
+        from pyathina.direction_maps import wheels_follow
         from pyathina.image_frame import frame_record, image_frame_record, reversed_axes
+        from pyathina.image_operations import fitted_directions
 
-        lay = directions_on_image(stack)  # before this step
+        lay = fitted_directions(stack)  # before this step
         stack.data_array.attrs = self._provenance_attrs(
             dict(stack.data_array.attrs),
             source_items=source_items,
@@ -916,7 +1059,7 @@ class PyAthinaSession:
                 )
             return bin_stack(
                 stack,
-                tuple(int(value) for value in factors),
+                tuple(whole_number(value, "A factor of bin") for value in factors),
                 source_name=source_name,
             )
         if key == "rotate_axes":
@@ -926,13 +1069,13 @@ class PyAthinaSession:
         if key == "select_layers":
             return select_stack_layers(
                 stack,
-                [int(value) for value in values["indices"]],
+                layer_numbers(values["indices"]),
                 source_name=source_name,
             )
         if key == "remove_layers":
             return remove_stack_layers(
                 stack,
-                [int(value) for value in values["indices"]],
+                layer_numbers(values["indices"]),
                 source_name=source_name,
             )
         if key == "crop":
@@ -941,7 +1084,7 @@ class PyAthinaSession:
                 raise ValueError("crop requires roi=(x, y, width, height).")
             return crop_stack_to_roi(
                 stack,
-                tuple(int(value) for value in roi),
+                tuple(whole_number(value, "Each number of roi") for value in roi),
                 source_name=source_name,
                 frame_index=values.get("frame_index"),
             )
@@ -951,7 +1094,7 @@ class PyAthinaSession:
                 raise ValueError("resample requires shape=(z, y, x).")
             return resample_stack(
                 stack,
-                tuple(int(value) for value in shape),
+                tuple(whole_number(value, "Each number of shape") for value in shape),
                 method=str(values.get("method", "linear")),
                 source_name=source_name,
             )

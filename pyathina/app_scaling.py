@@ -10,7 +10,7 @@ import numpy as np
 import xarray as xr
 from PyQt6.QtWidgets import QDialog
 
-from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata
+from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata, pixels_moved
 from pyathina.drawing import rescaled_drawing, rescaled_geometry
 from pyathina.experiment import DRAWING_KEY_KINDS, ExperimentItem, keep_drawing_keys
 from pyathina.image_frame import reversed_axes
@@ -197,9 +197,13 @@ class ScalingMixin:
         out): text, shapes and marks would stay at their old places while
         their features move. Of the drawing in ``attrs`` (the new image's)
         and of the windows that draw apart, only the scale bars and color
-        wheels stay; a backup keeps the rest."""
+        wheels stay; a backup keeps the rest. The marks of its saved
+        profiles have no place on it either."""
         if attrs is not None:
             keep_drawing_keys(attrs)
+            pixels_moved(
+                self.experiment, item_id, self.experiment.get(item_id).full_stack.data_array.attrs, attrs
+            )
         self._forget_drawing_undo(item_id)
         for window in self._stack_displays_for_item(item_id):
             if window.own_drawing is not None:

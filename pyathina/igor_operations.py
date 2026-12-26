@@ -21,7 +21,6 @@ from pyathina import complex_data
 from pyathina.experiment import USER_NOTE_METADATA_KEY
 from pyathina.image_operations import (
     CHUNKS_METADATA_KEY,
-    _group_of,
     _join_recorded_values,
     _recorded_values,
     keep_shared_layer_values,
@@ -341,7 +340,7 @@ def op_killwaves(runtime, cursor, name) -> None:
     else:
         while not cursor.at_end():
             node = cursor.name_node()
-            kind = runtime.resolve(node, cursor.ctx)
+            kind = runtime.resolve_wave(node, cursor.ctx)
             if kind[0] == "wave":
                 items.append(kind[1])
             elif "Z" not in flags:
@@ -365,6 +364,8 @@ def op_rename(runtime, cursor, name) -> None:
         raise IgorError("Rename: the new name must be a simple name (use MoveWave to move)")
     new_name = cursor.target(new_node)[1]
     kind = runtime.resolve(node, cursor.ctx)
+    if kind[0] == "new":
+        kind = runtime.resolve_wave(node, cursor.ctx)  # a wave called s
     if kind[0] == "wave":
         item = kind[1]
         if runtime.find_wave(new_name, item.parent_id, alias=False) not in (None, item):
@@ -718,7 +719,8 @@ def _own_recorded_values(data: xr.DataArray, stacks) -> None:
     _join_recorded_values(joined, stacks, list(range(data.sizes["z"])))
     data.attrs = deepcopy(data.attrs)
     for keys, entry in _recorded_values(joined).items():
-        _group_of(data.attrs, keys)[keys[-1]] = entry
+        group = data.attrs if len(keys) == 1 else data.attrs.setdefault(keys[0], {})
+        group[keys[-1]] = entry
 
 
 @operation("Concatenate", summary='Concatenate [/O/NP[=dim]/KILL] {w1, w2, …} or "w1;w2;", dest')

@@ -122,8 +122,8 @@ Image display windows
 ``Show saved profiles``
    Opens an overview of the image's saved line, z, plane and XPS profiles,
    each drawn on the image in its own color. Profiles of one kind with
-   different x axes (pixels and µm, kinetic and binding energies) get a graph
-   for each axis, on tabs of their own. On the image itself, **On image** in a
+   different x axes (pixels and µm, kinetic and binding energies) or different
+   values (sums and means) get a graph for each, on tabs of their own. On the image itself, **On image** in a
    saved profile's window shows or hides its mark, which stays as it is when
    the dataset is shown again (:ref:`drawing`).
 
@@ -240,9 +240,11 @@ rest.
    (``Mean = 1``, ``Mean = 0``, ``Region mean`` or ``Region max``, the
    marquee's Pull to zero, ``Smooth``, or an expression of w1 alone), then
    **Apply to all** makes it on every spectrum of the set, with the same
-   region and parameters; the results go to a new folder ("Au4f norm_max"),
+   region and parameters (a region in eV is turned into the unit of a spectrum
+   in meV or keV); the results go to a new folder ("Au4f norm_max"),
    which is a set of its own for Peak fitting. A spectrum it cannot be made
-   on (the region outside its energies, a zero reference) is named.
+   on (the region outside its energies or in another quantity, a zero
+   reference) is named.
 
 Drift correction
 ----------------
@@ -259,14 +261,23 @@ columns of the camera and cosmic rays are left out of it. A region with a side b
 
 athina estimates how certain each shift is. A layer that does not match the
 reference (its contrast changed with the energy, say) is measured on the nearest
-layer that does. When the correction ends, it names the layers
+layer that does. Where the shifts are not all known to a tenth of a pixel, as in
+small or noisy images, every layer is also measured on the two before it, and on
+the reference with **Cumulative**. A layer whose shift does not fit these
+others is moved to where they agree; where they do not agree, it is named as
+uncertain. This can take several times as long. It is not done in regions with a side
+below 48 pixels, nor where layers may turn, scale or skew.
+When the correction ends, athina names the layers
 
 * that could not be measured: noise, no contrast, nothing but the light and
   the pattern of the camera's pixels, or only straight edges or stripes, which
   look the same after a shift along them. They are left where they are, or moved
   like their neighbour with **Cumulative**;
-* whose shift is uncertain by more than a pixel. Look at them before you use
-  them.
+* whose shift is uncertain: it may be wrong by a pixel or more, and may be right
+  all the same. Look at them before you use them.
+
+Smaller errors are not told. In small images (128 pixels) with few particles, or
+with nothing but wide and smooth structure, half a pixel to one is common.
 
 A structure on the detector that is as strong as the sample and as wide, such as
 scratches, the honeycomb of an image intensifier or fringes of the light, gives a
@@ -286,7 +297,9 @@ feature of the sample that is clear of it, and look at the result.
    neighbouring pixels, which smooths that layer's noise. A map of angles
    (units degrees or radians) with neighbouring pixels on both sides of the
    wrap, such as 179° and −179°, takes the nearest pixel's angle instead, as
-   in **Rotate image…**: interpolated angles are wrong there.
+   in **Rotate image…**: interpolated angles are wrong there. So does a map of
+   numbers, of particles or domains: between 0 and 2 lies the number of
+   another one.
    It applies to automatic and manual corrections and to **Apply saved**,
    which then refuses corrections that turn, scale or skew a layer;
    rotation, scale and skew are off while it is ticked. It took the place
@@ -312,6 +325,12 @@ feature of the sample that is clear of it, and look at the result.
    without a value (NaN), such as the corners a rotation leaves empty, are
    left out. Shifts at which less than 30 % of the region overlaps are not
    considered. A layer whose contrast is clearly inverted is found as well.
+   Magnetic domains that show at an absorption edge and not in the reference
+   layer draw the shift along their contrast. Where a layer shows them, its
+   shift is measured on the small structures (particles, scratches) that both
+   layers share. Domains as small as these can still draw it by some tenths
+   of a pixel. Stripe domains that the other helicity inverts match as well
+   half a period away: draw an ROI on a particle there.
    This is the default for new experiments.
 
 ``Phase``
@@ -349,7 +368,9 @@ feature of the sample that is clear of it, and look at the result.
    either (the contrast changed for good), the layers from there on are aligned
    to each other only, and named as uncertain.
    The small errors of all steps add up: a long series whose layers look alike
-   is corrected more exactly without it.
+   is corrected more exactly without it. A step that does not agree with
+   the shift measured on the reference and on the layer two before is
+   corrected, as described above.
 
 ``Allow rotation``, ``Allow scale``, ``Allow skew``
    Enables extra transform degrees of freedom for image registration. What is
@@ -473,7 +494,12 @@ Processing operations
    athina (the question says which). A layer that came from a backup is not
    written back: the backup is protected. athina also refuses when it cannot tell which
    image each layer is: for 4D data and all that was made of it, and after a
-   console command that can have moved layers.
+   console command that can have moved layers. Nor does it write into a
+   source whose layers or chunks may have been moved since (Insert, Remove,
+   Flip stack, Remove chunks, some console commands): their numbers mean other
+   images then. Images added behind its layers with Append do no harm. A source that
+   images were inserted into before the stack was made gets all its layers
+   back, those inserted as well; the datasets these came from stay as they are.
 
 ``Restore``
    Restores the selected processed dataset from its backup. What was drawn on
@@ -568,8 +594,10 @@ Processing operations
 
 ``Centre histogram``
    Subtracts from each layer the centre of a Gaussian fitted to its
-   histogram (256 bins from the minimum to the maximum), as Igor athina's
-   "Center image histogram". That puts the most frequent value at zero. It is
+   histogram (256 bins from the minimum to the maximum; a stray pixel, such
+   as a saturated one, that would make the bins wider than the noise is left
+   out), as Igor athina's "Center image histogram".
+   That puts the most frequent value at zero. It is
    zero XMCD or XMLD only when non-magnetic ground fills most of the image, or
    when both kinds of domains cover equal areas and noise merges their peaks. With
    unequal domains the larger one becomes zero, and the other gets twice its

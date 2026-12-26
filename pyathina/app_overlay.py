@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 
 from pyathina import complex_data, drift
-from pyathina.image_operations import angles_wrap
+from pyathina.image_operations import moved_by_nearest_pixels
 from pyathina.overlay_window import OverlayWindow
 from pyathina.preferences import Preferences
 from pyathina.stack_display import StackDisplayWindow
@@ -102,8 +102,8 @@ class OverlayMixin:
         stack = item.full_stack
         shifts = np.tile(np.asarray(shift_yx, dtype=np.float64), (stack.n_images, 1))
         whole = bool(np.all(shifts == np.round(shifts)))
-        # (Whole pixels are copied; a mean of two angles can be wrong.)
-        order = 0 if whole or angles_wrap(stack) else Preferences.load(self.settings).interpolation_order
+        # (Whole pixels are copied; a mean of two angles, or of two numbers of things, can be wrong.)
+        order = 0 if whole or moved_by_nearest_pixels(stack) else Preferences.load(self.settings).interpolation_order
         moved = self._layers_with_progress(
             stack,
             lambda source, progress: drift.shifted(source, shifts, interpolation_order=order, progress=progress),

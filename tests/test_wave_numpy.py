@@ -4,13 +4,18 @@ the wave itself."""
 
 from __future__ import annotations
 
+import io
 import unittest
 import warnings
+from contextlib import redirect_stdout
 
 import numpy as np
 import xarray as xr
 
-from pyathina.wave_console import Wave
+from pyathina.experiment import Experiment
+from pyathina.models import ImageStack
+from pyathina.scripting import PyAthinaSession
+from pyathina.wave_console import Wave, WaveConsole
 
 IMAGE = np.random.default_rng(0).random((20, 30))
 SPECTRUM = np.exp(-np.linspace(-3.0, 3.0, 50) ** 2)
@@ -295,6 +300,79 @@ class FunctionsTests(unittest.TestCase):
         np.testing.assert_array_equal(u.pad({"x": 1}, "constant", None, -1), np.pad(double, ((0, 0), (1, 1)), constant_values=-1))
         self.assertEqual(u.shift({"x": 1}, 7).dtype, np.uint16)
 
+    def test_counts_handed_on_do_not_wrap_around(self) -> None:
+        values = np.array([[[10, 11], [12, 13]], [[300, 301], [302, 303]]], np.uint16)
+        double = values.astype(float)
+        calls = {
+            "concatenate": lambda a: np.concatenate([a, a]), "clip": lambda a: np.clip(a, 0, 200), "where": lambda a: np.where(a > 11, a, 0),
+            "nan_to_num": np.nan_to_num, "nanmax": lambda a: np.nanmax(a, axis=0), "nanmax of all": np.nanmax, "sort": lambda a: np.sort(a, axis=0),
+            "stack": lambda a: np.stack([a[0], a[1]]), "pad": lambda a: np.pad(a, 1), "rot90": lambda a: np.rot90(a[0]), "copy": np.copy,
+            "ravel": np.ravel, "unique": np.unique, "nansum": lambda a: np.nansum(a, axis=0), "split": lambda a: np.array_split(a, 2)[0],
+            "unique with places": lambda a: np.unique(a, return_index=True)[0],
+        }
+        for name, call in calls.items():
+            with self.subTest(name):
+                np.testing.assert_array_equal(np.asarray(call(wave(values)) - 1000), call(double) - 1000)
+                np.testing.assert_array_equal(np.asarray(call(wave(values)) * 300), call(double) * 300)
+        # The counts are kept as they are, and as an array of numpy's they have no axes.
+        stack = Wave(xr.DataArray(values, dims=("z", "y", "x"), coords={"z": [700.0, 705.0]}))
+        clipped = np.clip(stack, 0, 200)
+        self.assertEqual((clipped.dtype, repr(clipped)), (np.uint16, repr(np.clip(values, 0, 200))))
+        for made in (clipped - stack, clipped * 2.0 - stack, clipped - stack.xr, stack.xr - clipped, xr.where(stack.xr > 11, clipped, 0)):
+            self.assertEqual((made.dims, made.shape), (("z", "y", "x"), values.shape))
+            np.testing.assert_array_equal(made.coords["z"], [700.0, 705.0])
+        np.testing.assert_array_equal(np.asarray(clipped - stack.xr), np.clip(double, 0, 200) - double)
+        np.testing.assert_array_equal(np.arange(500.0)[clipped], np.clip(double, 0, 200))
+        # A part of such a wave is one too: a layer went by the names dim_1
+        # and dim_2 with xarray's (3 x 4 points became 3 x 4 x 3 x 4), and
+        # was printed without its numbers.
+        layer = clipped[0]
+        self.assertEqual((repr(layer), str(clipped[0, 0])), (repr(np.clip(values, 0, 200)[0]), "[10 11]"))
+        for made in (stack.xr[0] - layer, xr.where(stack.xr[0] > 11, layer, 0)):
+            self.assertEqual((made.dims, made.shape), (("y", "x"), (2, 2)))
+        np.testing.assert_array_equal(stack.xr[1] - clipped[1], double[1] - 200)
+        self.assertEqual([value - 11 for value in clipped[0, 1]], [1, 2])
+        flat = np.ravel(stack)
+        flat -= 104  # a view: in place it is a change of the wave
+        np.testing.assert_array_equal(np.asarray(stack), double - 104)
+        self.assertEqual([value - 11 for value in np.unique(wave(values[0]))], [-1, 0, 1, 2])
+        inside = np.apply_along_axis(lambda _column: np.clip(wave(values)[0, 0], 0, 11) - 100, 0, wave(values[0]))
+        np.testing.assert_array_equal(inside, [[-90, -90], [-89, -89]])
+        # What is made in a number type that was asked for is numpy's.
+        self.assertIs(type(np.zeros_like(wave(values), np.uint16)), np.ndarray)
+        self.assertIs(type(np.concatenate([wave(values)], dtype=np.uint16)), np.ndarray)
+
+    def test_counts_handed_on_are_changed_as_an_array_is(self) -> None:
+        # Through a part they were refused, and by np.putmask and the like.
+        w1 = wave(COUNTS)
+        for fill in (
+            lambda a: np.putmask(a, a > 100, 0), lambda a: np.copyto(a, 0, where=a > 100),
+            lambda a: np.place(a, a > 100, [1, 2]), lambda a: np.putmask(a[3], a[3] > 9, a[4]),
+        ):
+            got, want = np.copy(w1), np.copy(COUNTS)
+            fill(got)
+            fill(want)
+            self.assertEqual(got.dtype, np.uint8)
+            np.testing.assert_array_equal(np.asarray(got), want)
+            np.putmask(got, got == 7, -7)
+            np.testing.assert_array_equal(np.asarray(got), np.where(want == 7, -7, want.astype(int)))
+        for make in (lambda w: np.clip(w, 0, 150), lambda w: np.concatenate([w, w]), lambda w: np.sort(w, axis=0)):
+            got, want = make(w1), make(COUNTS)
+            for rows in (got, want):
+                for row in rows:
+                    row[row > 100] = 0
+                rows[1][5] = 7
+                part = rows[2:4]
+                part[:] = 9.0
+                rows[[4, 5]][0, 0] = 200  # (of a copy: rows stays)
+                rows[6] = 3
+            self.assertEqual(got.dtype, np.uint8)  # as it was: all fits
+            np.testing.assert_array_equal(np.asarray(got), want)
+            got[0][0] = -4
+            got[1][1] = 0.5
+            self.assertEqual((got[0, 0], got[1, 1]), (-4, 0.5))
+        self.assertEqual(w1[0, 0], COUNTS[0, 0])
+
     def test_what_needs_whole_numbers_still_gets_them(self) -> None:
         # A function for each column that takes whole numbers only: it stopped, cannot cast float64.
         labels = wave(np.array([[1, 2, 3], [0, 1, 2]], np.uint8), ("y", "x"))
@@ -330,6 +408,59 @@ class FunctionsTests(unittest.TestCase):
         ):
             with self.subTest(name):
                 self._same(function, values)
+
+
+class LayersAndPixelsOfXarraysMethods(unittest.TestCase):
+    """What is recorded of the layers and the energy per pixel go with the
+    layers and pixels that xarray's own methods take, move and make."""
+
+    def setUp(self) -> None:
+        self.experiment = Experiment()
+        self.console = WaveConsole(PyAthinaSession(self.experiment))
+        stack = ImageStack.from_xarray(xr.DataArray(
+            np.random.default_rng(1).normal(size=(4, 20, 24)), dims=("z", "y", "x"),
+            coords={"z": [700.0, 701.0, 703.0, 706.0], "y": np.arange(20) * 0.05, "x": np.arange(24) * 0.05},
+        ), name="w")
+        stack.data_array.attrs.update(
+            EPP={"value": 0.005, "units": "eV"}, Current={"value": 10.0, "per_frame": [10.0, 11.0, 12.0, 13.0], "units": "mA"}
+        )
+        self.experiment.add_stack(stack)
+
+    def attrs(self, made: str) -> dict:
+        with redirect_stdout(io.StringIO()) as said:
+            self.console.push(f"r = {made}")
+        item = self.console.find_wave("r")
+        self.assertIsNotNone(item, said.getvalue())
+        return item.full_stack.data_array.attrs
+
+    def test_the_layers(self) -> None:
+        for made, layers in (
+            ("w.roll(z=1)", [3, 0, 1, 2]), ("w.roll({'z': 1}, roll_coords=True)", [3, 0, 1, 2]),
+            ("w[[2, 0]].roll(z=1)", [0, 2]), ("w.roll(x=3)", [0, 1, 2, 3]), ("w.shift(x=3)", [0, 1, 2, 3]),
+            ("w.reindex(z=[706.0, 703.0, 701.0, 700.0])", [3, 2, 1, 0]), ("w.reindex(z=[706.0, 701.0])", [3, 1]),
+            ("w.interp(z=[706.0, 703.0])", [3, 2]), ("w.isel(z=[3, 1])", [3, 1]), ("w.isel(x=slice(4))", [0, 1, 2, 3]),
+            ("w.coarsen(x=2, y=2).mean()", [0, 1, 2, 3]),
+            # With layers that were none before, nothing is known of any.
+            ("w.shift(z=1)", None), ("w.interp(z=[700.5, 703.0, 704.0, 705.0])", None), ("w.coarsen(z=2).mean()", None),
+            ("w.reindex(z=[701.0, 999.0])", None), ("w.reindex(z=[701.0, 999.0], fill_value=0)", None),
+        ):
+            with self.subTest(made):
+                current = self.attrs(made).get("Current", {}).get("per_frame")
+                self.assertEqual(current, None if layers is None else [10.0 + layer for layer in layers])
+
+    def test_the_energy_per_pixel(self) -> None:
+        for made, factor in (
+            ("w[:, ::2, ::2]", 2), ("w.isel(y=slice(None, None, 2), x=slice(None, None, 2))", 2), ("w.thin(x=2, y=2)", 2),
+            ("w.coarsen(x=2, y=2).mean()", 2), ("w.thin(x=2, y=2).coarsen(x=2, y=2).mean()", 4), ("w[:, ::2, ::2].thin(x=2, y=2)", 4),
+            ("w.interp(x=np.arange(0, 1.0, 0.025), y=np.arange(0, 0.9, 0.025))", 0.5),
+            ("w.isel(x=slice(3, 9))", 1), ("w.sortby('x', ascending=False)", 1), ("w.roll(x=3)", 1), ("w.roll(z=1)", 1),
+            # A pixel that is none of the image's, and stands for a fill value, is at no distance.
+            ("w.reindex(x=[0.0, 99.0], fill_value=0)", 1), ("w.reindex(x=[99.0, 0.0], fill_value=1e6)", 1),
+            ("w.reindex(x=[0.0, 0.05, 99.0], fill_value=0)", 1),
+            ("w.reindex(x=[0.0, 0.1, 0.2, 99.0], y=[99.0, 0.0, 0.1], fill_value=0)", 2),
+        ):
+            with self.subTest(made):
+                self.assertAlmostEqual(self.attrs(made)["EPP"]["value"], 0.005 * factor, places=9)
 
 
 if __name__ == "__main__":

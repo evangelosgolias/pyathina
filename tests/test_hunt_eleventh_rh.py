@@ -155,6 +155,28 @@ class RecordedEnergiesOfALayerTests(unittest.TestCase):
         left = subset_layer_metadata(attrs, [4, 1], n_images=6, source_name="s")
         self.assertEqual([start_voltage_from_metadata(left, (layer, 2)) for layer in range(2)], [20.0, None])
 
+    def test_a_value_not_every_file_records_in_any_order(self) -> None:
+        # Was 715 eV for both layers, or none at all with the files turned round.
+        def joined(*energies, key="Photon Energy", group=None) -> dict:
+            stacks = [ImageStack(np.ones((1, 6, 8)), name="a") for _energy in energies]
+            for stack, energy in zip(stacks, energies):
+                if energy is not None:
+                    entry = {key: {"value": energy, "units": "eV"}}
+                    stack.data_array.attrs.update({group: entry} if group else entry)
+            return joined_recorded_values(stacks)
+
+        for energies in ((715.0, None), (None, 715.0), (None, 720.0, 715.0), (715.0, None, 720.0)):
+            for group in (None, "user_metadata"):
+                with self.subTest(energies=energies, group=group):
+                    attrs = joined(*energies, group=group)
+                    entry = (attrs[group] if group else attrs)["Photon Energy"]
+                    self.assertEqual((entry["value"], entry["units"]), (list(energies), "eV"))
+                    layers = [(layer, len(energies)) for layer in range(len(energies))]
+                    self.assertEqual([photon_energy_from_metadata(attrs, layer) for layer in layers], list(energies))
+        self.assertEqual(joined(715.0, 715.0)["Photon Energy"]["value"], 715.0)  # one for both
+        # One FoVRot in a stack is taken for that of all its images.
+        self.assertNotIn("FOV Rotation", joined(None, 5.0, key="FOV Rotation"))
+
     def test_a_value_of_three_numbers_in_three_images(self) -> None:
         # The position of the stage, the same for all: it became one number a layer.
         stacks = [ImageStack(np.ones((1, 6, 8)), name=name) for name in "abc"]

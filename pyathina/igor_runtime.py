@@ -103,6 +103,22 @@ def _symbol_message(name: str) -> str:
         f"in dimension {SYMBOLS[key]})"
     )
 
+
+def _is_symbol(node) -> bool:
+    """Whether a name is x, y, z, t, p, q, r or s as it stands: in an
+    expression never a wave (a wave called so is 's' in quotes)."""
+    return (
+        isinstance(node, Ref)
+        and not node.quoted
+        and not node.folder
+        and node.name.casefold() in SYMBOLS
+    )
+
+
+def _symbol_is_no_wave(name: str) -> str:
+    return f"{name} is a built-in Igor function; use another name (a wave called {name} is '{name}')"
+
+
 # Points set one after another, about 100,000 a second, when the destination
 # reads itself at other points.
 SEQUENTIAL_LIMIT = 200_000
@@ -612,6 +628,17 @@ class IgorRuntime:
                     return item
         return None
 
+    def wave_behind_symbol(self, node, folder_id: str) -> ExperimentItem | None:
+        """The wave called x, y, z, t, p, q, r or s, when ``node`` is that
+        name without its quotes."""
+        return self.find_wave(node.name, folder_id, alias=False) if _is_symbol(node) else None
+
+    def not_found(self, node, folder_id: str, message: str) -> IgorError:
+        """The error for a name in an expression: ``message``, or that the
+        wave of this name needs quotes there."""
+        found = self.wave_behind_symbol(node, folder_id)
+        return IgorError(message if found is None else _symbol_is_no_wave(node.name))
+
     def has_object(self, name: str, folder_id: str) -> bool:
         """Whether a wave or data folder in ``folder_id`` is called ``name``
         (any case)."""
@@ -786,6 +813,12 @@ class IgorRuntime:
             return self.resolve(node.expr, ctx)
         raise IgorError("expected a wave or variable name")
 
+    def resolve_wave(self, node: Node, ctx: Ctx):
+        """:meth:`resolve` where only a wave can be meant (``WaveStats s``,
+        ``numpnts(s)``): also a wave called x, y, z, t, p, q, r or s."""
+        item = self.wave_behind_symbol(node, ctx.folder_id)
+        return ("wave", item) if item is not None else self.resolve(node, ctx)
+
     def _resolve_name(self, name: str, prefix: str, *, quoted: bool, ctx: Ctx):
         folder = self.folder_from_path(prefix, ctx.folder_id) if prefix else ctx.folder_id
         if not prefix and not quoted:
@@ -845,12 +878,12 @@ class IgorRuntime:
                 if value is not None:
                     return value
                 if key in RESERVED_SYMBOLS:
-                    raise IgorError(_symbol_message(name))
+                    raise self.not_found(node, ctx.folder_id, _symbol_message(name))
             variable = self.variable_key(name)
             if variable is not None:
                 return dict.__getitem__(self.variables, variable)
             if key in SYMBOLS:
-                raise IgorError(_symbol_message(name))
+                raise self.not_found(node, ctx.folder_id, _symbol_message(name))
         memo_key = (name, node.folder, node.quoted, ctx.folder_id)
         item = self._names.get(memo_key)
         if item is None:
@@ -1233,8 +1266,8 @@ class IgorRuntime:
             return text
         start = self.number(span.start, ctx) if span.start not in (None, STAR) else 0
         if not span.is_range:
-            index = int(start)
-            return text[index] if 0 <= index < n else ""
+            # Out of range is an empty string, INF and NaN too.
+            return text[int(start)] if -1 < start < n else ""
         end = n - 1 if span.end in (None, STAR) else self.number(span.end, ctx)
         first = max(0, int(start)) if np.isfinite(start) else (0 if start < 0 else n)
         last = min(n - 1, int(end)) if np.isfinite(end) else (n - 1 if end > 0 else -1)
@@ -1306,7 +1339,7 @@ class IgorRuntime:
         from pyathina.wave_console import Wave
 
         if isinstance(node, (Ref, Dollar)):
-            kind = self.resolve(node, ctx)
+            kind = self.resolve_wave(node, ctx)
             if kind[0] == "wave":
                 return self.read(kind[1])
             value = self.eval(node, ctx)
@@ -1353,10 +1386,7 @@ class IgorRuntime:
         suffixes.reverse()
         if isinstance(base, Ref) and not base.quoted and not base.folder:
             if base.name.casefold() in RESERVED_SYMBOLS:
-                raise IgorError(
-                    f"{base.name} is a built-in Igor function; use another name "
-                    f"(a wave called {base.name} is '{base.name}')"
-                )
+                raise IgorError(_symbol_is_no_wave(base.name))
         resolved = self.resolve(base, ctx)
         kind = resolved[0]
         if kind == "wave":
@@ -1368,14 +1398,14 @@ class IgorRuntime:
         # A new name.
         folder_id, name = resolved[1], resolved[2]
         if suffixes:
-            raise IgorError(f"no wave named '{name}'")
+            raise self.not_found(base, ctx.folder_id, f"no wave named '{name}'")
         value = self.eval(statement.value, ctx) if not isinstance(statement.value, ListLit) else None
         if isinstance(statement.value, ListLit):
             data = self.list_values(statement.value, ctx)
             self.create_wave(folder_id, name, self.new_data(data.shape[::-1], data.dtype, values=data))
             return
         if statement.op != "=":
-            raise IgorError(f"no wave or variable named '{name}'")
+            raise self.not_found(base, ctx.folder_id, f"no wave or variable named '{name}'")
         self.store_new(folder_id, name, value)
 
     def store_new(self, folder_id: str, name: str, value) -> None:
@@ -1680,10 +1710,12 @@ class IgorRuntime:
         shifted: set[int] = set()
         one_by_one = False
 
-        def what(node) -> str:
-            """"destination", "wave" (another), "var", "new" (no such name)."""
+        def what(node, wave_only: bool = False) -> str:
+            """"destination", "wave" (another), "var", "new" (no such name).
+            ``wave_only``: a function's wave parameter, where s is the wave
+            called s as the function itself reads it."""
             try:
-                found = self.resolve(node, ctx)
+                found = self.resolve_wave(node, ctx) if wave_only else self.resolve(node, ctx)
             except IgorError:
                 return ""
             if found[0] == "wave" and found[1].item_id == item.item_id:
@@ -1703,7 +1735,7 @@ class IgorRuntime:
                     function = self.functions.get(root.name.casefold())
                 if function is not None:
                     one_by_one |= any(
-                        kind == "w" and what(span.start) == "destination"
+                        kind == "w" and what(span.start, wave_only=True) == "destination"
                         for (kind, _, _), span in zip(function.kinds(), chain[0].spans)
                     )
                 elif what(root) == "new" or any(suffix.kind == "." for suffix in chain):
@@ -2568,7 +2600,7 @@ class OpCursor:
     def wave(self, node: Node | None = None):
         """An existing wave parameter."""
         node = node if node is not None else self.name_node()
-        kind = self.runtime.resolve(node, self.ctx)
+        kind = self.runtime.resolve_wave(node, self.ctx)
         if kind[0] != "wave":
             name = kind[2] if kind[0] == "new" else kind[1]
             raise IgorError(f"{self.name}: no wave named '{name}'")

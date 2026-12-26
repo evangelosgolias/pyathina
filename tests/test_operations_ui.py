@@ -2292,6 +2292,43 @@ class OperationsUITests(MainWindowTestCase):
         self.window._on_display_line_finished(item_id)
         np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, original)
 
+    def test_a_drawn_background_given_up_is_not_run_by_a_later_line(self) -> None:
+        # Another drawing tool, Clear, or a line for a profile: that line was
+        # subtracted from every layer, too.
+        original = np.broadcast_to(np.linspace(1.0, 4.0, 13) ** 2, (2, 8, 13)).copy()
+        for given_up in ("clear", "select", "rectangle", "line profile", "plane profile", "XPS profile"):
+            with self.subTest(given_up):
+                item_id = self.window.add_stack_to_experiment(ImageStack(original.copy(), name="given-up"))
+                self.window.display_experiment_item(item_id)
+                self.window._set_active_window(item_id)
+                with (
+                    patch("pyathina.app_image_operations.BackgroundRemovalDialog") as dialog_type,
+                    patch("PyQt6.QtWidgets.QMessageBox.information"),
+                ):
+                    dialog = dialog_type.return_value
+                    dialog.exec.return_value = QDialog.DialogCode.Accepted
+                    dialog.background_method.return_value = "drawn_profile"
+                    dialog.polynomial_order.return_value = 2
+                    dialog.apply_all_layers.return_value = True
+                    dialog.use_roi.return_value = False
+                    self.window.processing.btn_remove_background.click()
+                self.window.start_active_drawing("line")  # the tool to draw it with
+                self.assertIsNotNone(self.window._pending_background_removal)
+                if given_up == "line profile":
+                    self.window.launch_line_profile_shortcut()
+                elif given_up == "plane profile":
+                    self.window.plot_line_slice()
+                elif given_up == "XPS profile":
+                    self.window.launch_xps_profile()
+                else:
+                    self.window.start_active_drawing(given_up)
+                self.assertIsNone(self.window._pending_background_removal)
+                viewer = self.window.stack_display_windows[item_id].viewer
+                viewer._set_line_roi_points(QPointF(0.0, 3.0), QPointF(12.0, 3.0))
+                viewer.set_line_profile_defined(True)
+                viewer._emit_line_profile_finished()
+                np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, original)
+
     def test_the_background_takes_the_line_of_the_window_it_was_drawn_in(self) -> None:
         # Of two windows of the image, the one not marked active: the line
         # was looked for in the other, which ended in an uncaught error.

@@ -10,6 +10,7 @@ has a library of its own, without this fault.)
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+from functools import wraps
 
 from threadpoolctl import threadpool_limits  # comes with scikit-learn
 
@@ -18,3 +19,16 @@ def one_matrix_thread() -> AbstractContextManager:
     """``with one_matrix_thread(), ThreadPoolExecutor(...) as threads:``. The
     results are the same."""
     return threadpool_limits(limits=1, user_api="blas")
+
+
+def with_one_matrix_thread(function):
+    """The same for all the work of ``function``: many small products one after
+    the other are slowed down by those threads as well (a drift correction
+    step by step took ten times as long)."""
+
+    @wraps(function)
+    def limited(*args, **options):
+        with one_matrix_thread():
+            return function(*args, **options)
+
+    return limited

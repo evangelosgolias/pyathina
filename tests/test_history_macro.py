@@ -103,6 +103,13 @@ class ConsoleTests(_Written, unittest.TestCase):
     def file(self, name: str) -> str:
         return repr(str(self.paths[name]))
 
+    def test_steps_of_a_script_are_called_so(self) -> None:
+        # "Bin (there is no command for it yet)": there is one.
+        self.line(f"a = Load({self.file('plus')})")
+        made = self.console.session.apply("bin", "a", x=2, name="b")
+        with self.assertRaisesRegex(NothingToWrite, r"Bin \(made by a script"):
+            written(self.experiment, made, self.words())
+
     def test_lines_one_after_the_other(self) -> None:
         for line in (f"a = Load({self.file('plus')})", "b = Drift(a)", "avg = Average(b)", "x = (avg - 3) / 2"):
             self.line(line)

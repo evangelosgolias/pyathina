@@ -199,6 +199,22 @@ class PythonConsoleTests(_ConsoleCase):
         self.assertEqual(self.console.locals["n"], 3)
         self.assertIsInstance(self.console.locals["w1"], Wave)
 
+    def test_differences_of_times_are_variables_as_the_times_are(self) -> None:
+        # They were datasets, which no file could hold; then dt = t - t[0]
+        # was an error, though t is a variable.
+        output = self.run_lines(
+            "t = np.array(['2026-01-01T10:00', '2026-01-01T10:05'], 'M8[s]')",
+            "dt = t - t[0]",
+            "frames = np.zeros((2, 3), 'm8[s]')",
+            "seconds = dt / np.timedelta64(1, 's')",
+        )
+        self.assertEqual(output, "")
+        self.assertEqual(self.console.locals["dt"].dtype, np.dtype("m8[s]"))
+        self.assertEqual(self.console.locals["frames"].shape, (2, 3))
+        self.assertEqual({item.name for item in self.experiment.items()}, {"w1", "source [bin]", "seconds"})
+        np.testing.assert_array_equal(self.wave("seconds"), [0.0, 300.0])
+        self.assertIn("is a wave", self.run_lines("w1 = dt"))
+
     def test_bare_arrays_and_numbers_keep_the_wave_calibration(self) -> None:
         stack = self.experiment.get(self.w1.item_id).stack
         stack.data_array = stack.data_array.assign_coords(
@@ -277,6 +293,83 @@ class PythonConsoleTests(_ConsoleCase):
         window._recall_history(-1)
         self.assertEqual(window.input.text(), "ls()")
         app.processEvents()
+
+
+class SessionInTheConsoleTests(_ConsoleCase):
+    def names(self) -> list[str]:
+        return sorted(item.name for item in self.experiment.items())
+
+    def test_undo_knows_what_the_session_does(self) -> None:
+        # It took back the command before it instead, a result of hours.
+        before = self.wave("w1").copy()
+        self.run_lines("hours = np.arange(5.0)")
+        there = self.names()
+        for line, then in (
+            ("_item = session.remove('w1')", [name for name in there if name != "w1"]),
+            ("_item = session.rename('w1', 'other')", sorted("other" if name == "w1" else name for name in there)),
+            ("_item = session.replace('w1', np.zeros((2, 3, 4)))", there),
+            ("_item = session.replace('w1', w1 * 2)", there),
+            ("w1[0] = 7; _item = session.replace('w1', w1.xr[:1])", there),
+        ):
+            with self.subTest(line):
+                self.assertEqual(self.run_lines(line), "")
+                self.assertEqual(self.names(), then)
+                self.assertIn("Undid: w1", self.run_lines("Undo()"))
+                self.assertEqual(self.names(), there)
+                np.testing.assert_array_equal(self.wave("w1"), before)
+        self.run_lines("_item = session.restore(session.remove('w1'))")
+        self.assertIn("Undid: hours", self.run_lines("Undo()"))
+        self.assertEqual(self.names(), [name for name in there if name != "hours"])
+
+    def test_the_session_keeps_what_it_is_given(self) -> None:
+        self.run_lines("_item = session.replace('w1', w1 * 2)")
+        np.testing.assert_array_equal(self.wave("w1"), np.arange(24.0).reshape(2, 3, 4) * 2)
+        # A wave with its axes; it lost them, and a spectrum was refused.
+        self.run_lines(
+            "p = xr.DataArray(np.array([3, 1, 2], 'u1'), dims=('E',), coords={'E': [700.0, 705.0, 710.0]})",
+            "_item = session.add(p * 2, name='twice')", "_item = session.add(np.sort(p), name='ordered')",
+        )
+        twice, ordered = (next(item.profile for item in self.experiment.items() if item.name == name) for name in ("twice", "ordered"))
+        np.testing.assert_array_equal(twice.coords["E"], [700.0, 705.0, 710.0])
+        np.testing.assert_array_equal(twice, [6.0, 2.0, 4.0])
+        np.testing.assert_array_equal(ordered, [1, 2, 3])
+
+    def test_layers_are_numbers_and_factors_are_whole(self) -> None:
+        # True and False were the layers 1 and 0, Bin(w1, 2.7) binned by 2.
+        for line, said in (
+            ("a = SelectLayers(w1, [False, True])", "not by True and False"),
+            ("a = RemoveLayers(w1, w1.xr.z.values > 0)", "not by True and False"),
+            ("mask = np.array([0, 1]) > 0; a = SelectLayers(w1, mask)", "not by a wave"),
+            ("a = SelectLayers(w1, 0.5)", "must be a whole number, not 0.5"),
+            ("a = Bin(w1, 1.9)", "must be a whole number, not 1.9"),
+        ):
+            with self.subTest(line):
+                self.assertIn(said, self.run_lines(line))
+        # Numbers kept as a wave of doubles are no mask.
+        self.run_lines(
+            "_six = session.add(np.arange(24.0).reshape(6, 2, 2), name='six')", "idx = np.array([0.0, 2.0, 5.0])",
+            "_item = session.apply('select_layers', 'six', indices=idx, name='three')",
+        )
+        np.testing.assert_array_equal(self.wave("three"), self.wave("six")[[0, 2, 5]])
+        self.assertEqual(self.run_lines("a = SelectLayers(w1, np.flatnonzero(mask))"), "")
+        np.testing.assert_array_equal(self.wave("a"), self.wave("w1")[1:])
+        # xarray's True and False were the layers 1 and 0 (both of them, where
+        # the second was meant); so was a mask kept as a wave for the session.
+        for line, said in (
+            ("b = SelectLayers(w1, w1.xr.z > 0)", "not by True and False"),
+            ("b = RemoveLayers(w1, np.array(True))", "not by True and False"),
+            ("b = session.apply('select_layers', 'w1', indices=w1.xr.z > 0)", "not by True and False"),
+            ("b = session.apply('select_layers', 'w1', indices=mask)", "not by a wave"),
+        ):
+            with self.subTest(line):
+                self.assertIn(said, self.run_lines(line))
+        self.assertNotIn("b", self.names())
+        # The numbers that the message names, kept as a wave, are taken.
+        self.assertEqual(self.run_lines("numbers = np.flatnonzero(mask)", "c = SelectLayers(w1, numbers)", "d = RemoveLayers(w1, numbers)"), "")
+        np.testing.assert_array_equal(self.wave("c"), self.wave("w1")[1:])
+        np.testing.assert_array_equal(self.wave("d"), self.wave("w1")[:1])
+        self.assertEqual(self.run_lines("_item = session.apply('select_layers', 'w1', indices=numbers, name='e')"), "")
+        np.testing.assert_array_equal(self.wave("e"), self.wave("w1")[1:])
 
 
 class UndoOwnStepsTests(_ConsoleCase):
@@ -763,6 +856,56 @@ class IgorEmulationTests(_ConsoleCase):
         self.run_lines("Make/O/N=3 'I/' = 7, b = I__3[p]", "Make/O/N=3 'I-' = 5, c = I__2[p]")
         np.testing.assert_array_equal(self.wave("b"), np.full(3, 7.0))
         np.testing.assert_array_equal(self.wave("c"), np.full(3, 5.0))
+
+    def test_a_character_out_of_range_is_an_empty_string(self) -> None:
+        self.assertEqual(
+            self.printed(
+                'String st = "abcdef"',
+                'Print st[9] + "|" + st[inf] + "|" + st[-inf] + "|" + st[NaN] + "|"; Print "after"',
+                'Print st[0] + st[5] + "|" + st[2,inf]',
+            ),
+            ["||||", "after", "af|cdef"],
+        )
+
+    def test_a_wave_called_s_is_not_said_to_be_missing(self) -> None:
+        # Where only a wave can be meant, s is the wave of that name.
+        self.run_lines("Make/D/N=3 s = p + 1", "Make/N=3 w3 = 0")
+        self.assertEqual(
+            self.printed(
+                "Print WaveExists(s), WaveExists('s'), WaveExists(t)",
+                "WaveStats/Q s; Print V_avg",
+                "Print numpnts(s), sum(S)",
+                "w3 = s + sum(s); Print w3",  # s alone: the point (0 in a 1D wave)
+            ),
+            ["1  1  0", "2", "3  6", "w3[0]= {6,6,6}"],
+        )
+        self.assertEqual(self.run_lines("Duplicate s, s2", "Rename s2, t", "Rename t, s3"), "")
+        np.testing.assert_array_equal(self.wave("s3"), [1.0, 2.0, 3.0])
+        # In an expression it is the point, and the message names the way out.
+        for line in ("Print s[1]", "Print s", "s[1] = 4", "s *= 2"):
+            with self.subTest(line):
+                self.assertIn("(a wave called s is 's')", self.run_lines(line))
+        np.testing.assert_array_equal(self.wave("s"), [1.0, 2.0, 3.0])
+        self.assertIn("no wave named 't'", self.run_lines("KillWaves t"))
+        self.assertEqual(self.run_lines("KillWaves/Z t, s"), "")
+        self.assertEqual(self.printed("Print WaveExists('s')"), ["0"])
+        self.assertIn("s is only defined in a wave assignment", self.run_lines("Print s"))
+        # A variable of that name stays the variable where one can be meant.
+        self.run_lines("Make/N=3 x1 = p, t = p", "Variable t = 5", "Rename t, late")
+        self.assertEqual(self.printed("Print late, WaveExists('t')"), ["5  1"])
+
+    def test_a_wave_called_q_that_reads_itself_is_set_point_by_point(self) -> None:
+        # sum(q) reads the destination as sum(m2) does: every point sees the
+        # points set before it, whatever the wave is called.
+        self.run_lines("Make/D/N=(2,3) m2 = p + 10*q", "Make/D/N=(2,3) 'q' = p + 10*q")
+        for name, read in (("m2", "m2"), ("'q'", "q"), ("'q'", "$\"q\"")):
+            with self.subTest(read):
+                self.run_lines(f"{name} = p + 10*q")
+                lines = self.printed(
+                    f"{name} = {name}[p][q-1] + sum({read})",
+                    f"Print {name}[0][0], {name}[1][1], {name}[1][2]",
+                )
+                self.assertEqual(lines[-1], "63  684  3439")
 
     def test_note_on_a_data_folder_path_sets_the_folder_note(self) -> None:
         folder = self.experiment.create_folder("Sample A")

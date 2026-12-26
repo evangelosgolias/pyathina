@@ -511,10 +511,37 @@ class DriftOfAnglesTests(CommandCase):
             for moved, shifts, images in chunks:
                 self.assertTrue(np.any(np.abs(np.asarray(shifts) % 1.0 - 0.5) < 0.45))  # parts of a pixel
                 self.assert_nearest(moved, images, [by_shift(*shift) for shift in shifts])
-            self.assertEqual(
-                self.said(), "Drift correction finished. A map of angles: each pixel gets its nearest pixel's angle."
-            )
+            # On these small, smooth maps a shift can be half a pixel off, and
+            # the message may name such a layer in between.
+            said = self.said()
+            self.assertTrue(said.startswith("Drift correction finished"), said)
+            self.assertTrue(said.endswith("A map of angles: each pixel gets its nearest pixel's angle."), said)
             self.assertEqual(record["interpolation_order"], 0)
+
+    def test_numbered_domains_take_the_nearest_pixel(self) -> None:
+        # Between 0 (none) and 2 (positive) no 1, a negative domain, appears.
+        values = np.zeros((3, 48, 64))
+        for layer, (dy, dx) in enumerate(((0, 0), (1, 2), (2, 5))):
+            values[layer, 12 + dy : 30 + dy, 14 + dx : 40 + dx] = 2.0
+        numbers = image(values, "domains", "")
+        numbers.data_array.attrs["DomainSegmentation"] = {"method": "manual"}
+        item_id = self.add(numbers)
+        display = self.show(item_id)
+        self.window.set_manual_drift_enabled(True)
+        display.set_frame(1)
+        display.viewer.set_crosshair_position(27.5, 23.4)
+        self.window.set_manual_drift_anchor()
+        display.viewer.set_crosshair_position(28.0, 23.9)
+        self.window.drift_current_image_manually()
+        self.assertEqual(self.said(), "Drift corrected (a map of numbers: each pixel its nearest pixel's number).")
+        self.assertEqual(np.unique(self.window.experiment.get(item_id).stack.data).tolist(), [0.0, 2.0])
+
+        self.window.processing.btn_align.click()
+        self.assertTrue(self._wait_until(lambda: not self.window._alignment_running))
+        self.assertEqual(
+            self.said(), "Drift correction finished. A map of numbers: each pixel gets its nearest pixel's number."
+        )
+        self.assertEqual(np.unique(self.window.experiment.get(item_id).stack.data).tolist(), [0.0, 2.0])
 
     def test_every_method_of_the_worker(self) -> None:
         images = np.stack([vortex(*drift) for drift in self.DRIFT])
@@ -732,6 +759,9 @@ class ValuesOfTheLayersTests(CommandCase):
         self.assertEqual(self.of_layers(both), ([100.0, 400.0], 1.0))
         alone = self.add_layers(first, ImageStack(np.zeros((1, 6, 8)), name="plain"))
         self.assertEqual(self.of_layers(alone), ([100.0, 100.0], 1.0))  # as before: nothing else is known
+        # Added to an image without any, they keep theirs; they had none.
+        late = self.add_layers(ImageStack(np.zeros((1, 6, 8)), name="plain"), second)
+        self.assertEqual(self.of_layers(late), ([None, 400.0], [None, 1.0]))
 
     def test_an_hdf5_scan_that_was_stopped(self) -> None:
         # Of six images planned four are in the file; so many layers it has

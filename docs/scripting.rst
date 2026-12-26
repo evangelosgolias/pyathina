@@ -103,8 +103,12 @@ A wave has the methods of a numpy array (``w1.reshape(3, -1)``, ``w1.ravel()``,
 ``w1.sort()``), and functions of numpy, scipy or scikit-image take it as one
 (``threshold_otsu(w1)``). What differs from an array: arithmetic, the wave's
 methods and numpy's functions (``np.diff(w1, axis=0)``, ``np.dot(w1, w2)``) work
-8- and 16-bit counts out in double precision, and ``isinstance(w1, np.ndarray)``
-is False: where a function insists, give it ``np.asarray(w1)``. Functions of
+8- and 16-bit counts out in double precision, also what is worked out of the
+counts that such a function hands on (``np.clip(w1, 0, 200) - 104``), and
+``isinstance(w1, np.ndarray)``
+is False, for these too: where a function insists (those of OpenCV and Pillow do), give it
+``np.asarray(w1)``, ``np.asarray(np.clip(w1[0], 0, 200))``. That and
+``np.array(w1)`` are plain arrays, whose counts wrap around. Functions of
 scipy and scikit-image, and yours in ``w1.pipe(f)``, get the counts as they are,
 and some of scipy's (``ndimage.sobel``) then give whole numbers of the same size,
 which wrap around: give those ``w1.astype(float)``.
@@ -383,6 +387,9 @@ Names, strings and variables
   (``'source [bin]' *= 2``), or a string where the name has an apostrophe
   (``$"John's sample" *= 2``). Paths reach other folders:
   ``root:'Run 1':wave1``, ``:sub:wave1``, ``::wave1`` (the parent folder).
+* ``x``, ``y``, ``z``, ``t``, ``p``, ``q``, ``r`` and ``s`` are the destination's
+  point, as in Igor. In an expression a wave that has such a name takes
+  quotes (``w = 's' * 2``, ``'s' += 1``).
 * athina names may hold ``:``, which Igor's cannot: a dataset loaded from an
   HDF5 file is named after its path (``'scan.ptyr:/content/obj/data'``).
   A quoted name or ``$str`` with ``:`` means the dataset called so when
@@ -594,7 +601,12 @@ The scripting API exposes a controlled view of the current experiment through
 
 ``session.get`` returns a defensive xarray copy by default. Mutating that copy
 does not silently alter the experiment. New data enter the experiment through
-``session.add`` or ``session.apply``, which record structured provenance.
+``session.add`` or ``session.apply``, which record structured provenance. A
+dataset holds numbers: a curve over dates or with text is refused; give times as
+seconds, ``(t - t[0]) / np.timedelta64(1, "s")``. Masked points of a numpy
+masked array become NaN. ``session.replace("root/source", data)`` gives a dataset
+other values. Pixels, factors and layers are whole numbers, others are refused;
+``indices=np.flatnonzero(energy > 706)`` takes the layers where a condition holds.
 
 Available surfaces
 ------------------
@@ -635,7 +647,10 @@ Command-line interface
    ``python -m pyathina cli operations`` lists the operations, and
    ``--help`` after a command its options. A dataset is given by its name,
    its path in the Data Browser or its identifier; an imported file is named
-   after the file (``image.npy``) unless ``--name`` gives another name.
+   after the file (``image.npy``) unless ``--name`` gives another name (of
+   several files, the second is ``name_0``, the third ``name_1``). ``apply
+   --output new.h5`` leaves ``experiment.h5`` as it is and writes a new
+   experiment; a file that exists already is refused.
 
 Headless alignment
    ``python -m pyathina.batch_align`` aligns a stack without the GUI, on a
@@ -655,5 +670,7 @@ Headless alignment
    (with ``correlation`` or ``phase_correlation`` only; the registrations take
    one region); ``--allow-rotation``, ``--allow-scale`` and ``--allow-skew`` go
    with a registration;
-   ``--roi X Y W H`` gives one region, in pixels. ``--help`` lists every
-   option.
+   ``--roi X Y W H`` gives one region, in pixels. ``--dtype uint16`` keeps the
+   stack in 16-bit whole numbers; a type that cannot hold the values of the file
+   (negative ones, or more than 65535) is refused, and so is a ``--cval`` for the
+   border that it cannot hold. ``--help`` lists every option.

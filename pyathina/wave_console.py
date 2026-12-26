@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterable
 from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
-from threading import get_ident
+from threading import get_ident, local
 from typing import Any
 from uuid import uuid4
 
@@ -42,6 +42,7 @@ import numpy as np
 import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
+from pyathina.analysis import moves_undone
 from pyathina.drift import DRIFT_KEYS, without_drift_of_others
 from pyathina.experiment import ROOT_FOLDER_ID, USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem, dataset_nbytes
 from pyathina.folder_commands import CALL, FolderCommands, translated
@@ -62,7 +63,7 @@ from pyathina.image_operations import (
 )
 from pyathina.models import ImageStack, physical_memory
 from pyathina.ondemand import is_on_demand
-from pyathina.scripting import PyAthinaSession, image_axes_change
+from pyathina.scripting import PyAthinaSession, image_axes_change, layer_numbers, masked_as_nan, whole_number
 
 # A wave of no more points than this is worked out where it stands; larger ones
 # in a thread behind a window with Cancel (which made loops over small ones slow).
@@ -224,8 +225,20 @@ def _pixels_apart(data: xr.DataArray, key) -> tuple[float, float]:
 
 
 # xarray's own ways to take or order layers, by energy too: w.sel(z=slice(705, 710)).
-_SELECTIONS = {"isel", "sel", "sortby", "head", "tail", "thin", "drop_isel", "drop_sel", "dropna"}
-_LAYER_NUMBER = "pyathina_layer_number"
+_SELECTIONS = {"isel", "sel", "sortby", "head", "tail", "thin", "drop_isel", "drop_sel", "dropna", "drop_duplicates"}
+# Those that move them, or make layers and pixels between them or beside them.
+_REARRANGING = {"roll", "shift", "reindex", "reindex_like", "interp", "interp_like", "pad"}
+# The numbers of the layers, rows and columns, as coordinates that go along;
+# the first is no small whole number, as what a method fills gaps with is.
+_NUMBERS = {"z": "pyathina_layer_number", "y": "pyathina_row_number", "x": "pyathina_column_number"}
+_FIRST_NUMBER = 2.0**20 + 0.25
+
+
+def _numbered(data: xr.DataArray) -> xr.DataArray:
+    """``data`` with the numbers of its layers, rows and columns."""
+    return data.assign_coords({
+        name: (axis, _FIRST_NUMBER + np.arange(data.sizes[axis])) for axis, name in _NUMBERS.items() if axis in data.dims
+    })
 
 
 def _same_values(one: np.ndarray, other: np.ndarray) -> bool:
@@ -316,6 +329,8 @@ _PUTTING = {
     "reindex": ((), ("fill_value",)),
     "reindex_like": ((), ("fill_value",)),
 }
+# Those that write into the array they are given first, and the place of what they write.
+_FILLING = {np.copyto: 1, np.putmask: 2, np.place: 2}
 # Those that find a number type for all the arrays they are given.
 _TYPE_FOR_ALL = {np.where, np.select, np.choose, "where"}
 # xarray's methods that do.
@@ -377,6 +392,25 @@ def _all_fit(function, args, kwargs, dtypes) -> bool:
     return all(_fits(values, dtype, function not in _TYPE_FOR_ALL) for dtype in dtypes)
 
 
+def _may_wrap(dtype: np.dtype) -> bool:
+    """Whether arithmetic in this number type wraps around with the numbers of
+    images: 8 and 16 bits, and all without a sign."""
+    return dtype.kind == "u" or dtype.kind == "i" and dtype.itemsize < 4
+
+
+_NO_NAME = re.compile(r"dim_\d+")  # xarray's names of axes that have none
+
+
+def _without_axes(data: xr.DataArray) -> bool:
+    """Whether xarray's data are a plain array (as a wave: _of_numpy), or a
+    part of one: the axes of np.clip(w1, 0, 200)[0] are dim_1 and dim_2."""
+    return not data.coords and not data.attrs and all(_NO_NAME.fullmatch(str(dim)) for dim in data.dims)
+
+
+# By thread: the function of numpy that is at work on a wave (``function``).
+_IN_NUMPY = local()
+
+
 class _ForNumpyOnly:
     """A method numpy finds, which looks for it in the class, and nobody who
     asks the wave: xarray keeps whatever has an ``__array_function__`` as it
@@ -422,7 +456,10 @@ class _Windows:
 
         @functools.wraps(attribute)
         def call(*args, **kwargs):
-            result = self._wave._result_of(attribute(*_unwrap(args), **kwargs))
+            found = attribute(*_unwrap(args), **kwargs)
+            if isinstance(found, xr.DataArray) and any(name in found.coords for name in _NUMBERS.values()):
+                return self._wave._made_from_numbered(found)
+            result = self._wave._result_of(found)
             if isinstance(result, Wave) and result.shape != self._wave.shape:
                 result._layers, result._widths = None, (1.0, 1.0)  # (not layer for layer)
             return result
@@ -532,8 +569,41 @@ class Wave(NDArrayOperatorsMixin):
     @_ForNumpyOnly
     def __array_function__(self, function, types, args, kwargs):
         """numpy's functions do with a wave what they did without this, those
-        that calculate with its counts in double, as the operators."""
+        that calculate with its counts in double, as the operators. Counts that
+        a function hands on (np.concatenate, np.clip) are a wave without axes,
+        as those of the wave's methods: np.clip(w1, 0, 200) - 104 wrapped
+        around as an array's. (Not within another of its functions, which
+        goes on with the array.)"""
+        if getattr(_IN_NUMPY, "function", None) is not None:
+            return self._numpys(function, args, kwargs)
+        # (A function of the user's within it does count: its waves are its own.)
+        _IN_NUMPY.function = None if function in _WITH_A_FUNCTION or function is np.piecewise else function
+        try:
+            result = self._numpys(function, args, kwargs)
+        finally:
+            _IN_NUMPY.function = None
+        given = (*args, *kwargs.values())
+        # (Made in the number type it was told, or an array of the user's own.)
+        if function in _OF_ITS_SHAPE or kwargs.get("dtype") is not None or any(result is value for value in given):
+            return result
+        made = _counts_as_waves(result, [value for value in given if isinstance(value, Wave)])
+        if args and args[0] is self:
+            def again(wave):
+                part = function(wave, *args[1:], **kwargs)
+                return part if isinstance(part, Wave) else Wave(xr.DataArray(part))
+
+            made = self._seen(made, again)
+        return made
+
+    @staticmethod
+    def _numpys(function, args, kwargs):
         implementation = getattr(function, "_implementation", function)
+        if function in _FILLING and len(args) > 1 and isinstance(args[0], Wave) and _without_axes(args[0]._whole()._da):
+            # numpy writes into an array only: a = np.copy(w1); np.putmask(a, a > 100, 0)
+            filled, values = args[0], args[_FILLING[function]] if len(args) > _FILLING[function] else kwargs
+            fits = filled.dtype.kind not in "iu" or _fits(values, filled.dtype, True)
+            filled._make_room(filled.dtype if fits else np.dtype(np.float64))
+            return implementation(*_unwrap(args), **{key: _unwrap(value) for key, value in kwargs.items()})
         if function in _ARITHMETIC:
             given = {
                 key: kwargs.get(key, args[places[function]] if places.get(function, len(args)) < len(args) else None)
@@ -624,7 +694,8 @@ class Wave(NDArrayOperatorsMixin):
             for template in templates:
                 template._plain_numbers()
             return result.item() if isinstance(result, np.ndarray) else result
-        for template in templates:
+        # (One without axes comes last: np.clip(w1, 0, 200) - w1 has those of w1.)
+        for template in sorted(templates, key=lambda wave: _without_axes(wave._da)):
             if template.shape == result.shape:
                 wave = Wave(
                     template._da.copy(deep=False, data=result),
@@ -749,6 +820,8 @@ class Wave(NDArrayOperatorsMixin):
 
     @property
     def dims(self) -> tuple:
+        if _without_axes(self._da):
+            raise AttributeError("dims")  # (see __getattr__)
         return tuple(self._da.dims)
 
     @property
@@ -763,6 +836,11 @@ class Wave(NDArrayOperatorsMixin):
         return int(self._da.shape[0]) if self._da.ndim else 0
 
     def __iter__(self):
+        if self.ndim == 1 and _without_axes(self._da):  # for n in np.unique(w1): its numbers, as quickly as an array's
+            self._plain_numbers()
+            for index in range(len(self)):
+                yield self._da.values[index].item()
+            return
         for index in range(len(self)):
             yield self[index]
 
@@ -788,10 +866,14 @@ class Wave(NDArrayOperatorsMixin):
             self._plain_numbers()
         return part
 
-    def _take_layers(self, wave: "Wave", layers: list[int]) -> None:
-        """This is made of those layers of ``wave``, and of their files."""
+    def _take_layers(self, wave: "Wave", layers: list[int] | None) -> None:
+        """This is made of those layers of ``wave``, and of their files (None:
+        of layers that were none before, so nothing is known of any)."""
         count = wave._da.sizes["z"]
         before, count = wave._layers or (range(count), count)
+        if layers is None or before is None:
+            self._layers = None, count
+            return
         self._layers = [before[layer] for layer in layers], count
         each = wave._da.attrs.get("source_files")
         if wave._as_loaded and len(wave._files) > 1 and isinstance(each, (list, tuple)) and len(each) == count:
@@ -814,16 +896,56 @@ class Wave(NDArrayOperatorsMixin):
                 dict(self._da.attrs), None if turned else int(chunk[0]) if len(chunk) == 1 else -1
             )
 
-    def _selected(self, name: str, /, *args, **kwargs):
-        """What xarray's method ``name`` picks of the layers, which it is told
-        the numbers of."""
-        numbers = ("z", np.arange(self._da.sizes["z"]))
-        found = getattr(self._da.assign_coords({_LAYER_NUMBER: numbers}), name)(*args, **kwargs)
-        layers = np.atleast_1d(found.coords[_LAYER_NUMBER].values).tolist()
-        part = _wrap(found.drop_vars(_LAYER_NUMBER), self.name)
+    def _selected(self, name: str, data: xr.DataArray, /, *args, **kwargs):
+        """What xarray's method ``name`` picks or makes of the layers and
+        pixels of ``data`` (its own, or as double), which it is told the
+        numbers of."""
+        numbered = _numbered(data)
+        found = getattr(numbered, name)(*args, **kwargs)
+        if name in ("roll", "shift"):  # the values alone move, not the coordinates
+            by = {**((args[0] if args else kwargs.get("shifts")) or {}), **kwargs}
+            for axis, number in _NUMBERS.items():
+                if axis in found.dims:
+                    moved = getattr(numbered.coords[number].variable, name)({axis: int(by.get(axis, 0))})
+                    found = found.assign_coords({number: moved})
+        part = self._made_from_numbered(found)
         if isinstance(part, Wave):
-            part._files, part._as_loaded = self._files, self._as_loaded
-            part._take_layers(self, layers)
+            part._as_loaded = self._as_loaded and name in _SELECTIONS
+        return part
+
+    def _made_from_numbered(self, found):
+        """What xarray made of this wave with its numbers (_numbered): the
+        layers go with what is recorded of them, and the energy per pixel is
+        that of the pixels now (w.isel(x=slice(None, None, 2)) kept that of
+        pixels half as wide)."""
+        if not isinstance(found, xr.DataArray):
+            return self._result_of(found)
+        numbers = {
+            axis: np.atleast_1d(found.coords[name].values) - _FIRST_NUMBER
+            for axis, name in _NUMBERS.items() if name in found.coords
+        }
+        part = self._result_of(found.drop_vars([name for name in _NUMBERS.values() if name in found.coords]))
+        if not isinstance(part, Wave):
+            return part
+        layers = numbers.get("z")
+        if "z" in self._da.dims and (layers is None or layers.ndim != 1):  # (windows as an axis of their own)
+            part._take_layers(self, None)
+        elif layers is not None:
+            count = self._da.sizes["z"]
+            whole = np.rint(np.nan_to_num(layers, nan=-1.0))
+            if not np.array_equal(whole, np.arange(count)) or not np.allclose(layers, whole, atol=1e-6, rtol=0.0):
+                known = np.allclose(layers, whole, atol=1e-6, rtol=0.0) and bool(np.all((whole >= 0) & (whole < count)))
+                part._take_layers(self, whole.astype(int).tolist() if known else None)
+        widths = []
+        for axis, before in zip("xy", self._widths):
+            own, size = numbers.get(axis), self._da.sizes.get(axis, 0)
+            if own is not None:  # (what a fill_value stands for is no pixel: 0 was one a million pixels away)
+                own = np.where((own > -size - 1.0) & (own < 2.0 * size + 1.0), own, np.nan)
+            steps = np.abs(np.diff(own)) if own is not None and own.ndim == 1 else np.zeros(0)
+            steps = steps[np.isfinite(steps)]
+            even = steps.size and steps[0] > 1e-6 and np.allclose(steps, steps[0], atol=1e-6, rtol=0.0)
+            widths.append(before * round(float(steps[0]), 9) if even else before)
+        part._widths = widths[0], widths[1]
         return part
 
     def _picked(self, key):
@@ -833,7 +955,7 @@ class Wave(NDArrayOperatorsMixin):
         others stay what they are: np.bincount(labels[labels > 0]) takes only
         whole numbers."""
         values = np.asarray(self._da.values[key])
-        if values.ndim and (values.dtype.kind == "u" or values.dtype.kind == "i" and values.itemsize < 4):
+        if values.ndim and _may_wrap(values.dtype):
             values = values.astype(np.float64)
         return _wrap(values)
 
@@ -842,11 +964,16 @@ class Wave(NDArrayOperatorsMixin):
         if isinstance(value, Wave):
             self._whole()._made_of(value)
         value = _unwrap(value)
-        if self._part and callable(self._part[1]) and self._taken_from() is not None:
-            self._make_room(np.asarray(value).dtype)
+        # What numpy's functions made of counts takes values as an array does:
+        # through its parts, and in its number type when that can hold them
+        # (for _l in np.clip(w1, 0, 200): _l[_l > 100] = 0).
+        plain = _without_axes(self._whole()._da)
+        fits = plain and self.dtype.kind in "iu" and _fits(value, self.dtype, True)
+        if self._part and (plain or callable(self._part[1])) and self._taken_from() is not None:
+            self._make_room(self.dtype if fits else np.asarray(value).dtype)
             self._da.values[_index(key, self._da.shape)] = value
             return
-        if self._part and (
+        if self._part and not (plain and self._part[0] is None) and (
             not self._da.values.flags.writeable
             or (
                 np.issubdtype(self._da.dtype, np.integer)
@@ -862,7 +989,7 @@ class Wave(NDArrayOperatorsMixin):
         if not self._da.values.flags.writeable:
             # Values read on demand from a file: copy them at the first change.
             self._da = self._da.copy(deep=True)
-        if np.issubdtype(self._da.dtype, np.integer) and (
+        if not fits and np.issubdtype(self._da.dtype, np.integer) and (
             np.result_type(self._da.dtype, np.asarray(value).dtype) != self._da.dtype
         ):
             # Igor waves are floating point: a fractional or negative value
@@ -1053,8 +1180,17 @@ class Wave(NDArrayOperatorsMixin):
     def __dir__(self):
         return sorted({*super().__dir__(), *_public(np.ndarray), *_public(xr.DataArray)} - _NOT_FOR_WAVES)
 
+    def as_dataset(self):
+        """Its values as a dataset is given them (session.add): with its axes,
+        or a plain array."""
+        return _storable(self)
+
     def __getattr__(self, name: str):
         if name.startswith("_"):
+            raise AttributeError(name)
+        if name in ("dims", "variable", "encoding") and _without_axes(self._da):
+            # xarray asks for these: w1.xr - np.clip(w1, 0, 9) is point by
+            # point, as with any array, not by the names of axes it has not.
             raise AttributeError(name)
         try:
             attribute = getattr(self._da, name)
@@ -1067,26 +1203,32 @@ class Wave(NDArrayOperatorsMixin):
             def call(*args, **kwargs):
                 if name in _BY_AXIS and len(args) == 1 and _axis_numbers(args[0]):
                     args, kwargs = (), {"axis": args[0], **kwargs}  # w.any(0), as in numpy
-                if name in _SELECTIONS and "z" in self._da.dims:
-                    return self._selected(name, *_unwrap(args), **kwargs)
-                method = attribute
+                data = self._da
                 # (A quantile lies between two neighbours: without a sign nothing wraps around.)
                 if name in _ARITHMETIC_METHODS and self.dtype.kind in ("i" if name == "quantile" else "iu") and kwargs.get("dtype") is None:
-                    method = getattr(_double(self._da), name)
+                    data = _double(data)
                 elif name in _PUTTING and not _all_fit(name, args, kwargs, _whole_types(self)):
-                    method = getattr(_double(self._da), name)
+                    data = _double(data)
                 args = _unwrap(args)
+                if name in _SELECTIONS or name in _REARRANGING:
+                    return self._selected(name, data, *args, **kwargs)
                 if name == "weighted":  # the sum of the weights wraps around, too
                     args = [_double(one) if isinstance(one, xr.DataArray) else one for one in args]
                     kwargs = {key: _double(one) if isinstance(one, xr.DataArray) else one for key, one in kwargs.items()}
-                result = method(*args, **kwargs)
+                data = _numbered(data) if name == "coarsen" else data
+                result = (attribute if data is self._da else getattr(data, name))(*args, **kwargs)
                 return _Windows(result, self) if name in _WINDOWS else self._result_of(result)
 
             call.__doc__ = getattr(attribute, "__doc__", None)
             return call
         return self._result_of(attribute)
 
+    def __str__(self) -> str:
+        return str(self._da.values) if _without_axes(self._da) else repr(self)
+
     def __repr__(self) -> str:
+        if _without_axes(self._da):  # np.unique(w1): its numbers, as an array's
+            return repr(self._da.values)
         label = f"'{self.name}'" if self.name else "(unsaved)"
         axes = []
         for dim, size in zip(self._da.dims, self._da.shape):
@@ -1100,21 +1242,26 @@ class Wave(NDArrayOperatorsMixin):
         return f"<Wave {label} {', '.join(axes)} {self._da.dtype}>"
 
 
-def masked_as_nan(values: np.ndarray) -> np.ndarray:
-    """A masked array of numpy with NaN for what is masked. A dataset holds no
-    mask: the values hidden behind it came back, some of them not even worked
-    out (numpy leaves them alone in arithmetic)."""
-    if not isinstance(values, np.ma.MaskedArray):
-        return values
-    if not np.ma.is_masked(values):
-        return values.data
-    return (values if values.dtype.kind in "fc" else values.astype(np.float64)).filled(np.nan)
+def _counts_as_waves(result, waves: list[Wave]):
+    """What a function of numpy made of ``waves``, its arrays of counts as
+    waves without axes, and a single count as Python's whole number."""
+    if type(result) is np.ndarray and result.ndim and _may_wrap(result.dtype):
+        return Wave(xr.DataArray(result))._made_of(*waves)
+    if isinstance(result, np.integer) and _may_wrap(result.dtype):
+        return _Count(result)
+    if type(result) in (list, tuple):
+        return type(result)(_counts_as_waves(one, waves) for one in result)
+    if isinstance(result, tuple) and hasattr(result, "_fields"):  # np.unique_counts
+        return type(result)(*(_counts_as_waves(one, waves) for one in result))
+    return result
 
 
 def _storable(value):
     """Return data that can become a wave, or ``None``."""
     if isinstance(value, Wave):
         data = value._own()
+        if _without_axes(data):  # w1 = np.clip(w1, 0, 200) keeps the axes of w1, as with any array
+            data = data.values
     elif isinstance(value, xr.DataArray):
         data = value
     elif isinstance(value, np.ndarray):
@@ -1123,7 +1270,9 @@ def _storable(value):
         return None
     if not 1 <= data.ndim <= 4:
         return None
-    if not (
+    # (NumPy counts differences of times, "m", as whole numbers: no dataset
+    # holds them, and dt = t - t[0] is a variable as t is.)
+    if data.dtype.kind == "m" or not (
         np.issubdtype(data.dtype, np.number) or data.dtype == np.bool_
     ):
         return None
@@ -1416,8 +1565,10 @@ class WaveConsole(code.InteractiveConsole):
     def install_names(self) -> None:
         """The commands and what else is there from the start."""
         self._install_helpers()
+        from pyathina.macros import SessionOfConsole
+
         for key, value in {
-            "session": self.session,
+            "session": SessionOfConsole(self),
             "data": self.session.datasets,
             "np": np,
             "xr": xr,
@@ -1910,19 +2061,24 @@ class WaveConsole(code.InteractiveConsole):
 
     def _replace(self, item: ExperimentItem, data, value=None) -> None:
         """``data`` in the dataset; ``value``: the wave or array it was."""
+        self.replaced(item, lambda: self.session.replace(
+            item,
+            data,
+            sources=self._sources(),
+            operation=self._operation,
+            parameters=self._parameters(value, data),
+            copy=False,
+        ))
+
+    def replaced(self, item: ExperimentItem, replace: Callable[[], Any]) -> None:
+        """``replace`` gives the dataset other values, which Undo takes back."""
         previous = item.full_stack if item.full_stack is not None else item.profile
         first = not self._changed_by_this_line(item)
         if self._changed_elsewhere(item):
             # The steps before this one are of a wave that no longer is.
             self._generation[item.item_id] = self._generation.get(item.item_id, 0) + 1
             self._known.pop(item.item_id, None)
-        self.session.replace(
-            item,
-            data,
-            sources=self._sources(),
-            operation=self._operation,
-            parameters=self._parameters(value, data),
-        )
+        replace()
         if first:  # Undo takes back the whole line: a loop kept a copy per pass
             self._transaction.append(("replace", item.item_id, previous, self._generation.get(item.item_id, 0)))
         self._cache.pop(item.item_id, None)
@@ -2098,7 +2254,7 @@ class WaveConsole(code.InteractiveConsole):
                 return builtins.bin(wave)  # Python's own: names ignore case
             stack = bin_stack(
                 console._stack_of(wave),
-                (int(z), int(x if y is None else y), int(x)),
+                tuple(whole_number(factor, "A factor of Bin") for factor in (z, x if y is None else y, x)),
                 source_name=wave.name,
             )
             return console._result(stack, wave)
@@ -2132,8 +2288,9 @@ class WaveConsole(code.InteractiveConsole):
             return console._result(stack, wave)
 
         def _indices(values) -> list[int]:
-            flat = waves_args(values)
-            return [int(value) for value in flat]
+            flat = waves_args(values)  # (a wave: its whole numbers, idx = np.flatnonzero(mask); no mask, see layer_numbers)
+            lists = [value if isinstance(value, Iterable) and np.ndim(value) != 0 else [value] for value in flat]
+            return [number for one in lists for number in layer_numbers(one)]
 
         def SelectLayers(wave, *indices):
             """SelectLayers(w, 0, 2, 5): keep these layers (0-based)."""
@@ -2474,6 +2631,13 @@ class WaveConsole(code.InteractiveConsole):
                     before = previous.data_array if isinstance(previous, ImageStack) else previous
                     note = before.attrs.get(USER_NOTE_METADATA_KEY)
                 if isinstance(previous, ImageStack):
+                    if item.full_stack is not None:
+                        # What was measured after a step that moved the pixels
+                        # has no place on the image as it was, also with no
+                        # window of it open.
+                        moves_undone(
+                            self.experiment, item_id, item.full_stack.data_array.attrs, previous.data_array.attrs
+                        )
                     change = image_axes_change(item.full_stack, previous)
                     if change is not None:
                         # Undo of SetScale: the places of the image's saved

@@ -68,6 +68,11 @@ _CALCULATES_NOTHING = re.compile(
 )
 
 
+# Functions whose result has no fewer turns than a phase they are given.
+_KEEP_TURNS = frozenset({
+    *_COMMANDS.split("|"), "copy", "float", "float32", "float64", "astype", "gaussian_filter", "median_filter",
+    "uniform_filter", "mean", "median", "min", "max", "nanmean", "nanmedian", "nanmin", "nanmax",
+})
 # What a script can call by name (PyAthinaSession.apply): athina's own
 # functions, as the menus'. image_frame follows the turn of rotate_axes.
 _SCRIPT_OPERATIONS = frozenset({
@@ -107,6 +112,16 @@ def changes_values_alone(line: str) -> bool:
         return False
     names = set(re.findall(r"\b[A-Za-z_]\w*", re.sub(r"\b\d[\d.]*(?:[eE][-+]?\d+)?", "0", found[2])))
     return names <= {found[1]}
+
+
+def may_wrap(line: str) -> bool:
+    """Whether a console line may have brought phases back into one turn, as
+    ``p = (p + pi) % (2 * pi) - pi`` or ``p[p > pi] -= 2 * pi`` do: all but
+    plain arithmetic, athina's own commands, filters and means."""
+    line = _QUOTED.sub("0", str(line))
+    return bool(re.search(r"[%<>?\[]|//", line)) or any(
+        name.casefold() not in _KEEP_TURNS for name in _CALL.findall(line)
+    )
 
 
 def _calls_a_namesake(line: str) -> bool:

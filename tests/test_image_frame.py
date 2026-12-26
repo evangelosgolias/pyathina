@@ -4,7 +4,10 @@ checked against a lab of its own: an image that shows one corner."""
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +28,7 @@ from pyathina.image_frame import Frame, image_fov_rotation, image_frame, reverse
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
 from pyathina.image_operations import (
     bin_stack,
+    layer_orders,
     normalize_stack_by_image,
     normalize_stack_by_stack,
     resample_stack,
@@ -32,6 +36,7 @@ from pyathina.image_operations import (
     rotate_stack,
 )
 from pyathina.models import ImageStack
+from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.repeat_processing import run_step
 from pyathina.scripting import PyAthinaSession
 from pyathina.xmcd import InteractiveXMCDWindow, calculate_image_expression_stack, calculate_xmcd_stack
@@ -271,6 +276,151 @@ class FrameWindowTests(MainWindowTestCase):
         self.front(pile)
         self.window.unpack_active_stack_to_sources()
         self.assertIn("cannot tell which chunk of 'run'", self.boxes[-1])
+
+    def test_unpack_after_images_were_inserted_into_a_source(self) -> None:
+        # The layers went back to the numbers from before the insertion: one
+        # place too early, over the inserted image.
+        def means(item):
+            return self.window.experiment.get(item.item_id).stack.data.mean(axis=(1, 2)).tolist()
+
+        a = self.add(np.arange(1.0, 4.0).reshape(3, 1, 1) * np.ones((3, 4, 5)), "a")
+        b, c = self.add(np.full((1, 4, 5), 7.0), "b"), self.add(np.full((1, 4, 5), 9.0), "c")
+        self.front(a)
+        with self.select(c):
+            self.window.insert_selected_images()
+        self.assertEqual(means(a), [9.0, 1.0, 2.0, 3.0])
+        [pile] = self.made(lambda: self.window.make_stack_from_selected([a.item_id, b.item_id]))
+        pile.stack.data_array.values[:] += 100.0
+        self.front(pile)
+        self.window.unpack_active_stack_to_sources()
+        self.assertEqual([means(item) for item in (a, b, c)], [[109.0, 101.0, 102.0, 103.0], [107.0], [9.0]])
+        # Its own metadata go on saying which image was put in.
+        sources = self.window.experiment.get(a.item_id).stack.data_array.attrs["StackedImageSources"]
+        self.assertEqual([source["source_item_id"] for source in sources], [c.item_id, *[a.item_id] * 3])
+
+    def test_what_layer_numbers_mean_is_worked_out_once_for_many_layers(self) -> None:
+        # Once a layer, of the whole history: a stack made of 300 layers after
+        # 1000 lines in the console took 6 s, and as long to unpack.
+        appended = {"operation": "append_images", "insertion_index": 200, "inserted_names": ["Co"]}
+        steps = [{"operation": "console", "parameters": {"command": f"run[{line}] = 0"}} for line in range(50)]
+        with patch("pyathina.image_operations.json.dumps", wraps=json.dumps) as dumps:
+            orders = layer_orders({HISTORY: [*steps, appended]}, range(300))
+        self.assertLessEqual(dumps.call_count, 2)
+        self.assertEqual(orders, [orders[0]] * 200 + [orders[200]] * 100)
+        self.assertNotEqual(orders[0], orders[200])
+        self.assertEqual(orders[:1], layer_orders({HISTORY: steps}, [0]))
+
+    def test_unpack_after_a_chunk_was_inserted_into_a_source(self) -> None:
+        # The layers put in kept the chunk of the 4D data they came from, which
+        # a stack has not: "cannot tell which chunk of 'a'", and nothing unpacked.
+        a = self.add(np.arange(1.0, 4.0).reshape(3, 1, 1) * np.ones((3, 4, 5)), "a")
+        b = self.add(np.full((1, 4, 5), 7.0), "b")
+        run = self.add(np.arange(40.0, 44.0).reshape(2, 2, 1, 1) * np.ones((2, 2, 4, 5)), "run")
+        self.front(run, 1)
+        self.front(a)
+        with self.select(run):
+            self.window.insert_selected_images()
+        [pile] = self.made(lambda: self.window.make_stack_from_selected([a.item_id, b.item_id]))
+        pile.stack.data_array.values[:] += 100.0
+        self.front(pile)
+        self.window.unpack_active_stack_to_sources()
+        self.assertEqual(self.boxes, [])
+        experiment = self.window.experiment
+        self.assertEqual(experiment.get(a.item_id).stack.data.mean(axis=(1, 2)).tolist(), [142.0, 143.0, 101.0, 102.0, 103.0])
+        np.testing.assert_array_equal(experiment.get(run.item_id).full_stack.data.mean(axis=(2, 3)), [[40.0, 41.0], [42.0, 43.0]])
+
+    def test_unpack_refuses_a_source_whose_layers_were_moved_since(self) -> None:
+        # They were written over other images, under other energies.
+        experiment = self.window.experiment
+        values = np.arange(1.0, 4.0).reshape(3, 1, 1) * np.ones((3, 4, 5))
+        a, b, c = self.add(values, "a"), self.add(np.full((1, 4, 5), 7.0), "b"), self.add(np.full((1, 4, 5), 9.0), "c")
+        [pile] = self.made(lambda: self.window.make_stack_from_selected([a.item_id, b.item_id]))
+        pile.stack.data_array.values[:] += 100.0
+
+        def means():
+            return experiment.get(a.item_id).stack.data.mean(axis=(1, 2)).tolist()
+
+        def unpacks() -> bool:
+            before = means()
+            self.front(pile)
+            self.window.unpack_active_stack_to_sources()
+            if means() != before:
+                return True
+            self.assertIn("cannot tell where the layers of 'ath_stack' belong in 'a' now", self.boxes[-1])
+            return False
+
+        def inserted() -> None:
+            with self.select(c):
+                self.window.insert_selected_images()
+
+        def removed() -> None:
+            with patch.object(QInputDialog, "getText", return_value=("0-0", True)):
+                self.window.remove_active_images()
+
+        def console(line: str) -> None:
+            self.window._console_window().console.run_igor_line(line)
+
+        untouched = experiment.get(a.item_id).stack.owned_copy()
+        for move in (inserted, self.window.flip_active_stack, removed, lambda: console("Reverse/DIM=2 a")):
+            experiment.update_stack(a.item_id, untouched.owned_copy(), update_name=False)
+            self.front(a)
+            move()
+            self.assertFalse(unpacks())
+        # Stacks of earlier versions do not say how the source was: refused as well.
+        for source in pile.stack.data_array.attrs["StackedImageSources"]:
+            source.pop("source_order")
+        self.assertFalse(unpacks())
+        # Images behind the others and other values move nothing.
+        experiment.update_stack(a.item_id, untouched.owned_copy(), update_name=False)
+        [pile] = self.made(lambda: self.window.make_stack_from_selected([a.item_id, b.item_id]))
+        pile.stack.data_array.values[:] += 100.0
+        self.front(a)
+        with self.select(c):
+            self.window.append_selected_images()
+        console("a *= 2")
+        self.assertTrue(unpacks())
+        self.assertEqual(means(), [101.0, 102.0, 103.0, 18.0])
+
+    def test_unpack_refuses_a_source_whose_chunks_were_moved_since(self) -> None:
+        run = self.add(np.arange(6.0).reshape(3, 2, 1, 1) * np.ones((3, 2, 4, 5)), "run")
+        self.front(run, 1)
+        other = self.add(np.full((1, 4, 5), 9.0), "other")
+        [pile] = self.made(lambda: self.window.make_stack_from_selected([run.item_id, other.item_id]))
+        pile.stack.data_array.values[:] += 100.0
+        self.front(run)
+        with patch.object(QInputDialog, "getText", return_value=("0", True)):
+            self.window.remove_active_chunks()
+        self.front(pile)
+        self.window.unpack_active_stack_to_sources()
+        self.assertIn("belong in 'run' now", self.boxes[-1])
+        means = self.window.experiment.get(run.item_id).full_stack.data.mean(axis=(2, 3))
+        np.testing.assert_array_equal(means, [[2.0, 3.0], [4.0, 5.0]])
+        # Of a stack made now it is known.
+        self.front(run, 1)
+        [pile] = self.made(lambda: self.window.make_stack_from_selected([run.item_id, other.item_id]))
+        pile.stack.data_array.values[:] += 100.0
+        self.front(pile)
+        self.window.unpack_active_stack_to_sources()
+        means = self.window.experiment.get(run.item_id).full_stack.data.mean(axis=(2, 3))
+        np.testing.assert_array_equal(means, [[2.0, 3.0], [104.0, 105.0]])
+
+    def test_a_saved_stack_unpacks_into_a_source_turned_over_before(self) -> None:
+        a, b = self.add(np.arange(1.0, 4.0).reshape(3, 1, 1) * np.ones((3, 4, 5)), "a"), self.add(np.ones((1, 4, 5)), "b")
+        c = self.add(np.full((1, 4, 5), 9.0), "c")
+        self.front(a)
+        with self.select(c):
+            self.window.insert_selected_images()
+        self.window.flip_active_stack()
+        [pile] = self.made(lambda: self.window.make_stack_from_selected([a.item_id, b.item_id]))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "saved.h5"
+            save_experiment_hdf5(self.window.experiment, path)
+            read = load_experiment_hdf5(path)
+        source, stacked = read.get(a.item_id).stack.data_array.attrs, read.get(pile.item_id).stack.data_array.attrs
+        for layer, entry in enumerate(stacked["StackedImageSources"][:-1]):
+            self.assertEqual((entry["source_item_id"], entry["source_layer"]), (a.item_id, layer))
+            self.assertTrue(entry["source_order"])
+            self.assertEqual(entry["source_order"], layer_orders(source, [layer])[0])
 
     def test_every_window_of_a_stack_follows_it(self) -> None:
         # Another window went on showing the old layers: what was extracted or

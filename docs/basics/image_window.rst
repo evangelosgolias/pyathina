@@ -97,6 +97,9 @@ The marquee menu
   Camera pixels share light with their neighbours, so the true error is about 1.5 to 3
   times larger, and more after smoothing. The safest error bar is the scatter of the
   same region's mean over repeated images.
+  All of them are of the plain numbers, as in Igor. In a map of angles an axis at 91°
+  is stored as −89°; where a region has angles on both sides of that fold, the report
+  says so and gives the mean and the spread of the angles below (**As angles**).
 * **Partition region** — a new image ``<name>_PART``, all layers, even sizes.
   **Partition square region** makes it square.
 * **Auto contrast here** — levels from this area, held with **Lock** until
@@ -236,6 +239,10 @@ the profile's name). ⌫ or **Clear all** hides a mark, as **On image** in
 the saved profile's window does; ⌘Z or **On image** shows it again. A mark
 shows on every layer and in every window of the image, also after the image
 is closed and shown again; an XPS profile is saved with its mark hidden.
+A step that moves the pixels (Rotate Image, Rotate by FoVRot, and in the
+console flips or rows taken out) takes the marks off the image, as they would
+lie on other pixels; the status bar says so, and **On image** stays off.
+**Restore from backup**, or **Undo** in the console, brings them back.
 What is made of a saved profile (a duplicate, a result of the console or of
 an image operation) starts with its mark hidden too.
 
@@ -342,7 +349,9 @@ the dataset is renamed, and when it is calibrated (**Set dataset scaling**):
 the zoom and the drawing stay on the same pixels. When layers or chunks were
 removed, inserted or put in another order since, it shows the image it was saved
 with (by the image's name, or by its energy or what the layers have; athina
-says when that image is gone and shows the nearest). A graph whose dataset was removed stays in the
+says when that image is gone and shows the nearest). When the place it showed
+is not on the image any more (cropped, say), it shows the whole image, and
+athina says so. A graph whose dataset was removed stays in the
 list, greyed out, until you delete it with **Profiles > Saved Graphs > Delete**,
 which asks first.
 

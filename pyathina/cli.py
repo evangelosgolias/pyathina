@@ -69,7 +69,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     importing.add_argument("experiment")
     importing.add_argument("files", nargs="+")
-    importing.add_argument("--name")
+    importing.add_argument(
+        "--name",
+        help="Name of the dataset instead of the file's; with several files, numbers follow it.",
+    )
 
     apply = commands.add_parser(
         "apply",
@@ -89,7 +92,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     apply.add_argument(
         "--output",
-        help="Save to a new experiment file instead of updating the input.",
+        help="Save to a new experiment file instead of updating the input; a file that exists is refused.",
     )
     return parser
 
@@ -154,7 +157,7 @@ def _run(args: argparse.Namespace) -> int:
             # (By the name given: a link is not named after the file it leads to,
             # which may have no ending.)
             stack = load_stack_auto(source)
-            name = args.name if args.name and len(args.files) == 1 else stack.name
+            name = args.name or stack.name  # (of several files, those after the first get a number)
             imported.append(
                 session.add(
                     stack,
@@ -172,6 +175,9 @@ def _run(args: argparse.Namespace) -> int:
         return 0
     if args.command == "apply":
         parameters = dict(args.param)
+        output = whole_path(args.output) if args.output else None
+        if output is not None and output != session.project_path and output.exists():
+            raise FileExistsError(f"{args.output} exists already, and is left as it is.")
         item = session.apply(
             args.operation,
             args.dataset,

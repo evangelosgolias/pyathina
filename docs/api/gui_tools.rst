@@ -26,6 +26,13 @@ Point trace
    :members:
    :show-inheritance:
 
+Transforms of Plot Options
+--------------------------
+
+.. automodule:: pyathina.plot_options
+   :members:
+   :show-inheritance:
+
 Measurement marks
 -----------------
 

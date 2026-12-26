@@ -389,6 +389,14 @@ class SavingWhereTheFolderWent(TenthHuntCase):
         self.assertEqual(self.names(self.folder / "kept.h5"), ["morning", "afternoon"])
         self.assertFalse(self.old.parent.exists())
 
+    def test_a_script_is_told_that_the_folder_is_gone(self) -> None:
+        # session.save() made the old folder again, without a word.
+        with self.assertRaisesRegex(FileNotFoundError, "no longer there"):
+            self.window.script_session.save()
+        self.assertFalse(self.old.parent.exists())
+        self.window.script_session.save(self.renamed)
+        self.assertEqual(self.names(self.renamed), ["morning", "afternoon"])
+
     def test_scripts_still_make_the_folder_they_name(self) -> None:
         path = self.folder / "new" / "folder" / "exp.h5"
         self.assertEqual(self.window.script_session.save(path), path)
@@ -559,6 +567,25 @@ class TwoAthinas(TenthHuntCase):
             self.assertFalse(self.window.save_experiment())
         self.assertEqual(len(self.asked), 1)
         self.assertEqual((drive.read_early, drive.downloads), ([], []))
+
+    def test_the_console_does_not_replace_what_the_other_saved(self) -> None:
+        # session.save() wrote over it without a word.
+        self.work(self.other, "theirs")
+        self.assertTrue(self.other.save_experiment())
+        for path in (None, self.path):
+            with self.assertRaisesRegex(ValueError, "saved by another athina"):
+                self.window.script_session.save(path)
+        self.assertEqual(self.names(), ["start", "theirs"])
+        self.window.script_session.save(self.folder / "mine.h5")
+        self.assertEqual(self.names(self.folder / "mine.h5"), ["start"])
+
+    def test_the_console_saves_what_is_typed_in_open_windows(self) -> None:
+        # As File > Save does: text of an open notebook was not in the file.
+        notebook = self.window.experiment.add_notebook("Log", "first line")
+        self.window.show_notebook(notebook.notebook_id)
+        self.window.notebook_windows[notebook.notebook_id].text_edit.setPlainText("first line, and more")
+        self.window.script_session.save()
+        self.assertEqual([one.text for one in load_experiment_hdf5(self.path).notebooks()], ["first line, and more"])
 
     def test_what_the_console_saves_is_this_athinas_own(self) -> None:
         self.work(self.window, "mine")
