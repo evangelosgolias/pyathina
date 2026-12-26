@@ -7,6 +7,149 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.70.4 — 26 December 2026
+-------------------------
+
+Corrections only, found by a second long search for faults, this time in the parts that no search had reached yet.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Drift correction** of energy scans: at an absorption edge, layers whose magnetic domains the reference layer does
+  not show could be moved wrongly, some by many pixels. In raw images with many counts the drift was found one to
+  three pixels too small. Both are much better now, not perfect: step through the corrected stack, and if a layer
+  jumps, draw an ROI on a particle and correct the drift again.
+* **Maps of angles and phases**: a **Z profile**, **t profile**, **t–z map**, the console's **Spectrum** and the mean
+  intensity in **Particle analysis** took the plain mean where angles pass the wrap (179° and −179° gave 0°). They
+  take the circular mean now, as **Binning** does. Make such profiles again.
+* An **unwrapped phase** whose values stay within one turn was averaged as directions by **Binning**, **Average
+  stack**, the filters and wide line profiles. It has its ordinary mean now.
+* **Unpack to source** wrote layers over the wrong images when layers of the source had been inserted, removed or put
+  in another order (**Flip stack**). They go back to their own place now, or athina refuses and says why.
+* **Export graphics as PDF or SVG** (color images, and 8-bit gray images): features could stand up to a few pixels
+  beside their place on the axes, most in maps with few rows and many columns. Export such figures again.
+* **Figure page**: a panel, its color bar and the exported file kept the old color range when the levels were changed
+  in a window with axes in nm or with very small values.
+* **Graphs of curves with Plot Options on**: with **Power Spectrum (FFT)** and a distance scale, the frequencies on
+  the axis or in **Measure** were wrong by the square of the scale. They were wrong, too, for a curve whose x values
+  fall, such as binding energies from high to low. **Average** drew a wrong mean for curves with different x or on a
+  log axis.
+* **Apply to all** in the operations on spectra: a region in eV was taken by its numbers on spectra in meV or keV. It
+  is converted now.
+* **XMCD Sum Rules** with w1 and w2 measured at different energies: the ± of the moments was up to three times too
+  small. The moments themselves were right.
+* **Moment maps**: dead or saturated pixels, with the same count at every energy, could get moments of any size. They
+  are left out now.
+* **Reference fit** (STXM): a shift typed in eV before a stack in keV was chosen was taken as keV: +0.50 eV became
+  +0.05 keV, the largest shift there is. It is converted now.
+* **Calculate OD**: an I₀ spectrum recorded one fine energy step beside the stack was taken without a word. It is
+  refused now.
+* **Particle analysis** with a rolling ball: the particles of normalised images, and of others with small values, came
+  out too large, in pieces or not at all. Images whose values span 255 or more are as before.
+* **Elmitec files** whose images have different fields of view: all had the scale of the first, so lengths on the
+  others were wrong. They are shown in pixels now, with a message.
+* **Color wheel of an XMLD angle map**: it did not follow when the map was mirrored by **Rotate Axes** or by an axis
+  set from high to low, while the arrows did. It follows now; look at the wheel of such maps made before.
+* **TIFF files saved under a name ending in .ome.tif** held only the pixel values. They get the energies, scale, units
+  and note now: export them again if you need these.
+* **Console and macros**: 8- and 16-bit images still wrapped around after numpy functions such as np.clip or np.where:
+  np.clip(w1, 0, 200) - 300 gave 65336 in place of -200 for a pixel of 100 counts. **SelectLayers**, **RemoveLayers**
+  and session.apply took the wrong layers from a list of True and False. They refuse it now: give
+  np.flatnonzero(mask).
+* **Python console**, dispersive images: isel, thin, coarsen and interp kept the old energy per pixel for wider or
+  narrower pixels, so an XPS profile of the result had wrong energies.
+* **Headless alignment** with a ``--dtype`` that cannot hold the values of the file saved wrong numbers: with uint16,
+  70000 became 4464. It is refused now.
+
+Fixed: images and maps
+~~~~~~~~~~~~~~~~~~~~~~
+
+* **Drift correction** compares each layer with its neighbours, names many more of the layers it is not sure of, and
+  says that such a layer *may be* wrong by a pixel or more. Noisy stacks take longer; the bar moves until the end, and
+  **Cancel** is usually heard within a second or two. On Windows and Linux, **Cumulative** took about ten times as
+  long as it had to.
+* **ROI stats** on a map of angles says when the region has angles on both sides of the fold (91° is stored as −89°),
+  and gives the mean of the angles below. V_avg and V_sdev stay the plain numbers, as in Igor.
+* **Resample** to the nearest pixel, which maps of angles always use, gives the same pixels whichever way the axes
+  run.
+* **Maps of numbered domains or particles** keep their numbers when drift correction, **Save Moved**, or Shift and
+  Warp in the console move them.
+* **Centre histogram** finds the most frequent value also with a saturated or hot pixel in the image.
+* **Particle analysis**: **Export CSV** measures the dataset as it is now. Perimeter, circularity and eccentricity
+  stay empty where x and y have different units.
+* **Angle histogram** warns when the map under **Only where** was not turned or flipped like the image.
+* **Remove background** with **Drawn profile**, given up before its line was drawn, no longer changes the data when
+  you later draw a line for a profile.
+* **FFT filtering**: the window no longer says that the filter is applied while it shows the unfiltered image.
+* **Marks on the image**: a mark drawn on one layer is taken off when z and t are swapped, and the mark of a saved
+  profile when its image is turned or flipped, or loses rows or columns in the console. Both stayed on the wrong
+  pixels. **Restore from backup** brings them back.
+
+Fixed: curves and spectra
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Plot Options** of a graph: the axes of a line profile with a distance scale have the right numbers, and all their
+  ticks with **Log X**. **Measure** works with **Power Spectrum (FFT)** on. FFT and **dy/dx** can be on together,
+  **Subtract Mean** works on a curve with a missing point, and **Clip to View** and **Downsample** no longer hide
+  points that should show. **Scale**, **Calibrate**, **Trace calcs** and **Normalize** ask you to turn the FFT or **Y
+  vs. Y'** off, instead of taking frequencies for distances.
+* **Export…** (right-click on a graph) writes the scaled distances that a line profile shows and the curve of
+  **Compare**, and no longer the lines of **Measure**.
+* **Reverse** keeps the distance scale also on images whose axes have different units, and a curve added in another
+  unit stands at its own x values.
+* **Loess** smoothing no longer flattens good points of a short spectrum, or of a peak beside a flat stretch, and
+  gives the same curve in any unit of the counts.
+* **Quantify** names the fits that did not converge, open or saved: their atomic % can be far off.
+* **Stitch Spectra** says when a window was moved to agree with a neighbour whose own shift from the fixed window is
+  not known.
+* **XPS profile** of an image with uneven steps along x or y: the dots lie on the pixel whose energy the spectrum
+  shows. The spectra were right.
+* **Calibrate energy** finds the Fermi edge also while the graph shows its Fourier transform.
+* **Show saved profiles** gives sums and means a graph each. An open t profile, and the legend of a saved profile's
+  graph, come back with the experiment.
+* **Figure page**: a line profile with a distance scale and Plot Options shows the same part of the curve as its
+  window. The fill under a curve on a logarithmic axis that runs downwards is on the right side.
+
+Fixed: files and experiments
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Import**: only files that you see in the list are loaded. Files selected in a folder that you had left or closed
+  came along.
+* **Autosave** also makes its recovery copy of an experiment that holds only folders and notes so far.
+* **session.save()** no longer replaces what another athina saved meanwhile: it stops with an error. It also saves
+  what is typed in open notebooks and notes.
+* A curve over dates or with text, added by a script, kept the whole experiment from being saved. It is refused now,
+  with the reason. A number of the type long double in the metadata no longer stops saving. All coordinates of a curve
+  added by a script are kept.
+* **Edit data**: a very small number typed into 32-bit data no longer becomes 0.
+* **Elmitec files**: scans over the photon energy at one start voltage have the photon energies on the z axis.
+* **HDF5 Import Profile**: units left empty are taken from the file. What athina guesses from a file has the axes of
+  4D data too, and no longer mixes up x and y of square images.
+* **Files joined into a stack**: every layer has the photon energy of its own file, or none if that file gives none.
+* **Browse Experiment** brings the wave that you selected, also when its name has a slash.
+* **4D data** with one layer in each chunk can be exported whole as TIFF again. The export says when a PDF, GIF or
+  WebP file holds only the chunk shown.
+* **Saved graphs** whose place is no longer on the image show the whole image and say so. A **color wheel** in a
+  figure copied or exported right after a change of the colors has the new ones.
+
+Fixed: console, scripts and command line
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* What numpy functions make of 8- and 16-bit images is a wave now. Give it to OpenCV, Pillow or a random shuffle as
+  np.asarray(...).
+* **Undo()** in the console takes back session.remove, session.rename and session.replace too.
+* session.add and session.replace keep the axes of a wave, turn masked points into NaN, and store a copy of what they
+  are given.
+* Python console: after roll or reindex along z each layer keeps its name and recorded values.
+* Igor mode: commands such as WaveStats and Duplicate find a wave called s, p, x or t.
+* **From History** says when a step was made by a script.
+* Fractions of pixels, such as binning by 1.9, are refused in the console and in scripts. They were cut down to whole
+  numbers without a word.
+* **Command line** (``python -m pyathina cli``): ``apply --output`` refuses a file that exists already, and ``import
+  --name`` also names several files (Fe, Fe_0, Fe_1).
+* **Headless alignment** (``python -m pyathina.batch_align``): ``--mode wrap`` fills the border with the right rows
+  and columns. A ``--cval`` that the images cannot hold is refused.
+
 1.70.3 — 26 December 2026
 -------------------------
 
