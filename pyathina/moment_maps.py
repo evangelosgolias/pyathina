@@ -127,12 +127,87 @@ def bin_stack(stack, binning: int) -> np.ndarray:
     return binned
 
 
-def _layers_filled(stack: np.ndarray) -> np.ndarray:
+def layers_filled(stack: np.ndarray) -> np.ndarray:
     """Whether each layer has a value anywhere (its middle pixel mostly tells)."""
     row, column = stack.shape[1] // 2, stack.shape[2] // 2
     return np.array(
         [bool(np.isfinite(layer[row, column]) or np.isfinite(layer).any()) for layer in stack], dtype=bool
     )
+
+
+@dataclass
+class PairedLayers:
+    """Which layers of two stacks every energy comes from."""
+
+    x: np.ndarray  # the energies, ascending, each once
+    first: np.ndarray  # the layers of w1
+    second: np.ndarray  # the layers of w2, and their energies
+    x2: np.ndarray
+    # (energies × layers of w2): w2 at the energies of w1, when they differ.
+    resample: np.ndarray | None
+    # The layers of w1 and of w2 without any value, which are left out.
+    empty: tuple[tuple[int, ...], tuple[int, ...]]
+
+
+def paired_layers(x, x2, filled1, filled2) -> PairedLayers:
+    """The layers of w1 (at ``x``) and of w2 (at ``x2``; None: at ``x``) that
+    go together, in order of energy. ``filled1`` and ``filled2``: whether each
+    layer has any value (:func:`layers_filled`)."""
+    x = np.asarray(x, dtype=np.float64)
+    # An image without any value (I₀ was 0 there) is left out, as the sum
+    # rules leave its point out of the spectrum of an area: used, it left
+    # every pixel of the maps empty.
+    filled1, filled2 = (np.array(filled, dtype=bool) for filled in (filled1, filled2))
+    empty = tuple(tuple(int(layer) for layer in np.flatnonzero(~filled)) for filled in (filled1, filled2))
+    if x2 is None:
+        filled1 &= filled2
+    # The layers are not copied: ``layers1`` and ``layers2`` say which layer
+    # of each stack every energy (ascending) comes from.
+    layers1 = np.argsort(x, kind="stable")
+    layers1 = layers1[filled1[layers1]]
+    x = x[layers1]
+    repeated = np.flatnonzero(np.diff(x) <= 0)
+    if repeated.size and x.size >= 8 and np.all(np.isfinite(x)):
+        first, second = sorted(int(layer) for layer in layers1[repeated[0] : repeated[0] + 2])
+        raise ValueError(
+            f"The stacks have the energy {x[repeated[0]]:g} twice (layers {first} and "
+            f"{second}): moment maps need each energy once. Remove one of those "
+            "layers first."
+        )
+    if x.size < 8 or not np.all(np.diff(x) > 0):
+        raise ValueError("The stacks need at least eight different energies.")
+    layers2, own = layers1, x
+    resample = None  # w2 at the energies of w1, when they differ
+    if x2 is not None:
+        x2 = np.asarray(x2, dtype=np.float64)
+        layers2 = np.argsort(x2, kind="stable")
+        layers2 = layers2[filled2[layers2]]
+        own = x2[layers2]
+        if own.size < 2:
+            raise ValueError("w2 has too few points.")
+        if own.size != x.size or not np.allclose(own, x, rtol=0.0, atol=1e-9):
+            # The energies of w1 that w2 covers (as sum_rules.common_grid).
+            overlap = (x >= own[0] - 1e-9) & (x <= own[-1] + 1e-9)
+            x, layers1 = x[overlap], layers1[overlap]
+            if x.size < 8:
+                raise ValueError("w1 and w2 have too few energies in common.")
+            resample = _resampling(own, x)
+    return PairedLayers(x, layers1, layers2, own, resample, empty)
+
+
+def pixel_spectra(flat1, flat2, layers: tuple, start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
+    """w1 and w2 (energies × pixels) of a block of pixels of two stacks
+    (layers × pixels). ``layers``: those of w1, those of w2 and the matrix
+    that takes w2 to the energies of w1 (or None)."""
+    layers1, layers2, resample = layers
+    w1 = flat1[layers1, start:stop].astype(np.float64)
+    w2 = flat2[layers2, start:stop].astype(np.float64)
+    # A pixel that never changes (dead, saturated) has no edge step:
+    # rounding gave it one, and moments of any size.
+    with np.errstate(invalid="ignore"):  # (∞ in every layer: divided by 0)
+        for values in (w1, w2):
+            values[:, np.ptp(values, axis=0) == 0.0] = np.nan
+    return w1, w2 if resample is None else resample @ w2
 
 
 def _two_apart(values) -> tuple[float, float, int]:
@@ -243,46 +318,11 @@ def pixel_moments(
         raise ValueError("The sum rules need two edges (L₃ and L₂, or M₅ and M₄).")
     if x2 is None and second.shape[0] != x.size:
         raise ValueError("w1 and w2 must have the same energies.")
-    # An image without any value (I₀ was 0 there) is left out, as the sum
-    # rules leave its point out of the spectrum of an area: used, it left
-    # every pixel of the maps empty.
-    filled1, filled2 = _layers_filled(first), _layers_filled(second)
-    empty = tuple(tuple(int(layer) for layer in np.flatnonzero(~filled)) for filled in (filled1, filled2))
-    if x2 is None:
-        filled1 &= filled2
-    # The layers are not copied: ``layers1`` and ``layers2`` say which layer
-    # of each stack every energy (ascending) comes from.
-    layers1 = np.argsort(x, kind="stable")
-    layers1 = layers1[filled1[layers1]]
-    x = x[layers1]
-    repeated = np.flatnonzero(np.diff(x) <= 0)
-    if repeated.size and x.size >= 8 and np.all(np.isfinite(x)):
-        first, second = sorted(int(layer) for layer in layers1[repeated[0] : repeated[0] + 2])
-        raise ValueError(
-            f"The stacks have the energy {x[repeated[0]]:g} twice (layers {first} and "
-            f"{second}): moment maps need each energy once. Remove one of those "
-            "layers first."
-        )
-    if x.size < 8 or not np.all(np.diff(x) > 0):
-        raise ValueError("The stacks need at least eight different energies.")
-    layers2 = layers1
-    resample = None  # w2 at the energies of w1, when they differ
-    if x2 is not None:
-        x2 = np.asarray(x2, dtype=np.float64)
-        if second.shape[0] != x2.size:
-            raise ValueError("w2 needs one energy per layer.")
-        layers2 = np.argsort(x2, kind="stable")
-        layers2 = layers2[filled2[layers2]]
-        x2 = x2[layers2]
-        if x2.size < 2:
-            raise ValueError("w2 has too few points.")
-        if x2.size != x.size or not np.allclose(x2, x, rtol=0.0, atol=1e-9):
-            # The energies of w1 that w2 covers (as sum_rules.common_grid).
-            overlap = (x >= x2[0] - 1e-9) & (x <= x2[-1] + 1e-9)
-            x, layers1 = x[overlap], layers1[overlap]
-            if x.size < 8:
-                raise ValueError("w1 and w2 have too few energies in common.")
-            resample = _resampling(x2, x)
+    if x2 is not None and second.shape[0] != np.size(x2):
+        raise ValueError("w2 needs one energy per layer.")
+    used_layers = paired_layers(x, x2, layers_filled(first), layers_filled(second))
+    x, layers1, layers2 = used_layers.x, used_layers.first, used_layers.second
+    resample = used_layers.resample
     steps = xe.ordered(settings.steps, 0.0)
     if steps.points() != settings.steps.points():
         raise ValueError("The points must be in order: pre-edge, the two edges, post-edge.")
@@ -344,15 +384,7 @@ def pixel_moments(
     def spectra(start: int, stop: int) -> tuple[np.ndarray, np.ndarray]:
         """μ+ and μ− of a block of pixels (less the line through the pre-edge
         of each)."""
-        w1 = flat1[layers1, start:stop].astype(np.float64)
-        w2 = flat2[layers2, start:stop].astype(np.float64)
-        # A pixel that never changes (dead, saturated) has no edge step:
-        # rounding gave it one, and moments of any size.
-        with np.errstate(invalid="ignore"):  # (∞ in every layer: divided by 0)
-            for values in (w1, w2):
-                values[:, np.ptp(values, axis=0) == 0.0] = np.nan
-        if resample is not None:
-            w2 = resample @ w2
+        w1, w2 = pixel_spectra(flat1, flat2, (layers1, layers2, resample), start, stop)
         if line is not None:
             w1, w2 = sr.without_line(x[used], w1, w2, line)
         return (w2, w1) if settings.swap else (w1, w2)
@@ -458,7 +490,7 @@ def pixel_moments(
         leave_out=float(leave_out),
         matched=matched,
         uneven=uneven,
-        empty_layers=empty,
+        empty_layers=used_layers.empty,
     )
 
 
