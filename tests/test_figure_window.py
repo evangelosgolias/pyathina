@@ -1354,7 +1354,8 @@ class ChangedDataTests(FigureTestCase):
     def test_many_curves_get_one_legend(self) -> None:
         graph = self.graph(*(f"c{n}" for n in range(12)))
         graph._set_dropped_profile_visible(3, False)
-        with patch.object(type(graph), "_refresh_profile_legend", autospec=True) as legends:
+        refresh = type(graph)._refresh_profile_legend
+        with patch.object(type(graph), "_refresh_profile_legend", autospec=True, side_effect=refresh) as legends:
             figure = self.figure()
         self.assertLess(legends.call_count, 6)  # not one for each curve
         self.assertEqual(len(figure.contents[figure.page.panels()[0].key].curves), 11)

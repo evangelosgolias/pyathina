@@ -42,6 +42,8 @@ from pyathina.figure_page import MOST_AT_START, Page, Panel
 from pyathina.figure_panels import Curve, GraphPanel, ImagePanel, range_texts
 from pyathina.figure_window import FigureContext, FigureWindow, OpenWindow, ask_figure_name
 from pyathina.formatting import attrs_unit, in_units, same_unit
+from pyathina.graph_axis import taken, usual_title
+from pyathina.graph_look import GraphLook, end_typing_over, look_state
 from pyathina.image_operations import layer_images
 from pyathina.info_cursor import log_axes
 from pyathina.models import _coord_edges, format_axis_value
@@ -277,8 +279,10 @@ class FiguresMixin:
             self._mark_experiment_dirty("figure")
 
     def _settle_figures(self) -> None:
-        """Before saving, and before the question whether to: the open figures
-        take what is being typed in them and what changed a moment ago."""
+        """Before saving, and before the question whether to: a graph takes
+        the title or name that is being typed on it, the open figures what is
+        being typed in them and what changed a moment ago."""
+        end_typing_over()
         for window in list(self.figure_windows.values()):
             window.settle()
 
@@ -475,7 +479,13 @@ class FiguresMixin:
         }
         if getattr(window, "is_complex", False):
             look["curve_view"] = window.curve_view
-        return plain(look)
+        typed = window.graph_look.state(options=True)
+        if "drawing" in typed:  # its lines keep their share of the graph
+            size = view.boundingRect()
+            look["plot"] = [round(size.width(), 1), round(size.height(), 1)]
+        if typed.get("legend_shown") is (sum(one["visible"] for one in curves) > 1):
+            del typed["legend_shown"]  # the page has it so by itself
+        return plain({**look, **({"graph_look": typed} if typed else {})})
 
     def _figure_whole_look(self, window) -> dict | None:
         """The look with what finds its place again when layers are removed, or
@@ -535,12 +545,17 @@ class FiguresMixin:
         if window is self.line_profile_window and window.is_calibrated():
             # Saved in the unit its axis shows; the view is in the image's.
             # (On a log axis that is the log10, and a scale moves it.)
-            logs = log_axes(window.plot_widget.getPlotItem())
+            scales = window.drawn_scales()
             look["view_range"] = [
                 [end + math.log10(scale) if log else end * scale for end in ends]
-                for ends, scale, log in zip(look["view_range"], window.drawn_scales(), logs, strict=True)
+                for ends, scale, log in zip(look["view_range"], scales, log_axes(window.plot_widget.getPlotItem()), strict=True)
             ]
+            for record in look.get("graph_look", {}).get("drawing", []):
+                if record["pin"] == "image":
+                    record["points"] = [[value * scale for value, scale in zip(point, scales)] for point in record["points"]]
         look["extent"] = None  # (of the numbers as they are saved: at the next look)
+        for typed in look.get("graph_look", {}).get("typed", {}).values():
+            typed.pop("of")  # (the saved profile may name its axes otherwise)
         if window._profile_graph_comparison_entry() is not None:
             self.notify("Compare's curve is of no dataset and stays out of the figure.", 6000)
         return Panel("graph", item.item_id, item.name, look, frame=frame)
@@ -698,13 +713,15 @@ class FiguresMixin:
         try:
             notes = window.figure_notes
             if panel.kind == "image":
+                look = window.viewer.look
+                self._put_axes_of_page(panel, look, {name: look.shows(name) for name in look.axes})
                 quantity = "" if window.is_complex else quantity_of(item, window.stack)
                 if window.is_complex:
                     quantity = _named(window.shown_as_text() if window.complex_view == "phase" else complex_data.VIEW_TEXT[window.complex_view])
                 content = ImagePanel(window, window.figure_look, quantity)
                 content.chunk = window.figure_chunk
             else:
-                content = self._graph_panel(window, item)
+                content = self._graph_panel(window, item, panel)
             content.notes = notes
             panel.look["shape"] = content.shape
             return content
@@ -739,6 +756,7 @@ class FiguresMixin:
             {**(state if isinstance(state, dict) else {}), "tight_display": False, "aspect_locked": False, "hist_visible": False}
         )
         window.chk_lock_aspect.setChecked(bool(look.get("aspect_locked")))
+        window.viewer.look.restore(look.get("graph_look"))
         view, image = window.viewer.plot.vb, window.viewer._image_rect().normalized()
         view.setAspectLocked(False)
         rect = _rect_of(look.get("view_range"))
@@ -766,6 +784,12 @@ class FiguresMixin:
     def _hidden_graph(self, panel: Panel, item: ExperimentItem) -> SavedProfileWindow:
         window = self._make_saved_profile_window(item, None)
         window.figure_look, window.figure_notes = panel.look, self._put_graph_look(window, panel.look)
+        if panel.look.pop("graph_look", None):  # without what was typed for other numbers than the data have now
+            view = window.plot_widget.getPlotItem().getViewBox()
+            panel.look.update(plain({
+                **look_state(window.graph_look, options=True), "view_range": view.viewRange(),
+                "inverted": [view.xInverted(), view.yInverted()], "extent": _extent_of(self._shown_curves(window)),
+            }))
         return window
 
     def _put_graph_look(self, window: SavedProfileWindow, look: dict) -> list[str]:
@@ -797,38 +821,55 @@ class FiguresMixin:
             box = getattr(plot.ctrl, name, None)
             if box is not None and box.isChecked() != (name in options):
                 box.setChecked(name in options)
+        forgotten = window.graph_look.restore(look.get("graph_look"))
         box = plot.getViewBox()
         inverted = look.get("inverted") or [False, False]
-        box.invertX(bool(inverted[0]))
-        box.invertY(bool(inverted[1]))
-        ranges = _range_now(look, _extent_of(self._shown_curves(window)))
+        for name, turn, turned in zip(("bottom", "left"), (box.invertX, box.invertY), inverted):
+            if name not in forgotten:  # (its typed range may have turned it)
+                turn(bool(turned))
+        ranges = _range_now(look, _extent_of(self._shown_curves(window)), window.graph_look)
         if ranges is None:
             window._show_whole_curves()
         else:
             box.setRange(xRange=ranges[0], yRange=ranges[1], padding=0.0, disableAutoRange=True)
+            for name in forgotten:
+                window.graph_look.show_all(name)
         return notes
 
-    def _graph_panel(self, window: SavedProfileWindow, item: ExperimentItem) -> GraphPanel:
-        curves = []
+    @staticmethod
+    def _put_axes_of_page(panel: Panel, look, shown: dict) -> None:
+        """Give the axes what was typed for them on the page; ``shown``: what
+        each shows now."""
+        for name, of in shown.items():
+            own = panel.axes.get(name)
+            if not isinstance(own, dict) or own.get("of") != of:
+                panel.axes.pop(name, None)  # typed for something else
+                continue
+            for key in own.keys() - {"of"}:
+                look.set(name, key, taken(key, own[key]))
 
-        def add(key: str, name: str, curve, target: str, dashed: bool = False) -> None:
+    def _graph_panel(self, window: SavedProfileWindow, item: ExperimentItem, panel: Panel) -> GraphPanel:
+        curves, typed = [], window.graph_look
+
+        def add(key: str, name: str, curve, target: str, given: bool, dashed: bool = False) -> None:
             x, y = curve.getData()
             if x is not None and y is not None and len(x) != len(y):
                 # (The derivative of a transform: pyqtgraph draws none either.)
                 window.figure_notes.append(f"{name} has no curve with these Plot Options")
             elif x is not None and y is not None:
                 style = ProfileCurveStyle.from_dict(window.profile_curve_style_state(target))
-                curves.append(Curve(key, name, np.array(x, dtype=float), np.array(y, dtype=float), style, dashed))
+                curves.append(Curve(key, name, np.array(x, dtype=float), np.array(y, dtype=float), style, dashed, given))
 
-        add(f"curve:{item.item_id}", item.name, window.curve, "main")
+        name = typed.names.get("main", item.name)
+        add(f"curve:{item.item_id}", name, window.curve, "main", "main" in typed.names)
         if window.curve_imaginary is not None and window.curve_imaginary.isVisible():
-            add(f"curve:{item.item_id}:imaginary", f"{item.name} (imaginary)", window.curve_imaginary, "main", True)
-        seen = {item.item_id: 1}
-        for number, entry in enumerate(window._dropped_profiles):
-            count = seen[entry["item_id"]] = seen.get(entry["item_id"], 0) + 1
+            add(f"curve:{item.item_id}:imaginary", f"{name} (imaginary)", window.curve_imaginary, "main", "main" in typed.names, True)
+        # (On the page also its own curve has the key of its dataset, which can
+        # be among the added ones: a live graph saved for the page.)
+        keys = zip(window._added_curve_keys(item.item_id), window._added_curve_keys())
+        for number, ((key, own), entry) in enumerate(zip(keys, window._dropped_profiles)):
             if entry.get("visible", True):
-                key = f"curve:{entry['item_id']}" + (f":{count}" if count > 1 else "")
-                add(key, entry["name"], entry["curve"], f"dropped:{number}")
+                add(f"curve:{key}", typed.names.get(own, entry["name"]), entry["curve"], f"dropped:{number}", own in typed.names)
         plot = window.plot_widget.getPlotItem()
         words = {}
         known = quantity_known(item)
@@ -846,7 +887,15 @@ class FiguresMixin:
             words["left"] = None
             if "phasemapCheck" in options:
                 words["bottom"] = None
-        return GraphPanel(curves, plot.getViewBox(), axes, words)
+        self._put_axes_of_page(panel, typed, {
+            name: (real or usual_title(axis)) if (real := words.get(name, "")) is not None else "" for name, axis in axes.items()
+        })
+        return GraphPanel(
+            curves, plot.getViewBox(), axes, words,
+            frame=panel.axes.get("frame", typed.framed()) is True,
+            legend=typed.legend_shown, legend_place=typed.legend_place,
+            drawing=typed.drawing.records(), plot=_size_of(panel.look.get("plot")),
+        )
 
     # ........................................................... Show Window
     def _figure_show_window(self, panel: Panel):
@@ -858,7 +907,10 @@ class FiguresMixin:
             window = self.display_saved_profile(item)
             if window is not None:
                 self._put_graph_look(window, panel.look)
-                window._set_profile_legend_visible(True)
+                if panel.legend is not None:
+                    window.graph_look.set_legend(panel.legend)
+                elif window.graph_look.legend_shown is None and window._has_profile_legend_entries():
+                    window.graph_look.set_legend(True)
             return window
         look, drawing, _gone = self._graph_on_layers_now(
             dict(panel.look),
@@ -918,6 +970,12 @@ class FiguresMixin:
         return "; ".join(part for part in parts if part)
 
 
+def _size_of(plot) -> tuple[float, float] | None:
+    """The size of a window's plot from a look, which may come from a file."""
+    sides = [taken("step", side) for side in plot[:2]] if isinstance(plot, (list, tuple)) else []
+    return tuple(sides) if len(sides) == 2 and None not in sides else None
+
+
 def _axis_units(stack) -> list[str]:
     return [stack.axis_units(axis).strip() for axis in "xy"]
 
@@ -974,24 +1032,25 @@ def _extent_of(curves) -> list | None:
     return ends
 
 
-def _range_now(look: dict, extent) -> list | None:
+def _range_now(look: dict, extent, graph_look: GraphLook) -> list | None:
     """The range of a graph's axes: as it was, but with its margins around the
-    data where it showed all of them and they reach elsewhere now (a spectrum
-    in other units lay outside its axes)."""
-    rect = _rect_of(look.get("view_range"))
-    if rect is None:
+    data, or its typed ends, where it was not zoomed and the data reach
+    elsewhere now (a spectrum in other units lay outside its axes)."""
+    if _rect_of(look.get("view_range")) is None:
         return None
-    ranges = [[rect.left(), rect.right()], [rect.top(), rect.bottom()]]
+    # (Not those of the rectangle: its width rounds the last digit.)
+    ranges = [sorted(map(float, ends)) for ends in look["view_range"]]
     before = look.get("extent")
     if not (isinstance(before, list) and len(before) == 2 and extent is not None):
         return ranges
     result = []
-    for (low, high), (first, last), (start, end) in zip(ranges, before, extent):
+    for number, ((low, high), (first, last), (start, end)) in enumerate(zip(ranges, before, extent)):
         size = last - first
         moved = max(abs(start - first), abs(end - last)) > 1e-9 * max(abs(first), abs(last), size)
-        if moved and size > 0 and low <= first and high >= last and end > start:
+        if moved and size > 0 and end > start and graph_look.shows_whole(number, (low, high), (first, last)):
             scale = (end - start) / size
-            low, high = start - (first - low) * scale, end + (high - last) * scale
+            margins = max(0.0, first - low) * scale, max(0.0, high - last) * scale
+            low, high = graph_look.with_typed_ends(number, (start - margins[0], end + margins[1]))
         result.append([low, high])
     return result
 

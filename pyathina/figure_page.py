@@ -66,6 +66,7 @@ class Panel:
     apart: bool = False  # that window looks different (after Undo): not followed until Show Window
     bar_unit: str = ""  # of the typed length ("": the image's own)
     typed_for: dict[str, str] = field(default_factory=dict)  # what the data said when a title was typed
+    axes: dict = field(default_factory=dict)  # typed on the page: see figure_window.PanelAxes
     rest: dict = field(default_factory=dict)  # what a newer athina keeps here
 
     def record(self) -> dict:
@@ -88,6 +89,7 @@ class Panel:
             "apart": self.apart,
             "bar_unit": self.bar_unit,
             "typed_for": dict(self.typed_for),
+            "axes": deepcopy(self.axes),
         }
 
 
@@ -180,7 +182,7 @@ def _numbers(values, count: int) -> tuple | None:
 def _panel_from(value) -> Panel | None:
     if not isinstance(value, dict) or value.get("kind") not in KINDS:
         return None
-    look, place = value.get("look"), _numbers(value.get("legend_place"), 2)
+    look, place, axes = value.get("look"), _numbers(value.get("legend_place"), 2), value.get("axes")
     words, typed_for = (
         {str(key): str(word) for key, word in one.items()} if isinstance(one, dict) else {}
         for one in (value.get("words"), value.get("typed_for"))
@@ -203,6 +205,7 @@ def _panel_from(value) -> Panel | None:
         value.get("apart") is True,
         str(value.get("bar_unit") or ""),
         typed_for,
+        deepcopy(axes) if isinstance(axes, dict) else {},
         {key: deepcopy(one) for key, one in value.items() if key not in _PANEL_KEYS},
     )
 

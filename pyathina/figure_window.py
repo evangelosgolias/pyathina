@@ -21,7 +21,7 @@ from pathlib import Path
 from time import monotonic
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -47,6 +47,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import journals
+from pyathina.axis_dialog import AxisDialog
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import ExperimentFigure
 from pyathina.export_dialogs import EXPORT_FOLDER_KEY, ExportFigureDialog, export_folder, file_name, in_folder
@@ -69,6 +70,8 @@ from pyathina.figure_page import (
 )
 from pyathina.figure_panels import FONTS, ImagePanel, font_family, length_text, range_texts
 from pyathina.formatting import in_units, plain_number
+from pyathina.graph_axis import KEYS
+from pyathina.info_cursor import label_parts
 from pyathina.journals import Journal, Width
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
@@ -86,7 +89,7 @@ LARGE_IMAGE = 300_000  # pixels: more take a while to be averaged
 MARGIN = 3.0  # mm of white around the page, in the window only
 ACCENT = QColor("#2f7de1")
 OTHER = "Other…"
-HINT = "Click a panel for its options. Drag it to another place. Double-click a word to change it."
+HINT = "Click a panel for its options. Drag it to another place. Double-click a word or an axis to change it."
 EMPTY = "Choose Panels, and tick open windows or saved graphs."
 # Of an image window's look what says nothing about the picture.
 _NOT_SEEN = frozenset({
@@ -462,6 +465,8 @@ class PageView(QWidget):
             self.figure.show_window()
         elif thing[0] == "bar":
             self.edit_bar(one)
+        elif thing[0] == "numbers" and thing[1] != "bar":
+            self.figure.open_axis_dialog(one.panel.key, thing[1])
         else:
             self.edit_word(one, thing[1])
 
@@ -552,6 +557,94 @@ class PageView(QWidget):
             super().keyPressEvent(event)
             return
         event.accept()
+
+
+class PanelAxes(QObject):
+    """The axes of a graph or an image on the page, for the Axis dialog. What
+    is typed here stays in the panel (``Panel.axes``, titles in
+    ``Panel.words``) and goes before what was typed in its window. None there:
+    automatic, whatever the window has. ``of``: what the axis showed that it
+    was typed for."""
+
+    changed = pyqtSignal()
+    kind = None  # no new graph begins like it
+    keys = tuple(key for key in KEYS if key != "size")  # the page has one size of text
+
+    def __init__(self, figure: FigureWindow, key: str) -> None:
+        super().__init__(figure)
+        self.window, self.key = figure, key
+
+    @property
+    def _panel(self) -> Panel:
+        return self.window.page.panel(self.key)
+
+    def _content(self):
+        return self.window.contents.get(self.key)
+
+    @property
+    def on_image(self) -> bool:
+        return self._panel.kind == "image"
+
+    @property
+    def axes(self) -> list[str]:
+        return sorted(self._content().axes, key=lambda name: name == "left")  # x before y
+
+    def there(self) -> bool:
+        return self._panel is not None and self._content() is not None
+
+    def typed(self, name: str) -> dict:
+        word = self._panel.words.get(name)
+        return {**self._content().axes[name].own, **({} if word is None else {"title": word})}
+
+    def usual(self, name: str) -> str:
+        return self._content().real[name]
+
+    def now(self, name: str) -> dict:
+        plot, upright = self.window.laid.of(self.key).drawn, name == "left"
+        length = (plot.height if upright else plot.width) if plot is not None else 1.0
+        return {"title": self.usual(name), **self._content().axes[name].now(length, upright=upright)}
+
+    def unit(self, name: str) -> str:
+        return label_parts(self.usual(name))[1]
+
+    def framed(self) -> bool:
+        return self._content().frame
+
+    def _of_window(self) -> dict:
+        return self._panel.look.get("graph_look") or {}
+
+    def set(self, name: str, key: str, value) -> None:
+        self.window.do(lambda: self._set(name, key, value), typing=f"{self.key} {name} {key}")
+
+    def _set(self, name: str, key: str, value) -> None:
+        panel, content = self._panel, self._content()
+        window = self._of_window().get("typed", {}).get(name, {}).get(key)
+        if key == "title":
+            value = value or content.real[name]
+            self.window.put_word(panel, name, None if value in ("", window or content.real[name]) else value)
+            return
+        own = panel.axes.setdefault(name, {})
+        own[key], own["of"] = value, content.of[name]
+        if value == window:
+            del own[key]
+        if own.keys() == {"of"}:
+            del panel.axes[name]
+
+    def _set_frame(self, shown: bool) -> None:
+        self._panel.axes["frame"] = shown
+        if shown == self._of_window().get("frame", False):
+            del self._panel.axes["frame"]
+
+    def set_frame(self, shown: bool) -> None:
+        self.window.do(lambda: self._set_frame(shown))
+
+    def automatic(self, name: str) -> None:
+        def change() -> None:
+            for key in KEYS:  # (the size too: large numbers typed in the window take room there)
+                self._set(name, key, None)
+            self._set_frame(False)
+
+        self.window.do(change)
 
 
 def typed_length(text: str, unit: str, shown: str = "") -> float | None:
@@ -790,6 +883,8 @@ class FigureWindow(QMainWindow):
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._step: dict | None = None  # the page before a drag
+        self._typing = ""  # the box of the Axis dialog that made the last step
+        self.axis_dialog: AxisDialog | None = None
         self._kept = self.page.record()
         self.setWindowTitle(figure.title)
         self._build()
@@ -971,6 +1066,11 @@ class FigureWindow(QMainWindow):
         self.view.update()
         if self.panel_list.isVisible():
             self.panel_list.refill()
+        if self.axis_dialog is not None:
+            if self.axis_dialog.look.there():
+                self.axis_dialog.look.changed.emit()
+            else:
+                self.close_axis_dialog()
         if changed:
             self.keep()
 
@@ -986,7 +1086,7 @@ class FigureWindow(QMainWindow):
             there.add(panel.key)
             made_of = (panel.item_id, self.context.stamp_of(panel))
             before = self._made_of.get(panel.key)
-            if before is not None and before[:2] == made_of and before[2] == self._look_without_shape(panel):
+            if before is not None and before[:2] == made_of and before[2] == self._drawn_with(panel):
                 continue
             self.contents.pop(panel.key, None)
             self.messages.pop(panel.key, None)
@@ -997,14 +1097,17 @@ class FigureWindow(QMainWindow):
             except Exception:
                 LOGGER.exception("A panel of a figure cannot be drawn")
                 self.messages[panel.key] = f"{panel.name} cannot be drawn here"
-            self._made_of[panel.key] = (*made_of, deepcopy(self._look_without_shape(panel)))
+            self._made_of[panel.key] = (*made_of, deepcopy(self._drawn_with(panel)))
         for known in (self.contents, self.messages, self._made_of):
             for key in [key for key in known if key not in there]:
                 del known[key]
 
     @staticmethod
-    def _look_without_shape(panel: Panel) -> dict:
-        return {key: value for key, value in panel.look.items() if key != "shape"}
+    def _drawn_with(panel: Panel) -> dict:
+        """What a panel's picture is made with: the look of its window (not
+        ``shape``, which comes from the picture), and what was typed here for
+        its axes."""
+        return {**{key: value for key, value in panel.look.items() if key != "shape"}, "typed on the page": panel.axes}
 
     def _boxes(self) -> dict:
         self._make_contents()
@@ -1032,7 +1135,7 @@ class FigureWindow(QMainWindow):
 
     def end_step(self) -> None:
         """What was done since :meth:`begin_step` is one step for Undo."""
-        before, self._step = self._step, None
+        before, self._step, self._typing = self._step, None, ""
         if before is not None and before != self.page.record():
             self._undo = [*self._undo[-UNDO_DEPTH + 1 :], before]
             self._redo.clear()
@@ -1045,11 +1148,20 @@ class FigureWindow(QMainWindow):
             self.page = page_from(before)
             self.refresh(changed=False)
 
-    def _do(self, change: Callable[[], None]) -> None:
+    def do(self, change: Callable[[], None], *, typing: str = "") -> None:
+        """A step for Undo. ``typing``: the box one types in; all that is typed
+        there is one step."""
+        same = typing and typing == self._typing
         self.begin_step()
         change()
         self.refresh(changed=False)
-        self.end_step()
+        if same:
+            self._step = None
+            self.keep()
+        else:
+            steps = self._undo
+            self.end_step()
+            self._typing = typing if self._undo is not steps else ""
 
     def can_undo(self) -> bool:
         return bool(self._undo)
@@ -1070,6 +1182,7 @@ class FigureWindow(QMainWindow):
             self._go_to(self._redo.pop())
 
     def _go_to(self, record: dict) -> None:
+        self._typing = ""
         exported = self.page.exported  # a file that was written stays written
         self.page = page_from(record)
         self.page.exported = exported
@@ -1178,9 +1291,10 @@ class FigureWindow(QMainWindow):
             self._show_options()
         # Neither other data nor another window size, which changes only the
         # share of lines and wheels, is a step of its own.
-        self._take_looks({**renewed, **resized})
+        self._take_looks(renewed)
+        self._take_looks(resized, size_only=True)
         if taken:
-            self._do(lambda: self._take_looks(taken))
+            self.do(lambda: self._take_looks(taken))
         elif renewed or resized or any(map(self._data_changed, self.page.panels())):
             self.refresh()
 
@@ -1190,12 +1304,17 @@ class FigureWindow(QMainWindow):
 
     def _shows_size(self, panel: Panel) -> bool:
         content = self.contents.get(panel.key)
-        return isinstance(content, ImagePanel) and content.depends_on_window_size
+        return content is not None and content.depends_on_window_size
 
-    def _take_looks(self, looks: dict[str, dict]) -> None:
+    def _take_looks(self, looks: dict[str, dict], *, size_only: bool = False) -> None:
         for key, look in looks.items():
             panel, window = self.page.panel(key), self._follows[key]
-            panel.look = self.context.whole_look(window) or panel.look
+            if size_only and panel.kind == "graph":
+                # (Opened with the experiment, the window has no Plot Options;
+                # the page has them still.)
+                panel.look = {**panel.look, "plot": look.get("plot")}
+            else:
+                panel.look = self.context.whole_look(window) or panel.look
             panel.graph = ""
             self._seen[key] = look
             self._new_look.pop(key, None)
@@ -1272,28 +1391,41 @@ class FigureWindow(QMainWindow):
     def _set_option(self, name: str, value) -> None:
         panel = self.page.panel(self.chosen)
         if panel is not None:
-            self._do(lambda: setattr(panel, name, value))
+            self.do(lambda: setattr(panel, name, value))
 
     def set_word(self, key: str, word: str, text: str | None) -> None:
         """Another word of a panel; None: the data's own again. The name of a
         color bar is one for all images that it stands beside."""
         panel = self.page.panel(key)
-
-        def change() -> None:
-            for one in [panel, *(self._sharing_bar(panel) if word == "bar" else ())]:
-                one.typed_for.pop(word, None)
-                if text is None:
-                    one.words.pop(word, None)
-                    continue
-                one.words[word] = " ".join(text.split())
-                laid, content = self.laid.of(one.key), self.contents.get(one.key)
-                if word == "bar" and isinstance(content, ImagePanel):
-                    one.typed_for[word] = content.quantity
-                elif word in ("left", "bottom", "top") and laid is not None and laid.drawn is not None:
-                    one.typed_for[word] = laid.drawn.said.get(word, "")
-
         if panel is not None:
-            self._do(change)
+            self.do(lambda: self.put_word(panel, word, text))
+
+    def put_word(self, panel: Panel, word: str, text: str | None) -> None:
+        for one in [panel, *(self._sharing_bar(panel) if word == "bar" else ())]:
+            one.typed_for.pop(word, None)
+            if text is None:
+                one.words.pop(word, None)
+                continue
+            one.words[word] = " ".join(text.split())
+            content = self.contents.get(one.key)
+            if word == "bar" and isinstance(content, ImagePanel):
+                one.typed_for[word] = content.quantity
+            elif content is not None and word in content.real:
+                one.typed_for[word] = content.real[word]
+
+    def open_axis_dialog(self, key: str, name: str) -> None:
+        """The Axis dialog of the graph windows, for one on the page."""
+        if self.axis_dialog is None or self.axis_dialog.look.key != key:
+            self.close_axis_dialog()
+            self.axis_dialog = AxisDialog(PanelAxes(self, key))
+        self.axis_dialog.open_for(name)
+
+    def close_axis_dialog(self) -> None:
+        dialog, self.axis_dialog = self.axis_dialog, None
+        if dialog is not None:
+            dialog.close()
+            dialog.look.deleteLater()
+            dialog.deleteLater()
 
     def _sharing_bar(self, panel: Panel) -> list[Panel]:
         """The panels before this one that leave the color bar to it."""
@@ -1319,7 +1451,7 @@ class FigureWindow(QMainWindow):
             panel.bar_unit = content.length_unit if isinstance(content, ImagePanel) else ""
 
         if panel is not None:
-            self._do(change)
+            self.do(change)
 
     def set_dataset(self, key: str, item_id: str) -> None:
         """Another dataset in a panel's place: the look, the place and the
@@ -1348,7 +1480,7 @@ class FigureWindow(QMainWindow):
             self._follows.pop(key, None)
             self._live.pop(key, None)
 
-        self._do(change)
+        self.do(change)
 
     # ........................................................ panels come and go
     def add_window(self, window: QWidget) -> None:
@@ -1377,7 +1509,7 @@ class FigureWindow(QMainWindow):
             if window is not None:
                 self._follow(panel, window)
 
-        self._do(change)
+        self.do(change)
         self._say_what_was_saved([panel])
 
     def remove_panel(self, key: str) -> None:
@@ -1388,7 +1520,7 @@ class FigureWindow(QMainWindow):
                 self._arrange()
 
         if self.page.panel(key) is not None:
-            self._do(change)
+            self.do(change)
 
     def move_panel(self, key: str, where: Where) -> None:
         panel = self.page.panel(key)
@@ -1402,7 +1534,7 @@ class FigureWindow(QMainWindow):
                 one.frame = None  # the user's order from now on, not the screen's
 
         begun, self._step = self._step, None
-        self._do(change)
+        self.do(change)
         self._step = begun and self.page.record()
 
     def set_row_height(self, number: int, height: float) -> None:
@@ -1477,7 +1609,7 @@ class FigureWindow(QMainWindow):
             self.page.journal = journal
             self._set_width(width)
 
-        self._do(change)
+        self.do(change)
         self._show_journal()
         journals.remember_choice(journal, width)
 
@@ -1500,7 +1632,7 @@ class FigureWindow(QMainWindow):
 
     def set_width(self, width: float) -> None:
         if abs(width - self.page.width) > 1e-6:
-            self._do(lambda: self._set_width(width))
+            self.do(lambda: self._set_width(width))
         self._show_journal()
         journals.remember_choice(self.page.journal, self.page.width)
 
