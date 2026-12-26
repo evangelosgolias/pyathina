@@ -15,6 +15,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -38,6 +39,7 @@ from pyathina.color_wheel import (
     wheel_values,
 )
 from pyathina.drawing import DRAWING_METADATA_KEY, WheelPreview, ask_wheel_range, normalize_record
+from pyathina.figure_export import FigureSettings, qimage_rgb_array, write_figure
 from pyathina.models import ImageStack
 from tests.main_window_case import MainWindowTestCase
 
@@ -399,6 +401,31 @@ class ColorWheelWindowTests(MainWindowTestCase):
         self.assertEqual(self.ids(first.viewer.drawing_layer), [wheel["id"]])
         self.assertFalse(restored.shows_image_drawing)
         self.assertEqual(self.ids(restored.viewer.drawing_layer), ["t2"])
+
+    def test_a_copy_and_a_file_made_at_once_have_the_new_colors(self) -> None:
+        self._add("-90", "90")
+        hist = self.display.viewer.hist
+        hist.gradient.loadPreset("viridis")
+        hist.setLevels(-90.0, 90.0)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        folder = Path(directory.name)
+
+        def pictures() -> list[bytes]:
+            path = folder / "wheel.png"
+            write_figure(self.display.viewer, path, FigureSettings("PNG", 300, 300, True, 150.0, 8.0, False))
+            images = [self.display._render_displayed_image(600), QImage(str(path))]
+            return [np.asarray(qimage_rgb_array(image)).tobytes() for image in images]
+
+        self.layer._wheel_timer.setInterval(10**6)  # the colors never settle by themselves
+        pictures()
+        hist.setLevels(-180.0, 180.0)
+        self.assertTrue(self.layer._wheel_timer.isActive())
+        at_once = pictures()
+        self.layer._wheel_timer.stop()
+        self.layer._repaint_wheels()
+        for name, first, later in zip(("copy", "file"), at_once, pictures()):
+            self.assertTrue(first == later, name)
 
     def test_wheel_uses_the_image_colors(self) -> None:
         self._add("-90", "90")

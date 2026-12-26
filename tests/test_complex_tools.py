@@ -18,7 +18,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QPointF
+from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina import chunks as chunk_ops
@@ -139,8 +139,13 @@ class LinearOperationTests(unittest.TestCase):
         mask = np.zeros((5, 6), dtype=bool)
         mask[1:4, 2:5] = True
         phase = chunk_ops.t_profile(stack, mask, 1, part=complex_data.ShownPart("phase"))
+        # A phase is an angle: its circular mean; unwrapped, the ordinary one.
+        directions = np.exp(1j * np.angle(values[:, 1][:, mask]).astype(np.float64))
+        np.testing.assert_allclose(phase, np.angle(directions.mean(axis=1)), rtol=1e-5)
+        shown = complex_data.ShownPart("phase", unwrap=True)
+        flat = np.stack([shown.values(chunk[1])[mask] for chunk in values])
         np.testing.assert_allclose(
-            phase, np.angle(values[:, 1][:, mask]).astype(np.float64).mean(axis=1), rtol=1e-6
+            chunk_ops.t_profile(stack, mask, 1, part=shown), flat.astype(np.float64).mean(axis=1), rtol=1e-6
         )
         tz = chunk_ops.tz_map(stack, mask, part=complex_data.ShownPart("magnitude"))
         # The region's mean, a missing value left out (as for real data).
@@ -352,6 +357,46 @@ class ComplexToolWindowTests(MainWindowTestCase):
         overview.spin_layer.setValue(1)
         np.testing.assert_allclose(overview.image_viewer.current_image, np.angle(self.values[1]), rtol=1e-6)
         overview.close()
+
+    def test_an_area_s_mean_phase_does_not_mix_across_the_wrap(self) -> None:
+        # +3.09 and -3.09 rad are 0.10 rad apart: their mean is 3.14, not 0.
+        column = np.indices((12, 16))[1]
+        phase = np.where(column < 8, 3.09, -3.09)
+        psi = np.stack([2.0 * np.exp(1j * phase), 2.0 * np.exp(0.5j * phase)])
+        item_id = self.window.add_stack_to_experiment(ImageStack(psi, name="psi"))
+        other_id = self.window.add_stack_to_experiment(ImageStack(np.angle(psi), name="angles"))
+        self.window.experiment.get(other_id).stack.data_array.attrs["units"] = "rad"
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        display.set_complex_view("phase")
+        display.show_roi(True)
+        display.viewer.set_roi(3.6, 3.1, 7.8, 3.8)  # four columns on each side
+        self.window.plot_z_profile()
+        profile = self.window.z_profile_window
+        np.testing.assert_allclose(np.abs(profile._y), [np.pi, 0.0], atol=1e-6)
+        parameters = profile._analysis_metadata["parameters"]
+        self.assertEqual(parameters["mean"], "circular")
+        self.assertAlmostEqual(parameters["angle_period"], 2.0 * np.pi)
+        # A second dataset, compared: by the same rule.
+        with patch.object(profile, "comparison_enabled", return_value=True), patch.object(
+            self.window, "_compared_item", return_value=self.window.experiment.get(other_id)
+        ), patch.object(profile, "set_comparison_profile") as compared:
+            self.window.update_z_profile_comparison()
+        np.testing.assert_allclose(np.abs(compared.call_args.args[0]), [np.pi, 0.0], atol=1e-6)
+        with patch("pyathina.app_regions.RegionStatisticsDialog") as dialog:
+            self.window._show_region_statistics(item_id, QRectF(3.6, 3.1, 7.8, 3.8))
+        text = dialog.call_args.args[0]
+        self.assertRegex(text, r"V_avg     = -?[\d.e-]+\n  V_sum")  # Igor's plain number, near 0
+        self.assertNotIn("V_avg     = 3.14", text)
+        self.assertRegex(text, r"As angles: mean = -?3\.14159\d* rad, sdev = 0\.05")
+        # Unwrapped, a phase is an amount and no direction: the plain mean.
+        display.set_unwrap_phase(True)
+        self.window.plot_z_profile()
+        self.assertNotIn("angle_period", profile._analysis_metadata["parameters"])
+        with patch("pyathina.app_regions.RegionStatisticsDialog") as dialog:
+            self.window._show_region_statistics(item_id, QRectF(3.6, 3.1, 7.8, 3.8))
+        self.assertNotIn("As angles", dialog.call_args.args[0])
 
     def test_line_and_plane_profiles_of_a_phase_do_not_mix_across_the_wrap(self) -> None:
         # Phases of ±3 rad, 0.28 rad apart, row by row and layer by layer:

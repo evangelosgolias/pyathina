@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.analysis import ANALYSIS_ANNOTATION_KEY, get_analysis_metadata
+from pyathina.analysis import ANALYSIS_ANNOTATION_KEY, get_analysis_metadata, mark_has_place
 from pyathina.data_browser_menu import show_shortcut_hint
 from pyathina.drawing import PROFILE_KIND, PROFILE_STYLE, normalize_style, with_drawing
 from pyathina.drawing_palette import DrawingPalette
@@ -240,13 +240,17 @@ class DrawingMixin:
     def _profile_mark_specs(self, source_item_id: str) -> list[dict]:
         """The marks of an image's saved profiles, for its windows to draw
         (StackDisplayWindow.profile_marks): where each was measured, its
-        label, style and whether it shows, as the saved profile keeps them."""
+        label, style and whether it shows, as the saved profile keeps them.
+        Without those measured before the image's pixels moved."""
         specs = []
+        image = self.experiment.get(str(source_item_id))
         for item in self.experiment.items():
             resolved = self._stored_mark(item, source_item_id)
             if resolved is None:
                 continue
             metadata, annotation = resolved
+            if image is not None and not mark_has_place(annotation, image.metadata):
+                continue
             default = self._analysis_tag(
                 metadata, str(annotation.get("label", item.name))
             )

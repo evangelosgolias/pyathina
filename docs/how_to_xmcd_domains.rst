@@ -199,6 +199,8 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    maps of the same fit come first. ``XMLD significance`` starts at 99 %
    (:ref:`xmld-maps`) and goes with the map that is counted: with a map of another
    fit in front, and for each dataset of a series, athina takes that fit's own.
+   Both maps must lie the same way: when only one of them was turned or flipped
+   (**Image > Rotate Image…**), the window says so. Turn the other one too.
 
 ``Angles in``
    Degrees or radians: from the map's units, else guessed from its values. The

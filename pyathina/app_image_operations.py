@@ -51,6 +51,7 @@ from pyathina.image_operations import (
     normalize_stack_by_line,
     normalize_stack_by_stack,
     parse_reference_layers,
+    period_record,
     period_text,
     recorded_layer_values,
     remove_background,
@@ -628,7 +629,8 @@ class ImageOperationsMixin:
         note = nearest_pixels_note(item.stack)
         self.statusBar().showMessage(
             f"Turned {item.name} {'to the lab' if to_lab else 'by its FoVRot'}: vertical axis "
-            f"flipped, then turned {metadata_rotation:g}° counter-clockwise{f' ({note})' if note else ''}."
+            f"flipped, then turned {metadata_rotation:g}° counter-clockwise{f' ({note})' if note else ''}"
+            f"{self._marks_off_note(item.item_id)}."
         )
 
     def _turn_again(self, item: ExperimentItem, left: tuple[float, bool] | None) -> bool:
@@ -705,7 +707,7 @@ class ImageOperationsMixin:
                 target_shape[-3:][index] * factors[index]
                 for index in range(3)
             ),
-            **({"mean": "circular", "angle_period": period} if period is not None else {}),
+            **period_record(period),
         )
         saved = self._save_derived_image(
             result,

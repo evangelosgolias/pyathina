@@ -82,8 +82,10 @@ def _affine_matrix_from_point_pairs(
 def _warp_image_with_affine(
     image: np.ndarray,
     forward_xy: np.ndarray,
+    order: int = 1,
 ) -> np.ndarray:
-    """Warp a 2D image using a forward source-XY to destination-XY matrix."""
+    """Warp a 2D image using a forward source-XY to destination-XY matrix
+    (``order`` 1: linear; 0: the nearest pixel)."""
     values = np.asarray(image, dtype=np.float64)
     matrix = np.asarray(forward_xy, dtype=np.float64)
     if values.ndim != 2 or matrix.shape != (2, 3):
@@ -108,7 +110,7 @@ def _warp_image_with_affine(
 
     # A gap (NaN) stays where it is, not a pixel wider (a weight of 0 times
     # NaN is NaN).
-    return resample_with_gaps(values, warped, 1)
+    return resample_with_gaps(values, warped, int(order))
 
 IMAGE_CALCULATION_FUNCTIONS = {
     "abs": np.abs,

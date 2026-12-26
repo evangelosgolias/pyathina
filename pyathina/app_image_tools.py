@@ -552,7 +552,7 @@ class ImageToolsMixin:
             window.set_stack(updated.stack, updated.name)
         flip = ", y flipped" if flip_y else ""
         self.statusBar().showMessage(
-            f"Rotated {item.name} by {angle:g}°{flip}; backup retained."
+            f"Rotated {item.name} by {angle:g}°{flip}; backup retained{self._marks_off_note(item.item_id)}."
         )
 
     def _remove_fft_filter_window(self, window) -> None:

@@ -20,6 +20,7 @@ from pyathina.image_frame import common_frame, frame_record, image_frame_record,
 from pyathina.image_operations import (
     insert_stack_data,
     layer_labels,
+    layer_orders,
     layers_known,
     loses_z_values,
     parse_layer_selection,
@@ -133,7 +134,7 @@ class StackEditingMixin:
             target.stack.n_images if append else int(display.current_index)
         )
         target_labels, target_sources = self.experiment.layer_provenance(
-            target.item_id
+            target.item_id, as_recorded=True
         )
         added_labels: list[str] = []
         added_sources: list[dict] = []
@@ -376,6 +377,7 @@ class StackEditingMixin:
 
         assignments: dict[str, list[tuple[int, tuple[int, ...]]]] = {}
         used_targets: set[tuple[str, tuple[int, ...]]] = set()
+        orders: dict[str, list[str]] = {}  # of the layers of each source
         for stack_layer, (label, source) in enumerate(
             zip(labels, sources)
         ):
@@ -406,6 +408,11 @@ class StackEditingMixin:
                 raise ValueError(
                     f"athina cannot tell which chunk of '{target.name}' layer {stack_layer} came from."
                 )
+            if target.item_id not in orders:
+                orders[target.item_id] = layer_orders(
+                    target.full_stack.data_array.attrs, range(target.stack.n_images)
+                )
+            self._check_unpack_order(stack_item, target, source, orders[target.item_id][target_layer])
             place = (int(chunk), target_layer) if target.is_4d else (target_layer,)
             target_key = (target.item_id, place)
             if target_key in used_targets:
@@ -428,6 +435,23 @@ class StackEditingMixin:
                 (stack_layer, place)
             )
         return assignments
+
+    @staticmethod
+    def _check_unpack_order(stack_item: ExperimentItem, target: ExperimentItem, source: dict, order: str) -> None:
+        """Refuse a source whose layers or chunks were moved since the stack
+        was made: its numbers mean other images now (``order``: what that of
+        this layer does, image_operations.layer_orders)."""
+        made_with = source.get("source_order")
+        if made_with is None:  # not recorded up to 1.70.3: refused if any was ever moved
+            if target.stack.n_images == 1 and not target.is_4d:
+                return
+            made_with = ""
+        if order != made_with:
+            raise ValueError(
+                f"athina cannot tell where the layers of '{stack_item.name}' belong in '{target.name}' now: "
+                f"layers or chunks of '{target.name}' may have been moved, inserted or removed since they "
+                "were taken from it. Nothing was written."
+            )
 
     def _resolve_legacy_unpack_sources(
         self,

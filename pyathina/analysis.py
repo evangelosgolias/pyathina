@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
@@ -14,6 +14,7 @@ import xarray as xr
 from pyathina.experiment import ExperimentItem
 from pyathina.file_checks import path_note
 from pyathina.formatting import in_units, no_unit, one_unit_missing
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, mean_direction
 from pyathina.models import _coord_edges, _rounded_span, nearest_pixel, pixel_places
 from pyathina.models import ImageStack
 
@@ -24,6 +25,9 @@ ANALYSIS_METADATA_KEY = "pyathina_analysis"
 PROFILE_OPERATION_METADATA_KEY = "pyathina_profile_operation"
 ANALYSIS_SCHEMA_VERSION = 2
 ANALYSIS_ANNOTATION_KEY = "annotation"
+# In a saved profile's annotation: the step of its image that moved the pixels
+# it was measured on (see mark_has_place). In a step of an image: it did.
+PIXELS_MOVED_KEY = "pixels_moved"
 ANALYSIS_ANNOTATION_COLORS = (
     "#e53935",
     "#1e88e5",
@@ -46,14 +50,88 @@ def add_analysis_annotation(
 ) -> dict[str, Any]:
     """Attach a unique color-linked display annotation."""
     annotated = deepcopy(metadata)
+    present = annotated.get(ANALYSIS_ANNOTATION_KEY)
+    moved = present.get(PIXELS_MOVED_KEY) if isinstance(present, dict) else None
     annotated[ANALYSIS_ANNOTATION_KEY] = {
         "id": uuid4().hex,
         "label": str(label),
         "color": ANALYSIS_ANNOTATION_COLORS[
             int(color_index) % len(ANALYSIS_ANNOTATION_COLORS)
         ],
+        # Made from another saved profile: measured where that one was.
+        **({} if moved is None else {PIXELS_MOVED_KEY: moved}),
     }
     return annotated
+
+
+def mark_has_place(annotation: dict, image_attrs: dict) -> bool:
+    """Whether a saved profile's mark (its ``annotation``) has a place on its
+    image (``image_attrs``) as this is now: not after a step that moved the
+    pixels since it was measured (turned, flipped, rows taken out), while that
+    step is in the image's history. Restore from backup and the console's
+    Undo take it out again."""
+    moved = annotation.get(PIXELS_MOVED_KEY)
+    if not isinstance(moved, dict):
+        return True
+    number = int(moved.get("step", 0))
+    history = history_in(image_attrs)
+    return number > 0 and not (number <= len(history) and _step_of(history, number) == moved)
+
+
+def history_in(attrs: Mapping) -> list[dict]:
+    """The steps in the metadata of a dataset, oldest first."""
+    records = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+    records = [records] if isinstance(records, dict) else records
+    return [record for record in records if isinstance(record, dict)] if isinstance(records, (list, tuple)) else []
+
+
+def _step_of(history: list, number: int) -> dict:
+    """What tells step ``number`` (from 1) of a history from another one."""
+    record = history[number - 1]
+    return {
+        "step": number,
+        "operation": str(record.get("operation", "")),
+        "created_utc": str(record.get("created_utc", "")),
+    }
+
+
+def pixels_moved(experiment, source_id: str, before: dict, after: dict) -> None:
+    """The last step of an image (its metadata ``before`` and ``after`` it)
+    moved the pixels: the marks of its saved profiles have no place on it."""
+    history = history_in(after)
+    if not history:
+        return
+    after[IMAGE_OPERATIONS_METADATA_KEY] = [*history[:-1], {**history[-1], PIXELS_MOVED_KEY: True}]
+    _take_marks_off(experiment, source_id, before, _step_of(history, len(history)))
+
+
+def moves_undone(experiment, source_id: str, before: dict, after: dict) -> None:
+    """An image is as it was before some of its steps (Restore from backup,
+    the console's Undo): when one of them moved the pixels, what was measured
+    after it has no place on the image any more."""
+    old, new = history_in(before), history_in(after)
+    same = 0
+    while same < min(len(old), len(new)) and _step_of(old, same + 1) == _step_of(new, same + 1):
+        same += 1
+    if any(record.get(PIXELS_MOVED_KEY) for record in old[same:]):
+        _take_marks_off(experiment, source_id, before, {"step": 0})  # for good
+
+
+def _take_marks_off(experiment, source_id: str, before: dict, moved: dict) -> None:
+    for item in experiment.items():
+        metadata = stored_analysis_metadata(item)
+        source = metadata.get("source") if metadata is not None else None
+        mark = metadata.get(ANALYSIS_ANNOTATION_KEY) if metadata is not None else None
+        if (
+            isinstance(source, dict)
+            and str(source.get("item_id", "")) == str(source_id)
+            and isinstance(mark, dict)
+            and mark_has_place(mark, before)
+        ):
+            data = item.profile if item.profile is not None else item.stack.data_array
+            data.attrs[ANALYSIS_METADATA_KEY] = {
+                **metadata, ANALYSIS_ANNOTATION_KEY: {**mark, PIXELS_MOVED_KEY: dict(moved)}
+            }
 
 
 def hide_copied_mark(attrs: dict, own: dict | None = None) -> None:
@@ -202,17 +280,36 @@ def mask_pixel_bounds(mask) -> tuple[int, int, int, int] | None:
     )
 
 
-def area_statistic(values, statistic: str = "mean") -> np.ndarray:
+def area_statistic(values, statistic: str = "mean", *, period: float | None = None) -> np.ndarray:
     """Mean (or ``"sum"``) over the last axis, an area's pixels, for the
     Z-profile and the 4D t-profile. NaN pixels are skipped (the empty
     corners of a rotated image, say: they made the Z-profile NaN on every
     layer); where none has a value the result is NaN. Real values are
-    summed in float64; complex values stay complex."""
+    summed in float64; complex values stay complex. With a ``period`` the
+    values are angles, and the mean is the circular one, as Binning takes:
+    3.09 and -3.09 rad average to 3.14, not to 0."""
     values = np.asarray(values)
     if not np.iscomplexobj(values):
         values = values.astype(np.float64, copy=False)
     valid = ~np.isnan(values)
     count = valid.sum(axis=-1)
+    if period is not None and str(statistic).casefold() != "sum":
+        valid = np.isfinite(values)
+        count = np.maximum(valid.sum(axis=-1), 1)
+        angles = 2.0 * np.pi / float(period) * np.where(valid, values, 0.0)
+        c = np.where(valid, np.cos(angles), 0.0).sum(axis=-1) / count
+        s = np.where(valid, np.sin(angles), 0.0).sum(axis=-1) / count
+        mean = mean_direction(c, s, period, positive=not np.any(values[valid] < 0.0))
+        if not valid.any():
+            return mean
+        # Angles that start elsewhere (30 to 210 degrees, say): the mean
+        # among them, not one a whole period away.
+        # (With a little room: the mean of equal angles is their value but
+        # for the last digit, and came out a period away from them.)
+        low, high = values[valid].min(), values[valid].max()
+        room = 1e-9 * abs(float(period))
+        mean = np.where((mean < low - room) & (mean + period <= high + room), mean + period, mean)
+        return np.where((mean > high + room) & (mean - period >= low - room), mean - period, mean)
     total = np.where(valid, values, 0.0).sum(axis=-1)
     if str(statistic).casefold() != "sum":
         total = total / np.where(count > 0, count, 1)

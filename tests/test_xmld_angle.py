@@ -28,7 +28,7 @@ use_isolated_settings()
 import numpy as np
 import xarray as xr
 from PyQt6.QtCore import QRectF
-from PyQt6.QtWidgets import QDialog, QDoubleSpinBox, QLabel, QMessageBox
+from PyQt6.QtWidgets import QDialog, QDoubleSpinBox, QInputDialog, QLabel, QMessageBox
 
 from pyathina import xmld
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
@@ -68,7 +68,7 @@ from pyathina.xmld_angle import (
     signal_at_k2,
     value_directions,
 )
-from tests.main_window_case import MainWindowTestCase
+from tests.main_window_case import MainWindowTestCase, set_scaling
 from tests.qt_cleanup import dispose
 
 LARGEST = "K0 + K1*cos(2*(x - K2))"
@@ -1828,6 +1828,71 @@ class UnturnedImageTests(_FitWindow):
         # On a map of other angles a wheel shows the values as they are.
         other = stack_of(np.ones((1, 8, 8)), "other", units="deg", pyathina_drawing=[wheels[0]])
         self.assertEqual(rotate_stack(other, 30.0).data_array.attrs["pyathina_drawing"], [wheels[0]])
+
+    def test_a_mirror_without_a_turn_takes_the_wheels_along(self) -> None:
+        # Rotate Axes, or an axis that runs from high to low since: the arrows
+        # went along, the wheel stayed and was wrong by 34° to 56°, without a
+        # word. So it was in a window that draws apart and in a saved graph,
+        # after Rotate Image too.
+        from pyathina.color_wheel import value_directions as on_wheel, wheel_turn
+
+        angle = self.fit(self.add(camera_images(25.0)[:, ::4, ::4], "domains", FoVRot=25.0), self.wheel)
+        up, down = (0.0, 9.0), (9.0, 0.0)
+        set_scaling(self.window, angle, up, up)
+        display = self.show(angle.item_id)
+        wheels = [
+            {"kind": "colorwheel", "pin": "window", "points": [[0.2, 0.2]], "first": -90.0, "last": 90.0, "rotation": value}
+            for value in (-25.0, 65.0, -17.0)  # the angles, the other end of the signal, something else
+        ]
+        display.viewer.drawing_layer.replace_records(wheels)
+        self.arrows(display)
+        with patch("pyathina.saved_graphs.ask_graph_name", return_value="Graph"):
+            self.assertIsNotNone(self.window.save_graph(display))
+        second = self.window.display_experiment_item(angle.item_id)
+        self.assertFalse(second.shows_image_drawing)
+        second.viewer.drawing_layer.replace_records(wheels)
+        self.app.processEvents()
+
+        def exchanged() -> None:
+            self.window._set_active_window(angle.item_id, display)
+            with patch.object(QInputDialog, "getItem", return_value=("YXZ  (new X=Y)", True)):
+                self.window.rotate_active_axes()
+
+        # Each with what it makes of a direction on the picture.
+        steps = (
+            ("axes", exchanged, lambda seen_at: -90.0 - seen_at),
+            ("x from high to low", lambda: set_scaling(self.window, angle, down, up), lambda seen_at: 180.0 - seen_at),
+            ("y from high to low", lambda: set_scaling(self.window, angle, down, down), lambda seen_at: -seen_at),
+            ("y back", lambda: set_scaling(self.window, angle, down, up), lambda seen_at: -seen_at),
+            ("a quarter turn", lambda: self.rotate_by_hand(angle.item_id, 90.0), lambda seen_at: seen_at + 90.0),
+            ("a turn", lambda: self.rotate_by_hand(angle.item_id, 30.0), lambda seen_at: seen_at + 30.0),
+            ("a turn and a flip", lambda: self.rotate_by_hand(angle.item_id, 10.0, True), lambda seen_at: 10.0 - seen_at),
+        )
+        values = (-60.0, 0.0, 35.0)
+        expected = [[value + wheel["rotation"] for value in values] for wheel in wheels[:2]]
+        for name, step, moved in steps:
+            step()
+            self.app.processEvents()
+            expected = [[moved(seen_at) for seen_at in wheel] for wheel in expected]
+            graph = self.window.recreate_saved_graph("Graph")
+            self.app.processEvents()
+            windows = {"image": display, "second window": second, "saved graph": graph}
+            for where, window in windows.items():
+                drawn = [record for record in window.drawing_records() if record["kind"] == "colorwheel"]
+                self.assertEqual(wheel_turn(drawn[2]), (-17.0, False))  # the user's
+                for wheel, right in zip(drawn, expected):
+                    for value, seen_at in zip(values, right):
+                        with self.subTest(step=name, where=where, first=right[0], value=value):
+                            self.assertLess(float(apart(on_wheel(value, *wheel_turn(wheel)), seen_at)), 0.011)
+            for where in ("image", "saved graph"):
+                settings = windows[where].arrow_map_settings
+                for value, seen_at in zip(values, expected[0]):
+                    lies = settings["offset"] + (value if settings["anticlockwise"] else -value)
+                    with self.subTest(step=name, arrows=where, value=value):
+                        self.assertLess(float(apart(lies, seen_at)), 0.011)
+            graph.close()
+            self.app.processEvents()
+        self.assertEqual(self.boxes, [])
 
     def test_a_wheel_or_arrows_that_show_other_directions_are_said(self) -> None:
         angle = self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)

@@ -33,7 +33,7 @@ from pyathina import complex_data
 from pyathina.console_lines import calculates_nothing, command_of, operation_key, step_moves_nothing, told_by_its_command
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.image_frame import NEGLIGIBLE_TURN, Frame, Image, _after, _own_chunks, _records, _runs_backwards, folded_turn
-from pyathina.image_operations import ANGLE_UNITS, RADIAN_UNITS, is_angle_map
+from pyathina.image_operations import ANGLE_UNITS, RADIAN_UNITS, fitted_directions, is_angle_map
 from pyathina.models import ImageStack
 
 DIRECTION_MAP_KEY = "pyathina_direction_map"
@@ -330,35 +330,50 @@ def wheel_turn_fields(rotation: float, mirrored: bool) -> dict:
 
 
 def wheels_along(
-    records: list[dict], before: tuple[bool, float] | None, after: tuple[bool, float] | None
+    records: list[dict], before: tuple[bool, float] | None, after: tuple[bool, float] | None, *, whole: bool = True
 ) -> list[dict]:
-    """The drawing ``records`` of a map of directions whose image was turned
-    or flipped: a wheel that showed its directions ``before``,
-    (anticlockwise, offset) as directions_on_image gives them,
-    shows those ``after``. The others stay as they are."""
+    """The drawing ``records`` of a map whose image was turned or flipped: a
+    wheel that showed its directions ``before``, (anticlockwise, offset) as
+    fitted_directions gives them, shows those ``after``. The others stay as
+    they are. ``whole``: of a map of directions; on that of an XMLD fit a
+    wheel 90° from them, the other end of the signal, goes along too."""
     if before is None or after is None or before == after:
         return list(records)
 
-    def shows(record: dict) -> bool:
+    def along(record: dict) -> dict:
+        if record.get("kind") != "colorwheel":
+            return record
         rotation, mirrored = wheel_turn(record)
-        return mirrored != before[0] and abs((rotation - before[1] + 180.0) % 360.0 - 180.0) < 0.0051
+        apart = rotation - before[1]
+        end = 0.0 if whole else 90.0 * round(apart / 90.0)
+        if mirrored == before[0] or abs((apart - end + 180.0) % 360.0 - 180.0) >= 0.0051:
+            return record
+        # A mirror takes what lay 90° further to 90° less.
+        turn = round(after[1] + (end if after[0] == before[0] else -end), 2)
+        if not whole:
+            turn = 90.0 - (90.0 - turn) % 180.0
+        return {
+            **{key: value for key, value in record.items() if key != "fov_rotation"},
+            **wheel_turn_fields(round(turn, 2) + 0.0, not after[0]),
+        }
 
-    turn = wheel_turn_fields(round(after[1], 2) + 0.0, not after[0])
-    return [
-        {**{key: value for key, value in record.items() if key != "fov_rotation"}, **turn}
-        if record.get("kind") == "colorwheel" and shows(record) else record
-        for record in records
-    ]
+    return [along(record) for record in records]
 
 
 def wheels_follow(before: tuple[bool, float] | None, stack: ImageStack) -> None:
-    """The color wheels in the metadata of ``stack``, a map of directions, show
-    its directions when they showed those ``before`` its last step
-    (directions_on_image then). (rotate_stack turned them already; exchanging
-    the axes, or one that runs the other way since, did not.)"""
+    """The color wheels in the metadata of ``stack``, a map of directions or
+    of an XMLD fit's angles, show its directions when they showed those
+    ``before`` its last step (fitted_directions then). Exchanging the axes, or
+    one that runs the other way since, did not turn them; rotate_stack did."""
     drawing = stack.data_array.attrs.get(DRAWING_METADATA_KEY)
-    if before is not None and isinstance(drawing, (list, tuple)):
-        stack.data_array.attrs[DRAWING_METADATA_KEY] = wheels_along(drawing, before, directions_on_image(stack))
+    if before is None or not isinstance(drawing, (list, tuple)):
+        return
+    records = _records(stack.data_array.attrs)
+    if records and operation_key(records[-1]) in ("rotate_image", "rotate_image_from_metadata"):
+        return  # a wheel at the other end would, after a quarter turn, seem not to have turned
+    stack.data_array.attrs[DRAWING_METADATA_KEY] = wheels_along(
+        drawing, before, fitted_directions(stack), whole=is_direction_map(stack)
+    )
 
 
 # ------------------------------------------------------------ in words

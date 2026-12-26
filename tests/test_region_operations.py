@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 import xarray as xr
 
-from pyathina.analysis import area_mask
+from pyathina.analysis import area_mask, area_statistic
 from pyathina.models import ImageStack
 from pyathina.region_operations import (
     format_region_statistics,
@@ -141,6 +141,63 @@ class StatisticsTests(unittest.TestCase):
         text = format_region_statistics(stats, "w")
         self.assertIn("V_avg", text)
         self.assertIn("layer = 1", text)
+
+    def test_a_mean_angle_lies_among_its_angles(self) -> None:
+        # A map of axes from 30 to 210 degrees: 200, not the same axis at 20.
+        values = np.array([[199.0, 201.0], [40.0, 42.0], [np.nan, np.nan], [np.nan, 100.0], [209.0, 31.0]])
+        np.testing.assert_allclose(
+            area_statistic(values, "mean", period=180.0), [200.0, 41.0, np.nan, 100.0, 30.0]
+        )
+        self.assertTrue(np.isnan(area_statistic(np.full((2, 3), np.nan), period=360.0)).all())
+        # Equal angles: their own value, also where the last digit of the
+        # mean differs (it came out a whole period away, at 169.9 here).
+        for value, period in ((-190.11264187523346, 360.0), (-196.3187316788474, 360.0), (205.3, 180.0)):
+            np.testing.assert_allclose(area_statistic(np.full(3, value), period=period), value, rtol=1e-12)
+
+    def test_the_plain_numbers_of_angles_stay_igor_s(self) -> None:
+        angles = np.array([[170.0, 175.0, -175.0, -170.0], [178.0, -178.0, 180.0, np.nan]])
+        numbers = ImageStack(angles[None], name="numbers")
+        stack = ImageStack(angles[None], name="angles")
+        stack.data_array.attrs["units"] = "deg"
+        region = (-0.5, -0.5, 4.0, 2.0)
+        plain, stats = region_statistics(numbers, region, 0), region_statistics(stack, region, 0)
+        found = stats.pop("angles")
+        self.assertEqual(stats, plain)
+        self.assertEqual((stats["npnts"], stats["numNaNs"], stats["min"]), (7, 1, -178.0))
+        self.assertAlmostEqual(found["mean"], 180.0)
+        spread = np.array([-10.0, -5.0, 5.0, 10.0, -2.0, 2.0, 0.0])
+        self.assertAlmostEqual(found["sdev"], float(np.std(spread, ddof=1)))
+
+    def test_angles_on_both_sides_of_the_fold(self) -> None:
+        """An axis at 88° ± 4° has pixels stored near -90°: the plain mean
+        and spread, Igor's, are not those of the angles."""
+        def of(values, units, **attrs):
+            stack = ImageStack(np.asarray(values, float)[None], name="a")
+            stack.data_array.attrs.update(units=units, **attrs)
+            stats = region_statistics(stack, (0.0, 0.0, 3.0, 1.0), 0)
+            return stats, format_region_statistics(stats, "a")
+
+        axes = [[84.0, 86.0, 88.0, 90.0], [-88.0, 86.0, 88.0, 90.0]]  # -88 is 92
+        true = np.where(np.array(axes) < 0, 92.0, axes)
+        stats, text = of(axes, "deg", quantity="XMLD angle")
+        self.assertEqual(stats["avg"], np.mean(axes))
+        self.assertAlmostEqual(stats["sdev"], np.std(axes, ddof=1))
+        self.assertAlmostEqual(stats["angles"]["mean"], np.mean(true), places=2)
+        self.assertAlmostEqual(stats["angles"]["sdev"], np.std(true, ddof=1), places=2)
+        self.assertIn("(period 180°)", text)
+        self.assertIn("As angles: mean = 88", text)
+        # Directions, in radians.
+        stats, text = of(np.deg2rad([[176.0, 178.0, -178.0, -176.0]] * 2), "rad")
+        self.assertAlmostEqual(abs(stats["angles"]["mean"]), np.pi)
+        self.assertIn("(period 2π rad)", text)
+        self.assertIn(" rad, sdev", text)
+        # No mean angle where they cancel.
+        self.assertIn("no mean angle", of([[0.0, 90.0, 180.0, -90.0]] * 2, "deg")[1])
+        # No word where the plain numbers are right, nor for other data.
+        for values, units in ((true - 40.0, "deg"), (axes, "counts"), (axes, "")):
+            stats, text = of(values, units, quantity="XMLD angle" if units == "deg" else "")
+            self.assertNotIn("angles", stats)
+            self.assertNotIn("ngle", text)
 
 
 if __name__ == "__main__":

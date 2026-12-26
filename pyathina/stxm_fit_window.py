@@ -644,6 +644,10 @@ class ReferenceFitWindow(QMainWindow):
         units = row.units or self.stack_units() or "eV"
         shift = self.table.cellWidget(index, 3)
         if shift is not None and shift.suffix() != f" {units}":  # new units
+            # (Without a stack the box said eV: +0.50 eV became +0.05 keV,
+            # the largest shift, when the stack was one in keV.)
+            with suppress(ValueError):
+                row.shift = float(in_stack_units([row.shift], shift.suffix(), units, row.name)[0])
             kev = is_kev(units)
             with signals_blocked(shift):
                 shift.setDecimals(5 if kev else 2)

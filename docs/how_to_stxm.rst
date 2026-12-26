@@ -51,7 +51,7 @@ without sample; ``I₀ from`` says where it comes from:
    size, or a stack of its shape. When the I₀ spectrum or stack and the target
    both give energies in one unit (meV, eV and keV are converted), they must
    agree: an I₀ recorded the other way round is reversed, one at other energies
-   is refused.
+   is refused (off by half an energy step or more).
 
 **Calculate OD** saves ``<name>_od``, with the same axes, and opens it. Where
 *I* or *I₀* is not positive there is no OD (no value); the status bar says

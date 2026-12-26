@@ -525,7 +525,11 @@ class RegistrationNumbers(unittest.TestCase):
                         done = processing.align_stack_to_reference(stack, **arguments)
                     with self.subTest(method=method, mode=mode, rois=bool(rois)):
                         self.assertEqual(seen[-1], (4, 4))
-                        self.assertEqual([number for number, _of in seen], list(range(1, 5)))
+                        numbers = [number for number, _of in seen]
+                        if method == processing.ALIGNMENT_METHOD_ECC:  # (it measures the shifts, too, for its errors)
+                            self.assertEqual(numbers, sorted(numbers))
+                            numbers = sorted(set(numbers) - {0})
+                        self.assertEqual(numbers, list(range(1, 5)))
                         # What each layer was moved by takes its drift back.
                         np.testing.assert_allclose(done[1], -shifts, atol=0.12)
                         for index in range(4):

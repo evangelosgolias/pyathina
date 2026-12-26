@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import hashlib
+import json
 import os
 import re
 from typing import Any
@@ -28,7 +30,9 @@ from pyathina.experiment import (
 from pyathina.formatting import pixels_and_share, same_unit, unit_inverted
 from pyathina.measurement_marks import MEASUREMENT_METADATA_KEY
 from pyathina import complex_data
-from pyathina.console_lines import step_moves_nothing
+from pyathina.console_lines import (
+    command_of, may_wrap, operation_key, points_stay, step_moves_nothing, told_by_its_command,
+)
 from pyathina.models import (
     ImageStack,
     is_flat,
@@ -475,6 +479,23 @@ def _gaussian_with_offset(x, y0, amplitude, x0, width):
     return y0 + amplitude * np.exp(-(((x - x0) / width) ** 2))
 
 
+def _range_without_strays(values: np.ndarray, low: float, high: float, bins: int) -> tuple[float, float]:
+    """``low`` and ``high``, the ends of a histogram of ``values``, or closer
+    ones where its bins are too wide to show the peak: one saturated pixel
+    makes one bin of an image wider than all its noise. That is so when the
+    middle half of the values (of those that differ, when more than half are
+    the same) lies within half a bin. Three times its width is kept at both
+    sides then, which is all of the noise."""
+    first, last = np.percentile(values, [25, 75])
+    if first == last:
+        others = np.percentile(values[values != first], [25, 75])
+        first, last = min(first, others[0]), max(last, others[1])
+    wide = last - first
+    if wide > 0.5 * (high - low) / bins or is_flat(first, last):
+        return low, high
+    return max(low, float(first - 3.0 * wide)), min(high, float(last + 3.0 * wide))
+
+
 def gaussian_histogram_centre(
     image: np.ndarray,
     *,
@@ -483,9 +504,10 @@ def gaussian_histogram_centre(
     """Centre of a Gaussian fitted to an image's histogram.
 
     As Igor athina: ``ImageHistogram`` (256 bins from the minimum to the
-    maximum) and a ``CurveFit gauss``. Returns ``(centre, fitted)``;
-    ``fitted`` is False when the fit fails and the centre is the fullest
-    bin instead.
+    maximum, but not to a stray pixel so far away that all the others lie in
+    one or two of them) and a ``CurveFit gauss``. Returns ``(centre,
+    fitted)``; ``fitted`` is False when the fit fails and the centre is the
+    fullest bin instead.
     """
     from scipy.optimize import curve_fit
 
@@ -497,6 +519,11 @@ def gaussian_histogram_centre(
     if is_flat(low, high):
         return low, False
     counts, edges = np.histogram(values, bins=int(bins), range=(low, high))
+    if 4 * int(counts.max()) >= values.size:  # else half the values fill more than two bins
+        closer = _range_without_strays(values, low, high, int(bins))
+        if closer != (low, high):
+            low, high = closer
+            counts, edges = np.histogram(values, bins=int(bins), range=closer)
     centres = 0.5 * (edges[:-1] + edges[1:])
     peak = int(np.argmax(counts))
     fallback = float(centres[peak])
@@ -801,7 +828,7 @@ def angle_period(stack: ImageStack) -> float | None:
     XMLD angle map (θ and θ + 180° are one axis), a whole turn for other
     angles (directions); None when the values are not angles."""
     units = _units(stack)
-    if complex_data.is_complex(stack):
+    if complex_data.is_complex(stack) or _is_unwrapped_phase(stack):
         return None
     if units in DEGREE_UNITS:
         turn = 360.0
@@ -815,6 +842,37 @@ def angle_period(stack: ImageStack) -> float | None:
         # Half a turn, but for a formula that adds K2 to 2x and not to x.
         turn *= k2_period(stack) / 360.0
     return turn if _within_one_turn(stack, turn) else None
+
+
+def _is_unwrapped_phase(stack: ImageStack) -> bool:
+    """Whether these values are an unwrapped phase, made by Extract or shown
+    in the window of complex data (complex_data.part_stack). It is an
+    amount and no direction, also while it stays within one turn (a step of
+    5.6 rad between 0.3 and 5.9 rad): its means are ordinary ones, or the
+    two levels would average to 6.2 rad. Not after a line of the console or
+    a script that may have wrapped it again since: 3.1 and -3.1 rad would
+    average to 0."""
+    record = stack.data_array.attrs.get(complex_data.COMPLEX_METADATA_KEY)
+    unwrapped = (
+        isinstance(record, dict)
+        and record.get("operation") == "extract"
+        and record.get("part") == "phase"
+        and bool(record.get("unwrapped"))
+    )
+    if not unwrapped:
+        return False
+    history = stack.data_array.attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+    steps = [step for step in history if isinstance(step, Mapping)] if isinstance(history, (list, tuple)) else []
+    names = [operation_key(step) for step in steps]
+    if "extract_complex_part" not in names:
+        return True  # what the window of complex data shows
+    for step in steps[len(names) - names[::-1].index("extract_complex_part"):]:
+        if operation_key(step) != "console":
+            if not step_moves_nothing(step):
+                return False
+        elif not told_by_its_command(step) and may_wrap(command_of(step)):
+            return False
+    return True
 
 
 def _within_one_turn(stack: ImageStack, period: float) -> bool:
@@ -868,7 +926,11 @@ def angles_wrap(stack: ImageStack) -> bool:
 def circular_mean_record(stack: ImageStack) -> dict:
     """What the record of an average of ``stack`` says when its values are
     angles: that the mean is circular, over which period."""
-    period = angle_period(stack)
+    return period_record(angle_period(stack))
+
+
+def period_record(period: float | None) -> dict:
+    """The same, of a mean over ``period`` (None: an ordinary one)."""
     return {} if period is None else {"mean": "circular", "angle_period": period}
 
 
@@ -906,6 +968,12 @@ def interpolation_for(stack: ImageStack, interpolation: str = "linear") -> str:
     value is one of the map's own (whatever the angles' period), else
     ``interpolation``."""
     return "nearest" if is_angle_map(stack) or is_numbered_map(stack) else str(interpolation)
+
+
+def moved_by_nearest_pixels(stack: ImageStack) -> bool:
+    """Whether a shift by parts of a pixel (drift, a warp) copies the nearest
+    pixels: a map of angles that wrap, or of numbered things."""
+    return angles_wrap(stack) or is_numbered_map(stack)
 
 
 def nearest_pixels_note(stack: ImageStack) -> str:
@@ -971,7 +1039,7 @@ def rotate_image_from_metadata(
     return rotated, applied_rotation
 
 
-def _fitted_directions(stack: ImageStack) -> tuple[bool, float] | None:
+def fitted_directions(stack: ImageStack) -> tuple[bool, float] | None:
     """(anticlockwise, offset) along which the light's angles of an XMLD fit's
     map lie on its image (xmld_angle.value_directions), or the directions of a
     map of directions (direction_maps); None for other data."""
@@ -991,7 +1059,7 @@ def _turn_color_wheels(
     with it: one of lab angles on the camera's image (athina 1.25 to 1.33 drew
     them, mirrored), which in the lab is an ordinary one, and one at the
     rotation that an XMLD fit's angles have on the image before the turn
-    (``shown``: _fitted_directions), or 90° from it. The others show the map's
+    (``shown``: fitted_directions), or 90° from it. The others show the map's
     values as they are, and stay. ``whole``: of a map of directions, where only
     the rotation itself is right, and where any wheel turns along when the
     history does not say which is."""
@@ -1286,7 +1354,7 @@ def rotate_stack(
     from pyathina.direction_maps import is_direction_map
 
     _turn_color_wheels(
-        result.attrs, angle, flip_y, flip_x, _fitted_directions(stack), whole=is_direction_map(stack)
+        result.attrs, angle, flip_y, flip_x, fitted_directions(stack), whole=is_direction_map(stack)
     )
     return ImageStack.from_xarray(
         result,
@@ -2863,8 +2931,17 @@ def resample_stack(
 
     def interpolated(array: np.ndarray, kind: str) -> np.ndarray:
         for index, values, new_values in changes:
+            falls = values[0] > values[-1]
+            if kind == "nearest":
+                # Halfway between two pixels: always the first of them (it was
+                # the second on a falling axis, and either of them on a scaled
+                # one, by the rounding of its numbers).
+                rising, places = (-values, -new_values) if falls else (values, new_values)
+                halfway = rising[:-1] + (0.5 + 1e-6) * np.diff(rising)
+                array = np.take(array, np.searchsorted(halfway, places), axis=index)
+                continue
             ordered = values
-            if values[0] > values[-1]:
+            if falls:
                 ordered = values[::-1]
                 array = np.flip(array, axis=index)
             if kind == "cubic":
@@ -2984,6 +3061,67 @@ def layers_known(attrs: Mapping) -> bool:
         for record in (records if isinstance(records, (list, tuple)) else ())
         if isinstance(record, Mapping)
     )
+
+
+# Steps of the menus, and of scripts, after which a layer or a chunk number of
+# the same dataset means another image; and what tells two such steps apart.
+_LAYER_MOVES = frozenset({
+    "append_images", "insert_images", "remove_images", "flip_stack", "remove_chunks", "swap_z_and_t",
+    "average", "bin", "crop", "remove_layers", "resample", "reverse", "select_layers",
+})
+_MOVE_DETAILS = ("insertion_index", "inserted_names", "removed_layers", "removed_chunks", "permutation", "parameters")
+
+
+def layer_orders(attrs: Mapping, layers: Sequence[int]) -> list[str]:
+    """What each of the numbers ``layers`` of a dataset means: another text
+    once its layers or chunks were moved, "" for one where they never were.
+    Images appended behind a layer do not move it."""
+    history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+    records = [history] if isinstance(history, Mapping) else history
+    moves = []  # (the first layer that each counts for; the step)
+    for record in records if isinstance(records, (list, tuple)) else ():
+        if not isinstance(record, Mapping):
+            continue
+        operation = operation_key(record)
+        if operation == "console":
+            if points_stay(command_of(record), rescaled=True):
+                continue
+            move = [operation, command_of(record)]
+        elif operation == "rotate_axes":  # (XYZ, YXZ: the layers stay)
+            if str(record.get("permutation") or "").strip().upper().endswith("Z"):
+                continue
+            move = [operation, *(record.get(key) for key in _MOVE_DETAILS)]
+        elif operation in _LAYER_MOVES or not step_moves_nothing(record):
+            move = [operation, *(record.get(key) for key in _MOVE_DETAILS)]
+        else:
+            continue
+        moves.append((int(record.get("insertion_index") or 0) if operation == "append_images" else 0, move))
+    # The appended images are all that tells one layer from another: a text is
+    # made once for all the layers before the same ones, not one a layer (a
+    # stack of 300 layers after 1000 lines of the console took 6 s).
+    starts = sorted({start for start, _move in moves})
+    texts: dict[int, str] = {}
+
+    def text_of(layer: int) -> str:
+        counted, behind = [], []
+        for start, move in moves:
+            if layer < start:
+                behind.append(move)
+                continue
+            counted += [*behind, move]
+            behind = []
+        if not counted:
+            return ""
+        text = json.dumps(counted, default=lambda value: value.tolist() if hasattr(value, "tolist") else str(value))
+        return hashlib.sha1(text.encode()).hexdigest()[:12]
+
+    found = []
+    for layer in layers:
+        place = int(np.searchsorted(starts, layer, side="right"))
+        if place not in texts:
+            texts[place] = text_of(layer)
+        found.append(texts[place])
+    return found
 
 
 def _layer_images(attrs: Mapping, count: int, source_name: str) -> list[tuple[str, str]]:
@@ -3242,12 +3380,16 @@ def keep_shared_layer_values(attrs: dict, others: Sequence[Mapping], n_images: i
             attrs.pop(key)
 
 
-def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list[int]) -> None:
+def _join_recorded_values(
+    attrs: dict, stacks: Sequence[ImageStack], order: list[int], *, lacking_is_none: bool = False
+) -> None:
     """Give the recorded values in ``attrs`` (a copy of the first stack's)
     to the layers of a stack joined from ``stacks``: each layer its own, or
     None where its stack has none. ``order``: the place of every layer among
     those of the stacks, one after the other. One value for the whole stack
-    stays one unless an added image has another."""
+    stays one unless an added image has another: images without any, added to
+    a dataset, take its value. With ``lacking_is_none`` (files, Make stack)
+    they have none."""
     known = [_recorded_values(stack.data_array.attrs) for stack in stacks]
 
     def of_layers(stack: ImageStack, entry: dict | None) -> list[dict]:
@@ -3264,8 +3406,19 @@ def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list
             return [{"value": frame} for frame in entry["per_frame"]]
         return [entry] * stack.n_images
 
-    for keys, entry in _recorded_values(attrs).items():
-        others = [values[keys] for values in known[1:] if keys in values]
+    recorded = _recorded_values(attrs)
+    for values in known[1:]:
+        for keys, entry in values.items():  # the first stack lacks it: files in another order
+            group = attrs if len(keys) == 1 else attrs.get(keys[0], {})
+            # (Not the FoVRot: it would be taken for that of all images.)
+            if isinstance(group, dict) and keys[-1] not in group and not _names_fov_rotation(keys[-1]):
+                recorded.setdefault(keys, entry)
+    for keys, entry in recorded.items():
+        lacking = {"value": None, "units": entry.get("units")}
+        others = [
+            values.get(keys, lacking) for index, values in enumerate(known)
+            if keys in values or lacking_is_none or index == 0
+        ]
         if not _layer_fields(entry, stacks[0].n_images) and all(
             _same_metadata(entry.get("value"), other.get("value")) and entry.get("units") == other.get("units")
             for other in others
@@ -3275,7 +3428,8 @@ def _join_recorded_values(attrs: dict, stacks: Sequence[ImageStack], order: list
         frames = _in_one_unit([deepcopy(frames[index]) for index in order])
         units = [str(frame.get("units", "") or "") for frame in frames]
         named = {unit for unit, frame in zip(units, frames) if frame.get("value") is not None}
-        _group_of(attrs, keys)[keys[-1]] = {
+        group = attrs if len(keys) == 1 else attrs.setdefault(keys[0], {})
+        group[keys[-1]] = {
             **entry, "value": [frame.get("value") for frame in frames],
             "units": named.pop() if len(named) == 1 else units,
             **({"per_frame": frames} if "per_frame" in entry else {}),
@@ -3310,7 +3464,8 @@ def joined_recorded_values(stacks: Sequence[ImageStack]) -> dict[str, Any]:
     for keys, entry in _recorded_values(stacks[0].data_array.attrs).items():
         group = attrs if len(keys) == 1 else attrs.setdefault(keys[0], {})
         group[keys[-1]] = deepcopy(entry)
-    _join_recorded_values(attrs, stacks, list(range(sum(stack.n_images for stack in stacks))))
+    order = list(range(sum(stack.n_images for stack in stacks)))
+    _join_recorded_values(attrs, stacks, order, lacking_is_none=True)
     return attrs
 
 

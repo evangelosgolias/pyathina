@@ -129,6 +129,7 @@ class FFTFilterWindow(QMainWindow):
         self._drawing = False
         self._drawing_points: list[tuple[float, float]] = []
         self._filtered_image: np.ndarray | None = None
+        self._applied_text = ""  # what the status line says of a filter
         self._spectrum: np.ndarray | None = None
         self._frequency_x = np.array([], dtype=np.float64)
         self._frequency_y = np.array([], dtype=np.float64)
@@ -281,6 +282,9 @@ class FFTFilterWindow(QMainWindow):
         self.fft_plot.autoRange()
 
     def _update_frequency_display(self) -> None:
+        if self._applied_text and self.status.text() == self._applied_text:
+            # The image is shown unfiltered again.
+            self.status.setText(SHAPE_HINTS.get(self.drawing_tool(), ""))
         self.image_item.setImage(self._source_image, autoLevels=True)
         magnitude = np.log1p(np.abs(self._spectrum))
         fx_edges = _coord_edges(self._frequency_x)
@@ -379,7 +383,10 @@ class FFTFilterWindow(QMainWindow):
 
     def set_layer(self, layer: int) -> None:
         self.current_layer = int(layer)
+        drawn = bool(self._shapes)
         self._load_layer()
+        if drawn:
+            self.status.setText("This layer is shown unfiltered. Draw the mask again.")
 
     def clear_mask(self, *_args) -> None:
         self.cancel_drawing()
@@ -622,11 +629,12 @@ class FFTFilterWindow(QMainWindow):
         self.image_item.setImage(self._filtered_image, autoLevels=True)
         self.btn_save.setEnabled(True)
         retained = 100.0 * float(np.mean(self._allowed_mask))
-        self.status.setText(
+        self._applied_text = (
             ("The dataset changed: its current data are filtered. " if changed else "")
             + f"Filtering preview applied. {retained:.2f}% of Fourier "
             "components are retained."
         )
+        self.status.setText(self._applied_text)
         return self._filtered_image
 
     def save_image(self) -> None:

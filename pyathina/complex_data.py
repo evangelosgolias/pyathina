@@ -391,9 +391,13 @@ def part_stack(
 ) -> ImageStack:
     """One part of a complex stack as a real stack that keeps its name,
     axes (also a 4D stack's chunks) and metadata, for a tool that works on
-    real values. The values' units are set as Extract sets them."""
+    real values. The values' units are set as Extract sets them, and its
+    record that a phase was unwrapped: such values are no directions
+    (image_operations.angle_period)."""
     values = component(stack.data, part, degrees=degrees, unwrap=unwrap)
     attrs = part_attrs(stack.data_array.attrs, part, degrees=degrees)
+    if part == "phase" and unwrap:
+        attrs[COMPLEX_METADATA_KEY] = _extract_record(part, degrees=degrees, unwrap=True)
     data_array = stack.data_array.copy(deep=False, data=values)
     data_array.attrs = attrs
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
@@ -445,6 +449,15 @@ def _stack_like(source: ImageStack, values: np.ndarray, *, name: str, attrs: dic
     return ImageStack.from_xarray(data_array, name=name, source_path=source.source_path)
 
 
+def _extract_record(part: str, *, degrees: bool, unwrap: bool) -> dict:
+    """What the metadata of one part of complex values say of it."""
+    record = {"operation": "extract", "part": part}
+    if part == "phase":
+        record["phase_units"] = phase_units(degrees)
+        record["unwrapped"] = bool(unwrap)
+    return record
+
+
 def extract_stack(
     stack: ImageStack,
     name: str,
@@ -466,11 +479,7 @@ def extract_stack(
         attrs["units"] = phase_units(degrees)
     elif name == "magnitude_squared" and units:
         attrs["units"] = f"({units})²" if " " in units or "/" in units else f"{units}²"
-    record = {"operation": "extract", "part": name}
-    if name == "phase":
-        record["phase_units"] = phase_units(degrees)
-        record["unwrapped"] = bool(unwrap)
-    attrs[COMPLEX_METADATA_KEY] = record
+    attrs[COMPLEX_METADATA_KEY] = _extract_record(name, degrees=degrees, unwrap=unwrap)
     return _stack_like(
         stack,
         values,

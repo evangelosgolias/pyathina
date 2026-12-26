@@ -346,12 +346,11 @@ def pixel_moments(
         of each)."""
         w1 = flat1[layers1, start:stop].astype(np.float64)
         w2 = flat2[layers2, start:stop].astype(np.float64)
-        if line is not None or match_once:
-            # A pixel that never changes (dead, saturated) has no edge step:
-            # rounding gave it one, and moments of any size.
-            with np.errstate(invalid="ignore"):  # (∞ in every layer: divided by 0)
-                for values in (w1, w2):
-                    values[:, np.ptp(values, axis=0) == 0.0] = np.nan
+        # A pixel that never changes (dead, saturated) has no edge step:
+        # rounding gave it one, and moments of any size.
+        with np.errstate(invalid="ignore"):  # (∞ in every layer: divided by 0)
+            for values in (w1, w2):
+                values[:, np.ptp(values, axis=0) == 0.0] = np.nan
         if resample is not None:
             w2 = resample @ w2
         if line is not None:

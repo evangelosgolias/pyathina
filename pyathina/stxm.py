@@ -99,10 +99,16 @@ def match_i0_spectrum(values, energies, units: str, stack: ImageStack, what: str
         return values
     # Half a step, or what a monochromator can tell apart (0.07 eV at 700 eV):
     # where most energies were measured twice the median step is 0, and the
-    # last digit read back kept such a pair apart.
-    tolerance = 0.5 * float(np.median(np.abs(np.diff(layers))))
+    # last digit read back kept such a pair apart. In a scan never more than
+    # half its largest step: with steps of 0.05 eV, the I₀ of the next layer
+    # passed as that of this one.
+    steps = np.abs(np.diff(layers))
+    tolerance = 0.5 * float(np.median(steps))
     if ev_in(z_units) is not None:
-        tolerance = max(tolerance, 1e-4 * float(np.max(np.abs(layers))))
+        allowed = 1e-4 * float(np.max(np.abs(layers)))
+        if float(np.ptp(layers)) > allowed:  # (else one energy, read back)
+            allowed = min(allowed, 0.5 * float(np.max(steps)))
+        tolerance = max(tolerance, allowed)
     tolerance = tolerance or 1e-9
     if np.allclose(energies, layers, rtol=0.0, atol=tolerance):
         return values

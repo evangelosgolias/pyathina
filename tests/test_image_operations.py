@@ -10,6 +10,7 @@ from skimage.filters import threshold_yen
 
 from pyathina.chunks import reduce_chunks
 from pyathina.image_operations import (
+    _range_without_strays,
     AXIS_PERMUTATIONS,
     STACKED_DATA_METADATA_KEY,
     apply_image_filter,
@@ -502,6 +503,25 @@ class ImageOperationTests(unittest.TestCase):
             apply_image_filter(phase, method="median", size=3, passes=1).data,
             apply_image_filter(plain, method="median", size=3, passes=1).data,
         )
+
+    def test_the_nearest_pixel_depends_on_the_pixels_not_on_the_numbers_of_the_axes(self) -> None:
+        # 5 pixels to 9: every other new one lies halfway between two. Which
+        # of them it took hung on the way the axis runs, and on its rounding.
+        numbers = np.arange(64 * 5, dtype=np.float64).reshape(1, 5, 64)
+        first = numbers[:, np.arange(9) // 2][:, :, np.arange(127) // 2]
+        places = np.arange(64.0)
+        for name, x in (
+            ("up", places), ("down", places[::-1]), ("scaled", 0.05 * places),
+            ("centred", 0.037 * (places - 31.5)), ("centred, down", -0.037 * (places - 31.5)),
+        ):
+            for y in (np.arange(5.0), -0.1 * np.arange(5)):
+                with self.subTest(name, y=y[-1]):
+                    stack = ImageStack.from_xarray(
+                        xr.DataArray(numbers, dims=("z", "y", "x"), coords={"z": [0.0], "y": y, "x": x}), name="n"
+                    )
+                    result = resample_stack(stack, (1, 9, 127), method="nearest", source_name="n")
+                    np.testing.assert_array_equal(result.data, first)
+                    np.testing.assert_allclose(result.data_array.x.values[[0, -1]], x[[0, -1]])
 
     def test_resampling_a_map_of_angles_takes_the_nearest_pixel(self) -> None:
         wall = np.where(np.indices((30, 32))[1] < 16, 89.0, -89.0)
@@ -1180,6 +1200,36 @@ class ImageOperationTests(unittest.TestCase):
         np.testing.assert_array_equal(
             rotated.data, rotate_stack(source, 25.0, flip_y=True).data
         )
+
+    def test_centre_histograms_finds_the_peak_beside_stray_pixels(self):
+        # A saturated pixel made each of the 256 bins wider than the noise:
+        # the fit to the one full bin gave any centre and counted as good.
+        rng = np.random.default_rng(7)
+        noise = rng.normal(12.0, 30.0, (128, 128))
+        few_counts = np.round(rng.normal(3.0, 0.5, (128, 128)))
+        masked = noise.copy()
+        masked[:, :80] = 12.0
+        for name, clean, close in (("noise", noise, 1.5), ("few counts", few_counts, 0.1), ("masked", masked, 1.0)):
+            right = float(np.median(clean))
+            for strays in ([40000], [65535], [1e9], [-65535], [-65535, 65535], [65535] * 200):
+                with self.subTest(name, strays=strays[:2], n=len(strays)):
+                    image = clean.copy()
+                    image.flat[: len(strays)] = strays
+                    result, shifts, _unfitted = centre_stack_histograms(ImageStack(image[np.newaxis]))
+                    self.assertAlmostEqual(shifts[0], right, delta=close)
+                    np.testing.assert_allclose(result.data[0], image - shifts[0])
+
+    def test_centre_histograms_keeps_the_whole_range_where_its_bins_are_fine(self):
+        # Zeros around a ratio, and a stray that still leaves the noise
+        # several bins: the histogram runs from the minimum to the maximum.
+        rng = np.random.default_rng(7)
+        ratio = rng.normal(1.0, 0.05, (128, 128))
+        ratio[:, :100] = 0.0
+        stray = rng.normal(12.0, 30.0, (128, 128))
+        stray[5, 5] = 8000.0
+        for image in (ratio, stray):
+            low, high = float(image.min()), float(image.max())
+            self.assertEqual(_range_without_strays(image.ravel(), low, high, 256), (low, high))
 
     def test_centre_histograms_subtracts_each_layers_gaussian_centre(self):
         rng = np.random.default_rng(4)

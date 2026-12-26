@@ -77,6 +77,24 @@ class ParticleAnalysisTests(unittest.TestCase):
         self.assertEqual(result.measurements[0]["area_px"], 100.0)
         self.assertEqual(result.measurements[0]["mean_intensity"], 5.0)
 
+    def test_a_particle_of_angles_has_their_circular_mean(self) -> None:
+        # Axes at 88 to 92 degrees; 92 is stored as -88, a hole that Fill
+        # holes takes in. The plain mean of the numbers is 80.96.
+        image = np.zeros((40, 40))
+        image[10:20, 10:20] = 88.0
+        image[14, 12:16] = -88.0
+        settings = dict(
+            x_coords=np.arange(40.0), y_coords=np.arange(40.0), threshold_method="manual", manual_threshold=45.0,
+            gaussian_sigma=0.0, watershed_enabled=False, min_area=4,
+        )
+        result = analyze_particles(image, period=180.0, **settings)
+        self.assertEqual([row["area_px"] for row in result.measurements], [100.0])
+        self.assertAlmostEqual(result.measurements[0]["mean_intensity"], 88.16, places=2)
+        self.assertEqual((result.parameters["mean"], result.parameters["angle_period"]), ("circular", 180.0))
+        plain = analyze_particles(image, **settings)
+        self.assertAlmostEqual(plain.measurements[0]["mean_intensity"], (96 * 88 - 4 * 88) / 100)
+        self.assertNotIn("mean", plain.parameters)
+
     def test_oblong_pixels(self) -> None:
         # An ellipse of 3 x 1.5 µm, turned by 30 degrees: its perimeter (by
         # Ramanujan's formula 14.53 µm) and its eccentricity, sqrt(3)/2,
@@ -120,6 +138,59 @@ class ParticleAnalysisTests(unittest.TestCase):
                 background_radius=radius,
             )
             self.assertEqual(len(counted.measurements), 60)
+
+    def test_the_ball_asks_for_no_unit(self) -> None:
+        # The ball was measured against the values: under an image of about 1
+        # it rose into the discs, which fell to 44 pieces.
+        yy, xx = np.mgrid[:240, :240]
+        light = 1.0 + 0.5 * xx / 240
+        discs = np.zeros(light.shape, dtype=bool)
+        for row, column in ((50, 50), (50, 150), (120, 100), (190, 50), (190, 190), (120, 200)):
+            discs |= (yy - row) ** 2 + (xx - column) ** 2 <= 14**2
+        noise = np.random.default_rng(5).normal(0, 0.01, light.shape)
+        axis = np.arange(240.0)
+        for polarity, sign in (("bright", 1.0), ("dark", -1.0)):
+            image = light + sign * 0.4 * discs + noise
+            hot = image.copy()
+            hot[5, 5] += sign * 1000.0  # makes no other scale
+            for radius in (30, 60):
+                for unit, picture in ((1000.0, image), (1.0, image), (0.001, image), (1.0, hot)):
+                    rows = analyze_particles(
+                        unit * picture, x_coords=axis, y_coords=axis, background_radius=radius,
+                        polarity=polarity, fill_holes=False,
+                    ).measurements
+                    with self.subTest(polarity=polarity, radius=radius, unit=unit, hot=picture is hot):
+                        found = [row["area_px"] for row in rows if row["area_px"] > 100]
+                        self.assertEqual(len(found), 6)
+                        self.assertLess(max(abs(area - 613) for area in found), 13)
+                        self.assertLessEqual(len(rows) - 6, int(picture is hot))
+
+    def test_the_ball_leaves_images_in_counts_as_they_were(self) -> None:
+        # On 4096 grey levels for every image the ball was 20 times flatter
+        # under an 8-bit one and left its uneven light: 19 particles for 9.
+        from pyathina.particle_analysis import _less_background, rolling_ball_background
+
+        yy, xx = np.mgrid[:400, :400]
+        discs = np.zeros(yy.shape, dtype=bool)
+        for row in (90, 200, 310):
+            for column in (90, 200, 310):
+                discs |= (yy - row) ** 2 + (xx - column) ** 2 <= 14**2
+        light = 50 + 150 * np.exp(-((yy - 200) ** 2 + (xx - 200) ** 2) / (2 * 150.0**2))
+        noise = np.random.default_rng(3).normal(0, 2, light.shape)
+        image = np.round(light + 40 * discs + noise)
+        axis = np.arange(400.0)
+        for unit in (1.0, 0.001):
+            with self.subTest(unit=unit):
+                rows = analyze_particles(
+                    unit * image, x_coords=axis, y_coords=axis, background_radius=60, fill_holes=False
+                ).measurements
+                self.assertEqual(len(rows), 9)
+                self.assertLess(max(abs(row["area_px"] - 613) for row in rows), 90)
+        # An image that spans 255 or more: the same numbers as ever.
+        counts = 10.0 * image
+        np.testing.assert_array_equal(
+            _less_background(counts, 60), counts - rolling_ball_background(counts, 60)
+        )
 
     def test_large_radii_take_no_memory(self) -> None:
         # scikit-image's ball of 90 000 pixels took 260 GB, its table for a
@@ -224,6 +295,93 @@ class ParticleAnalysisWindowTests(unittest.TestCase):
         self.assertEqual(window.table.rowCount(), 5)
         window.save_particle_map()
         self.assertEqual(saved[0][2]["source_layer"], 0)
+
+    def test_export_csv_measures_the_dataset_as_it_is_now(self) -> None:
+        # Processed since the window opened, the dataset had five particles:
+        # the file held the three of before, and Save the five (2026-12-26).
+        def spots(centres, radius):
+            y, x = np.mgrid[:64, :200]
+            image = np.zeros((64, 200))
+            for column in centres:
+                image[(x - column) ** 2 + (y - 32) ** 2 <= radius**2] = 100.0
+            return ImageStack(image[np.newaxis], name="Fe")
+
+        present = [spots((30, 80, 130), 10)]
+        window = ParticleAnalysisWindow("Fe", present[0], stack_provider=lambda: present[0])
+        self.addCleanup(window.close)
+        saved = []
+        window.save_requested.connect(lambda *what: saved.append(what[2]["measurements"]))
+
+        def exported():
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "Fe.csv"
+                with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+                    window.export_csv()
+                return [float(row["area"]) for row in csv.DictReader(path.read_text(encoding="utf-8").splitlines())]
+
+        # Of 317 and 113 pixels; Opening takes the tips off the larger ones.
+        self.assertEqual(exported(), [313.0] * 3)
+        self.assertNotIn("dataset changed", window.status.text())
+        present[0] = spots((20, 60, 100, 140, 180), 6)
+        self.assertEqual(exported(), [113.0] * 5)
+        self.assertIn("The dataset changed", window.status.text())
+        self.assertIn("Exported 5 particles", window.status.text())
+        self.assertEqual(window.table.rowCount(), 5)
+        window.save_particle_map()
+        self.assertEqual([row["area"] for row in saved[-1]], [113.0] * 5)
+
+    def test_export_csv_leaves_the_view_and_the_chosen_particle(self) -> None:
+        # Measured again for the file, the image was shown whole and the
+        # chosen particle lost its mark, its row still selected (2026-12-26).
+        y, x = np.mgrid[:64, :200]
+        image = np.zeros((64, 200))
+        for column in (30, 80, 130):
+            image[(x - column) ** 2 + (y - 32) ** 2 <= 100] = 100.0
+        window = ParticleAnalysisWindow("Fe", ImageStack(image[np.newaxis], name="Fe"))
+        self.addCleanup(window.close)
+        window.table.selectRow(1)
+        label = int(window.table.item(1, 0).data(Qt.ItemDataRole.UserRole))
+        window.image_plot.vb.setRange(xRange=(60.0, 100.0), yRange=(20.0, 44.0), padding=0)
+        view = window.image_plot.vb.viewRange()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "Fe.csv"
+            with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+                window.export_csv()
+            self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 4)
+        np.testing.assert_allclose(window.image_plot.vb.viewRange(), view)
+        self.assertEqual([item.row() for item in window.table.selectedItems()], [1] * len(PARTICLE_COLUMNS))
+        marked = window.highlight_item.image
+        self.assertIsNotNone(marked)
+        np.testing.assert_array_equal(marked[..., 3] > 0, window.result.labels == label)
+
+    def test_no_shape_where_x_and_y_have_different_units(self) -> None:
+        # 0.1 µm by 0.1 nm was taken for a square pixel: a disc of pixels had
+        # a perimeter, circularity 1.01 and eccentricity 0 (2026-12-26).
+        y, x = np.mgrid[:80, :80]
+        image = np.where((x - 40) ** 2 + (y - 40) ** 2 <= 20**2, 100.0, 0.0)[np.newaxis]
+        shape = ("perimeter", "circularity", "eccentricity")
+        for units, high, known in (
+            (("µm", "µm"), 7.9, True),
+            (("um", "µm"), 7.9, True),  # one unit in two spellings
+            (("µm", "nm"), 7.9, False),
+            (("µm", "eV"), 7.9, False),
+            (("µm", "eV"), 23.7, False),
+        ):
+            with self.subTest(units=units, high=high):
+                stack = ImageStack(image, name="Fe").with_linear_axis_ranges(
+                    x_range=(0.0, 7.9), y_range=(0.0, high), axis_units=dict(zip("xy", units))
+                )
+                window = ParticleAnalysisWindow("Fe", stack)
+                self.addCleanup(window.close)
+                [row] = window.result.measurements
+                self.assertAlmostEqual(row["area"], row["area_px"] * 0.01 * high / 7.9)
+                cells = [window.table.item(0, PARTICLE_COLUMNS.index(key)).text() for key in shape]
+                if known:
+                    self.assertAlmostEqual(row["perimeter"], 4.0 * np.pi, delta=0.2)
+                    self.assertAlmostEqual(row["circularity"], 1.0, delta=0.03)
+                    self.assertAlmostEqual(row["eccentricity"], 0.0)
+                else:
+                    self.assertEqual(cells, [""] * 3)
 
     def test_the_table_sorts_by_number(self) -> None:
         # As text, an area of 81 was larger than one of 613.

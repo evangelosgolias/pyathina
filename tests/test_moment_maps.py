@@ -9,6 +9,7 @@ import numpy as np
 
 from pyathina import moment_maps as mm
 from pyathina import sum_rules as sr
+from pyathina import xas_edges as xe
 from tests.test_sum_rules import X, fe_settings, fe_spectra
 
 
@@ -161,6 +162,34 @@ class MomentMapTests(unittest.TestCase):
         self.assertEqual(record["kind"], "xmcd moment maps")
         self.assertEqual((record["w1"], record["w2"], record["pixels"]), ("id1", "id2", 2))
         self.assertIsNotNone(sr.settings_from_record(record["settings"]))
+
+    def test_a_pixel_of_w2_that_never_changes_is_left_out(self) -> None:
+        # Its edge step was the rounding of two averages over other numbers of
+        # layers, and matched to that of w1 it was kept, with moments of 3 to
+        # 23 µB.
+        x = np.r_[690.0:704.0, 704.0:726.0:0.25, 726.0:741.0:1.5]
+
+        def bump(center, width, height):
+            return height * np.exp(-(((x - center) / width) ** 2))
+
+        def step(center):
+            return 0.5 + np.arctan((x - center) / 0.5) / np.pi
+
+        edge = 0.3 + 2 / 3 * step(707.0) + 1 / 3 * step(720.0)
+        plus = 1000 * (edge + bump(707.0, 1.2, 3.0) + bump(720.0, 1.5, 1.2))
+        minus = 1000 * (edge + bump(707.0, 1.2, 2.5) + bump(720.0, 1.5, 1.4))
+        w1 = np.repeat(plus[:, None, None], 200, axis=2)
+        w2 = np.repeat(minus[:, None, None], 200, axis=2)
+        w2[:, 0, 100:] = np.random.default_rng(3).uniform(100.0, 5000.0, 100)
+        for average in (2.0, 3.0):
+            with self.subTest(average=average):
+                settings = sr.SumRuleSettings(
+                    steps=xe.EdgeSteps(edges=(707.0, 720.0), pre=695.0, post=735.0, average=average), match=True, holes=3.4
+                )
+                maps = mm.pixel_moments(x, w1, w2, settings, split=714.0)
+                self.assertTrue(maps.kept[0, :100].all())
+                self.assertFalse(maps.kept[0, 100:].any())
+                self.assertTrue(np.isnan(maps.orbital[0, 100:]).all())
 
 
 if __name__ == "__main__":

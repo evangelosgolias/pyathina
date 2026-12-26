@@ -389,6 +389,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
     _reciprocal_mode_toggled = LineProfileWindow._reciprocal_mode_toggled
     _measure_log_mode_changed = LineProfileWindow._measure_log_mode_changed
     _reported_distance = LineProfileWindow._reported_distance
+    _distance_scales = LineProfileWindow._distance_scales
     _distance_name = LineProfileWindow._distance_name
     _measure_toggled = LineProfileWindow._measure_toggled
     _measure_average_toggled = LineProfileWindow._measure_average_toggled

@@ -532,6 +532,23 @@ class ReferenceFitWindowTests(MainWindowTestCase):
         self.assertEqual(row.units, "eV")
         self.assertEqual(window.lbl_status.text(), "")
 
+    def test_a_shift_given_before_there_is_a_stack_is_in_ev(self) -> None:
+        # +0.50 eV became +0.05 keV, the largest shift, with a stack in keV,
+        # and the fit went on with it.
+        kev = self.window.add_stack_to_experiment(od_stack("Fe_keV", E / 1000.0, "keV"))
+        window = self.open()
+        window.set_target(None)
+        window.add_reference("FeO", E / 1000.0, FEO)
+        shift = window.table.cellWidget(0, 3)
+        shift.setValue(0.5)
+        self.assertEqual(shift.text(), "+0.50 eV")
+        window.set_target(kev)
+        self.assertEqual(shift.text(), "+0.00050 keV")
+        self.assertAlmostEqual(window.references()[0].shift, 0.0005)
+        window.set_target(self.item_id)  # and back
+        self.assertEqual(shift.text(), "+0.50 eV")
+        self.assertAlmostEqual(window.references()[0].shift, 0.5)
+
     def test_references_keep_their_units(self) -> None:
         # A reference's energies and shift are in the units of the stack it
         # was added on; another stack in keV takes them converted, and the

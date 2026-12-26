@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from pyathina.image_operations import crop_stack_to_roi
+from pyathina.analysis import area_statistic
+from pyathina.image_operations import angle_period, crop_stack_to_roi, period_text
 from pyathina.models import ImageStack
 
 Region = tuple[float, float, float, float]
@@ -81,7 +82,9 @@ def region_statistics(stack: ImageStack, region: Region, layer: int) -> dict:
     Keys follow Igor: ``npnts``, ``numNaNs``, ``numINFs``, ``avg``, ``sum``,
     ``sdev``, ``sem``, ``rms``, ``adev``, ``skew``, ``kurt``, ``min``,
     ``max`` and the calibrated ``minloc`` / ``maxloc`` (x, y), plus the pixel
-    ``bounds`` and the calibrated ``region``.
+    ``bounds`` and the calibrated ``region``. All of the plain numbers, as in
+    Igor; of a map of angles whose values here lie on both sides of the fold,
+    ``angles`` has the mean and spread of the angles (:func:`_folded_angles`).
     """
     x0, y0, width, height = region_pixels(stack, region)
     layer = int(np.clip(int(layer), 0, stack.n_images - 1))
@@ -130,7 +133,34 @@ def region_statistics(stack: ImageStack, region: Region, layer: int) -> dict:
             "maxloc": (float(x_coords[max_col]), float(y_coords[max_row])),
         }
     )
+    angles = _folded_angles(stack, finite)
+    if angles is not None:
+        stats["angles"] = angles
     return stats
+
+
+def _folded_angles(stack: ImageStack, values: np.ndarray) -> dict | None:
+    """The circular ``mean`` (as the Z profile's: NaN when the angles cancel) and
+    the standard deviation ``sdev`` around it of ``values``, with their
+    ``period`` and ``unit`` as text, when they are angles on both sides of
+    the fold: an axis at 91° is stored as −89°, far from 89° as a number.
+    None for other data, and where the plain mean is that of the angles."""
+    period = angle_period(stack)
+    if period is None:
+        return None
+    mean = float(area_statistic(values, period=period))
+    deviations = values - (mean if np.isfinite(mean) else 0.0)
+    turns = np.rint(deviations / period)
+    if np.isfinite(mean) and np.all(turns == turns[0]):
+        return None
+    sdev = np.sqrt(np.sum((deviations - turns * period) ** 2) / (values.size - 1))
+    text = period_text(stack)
+    return {
+        "mean": mean,
+        "sdev": float(sdev) if np.isfinite(mean) else float("nan"),
+        "period": text,
+        "unit": "°" if text.endswith("°") else " rad",
+    }
 
 
 def format_region_statistics(stats: dict, name: str) -> str:
@@ -155,4 +185,13 @@ def format_region_statistics(stats: dict, name: str) -> str:
         max_x, max_y = stats["maxloc"]
         lines.append(f"  V_min     = {stats['min']:.7g}  at x = {min_x:.6g}, y = {min_y:.6g}")
         lines.append(f"  V_max     = {stats['max']:.7g}  at x = {max_x:.6g}, y = {max_y:.6g}")
+    angles = stats.get("angles")
+    if angles:
+        lines += [
+            "",
+            f"⚠ Angles on both sides of the fold (period {angles['period']}):",
+            "V_avg, V_sdev … take them as plain numbers.",
+            f"As angles: mean = {angles['mean']:.7g}{angles['unit']}, sdev = {angles['sdev']:.7g}{angles['unit']}"
+            if np.isfinite(angles["mean"]) else "As angles they cancel: no mean angle.",
+        ]
     return "\n".join(lines)

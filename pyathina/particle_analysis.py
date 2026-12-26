@@ -32,10 +32,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.analysis import area_statistic
 from pyathina.cursors import wait_cursor
 from pyathina.export_dialogs import save_csv
 from pyathina.formatting import same_unit
-from pyathina.image_operations import select_stack_layers
+from pyathina.image_operations import angle_period, period_record, select_stack_layers
 from pyathina.models import (
     ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, strays_note, without_strays, yen_border,
 )
@@ -109,11 +110,19 @@ def _place_and_eccentricity(pixels: np.ndarray, x_edges: np.ndarray, y_edges: np
     return float(x), float(y), float(np.sqrt(np.clip(1.0 - small / large, 0.0, 1.0))) if large > 0.0 else 0.0
 
 
-def _finite_mean(values) -> float:
-    """The mean of the finite values (NaN when there are none)."""
+def _finite_mean(values, period: float | None = None) -> float:
+    """The mean of the finite values (NaN when there are none); of angles
+    with a ``period`` the circular one."""
     values = np.asarray(values, dtype=np.float64)
-    finite = values[np.isfinite(values)]
-    return float(np.mean(finite)) if finite.size else float("nan")
+    return float(area_statistic(np.where(np.isfinite(values), values, np.nan), period=period))
+
+
+# The grey levels that an image of small values gets under the rolling ball:
+# those of an 8-bit picture, as it has in ImageJ once converted. An image that
+# spans more keeps its values: on more levels the ball is flatter and leaves
+# more of an uneven light behind (an 8-bit image on 4096: its 9 particles
+# came out as 19, the light among them).
+_BALL_LEVELS = 255.0
 
 
 def _rolling_ball_shrink_factor(radius: int) -> int:
@@ -190,6 +199,20 @@ def rolling_ball_background(image: np.ndarray, radius: int) -> np.ndarray:
     return np.minimum(background, image)
 
 
+def _less_background(image: np.ndarray, radius: int) -> np.ndarray:
+    """``image`` without its rolling-ball background. The ball is as high, in
+    grey levels, as it is wide in pixels. Rolled over the values as they are, it
+    was a needle under a normalised image and rose into the particles: they
+    fell to pieces, and not in the same image in counts. So an image that
+    spans less than ``_BALL_LEVELS`` is stretched to them for the ball; one
+    that spans more is taken as it is, as before."""
+    grey = without_strays(image)[0]  # one hot pixel does not count
+    low, high = float(grey.min()), float(grey.max())
+    unit = 1.0 if is_flat(low, high) else min(1.0, (high - low) / _BALL_LEVELS)
+    levels = image / unit
+    return (levels - rolling_ball_background(levels, radius)) * unit
+
+
 @dataclass
 class ParticleAnalysisResult:
     """One segmentation result and its measured particle table."""
@@ -242,11 +265,14 @@ def analyze_particles(
     peak_distance: int = 5,
     watershed_compactness: float = 0.0,
     one_unit: bool = True,
+    period: float | None = None,
 ) -> ParticleAnalysisResult:
     """Segment and measure particles using robust morphology and watershed.
 
     ``one_unit``: x and y are in the same unit, so that lengths along them
-    compare (not deg against eV)."""
+    compare (not deg against eV). ``period``: that of the values when they are
+    angles (image_operations.angle_period), for the circular mean of a
+    particle."""
     source = np.asarray(image, dtype=np.float64)
     finite = np.isfinite(source)
     if not finite.any():
@@ -264,9 +290,7 @@ def analyze_particles(
         # The ball rolls on the side away from the particles: from above for
         # dark ones. From below it sank into them, and the background stayed.
         side = -1.0 if dark else 1.0
-        processed = processed - side * rolling_ball_background(
-            side * processed, int(background_radius)
-        )
+        processed = side * _less_background(side * processed, int(background_radius))
     method = str(threshold_method).casefold()
     without, strays = without_strays(processed)
     if sigma > 0.0:
@@ -396,8 +420,9 @@ def analyze_particles(
     length_scale = float(np.sqrt(pixel_area))
     # A perimeter is counted along the pixels' sides and diagonals: a length
     # only where they are square (to 1 %, as exact as the count). On an axis
-    # that is nearly even it is as exact as on an even one.
-    square = abs(dx - dy) <= 0.01 * dy and (
+    # that is nearly even it is as exact as on an even one. A step of 0.1 µm
+    # is not as long as one of 0.1 nm, nor as one of 0.1 eV.
+    square = one_unit and abs(dx - dy) <= 0.01 * dy and (
         not uneven or (_nearly_even(x_coords) and _nearly_even(y_coords))
     )
     measurements = []
@@ -415,6 +440,8 @@ def analyze_particles(
             centre_x = _pixel_to_coordinate(x_coords, centroid_x)
             centre_y = _pixel_to_coordinate(y_coords, centroid_y)
             eccentricity = float((region if dx == dy else calibrated).eccentricity)
+        if not one_unit:  # a shape needs lengths that compare
+            eccentricity = float("nan")
         measurements.append(
             {
                 "label": int(region.label),
@@ -433,7 +460,7 @@ def analyze_particles(
                 "solidity": float(region.solidity),
                 # Over the particle's pixels that have a value: filled holes
                 # and closing can take in pixels without one (NaN).
-                "mean_intensity": _finite_mean(region.image_intensity[region.image]),
+                "mean_intensity": _finite_mean(region.image_intensity[region.image], period),
             }
         )
     parameters = {
@@ -456,6 +483,7 @@ def analyze_particles(
         "pixel_size": {"x": dx, "y": dy},
         "particle_count": len(measurements),
         **_contrast_to_noise(without - threshold, labels, ground, dark=dark),
+        **period_record(period),
         **({"stray_pixels": strays} if strays and by_histogram else {}),
     }
     return ParticleAnalysisResult(
@@ -830,6 +858,7 @@ class ParticleAnalysisWindow(QMainWindow):
                     self.stack.data[self.current_layer],
                     x_coords=self.stack.x_coords,
                     y_coords=self.stack.y_coords,
+                    period=angle_period(self.stack),
                     one_unit=same_unit(self.stack.axis_units("x"), self.stack.axis_units("y")),
                     **self.parameters(),
                 )
@@ -1039,11 +1068,19 @@ class ParticleAnalysisWindow(QMainWindow):
         self.save_requested.emit(self.item_id, stack, metadata)
 
     def export_csv(self) -> None:
-        """Export the current calibrated measurement table to CSV."""
-        if self.result is None:
-            self.update_analysis()
+        """Export the calibrated measurement table to CSV, measured on the
+        dataset as it is now, as Save does: after it was processed, the file
+        held the particles of its earlier values."""
+        before = self.stack
+        view = self.image_plot.vb.viewRange()
+        self.update_analysis()
         if self.result is None:  # it said why
             return
+        if self.stack is before:
+            # Writing a file leaves what is looked at as it is: measuring
+            # again showed the whole image, without the chosen particle's mark.
+            self.image_plot.vb.setRange(xRange=view[0], yRange=view[1], padding=0)
+            self._highlight_table_selection()
 
         def write(path: Path) -> None:
             with path.open("w", newline="", encoding="utf-8") as stream:
@@ -1060,7 +1097,8 @@ class ParticleAnalysisWindow(QMainWindow):
         if destination is None:
             return
         self.status.setText(
-            f"Exported {len(self.result.measurements)} particles to "
+            ("The dataset changed: its current data are used. " if self.stack is not before else "")
+            + f"Exported {len(self.result.measurements)} particles to "
             f"{destination}."
         )
 

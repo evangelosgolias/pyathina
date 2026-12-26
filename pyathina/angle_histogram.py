@@ -54,6 +54,7 @@ from pyathina.direction_maps import is_direction_map
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.export_dialogs import save_csv
 from pyathina.image_operations import DEGREE_UNITS, IMAGE_OPERATIONS_METADATA_KEY, RADIAN_UNITS
+from pyathina.image_frame import lie_alike
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
@@ -989,6 +990,38 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self.lbl_error.setToolTip(text)
         self.lbl_error.setVisible(bool(text))
 
+    def _only_where_item(self, counted=None):
+        """The dataset whose values pick the pixels (None: all count);
+        ``counted``: the dataset of a series they are picked for."""
+        item_id = str(self.cmb_only.currentData() or "")
+        if not item_id:
+            return None
+        item = self._item_for(item_id)
+        if item is None or item.stack is None:
+            raise LookupError("The map for Only where is no longer in the experiment.")
+        if self._own_significance and counted is not None and fit_of(counted.stack) not in ("", fit_of(item.stack)):
+            item = self._significance_of(counted.stack)
+            if item is None:
+                raise LookupError(
+                    f"{counted.name} has no map of its significance: fit its stack again, "
+                    "or choose another map for Only where."
+                )
+        return item
+
+    def _turned_note(self, stack, counted=None) -> str:
+        """That the map for Only where lies turned against ``stack``, whose
+        pixels it picks, by their histories; "" when it does not, or when
+        that is not known. (No refusal: an image turned outside athina, as
+        the user said in the fit's dialog, has a history that is wrong.)"""
+        item = self._only_where_item(counted)
+        if item is None or lie_alike(stack, item.stack) is not False:
+            return ""
+        image = "this image" if counted is None else counted.name
+        return (
+            f"⚠ {item.name} lies turned against {image}, by their histories: "
+            "Only where picks the wrong pixels. Turn or flip both alike."
+        )
+
     def _pixel_mask(self, window, shape, layer: int, counted=None):
         """Which pixels count on one layer of the image (None: all), and a
         note when none can: no ROI, a map of another size. ``counted``: the
@@ -1004,18 +1037,8 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             mask = np.asarray(viewer.selection_mask(), dtype=bool)
             if mask.shape != tuple(shape):
                 raise LookupError("The ROI belongs to an image of another size.")
-        item_id = str(self.cmb_only.currentData() or "")
-        if item_id:
-            item = self._item_for(item_id)
-            if item is None or item.stack is None:
-                raise LookupError("The map for Only where is no longer in the experiment.")
-            if self._own_significance and counted is not None and fit_of(counted.stack) not in ("", fit_of(item.stack)):
-                item = self._significance_of(counted.stack)
-                if item is None:
-                    raise LookupError(
-                        f"{counted.name} has no map of its significance: fit its stack again, "
-                        "or choose another map for Only where."
-                    )
+        item = self._only_where_item(counted)
+        if item is not None:
             stack = item.stack.along(window.stack)
             if tuple(stack.shape2d) != tuple(shape):
                 raise LookupError(f"{item.name} has another size than the image.")
@@ -1132,6 +1155,8 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             self._show_error(str(exc))
             return
         self.histogram = histogram
+        if note := self._turned_note(stack):  # else what is said of the labels stays
+            self._show_error(note)
         where = " inside the ROI" if self.cmb_pixels.currentData() == "roi" else ""
         self.lbl_count.setText(f"{histogram.total:,} pixels counted{where}")
         self.canvas.draw(
@@ -1310,7 +1335,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 f"{MAX_SERIES_ROSES} roses.",
             )
             return
-        entries = []
+        entries, turned = [], []
         try:
             for item, name in zip(items, self._list_names(items)):
                 # In the window's rows and columns: the ROI and the Only
@@ -1320,10 +1345,13 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 entries.append(
                     (name, self.count(image, window, 0, self._dataset_unit(item), item))
                 )
+                turned.append(self._turned_note(item.stack, item))
             shown = self.count(window.viewer.current_image, window, int(window.current_index))
         except LookupError as exc:
             QMessageBox.information(self, "Angle histogram series", str(exc))
             return
+        if any(turned):
+            QMessageBox.information(self, "Angle histogram series", "\n\n".join(filter(None, turned)))
         self._open_series(
             entries,
             "Angles per dataset" + (" (4D datasets left out)" if left_out else ""),

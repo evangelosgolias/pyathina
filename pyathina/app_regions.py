@@ -26,6 +26,7 @@ from pyathina.stack_display import (
     RegionStatisticsDialog,
     StackDisplayWindow,
 )
+from pyathina.xpsprofile import XPSProfileWindow
 
 
 class RegionsMixin:
@@ -98,6 +99,8 @@ class RegionsMixin:
                 pass
         window._point_trace_viewer = viewer if dots else None
         if viewer is not None:
+            if isinstance(window, XPSProfileWindow):
+                dots = self._xps_point_trace_dots(display, window, dots)
             viewer.set_point_trace(window, dots)
 
     def _drawing_target_for_mode(self, mode: str, *, show_message: bool):
@@ -118,6 +121,8 @@ class RegionsMixin:
         )
         if display is None:
             return
+        if str(mode).strip().lower() != "line":  # another tool, or none
+            self._give_up_waiting_background(display.item_id)
         display.viewer.start_drawing(mode)
         instructions = {
             "point": "Click in the image to place a point.",
@@ -133,6 +138,12 @@ class RegionsMixin:
             instructions.get(str(mode), "Drawing tool ready.")
         )
 
+    def _give_up_waiting_background(self, item_id) -> None:
+        """A Drawn profile background of this image that waits for its line
+        is off: the next line drawn there, for a profile, subtracted it."""
+        if (self._pending_background_removal or {}).get("item_id") == item_id:
+            self._pending_background_removal = None
+
     def _on_display_drawing_stopped(self, item_id: str) -> None:
         """An ROI or line drawing was stopped unfinished (the drawing tools
         took the mouse): the profile, OD or background removal that was to
@@ -140,9 +151,7 @@ class RegionsMixin:
         panel's draw button goes off."""
         item_id = str(item_id)
         self._pending_profile_after_draw.pop(item_id, None)
-        pending = self._pending_background_removal
-        if pending is not None and pending.get("item_id") == item_id:
-            self._pending_background_removal = None
+        self._give_up_waiting_background(item_id)
         self._clear_profile_draw_selection_if_idle(
             self.stack_display_windows.get(item_id)
         )

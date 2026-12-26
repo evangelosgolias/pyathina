@@ -52,7 +52,7 @@ from pyathina.direction_maps import (
     whole_turn,
     whole_turn_levels,
 )
-from pyathina.image_operations import is_xmld_k2_map, marks_on_layers
+from pyathina.image_operations import fitted_directions, is_xmld_k2_map, marks_on_layers
 from pyathina.drawing import (
     PROFILE_KIND,
     coordinate_map,
@@ -1929,7 +1929,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if self.own_drawing:
             # Of the image's own drawing the step itself turned the wheels.
             self.own_drawing = wheels_along(
-                self.own_drawing, directions_on_image(self.stack), directions_on_image(stack)
+                self.own_drawing, fitted_directions(self.stack), fitted_directions(stack), whole=is_direction_map(stack)
             )
         self.stack = stack
         self._complex_image_cache = None

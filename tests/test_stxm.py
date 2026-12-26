@@ -109,6 +109,37 @@ class FunctionTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(match_i0_spectrum(values, None, "", stack), values)
 
+    def test_an_i0_spectrum_one_fine_step_off_is_refused(self) -> None:
+        # 1e-4 of 700 eV is more than a step of 0.05 eV: the I0 of the next
+        # layer passed as that of this one.
+        def scan(energies):
+            coords = {"z": xr.DataArray(energies, dims=("z",), attrs={"units": "eV"})}
+            return ImageStack.from_xarray(
+                xr.DataArray(np.ones((energies.size, 2, 2)), dims=("z", "y", "x"), coords=coords), name="scan"
+            )
+
+        fine = 700.0 + 0.05 * np.arange(41)
+        values = np.arange(fine.size, dtype=float)
+        for off in (0.05, -0.05):
+            with self.assertRaisesRegex(ValueError, "stack's energies"):
+                match_i0_spectrum(values, fine + off, "eV", scan(fine))
+        # Energies as they are read back are the same ones.
+        read_back = fine + 0.01 * np.cos(values)
+        np.testing.assert_array_equal(match_i0_spectrum(values, read_back, "eV", scan(fine)), values)
+        np.testing.assert_array_equal(match_i0_spectrum(values, read_back[::-1], "eV", scan(fine)), values[::-1])
+        # A short, fine scan recorded the other way is turned round.
+        short = 700.0 + 0.02 * np.arange(5)
+        np.testing.assert_array_equal(
+            match_i0_spectrum(values[:5], short[::-1], "eV", scan(short)), values[:5][::-1]
+        )
+        # Energies measured twice, and one energy: read back 0.01 eV apart.
+        twice = np.repeat([700.0, 701.0, 702.0, 703.0], 2)
+        for energies in (twice, np.full(8, 700.0), 700.0 + 0.005 * np.sin(np.arange(8.0))):
+            others = energies + 0.01 * np.cos(np.arange(8.0))
+            np.testing.assert_array_equal(match_i0_spectrum(values[:8], others, "eV", scan(energies)), values[:8])
+        with self.assertRaisesRegex(ValueError, "stack's energies"):
+            match_i0_spectrum(values[:8], np.roll(twice, 1), "eV", scan(twice))
+
     def test_an_i0_stack_in_kev_follows_the_stack_energies(self) -> None:
         stack = stxm_stack()
         kev = stack.data_array.isel(z=slice(None, None, -1))

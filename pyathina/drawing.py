@@ -1417,7 +1417,7 @@ class DrawingItem(pg.GraphicsObject):
             start = QPointF(start.x() + ux * pull, start.y() + uy * pull)
         return start, end
 
-    def paint(self, painter: QPainter, *_args) -> None:
+    def paint(self, painter: QPainter, _option=None, widget=None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         style = self.style
         if self.kind == "text":
@@ -1425,7 +1425,8 @@ class DrawingItem(pg.GraphicsObject):
         elif self.kind == "scalebar":
             self._paint_scale_bar(painter)
         elif self.kind == "colorwheel":
-            self._paint_color_wheel(painter)
+            # (No widget: a copy or a file, whose image has the new colors.)
+            self._paint_color_wheel(painter, settled=widget is None)
         elif self.kind in MARK_KINDS:
             self._paint_mark(painter)
         elif self.kind == PROFILE_KIND:
@@ -1565,10 +1566,10 @@ class DrawingItem(pg.GraphicsObject):
                 tag["rect"], int(Qt.AlignmentFlag.AlignCenter), tag["text"]
             )
 
-    def _paint_color_wheel(self, painter: QPainter) -> None:
+    def _paint_color_wheel(self, painter: QPainter, settled: bool) -> None:
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(
-            self._wheel_rect, self.layer.wheel_image(self.record, settled=False)
+            self._wheel_rect, self.layer.wheel_image(self.record, settled=settled)
         )
         painter.setPen(QPen(QColor(self.style["line_color"]), self._line()))
         painter.setBrush(Qt.BrushStyle.NoBrush)

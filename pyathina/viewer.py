@@ -374,6 +374,25 @@ class FiniteLevelsImageItem(pg.ImageItem):
         return tuple(np.clip((values.min(), values.max()), -LARGEST_LEVEL, LARGEST_LEVEL))
 
 
+def _enlarged(image: QImage, columns: np.ndarray, rows: np.ndarray) -> QImage:
+    """The picture of these columns and rows of ``image``, each as often as it
+    is named, in the format of ``image``. (QImage.scaled adds up a rounded
+    step: along a picture of many dots, above all one with a color table, the
+    pixels came to stand beside their place.)"""
+    if image.depth() < 8:
+        image = image.convertToFormat(QImage.Format.Format_ARGB32)
+    size = image.depth() // 8
+    bits = image.constBits()
+    bits.setsize(image.sizeInBytes())
+    lines = np.frombuffer(bits, dtype=np.uint8).reshape(image.height(), image.bytesPerLine())
+    pixels = np.ascontiguousarray(lines[:, : image.width() * size]).view(f"V{size}")
+    # (Both at once: the rows first would be as wide as the whole picture.)
+    pixels = np.ascontiguousarray(pixels[np.ix_(rows, columns)])
+    large = QImage(pixels.data, len(columns), len(rows), len(columns) * size, image.format()).copy()
+    large.setColorTable(image.colorTable())
+    return large
+
+
 class VisibleHistogramImageItem(FiniteLevelsImageItem):
     """Display one image while allowing its histogram to use a visible crop."""
 
@@ -508,19 +527,17 @@ class VisibleHistogramImageItem(FiniteLevelsImageItem):
         if right <= left or bottom <= top:
             return
         columns, rows = right - left, bottom - top
-        pixels = image.copy(left, top, columns, rows).scaled(
-            columns * scale,
-            rows * scale,
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.FastTransformation,
-        )
         # Only what is in view, to the enlarged pixel: SVG files have no
         # clipping, so pixels cut by the edge of the plot would stick out.
         x0 = int(round((area.left() - left) * scale))
         y0 = int(round((area.top() - top) * scale))
         x1 = max(x0 + 1, int(round((area.right() - left) * scale)))
         y1 = max(y0 + 1, int(round((area.bottom() - top) * scale)))
-        pixels = pixels.copy(x0, y0, x1 - x0, y1 - y0)
+        pixels = _enlarged(
+            image,
+            left + np.minimum(np.arange(x0, x1) // scale, columns - 1),
+            top + np.minimum(np.arange(y0, y1) // scale, rows - 1),
+        )
         target = QRectF(
             left + x0 / scale,
             top + y0 / scale,
