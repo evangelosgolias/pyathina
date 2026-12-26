@@ -47,6 +47,8 @@ from PyQt6.QtWidgets import (
 from pyathina import stitch_spectra as st
 from pyathina.cursors import wait_cursor
 from pyathina.formatting import parse_finite, typed_list
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.profile_operations import PROFILE_CURVE_COLORS
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, is_dark, set_button_role, set_label_role, tokens
@@ -230,6 +232,8 @@ class StitchWindow(QMainWindow):
         self.plot, self.plot_difference = self._graph("Intensity"), self._graph("Difference")
         self.plot_difference.setLabel("bottom", "Energy (eV)")
         self.plot_difference.setXLink(self.plot)
+        above = GraphLook(self, self.plot.getPlotItem())
+        self.looks = [above, GraphLook(self, self.plot_difference.getPlotItem(), shares_x=above)]
         right = QWidget()
         graphs = QVBoxLayout(right)
         graphs.setContentsMargins(4, 8, 10, 8)
@@ -267,7 +271,7 @@ class StitchWindow(QMainWindow):
 
     @staticmethod
     def _graph(left: str) -> pg.PlotWidget:
-        plot = pg.PlotWidget()
+        plot = pg.PlotWidget(axisItems=look_axes())
         apply_plot_theme(plot)
         plot.setLabel("left", left)
         plot.setMinimumSize(160, 90)

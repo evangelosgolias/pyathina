@@ -215,6 +215,18 @@ class XPSBackgroundTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(tuple(results[0][3]["background"]["bounds"]), (81.0, 90.0))
 
+    def test_the_lower_graph_opens_on_its_curve(self) -> None:
+        # It was scaled before the curve was there: 0 to 1 on both axes.
+        x = np.linspace(80.0, 92.0, 121)
+        y = 200.0 + 1000.0 * np.exp(-(((x - 84.0) / 0.6) ** 2))
+        window = XPSBackgroundSubtractionWindow(x, y, source_name="s", x_label="Binding energy (eV)")
+        self.addCleanup(dispose, window)
+        shown = window.corrected_plot.getPlotItem().getViewBox().viewRange()
+        for values, (low, high) in zip(window.corrected_curve.getData(), shown):
+            self.assertLessEqual(low, np.nanmin(values))
+            self.assertGreaterEqual(high, np.nanmax(values))
+            self.assertLess(high - low, 1.5 * np.ptp(values[np.isfinite(values)]))
+
 
 if __name__ == "__main__":
     unittest.main()

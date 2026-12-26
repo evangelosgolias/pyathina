@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import count
 from pathlib import Path
 
 import numpy as np
@@ -46,6 +47,8 @@ from pyathina import file_formats
 from pyathina import stxm_fit as sf
 from pyathina.dataset_drops import accept_dataset_drops_on
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.number_boxes import after_typing
 from pyathina.plain_text import html_text, plain_label
 from pyathina.plot_defaults import show_grid
@@ -130,6 +133,7 @@ class ReferenceRow:
     use: bool = True
     color: str = COLORS[0]
     units: str = ""  # of its energies and shift: the stack's when added
+    key: int = field(default_factory=count().__next__)  # its name in the legend goes with it
 
     def reference(self, stack_units: str = "") -> sf.Reference:
         """The reference, in the stack's units (eV and keV are converted);
@@ -303,7 +307,7 @@ class ReferenceFitWindow(QMainWindow):
 
         self.plot_box = QGroupBox("Try ROI: the ROI's OD and its fit")
         plot_layout = QVBoxLayout(self.plot_box)
-        self.plot_widget = pg.PlotWidget()
+        self.plot_widget = pg.PlotWidget(axisItems=look_axes())
         apply_plot_theme(self.plot_widget)
         add_corner_copy_button(self.plot_widget)
         self.plot_widget.setMinimumSize(300, 226)
@@ -313,6 +317,8 @@ class ReferenceFitWindow(QMainWindow):
         plot.getAxis("left").enableAutoSIPrefix(False)
         plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.legend = plot.addLegend(offset=(-6, 6), labelTextSize="9pt")
+        self._show_all = plot.autoRange
+        self.look = GraphLook(self, plot, autoscale=lambda: self._show_all(), legend=self.legend)
         plot_layout.addWidget(self.plot_widget, stretch=1)
         self.lbl_try = plain_label()
         set_label_role(self.lbl_try, "hint")
@@ -905,7 +911,15 @@ class ReferenceFitWindow(QMainWindow):
         self._timer.stop()
         plot = self.plot_widget.getPlotItem()
         plot.clear()
-        self.legend.clear()
+        self.look.show_legend([])
+        rows = []
+
+        def draw(y, key: str, name: str, **style) -> None:
+            """A curve, with its key and name in the legend."""
+            rows.append((plot.plot(energies, y, name=html_text(name), **style), key, name))
+            self.look.show_legend(rows)
+
+        self._show_all = plot.autoRange
         # An ROI's fit fixed the ranges (room for the legend): follow the
         # curves again unless it does so once more.
         plot.enableAutoRange()
@@ -934,9 +948,9 @@ class ReferenceFitWindow(QMainWindow):
                     continue
                 peak = np.nanmax(np.abs(values)) if np.any(np.isfinite(values)) else 0.0
                 if peak > 0:
-                    plot.plot(
-                        energies, values / peak, pen=pg.mkPen(row.color, width=2),
-                        name=html_text(f"{row.name} (scaled)"), connect="finite",
+                    draw(
+                        values / peak, f"reference {row.key}", f"{row.name} (scaled)",
+                        pen=pg.mkPen(row.color, width=2), connect="finite",
                     )
             self.lbl_try.setText(
                 f"Draw an ROI on {item.name} (Try ROI) to see its fit here. "
@@ -945,10 +959,9 @@ class ReferenceFitWindow(QMainWindow):
             return
         spectrum, info = found
         foreground = tokens().plot_fg
-        plot.plot(
-            energies, spectrum, pen=None, symbol="o", symbolSize=4,
-            symbolBrush=foreground, symbolPen=None,
-            name=f"ROI ({int(info.get('pixels', 0))} px)",
+        draw(
+            spectrum, "roi", f"ROI ({int(info.get('pixels', 0))} px)",
+            pen=None, symbol="o", symbolSize=4, symbolBrush=foreground, symbolPen=None,
         )
         try:
             references = self.references()
@@ -977,23 +990,22 @@ class ReferenceFitWindow(QMainWindow):
             total += np.nan_to_num(part)
             label = _amount_text(reference, float(amount), scale)
             parts.append(label)
-            plot.plot(energies, part, pen=pg.mkPen(row.color, width=2), name=html_text(label), connect="finite")
+            draw(part, f"reference {row.key}", label, pen=pg.mkPen(row.color, width=2), connect="finite")
         if fit.offset is not None:
             offset = float(fit.offset[0, 0])
             total += offset
             level = np.where(fit.used, offset, np.nan)
-            plot.plot(
-                energies, level, connect="finite", name=f"offset {offset:.3g}",
+            draw(
+                level, "offset", f"offset {offset:.3g}", connect="finite",
                 pen=pg.mkPen(tokens().muted, width=1.5, style=Qt.PenStyle.DashLine),
             )
             parts.append(f"offset {offset:.3g}")
         total[~fit.used] = np.nan
         residual = float(fit.residual[0, 0])
-        plot.plot(
-            energies, total, pen=pg.mkPen(foreground, width=2), connect="finite",
-            name=f"fit, residual {residual:.2g}",
-        )
-        self._leave_room_for_the_legend(energies, [spectrum, total], len(parts) + 2)
+        draw(total, "fit", f"fit, residual {residual:.2g}", pen=pg.mkPen(foreground, width=2), connect="finite")
+        self._show_all = lambda: self._leave_room_for_the_legend(energies, [spectrum, total], len(parts) + 2)
+        self._show_all()
+        self.look.put_ranges()
         self.lbl_try.setText(
             f"ROI, {int(info.get('pixels', 0))} pixels: " + ", ".join(parts)
             + f"; residual {residual:.2g} (RMS OD)."

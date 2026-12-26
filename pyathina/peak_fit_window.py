@@ -76,6 +76,8 @@ from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.info_cursor import from_view, log_axes
 from pyathina.kept_curve import KeepsItsCurve
 from pyathina.formatting import axis_unit
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.models import ev_in
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
@@ -611,6 +613,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._redo: list[_State] = []
         self.cards: dict[str, ComponentCard] = {}
         self._line_items: list[tuple] = []
+        self._evaluation: pf.Evaluation | None = None
         self._handles: dict[str, pg.TargetItem] = {}
         self._moving_handles = False
         self._handle_drag_saved = False
@@ -909,12 +912,13 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
 
     def _build_plots(self) -> QWidget:
         splitter = QSplitter(Qt.Orientation.Vertical)
-        self.plot = pg.PlotWidget()
+        self.plot = pg.PlotWidget(axisItems=look_axes())
         apply_plot_theme(self.plot)
         add_corner_copy_button(self.plot)
         show_grid(self.plot, alpha=0.2)
         self.plot.setLabel("bottom", self._x_label)
         self.plot.setLabel("left", self._y_label)
+        legend = self.plot.addLegend(offset=(8, 8))
         foreground = tokens().plot_fg
         self.data_item = self.plot.plot(
             [], [], pen=None, symbol="o", symbolSize=5,
@@ -972,7 +976,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             self.plot.addItem(handle)
             self._edge_handles.append(handle)
 
-        self.residual_plot = pg.PlotWidget()
+        self.residual_plot = pg.PlotWidget(axisItems=look_axes())
         apply_plot_theme(self.residual_plot)
         add_corner_copy_button(self.residual_plot)
         show_grid(self.residual_plot, alpha=0.2)
@@ -988,6 +992,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self.residual_plot.setMaximumHeight(200)
         for view in (self.plot, self.residual_plot):
             view.getAxis("left").enableAutoSIPrefix(False)
+        self.look = GraphLook(self, self.plot.getPlotItem(), legend=legend, legend_usual=lambda: False)
+        self.residual_look = GraphLook(self, self.residual_plot.getPlotItem(), shares_x=self.look)
 
         table_box = QWidget()
         table_layout = QVBoxLayout(table_box)
@@ -1014,6 +1020,25 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         splitter.setSizes([430, 140, 170])
         self.plot.scene().sigMouseMoved.connect(self._mouse_moved)
         return splitter
+
+    def _label_left(self) -> None:
+        axis = self.plot.getAxis("left")
+        before = axis.labelText
+        self.plot.setLabel("left", "Normalized" if self._normalization is not None else self._y_label)
+        if axis.labelText != before:  # the residual is in other units, too
+            self.residual_look.forget(self.residual_look.axes["left"])
+
+    def _show_names(self) -> None:
+        """The legend (right-click): the data, the fit and its parts."""
+        rows = [
+            (self.data_item, "data", "Data"), (self.fit_item, "fit", "Fit"),
+            (self.background_item, "background", "Background"),
+        ]
+        if self._evaluation is not None and self.btn_components.isChecked():
+            for (curve, _fill, _label), (name, _color, _y, uid, partner) in zip(self._line_items, self._evaluation.lines):
+                rows.append((curve, f"{uid} {partner}", name))
+        if rows != self.look.rows:
+            self.look.show_legend(rows)
 
     def refresh_look(self) -> None:
         """The points in the text colour of the current appearance."""
@@ -1122,9 +1147,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._update_normalization_widgets()
         if error:
             self.lbl_norm.setText(error)
-        self.plot.setLabel(
-            "left", "Normalized" if self._normalization is not None else self._y_label
-        )
+        self._label_left()
         self._sync_model_widgets()
         self._rebuild_cards()
         self._update_history_buttons()
@@ -1298,7 +1321,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if self.cmb_axis.currentData() != mode:
             with signals_blocked(self.cmb_axis):
                 self.cmb_axis.setCurrentIndex(max(0, self.cmb_axis.findData(mode)))
-        self._invert_axes(mode == "binding")
+        self.look.turn_x(mode == "binding")
         xas = mode == "xas"
         self.chk_normalize.setVisible(xas)
         self.lbl_norm.setVisible(xas)
@@ -1356,10 +1379,6 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
     def _normalizing_points(model: pf.FitModel) -> tuple | None:
         steps = model.edge_steps
         return None if steps is None else (steps.pre, steps.post, steps.average)
-
-    def _invert_axes(self, invert: bool) -> None:
-        for view in (self.plot, self.residual_plot):
-            view.getViewBox().invertX(bool(invert))
 
     def set_normalized(self, on: bool) -> None:
         on = bool(on) and self.axis_mode() == "xas"
@@ -1427,9 +1446,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._update_normalization_widgets()
         if error:
             self.lbl_norm.setText(error)
-        self.plot.setLabel(
-            "left", "Normalized" if self._normalization is not None else self._y_label
-        )
+        self._label_left()
         self.refresh()
         self.plot.autoRange()
 
@@ -2048,9 +2065,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             self._normalize_data(True)
             xe.update_levels(model.edge_steps, self._x, self._y)
             self._update_normalization_widgets()
-            self.plot.setLabel(
-                "left", "Normalized" if self._normalization is not None else self._y_label
-            )
+            self._label_left()
         names = model.edge_steps.names()
         peaks = []
         for _name in names:
@@ -2554,6 +2569,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             else:
                 top = int(np.argmax(np.abs(curve)))
             label.setPos(float(x_fit[top]), float(evaluation.background[top] + curve[top]))
+        self._show_names()
         self._place_handles(x_fit, evaluation)
         self._fill_table()
         self._refresh_background_rows()
@@ -2596,7 +2612,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if self._moving_handles:
             return
         component = self.model.find(uid)
-        evaluation = getattr(self, "_evaluation", None)
+        evaluation = self._evaluation
         if component is None or evaluation is None or evaluation.x.size < 2:
             return
         if component.position.fixed and component.height.fixed:
@@ -2685,6 +2701,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         for curve, fill, label in self._line_items:
             for item in (curve, fill, label):
                 item.setVisible(bool(on))
+        self._show_names()
 
     def _residuals_toggled(self, on: bool) -> None:
         self.btn_residuals.set_state("on" if on else "plain")
@@ -2702,7 +2719,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             return
         x = from_view(self.plot.getViewBox().mapSceneToView(position).x(), log_axes(self.plot.getPlotItem())[0])
         parts = [f"x {x:.6g}", f"data {_fmt(np.interp(x, self._x, self._y))}"]
-        evaluation = getattr(self, "_evaluation", None)
+        evaluation = self._evaluation
         if evaluation is not None and evaluation.x.size >= 2:
             low, high = evaluation.x[0], evaluation.x[-1]
             if low <= x <= high:
@@ -2747,7 +2764,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         x_fit, y_fit = pf.in_range(self.model, self._x, self._y)
         if x_fit.size < 2:
             return []
-        evaluation = getattr(self, "_evaluation", None)
+        evaluation = self._evaluation
         if evaluation is None or evaluation.x.shape != x_fit.shape:
             self.refresh()
             evaluation = self._evaluation

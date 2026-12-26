@@ -22,6 +22,8 @@ from pyathina.complex_data import ComplexWarning
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import typed_list
 from pyathina.formulas import refuse_power_chains, refuse_wrong_arguments
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.models import ImageStack
 from pyathina.plot_defaults import show_grid
 from pyathina.theme import apply_plot_theme
@@ -146,11 +148,12 @@ class XMLDInteractiveFitWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
-        self.plot = pg.PlotWidget()
+        self.plot = pg.PlotWidget(axisItems=look_axes())
         apply_plot_theme(self.plot)
         show_grid(self.plot)
         self.plot.setLabel("bottom", "Angle", units="deg")
         self.plot.setLabel("left", "Intensity")
+        legend = self.plot.addLegend(offset=(8, 8))
         self.fit_curve = self.plot.plot(
             pen=pg.mkPen(XMLD_FIT_CURVE_COLOR, width=XMLD_FIT_CURVE_WIDTH),
             name="fit",
@@ -164,6 +167,7 @@ class XMLDInteractiveFitWindow(QMainWindow):
             symbolPen=pg.mkPen(XMLD_DATA_SYMBOL_COLOR),
             name="data",
         )
+        self.look = GraphLook(self, self.plot.getPlotItem(), legend=legend, legend_usual=lambda: False)
         self.btn_save = ToolButton(
             "Save",
             "save",

@@ -18,6 +18,8 @@ from pyathina import moment_fit as mf
 from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
 from pyathina.figure_clipboard import make_copy_figure_button
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.plot_defaults import show_grid
 from pyathina.sum_rules_window import SPLIT_COLOR, _with_error
 from pyathina.theme import apply_plot_theme
@@ -87,8 +89,8 @@ class MomentPixelWindow(QMainWindow):
         self.line.setStyleSheet("font-weight: 600;")
 
         self.graphs = pg.GraphicsLayoutWidget()
-        self.plot_spectra = self.graphs.addPlot(row=0, col=0)
-        self.plot_difference = self.graphs.addPlot(row=1, col=0)
+        self.plot_spectra = self.graphs.addPlot(row=0, col=0, axisItems=look_axes())
+        self.plot_difference = self.graphs.addPlot(row=1, col=0, axisItems=look_axes())
         self.graphs.ci.layout.setRowStretchFactor(0, 4)
         self.graphs.ci.layout.setRowStretchFactor(1, 3)
         self.plot_difference.setXLink(self.plot_spectra)
@@ -118,6 +120,8 @@ class MomentPixelWindow(QMainWindow):
         self.split_line = pg.InfiniteLine(angle=90, pen=pg.mkPen(SPLIT_COLOR, style=Qt.PenStyle.DashLine))
         self.plot_difference.addItem(self.split_line, ignoreBounds=True)
         apply_plot_theme(self.graphs)
+        above = GraphLook(self, self.plot_spectra, legend=self.plot_spectra.legend)
+        self.looks = [above, GraphLook(self, self.plot_difference, legend=self.plot_difference.legend, shares_x=above)]
 
         layout.addWidget(self.toolbar)
         layout.addWidget(self.line)

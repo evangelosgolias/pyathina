@@ -47,6 +47,8 @@ from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.edge_steps_editor import ROWS, EdgeStepsEditor, label_options, point_handle
 from pyathina.export_dialogs import save_csv
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.models import ev_in, unit_scale
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
@@ -512,7 +514,7 @@ class SumRulesWindow(QMainWindow):
         return scroll
 
     def _plot(self, left: str) -> pg.PlotWidget:
-        plot = pg.PlotWidget()
+        plot = pg.PlotWidget(axisItems=look_axes())
         apply_plot_theme(plot)
         add_corner_copy_button(plot)
         show_grid(plot, alpha=0.2)
@@ -540,6 +542,8 @@ class SumRulesWindow(QMainWindow):
             box.linkedViewChanged(item.vb, box.XAxis)
 
         item.vb.sigResized.connect(sync)
+        # (The link has the range alone: with energies from high to low the integral was drawn turned round.)
+        item.vb.sigXRangeChanged.connect(lambda: box.invertX(item.vb.xInverted()))
         sync()
         return box
 
@@ -643,6 +647,9 @@ class SumRulesWindow(QMainWindow):
             label.setFont(font)
             self.plot_xmcd.addItem(label, ignoreBounds=True)
             self.edge_labels.append(label)
+        xas, xmcd = self.plot_xas.getPlotItem(), self.plot_xmcd.getPlotItem()
+        above = GraphLook(self, xas, legend=xas.legend)
+        self.looks = [above, GraphLook(self, xmcd, shares_x=above)]
         splitter.addWidget(self.plot_xas)
         splitter.addWidget(self.plot_xmcd)
         splitter.setSizes([380, 320])

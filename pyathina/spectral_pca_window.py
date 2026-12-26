@@ -17,6 +17,8 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.models import ev_in
 from pyathina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
 from pyathina.stxm_fit import read_reference_file
@@ -159,12 +161,12 @@ class SpectralPCAWindow(QMainWindow):
         pca_layout.addLayout(row)
         grid = QGridLayout()
         self.eigenimage, self.image_item = self._image_plot("Eigenimage (pixel coordinates)")
-        self.eigenspectrum = pg.PlotWidget(title="Eigenspectrum")
+        self.eigenspectrum = pg.PlotWidget(title="Eigenspectrum", axisItems=look_axes())
         add_corner_copy_button(self.eigenspectrum)
-        self.scree = pg.PlotWidget(title="Eigenvalues / scree (log scale)")
+        self.scree = pg.PlotWidget(title="Eigenvalues / scree (log scale)", axisItems=look_axes())
         add_corner_copy_button(self.scree)
         self.scree.setLogMode(y=True)
-        self.cumulative = pg.PlotWidget(title="Cumulative captured fraction")
+        self.cumulative = pg.PlotWidget(title="Cumulative captured fraction", axisItems=look_axes())
         add_corner_copy_button(self.cumulative)
         self.cumulative.setYRange(0, 1)
         for widget, r, c in ((self.eigenimage, 0, 0), (self.eigenspectrum, 0, 1),
@@ -202,7 +204,7 @@ class SpectralPCAWindow(QMainWindow):
         grid = QGridLayout()
         self.cluster_image, self.cluster_item = self._image_plot("Cluster labels; 0 = invalid")
         self.cluster_mask, self.mask_item = self._image_plot("Selected cluster")
-        self.cluster_spectrum = pg.PlotWidget(title="Cluster mean ± standard deviation")
+        self.cluster_spectrum = pg.PlotWidget(title="Cluster mean ± standard deviation", axisItems=look_axes())
         add_corner_copy_button(self.cluster_spectrum)
         self.distance_image, self.distance_item = self._image_plot("Distance to assigned center")
         for widget, r, c in ((self.cluster_image, 0, 0), (self.cluster_mask, 0, 1),
@@ -240,6 +242,13 @@ class SpectralPCAWindow(QMainWindow):
         for signal in (self.cluster_count.valueChanged, self.seed.valueChanged, self.exclude_first.toggled):
             signal.connect(self._invalidate_clusters)
         self.image_item.setLookupTable(pg.ColorMap([0, .5, 1], ["#d73027", "#ffffff", "#4575b4"]).getLookupTable())
+        self.looks = [
+            GraphLook(self, graph.getPlotItem()) for graph in (self.eigenspectrum, self.scree, self.cluster_spectrum)
+        ]
+        self.looks.append(GraphLook(
+            self, self.cumulative.getPlotItem(),
+            autoscale=lambda: (self.cumulative.autoRange(), self.cumulative.setYRange(0, 1)),
+        ))
         self._update_controls()
 
     @staticmethod

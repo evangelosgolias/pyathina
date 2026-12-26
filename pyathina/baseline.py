@@ -26,6 +26,8 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.special import wofz
 from pyathina.energy_calibration import ev_per_unit
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.info_cursor import LogModeWatcher, from_view, log_axes, to_view
 from pyathina.kept_curve import KeepsItsCurve
 from pyathina.models import fit_unit
@@ -789,12 +791,13 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         outer.addWidget(controls)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
-        self.plot_widget = pg.PlotWidget()
+        self.plot_widget = pg.PlotWidget(axisItems=look_axes())
         add_corner_copy_button(self.plot_widget)
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
         show_grid(self.plot_widget)
+        legend = self.plot_widget.addLegend(offset=(8, 8))
         self.data_curve = self.plot_widget.plot(
             self._x,
             self._y,
@@ -809,9 +812,8 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
             connect="finite",
             name="Baseline",
         )
-        self.plot_widget.addLegend(offset=(8, 8))
 
-        self.residual_plot = pg.PlotWidget()
+        self.residual_plot = pg.PlotWidget(axisItems=look_axes())
         add_corner_copy_button(self.residual_plot)
         apply_plot_theme(self.residual_plot)
         self.residual_plot.setLabel("bottom", self._x_label)
@@ -823,6 +825,10 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
             pen=pg.mkPen("#1976d2", width=1.8),
             connect="finite",
         )
+        self.looks = [
+            GraphLook(self, self.plot_widget.getPlotItem(), legend=legend, legend_usual=lambda: False),
+            GraphLook(self, self.residual_plot.getPlotItem()),
+        ]
         splitter.addWidget(self.plot_widget)
         splitter.addWidget(self.residual_plot)
         splitter.setSizes([460, 210])
@@ -1964,6 +1970,10 @@ class BaselineSubtractionWindow(KeepsItsCurve, QMainWindow):
         # Add node stays pressed when its tab is left: a click on the line of
         # the Manual tab put it back on the data, and its fit was gone.
         if self._current_mode() != "nodes":
+            return
+        # Not on the numbers of an axis (its dialog) or a name of the legend.
+        graph, legend, at = self.plot_widget.plotItem.vb, self.looks[0].legend, event.scenePos()
+        if not graph.sceneBoundingRect().contains(at) or legend.isVisible() and legend.sceneBoundingRect().contains(at):
             return
         point = self.plot_widget.plotItem.vb.mapSceneToView(event.scenePos())
         x_value = from_view(point.x(), self._log[0])

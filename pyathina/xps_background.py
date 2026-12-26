@@ -20,6 +20,8 @@ from PyQt6.QtWidgets import (
 )
 from pyathina.energy_calibration import ev_per_unit, kinetic_by_background
 from pyathina.figure_clipboard import add_corner_copy_button
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.kept_curve import KeepsItsCurve
 from pyathina.plain_text import plain_label
 from pyathina.plot_defaults import show_grid
@@ -405,12 +407,13 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
         outer.addWidget(self._build_controls())
 
         splitter = QSplitter(Qt.Orientation.Vertical)
-        self.plot_widget = pg.PlotWidget()
+        self.plot_widget = pg.PlotWidget(axisItems=look_axes())
         add_corner_copy_button(self.plot_widget)
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setLabel("bottom", self._x_label)
         self.plot_widget.setLabel("left", self._y_label)
         show_grid(self.plot_widget)
+        legend = self.plot_widget.addLegend(offset=(8, 8))
         self.raw_curve = self.plot_widget.plot(
             self._x,
             self._y,
@@ -425,9 +428,8 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
             connect="finite",
             name="Background",
         )
-        self.plot_widget.addLegend(offset=(8, 8))
 
-        self.corrected_plot = pg.PlotWidget()
+        self.corrected_plot = pg.PlotWidget(axisItems=look_axes())
         add_corner_copy_button(self.corrected_plot)
         apply_plot_theme(self.corrected_plot)
         self.corrected_plot.setLabel("bottom", self._x_label)
@@ -439,6 +441,10 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
             pen=pg.mkPen("#1976d2", width=1.8),
             connect="finite",
         )
+        self.looks = [
+            GraphLook(self, self.plot_widget.getPlotItem(), legend=legend, legend_usual=lambda: False),
+            GraphLook(self, self.corrected_plot.getPlotItem()),
+        ]
         splitter.addWidget(self.plot_widget)
         splitter.addWidget(self.corrected_plot)
         splitter.setSizes([460, 210])
@@ -456,8 +462,8 @@ class XPSBackgroundSubtractionWindow(KeepsItsCurve, QMainWindow):
         self.range_region.sigRegionChanged.connect(self._schedule_refresh)
         self.plot_widget.addItem(self.range_region)
         self.plot_widget.autoRange()
-        self.corrected_plot.autoRange()
         self._refresh_background()
+        self.corrected_plot.autoRange()  # (it has its curve only now)
 
     def _build_controls(self) -> QWidget:
         content = QWidget()
