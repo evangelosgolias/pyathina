@@ -122,7 +122,7 @@ class Drive:
         self.takes = 0.0
         self.listed: list[str] = []
         self.error: Exception | None = None
-        self.at_once = self.most_at_once = 0
+        self.at_once = self.most_at_once = self.hanging = 0
         self._answers = threading.Event()
         self._answers.set()
         self._lock = threading.Lock()
@@ -132,7 +132,10 @@ class Drive:
         test.addCleanup(self.answer)
 
     def hang(self) -> None:
-        self._answers.clear()
+        """Every look that begins from now on waits for the answer (``hanging``
+        of them); one that has begun goes on to its end."""
+        with self._lock:
+            self._answers.clear()
 
     def answer(self) -> None:
         self._answers.set()
@@ -144,8 +147,11 @@ class Drive:
             self.listed.append(os.path.relpath(path, self.root))
             self.at_once += 1
             self.most_at_once = max(self.most_at_once, self.at_once)
+            hangs = not self._answers.is_set()
+            self.hanging += hangs
         try:
-            self._answers.wait(20)
+            if hangs:
+                self._answers.wait(20)
             time.sleep(self.takes)
             if self.error is not None:
                 raise self.error
@@ -153,6 +159,7 @@ class Drive:
         finally:
             with self._lock:
                 self.at_once -= 1
+                self.hanging -= hangs
 
 
 class Reader:
@@ -497,7 +504,7 @@ class LookingTests(ScanCase):
         scans.looker.set_seconds(0.15)
         self.until(lambda: self.listings() >= 3)
         self.drive.hang()
-        self.until(lambda: self.drive.at_once == 1)
+        self.until(lambda: self.drive.hanging == 1)
         count = self.listings()
         QTest.qWait(400)  # (longer than the time between two looks)
         self.assertEqual((self.listings(), self.drive.most_at_once), (count, 1))
@@ -555,7 +562,7 @@ class LookingTests(ScanCase):
         self.drive.listed.clear()
         for _ in range(5):
             scans.btn_refresh.click()
-        self.until(lambda: self.drive.at_once == 1)
+        self.until(lambda: self.drive.hanging == 1)
         self.drive.answer()
         self.until(lambda: scans.looker.going is None and self.listings() == 2)
         self.assertEqual(self.drive.most_at_once, 1)
@@ -591,7 +598,7 @@ class LookingTests(ScanCase):
         self.open()
         self.drive.hang()
         self.scans.btn_refresh.click()
-        self.until(lambda: self.drive.at_once == 1)
+        self.until(lambda: self.drive.hanging == 1)
         started = time.monotonic()
         self.assertTrue(self.window.close())
         self.assertLess(time.monotonic() - started, 5.0)
@@ -2578,7 +2585,7 @@ class ThreadTests(ScanCase):
         scans = self.open()
         drive.hang()
         scans.btn_refresh.click()
-        self.until(lambda: drive.at_once == 1)
+        self.until(lambda: drive.hanging == 1)
         threads = scans.threads()
         self.window.scan_window = self.scans = None
         dispose(scans)
