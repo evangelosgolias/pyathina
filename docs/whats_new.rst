@@ -7,6 +7,19 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.70.5 — 26 December 2026
+-------------------------
+
+* **Moment maps** (**Maps** in the XMCD sum rules): every pixel is fitted with the spectra shown in the window, one strength
+  for L₃ and one for L₂. That gives three to four times less noise than before, and corrects light that differs from place to place.
+  Draw the region inside one domain (:ref:`moment-maps`).
+* **The ± of each** adds maps of the standard errors.
+* **Inspect**, beside **Maps**, or **Magnetism > Inspect Moment Maps**: cursor A on a map shows the spectra and the fit of
+  that pixel (:ref:`inspect-moment-maps`).
+* The maps as they were are still there: choose **integrated by itself** in the dialog.
+* **Inspect XMLD Fit** showed the fit of another pixel when the image under the cursor was given a new scale and then cropped
+  while the window was open. It stays on the pixel now.
+
 1.70.4 — 26 December 2026
 -------------------------
 
