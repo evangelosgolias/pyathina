@@ -7,6 +7,40 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.71.0 — 26 December 2026
+-------------------------
+
+New: a graph or an image is made ready for a paper in its own window (:doc:`how_to_axes_legend`). Only the look changes;
+the data keep their names and units.
+
+* **Axes**: double-click the numbers of an axis to set its range, ticks, decimals, text size and a frame
+  (:ref:`axis-dialog`). **Save default** keeps the style for new graphs. Images, stacks and the Slice viewer have it too
+  (:ref:`image-axes`).
+* **Titles and legend**: double-click a title or a name in the legend to type over it. Right-click for the legend, also of
+  one curve, and drag it where you want it.
+* **Subscripts, superscripts and Greek letters**: type ``m_{spin}``, ``10^{-9}`` or ``\mu`` (:ref:`typed-codes`).
+* **Drawing on graphs**: ⌘T writes text and draws arrows and shapes on profiles too (:ref:`drawing-on-graphs`).
+* **Figures** show a graph as its window does, with its drawing. The same dialog opens there for one panel
+  (:ref:`figure-page`).
+
+Also changed
+~~~~~~~~~~~~
+
+* **Double-click a curve** of a profile for **Profile Style**. Beside the curves a double-click shows the whole graph, as
+  before; ⌘A does so everywhere.
+* The graphs of **Peak fitting**, **XMCD sum rules** and the other tools have the dialog and typed titles while their
+  window is open.
+* A new graph has the keyboard at once, so ⌘T works without a click. To change **Width** or **Source layer** with the
+  keys, click in the box first.
+* The graphs of all saved profiles show the numbers themselves: 0.4, not 400 with (x0.001) in the title.
+
+Fixed
+~~~~~
+
+* **XPS background** opens with the curve of its lower graph in view.
+* **Figures** leave room for the exponent of a unit (cm⁻²) in a title at the left or above; it touched the edge of the
+  page. Such a figure is now about half a millimeter smaller.
+
 1.70.5 — 26 December 2026
 -------------------------
 
