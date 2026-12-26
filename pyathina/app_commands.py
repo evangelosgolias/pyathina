@@ -600,6 +600,12 @@ class CommandsMixin:
                 lambda: len(self._sum_rule_sources()) >= 2,
             ),
             UserCommand(
+                "inspect_moment_maps",
+                "Inspect moment maps: the fit of one pixel (XMCD sum rules)",
+                self.inspect_moment_maps,
+                "Plot",
+            ),
+            UserCommand(
                 "stxm_od",
                 "Optical density (STXM)",
                 self.stxm_optical_density,

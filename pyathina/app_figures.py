@@ -81,8 +81,8 @@ _SAME_QUANTITY = frozenset({
 # name of what it started from.
 _SAYS_WHAT_IT_MADE = frozenset({
     "normalise_by_image", "normalise_by_line", "normalise_by_stack", "element_map", "reference_fit", "peak_fit_maps",
-    "xmcd_moment_maps", "xmld_map_fit", "xmld_pixel_fit", "domain_segmentation", "stxm_od", "stxm_map",
-    "magnetization_map",
+    "xmcd_moment_maps", "moment_pixel_fit", "xmld_map_fit", "xmld_pixel_fit", "domain_segmentation", "stxm_od",
+    "stxm_map", "magnetization_map",
 })
 
 

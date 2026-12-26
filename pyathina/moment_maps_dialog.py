@@ -1,8 +1,10 @@
 """The Moment maps dialog of the XMCD sum rules window: maps of m_orb and
 m_spin^eff from every pixel of w1 and w2, with the sum rules of the window
-(its four points, split, holes and corrections). The dialog asks for the
-binning, which pixels to leave out, which maps and the new folder they go
-to; the main window makes them (:mod:`pyathina.moment_maps`)."""
+(its four points, split, holes and corrections). The dialog asks how each
+pixel is worked out (fitted with the window's spectra, or integrated by
+itself), the binning, which pixels to leave out, which maps and the new folder
+they go to; the main window makes them (:mod:`pyathina.moment_fit`,
+:mod:`pyathina.moment_maps`)."""
 
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.moment_fit import ERROR_KEYS
 from pyathina.moment_maps import DEFAULT_MAPS
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
@@ -49,6 +52,16 @@ class MomentMapOptions:
     maps: tuple[str, ...]  # moment_maps keys, in order
     folder: str
     match_once: bool = False  # w2 to w1 with the levels of the whole image
+    fitted: bool = False  # with the window's spectra; else integrated by itself
+    errors: bool = False  # a map of the ± of each, too (of the fit)
+
+    @property
+    def all_maps(self) -> tuple[str, ...]:
+        """The maps with those of their ± (r has none: it is that of the
+        window's spectra)."""
+        if not (self.fitted and self.errors):
+            return self.maps
+        return self.maps + tuple(f"{key}_error" for key in self.maps if key in ERROR_KEYS)
 
 
 class MomentMapsDialog(QDialog):
@@ -60,6 +73,7 @@ class MomentMapsDialog(QDialog):
         *,
         folder: str,
         match: bool = True,
+        edges: tuple[str, str] = ("L₃", "L₂"),
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -68,13 +82,25 @@ class MomentMapsDialog(QDialog):
         rows, columns = (int(value) for value in shape)
         heading = plain_label(f"Moment maps: {names[0]} / {names[1]}")
         set_label_role(heading, "heading")
-        about = QLabel(
-            "Every pixel gets the sum rules of this window: the same four "
-            f"points, {split_text}, holes and corrections."
-        )
-        about.setWordWrap(True)
-        set_label_role(about, "hint")
+        self._about = {
+            True: "Every pixel is fitted with the spectra shown in this window: one strength for "
+            f"{edges[0]} and one for {edges[1]}. Draw their region inside one domain: opposite domains "
+            "cancel.",
+            False: "Every pixel gets the sum rules of this window: the same four "
+            f"points, {split_text}, holes and corrections.",
+        }
+        self.lbl_about = QLabel()
+        self.lbl_about.setWordWrap(True)
+        set_label_role(self.lbl_about, "hint")
 
+        # Always starts with the fit: less noise, and right in uneven light.
+        self.cmb_each_pixel = QComboBox()
+        self.cmb_each_pixel.addItem("fitted with the window's spectra", True)
+        self.cmb_each_pixel.addItem("integrated by itself", False)
+        self.cmb_each_pixel.setToolTip(
+            "Fitted: less noise, and light that differs from place to place is corrected.\n"
+            "Integrated: for pixels whose spectra have another shape than the window's."
+        )
         settings = app_settings()
         self.cmb_binning = QComboBox()
         for binning in BINNINGS:
@@ -142,6 +168,10 @@ class MomentMapsDialog(QDialog):
             box.toggled.connect(self._update_ok)
             grid.addWidget(box, index // 2, index % 2)
             self.map_boxes[key] = box
+        self.box_errors = QCheckBox("the ± of each")
+        self.box_errors.setChecked(settings.value(SETTINGS_PREFIX + "errors", True, type=bool))
+        self.box_errors.setToolTip("Maps of the standard errors, from how far each pixel lies from its fit")
+        grid.addWidget(self.box_errors, (len(MAP_CHOICES) + 1) // 2, 0, 1, 2)
 
         self.edit_folder = QLineEdit(folder)
         self.edit_folder.textChanged.connect(self._update_ok)
@@ -151,7 +181,8 @@ class MomentMapsDialog(QDialog):
         where.setWordWrap(True)
         set_label_role(where, "hint")
 
-        form = QFormLayout()
+        self.form = form = QFormLayout()
+        form.addRow("Each pixel", self.cmb_each_pixel)
         form.addRow("Binning", self.cmb_binning)
         form.addRow("Match w2", self.cmb_match)
         form.addRow("Leave out", leave_out)
@@ -167,20 +198,34 @@ class MomentMapsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(heading)
-        layout.addWidget(about)
+        layout.addWidget(self.lbl_about)
         layout.addLayout(form)
         layout.addWidget(where)
         layout.addWidget(self.buttons)
         # In the dialog now: set before, Qt made Cancel the default, and
         # Return closed the dialog with nothing done.
         self.btn_make.setDefault(True)
+        self.cmb_each_pixel.currentIndexChanged.connect(self._show_way)
+        self._show_way()
         self._update_ok()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().resizeEvent(event)
+        self._keep_rows_whole()
+
+    def _keep_rows_whole(self) -> None:
         """No lower than its rows need: a layout's own smallest height does
         not count the lines a text wraps to, and the tick boxes were cut."""
-        super().resizeEvent(event)
         self.setMinimumHeight(max(self.layout().minimumHeightForWidth(self.width()), 0))
+
+    def _show_way(self) -> None:
+        """The rows and the words for how each pixel is worked out."""
+        fitted = bool(self.cmb_each_pixel.currentData())
+        self.lbl_about.setText(self._about[fitted])
+        self.form.setRowVisible(self.cmb_match, not fitted)
+        self.box_errors.setVisible(fitted)
+        self.layout().activate()
+        self._keep_rows_whole()
 
     def _update_ok(self) -> None:
         self.btn_make.setEnabled(
@@ -198,6 +243,7 @@ class MomentMapsDialog(QDialog):
             SETTINGS_PREFIX + "maps",
             [key for key, box in self.map_boxes.items() if box.isChecked()],
         )
+        settings.setValue(SETTINGS_PREFIX + "errors", self.box_errors.isChecked())
         self.accept()
 
     def options(self) -> MomentMapOptions:
@@ -205,10 +251,13 @@ class MomentMapsDialog(QDialog):
         for key, _label, keys in MAP_CHOICES:
             if self.map_boxes[key].isChecked():
                 maps.extend(keys)
+        fitted = bool(self.cmb_each_pixel.currentData())
         return MomentMapOptions(
             binning=int(self.cmb_binning.currentData() or 1),
             leave_out=self.spin_leave_out.value() / 100.0,
             maps=tuple(maps),
             folder=self.edit_folder.text().strip(),
-            match_once=self.cmb_match.isEnabled() and bool(self.cmb_match.currentData()),
+            match_once=not fitted and self.cmb_match.isEnabled() and bool(self.cmb_match.currentData()),
+            fitted=fitted,
+            errors=fitted and self.box_errors.isChecked(),
         )

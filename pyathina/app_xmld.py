@@ -537,12 +537,13 @@ class XMLDFitMixin:
         return self.display_experiment_item(k2_item.item_id)
 
     @classmethod
-    def _has_xy_of_fit(cls, item: ExperimentItem, fitted: ImageStack) -> bool:
+    def _has_xy_of_fit(cls, item: ExperimentItem, fitted: ImageStack, is_record=None) -> bool:
         """Whether the pixels of ``item``, which comes from a fit, still have
         the x and y they had in the ``fitted`` stack: a part of it does, a
-        copy given another scale (µm for pixels) does not."""
+        copy given another scale (µm for pixels) does not. ``is_record``: what
+        tells the record of the fit (by default of an XMLD fit)."""
         history = cls._xmld_fit_history(item)
-        fits = [index for index, step in enumerate(history) if cls._is_xmld_fit_record(step)]
+        fits = [index for index, step in enumerate(history) if (is_record or cls._is_xmld_fit_record)(step)]
         since = history[fits[-1] + 1 :] if fits else []
         if any(isinstance(step, dict) and step.get("operation") == "set_dataset_scaling" for step in since):
             return False
@@ -593,13 +594,14 @@ class XMLDFitMixin:
         window.map_item_ids = [item.item_id for item in map_items]
         # The image under the cursor: its x and y are the fitted stack's.
         first_shown = checked = display.stack
+        places = [np.arange(size) for size in first_shown.shape2d]  # of the image's rows and columns
 
         def follow() -> None:
-            nonlocal checked
+            nonlocal checked, places
             values = cursor.values()
             if "x" not in values:
                 return
-            x, y, shown = values["x"], values["y"], display.stack
+            shown = display.stack
             if shown is not checked:
                 then, now = image_frame(first_shown), image_frame(shown)
                 if then is not None and now is not None and not then.agrees(now):
@@ -607,11 +609,15 @@ class XMLDFitMixin:
                     self.statusBar().showMessage("Interactive fit closed: its image was turned.")
                     defer_call(window, window.close)
                     return
-                checked = shown
-            if shown is not first_shown and shown.shape2d == first_shown.shape2d:
-                # The same pixels, perhaps given another scale since.
-                x = first_shown.x_coords[values["column"]]
-                y = first_shown.y_coords[values["row"]]
+                # Given another scale or cut meanwhile: which pixels these are.
+                now_at = self._places_in_first(first_shown, checked, shown, places)
+                if now_at is None:
+                    self.statusBar().showMessage("Interactive fit closed: its image was changed.")
+                    defer_call(window, window.close)
+                    return
+                checked, places = shown, now_at
+            x = first_shown.x_coords[places[1][int(values["column"])]]
+            y = first_shown.y_coords[places[0][int(values["row"])]]
             fitted = self.experiment.get(window.source_item_id)
             if fitted is not None and fitted.name != window.source_name:
                 window.set_source_name(fitted.name)
@@ -646,16 +652,21 @@ class XMLDFitMixin:
         )
 
     def _xmld_fit_window_closed(self, window) -> None:
-        """The Interactive fit window closed: it stops following the
-        cursor, and the cursor goes."""
+        """The Interactive fit window closed."""
+        self._stop_following_cursor(window, self.xmld_fit_windows)
+
+    @staticmethod
+    def _stop_following_cursor(window, windows: list) -> None:
+        """A window with the fit of the pixel under cursor A closed: it stops
+        following the cursor, and the cursor goes."""
         for signal, connection in getattr(window, "connections", []):
             try:
                 signal.disconnect(connection)
             except (TypeError, RuntimeError):  # gone with its window
                 pass
         window.connections = []
-        if window in self.xmld_fit_windows:
-            self.xmld_fit_windows.remove(window)
+        if window in windows:
+            windows.remove(window)
         cursor = getattr(window.display, "_info_cursor", None)
         try:
             if cursor is not None and cursor.is_shown():

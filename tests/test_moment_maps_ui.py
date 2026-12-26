@@ -78,8 +78,9 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(dialog.cmb_binning.currentText(), "2 × 2 (256 × 256)")
         self.assertEqual(
             dialog.options(),
-            MomentMapOptions(2, 0.2, ("orbital", "spin", "ratio"), "Fe_plus moment maps"),
+            MomentMapOptions(2, 0.2, ("orbital", "spin", "ratio"), "Fe_plus moment maps", fitted=True, errors=True),
         )
+        dialog.box_errors.setChecked(False)
         dialog.map_boxes["pqr"].setChecked(True)
         dialog.map_boxes["ratio"].setChecked(False)
         self.assertEqual(dialog.options().maps, ("orbital", "spin", "p", "q", "r"))
@@ -98,7 +99,7 @@ class DialogTests(unittest.TestCase):
         # The next dialog starts from these choices (not the folder).
         again = MomentMapsDialog(("a", "b"), (512, 512), "split", folder="a moment maps")
         self.addCleanup(dispose, again)
-        self.assertEqual(again.options(), MomentMapOptions(4, 0.35, ("jump",), "a moment maps"))
+        self.assertEqual(again.options(), MomentMapOptions(4, 0.35, ("jump",), "a moment maps", fitted=True))
 
     def test_binnings_that_leave_too_few_pixels_are_not_offered(self) -> None:
         dialog = MomentMapsDialog(("a", "b"), (12, 16), "split", folder="f")

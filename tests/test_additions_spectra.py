@@ -554,12 +554,15 @@ class MomentMapsDialogTests(unittest.TestCase):
 
     def test_it_always_starts_in_each_pixel(self) -> None:
         dialog = self.dialog()
+        dialog.cmb_each_pixel.setCurrentIndex(1)  # integrated by itself
         self.assertFalse(dialog.options().match_once)
         dialog.cmb_match.setCurrentIndex(1)
         self.assertTrue(dialog.options().match_once)
         dialog._accept()
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
-        self.assertFalse(self.dialog().options().match_once)  # the next two stacks are others
+        dialog = self.dialog()  # the next two stacks are others
+        dialog.cmb_each_pixel.setCurrentIndex(1)
+        self.assertFalse(dialog.options().match_once)
 
     def test_not_matched_in_the_window(self) -> None:
         dialog = self.dialog(match=False)
@@ -570,11 +573,13 @@ class MomentMapsDialogTests(unittest.TestCase):
     def test_the_smallest_size_holds_every_row(self) -> None:
         dialog = self.dialog()
         dialog.show()
-        self.app.processEvents()
-        dialog.resize(dialog.minimumSizeHint())
-        self.app.processEvents()
-        for box in dialog.map_boxes.values():
-            self.assertGreaterEqual(box.height(), box.minimumSizeHint().height())
+        for way in (0, 1):
+            dialog.cmb_each_pixel.setCurrentIndex(way)
+            self.app.processEvents()
+            dialog.resize(dialog.minimumSizeHint())
+            self.app.processEvents()
+            for box in dialog.map_boxes.values():
+                self.assertGreaterEqual(box.height(), box.minimumSizeHint().height())
 
 
 class MomentMapsAppTests(MainWindowTestCase):

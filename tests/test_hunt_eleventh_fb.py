@@ -16,7 +16,7 @@ use_isolated_settings()
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF
-from PyQt6.QtWidgets import QDialog
+from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina import moment_maps as mm
 from pyathina import sum_rules as sr
@@ -119,17 +119,20 @@ class SumRuleChainTests(MainWindowTestCase):
             window.refresh()
         return window
 
-    def moment_maps(self, binning: int = 1) -> dict:
+    def moment_maps(self, binning: int = 1, *, fitted: bool = False) -> dict:
         """The maps of the sum rules window, by name."""
         before = {item.item_id for item in self.window.experiment.items()}
 
         def accept(dialog):
             dialog.cmb_binning.setCurrentIndex(dialog.cmb_binning.findData(binning))
+            dialog.cmb_each_pixel.setCurrentIndex(dialog.cmb_each_pixel.findData(fitted))
             return QDialog.DialogCode.Accepted
 
-        with unittest.mock.patch.object(MomentMapsDialog, "exec", accept):
+        with unittest.mock.patch.object(MomentMapsDialog, "exec", accept), unittest.mock.patch.object(
+            QMessageBox, "information"  # what to know about the maps
+        ) as said:
             self.window.make_moment_maps()
-        self.assertTrue(self._wait_until(lambda: not self.window._background_calls))
+            self.assertTrue(self._wait_until(lambda: not self.window._background_calls))
         return {
             item.name: item for item in self.window.experiment.items() if item.item_id not in before
         }
@@ -142,8 +145,9 @@ class SumRuleChainTests(MainWindowTestCase):
         window = self.sum_rules_of(w1, w2)
         self.assertIsNotNone(window.result, window.lbl_summary.text())
         self.assertAlmostEqual(window.result.moments["spin"], SPIN * COSINES.mean(), delta=0.01)
-        maps = self.moment_maps()
-        np.testing.assert_allclose(maps["m_spin_eff"].stack.data[0], SPIN * COSINES, atol=0.01 * SPIN)
+        for fitted in (False, True):
+            maps = self.moment_maps(fitted=fitted)
+            np.testing.assert_allclose(maps["m_spin_eff"].stack.data[0], SPIN * COSINES, atol=0.01 * SPIN)
 
     def save_area(self, item, col0: int, row0: int, col1: int, row1: int):
         """The Z profile of the pixels from (col0, row0) to (col1, row1),

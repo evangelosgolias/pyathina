@@ -191,6 +191,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "btn_split_stack_xmcd": ("XMCD of two halves", "dichroism of two halves"),
     "btn_random_sample_xmcd": ("XMCD of random halves", "dichroism of random halves", "noise estimate"),
     "sum_rules": ("spin moment", "orbital moment", "magnetic moment", "magnetization in µB"),
+    "inspect_moment_maps": ("fit of one pixel", "pixel spectra", "spin moment", "orbital moment"),
     "domain_segmentation": ("magnetic domains", "domain area", "count domains"),
     "domain_polar": ("magnetic domains", "azimuthal plot"),
     "angle_histogram": ("rose plot", "domain directions", "distribution of angles", "magnetic domains"),

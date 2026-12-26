@@ -1,8 +1,10 @@
 """The Data Browser's side of the XMCD sum rules: the datasets offered as
 w1 and w2, their spectra (a stack's mean over the area drawn in its image
 window or over the whole image, or a saved z-profile as it is), following
-them as they change, saving the curves, the moment maps (the sum rules in
-every pixel, made in the background and saved in a new folder) and the
+them as they change, saving the curves, the moment maps (every pixel fitted
+with the window's spectra or put through the sum rules by itself, made in the
+background and saved in a new folder; the fit of one pixel is shown by
+:mod:`pyathina.app_moment_fit`) and the
 sets of areas (the saved Z profiles of an image of the size of w1 and w2:
 each area averaged in both stacks).
 MainWindow takes these methods from :class:`SumRulesMixin`; the window
@@ -11,7 +13,7 @@ itself is :mod:`pyathina.sum_rules_window`."""
 from __future__ import annotations
 
 import logging
-
+import uuid
 import warnings
 from copy import deepcopy
 
@@ -21,6 +23,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina import complex_data
+from pyathina import moment_fit as mf
 from pyathina import moment_maps as mm
 from pyathina import sum_rules as sr
 from pyathina import xas_edges as xe
@@ -151,6 +154,19 @@ def on_other_axes(profile: ExperimentItem, image: ImageStack, restored: ImageSta
     return any(_left_behind(profile, stack, *grids, by_record=by_record) for stack in (image, restored))
 
 
+def paired_stacks(first: ImageStack, second: ImageStack) -> tuple:
+    """(x1, data1, data2, x2) for the moments in every pixel of two stacks:
+    the energies of the second in the unit of the first (None: the same ones),
+    its pixels by position (w2 stored with an axis the other way was paired
+    with its mirrored pixels)."""
+    x1 = np.asarray(first.z_coords, dtype=np.float64)
+    x2 = np.asarray(second.z_coords, dtype=np.float64) * (
+        unit_scale(second.axis_units("z"), first.axis_units("z")) or 1.0
+    )
+    same = x1.shape == x2.shape and np.allclose(x1, x2, rtol=0.0, atol=1e-9)
+    return x1, first.data, second.along(first).data, None if same else x2
+
+
 class SumRulesMixin:
     """The sum-rules methods of MainWindow (``self`` is the main window)."""
 
@@ -243,6 +259,7 @@ class SumRulesMixin:
             window.sources_changed.connect(self._update_sum_rules_spectra)
             window.save_requested.connect(self._save_sum_rule_curves)
             window.maps_requested.connect(self.make_moment_maps)
+            window.inspect_requested.connect(self.inspect_moment_maps_of_window)
             window.closed.connect(lambda _window: self._sum_rules_timer.stop())
             # Another set or area of a set: its spectra (later, so that a
             # refresh of the sets does not run into a refresh of spectra).
@@ -557,8 +574,9 @@ class SumRulesMixin:
     # ---------------------------------------------------------------- maps
     def make_moment_maps(self) -> None:
         """Maps of the moments in every pixel of w1 and w2 with the sum
-        rules of the window: ask how (the dialog), then make them in the
-        background and save them in a new folder."""
+        rules of the window: ask how (the dialog), then fit every pixel with
+        the window's spectra, or integrate it by itself, in the background and
+        save the maps in a new folder."""
         window = self.sum_rules_window
         if window is None or not window.can_make_maps():
             return
@@ -589,6 +607,7 @@ class SumRulesMixin:
             split_text,
             folder=f"{first.name} moment maps",
             match=window.settings.match,
+            edges=names,
             parent=window,
         )
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
@@ -596,12 +615,17 @@ class SumRulesMixin:
         dialog.deleteLater()
         if not accepted:
             return
+        if self._sum_rules_timer.isActive():  # the area or a stack changed just now
+            self._update_sum_rules_spectra()
         window._finish_refresh()
         if window.result is None:
             # A number typed last, without Return: its box gave it when the dialog opened.
             QMessageBox.warning(window, title, f"No maps were made:\n{window.error}")
             return
-        self._run_moment_maps(first, second, deepcopy(window.settings), float(window.result.split), options)
+        self._run_moment_maps(
+            first, second, deepcopy(window.settings), float(window.result.split), options,
+            spectra=window.spectra(), region=window.region_record(),
+        )
 
     def _run_moment_maps(
         self,
@@ -610,21 +634,27 @@ class SumRulesMixin:
         settings: sr.SumRuleSettings,
         split: float,
         options: MomentMapOptions,
+        *,
+        spectra: tuple | None = None,
+        region: dict | None = None,
     ) -> None:
+        """``spectra``: the (x, w1, w2) all pixels are fitted with, and the
+        ``region`` they come from, for ``options.fitted``."""
         self._moment_map_runs += 1
         task_id = f"moment_maps_{self._moment_map_runs}"
         label = f"Moment maps of {first.name} / {second.name}"
         experiment = self.experiment
-        x1 = np.asarray(first.stack.z_coords, dtype=np.float64)
-        x2 = np.asarray(second.stack.z_coords, dtype=np.float64) * (
-            unit_scale(second.stack.axis_units("z"), first.stack.axis_units("z")) or 1.0
-        )
-        same = x1.shape == x2.shape and np.allclose(x1, x2, rtol=0.0, atol=1e-9)
-        # Pixel by position (w2 stored with an axis the other way was paired
-        # with its mirrored pixels).
-        data1, data2 = first.stack.data, second.stack.along(first.stack).data
+        x1, data1, data2, x2 = paired_stacks(first.stack, second.stack)
+        reference = mf.Reference(*spectra, settings, split) if options.fitted else None
         # The stack the maps are made of: cropped meanwhile, the save failed.
         first_then, chunks_then = first.stack, ([int(first.current_chunk)] if first.is_4d else None)
+        # What Inspect needs to fit a pixel again: the run, the region of the
+        # spectra, and whether w1 and w2 are still what they are now.
+        second_then, fit = second.stack, {}
+        if options.fitted:
+            fit = {"fit_id": uuid.uuid4().hex, "region": deepcopy(region)}
+            if second.is_4d:
+                fit["w2_chunks"] = [int(second.current_chunk)]
         folder_then = self.experiment.current_folder_id
         self.task_center.update_task(task_id, label, 0, 1)
         self.statusBar().showMessage(f"{label}…")
@@ -634,17 +664,21 @@ class SumRulesMixin:
         )
 
         def work() -> mm.MomentMaps:
-            return mm.pixel_moments(
-                x1, data1, data2, settings,
-                split=split,
-                x2=None if same else x2,
-                binning=options.binning,
-                leave_out=options.leave_out,
-                match_once=options.match_once,
-                progress=lambda done, total: progress.changed.emit(int(done), int(total)),
+            shared = {
+                "x2": x2,
+                "binning": options.binning,
+                "leave_out": options.leave_out,
+                "progress": lambda done, total: progress.changed.emit(int(done), int(total)),
                 # Another experiment opened: stop, nothing will be saved.
-                cancelled=lambda: self.experiment is not experiment,
-            )
+                "cancelled": lambda: self.experiment is not experiment,
+            }
+            if reference is None:
+                return mm.pixel_moments(
+                    x1, data1, data2, settings, split=split, match_once=options.match_once, **shared
+                )
+            maps = mf.fit_moments(x1, data1, data2, reference, **shared)
+            fit["fingerprints"] = [self._xmld_source_fingerprint(stack) for stack in (first_then, second_then)]
+            return maps
 
         @keys_wait()
         def done(maps, error) -> None:
@@ -673,7 +707,7 @@ class SumRulesMixin:
             try:
                 folder = self._save_moment_maps(
                     maps, first, second, settings, options, stack=first_then, chunks=chunks_then,
-                    parent_id=self._folder_of_start(folder_then),
+                    parent_id=self._folder_of_start(folder_then), fit=fit,
                 )
             except Exception as exc:  # the task must not stay "running"
                 logging.getLogger(__name__).exception("Saving moment maps failed")
@@ -697,11 +731,20 @@ class SumRulesMixin:
                     f"; the light of w1 and w2 differs over the image: that alone changes m_orb by about "
                     f"± {maps.uneven_light:.2g}, so match w2 in each pixel"
                 )
+            count = len(options.maps)
+            where = self.experiment.folder_path(folder.folder_id)
             self.statusBar().showMessage(
-                f"Saved {len(options.maps)} moment maps in "
-                f"{self.experiment.folder_path(folder.folder_id)} "
-                f"({kept} of {maps.kept.size} pixels kept{against}){empty}"
+                f"Saved {count} moment map{'s' if count > 1 else ''}"
+                f"{' and the ± of each' if len(options.all_maps) > count else ''} in "
+                f"{where} ({kept} of {maps.kept.size} pixels kept{against}){empty}"
+                + (". Inspect shows the fit of each pixel." if options.fitted else "")
             )
+            # Not in the status bar: it cut them, and is behind the sum rules window.
+            if options.fitted and (said := maps.remarks()):
+                QMessageBox.information(
+                    self, "Moment maps",
+                    "\n\n".join([f"Saved in {where}. The reference: the spectra of the sum rules window.", *said]),
+                )
 
         job = BackgroundCall(work, on_done=done, parent=self)
         self._background_calls.append(job)
@@ -718,11 +761,13 @@ class SumRulesMixin:
         stack: ImageStack | None = None,
         chunks: list[int] | None = None,
         parent_id: str | None = None,
+        fit: dict | None = None,
     ):
         """The maps as images in a new folder (in the current one, or in
         ``parent_id``), on the x
         and y of ``stack`` (the one of w1 they were made of; w1's by
-        default), each with how it was made."""
+        default), each with how it was made. ``fit``: of fitted maps, what
+        Inspect needs (:meth:`_run_moment_maps`)."""
         stack = first.stack if stack is None else stack
         parent_id = parent_id or self.experiment.current_folder_id
         taken = {
@@ -743,25 +788,35 @@ class SumRulesMixin:
             return xr.DataArray(values, dims=(axis,), attrs=dict(coords[axis].attrs))
 
         y, x = binned("y", rows), binned("x", columns)
-        record = mm.maps_record(
-            maps,
-            settings,
-            {
-                "w1": first.name,
-                "w2": second.name,
-                "w1_data_browser_path": self.experiment.item_path(first.item_id),
-                "w2_data_browser_path": self.experiment.item_path(second.item_id),
-            },
+        w1_source, w2_source = (
+            source_metadata(item, data_browser_path=self.experiment.item_path(item.item_id))
+            for item in (first, second)
         )
-        w2_source = source_metadata(
-            second, data_browser_path=self.experiment.item_path(second.item_id)
-        )
+        sources = {
+            "w1": first.name,
+            "w2": second.name,
+            "w1_data_browser_path": w1_source["data_browser_path"],
+            "w2_data_browser_path": w2_source["data_browser_path"],
+        }
+        if options.fitted:
+            record = mf.maps_record(maps, sources)
+            record["fit_id"] = fit["fit_id"]
+            if fit.get("region"):
+                record["reference"]["region"] = fit["region"]
+            if "w2_chunks" in fit:
+                record["w2_chunks"] = fit["w2_chunks"]
+            record["reference"] = record.pop("reference")  # last in History, as it is long
+            for source, fingerprint in zip((w1_source, w2_source), fit["fingerprints"]):
+                source["snapshot_fingerprint"] = fingerprint
+        else:
+            record = mm.maps_record(maps, settings, sources)
         # p, q and r are integrals over the energy: in the stacks' unit
         # (labelled eV while they held keV).
         energy_unit = stack.axis_units("z") or "eV"
         map_units = {key: energy_unit for key in ("p", "q", "r")}
-        for key in options.maps:
-            quantity = mm.MAP_NAMES[key]
+        names, labels = {**mm.MAP_NAMES, **mf.ERROR_NAMES}, {**mm.MAP_LABELS, **mf.ERROR_LABELS}
+        for key in options.all_maps:
+            quantity, value = names[key], key.removesuffix("_error")
             data_array = xr.DataArray(
                 np.asarray(maps.get(key), dtype=np.float64)[np.newaxis],
                 dims=("z", "y", "x"),
@@ -772,7 +827,7 @@ class SumRulesMixin:
                     "y": y,
                     "x": x,
                 },
-                attrs={"quantity": mm.MAP_LABELS[key], "units": map_units.get(key, MAP_UNITS[key])},
+                attrs={"quantity": labels[key], "units": map_units.get(value, MAP_UNITS[value])},
                 name=quantity,
             )
             map_stack = ImageStack.from_xarray(
@@ -782,7 +837,8 @@ class SumRulesMixin:
                 map_stack,
                 first,
                 "xmcd_moment_maps",
-                function_name="pixel_moments",
+                function_name="fit_moments" if options.fitted else "pixel_moments",
+                source_record=w1_source,
                 map=key,
                 w2_source=w2_source,
                 **({"chunks": chunks} if chunks is not None else {}),

@@ -43,6 +43,7 @@ TOOL_WINDOWS: dict[str, str] = {
     "python_console_window": CLOSES,
     "macro_results_windows": CLOSES,
     "xmld_fit_windows": CLOSES,
+    "moment_fit_windows": CLOSES,
     "magnetization_windows": CLOSES,
     "z_profile_window": CLOSES,
     "t_profile_window": CLOSES,

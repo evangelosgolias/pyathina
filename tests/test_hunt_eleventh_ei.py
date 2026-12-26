@@ -456,6 +456,24 @@ class InspectFitTests(FourDomains):
         self.assertEqual(self.window.xmld_fit_windows, [fit_window])
         self.check_pixels(fit_window, 0.1)
 
+    def test_a_scale_and_then_a_cut_while_it_is_open(self) -> None:
+        # The cut map's µm were looked up in the stack's pixels.
+        angle = self.fitted_map()
+        self.show(angle.item_id)
+        fit_window = self.inspect(angle.item_id)
+        self.set_scale(angle.item_id)
+        self.window._crop_to_equal_lateral_dimensions([angle], [(24, 16), (20, 12)], "both", False)
+        self.app.processEvents()
+        self.assertEqual(angle.stack.shape2d, (12, 20))
+        cursor = fit_window.display._info_cursor
+        for column, row, value in ((4, 2, 20.0), (13, 9, -75.0)):
+            cursor.move_to(angle.stack.x_coords[column], angle.stack.y_coords[row])
+            self.app.processEvents()
+            self.assertAlmostEqual(cursor.values()["value"], value, places=6)
+            fit = fit_window.pixel_fit()
+            self.assertEqual((fit["column"], fit["row"]), (column + 2, row + 2))
+            self.assertAlmostEqual(np.degrees(fit["coefficients"]["K2"]), value, places=6)
+
     def test_a_copy_of_the_map_on_another_scale_in_front(self) -> None:
         angle = self.fitted_map()
         before = self.names()

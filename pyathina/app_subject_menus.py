@@ -246,6 +246,7 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         Button(_P + "btn_random_sample_xmcd", "Random Sample XMC(L)D"),
         None,
         Cmd("sum_rules", "XMCD Sum Rules…"),
+        Cmd("inspect_moment_maps", "Inspect Moment Maps"),
         None,
         Cmd("domain_segmentation", "Segment Domains…"),
         Cmd("domain_polar", "Domain Polar Plot…"),

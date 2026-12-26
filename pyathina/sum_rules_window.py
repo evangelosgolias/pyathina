@@ -175,6 +175,8 @@ class SumRulesWindow(QMainWindow):
     save_requested = pyqtSignal(object)
     # Maps of the moments in every pixel of w1 and w2 (two stacks).
     maps_requested = pyqtSignal()
+    # The fit of one pixel of such maps.
+    inspect_requested = pyqtSignal()
     closed = pyqtSignal(object)
 
     def __init__(self, parent=None) -> None:
@@ -254,6 +256,10 @@ class SumRulesWindow(QMainWindow):
             tooltip="Maps of m_orb and m_spin^eff: the sum rules of this window in "
             "every pixel of w1 and w2 (two energy stacks)",
         )
+        self.btn_inspect = ToolButton(
+            "Inspect", "pointer",
+            tooltip="The fit of one pixel of the moment maps of w1 and w2: the pixel under cursor A",
+        )
         self.btn_copy = ToolButton("Copy table", "copy", tooltip="Copy the results as text, tab separated")
         self.btn_export = ToolButton(
             "Export", "export", tooltip="Save the spectra, the steps, the integrals and the results as CSV"
@@ -265,13 +271,14 @@ class SumRulesWindow(QMainWindow):
         )
         bar = Toolbar()
         bar.add_group(self.btn_find_points, self.btn_undo, self.btn_redo)
-        bar.add_group(self.btn_formulas, self.btn_maps)
+        bar.add_group(self.btn_formulas, self.btn_maps, self.btn_inspect)
         bar.add_end(self.btn_copy, self.btn_export, self.btn_save)
         self.btn_find_points.clicked.connect(self.find_points)
         self.btn_undo.clicked.connect(self.undo)
         self.btn_redo.clicked.connect(self.redo)
         self.btn_formulas.clicked.connect(self.show_formulas)
         self.btn_maps.clicked.connect(self.maps_requested)
+        self.btn_inspect.clicked.connect(self.inspect_requested)
         self.btn_copy.clicked.connect(self.copy_results)
         self.btn_export.clicked.connect(self._export_clicked)
         self.btn_save.clicked.connect(self.save)
@@ -1016,6 +1023,15 @@ class SumRulesWindow(QMainWindow):
                 for variable in ("w1", "w2")
             )
         )
+
+    def spectra(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The energies, w1 and w2 as shown (before the match)."""
+        return self._x.copy(), self._w1.copy(), self._w2.copy()
+
+    def region_record(self) -> dict | None:
+        """The region the spectra are the mean of, for a record."""
+        region = self._sources.get("region")
+        return dict(region) if isinstance(region, dict) else None
 
     def _update_maps_button(self) -> None:
         self.btn_maps.setEnabled(self.can_make_maps())

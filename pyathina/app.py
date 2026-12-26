@@ -74,6 +74,7 @@ Magnetism and STXM:
 - app_magnetization: the magnetization map of a stack of XMCD images
 - app_arrow_map: the arrow map
 - app_sum_rules: the XMCD sum rules
+- app_moment_fit: the fit of one pixel of moment maps
 - app_stxm, app_stxm_fit: optical density, element map, reference fit
 
 Windows, menus and commands:
@@ -133,6 +134,7 @@ from pyathina.app_sets import SetsMixin
 from pyathina.app_slice_viewer import SliceViewerMixin
 from pyathina.app_stitch import StitchMixin
 from pyathina.app_stxm_fit import STXMFitMixin
+from pyathina.app_moment_fit import MomentFitMixin
 from pyathina.app_sum_rules import SumRulesMixin
 from pyathina.app_updates import UpdatesMixin
 from pyathina.app_window_menus import MENU_CONTEXT_EVENTS, WindowMenusMixin
@@ -249,6 +251,7 @@ class MainWindow(
     UpdatesMixin,
     SetsMixin,
     SumRulesMixin,
+    MomentFitMixin,
     DrawingMixin,
     WindowMenusMixin,
     BrowserWindowMixin,
@@ -491,6 +494,7 @@ class MainWindow(
         self.xps_background_windows: list[XPSBackgroundSubtractionWindow] = []
         self._init_peak_fit()
         self._init_sum_rules()
+        self._init_moment_fit()
         self._init_stitch()
         self.particle_analysis_windows: list[ParticleAnalysisWindow] = []
         self.domain_polar_windows: list[DomainPolarPlotWindow] = []

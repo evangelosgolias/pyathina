@@ -190,22 +190,48 @@ Results
 Moment maps
 -----------
 
-**Maps** (in the toolbar, for two energy stacks) works the sum rules out in
-every pixel of w1 and w2: maps of m\ :sub:`orb`, m\ :sub:`spin`\ :sup:`eff`
-and their ratio, and on request the edge step and p, q and r. Every pixel
-gets the settings of the window: the four points, the same L₃ | L₂ split
-(the one of the area's spectra), n\ :sub:`h`, P\ :sub:`c`, θ and the spin
-correction, and the line through the pre-edge when it is ticked (each pixel
-its own, through the same region). So
-set the window up on the spectra of the whole image or of an area first,
-then make the maps.
+**Maps** (in the toolbar, for two energy stacks) makes maps of
+m\ :sub:`orb`, m\ :sub:`spin`\ :sup:`eff` and their ratio from every pixel of
+w1 and w2, with the settings of the window: the four points, the L₃ | L₂
+split, n\ :sub:`h`, P\ :sub:`c`, θ, the spin correction and the line through
+the pre-edge. **Each pixel** says how:
+
+*fitted with the window's spectra* (as W. Kuch et al., Surface Science 480, 153 (2001))
+   The spectra shown in the window are the reference, and every pixel is
+   compared with them:
+
+   1. The light of w1 and w2 differs from place to place. In each pixel w2 is
+      multiplied by a straight line in energy, found outside the peaks.
+   2. The pixel is set to 0 before the edge and to 1 above it.
+   3. The difference w1 − w2 of the reference is cut at the split. Its two
+      parts are fitted to the difference of the pixel, which gives one strength
+      for L₃ and one for L₂.
+   4. The strengths and the integrals of the reference give p and q of the
+      pixel; r is that of the reference.
+
+   The moments of a pixel are its own: they need not be in the ratio of
+   those of the reference. In raw images they have three to four times less
+   noise than the integrals.
+*integrated by itself*
+   Every pixel goes through the sum rules alone, as the spectra of the window
+   do. Take this where the shape of the spectra changes over the image (another
+   oxidation state, a shifted line).
+
+.. important::
+
+   For the fit, draw the region of the window **inside one domain**. Opposite
+   domains cancel in the reference; without a clear dichroism athina makes no
+   maps and says so. Take the images as measured: with a background taken off,
+   the light cannot be corrected. A straight line corrects light that changes
+   by a few per cent over the energies; where it changes more, athina says by
+   how much the moments are uncertain.
 
 In the dialog:
 
 ``Binning``
-   The mean of b × b pixels before the sum rules: less noise, fewer
+   The mean of b × b pixels first: less noise, fewer
    pixels (the size the maps will have is shown).
-``Match w2``
+``Match w2`` (only for the integrals)
    When **Match w2 to w1** is ticked in the window. *In each pixel* is right
    also where the light of the two helicities differs over the image, but it
    adds the noise of the few pre- and post-edge points: take a larger binning,
@@ -213,23 +239,48 @@ In the dialog:
    one scale and one offset from the mean of all pixels: up to four times less
    noise, for light that is even. A difference of 0.5 % from left to right
    already makes false domains; the message at the end says so when it is
-   clear. With **Subtract a line through the pre-edge** ticked in the window
-   the maps stand such a difference much better. The dialog always starts with
-   *in each pixel*.
+   clear.
 ``Leave out``
    Pixels whose edge step is below this share of the median edge step (no
    sample, a shadow, a dead corner) come out empty (NaN) instead of as
    huge noise. So does a pixel that has the same count at every energy
    in w1 or w2.
-``Maps`` and ``Save in``
+``Maps``, ``the ± of each`` and ``Save in``
    Which maps, and the name of the new folder (in the current data folder)
-   they go to. Each map keeps how it was made: w1 and w2, the settings,
-   the split, the binning, how w2 was matched and how many pixels were kept.
+   they go to. For the fit, **the ± of each** adds a map of the standard error
+   of each (``m_spin_eff_error``…), from how far the pixel lies from its fit.
+   The noise of the reference moves all pixels together and is not in it. Each
+   map keeps how it was made, the fitted ones with the reference.
 
 The maps are made in the background (**Window > Background Tasks** shows
-the progress); a 512 × 512 pair of 450 energies takes about a second. The
-message at the end says in how many pixels r is negative: their moments mean
-nothing (see step 3 above).
+the progress). When something must be known about fitted maps, a message says
+it at the end, and the history of each map keeps it: a region over opposite
+domains, a noisy reference, light that a straight line corrects only roughly,
+light that moves the moments of the region itself (the maps then differ from
+the window), or pixels whose spectra have another shape. For maps integrated
+by themselves the status bar says in how many pixels r is negative (see step 3
+above).
+
+.. _inspect-moment-maps:
+
+The fit of one pixel
+~~~~~~~~~~~~~~~~~~~~
+
+**Inspect** in the toolbar, or **Magnetism > Inspect Moment Maps**, shows how
+well the fit describes one pixel. Cursor A appears on a map (from the menu also
+on w1 or w2, when that image is in front), and the window ``Fit of one pixel``
+shows the pixel under it: its two spectra, corrected and normalised, and their
+difference with the fitted curve. Drag the cursor, or move it with ⌥ and the
+arrow keys.
+
+The lines above the graphs give the moments with their ± and the two
+strengths: 1 is the dichroism of the reference, a negative number the opposite
+domain. **Save** adds the difference and the curve to the current data folder
+(``<w1>_p<p>_q<q>_data`` and ``_fit``), **Copy** copies the graphs. Closing the
+window removes the cursor, and the other way round.
+
+It works in a saved experiment, too, as long as w1 and w2 are in it and were
+not changed (nor given another scale) since the maps were made.
 
 .. _sum-rules-sets:
 
