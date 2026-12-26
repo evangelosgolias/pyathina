@@ -57,6 +57,8 @@ I want to…
      - :doc:`basics/saving`
    * - Free space: delete large datasets
      - :ref:`cleanup-experiment`
+   * - Set the axes, titles and legend of a graph or an image; draw on it
+     - :doc:`how_to_axes_legend`
    * - Make a figure with panels (a), (b), (c) for a paper
      - :doc:`figure_page`
    * - Do the same steps on many files
@@ -105,6 +107,7 @@ I want to…
    :hidden:
 
    user_guide
+   how_to_axes_legend
    figure_page
    scan_list
    macros

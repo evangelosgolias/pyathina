@@ -153,6 +153,8 @@ Good to know
 * **Copy** (**⌘C**) copies the three views as a picture, with the graphs of
   the column while it shows; **File > Export > Graphics…** (**⇧⌘E**) writes
   that picture to a file.
+* Double-click the numbers of an axis for its title, range and ticks
+  (:ref:`image-axes`). This lasts while the viewer is open.
 * Right-click a view for its own commands: save its slice, copy it alone,
   its profiles, draw, show everything.
 * A title in the column that is cut short shows whole when the mouse rests

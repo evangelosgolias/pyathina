@@ -37,10 +37,13 @@ Make a figure
    own. The letters and all sizes follow. A blue line shows the place; where a panel
    has no room it cannot be dropped.
 5. **Double-click a word** to type over it: a name of a curve, the title of an axis or of
-   a color bar. Numbers come from the data and cannot be changed. When the data get
-   another unit or become something else, your title stays, and the last line says what
-   it was typed for.
-6. **Export…** (⇧⌘E), then **Save**.
+   a color bar. ``_{...}``, ``^{...}`` and ``\mu`` make subscripts, superscripts and Greek
+   letters (:ref:`typed-codes`). When the data get another unit or become something else,
+   your title stays, and the last line says what it was typed for.
+6. **Double-click the numbers of an axis** for its range, ticks, decimals and frame, in the
+   same dialog as in the window (:ref:`axis-dialog`). What you type here is for this panel
+   only. When the axis comes to show something else, it is automatic again.
+7. **Export…** (⇧⌘E), then **Save**.
 
 .. list-table::
    :header-rows: 1
@@ -69,7 +72,8 @@ What the page shows
 -------------------
 
 * **The same as the window**: colors, range, layer, zoom, drawings, the arrows of an
-  arrow map, the axes of a graph and the style of its curves.
+  arrow map, the axes of a graph with their titles and ticks, its frame, its legend and
+  the style of its curves.
 * **An image with a length on both axes has a scale bar**: your own, or one of a round
   length in a corner where you drew nothing. Other images, such as band maps, have axes.
   An image whose pixels have no size gets no scale bar, and the last line says so.

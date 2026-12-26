@@ -8,6 +8,7 @@ Run from the repository root:
 Uses offscreen Qt, isolated preferences and synthetic example data; it never
 opens a user's experiment. Writes PNG captures with numbered badges to
 ``docs/_static/manual``; each page explains the numbers under the figure.
+The pictures of the page on axes, titles and drawing: ``capture_axes.py``.
 """
 
 import os

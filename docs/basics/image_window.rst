@@ -58,6 +58,9 @@ The mouse
    * - Double-click empty space, or ⌘A
      - Autoscale (fit the image). The **A** button that appears in the top-left
        corner does the same.
+   * - Double-click the numbers of an axis
+     - Its range, ticks, decimals and text size (:ref:`image-axes`). Double-click
+       its title to type over it.
    * - ⌘Z
      - Previous view (zooms, pans and autoscales are remembered).
    * - Right-click
@@ -69,7 +72,7 @@ The mouse
        (:ref:`export-graphics`), the two remove items
        (:ref:`below <remove-from-window>`), then pyqtgraph's view options.
    * - ⌘T
-     - The drawing tools: text, arrows and shapes on the image.
+     - The drawing tools: text, arrows and shapes on the image or a graph.
    * - ⌘I
      - Cursor A: read a pixel's value (:ref:`below <cursor-a>`).
    * - ⌘W
@@ -170,9 +173,11 @@ Drawing on the image
 for text, lines, arrows, rectangles, ellipses and polygons over the image,
 and for its keys: a scale bar and a color wheel. While it is open the mouse
 draws; **Done** (or ⌘T again) gives the mouse back to the image. The panel
-works on the front image window and follows you when you click another one.
+works on the window in front, says its name, and follows you when you click
+another one. It draws on graphs too (:ref:`drawing-on-graphs`).
 
-1. **Tools** — select; text (click, then type); line and arrow (drag, ⇧ for
+1. **Tools** — select; text (click, then type; ``_{…}``, ``^{…}`` and ``\mu``
+   work, :ref:`typed-codes`); line and arrow (drag, ⇧ for
    45° steps); rectangle and ellipse (drag, ⇧ for squares and circles);
    polygon (click the corners; double-click, ↵ or a click on the first
    corner finishes, Esc cancels).
@@ -339,6 +344,7 @@ is the same name as ``Graph``). A saved graph keeps:
 * the display range: the levels, **Auto** or **µ±3σ**, **Lock**, and
   whether **Hist**, **1:1** and **Tight** are on;
 * the layer shown, and the chunk of 4D data;
+* the titles, ranges and ticks you gave the axes (:ref:`image-axes`);
 * the drawing, measurement marks included;
 * the window's size and place, and its title if you gave it one.
 

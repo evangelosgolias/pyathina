@@ -114,8 +114,9 @@ windows.
 **Distance** or **Angle** (key **I**) opens the measurement window: drag the
 cursors, press **Save** to mark the result on the image, **Undo** or **Clear**
 to remove markings. **⌘T** opens the drawing tools for text, arrows and
-shapes on the image, a calibrated scale bar and a color wheel (a key for maps
-of angles) (:ref:`drawing`).
+shapes on the image or graph in front, a calibrated scale bar and a color wheel (a key for maps
+of angles) (:ref:`drawing`). Double-click the numbers of an axis, its title or a name in
+the legend to change how it looks (:doc:`how_to_axes_legend`).
 Measurement **Set scale...** does not rewrite dataset coordinates. More:
 :doc:`how_to_display_export`, :doc:`how_to_profiles`.
 

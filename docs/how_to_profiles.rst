@@ -209,6 +209,12 @@ What to know about the result:
   the points scatter less than measured ones, and neighbours are not
   independent. The history says by how much.
 
+Axes, titles, legend and drawing
+--------------------------------
+
+Double-click the numbers of an axis, its title, a name in the legend or a curve to change how it looks; **⌘T** opens the
+drawing tools. The data stay as they are. All of it: :doc:`how_to_axes_legend`.
+
 Measuring distances in profile graphs
 -------------------------------------
 
