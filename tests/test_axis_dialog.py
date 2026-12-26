@@ -588,8 +588,10 @@ class ValuesThatAreThereTests(GraphCase):
         settle(30)
         look.open_dialog("bottom")
         found = shown(look.dialog)
-        self.assertEqual((found["from"], found["to"], found["step"]), (("200", True), ("0", True), ("10", True)))
-        self.assertEqual(sorted(map(float, drawn_numbers(look.axes["bottom"])))[0], 10.0)
+        self.assertEqual((found["from"], found["to"]), (("200", True), ("0", True)))
+        # (How many numbers have room is a matter of the computer's font.)
+        numbers = sorted(map(float, drawn_numbers(look.axes["bottom"])))
+        self.assertEqual(found["step"], (f"{numbers[1] - numbers[0]:g}", True))
 
     def test_text_size(self) -> None:
         look = self.saved().graph_look
@@ -865,7 +867,7 @@ class OnlyTheLookTests(GraphCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "out.csv"
             exporter.export(str(path))
-            found.append(path.read_text())
+            found.append(path.read_text(encoding="utf-8"))
         found.append([(name, curve.getOriginalDataset()) for name, curve in window._info_cursor_traces()])
         cursor = window.make_info_cursor()
         cursor.show()

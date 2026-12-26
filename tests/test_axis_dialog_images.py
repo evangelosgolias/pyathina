@@ -349,7 +349,7 @@ class LookTests(ImageAxesCase):
             for kind in ("PNG", "TIFF", "JPEG", "PDF", "SVG"):
                 path, _layout = window.write_figure(Path(folder) / f"a.{kind.lower()}", FigureSettings(kind, 300.0, 240.0, False, 150.0))
                 self.assertGreater(path.stat().st_size, 1000)
-            drawn = path.read_text()
+            drawn = path.read_text(encoding="utf-8")
             for word in ("Position", "2.00", "4.00", "y (µm)"):
                 self.assertIn(word, drawn)
             self.assertNotIn("x (µm)", drawn)
@@ -358,7 +358,7 @@ class LookTests(ImageAxesCase):
             self.assertEqual(max(sizes), 20.0)
             # A size chosen in Export graphics is that of all.
             path, _layout = window.write_figure(Path(folder) / "b.svg", FigureSettings("SVG", 300.0, 240.0, False, 150.0, 8.0))
-            sizes = {round(points * float(size), 2) for size in re.findall(r'font-size="([\d.]+)"', path.read_text())}
+            sizes = {round(points * float(size), 2) for size in re.findall(r'font-size="([\d.]+)"', path.read_text(encoding="utf-8"))}
         self.assertEqual(max(sizes - {usual_size()}), 8.0)
         self.assertIn("font-size:20pt", look.axes["top"].label.toHtml())  # the window as before
 
