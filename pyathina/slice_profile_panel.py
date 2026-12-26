@@ -28,6 +28,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pyathina.graph_axis import look_axes
+from pyathina.graph_look import GraphLook
 from pyathina.icons import icon
 from pyathina.models import _coord_edges
 from pyathina.plain_text import html_text
@@ -39,7 +41,7 @@ LINE_COLOUR = "#e8a33b"
 
 
 def _graph() -> pg.PlotWidget:
-    graph = pg.PlotWidget()
+    graph = pg.PlotWidget(axisItems=look_axes())
     apply_plot_theme(graph)
     graph.setMinimumSize(80, 70)
     item = graph.getPlotItem()
@@ -187,6 +189,11 @@ class SliceProfilesPanel(QWidget):
         for curve in (*self.crossing.values(), self.line, self.area):
             curve.mark.sigDragged.connect(lambda line, curve=curve: self._mark_dragged(curve, line))
         self.plane_mark.sigDragged.connect(lambda line: self._plane_mark_dragged(line))
+        # Double-click the numbers of an axis, or right-click: the Axis dialog.
+        self.looks = [
+            GraphLook(self, graph.getPlotItem())
+            for graph in (*(graph for graph, _page in self.curve_graphs()), self.plane_graph)
+        ]
         self._mark_axis = {"line": None, "area": None, "plane": None}
         self.refresh_look()
         self.set_mode("crossing")

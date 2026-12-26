@@ -49,6 +49,7 @@ from pyathina.export_dialogs import export_folder, file_name, may_export_to
 from pyathina.figure_clipboard import displayed_picture
 from pyathina.figure_export import picture_file, write_whole
 from pyathina.formatting import compact_number, parse_finite
+from pyathina.graph_look import ImageLook
 from pyathina.icons import icon
 from pyathina.image_operations import (
     angle_period,
@@ -81,10 +82,10 @@ from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.ui_features import ElidedLabel, set_spin_box_width
 from pyathina.viewer import (
     HistogramLevelControls,
+    LookImageAxis,
     VisibleHistogramImageItem,
     build_histogram_row,
     contrast_levels,
-    image_axis_items,
     install_layer_wheel_control,
     style_histogram_gradient_ticks,
 )
@@ -372,13 +373,18 @@ class SliceView(QWidget):
         apply_plot_theme(self.graphics)
         self.graphics.ci.layout.setContentsMargins(2, 6, 6, 2)
         sides = ("bottom",) if side is None else (side, "bottom")
-        self.plot = self.graphics.addPlot(row=0, col=0, axisItems=image_axis_items(*sides))
+        self.plot = self.graphics.addPlot(row=0, col=0, axisItems={name: LookImageAxis(name) for name in sides})
         for name in ("left", "right", "top", "bottom"):
             self.plot.showAxis(name, name in sides)
         self.plot.hideButtons()
         self.plot.setMenuEnabled(False)
         self.box = self.plot.getViewBox()
         self.box.setBorder(pg.mkPen(cut.colour, width=2))
+        self._image_rect = QRectF()
+        self.look = ImageLook(
+            self, self.plot, self.whole_wanted.emit, lambda: self._image_rect, sides=("bottom",) if side is None else ("bottom", side)
+        )
+        self.look.begin()
         self.image = VisibleHistogramImageItem()
         self.plot.addItem(self.image)
         self.lines: dict[str, pg.InfiniteLine] = {}
@@ -425,7 +431,6 @@ class SliceView(QWidget):
         outer.setSpacing(3)
         outer.addLayout(strip)
         outer.addWidget(self.graphics, 1)
-        self._image_rect = QRectF()
         self._read_labels: dict = {}
 
         self.spin.valueChanged.connect(self._spin_changed)
@@ -549,6 +554,7 @@ class SliceView(QWidget):
         self.dock_side.getAxis("bottom").setStyle(showValues=False)
         self.top.getAxis(value_side).setTickDensity(0.6)
         self.dock_side.invertX(self.outer_side() == "left")
+        self.box.sigResized.connect(lambda *_args: self._even_docked())
 
     def refresh_look(self) -> None:
         """Colours of the current appearance for the docked curves."""
@@ -582,6 +588,7 @@ class SliceView(QWidget):
             ci.addItem(self.plot, row=1, col=picture)
             ci.addItem(self.dock_side, row=1, col=1 - picture)
             ci.addItem(self.hist, row=2, col=0, colspan=2)
+            self._even_docked()
         else:
             if self.side is None:
                 self.plot.showAxis("right", False)
@@ -589,6 +596,18 @@ class SliceView(QWidget):
             self.plot.getAxis("bottom").setHeight(None)
             ci.addItem(self.plot, row=0, col=0)
             ci.addItem(self.hist, row=1, col=0)
+
+    def _even_docked(self) -> None:
+        """The docked graphs end where the picture does, whose numbers may
+        have more room (the Axis dialog): else a curve lay beside other rows."""
+        if not self.docked:
+            return
+        left, top, right, below = self.plot.layout.getContentsMargins()
+        self.top.layout.setContentsMargins(left, 1, right, 1)
+        self.dock_side.layout.setContentsMargins(1, top, 1, below)
+        value_side = self.side or "right"
+        self.top.getAxis(value_side).setWidth(self.plot.getAxis(value_side).maximumWidth())
+        self.dock_side.getAxis("bottom").setHeight(self.plot.getAxis("bottom").maximumHeight())
 
     def show_docked(self, top, side, *, top_mark, side_mark) -> None:
         """The curves: ``top`` = (x, values) along the horizontal line,
@@ -656,6 +675,7 @@ class SliceView(QWidget):
             self._image_rect, self._coords = QRectF(rect), (across, up)
         finally:
             self._syncing = False
+        self.look.image_changed()
 
     def make_cursor(self) -> InfoCursor:
         """Cursor A on this view, in the view's colour: the lines in it have
@@ -924,6 +944,7 @@ class SliceViewerWindow(QMainWindow):
             view.colours_changed.connect(self._view_colours_changed)
             view.stepped.connect(self._view_stepped)
             view.whole_wanted.connect(self.show_everything)
+            view.look.changed.connect(self._even_timer.start)
             view.drawn.connect(self._drawn)
             view.path_clicked.connect(self._path_clicked)
             view.menu_wanted.connect(self._view_menu)
@@ -1229,6 +1250,8 @@ class SliceViewerWindow(QMainWindow):
             low, high = float(min(edges[0], edges[-1])), float(max(edges[0], edges[-1]))
             for view in self.views.values():
                 view.set_range(axis, low, high)
+        for view in self.views.values():
+            view.look.put_ranges()  # (the other views follow)
         self._even_timer.start()
 
     def _view_ranged(self, view: SliceView) -> None:
@@ -1973,6 +1996,7 @@ class SliceViewerWindow(QMainWindow):
         if self.area_roi is not None and self.area_view is view:
             menu.addAction("Remove the area", lambda: self.remove_drawn("area"))
         menu.addSeparator()
+        menu.addAction("Axis…", view.look.open_dialog)
         menu.addAction("Show everything", self.show_everything)
         menu.exec(where)
 

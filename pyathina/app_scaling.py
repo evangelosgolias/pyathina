@@ -147,7 +147,7 @@ class ScalingMixin:
         """After _drawing_to_new_axes, with the new stack stored: every
         window of the image shows it, with what it holds on the same pixels."""
         windows = self._stack_displays_for_item(item.item_id)
-        zoomed = [window.viewer.zoomed_area() for window in windows]
+        zoomed = [None if window.viewer.shows_whole() else window.viewer.zoomed_area() for window in windows]
         # Before the windows ask for the anchor: an axis only turned round
         # looks like rows turned round to them, and they gave it up.
         self._rescale_manual_drift(item.item_id, old_xy, new_xy)
@@ -192,6 +192,13 @@ class ScalingMixin:
         for window in self._stack_displays_for_item(item_id):
             window.viewer.drawing_layer.forget_undo()
 
+    def _forget_axis_looks(self, item_id: str) -> None:
+        """What was typed for the axes of an image goes with what they showed:
+        on a square image that is turned nothing else would tell."""
+        for window in self._stack_displays_for_item(item_id):
+            for axis in window.viewer.look.axes.values():
+                window.viewer.look.forget(axis)
+
     def _drawing_lost_its_place(self, item_id: str, attrs: dict | None) -> None:
         """The pixels of an image move (turned, axes swapped, rows taken
         out): text, shapes and marks would stay at their old places while
@@ -205,6 +212,7 @@ class ScalingMixin:
                 self.experiment, item_id, self.experiment.get(item_id).full_stack.data_array.attrs, attrs
             )
         self._forget_drawing_undo(item_id)
+        self._forget_axis_looks(item_id)
         for window in self._stack_displays_for_item(item_id):
             if window.own_drawing is not None:
                 window.use_own_drawing(

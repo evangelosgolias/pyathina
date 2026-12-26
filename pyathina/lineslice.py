@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 from pyathina.export_dialogs import file_name, may_export_to, source_files_above
 from pyathina.figure_clipboard import displayed_picture
 from pyathina.formatting import axis_unit, compact_number
+from pyathina.graph_look import GraphLook
 from pyathina.live_profile import LiveProfileHideMixin, scale_basis
 from pyathina.info_cursor import (
     ImageReadout,
@@ -39,12 +40,12 @@ from pyathina.ui_features import say_in_window
 from pyathina.viewer import (
     HISTOGRAM_LEVEL_DIGITS,
     HISTOGRAM_LEVEL_FIELD_WIDTH,
+    LookImageAxis,
     VisibleHistogramImageItem,
     _coord_edges,
     build_histogram_row,
     configure_histogram_toggle,
     contrast_levels,
-    image_axis_items,
     style_histogram_gradient_ticks,
     style_line_roi_endpoint_handles,
     typed_levels,
@@ -210,7 +211,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self.graphics = pg.GraphicsLayoutWidget()
         apply_plot_theme(self.graphics)
         self.plot = self.graphics.addPlot(
-            axisItems=image_axis_items("left", "bottom")
+            axisItems={side: LookImageAxis(side) for side in ("left", "bottom")}
         )
         self.plot.setLabel("left", self._y_label)
         self.plot.setLabel("bottom", self._x_label)
@@ -218,6 +219,8 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         show_grid(self.plot)
         self.image_item = VisibleHistogramImageItem()
         self.plot.addItem(self.image_item)
+        self.graph_look = GraphLook(self, self.plot, "plane", self.autorange)
+        self.graph_look.begin()
         self.current_index_line = pg.InfiniteLine(
             angle=0,
             movable=False,
@@ -271,8 +274,16 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
         self.graphics.nextColumn()
         self.hist = pg.HistogramLUTItem()
         self._turn: tuple[float, float] | None = None  # of a map of directions
+        self._image_rect: QRectF | None = None
         style_histogram_gradient_ticks(self.hist)
         self.hist.setImageItem(self.image_item)
+        # The drawing tools: a scale bar and a color wheel, as on an image.
+        drawing = self.graph_look.drawing
+        drawing.set_color_source(self.hist)
+        drawing.image_rect = lambda: self._image_rect
+        drawing.wheel_degree_source = self._wheel_degree
+        drawing.wheel_range_source = self._wheel_range
+        drawing.active_changed.connect(self._drawing_active_changed)
         self.graphics.addItem(self.hist)
         configure_histogram_toggle(
             self.btn_hist,
@@ -318,6 +329,21 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self.spin_profile_width,
         ):
             widget.installEventFilter(self)
+
+    def _wheel_degree(self) -> float:
+        from pyathina.angle_histogram import one_degree
+
+        result = (self._analysis_metadata or {}).get("result") or {}
+        return one_degree(self.hist.getLevels(), (result.get("value_attrs") or {}).get("units", ""))
+
+    def _wheel_range(self) -> tuple[float, float]:
+        if self._turn is None:
+            return -90.0, 90.0
+        return tuple(round(end / self._wheel_degree(), 6) for end in self._turn)
+
+    def _drawing_active_changed(self, active: bool) -> None:
+        if active:
+            self.start_drawing("select")  # not a line for a profile any more
 
     def set_histogram_shortcut(self, shortcut: str) -> None:
         sequence = QKeySequence(str(shortcut or ""))
@@ -480,6 +506,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
 
     def start_line_profile_drawing(self) -> None:
         self.stop_distance_measurement()
+        self.graph_look.drawing.set_active(False)  # one mouse mode at a time
         self._line_draw_mode = True
         self._line_drag_active = False
         self._line_profile_defined = False
@@ -743,6 +770,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self._emit_line_profile_finished()
 
     def start_distance_measurement(self) -> None:
+        self.graph_look.drawing.set_active(False)
         self._distance_measurement.set_enabled(True)
 
     def stop_distance_measurement(self) -> None:
@@ -844,6 +872,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self.spin_profile_width.setValue(self._profile_width)
         self.plot.setLabel("bottom", self._x_label)
         self.plot.setLabel("left", self._y_label)
+        self.graph_look.drawing.x_units = label_parts(self._x_label)[1]
 
         auto_levels = (
             not self.chk_lock_levels.isChecked()
@@ -948,6 +977,7 @@ class LineSliceWindow(LiveProfileHideMixin, QMainWindow):
             self.plot.enableAutoRange(x=True, y=True)
             self.plot.autoRange()
             self.plot.enableAutoRange(x=False, y=False)
+        self.graph_look.put_ranges()
         self.update_histogram_from_visible_image()
 
     def _visible_slice_image(self) -> np.ndarray:

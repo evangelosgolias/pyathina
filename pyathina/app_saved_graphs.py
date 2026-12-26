@@ -32,6 +32,7 @@ from pyathina.drawing import (
     saved_records,
     with_drawing,
 )
+from pyathina.graph_look import look_state
 from pyathina.image_operations import fitted_directions, layer_images, layers_known
 from pyathina.measurement_marks import mark_units
 from pyathina.repeat_processing import history
@@ -269,6 +270,7 @@ class SavedGraphsMixin:
                 else {}
             ),
             **self._directions_state(window),
+            **look_state(window.viewer.look),  # of its axes
         }
 
     def _directions_state(self, window: StackDisplayWindow) -> dict:
@@ -306,6 +308,7 @@ class SavedGraphsMixin:
         window.chk_tight_area.setChecked(
             bool(state.get("tight_display", False))
         )
+        window.viewer.look.restore(state.get("graph_look"))
         self._restore_plot_range(window.viewer.plot, state)
         display_state = state.get("display_state", {})
         window.restore_display_state(

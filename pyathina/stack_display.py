@@ -523,6 +523,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         )
 
         self.viewer = PEEMImageView(self.signals)
+        self.viewer.make_look(self)
         self.viewer.drawing_layer.wheel_note_source = self._wheel_note
         self.viewer.drawing_layer.wheel_rotation_source = self._wheel_rotation
         self.viewer.drawing_layer.wheel_degree_source = self._wheel_degree
@@ -860,20 +861,14 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         return is_direction_map(self.stack), directions is not None and not directions[0]
 
     def _wheel_degree(self) -> float:
-        """One degree in the unit of the values shown, for the color wheel:
-        on a map in radians every direction had the color of an end."""
-        from pyathina.angle_histogram import guess_angle_unit
+        """One degree in the unit of the values shown, for the color wheel."""
+        from pyathina.angle_histogram import one_degree
 
         if self.is_complex and self.complex_view == "phase":
             unit = complex_data.phase_units(self.phase_degrees)
         else:
-            unit = str(self.stack.data_array.attrs.get("units", "") or "").strip().casefold()
-        if unit in {"mrad", "milliradian", "milliradians"}:
-            return 1000.0 * np.pi / 180.0
-        # Without a unit from the levels: a wheel needs those of a map in
-        # degrees to span many of them.
-        radians = guess_angle_unit(self.viewer.hist.getLevels(), unit) == "radians"
-        return np.pi / 180.0 if radians else 1.0
+            unit = self.stack.data_array.attrs.get("units", "")
+        return one_degree(self.viewer.hist.getLevels(), unit)
 
     def _wheel_range(self) -> tuple[float, float]:
         """The first and last value a new color wheel starts with: -90 and

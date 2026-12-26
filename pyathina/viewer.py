@@ -27,6 +27,8 @@ from pyathina.drawing import (
     normalize_record,
     rect_area as _area,
 )
+from pyathina.graph_axis import LookAxis
+from pyathina.graph_look import ImageLook
 from pyathina.plot_marquee import install_marquee
 from pyathina.icons import set_icon
 # The edges of the pixels along an axis, one more than there are centres. The
@@ -637,8 +639,8 @@ class ImageAxisItem(pg.AxisItem):
     On the edge, the line covers it at any scale.
     """
 
-    # What the plot was asked to show, and whether the numbers got less room
-    # since (_updateMaxTextSize).
+    # What the plot was asked to show and how, and whether the numbers got less
+    # room since (_updateMaxTextSize).
     _asked: tuple | None = None
     _narrowed = False
 
@@ -656,6 +658,7 @@ class ImageAxisItem(pg.AxisItem):
             str(view.state["targetRange"]) if view is not None else "",
             (plot.size().width(), plot.size().height()) if plot is not None else None,
             str(self.style["tickFont"] and self.style["tickFont"].toString()),
+            str(getattr(self, "own", "")),
         )
         if asked != self._asked:
             self._asked, self._narrowed = asked, False
@@ -684,6 +687,10 @@ class ImageAxisItem(pg.AxisItem):
         return (pen, pg.Point(start), pg.Point(end)), ticks, texts
 
 
+class LookImageAxis(LookAxis, ImageAxisItem):
+    """One that can have a look of its own (:class:`pyathina.graph_look.ImageLook`)."""
+
+
 def image_axis_items(*sides: str, **axes) -> dict:
     """Axes for a plot of an image (``axisItems`` of a PlotItem, PlotWidget
     or addPlot): an ImageAxisItem on each side named, and the axes given.
@@ -693,7 +700,7 @@ def image_axis_items(*sides: str, **axes) -> dict:
     return items
 
 
-class _TopAxisItem(ImageAxisItem):
+class _TopAxisItem(LookImageAxis):
     """The x axis above an image, with less room between label and numbers."""
 
     LABEL_TIGHTENING = 6
@@ -740,7 +747,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         apply_plot_theme(self)
 
         self.plot = _ImagePlotItem(
-            axisItems=image_axis_items("left", top=_TopAxisItem("top"))
+            axisItems={"left": LookImageAxis("left"), "top": _TopAxisItem("top")}
         )
         self.addItem(self.plot)
         self.plot.setAspectLocked(False)
@@ -748,6 +755,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         put_x_axis_on_top(self.plot)
         self.plot.setLabel("left", "y")
         self.plot.setLabel("top", "x")
+        self.look: ImageLook | None = None  # of the axes, where the window lets the user set it
         # Slim margins: the image gets the space, with some room below it
         # for the last y label.
         self.ci.layout.setContentsMargins(2, 2, 8, 4)
@@ -1662,7 +1670,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         # (rotated, cropped, chunks removed); a zoomed view stays, unless
         # none of the image is left in it: the window was empty then.
         previous_rect = None if first_image else self._image_rect()
-        showed_whole = not first_image and self.zoomed_area() is None
+        showed_whole = not first_image and self.shows_whole()
         previous_levels = self.hist.getLevels()
         self.current_image = np.asarray(image)
         ny, nx = self.current_image.shape
@@ -1680,6 +1688,8 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         labels = axis_labels or {}
         self.plot.setLabel("top", labels.get("x", "x"))
         self.plot.setLabel("left", labels.get("y", "y"))
+        if self.look is not None:
+            self.look.image_changed()
         self._update_line_profile_band()
         if reset_view is True or (reset_view is None and first_image):
             self.fit_image_tight()
@@ -1697,6 +1707,19 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             update=True,
             disableAutoRange=True,
         )
+        if self.look is not None:
+            self.look.put_ranges()
+
+    def make_look(self, window) -> None:
+        """Let the user set how the axes look (the Axis dialog)."""
+        self.look = ImageLook(
+            window, self.plot, self.fit_image_tight, self._image_rect, is_drawing=self.drawing_layer.is_active
+        )
+        self.look.begin()
+
+    def shows_whole(self) -> bool:
+        """Not zoomed: the whole image, or the typed ranges, are in view."""
+        return self.zoomed_area() is None or self.look is not None and self.look.at_home()
 
     def settle_axis_sizes(self) -> None:
         """Give the axes their final size now instead of at the first paint,
@@ -1707,7 +1730,9 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             for name in ("left", "top"):
                 axis = self.plot.getAxis(name)
                 if axis.isVisible():
+                    painter.save()  # (each axis may have a text size of its own)
                     axis.generateDrawSpecs(painter)
+                    painter.restore()
         finally:
             painter.end()
         self.ci.layout.activate()
@@ -1717,7 +1742,7 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
         """1:1 on or off. A zoomed view stays where it is (1:1 widens one
         axis around it, so the pixels come out square); a view of the whole
         image fits the image again."""
-        zoomed = self.zoomed_area() is not None
+        zoomed = not self.shows_whole()
         self.plot.setAspectLocked(bool(locked), ratio=1.0)
         if not zoomed:
             self.fit_image_tight()
