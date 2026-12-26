@@ -74,10 +74,10 @@ class PlotPreferencesTests(unittest.TestCase):
         self.window._set_active_window(item_id, display)
         return item_id, display
 
-    def test_defaults_are_today_s_behaviour(self) -> None:
+    def test_the_defaults(self) -> None:
         preferences = Preferences()
         self.assertFalse(preferences.plots_white)
-        self.assertTrue(preferences.plot_grid)
+        self.assertFalse(preferences.grid_lines)  # ticks inside
         self.assertFalse(preferences.plot_legend)
         self.assertTrue(preferences.point_trace)
         self.assertEqual(preferences.zprofile_statistic, "mean")
@@ -86,20 +86,20 @@ class PlotPreferencesTests(unittest.TestCase):
 
     def test_plot_settings_round_trip_and_bad_values(self) -> None:
         expected = Preferences(
-            plot_grid=False, plot_legend=True, point_trace=False,
+            grid_lines=True, plot_legend=True, point_trace=False,
             zprofile_statistic="sum", line_profile_width=7,
         )
         expected.save(self.settings)
         self.assertEqual(Preferences.load(self.settings), expected)
         self.settings.setValue(PREFERENCES_KEY, json.dumps({
             "zprofile_statistic": "median", "line_profile_width": 999,
-            "point_trace": "no", "plot_grid": 0,
+            "point_trace": "no", "grid_lines": 1, "plot_grid": True,  # (as 1.70.5 kept it)
         }))
         loaded = Preferences.load(self.settings)
         self.assertEqual(loaded.zprofile_statistic, "mean")
         self.assertEqual(loaded.line_profile_width, 200)
         self.assertTrue(loaded.point_trace)
-        self.assertTrue(loaded.plot_grid)
+        self.assertFalse(loaded.grid_lines)
         self.settings.setValue(PREFERENCES_KEY, json.dumps({"line_profile_width": 0}))
         self.assertEqual(Preferences.load(self.settings).line_profile_width, 1)
 
@@ -112,7 +112,7 @@ class PlotPreferencesTests(unittest.TestCase):
         )
         plots_page = tabs.widget(2)
         for widget in (
-            dialog.plots_white, dialog.plot_grid, dialog.plot_legend,
+            dialog.plots_white, dialog.grid_lines, dialog.plot_legend,
             dialog.curve_color, dialog.curve_width, dialog.curve_line,
             dialog.curve_markers, dialog.curve_preview, dialog.point_trace,
             dialog.zprofile_statistic, dialog.line_profile_width,
@@ -125,7 +125,7 @@ class PlotPreferencesTests(unittest.TestCase):
     def test_dialog_round_trip_and_restore_plot_defaults(self) -> None:
         dialog = self.open_dialog()
         dialog.colormap.setCurrentText("thermal")  # another tab
-        dialog.plot_grid.setChecked(False)
+        dialog.grid_lines.setChecked(True)
         dialog.point_trace.setChecked(False)
         dialog.plot_legend.setChecked(True)
         dialog.zprofile_statistic.setCurrentIndex(dialog.zprofile_statistic.findData("sum"))
@@ -133,13 +133,13 @@ class PlotPreferencesTests(unittest.TestCase):
         dialog.apply()
         saved = Preferences.load(self.settings)
         self.assertEqual(
-            (saved.plot_grid, saved.point_trace, saved.plot_legend,
+            (saved.grid_lines, saved.point_trace, saved.plot_legend,
              saved.zprofile_statistic, saved.line_profile_width),
-            (False, False, True, "sum", 5),
+            (True, False, True, "sum", 5),
         )
         dialog.btn_restore_plot_defaults.click()
         restored = dialog.preferences()
-        self.assertTrue(restored.plot_grid)
+        self.assertFalse(restored.grid_lines)
         self.assertTrue(restored.point_trace)
         self.assertFalse(restored.plot_legend)
         self.assertEqual(restored.zprofile_statistic, "mean")
@@ -193,12 +193,12 @@ class PlotPreferencesTests(unittest.TestCase):
     def test_the_preview_draws_the_chosen_curve(self) -> None:
         dialog = self.open_dialog()
         curve = dialog._preview_curve
-        self.assertTrue(grid_shown(dialog.curve_preview))
+        self.assertFalse(grid_shown(dialog.curve_preview))
         self.assertEqual(curve.opts["pen"].widthF(), 4.0)
-        dialog.plot_grid.setChecked(False)
+        dialog.grid_lines.setChecked(True)
         dialog.curve_width.setValue(1.5)
         dialog.curve_markers.setCurrentIndex(dialog.curve_markers.findData("s"))
-        self.assertFalse(grid_shown(dialog.curve_preview))
+        self.assertTrue(grid_shown(dialog.curve_preview))
         self.assertEqual(curve.opts["pen"].widthF(), 1.5)
         self.assertEqual(curve.opts["symbol"], "s")
         dialog.plots_white.setChecked(True)
@@ -212,18 +212,19 @@ class PlotPreferencesTests(unittest.TestCase):
         display.viewer.set_roi(1.0, 1.0, 2.0, 2.0)
         self.window.plot_z_profile()
         z_window = self.window.z_profile_window
-        self.assertTrue(grid_shown(z_window.plot_widget))
+        self.assertFalse(grid_shown(z_window.plot_widget))
+        self.assertLess(z_window.plot_widget.getAxis("left").style["tickLength"], 0)  # inside
         self.window._apply_preferences(Preferences(
-            plot_grid=False, plot_legend=True, point_trace=False,
+            grid_lines=True, plot_legend=True, point_trace=False,
             zprofile_statistic="sum", line_profile_width=3,
         ))
-        self.assertTrue(grid_shown(z_window.plot_widget))  # open: its own
+        self.assertFalse(grid_shown(z_window.plot_widget))  # open: its own
         self.assertEqual(
             self.window.processing.cmb_zprofile_stat.currentData(), "sum"
         )
         self.assertEqual(self.window.line_profile_width, 3)
         line = self.window._ensure_line_profile_window()
-        self.assertFalse(grid_shown(line.plot_widget))
+        self.assertTrue(grid_shown(line.plot_widget))
         self.assertFalse(line.btn_point_trace.isChecked())
         self.assertEqual(line.spin_profile_width.value(), 3)
         xps = self.window._ensure_xps_profile_window(item_id)
@@ -237,7 +238,7 @@ class PlotPreferencesTests(unittest.TestCase):
         combo = self.window.processing.cmb_zprofile_stat
         combo.setCurrentIndex(combo.findData("mean"))
         self.window._apply_preferences(Preferences(
-            plot_grid=False, plot_legend=True, point_trace=False,
+            grid_lines=False, plot_legend=True, point_trace=False,
             zprofile_statistic="sum", line_profile_width=3, colormap="thermal",
         ))
         self.assertEqual(combo.currentData(), "mean")

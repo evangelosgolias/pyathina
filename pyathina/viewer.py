@@ -690,6 +690,8 @@ class ImageAxisItem(pg.AxisItem):
 class LookImageAxis(LookAxis, ImageAxisItem):
     """One that can have a look of its own (:class:`pyathina.graph_look.ImageLook`)."""
 
+    TICK_INSIDE = 5  # (they lie on the image)
+
 
 def image_axis_items(*sides: str, **axes) -> dict:
     """Axes for a plot of an image (``axisItems`` of a PlotItem, PlotWidget

@@ -88,6 +88,7 @@ def usual_title(axis: pg.AxisItem) -> str:
 class LookAxis(pg.AxisItem):
     """An axis with a look of its own (``own``, see the module)."""
 
+    TICK_INSIDE = TICK  # of an axis nobody changed
     look: AxesLook | None = None
     # Whether it ran from high to low before its range was typed the other way
     # round; None: it was not.
@@ -99,6 +100,7 @@ class LookAxis(pg.AxisItem):
     def __init__(self, *args, **kwargs) -> None:
         self.own: dict = {}
         super().__init__(*args, **kwargs)
+        self.setStyle(tickLength=-self.TICK_INSIDE)
         self._usual = {key: self.style[key] for key in ("tickLength", "hideOverlappingLabels")}
 
     @property

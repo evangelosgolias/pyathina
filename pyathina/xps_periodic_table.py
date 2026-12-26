@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 )
 import pyqtgraph as pg
 
+from pyathina.plot_defaults import show_grid
 from pyathina.xps_database import (
     XPSLine,
     load_xps_elements,
@@ -751,7 +752,7 @@ class XPSPeriodicTableWindow(QMainWindow):
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         self.cross_section_plot = pg.PlotWidget()
         self.cross_section_plot.setMinimumHeight(145)
-        self.cross_section_plot.showGrid(x=True, y=True, alpha=0.28)
+        show_grid(self.cross_section_plot, alpha=0.28)
         self.cross_section_plot.setLogMode(x=False, y=True)
         self.cross_section_plot.setLabel("bottom", "Photon energy (eV)")
         self.cross_section_plot.setLabel("left", "Cross section (Mbarn)")

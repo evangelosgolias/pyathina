@@ -101,7 +101,7 @@ Plot defaults
 
 1. **Keep plot backgrounds white (for figures)** — white graphs in the dark
    appearance too. **Off by default.**
-2. **Grid lines** — **on by default.**
+2. **Grid lines** — in place of the ticks inside the axes. **Off by default.**
 3. **Legend** — shown once a graph has a second curve (Compare, appended
    curves). **Off by default.**
 4. **Curve** — color, width, line and markers of new curves, drawn in the

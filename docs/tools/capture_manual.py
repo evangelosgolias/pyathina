@@ -750,7 +750,7 @@ capture(
     "Preferences: plots",
     [
         (prefs.plots_white, "White backgrounds", "Off by default."),
-        (prefs.plot_grid, "Grid lines", "On by default."),
+        (prefs.grid_lines, "Grid lines", "Off by default."),
         (prefs.plot_legend, "Legend", "Off by default."),
         (prefs.curve_color, "Curve", "Text color, 4 px, solid, no markers."),
         (prefs.point_trace, "Point trace", "On by default."),

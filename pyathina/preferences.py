@@ -38,7 +38,7 @@ COLORMAPS = ("grey", "thermal", "flame", "yellowy", "bipolar", "spectrum", "cycl
 ZPROFILE_STATISTICS = ("mean", "sum")
 # The Plots tab's own settings, which Restore plot defaults resets.
 PLOT_FIELDS = (
-    "plots_white", "plot_grid", "plot_legend", "point_trace",
+    "plots_white", "grid_lines", "plot_legend", "point_trace",
     "zprofile_statistic", "line_profile_width",
 )
 # Combo boxes that keep their value as item data, not as their text.
@@ -95,7 +95,7 @@ class Preferences:
     scan_series: bool = True
     appearance: str = "system"
     plots_white: bool = False
-    plot_grid: bool = True
+    grid_lines: bool = False  # ("plot_grid", on by default, until 1.70.5)
     plot_legend: bool = False
     point_trace: bool = True
     zprofile_statistic: str = "mean"
@@ -357,13 +357,14 @@ class PreferencesDialog(QDialog):
         look = QGroupBox("Look")
         form = QFormLayout(look)
         self.plots_white = QCheckBox("Keep plot backgrounds white (for figures)")
-        self.plot_grid = QCheckBox("Grid lines")
+        self.grid_lines = QCheckBox("Grid lines")
+        self.grid_lines.setToolTip("In place of the ticks inside the axes")
         self.plot_legend = QCheckBox("Legend")
         self.plot_legend.setToolTip(
             "Show the legend once a graph has more than one curve (Compare, "
             "appended curves)"
         )
-        for box in (self.plots_white, self.plot_grid, self.plot_legend):
+        for box in (self.plots_white, self.grid_lines, self.plot_legend):
             form.addRow(box)
         self._curve_color: str | None = None  # None: each curve's own
         self._curve_base: dict = {}
@@ -449,7 +450,7 @@ class PreferencesDialog(QDialog):
         self.btn_restore_plot_defaults.clicked.connect(self.restore_plot_defaults)
         for signal in (
             self.plots_white.toggled,
-            self.plot_grid.toggled,
+            self.grid_lines.toggled,
             self.curve_width.valueChanged,
             self.curve_line.currentIndexChanged,
             self.curve_markers.currentIndexChanged,
@@ -492,7 +493,7 @@ class PreferencesDialog(QDialog):
         plot.setBackground(background)
         for name in ("left", "bottom"):
             plot.getAxis(name).setPen(foreground)
-        shown = self.plot_grid.isChecked()
+        shown = self.grid_lines.isChecked()
         plot.showGrid(x=shown, y=shown, alpha=GRID_ALPHA)
         _color, width, line_style, symbol = self._curve_choice()
         style = ProfileCurveStyle.from_dict(self._curve_base)

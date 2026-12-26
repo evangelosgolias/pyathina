@@ -15,7 +15,7 @@ GRID_ALPHA = 0.25
 
 @dataclass(frozen=True)
 class PlotDefaults:
-    grid: bool = True
+    grid: bool = False  # ticks inside
     legend: bool = False  # shown once a graph has more than one curve
     point_trace: bool = True
     line_profile_width: int = 1  # line, XPS and plane profiles, in pixels
@@ -33,7 +33,7 @@ def set_plot_defaults(preferences) -> PlotDefaults:
     """Take the plot settings of ``preferences`` (a Preferences)."""
     global _current
     _current = PlotDefaults(
-        grid=bool(preferences.plot_grid),
+        grid=bool(preferences.grid_lines),
         legend=bool(preferences.plot_legend),
         point_trace=bool(preferences.point_trace),
         line_profile_width=max(1, int(preferences.line_profile_width)),
@@ -42,7 +42,7 @@ def set_plot_defaults(preferences) -> PlotDefaults:
 
 
 def show_grid(plot, *, alpha: float = GRID_ALPHA) -> None:
-    """Grid lines on a new graph (a PlotWidget or PlotItem), or none, as
-    the defaults say."""
+    """Grid lines on a new graph (a PlotWidget or PlotItem), or ticks inside,
+    as the defaults say."""
     shown = _current.grid
     plot.showGrid(x=shown, y=shown, alpha=alpha)

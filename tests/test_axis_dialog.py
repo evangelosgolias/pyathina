@@ -199,7 +199,7 @@ class MouseTests(GraphCase):
         self.assertEqual((dialog.cmb_axis.currentText(), dialog.edits["title"].text()), ("Bottom", "Photon energy (eV)"))
         self.assertEqual(shown(dialog), {
             "title": ("Photon energy (eV)", True), "from": ("696.2", True), "to": ("737.8", True), "step": ("5", True),
-            "minor": ("4", True), "decimals": ("0", True), "size": (f"{usual_size():.12g}", True), "ticks": ("Grid lines", True),
+            "minor": ("4", True), "decimals": ("0", True), "size": (f"{usual_size():.12g}", True), "ticks": ("Inside", True),
         })
         self.assertEqual(dialog.hint.text(), "Gray: automatic. Black: set by you.")
         self.assertEqual([label.text() for label in dialog.units], ["eV", "eV"])

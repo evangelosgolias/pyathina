@@ -26,6 +26,8 @@ the data keep their names and units.
 Also changed
 ~~~~~~~~~~~~
 
+* **Graphs of curves have ticks inside** in place of grid lines. **Edit > Preferences... > Plots > Grid lines** brings
+  the lines back for new graphs.
 * **Double-click a curve** of a profile for **Profile Style**. Beside the curves a double-click shows the whole graph, as
   before; ⌘A does so everywhere.
 * The graphs of **Peak fitting**, **XMCD sum rules** and the other tools have the dialog and typed titles while their
