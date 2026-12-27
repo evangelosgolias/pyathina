@@ -103,6 +103,25 @@ class WindowTests(_Buttons):
         self.assertAlmostEqual(float(moved.mean()), 0.0, delta=1e-4)
         self.assertEqual(window.minimumSizeHint().width(), narrow)
 
+    def test_stats_are_of_the_pixels_that_both_images_have(self) -> None:
+        # w1 counted where w2 had no values, and w2 where it repeats its
+        # border after a shift: an XMC(L)D of 5 % where the factor made it 0.
+        window = self.xmcd
+        window._w2_original.data[0, :, 8:12] = np.nan
+        window._drift_yx[:] = [6.0, 0.0]
+        window._resample_w2()
+        window.chk_zero.setChecked(True)
+        self.put(2, 0, 15, 40)
+        bounds = (*window._zero_roi.pos(), *window._zero_roi.size())
+        window.viewer.set_roi(*bounds)
+        window.viewer.show_roi(True)
+        stats = window.statistics()
+        self.assertEqual([stats[name]["count"] for name in ("w1", "w2_scaled")], [34 * 11] * 2)  # of 40 rows, 15 columns
+        first = window._w1.data[0][6:40, [*range(2, 8), *range(12, 17)]]
+        self.assertAlmostEqual(stats["w1"]["mean"], first.mean(), places=9)
+        self.assertAlmostEqual(stats["mean_ratio_w1_to_w2_scaled"], 1.0, places=12)
+        self.assertAlmostEqual(stats["xmcd_of_the_means"], 0.0, places=12)
+
     def test_off_again_and_restore(self) -> None:
         window = self.xmcd
         window.chk_zero.setChecked(True)

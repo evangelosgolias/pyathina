@@ -67,6 +67,7 @@ class CommandTests(unittest.TestCase):
             "a = b(x)(100-y)(z)", "a = b(y)(x)(z)", "a = Interp3D(b, x, 100-y, z)", "a = b[p][idx[q]][r]", "a = mine(a)",
             "a = np.log(np.flip(a, 1))", "a = Smooth(np.flip(a, 1), 3)", "a = _turned * 1", "a = (a + b[q][p][r])/2",
             "a = b x c", "Redimension/E=1/N=(5,5) a", "a = a / 2; a = a.T", "", "for i in range(2): a[i] = a[i].T",
+            "a = W('root:raw:b').T", "a = W('root:raw:b')[:, ::-1]", "a = mine(W('root:raw:b'))", "root:raw:a = root:raw:b[q][p]", "a = W(b)",
         ):
             self.assertFalse(moves_nothing(command), command)
         for command in (
@@ -76,6 +77,8 @@ class CommandTests(unittest.TestCase):
             "a = Reverse(a)", "a = a[::-1]", "one = a[0]", "a[a > 5] = np.nan", "a = np.where(a > 0, a, np.nan)",
             'a = Smooth(a, 3, "median")', "a = a.astype('float32')", "Concatenate/O {a, b}, c", "Duplicate/O a, b; b *= 2",
             "MatrixOP/O b = (a - c)/(a + c)", "MatrixOP/O b = sumBeams(a)",
+            "a = Bin(W('root:raw:b'), 2)", "a = W(\"root:raw:b (1); c\") * 2", "a = W('root:raw:b').copy()", "a = W('root:raw:b')[0]",
+            "W('root:raw:a')[:] = 1", "root:raw:a *= 2", "root:raw:a = root:'raw 2':'b (1)' / 2",
         ):
             self.assertTrue(moves_nothing(command), command)
 

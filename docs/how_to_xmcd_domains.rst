@@ -51,7 +51,8 @@ Arrow keys
    Report average, standard deviation (of a sample, n − 1, as ``ROI stats``),
    and RMS values for ``w1``, scaled ``w2``, and the calculated XMCD image. With
    an area on the result (a rectangle, ellipse or polygon), the statistics use
-   only its pixels.
+   only its pixels. Those of ``w1`` and ``w2`` are of the pixels that both have: not
+   where one of them has no value, nor where a shifted ``w2`` only repeats its border.
 
    The XMCD is given twice. Its ``avg`` is the mean of the pixels' own values. The
    line below is that of the two means, (avg w1 − avg f·w2)/(avg w1 + avg f·w2). This is

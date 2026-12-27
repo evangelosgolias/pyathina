@@ -2332,8 +2332,14 @@ class InteractiveXMCDWindow(QMainWindow):
         )
 
     def statistics(self) -> dict:
-        w1 = self._counted(self._w1.data[0], self._w1)
-        w2 = self.factor * self._counted(self._w2_shifted[0], self._w1)
+        # The means of w1 and w2 are divided by each other: of the same pixels,
+        # those that count for the factor of Zero in ROI too.
+        first, second = (np.asarray(image[0], dtype=np.float64) for image in (self._w1.data, self._w2_shifted))
+        both, outside = np.isfinite(first) & np.isfinite(second), self._outside_w2()
+        if outside is not None:
+            both &= ~outside
+        w1 = self._counted(np.where(both, first, np.nan), self._w1)
+        w2 = self.factor * self._counted(np.where(both, second, np.nan), self._w1)
         xmcd = self._counted(self._result.data[0], self._result)
         w1_summary = self._summary(w1)
         w2_summary = self._summary(w2)

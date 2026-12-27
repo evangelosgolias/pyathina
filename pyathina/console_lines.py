@@ -25,11 +25,16 @@ _LATER_COMMANDS = (
 _COMMANDS += "|" + "|".join(name.casefold() for name in _LATER_COMMANDS)
 _CALL = re.compile(r"\b(\w+)\s*\(")
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+# A wave written by its path: W("root:raw:Fe") in Python, root:raw:Fe in Igor's language.
+_BY_PATH = re.compile(r"\bW\(\s*(\"[^\"\\]*\"|'[^'\\]*')\s*\)|\broot(?::(?:\w+|'[^']*'))+")
 # Commands that write a step of their own, which says what they moved.
 _OWN_STEP = re.compile(
     r"\s*\w+\s*=\s*(?:(?:Formula|Repeat|RotateImage|Scale|Spectrum|Warp|XMCD)\(([^()\[\]]*)\)"
     r"|(?:MakeStack|Stitch)\(((?:[^()\w\[]|\w(?!\s*\[)|\[)*)\))\s*;?\s*"  # with lists, but no part of a wave, a[0]
 )
+# Such a command, or any other, of what was calculated in its brackets: Bin(w * 2, 2).
+# What stands in an index calculates no values: Bin(w[-1], 2) is of a layer as it is.
+_OF_A_RESULT = re.compile(r"\s*\w+\s*=\s*\w+\(\s*(?:\[[^\]]*|(?!\[)(?:[^,\[]|\[[^\[\]]*\])*)[-+*/%]")
 BY_COMMAND = "by_command"  # in the record of a command's step: the line, or the macro, follows
 AFTER_COMMAND = "after_command"  # in the record of a line: its result came right from such a command
 # Igor operations, after which every image lies as it did. Reverse without /P
@@ -80,6 +85,12 @@ _SCRIPT_OPERATIONS = frozenset({
 })
 
 
+def with_plain_names(line: str) -> str:
+    """A console line with a plain name for each wave written by its path, the
+    same one for the same path: all below reads names."""
+    return _BY_PATH.sub(lambda found: "w" + (found[1] or found[0]).strip("\"'").encode().hex(), str(line))
+
+
 def step_moves_nothing(record: Mapping, *, layers: bool = False) -> bool:
     """As :func:`moves_nothing`, for a step of a dataset's history. Those of
     menu commands say themselves what they moved."""
@@ -99,15 +110,21 @@ def calculates_nothing(record: Mapping) -> bool:
 def told_by_its_command(record: Mapping) -> bool:
     """Whether a console step is such a command alone, of plain waves: the
     step before it, the command's own, says all."""
-    found = _OWN_STEP.fullmatch(_QUOTED.sub("0", command_of(record))) if record.get(AFTER_COMMAND) else None
+    found = _OWN_STEP.fullmatch(_unquoted(command_of(record))) if record.get(AFTER_COMMAND) else None
     # (_name: a variable of Python's, which no history follows)
     return found is not None and not re.search(r"\.[A-Za-z_]|\b_\w", found[1] or found[2] or "")
+
+
+def calculates_first(record: Mapping) -> bool:
+    """Whether the command of a console step was given other values than those
+    of a wave: no step says what was calculated within its brackets."""
+    return bool(_OF_A_RESULT.match(_unquoted(command_of(record))))
 
 
 def changes_values_alone(line: str) -> bool:
     """Whether a console line changes a whole dataset by numbers or by itself,
     ``ts = ts * 2`` or ``ts -= 5``: no part of it, and no other one."""
-    found = re.fullmatch(r"\s*(\w+)\s*(?:[-+*/]=|=(?!=))\s*([^\n;\[\]]+?)\s*", str(line))
+    found = re.fullmatch(r"\s*(\w+)\s*(?:[-+*/]=|=(?!=))\s*([^\n;\[\]]+?)\s*", with_plain_names(line))
     if found is None or re.search(r"\w\s*\(", found[2]):
         return False
     names = set(re.findall(r"\b[A-Za-z_]\w*", re.sub(r"\b\d[\d.]*(?:[eE][-+]?\d+)?", "0", found[2])))
@@ -118,10 +135,14 @@ def may_wrap(line: str) -> bool:
     """Whether a console line may have brought phases back into one turn, as
     ``p = (p + pi) % (2 * pi) - pi`` or ``p[p > pi] -= 2 * pi`` do: all but
     plain arithmetic, athina's own commands, filters and means."""
-    line = _QUOTED.sub("0", str(line))
+    line = _unquoted(line)
     return bool(re.search(r"[%<>?\[]|//", line)) or any(
         name.casefold() not in _KEEP_TURNS for name in _CALL.findall(line)
     )
+
+
+def _unquoted(line: str) -> str:
+    return _QUOTED.sub("0", with_plain_names(line))
 
 
 def _calls_a_namesake(line: str) -> bool:
@@ -148,7 +169,7 @@ def moves_nothing(line: str, *, layers: bool = False) -> bool:
     whether the layers also are the images their names say."""
     if _calls_a_namesake(line):
         return False
-    statements = [part for part in re.sub(r"\s+", " ", str(line)).casefold().split(";") if part.strip()]
+    statements = [part for part in re.sub(r"\s+", " ", with_plain_names(line)).casefold().split(";") if part.strip()]
     return bool(statements) and all(_is_plain(part.strip(), layers) for part in statements)
 
 
@@ -158,7 +179,7 @@ def points_stay(line: str, *, rescaled: bool = False) -> bool:
     whether it gave them other axes (SetScale) at most."""
     if _calls_a_namesake(line):
         return False
-    text = str(line).casefold()
+    text = with_plain_names(line).casefold()
     loop = _LOOP.search(text)
     for name in re.findall(r"\w+", loop[1]) if loop else ():  # for _layer in w: _layer -= 1
         text = re.sub(rf"\b{name}\b", "part", text)

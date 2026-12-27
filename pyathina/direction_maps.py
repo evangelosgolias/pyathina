@@ -30,7 +30,10 @@ import re
 import numpy as np
 
 from pyathina import complex_data
-from pyathina.console_lines import calculates_nothing, command_of, operation_key, step_moves_nothing, told_by_its_command
+from pyathina.console_lines import (
+    calculates_first, calculates_nothing, command_of, operation_key, step_moves_nothing, told_by_its_command,
+    with_plain_names,
+)
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.image_frame import (
     NEGLIGIBLE_TURN, Frame, Image, _after, _own_chunks, _records, _runs_backwards, folded_turn, lie_alike,
@@ -62,7 +65,7 @@ _KEEP_ANGLES = frozenset({
 # values of another unit the dataset has none afterwards. So has the result of
 # a calculation, but for a mask (where(w2 > 0.1, w1, nan)), which keeps w1's.
 _JOIN_ANGLES = frozenset({
-    "append_images", "insert_images", "combine_stacks", "unpack_to_source",
+    "append_images", "insert_images", "combine_stacks", "make_stack", "unpack_to_source",
     "image_calculation", "interactive_image_calculation",
 })
 # athina's own commands of the console that take pixels of a map of angles as
@@ -153,10 +156,11 @@ def keeps_angles(entry: dict, stack: ImageStack) -> bool:
     a border). Of the lines of the console: after athina's own commands, a mask,
     and those that calculate nothing."""
     if operation_key(entry) == "console":
-        return (
-            told_by_its_command(entry) or calculates_nothing(entry)
-            or bool(_CONSOLE_MASK.fullmatch(command_of(entry)))
-            or bool(_CONSOLE_KEEPS.fullmatch(command_of(entry))) and step_moves_nothing(entry)
+        line = with_plain_names(command_of(entry))
+        if calculates_nothing(entry) or _CONSOLE_MASK.fullmatch(line):
+            return True
+        return not calculates_first(entry) and (
+            told_by_its_command(entry) or bool(_CONSOLE_KEEPS.fullmatch(line)) and step_moves_nothing(entry)
         )
     if entry.get("operation") in _JOIN_ANGLES:
         return is_angle_map(stack)

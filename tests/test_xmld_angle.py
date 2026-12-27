@@ -1978,6 +1978,19 @@ class UnturnedImageTests(_FitWindow):
             (f"a = Bin({name}, 2)", -25.0),
             (f"a = RotateImage({name}, 30)", 5.0),
             (f"a = {name}.copy()", -25.0),
+            # A dataset of a folder is written by its path, as athina itself writes it.
+            (f"a = Bin(W('root:{name}'), 2)", -25.0),
+            (f'a = RotateImage(W("root:{name}"), 30)', 5.0),
+            (f"a = W('root:{name}').copy()", -25.0),
+            (f"a = np.where(W('root:{amplitude}') > 0.001, a, np.nan)", -25.0),
+            (f"a = W('root:{name}')[:, 6:90, 6:90]", None),
+            (f"a = RotateImage({name}, -30)", -55.0),
+            # What is calculated in the brackets of a command, no step says.
+            (f"a = Bin({name} + 90, 2)", None),
+            (f"a = MakeStack([{name}, 2 * {name}])", None),
+            # (An index calculates no values: the last layer as it is.)
+            (f"a = Bin({name}[-1], 2)", -25.0),
+            (f"a = Bin({name}[-1] + 90, 2)", None),
             (f"a[{amplitude} < 0.001] = np.nan", -25.0),
             (f"a = np.where({amplitude} > 0.001, a, np.nan)", -25.0),
             (f"a = np.where((np.abs({amplitude}) <= 0.001) | (a > 90), np.nan, a)", -25.0),
@@ -2030,6 +2043,27 @@ class UnturnedImageTests(_FitWindow):
         self.assertEqual(self.wheel_dialog(display)["note"], lost)
         self.window._set_active_window(joined.item_id, display)
         self.assertIn(lost, self.arrows(display).lbl_status.toolTip())
+
+    def test_a_stack_made_of_maps_in_the_console(self) -> None:
+        # Of maps whose place is not known, wheel and arrows started at 0 and
+        # nothing was said; of maps whose place is known, it was said to be lost.
+        angle = self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)
+        console = self.window._console_window().console
+        console.push(f"part = {angle.name}[:, 6:90, 6:90]")
+        console.push("lost_too = MakeStack([part, part])")
+        console.push(f"known = MakeStack([{angle.name}, {angle.name}])")
+        console.push(f"mixed = MakeStack([{angle.name}, domains_flipped_xmld_amplitude])")
+        self.app.processEvents()
+        lost = "⚠ It is not known how its angles lie now: check a direction that you know."
+        for name, rotation, unknown in (("part", 0.0, True), ("lost_too", 0.0, True), ("known", -25.0, False)):
+            with self.subTest(name=name):
+                display = self.show(self.item(name).item_id)
+                asked, dialog = self.wheel_dialog(display), self.arrows(display)
+                self.assertEqual((asked["rotation"], dialog.settings().offset), (rotation, rotation))
+                self.assertEqual((asked["note"] == lost, lost in dialog.lbl_status.toolTip()), (unknown, unknown))
+                display.close()
+        self.assertIsNone(value_directions(self.item("mixed").stack))
+        self.assertEqual(lost_note(self.item("mixed").stack), "")
 
     def test_the_wheels_dialog_says_when_its_rotation_is_wrong(self) -> None:
         angle = self.fit(self.add(camera_images(-13.21), "domains", FoVRot=-13.21), self.wheel)

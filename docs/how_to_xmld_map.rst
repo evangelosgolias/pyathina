@@ -153,9 +153,9 @@ have (2): the image is where it was, and the wheel has turned with it, by
 such a map, also after a filter on it or with weak pixels masked
 (**Calculate…**, ``where(w2 > 0.1, w1, nan)`` with the amplitude as ``w2``, or
 such a mask in the console), and on a stack made of such maps. After another line
-of the console that may have moved or changed the angles, and on a stack of maps
-whose images lie differently, both start at 0 with a note: check a direction that
-you know.
+of the console that may have moved or changed the angles, and on a stack made of
+maps after such a line or of maps whose images lie differently, both start at 0
+with a note: check a direction that you know.
 
 **The flip stays.** Without it the image is a mirror image of the lab, where
 the directions run the other way round. No rotation of the wheel can show that.
@@ -360,7 +360,7 @@ the whole image. That takes away the sample's own mean XMLD as well.
 **The reference region.** Draw a rectangle (**ROI Draw**) where there is light but no magnetic
 signal, open **Fit XMLD Map…** and tick **Reference region**: the rectangle is filled in, as x, y,
 width and height in pixels of your stack; you can also type it. athina divides each layer by its
-mean there before the fit. The offset and the amplitude are then shares of the light in the region:
+mean there before the fit; a layer without any value is left out. The offset and the amplitude are then shares of the light in the region:
 an amplitude of 0.018 is 1.8 %. A limit in **Constraints** such as ``K1 >= 5`` must be one too. The
 status bar says by how much the light changed.
 

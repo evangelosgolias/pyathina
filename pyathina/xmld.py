@@ -1015,20 +1015,29 @@ def widest_gap(angles: np.ndarray) -> float:
     return float(np.max(np.diff(np.append(there, there[0] + 180.0))))
 
 
+def layers_with_values(data: np.ndarray, pixels=...) -> np.ndarray:
+    """The numbers of the layers in which any of ``pixels`` has a value. One
+    without (an image that could not be read, or was taken out by hand) counts
+    as if it were not there, as in the fit of each pixel."""
+    return np.array([index for index, layer in enumerate(data) if np.isfinite(layer[pixels]).any()], dtype=int)
+
+
 def shared_wave(data: np.ndarray, angles: np.ndarray, pixels: np.ndarray) -> tuple[float, float]:
     """(amplitude, angle in degrees of the largest signal) of the wave
     K0 + K1*cos(2*(x - K2)) in the mean of each layer over ``pixels`` (a
-    mask), those with a value in every layer. Light that falls or changes
-    from image to image makes one in every pixel."""
+    mask), those with a value in every layer that has any there. Light that
+    falls or changes from image to image makes one in every pixel."""
+    there = layers_with_values(data, pixels)
+    layers, angles = [data[index] for index in there], np.asarray(angles, dtype=np.float64)[there]
     whole = pixels.copy()
-    for layer in data:
+    for layer in layers:
         whole &= np.isfinite(layer)
     if not whole.any():
         return 0.0, 0.0
-    means = np.array([layer[whole].mean() for layer in data])
+    means = np.array([layer[whole].mean() for layer in layers])
     if not fixes_a_wave(angles)[0]:
         return 0.0, 0.0
-    x = 2.0 * np.asarray(angles, dtype=np.float64)
+    x = 2.0 * angles
     design = np.column_stack([np.ones(x.size), np.cos(x), np.sin(x)])
     _offset, cosine, sine = np.linalg.lstsq(design, means, rcond=None)[0]
     return float(np.hypot(cosine, sine)), float(0.5 * np.rad2deg(np.arctan2(sine, cosine)))
@@ -1050,12 +1059,13 @@ def doubts_about_the_waves(
     amplitude, angle = shared_wave(data, angles, fitted)
     if amplitude > 0.3 * median and amplitude > 0.0:
         found["shared_wave"] = {"amplitude": amplitude, "angle_degrees": angle, "median_amplitude": median}
-    if (spare := len(angles) - 3) > 0:
+    angles = np.asarray(angles, dtype=np.float64)[layers_with_values(data, fitted)]
+    if (spare := angles.size - 3) > 0:
         from scipy.stats import chi2
 
         # The error of a component of the wave, the mean of the two: noise
         # makes 1.2 times it. Angles over a part of 180° make it larger.
-        x = 2.0 * np.asarray(angles, dtype=np.float64)
+        x = 2.0 * angles
         design = np.column_stack([np.cos(x), np.sin(x)])
         design -= design.mean(axis=0)
         variance = float(np.median(result.chi_square[fitted])) / chi2.median(spare)
@@ -1099,7 +1109,8 @@ def wave_significance(
 def light_in_region(data: np.ndarray, region) -> np.ndarray:
     """The mean of each layer in ``region`` (x, y, width, height in pixels),
     over the pixels there that have a value in every layer: to divide by, when
-    the light changed from image to image. ValueError when that cannot be."""
+    the light changed from image to image. NaN for a layer without a value in
+    the whole image. ValueError when that cannot be."""
     rows, columns = data.shape[1:]
     x, y, width, height = (int(value) for value in region)
     if width < 1 or height < 1 or x < 0 or y < 0 or x + width > columns or y + height > rows:
@@ -1107,13 +1118,15 @@ def light_in_region(data: np.ndarray, region) -> np.ndarray:
             f"The reference region {x}, {y}, {width}, {height} is not inside the image of {columns} × {rows} pixels."
         )
     part = np.asarray(data[:, y:y + height, x:x + width], dtype=np.float64)
-    whole = np.isfinite(part).all(axis=0)
-    if np.count_nonzero(whole) < 0.1 * whole.size:
+    there = layers_with_values(data)
+    whole = np.isfinite(part[there]).all(axis=0)
+    if not there.size or np.count_nonzero(whole) < 0.1 * whole.size:
         raise ValueError("The reference region holds almost no pixels with a value in every layer.")
-    light = part[:, whole].mean(axis=1)
-    if not (light > 0).all():
+    light = np.full(len(part), np.nan)
+    light[there] = part[there][:, whole].mean(axis=1)
+    if not (light[there] > 0).all():
         raise ValueError(
-            f"Layer {int(np.argmin(light))} is zero or negative in the reference region: it cannot be divided by its mean there."
+            f"Layer {int(np.nanargmin(light))} is zero or negative in the reference region: it cannot be divided by its mean there."
         )
     return light
 

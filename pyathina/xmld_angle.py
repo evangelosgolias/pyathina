@@ -297,7 +297,9 @@ def lost_note(stack: ImageStack) -> str:
     ):
         return ""
     for count in range(fits[-1] + 1 if fits else 0, len(steps) + 1):
-        if any(image.left is not None for image in images_by({**attrs, IMAGE_OPERATIONS_METADATA_KEY: steps[:count]})):
+        images = images_by({**attrs, IMAGE_OPERATIONS_METADATA_KEY: steps[:count]})
+        # (A stack made of maps has no fit of its own: its images can have come with a place not known.)
+        if any(image.left is not None or (not fits and image.frame is None) for image in images):
             return "⚠ It is not known how its angles lie now: check a direction that you know."
     return ""
 

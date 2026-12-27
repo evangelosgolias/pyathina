@@ -44,6 +44,8 @@ from pyathina.fft_filter import FFTFilterWindow
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LIST_OF_OPERATIONS_METADATA_KEY,
+    average_stack,
+    bin_stack,
     rotate_stack,
     STACKED_DATA_METADATA_KEY,
 )
@@ -886,6 +888,11 @@ class OperationsUITests(MainWindowTestCase):
             display.lbl_combination_pair.text(),
             "XMC(L)D pair: (502, 505) eV",
         )
+        # The mean of several pairs is none of them.
+        for made in (average_stack(result.stack), bin_stack(result.stack, (3, 1, 1), source_name="pairs")):
+            made_id = self.window.add_stack_to_experiment(made)
+            self.window.display_experiment_item(made_id)
+            self.assertTrue(self.window.stack_display_windows[made_id].lbl_combination_pair.isHidden())
         self.window.processing.btn_toggle_comb_metadata.click()
         self.assertTrue(display.lbl_combination_pair.isHidden())
 

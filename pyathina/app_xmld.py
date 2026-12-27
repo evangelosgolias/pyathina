@@ -980,7 +980,7 @@ class XMLDFitMixin:
         if doubts.get("mostly_noise"):
             said.append("half of the pixels show no more than noise, bin the stack before the fit")
         if light is not None:  # after the doubts: the status bar cuts the end of a long line
-            change = 100.0 * float(np.ptp(light) / np.mean(light))
+            change = 100.0 * float((np.nanmax(light) - np.nanmin(light)) / np.nanmean(light))
             change = "less than 0.01" if change < 0.01 else f"{change:.2g}" if change < 99.5 else f"{change:.0f}"
             said.append(f"the light in the reference region changed by {change} %, divided out")
         if said:  # not as a toast: so long a one would widen the window

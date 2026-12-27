@@ -645,6 +645,7 @@ class WheelAndArrowTests(_MapWindow):
             ("{0} = RotateImage({0}, 30)", True), ("{0} = Crop({0}, 10, 14, 130, 120)", True),
             ("{0} = Shift({0}, 3, -4, order=0)", True), ("{0} = RotateImage({0}, 0, flip_y=True)", True),
             ("SetScale/I y, 11.9, 0, {0}", True), ("{0} = Bin({0}, 2)", True),
+            ("{0} = RotateImage(W('root:{0}'), 30)", True),
         ):
             for name in self.ids:
                 run = console.run_igor_line if line.startswith("Set") else console.push

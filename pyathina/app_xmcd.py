@@ -200,12 +200,12 @@ class XMCDMixin:
         if source.stack is None or source.stack.n_images != 2:
             return False
         result_name = f"{source.name}_xmcd"
-        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
+        percent, left_out, empty = self.processing.leave_out_xmcd.percent(), LeftOut(), EmptyLayers()
         try:
             result = self._per_chunk(
                 source,
                 lambda stack: calculate_averaged_xmcd(
-                    stack,
+                    empty.seen(stack),
                     [0],
                     [1],
                     leave_out=percent,
@@ -239,7 +239,7 @@ class XMCDMixin:
         )
         images = "" if result.is_4d else f": w1 = {w1['images'][0]}, w2 = {w2['images'][0]}"
         self.statusBar().showMessage(
-            f"Calculated XMCD of {source.name} as {saved.name}{images}{left_out.dark_note(percent)}{beyond_one_note(result)}."
+            f"Calculated XMCD of {source.name} as {saved.name}{images}{empty.note()}{left_out.dark_note(percent)}{beyond_one_note(result)}."
         )
         return True
 
@@ -457,12 +457,12 @@ class XMCDMixin:
         w1_indices, w2_indices = split_stack_xmcd_indices(
             source.stack.n_images
         )
-        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
+        percent, left_out, empty = self.processing.leave_out_xmcd.percent(), LeftOut(), EmptyLayers()
         try:
             result = self._per_chunk(
                 source,
                 lambda stack: calculate_averaged_xmcd(
-                    stack,
+                    empty.seen(stack),
                     w1_indices,
                     w2_indices,
                     leave_out=percent,
@@ -494,7 +494,7 @@ class XMCDMixin:
             drawn_on=source,
         )
         self.statusBar().showMessage(
-            f"Calculated split-stack XMCD as {saved.name}{left_out.dark_note(percent)}{beyond_one_note(result)}."
+            f"Calculated split-stack XMCD as {saved.name}{empty.note()}{left_out.dark_note(percent)}{beyond_one_note(result)}."
         )
 
     def calculate_random_sample_xmcd(self) -> None:
@@ -524,12 +524,12 @@ class XMCDMixin:
             sample_size,
         )
         overlap = sorted(set(w1_indices).intersection(w2_indices))
-        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
+        percent, left_out, empty = self.processing.leave_out_xmcd.percent(), LeftOut(), EmptyLayers()
         try:
             result = self._per_chunk(
                 source,
                 lambda stack: calculate_averaged_xmcd(
-                    stack,
+                    empty.seen(stack, [*w1_indices, *w2_indices]),
                     w1_indices,
                     w2_indices,
                     leave_out=percent,
@@ -567,7 +567,7 @@ class XMCDMixin:
             kind="random sample xmcd",
             drawn_on=source,
         )
-        message = f"Calculated random-sample XMCD as {saved.name}{left_out.dark_note(percent)}{beyond_one_note(result)}."
+        message = f"Calculated random-sample XMCD as {saved.name}{empty.note()}{left_out.dark_note(percent)}{beyond_one_note(result)}."
         if overlap:
             several = len(overlap) > 1
             message += (
@@ -598,12 +598,12 @@ class XMCDMixin:
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        percent, left_out = self.processing.leave_out_xmcd.percent(), LeftOut()
+        percent, left_out, empty = self.processing.leave_out_xmcd.percent(), LeftOut(), EmptyLayers()
         try:
             result = self._per_chunk(
                 source,
                 lambda stack, progress=None: calculate_xmcd_combinations(
-                    stack,
+                    empty.seen(stack),
                     leave_out=percent,
                     left_out=left_out.of(stack),
                     progress=progress,
@@ -635,7 +635,7 @@ class XMCDMixin:
         )
         self.statusBar().showMessage(
             f"Calculated {pair_count} XMC(L)D combinations of {source.name} as {saved.name}"
-            f"{left_out.dark_note(percent)}{beyond_one_note(result)}."
+            f"{empty.note()}{left_out.dark_note(percent)}{beyond_one_note(result)}."
         )
 
     def set_combination_metadata_visible(self, visible: bool) -> None:
