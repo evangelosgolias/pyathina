@@ -926,6 +926,7 @@ class Experiment:
         name: str,
         *,
         parent_id: str | None = None,
+        folder_id: str | None = None,
     ) -> ExperimentFolder:
         """Create a uniquely named folder below a parent folder."""
         parent = self._folder_or_current(parent_id)
@@ -939,7 +940,7 @@ class Experiment:
                 f"A data folder named '{folder_name}' already exists here."
             )
         folder = ExperimentFolder(
-            folder_id=uuid4().hex,
+            folder_id=folder_id or uuid4().hex,
             name=folder_name,
             parent_id=parent.folder_id,
         )
@@ -1045,6 +1046,7 @@ class Experiment:
         kind: str = "loaded",
         parent_id: str | None = None,
         derived: bool = False,
+        item_id: str | None = None,
     ) -> ExperimentItem:
         """Add an image or stack. ``derived``: a new image made from
         another one; of the drawing it came with it keeps only the scale
@@ -1063,7 +1065,7 @@ class Experiment:
             keep_drawing_keys(owned_stack.data_array.attrs)
             hide_copied_mark(owned_stack.data_array.attrs)
         item = ExperimentItem(
-            item_id=uuid4().hex,
+            item_id=item_id or uuid4().hex,
             name=item_name,
             stack=owned_stack,
             original_stack=owned_stack.owned_copy(),
@@ -1080,6 +1082,7 @@ class Experiment:
         name: str,
         kind: str,
         parent_id: str | None = None,
+        item_id: str | None = None,
     ) -> ExperimentItem:
         if not isinstance(profile, xr.DataArray) or profile.ndim != 1:
             raise ValueError("Line profiles must be one-dimensional xarray data.")
@@ -1090,7 +1093,7 @@ class Experiment:
             parent_id=parent.folder_id,
         )
         item = ExperimentItem(
-            item_id=uuid4().hex,
+            item_id=item_id or uuid4().hex,
             name=item_name,
             stack=None,
             original_stack=None,

@@ -347,7 +347,8 @@ class AutosaveManager(QObject):
         partial_info = _sidecar(path).with_name(_sidecar(path).name + PARTIAL_SUFFIX)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            save_experiment_hdf5(snapshot, partial, cancelled=cancel.is_set)
+            # Only athina reads this copy: without the part for other programs.
+            save_experiment_hdf5(snapshot, partial, cancelled=cancel.is_set, nexus=False)
             partial.chmod(0o600)  # the experiment's folder may be private
             partial_info.write_text(json.dumps(info), encoding="utf-8")
             with self._lock:

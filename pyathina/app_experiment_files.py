@@ -37,6 +37,7 @@ from pyathina.experiment_versions import FileVersion, file_version, is_another_v
 from pyathina.export_dialogs import ask_replace_file
 from pyathina.file_checks import is_file, is_folder, whole_path, write_protected
 from pyathina.igor_io import (
+    H5_ID_PREFIX,
     UNREAD_DATASETS_KEY,
     load_browsable_experiment,
     load_h5xp_packed_data_experiment,
@@ -580,6 +581,7 @@ class ExperimentFilesMixin:
         before = written()
         try:
             imported = load_browsable_experiment(source_path)
+            gone = sum(isinstance(node, dict) and not self._resolve_import_node(imported, node)[1] for node in nodes)
             added_ids = self._merge_imported_experiment_nodes(
                 imported,
                 source_path=source_path,
@@ -603,6 +605,8 @@ class ExperimentFilesMixin:
         self._show_browser_if_alone()
         self.statusBar().showMessage(
             f"Imported {', '.join(brought)} from {source_path.name}."
+            + (f" The file has changed: {gone} of the {len(nodes)} selected are no longer in it. Browse it again."
+               if gone else "")
         )
 
     def _merge_imported_experiment_nodes(
@@ -799,6 +803,8 @@ class ExperimentFilesMixin:
             return node_type, node_id
         if node_type == "dataset" and experiment.get(node_id) is not None:
             return node_type, node_id
+        if node_id.startswith(H5_ID_PREFIX):
+            return node_type, ""  # no longer in the file: its name may be that of others now
         # Igor waves have new ids at each reading. By their names one by one:
         # a wave "I/I0" and a wave "I0" in a folder "I" have the same path.
         path, names = str(node.get("path", "")), node.get("names")

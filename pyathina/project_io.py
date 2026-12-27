@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ import h5py
 import numpy as np
 import xarray as xr
 
+from pyathina.analysis import history_in
 from pyathina.experiment import (
     NOTEBOOK_PICTURES_METADATA_KEY,
     NOTEBOOKS_IN_MARKDOWN_METADATA_KEY,
@@ -35,8 +37,9 @@ from pyathina import ondemand
 from pyathina.file_checks import write_protected
 from pyathina.formatting import python_scalar, storable
 from pyathina.hdf5_parallel import compressed_nbytes, read_array, write_compressed
-from pyathina.hdf5_writing import HDF5Output
+from pyathina.hdf5_writing import HDF5Output, hdf5_text
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
+from pyathina.nexus_writing import has_place_in_entry, write_entry
 
 LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +61,11 @@ _TEXT_DTYPE = h5py.string_dtype(encoding="utf-8")
 # A temporary file of a save untouched for this long was left by one that was
 # cut off.
 LEFT_BEHIND_SECONDS = 86400
+# The disk, or what the user may have on it, is full.
+_NO_ROOM = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+# What the progress of a save counts for each dataset beside its bytes, and once
+# more for its NeXus part: many small ones take longer than their bytes.
+_EACH_DATASET = 1_000_000
 
 
 def _json_value(value: Any) -> Any:
@@ -179,13 +187,6 @@ def _read_json(group: h5py.Group, name: str) -> Any:
     return _from_json_value(json.loads(str(value)))
 
 
-def _plain_text(text: Any) -> str:
-    """Text as HDF5 stores it: a NUL character in it (pasted into a note,
-    say), or a file's name that is no UTF-8, would stop the whole file from
-    being written."""
-    return storable(text).replace("\0", "")
-
-
 def _attr_text(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8")
@@ -205,8 +206,8 @@ def _write_stack(
 ) -> None:
     data_array = stack.data_array
     assert data_array is not None
-    group.attrs["stack_name"] = _plain_text(stack.name)
-    group.attrs["source_path"] = _plain_text(stack.source_path or "")
+    group.attrs["stack_name"] = hdf5_text(stack.name)
+    group.attrs["source_path"] = hdf5_text(stack.source_path or "")
     if stack.source_path and storable(stack.source_path) != str(stack.source_path):
         # Escaped, for the file to be found again.
         group.attrs["source_path_json"] = json.dumps(str(stack.source_path))
@@ -347,7 +348,8 @@ def _payload_nbytes(item: ExperimentItem) -> int:
 
 def _check_free_space(experiment: Experiment, folder: Path) -> None:
     """Refuse a file that does not fit on its disk before it is started, not
-    after minutes of writing (what fails then: pyathina.hdf5_writing)."""
+    after minutes of writing (what fails then: pyathina.hdf5_writing). Its
+    part for other programs is not counted: it is left out if need be."""
     try:
         total, _used, free = shutil.disk_usage(folder)
     except OSError:
@@ -419,9 +421,9 @@ def _write_item(
     progress: Callable[[int], None],
     check: Callable[[], None],
 ) -> None:
-    group.attrs["name"] = _plain_text(item.name)
+    group.attrs["name"] = hdf5_text(item.name)
     group.attrs["parent_id"] = item.parent_id
-    group.attrs["kind"] = _plain_text(item.kind)
+    group.attrs["kind"] = hdf5_text(item.kind)
     group.attrs["added_utc"] = item.added_utc
     group.attrs["modified_utc"] = item.modified_utc
     if item.profile is not None:
@@ -467,12 +469,15 @@ def save_experiment_hdf5(
     *,
     cancelled: Callable[[], bool] | None = None,
     progress: Callable[[int, int], None] | None = None,
+    nexus: bool = True,
 ) -> Path:
     """Save a complete experiment hierarchy using an atomic file replace.
 
     ``cancelled`` (optional) is checked during the write; when it returns
     True the partial file is removed and :class:`InterruptedError` raised.
-    ``progress(done, total)`` reports the data bytes written.
+    ``progress(done, total)`` reports the data bytes written, with a share for
+    each dataset. ``nexus=False`` leaves out the part for other programs
+    (:mod:`pyathina.nexus_writing`); so does a disk with no room for it.
     """
 
     def check_cancelled() -> None:
@@ -481,7 +486,10 @@ def save_experiment_hdf5(
             raise InterruptedError("Saving the experiment was cancelled.")
 
     total = (
-        sum(_payload_nbytes(item) for item in experiment.items())
+        sum(
+            _payload_nbytes(item) + _EACH_DATASET * (1 + (nexus and has_place_in_entry(item)))
+            for item in experiment.items()
+        )
         if progress is not None
         else 0
     )
@@ -500,6 +508,7 @@ def save_experiment_hdf5(
     _check_free_space(experiment, destination.parent)
     temporary = destination.with_name(f".{destination.name}.{uuid4().hex[:8]}.tmp")
     output = HDF5Output(temporary, destination)
+    own_part_written = False
     try:
         with output, h5py.File(output, "w", track_order=True) as h5:
             h5.attrs["pyathina_format"] = PROJECT_FORMAT
@@ -519,22 +528,22 @@ def save_experiment_hdf5(
             notebooks_group = h5.create_group("Notebooks", track_order=True)
             for notebook in experiment.notebooks():
                 group = notebooks_group.create_group(notebook.notebook_id)
-                group.attrs["title"] = _plain_text(notebook.title)
+                group.attrs["title"] = hdf5_text(notebook.title)
                 group.attrs["created_utc"] = notebook.created_utc
                 group.attrs["modified_utc"] = notebook.modified_utc
                 group.create_dataset(
                     "text",
-                    data=_plain_text(notebook.text),
+                    data=hdf5_text(notebook.text),
                     dtype=_TEXT_DTYPE,
                 )
 
             folders_group = h5.create_group("folders", track_order=True)
             for folder in experiment.folders():
                 group = folders_group.create_group(folder.folder_id)
-                group.attrs["name"] = _plain_text(folder.name)
+                group.attrs["name"] = hdf5_text(folder.name)
                 group.attrs["parent_id"] = folder.parent_id or ""
                 if folder.note:
-                    group.attrs["note"] = _plain_text(folder.note)
+                    group.attrs["note"] = hdf5_text(folder.note)
 
             items_group = h5.create_group("datasets", track_order=True)
             for item in experiment.items():
@@ -544,10 +553,15 @@ def save_experiment_hdf5(
                 except (TypeError, RecursionError) as exc:
                     # Of all the datasets, which one keeps the file from being written.
                     raise TypeError(f"The dataset '{item.name}' cannot be saved: {exc}") from exc
+                advance(_EACH_DATASET)
+            check_cancelled()
+            own_part_written = True
+            if nexus:
+                write_entry(h5, experiment, destination, check_cancelled, lambda: advance(_EACH_DATASET))
         check_cancelled()
         _keep_permissions(destination, temporary)
         os.replace(temporary, destination)
-    except BaseException:
+    except BaseException as exc:
         try:
             os.chmod(temporary, 0o600)  # Windows deletes no read-only file
         except OSError:
@@ -556,7 +570,10 @@ def save_experiment_hdf5(
             temporary.unlink(missing_ok=True)
         except OSError:
             pass  # its disk is gone: the error that is raised says so
-        raise
+        if not (nexus and own_part_written and isinstance(exc, OSError) and exc.errno in _NO_ROOM):
+            raise
+        LOGGER.warning("%s is saved without its NeXus part, for which the disk has no room", destination.name)
+        return save_experiment_hdf5(experiment, path, cancelled=cancelled, progress=progress, nexus=False)
     _remove_left_behind(destination)
     return destination
 

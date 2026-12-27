@@ -14,6 +14,16 @@ from __future__ import annotations
 import errno
 import os
 from pathlib import Path
+from typing import Any
+
+from pyathina.formatting import storable
+
+
+def hdf5_text(text: Any) -> str:
+    """Text as HDF5 stores it: a NUL character in it (pasted into a note,
+    say), or a file's name that is no UTF-8, would stop the whole file from
+    being written."""
+    return storable(text).replace("\0", "")
 
 
 class HDF5Output:

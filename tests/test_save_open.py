@@ -99,7 +99,7 @@ class ParallelHdf5Tests(unittest.TestCase):
         )
         done, total = reports[-1]
         self.assertEqual(done, total)
-        self.assertEqual(total, 2 * item.stack.data.nbytes)
+        self.assertGreaterEqual(total, 2 * item.stack.data.nbytes)
         with patch.object(project_io, "read_array", wraps=project_io.read_array) as read:
             loaded = project_io.load_experiment_hdf5(self.path)
         self.assertEqual(read.call_count, 1)  # the original is a copy
@@ -244,6 +244,20 @@ class FreeSpaceTests(unittest.TestCase):
         )
         self.assertEqual(self.path.read_bytes(), b"the file saved before")
         self.assertEqual(list(self.folder.iterdir()), [self.path])
+
+    def test_room_for_the_experiment_itself_is_enough(self) -> None:
+        # The part for other programs was counted, for the recovery copy too, which has none.
+        self.experiment.remove(self.item.item_id)
+        for number in range(200):
+            self.experiment.add_stack(ImageStack(np.zeros((1, 2, 2), np.float32)), name=f"Fe {number}")
+        self.experiment.add_notebook("Log", pictures={"a.png": b"\x89PNG" + bytes(3_000_000)})
+        # 5 MB, 25 kB for each dataset and twice the 4 MB of the picture as text.
+        with patch.object(project_io.shutil, "disk_usage", return_value=(1e12, 1e12, 19e6)):
+            for nexus in (True, False):
+                with self.subTest(nexus=nexus):
+                    project_io.save_experiment_hdf5(self.experiment, self.path, nexus=nexus)
+        with self.assertRaises(OSError):
+            self.save(free=9e6)
 
     def test_a_file_that_fits_once_compressed_is_saved(self) -> None:
         # The data alone, not compressed, take 42 MB, and more with the rest.

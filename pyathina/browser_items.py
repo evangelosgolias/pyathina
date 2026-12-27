@@ -30,6 +30,7 @@ from pyathina.experiment import (
 from pyathina.formatting import compact_metadata_value, compact_number, python_scalar
 from pyathina.icons import icon
 from pyathina.models import ImageStack
+from pyathina.spectrum_sets import curve_steps
 from pyathina.theme import tokens as theme_tokens
 
 
@@ -479,7 +480,7 @@ def _history_text(item: ExperimentItem) -> str:
     if dataset is None:
         return "No provenance is available."
     attrs = dict(dataset.attrs)
-    operations = attrs.get("pyathina_image_operations", [])
+    operations = attrs.get("pyathina_image_operations", []) if item.profile is None else curve_steps(item)
     if isinstance(operations, dict):
         operations = [operations]
     operation_names = attrs.get("ListOfOperations", [])

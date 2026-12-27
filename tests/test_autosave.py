@@ -17,6 +17,7 @@ from pyathina.settings import use_isolated_settings
 
 use_isolated_settings()
 
+import h5py
 import numpy as np
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QMessageBox
@@ -27,6 +28,7 @@ from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from tests.main_window_case import MainWindowTestCase
+from tests.nexus_rules import broken_rules
 from tests.qt_cleanup import dispose
 
 
@@ -103,6 +105,8 @@ class AutosaveTests(MainWindowTestCase):
         path = self.autosave.recovery_path()
         self.assertTrue(path.exists())
         self.assertEqual(Path(path).parent, Path(self.dir.name))
+        with h5py.File(path) as h5:  # for athina only: without the NeXus part
+            self.assertNotIn("entry", h5)
         recovered = load_experiment_hdf5(path)
         np.testing.assert_array_equal(
             recovered.get(item_id).stack.data,
@@ -121,6 +125,8 @@ class AutosaveTests(MainWindowTestCase):
 
         project = Path(self.dir.name) / "project" / "mine.h5"
         self.assertTrue(self.window.save_experiment_file(project))
+        with h5py.File(project) as h5:
+            self.assertEqual(broken_rules(h5), [])
         self.assertFalse(path.exists())
         self.assertFalse(path.with_suffix(".json").exists())
 
@@ -311,10 +317,10 @@ class AutosaveTests(MainWindowTestCase):
         started, release = threading.Event(), threading.Event()
         real_save = autosave_module.save_experiment_hdf5
 
-        def slow_save(snapshot, path, *, cancelled=None):
+        def slow_save(snapshot, path, *, cancelled=None, nexus=True):
             started.set()
             release.wait(10)
-            return real_save(snapshot, path, cancelled=cancelled)
+            return real_save(snapshot, path, cancelled=cancelled, nexus=nexus)
 
         with patch.object(autosave_module, "save_experiment_hdf5", slow_save):
             self.assertTrue(self.autosave.autosave_if_changed())

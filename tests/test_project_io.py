@@ -12,7 +12,7 @@ import h5py
 import numpy as np
 import xarray as xr
 
-from pyathina import browser_items, formatting, io, text_export, tiff_export
+from pyathina import browser_items, formatting, hdf5_reading, text_export, tiff_export
 from pyathina.experiment import (
     SAVED_ROI_VIEW_METADATA_KEY,
     USER_NOTE_METADATA_KEY,
@@ -62,7 +62,7 @@ class ProjectIOTests(unittest.TestCase):
             restored = load_experiment_hdf5(path).get(item.item_id).metadata
         self.assertEqual((restored["mean"], restored["field"]), (1.5, 1 + 2j))
         for shown in (
-            formatting.compact_metadata_value, browser_items._summarize_metadata_value, io._decode_h5_value,
+            formatting.compact_metadata_value, browser_items._summarize_metadata_value, hdf5_reading.decode_h5_value,
             text_export._json_compatible, tiff_export._metadata_value,
         ):  # the tooltip and Details, an imported file, the exports
             with self.subTest(shown=shown.__name__):

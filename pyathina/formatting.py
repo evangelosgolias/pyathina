@@ -176,6 +176,11 @@ def in_units(values, unit: str, wanted: str):
     return values * 10.0 ** (power - other_power) if power > other_power else values / 10.0 ** (other_power - power)
 
 
+def unit_known(unit: str) -> bool:
+    """Whether ``unit`` is one that :func:`in_units` counts with (eV, ev, radians)."""
+    return unicodedata.normalize("NFKC", str(unit or "")).strip() in _UNITS
+
+
 def no_unit(unit: str) -> bool:
     """A blank unit, or the "index" of an axis that nobody gave one."""
     return str(unit or "").strip().casefold() in {"", "index"}
