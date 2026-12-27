@@ -584,7 +584,7 @@ class SameAsTheButtonsTests(MainWindowTestCase):
         first = button.full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
         second = command.full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-2]
         np.testing.assert_allclose(first["chunk_shifts_yx"], [-SHIFTS, -SHIFTS * 0.6], atol=0.35)
-        for key in ("chunk_shifts_yx", "rois_pixel"):
+        for key in ("chunk_shifts_yx", "chunk_models", "rois_pixel"):
             self.assertEqual(first[key], second[key], key)
         self.assertEqual(
             [one["rois_pixel"] for one in first["chunk_regions"]], [one["rois_pixel"] for one in second["chunk_regions"]]

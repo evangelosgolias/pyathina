@@ -12,6 +12,7 @@ from scipy.ndimage import gaussian_filter, map_coordinates, shift as nd_shift
 from scipy.special import erf
 
 from pyathina import drift
+from pyathina.image_frame import turned_by_drift
 from pyathina.models import ImageStack
 from pyathina.processing import (
     align_stack_to_reference,
@@ -460,6 +461,11 @@ class TurnsAboutTheMiddle(unittest.TestCase):
         self.assertRegex(done.summary(), r"^largest shift 0\.\d\d px \(layer \d\) in the middle of the image, largest turn (2\.9|3\.0)\d° \(layer 1\)$")
         # The shifts kept are those of the matrices, as before.
         np.testing.assert_allclose(done.shifts, done.stack.data_array.attrs["alignment_shifts"])
+        # The record tells that a layer turned, also of 4D data: directions on it are not known then.
+        self.assertTrue(turned_by_drift({"operation": "drift_correction", **done.details}))
+        for allow in ("rotation",), ():
+            four = drift.corrected(ImageStack(np.stack([stack.data] * 2), name="4D"), method="Registration", allow=allow, largest=20)
+            self.assertEqual(turned_by_drift({"operation": "drift_correction", **four.details}), bool(allow))
         with self.assertRaises(drift.DriftTooLarge):
             drift.corrected(ImageStack(series(blobs(4.0))), method="Registration", allow=("rotation",), largest=3)
 

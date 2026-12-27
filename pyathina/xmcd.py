@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
 from pyathina.resampling import nearest_fill, resample_with_gaps
 from pyathina.theme import set_label_role, tokens
 from pyathina.toolbar import Toolbar, ToolButton
-from pyathina.ui_features import CompactDoubleSpinBox, LeaveOutRow, defer_call, set_spin_box_width
+from pyathina.ui_features import CompactDoubleSpinBox, LeaveOutRow, defer_call, set_spin_box_width, wrap_without_widening
 from scipy import ndimage as ndi
 from skimage import filters, measure, morphology
 
@@ -1269,6 +1269,8 @@ class InteractiveXMCDWindow(QMainWindow):
         self.w2_turned = reversed_axes(w2, self._w2_original)  # before it was moved
         self._w1_name = str(w1_name)
         self._w2_name = str(w2_name)
+        # Whether the dataset holds other values by now than the copy here.
+        self._source_watches: dict[str, Callable[[], bool]] = {}
         # Align (click-to-align): w1 and w2 side by side with a crosshair
         # each; Apply shift moves w2 so that its point meets w1's.
         self._aligning = False
@@ -1468,6 +1470,10 @@ class InteractiveXMCDWindow(QMainWindow):
         )
         self.lbl_stats.hide()
 
+        self.lbl_changed = wrap_without_widening(QLabel())
+        set_label_role(self.lbl_changed, "warning")
+        self.lbl_changed.hide()
+
         self.align_bar = QFrame()
         align_layout = QHBoxLayout(self.align_bar)
         align_layout.setContentsMargins(6, 4, 6, 4)
@@ -1500,6 +1506,7 @@ class InteractiveXMCDWindow(QMainWindow):
         viewer_row.addWidget(self.viewer, stretch=1)
         viewer_row.addWidget(self.sum_viewer, stretch=1)
         layout.addLayout(viewer_row, stretch=1)
+        layout.addWidget(self.lbl_changed)
         layout.addWidget(self.lbl_stats)
         layout.addWidget(note)
         self.setCentralWidget(panel)
@@ -1819,6 +1826,23 @@ class InteractiveXMCDWindow(QMainWindow):
     @property
     def stack(self) -> ImageStack:
         return self._result
+
+    def watch_sources(self, **changed: Callable[[], bool]) -> None:
+        """``w1`` and ``w2``: tell whether the dataset was changed since it
+        was copied into this window."""
+        self._source_watches = changed
+
+    def check_sources(self) -> str:
+        """Say in the window which of w1 and w2 was changed since ("w1", "w1
+        and w2"; "" for none): the image shown is still that of before."""
+        names = " and ".join(name for name, changed in self._source_watches.items() if changed())
+        if names:
+            self.lbl_changed.setText(
+                f"The dataset{'s' if ' ' in names else ''} of {names} changed after this window was opened. "
+                "It goes on with the values of before; open it again for the new ones."
+            )
+        self.lbl_changed.setVisible(bool(names))
+        return names
 
     def set_item_id(self, item_id: str) -> None:
         self.item_id = str(item_id)

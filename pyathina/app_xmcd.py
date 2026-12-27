@@ -113,6 +113,12 @@ class ImageCalculationDialog(QDialog):
         return self.expression_edit.text().strip()
 
 
+def _of_old_values(changed: str) -> str:
+    """For the status line: ``changed`` ("w1", "w1 and w2" or "") as the
+    window's check_sources says."""
+    return f" It is made of the values {changed} had before a change." if changed else ""
+
+
 class XMCDMixin:
     """XMC(L)D, Calculate, domains and the interactive windows."""
 
@@ -666,6 +672,7 @@ class XMCDMixin:
                 str(exc),
             )
             return
+        window.watch_sources(w1=self._change_watch(w1_item.item_id), w2=self._change_watch(w2_item.item_id))
         item_id = f"interactive-xmcd-{id(window)}"
         window.set_item_id(item_id)
         result = window.result_stack()
@@ -817,6 +824,7 @@ class XMCDMixin:
                 str(exc),
             )
             return
+        window.watch_sources(w1=self._change_watch(w1_item.item_id), w2=self._change_watch(w2_item.item_id))
         item_id = f"interactive-image-calculation-{id(window)}"
         window.set_item_id(item_id)
         result = window.result_stack()
@@ -884,6 +892,7 @@ class XMCDMixin:
         w2_source: dict,
     ) -> None:
         result = window.result_stack()
+        changed = window.check_sources()
         doubt = window.zero_doubt()
         self._record_xmcd_operation(
             result,
@@ -900,6 +909,7 @@ class XMCDMixin:
             drift_yx_px=window.drift_yx,
             warp=window.warp_state(),
             statistics=window.statistics(),
+            **({"source_values": f"those {changed} had before a change"} if changed else {}),
         )
         saved = self._save_derived_image(
             result,
@@ -909,7 +919,7 @@ class XMCDMixin:
         )
         self.statusBar().showMessage(
             f"Saved interactive XMCD as {saved.name}{f'; {doubt}' if doubt else ''}"
-            f"{window.leave_out_note()}{beyond_one_note(result) if window.factor > 0 else ''}."
+            f"{window.leave_out_note()}{beyond_one_note(result) if window.factor > 0 else ''}.{_of_old_values(changed)}"
         )
 
     def save_interactive_image_calculation(
@@ -924,6 +934,7 @@ class XMCDMixin:
             self.notify("Not saved: the formula cannot be calculated.")
             return
         result = window.result_stack()
+        changed = window.check_sources()
         self._record_xmcd_operation(
             result,
             operation="interactive_image_calculation",
@@ -935,6 +946,7 @@ class XMCDMixin:
             w2_turned=window.w2_turned,
             drift_yx_px=window.drift_yx,
             statistics=window.statistics(),
+            **({"source_values": f"those {changed} had before a change"} if changed else {}),
         )
         saved = self._save_derived_image(
             result,
@@ -943,7 +955,7 @@ class XMCDMixin:
             drawn_on=self.experiment.get(str(w1_source.get("item_id", ""))),
         )
         self.statusBar().showMessage(
-            f"Saved interactive image calculation as {saved.name}."
+            f"Saved interactive image calculation as {saved.name}.{_of_old_values(changed)}"
         )
 
     def _select_xmcd_sources(

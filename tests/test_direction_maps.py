@@ -597,6 +597,44 @@ class WheelAndArrowTests(_MapWindow):
         self.window._record_image_operation(result, item, "drift_correction")
         self.assertEqual(directions_on_image(result), (True, -25.0))
 
+    def test_after_a_drift_correction_that_turned_a_layer(self) -> None:
+        from pyathina.drift import store_saved_drift
+
+        made = maps()["angle"]
+        middle = (np.array(made.shape2d[::-1]) - 1) / 2
+
+        def turn(degrees: float) -> np.ndarray:
+            angle, matrix = math.radians(degrees), np.eye(3)
+            matrix[:2, :2] = [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]]
+            matrix[:2, 2] = middle - matrix[:2, :2] @ middle
+            return matrix
+
+        two = {"Co_angle": stack_of(np.concatenate([made.data] * 2), "Co_angle", **made.data_array.attrs)}
+        # A registration turns every layer by some tenths of a degree.
+        for name, degrees in (("Co_little", 0.3), ("Co_much", -8.0)):
+            two[name] = stack_of(np.ones((2, *made.shape2d)), name)
+            store_saved_drift(
+                two[name].data_array.attrs, two[name].data.shape, np.zeros((2, 2)), np.stack([np.eye(3), turn(degrees)]),
+                ["translation", "euclidean"], {"method": "ecc_registration"},
+            )
+        self.add(two)
+        console = self.window._console_window().console
+        console.push("Co_near = ApplyDrift(Co_angle, Co_little)")
+        console.push("Co_turned = ApplyDrift(Co_angle, Co_much)")
+        self.app.processEvents()
+        by_name = {item.name: item for item in self.window.experiment.items()}
+        self.assertEqual(directions_on_image(by_name["Co_near"].stack), (True, -25.0))
+        self.assertIsNone(directions_on_image(by_name["Co_turned"].stack))
+        display = self.show(item_id=by_name["Co_turned"].item_id)
+        self.assertIn("⚠ It is not known how this image lies", self.arrows(display).lbl_status.toolTip())
+        # Of a correction measured on the map itself, the model of each layer is known.
+        for model, known in (("translation", (True, -25.0)), ("euclidean cumulative", None)):
+            result = by_name["Co_angle"].stack.copy(deep=True)
+            self.window._record_image_operation(
+                result, by_name["Co_angle"], "drift_correction", models=["translation", model]
+            )
+            self.assertEqual(directions_on_image(result), known)
+
     def test_steps_of_the_console(self) -> None:
         self.add(maps())
         display = self.show()

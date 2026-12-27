@@ -46,6 +46,7 @@ from pyathina.image_frame import (
     images_by,
     images_of,
     turn_left,
+    turned_by_drift,
     turn_to_lab,
     turned_in_athina,
 )
@@ -235,11 +236,17 @@ def value_directions(stack: ImageStack) -> tuple[bool, float] | None:
     stands for the light's angle that lies along v + offset there, or along
     offset - v when not anticlockwise. The light's angle is the one the map
     was asked for, or of the largest signal for a phase. None when the
-    formula, or how the image lies, does not say."""
+    formula, or how the image lies, does not say, or when a drift correction
+    turned the map's layers."""
     record = fit_record(stack)
     left = turn_left(stack)
     if left is None or (record is None and not _joined_angles(stack)):
         return None
+    for step in reversed(history(stack)):
+        if step.get("operation") == "xmld_map_fit":
+            break
+        if turned_by_drift(step):
+            return None
     at, added = (1.0, 0.0), 0.0
     if record is not None:
         formula = str(record.get("fit_function", "")), str(record.get("constraints", ""))

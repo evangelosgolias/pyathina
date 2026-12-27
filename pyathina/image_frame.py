@@ -285,6 +285,21 @@ def _after(image: Image, record: Mapping, backwards: tuple[bool, bool]) -> Frame
     return frame
 
 
+def turned_by_drift(record: Mapping) -> bool:
+    """Whether a drift correction turned layers, by 1 degree or more: the
+    sample lies as on the reference then, but directions found before the step
+    do not. (A registration turns every layer by some tenths of a degree.) Of
+    a correction measured on the dataset itself the record has only the models."""
+    if record.get("operation") == "drift_correction":
+        models = str(record.get("chunk_models") or record.get("models"))
+        return "euclidean" in models or "affine" in models
+    if record.get("operation") != "apply_saved_drift_corrections" or record.get("transforms") is None:
+        return False
+    matrices = np.asarray(record["transforms"], dtype=np.float64).reshape(-1, 3, 3)
+    turns = np.degrees(np.arctan2(matrices[:, 1, 0] - matrices[:, 0, 1], matrices[:, 0, 0] + matrices[:, 1, 1]))
+    return bool((np.abs(turns) >= 1.0).any())
+
+
 def _turned_the_other_way(record: Mapping, backwards: tuple[bool, bool]) -> bool:
     """Whether a turn of athina until 1.33 went against what the window
     showed: one axis ran backwards then, as Rotate by FoVRot recorded, or

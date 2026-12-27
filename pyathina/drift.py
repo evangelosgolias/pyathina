@@ -790,6 +790,7 @@ def corrected(
     if stack.is_4d:
         details["chunks"] = "all"
         details["chunk_shifts_yx"] = [result[1].tolist() for result in results]
+        details["chunk_models"] = [[str(model) for model in chunk] for chunk in models]
         for one in DRIFT_KEYS:  # no saved drift: a correction for each chunk
             attrs.pop(one, None)
         attrs["alignment_shifts"] = np.asarray(shifts)

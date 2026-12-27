@@ -644,6 +644,16 @@ class ArrowMapMixin:
             return int(source.stack.layers_along(window.stack)[min(max(index, 0), n_images - 1)])
         return 0
 
+    def _arrow_map_layers_note(self, window, settings: ArrowMapSettings) -> str:
+        """That the arrows do not follow the window's layers, as a map of
+        several layers has not as many (_arrow_map_layer takes the first)."""
+        shown = window.stack.n_images
+        for what, item_id in (("angle", settings.angle_item_id), ("weight", settings.weight_item_id)):
+            source = self.experiment.get(item_id) if item_id and item_id != window.item_id else None
+            if source is not None and source.stack is not None and source.stack.n_images not in (1, shown):
+                return f"⚠ The {what} map has {source.stack.n_images} layers, this image {shown}: its layer 0 is used."
+        return ""
+
     def _arrow_map_field(self, window, settings: ArrowMapSettings):
         """The block field of ``settings`` on ``window`` (ValueError when it
         cannot be made)."""
@@ -738,8 +748,11 @@ class ArrowMapMixin:
         if dialog is not None:
             lines = self._arrow_map_status(arrows, blocks, settings, self._arrow_map_turned(window))
             angle = self.experiment.get(settings.angle_item_id)
-            note = self._arrow_map_unit_note(angle, self._arrow_map_layer(angle, window))
-            self._show_arrow_map_status(window, dialog, settings, lines + ([note] if note else []))
+            notes = (
+                self._arrow_map_layers_note(window, settings),
+                self._arrow_map_unit_note(angle, self._arrow_map_layer(angle, window)),
+            )
+            self._show_arrow_map_status(window, dialog, settings, lines + [note for note in notes if note])
 
     @staticmethod
     def _arrow_map_turned(window) -> tuple[bool, bool]:

@@ -34,6 +34,7 @@ from pyathina.console_lines import calculates_nothing, command_of, operation_key
 from pyathina.experiment import DRAWING_METADATA_KEY
 from pyathina.image_frame import (
     NEGLIGIBLE_TURN, Frame, Image, _after, _own_chunks, _records, _runs_backwards, folded_turn, lie_alike,
+    turned_by_drift,
 )
 from pyathina.image_operations import ANGLE_UNITS, RADIAN_UNITS, fitted_directions, is_angle_map
 from pyathina.models import ImageStack
@@ -186,7 +187,7 @@ def _followed(stack: ImageStack, mark: Mapping, chunk: int | None) -> Frame | No
             round_now = record.get("reversed_axes") or ()
             after = None if not step_moves_nothing(record) else frame.then(flip_x="x" in round_now, flip_y="y" in round_now)
         else:
-            after = _after(Image(frame), record, backwards)
+            after = None if turned_by_drift(record) else _after(Image(frame), record, backwards)
         if not on_it:
             if place is None and after != frame:
                 return None  # some of the chunks were turned, not known which

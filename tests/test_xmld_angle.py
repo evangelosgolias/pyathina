@@ -67,6 +67,7 @@ from pyathina.xmld_angle import (
     k2_meaning,
     k2_note,
     lab_start,
+    lost_note,
     signal_at_k2,
     value_directions,
 )
@@ -274,6 +275,25 @@ class FormulaTests(unittest.TestCase):
         unknown = {"operation": "xmld_map_fit", "output_quantity": "XMLD phase", "fit_function": SINE,
                    "constraints": DEFAULT_XMLD_CONSTRAINTS, "source": {"snapshot_attrs": {}}}
         self.assertIsNone(value_directions(stack_of(np.zeros((1, 2, 2)), "map", **{HISTORY: [unknown]})))
+
+    def test_a_drift_correction_that_turned_the_map(self) -> None:
+        fit = {
+            "operation": "xmld_map_fit", "output_quantity": "XMLD angle", "fit_function": LARGEST,
+            "constraints": DEFAULT_XMLD_CONSTRAINTS, "source": {"snapshot_attrs": {HISTORY: [], "FoVRot": 25.0}},
+        }
+
+        def drift(degrees: float) -> dict:
+            cos, sin = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
+            matrix = [[cos, -sin, 3.0], [sin, cos, -2.0], [0.0, 0.0, 1.0]]
+            return {"operation": "apply_saved_drift_corrections", "transforms": [matrix]}
+
+        def fitted(steps: list) -> ImageStack:
+            return stack_of(np.zeros((1, 2, 2)), "map", units="deg", quantity="XMLD angle", **{HISTORY: steps})
+
+        for steps, known in (([fit, drift(0.3)], True), ([fit, drift(8.0)], False), ([drift(8.0), fit], True)):
+            with self.subTest(steps=[step["operation"] for step in steps], known=known):
+                self.assertEqual(value_directions(fitted(steps)) == (False, 25.0), known)
+                self.assertEqual("It is not known" in lost_note(fitted(steps)), not known)
 
 
 class TypedTextTests(unittest.TestCase):

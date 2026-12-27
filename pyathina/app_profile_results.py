@@ -243,12 +243,14 @@ class ProfileResultsMixin:
         return changed
 
     def _check_kept_curves(self) -> None:
-        """The windows that keep their curve say whether its dataset was
-        changed."""
+        """The windows that keep their curve, or copies of w1 and w2, say
+        whether the dataset was changed."""
         for window in (
             *self.peak_fit_windows, *self.profile_baseline_windows, *self.xps_background_windows
         ):
             window.check_dataset()
+        for window in self.interactive_xmcd_windows:
+            window.check_sources()
 
     def _save_saved_profile_operation(
         self,

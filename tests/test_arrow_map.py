@@ -24,7 +24,7 @@ import numpy as np
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from pyathina.arrow_map import (
     ArrowMapItem,
@@ -952,6 +952,35 @@ class ArrowMapWindowTests(MainWindowTestCase):
         field = self.window._arrow_map_field(display, settings)
         self.assertAlmostEqual(float(field.angle[0, 0]), 70.0, places=4)
         self.assertEqual(display.arrow_count, field.rows * field.columns)
+
+    def test_maps_with_another_number_of_layers_are_said(self) -> None:
+        def added(name: str, layers: int, units: str = "") -> str:
+            values = np.ones((layers, 32, 40), dtype=np.float32) * 10.0 * np.arange(1, layers + 1)[:, None, None]
+            stack = ImageStack(values, name=name).with_linear_axis_ranges(
+                x_range=(0.0, 0.39), y_range=(0.0, 0.31), axis_units={"x": "µm", "y": "µm"}
+            )
+            stack.data_array.attrs["units"] = units
+            return self.window.add_stack_to_experiment(stack)
+
+        image, angle, weight, single = added("Co", 3), added("Co_dir", 3, "deg"), added("Co_size", 3), added("Co_one", 1, "deg")
+        self.window.display_experiment_item(image)
+        self.display = self.window.stack_display_windows[image]
+        self.window._set_active_window(image, self.display)
+        dialog = self.open()
+
+        def said(angle_id: str, weight_id: str = "") -> str:
+            settings = replace(dialog.settings(), angle_item_id=angle_id, weight_item_id=weight_id)
+            self.window._apply_arrow_map(self.display, settings)
+            return dialog.lbl_status.toolTip()
+
+        self.assertNotIn("layer", said(angle, weight))
+        with patch.object(QInputDialog, "getText", return_value=("2-2", True)):
+            self.window.remove_active_images()
+        self.app.processEvents()
+        self.assertEqual(self.display.stack.n_images, 2)
+        self.assertIn("The angle map has 3 layers, this image 2: its layer 0 is used.", dialog.lbl_status.toolTip())
+        self.assertIn("The weight map has 3 layers, this image 2: its layer 0 is used.", said(single, weight))
+        self.assertNotIn("layer", said(single))
 
     def test_small_blocks_of_a_large_image_are_drawn(self) -> None:
         # 600 × 600 px in 2 px blocks: 90 000 arrows (40 000 were the most
