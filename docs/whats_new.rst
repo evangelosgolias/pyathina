@@ -7,6 +7,63 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.80.1 — 27 December 2026
+-------------------------
+
+Corrections only, found by a search for faults in 1.80.0.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **Apply saved** (drift) moved the other stack by a part of the drift only, when the first one had been corrected more than
+  once and **Save drift metadata** was unticked for one of them, or when it was cropped, binned, turned or given more layers
+  in between. The same with a chunk of 4D data that was corrected twice. Now all that moved the images is saved, or
+  nothing, and athina says so. To move a second stack alike, use **Apply saved** before you crop.
+* **Cumulative** with **Allow rotation**: after one layer that could not be registered, all later layers were turned wrongly.
+* **Drift to ref** after the image of the global reference got another scaling: the stack was moved beside its place.
+* **4D data**: the FFT filter, Particle analysis and Robust PCA went on with another chunk after chunks were removed or
+  swapped with the layers. They ask to be opened again now.
+* **Split Stack, Random Sample, Combinations, Change Scaling** and **FFT Filtering** in the menus took the dataset selected in
+  the Data Browser. They work on the graph in front now, as the manual says.
+* **Measure** on an image with two units: a distance mixed µm with nm, or deg with eV. Units that convert are converted;
+  for others you get Δx and Δy.
+* **XMLD angle maps** that were cropped, binned, turned or masked in the console: the color wheel and the arrows started
+  at 0 in place of the direction of the map.
+* **FFT filtering of angles or of a phase**: values near 180° came out near 0°. The directions are filtered now.
+* **Unwrapped phase**: profiles over the layers, and averages, could jump by whole turns. Some 4D data gave meaningless values.
+* **Remove phase ramp** on an axis with uneven steps left a part of the ramp.
+* **Complex images divided by 0**: the imaginary part of such pixels counted as 0. They have no value now.
+* **Elmitec images that are not square**: lengths along y were wrong by the ratio of width to height. The file does not say
+  which side its field of view belongs to, so x and y are in pixels now: give them with **Set scaling**.
+* **TIFF files** with three or four gray channels in each pixel were mixed into one image as if they were colors; they load
+  as layers. In CMYK pictures bright and dark were exchanged.
+* **Text files**: labels such as 12_1 or 2026_01_02 were read as the numbers 121 and 20260102.
+* **I₀ files of one column with decimal commas** (900,25) are read as intensities (Spectral PCA, STXM).
+* **Sum rules, Results of the set**: numbers copied after a change from eV to keV were wrong by 1000. Rows made before w1 or
+  w2 was changed say so.
+* **Peak fitting, Results of the set**: a fit made before its spectrum was changed lost its note, or another spectrum got
+  it. Two lines of one name were mixed. In a set with eV and keV, each row names its unit.
+
+Fixed
+~~~~~
+
+* Drift correction says when the pixels of an image have uneven steps, so that one shift cannot correct all of it, and when
+  x or y of two stacks run opposite ways. The history and the console tell the shifts that were really made.
+* A stack cannot be changed from the menus while a drift correction of it is running.
+* **Stacks of several NeXus files** keep their energies when some are in eV and some in keV, and the status bar says how many
+  more images the files hold.
+* **Combine as complex** refuses axes that only look the same (other delays, or µm and m), and asks about the square root
+  when you give it a magnitude squared.
+* Complex TIFF stacks of three or four images open. **Optical density** takes an I₀ image of one row or column.
+* The transmission map of a ptychography scan averages points measured more than once at one position.
+* A **scale bar** of 500 nm becomes 0.5 µm, and not 500 µm, when you give the axes in µm.
+* **Figures**: arrows of another angle map take the amplitude map of that sample. The arrow map says when only one of its two
+  maps was turned.
+* Saved graphs and figures of 4D data find their image again after layers and chunks were swapped.
+* The fit of moment maps with **Binning** tells the distance between w1 and w2 in pixels of the images.
+
 1.80.0 — 27 December 2026
 -------------------------
 
