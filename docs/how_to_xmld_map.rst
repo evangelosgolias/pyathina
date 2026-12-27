@@ -151,8 +151,11 @@ have (2): the image is where it was, and the wheel has turned with it, by
 −FoVRot. With FoVRot = −13°, **Colorwheel rotation** is +13°, and so is the
 **Offset** of the arrows. athina fills in both when you add a wheel or arrows to
 such a map, also after a filter on it or with weak pixels masked
-(**Calculate…**, ``where(w2 > 0.1, w1, nan)`` with the amplitude as ``w2``), and
-on a stack made of such maps.
+(**Calculate…**, ``where(w2 > 0.1, w1, nan)`` with the amplitude as ``w2``, or
+such a mask in the console), and on a stack made of such maps. After another line
+of the console that may have moved or changed the angles, and on a stack of maps
+whose images lie differently, both start at 0 with a note: check a direction that
+you know.
 
 **The flip stays.** Without it the image is a mirror image of the lab, where
 the directions run the other way round. No rotation of the wheel can show that.
@@ -171,7 +174,8 @@ fine too.)
 To have such a map in the lab later, fit ``<stack>_flipped`` again with
 **Image**. Or turn the map with **Image > Geometry > Rotate Image…**, by FoVRot: its wheel
 and its arrows turn along. (Turn the amplitude map as well when the arrows take
-their weight from it: the two must have the same pixels.)
+their weight from it: the two must have the same pixels. If they lie turned
+against each other, the status of the arrow map says so.)
 
 What the fit finds
 ------------------

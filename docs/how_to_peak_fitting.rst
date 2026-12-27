@@ -376,7 +376,10 @@ and this one again: its last fit is the start then.
    The last fit of each spectrum, one row each: the position (±), FWHM,
    area and area % of every line, RSE and R², and why a spectrum was not
    fitted. **Run fit** on a spectrum of the set updates its row; the
-   spectrum shown is in bold, and a double-click shows another. **Copy
+   spectrum shown is in bold, and a double-click shows another. A fit made
+   before its spectrum was changed has a note, until that spectrum is fitted
+   again. With spectra in eV and in keV in one set, the note of each row names
+   the unit of its position, FWHM and area. **Copy
    table** and **Export…** (CSV, all digits).
 
 **Save fit** saves the fit of the spectrum shown beside that dataset, as

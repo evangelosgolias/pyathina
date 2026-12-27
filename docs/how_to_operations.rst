@@ -368,7 +368,8 @@ feature of the sample that is clear of it, and look at the result.
    Estimates drift frame-to-frame and composes transforms back to the
    reference. This can help when contrast changes gradually through a stack.
    A layer that cannot be measured (blank, say) is passed over: the next one
-   is compared with the last layer that was measured. Where that one does not match
+   is compared with the last layer that was measured. So is, where layers may turn,
+   scale or skew, one that could only be shifted. Where that last layer does not match
    either (the contrast changed for good), the layers from there on are aligned
    to each other only, and named as uncertain.
    The small errors of all steps add up: a long series whose layers look alike
@@ -386,7 +387,17 @@ feature of the sample that is clear of it, and look at the result.
    dataset corrected more than once, automatically, by hand or with **Apply saved**, keeps all
    its corrections together, so that **Apply saved** moves another stack as
    they moved this one. A correction made while it is unticked removes
-   them: they would no longer be what the dataset got.
+   them: they would no longer be what the dataset got. Later corrections are then not
+   saved either, until **Restore** brings the images of before back.
+   The same holds after an operation that gives the images other rows, columns or layers: a
+   dataset that was corrected, then cropped, binned, turned or appended to, and corrected again,
+   has no saved corrections. athina says so when the correction ends. To move a partner stack alike,
+   use **Apply saved** before you crop, and correct it once more by itself.
+   4D data keep the corrections of one chunk, the last one that **Drift** or
+   **Auto drift** corrected, and of what moved that chunk after it, by hand or with
+   **Apply saved**. When that chunk was moved before by others (it took those
+   of another chunk with **Apply saved**, say), none are saved, and the
+   status bar says so: they would be only a part of what moved it.
 
 ``Drift``
    Runs drift correction with the selected method and settings. When a layer
@@ -399,6 +410,9 @@ feature of the sample that is clear of it, and look at the result.
    Where a layer moves away from the edge of the image, its edge pixels are
    repeated, here and in every correction below: that border shows no sample.
    Crop it (**Partition wave**) before you measure or fit there.
+   Every layer moves by a number of pixels. On an axis with uneven steps that is not one length, so
+   a part of the image is still off its place afterwards, and athina says so. Resample the images to
+   another number of columns or rows first (the steps are even then), and correct those.
 
 ``Auto drift``
    Selects ROIs automatically, those that give the drift most exactly in a few
@@ -416,9 +430,14 @@ feature of the sample that is clear of it, and look at the result.
    Browser to the stack in front, a partner that drifted alike. The dataset
    they were made on has them already, and is left as it is; of 4D data the
    chunk they were made on, while its other chunks can take them.
+   They are all the corrections that chunk got: a chunk that took the first
+   of two already gets it once more (the status bar says so), so apply them
+   when the chunk is corrected to the end.
    Layers are paired by their number (layer 0 takes the correction of layer
    0), not by their energy; the status bar says so when the two stacks were
-   scanned in opposite directions.
+   scanned in opposite directions. Where x or y runs the other way in one of the two, they are
+   taken for mirror images: the shifts along that axis are turned round, and the status bar says so.
+   When you gave only one of them another scaling (**Set scaling**), give the other one the same first.
    Layers that they only move are moved by their shift, interpolated as
    **Preferences > Interpolation** sets (as **Correlation** and **Phase**
    moved them); layers that they turn, scale or skew, linearly.
@@ -455,7 +474,8 @@ Manual drift correction
    removed, set the start again.
 
 ``Save ref`` and ``Show ref``
-   Save and display a reusable global reference marker.
+   Save and display a reusable global reference marker. It stays on its pixel of the image it was
+   saved from, as the anchor does, when that image gets another scaling.
 
 ``Whole stack`` / ``Current image``
    Selects whether global-reference drift applies to the full stack or only the
@@ -704,8 +724,12 @@ Processing operations
    from the image: take hot pixels out before (**Filter**, Median of 3).
 
 ``FFT filtering``
-   Opens an interactive Fourier-domain mask editor. The frequencies of an axis
-   whose steps are uneven go by its mean step, and the axis says so.
+   Opens an interactive Fourier-domain mask editor for the image in front, or,
+   from the Operations Panel or the Data Browser, the one selected. The frequencies of an axis
+   whose steps are uneven go by its mean step, and the axis says so. Of a map
+   of angles that wrap (179° beside −179°), such as a phase, the directions
+   are filtered: their cosines and sines, whose transform the window shows.
+   A phase that does not wrap is filtered as other values are.
 
 ``Edges``
    Runs edge detection on the selected image.
@@ -862,6 +886,10 @@ Explore
    Toggles two image-measurement cursors and reports distance. Each image
    window keeps its cursors, report and settings when another one comes to
    the front; the controls here show and change those of the front window.
+   With x in µm and y in nm, the distance and the angle are of both in µm.
+   Where the units do not convert (a band map in deg and eV), only a level or
+   upright line has a distance, in the unit of its axis; else the report and
+   the mark give Δx and Δy, and there is no angle.
 
 ``Angle``
    Toggles angle measurement.
@@ -908,7 +936,9 @@ Magnetism and ferroelectric tools
    ``<name>_xmcd``. The result's **History** names the images that were ``w1``
    and ``w2``: the datasets the stack was made from, or the files it was
    loaded from. **Combinations**, **Split stack** and **Random sample** keep
-   the names of their images too.
+   the names of their images too. From the menu they work on the stack in front;
+   from the Operations Panel, or with the Data Browser in front, on the stack
+   selected there.
 
    **Leave out dark pixels**, under these buttons, empties the result where there is too
    little light for a ratio, for this and the following commands
@@ -1128,7 +1158,8 @@ stays open.
    2*pi``). Igor's Create formula (a dependency) is not offered: athina has
    no dependent waves. **Unwrap…**: undo ``wave = mod(wave, modulus)`` in
    1D waves, such as a phase (``Unwrap 2*pi, phase``). **Change scaling…**
-   opens athina's **Set dataset scaling** for the wave selected.
+   opens athina's **Set dataset scaling** for the wave selected, or from the
+   menu for the graph in front.
 
 **Names**
    **Rename…** and **Kill…** (the console's **Undo** brings killed waves

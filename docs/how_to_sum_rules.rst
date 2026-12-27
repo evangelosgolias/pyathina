@@ -320,6 +320,8 @@ repeat). Choose a set in **Set**: each area is averaged in both stacks
    One row per area: its pixels, the edge step, m\ :sub:`orb`,
    m\ :sub:`spin`\ :sup:`eff`, their ratio, m\ :sub:`total`, p, q and r,
    and "check w1/w2" where the signs suggest w1 and w2 the other way round.
+   When w1 or w2 is changed afterwards, the rows stay as they were made, with
+   a note that says so, until **Sum rules of all** makes them again.
    **Copy table** and **Export…** (CSV, all digits); a double-click shows
    that area.
 

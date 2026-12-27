@@ -92,7 +92,9 @@ physical distances remain meaningful.
 
 Image scale bars use the calibrated ``x`` coordinate and its units. Their
 physical length stays fixed while they keep their place in the window during
-zooming and panning.
+zooming and panning. When the axes are given in another unit of length, so is the
+bar: 500 nm become 0.5 µm. (If only the unit is changed and the numbers of the axis
+stay, the bar keeps its number too.)
 
 The interactive FFT editor derives spatial-frequency coordinates from the
 calibrated ``x`` and ``y`` sampling intervals. Frequency masks are mirrored

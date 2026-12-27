@@ -127,6 +127,8 @@ files, whatever the ending: ``.nxs``, ``.h5`` or ``.hdf5``.
   of a beam that pumps is never the photon energy.
   Images taken at one energy, a file each, become a stack with numbered layers;
   the energy stays in its metadata.
+* **Files joined into one stack** (a scan of the :doc:`scan list <scan_list>`, **Load ID**) give one image or stack
+  each, the default of the file. The status bar says how many more there were: **Load** opens them.
 * **Everything else** in the file (raw detector images, fits): **Browse…** has it
   in the folder **Other arrays**. The status bar says how many there are.
   When a scan was added to the file meanwhile, the rows of its window still bring
@@ -163,8 +165,10 @@ Imported image formats
 ``.dat``
    Elmitec/UView images and stacks with calibrated axes and instrument
    metadata.
-   The scale comes from the field of view; when the images of one file have
-   different ones, x and y are in pixels and the status bar says so. The layers
+   The scale comes from the field of view. When the images of one file have
+   different ones, or are not square (the file does not say which side the
+   field of view belongs to), x and y are in pixels and the status bar says
+   so. The layers
    are at the start voltage, or at the photon energy when that was scanned at
    one start voltage. Values read back within 0.02 V count as one; where nothing
    was scanned the layers are numbered.
@@ -196,7 +200,8 @@ Imported image formats
    **transmission map**: the total counts of each frame at the point's
    measured position (``counter0/sample_x_path`` and ``sample_y_path``),
    interpolated linearly onto a regular grid in µm whose pixel is the
-   points' mean spacing, √(scanned area / number of points). Pixels outside
+   points' mean spacing, √(scanned area / number of points). Points at exactly
+   the same position count as one, with their mean. Pixels outside
    the scanned area are NaN. Pixels at the detector type's largest value
    (marked invalid) are left out of the counts. The layer is at the scan's
    energy (eV); the positions and counts of the points are kept in the
@@ -241,7 +246,7 @@ Imported image formats
 
 ``.tif``, ``.tiff``
    Single images and stacks (each page a layer, each channel of an ImageJ
-   stack too), and hyperstacks with time frames and slices (ImageJ
+   stack too, and each value of a pixel that holds several and no color), and hyperstacks with time frames and slices (ImageJ
    ``TZYX``) as 4D data. Pages of another size or type than the first are
    left out; the status bar counts them. Of a file that is cut off (a copy
    that stopped, a scan still being written), the whole images load, and the
@@ -324,7 +329,8 @@ Color pictures
 
 athina keeps one value per pixel. Color TIFF, PNG, JPEG and GIF images
 become gray when they load: Rec. 709 luminance (0.2126 R + 0.7152 G +
-0.0722 B), with transparency ignored. The dataset's metadata says so
+0.0722 B; of CMYK, of the colors that its inks give), with transparency
+ignored. The dataset's metadata says so
 (``source_color_mode``, such as ``RGB`` or ``palette``, and
 ``color_conversion``). A gray picture saved in color, with equal channels,
 keeps its values exactly; a PNG, JPEG or GIF one has no such metadata.

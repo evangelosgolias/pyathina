@@ -421,7 +421,11 @@ The rest of the list:
 
 * **Phase in degrees** — −180…180° instead of −π…π.
 * **Unwrap phase** — removes the 2π jumps within each image (scikit-image's
-  ``unwrap_phase``); the contrast then follows the values.
+  ``unwrap_phase``); the contrast then follows the values. This leaves a
+  whole number of turns open. Profiles over the layers or chunks and
+  **Extract to dataset…** put each layer on the turns nearest to the layer
+  before it, so that a smooth change stays smooth; the image shown stands
+  alone and can differ from them by whole turns.
 * **Color wheel** — the key of the Phase and Color views in the top-right
   corner of the image. Drag it elsewhere; Copy and Export graphics include
   it.
@@ -435,7 +439,9 @@ The rest of the list:
   or on the ROI (an area without sample); with **Weight by magnitude** weak,
   noisy pixels count less. The slopes are the phase of the summed products
   of neighbouring pixels, which is exact for a ramp of less than π per
-  pixel and does not see the 2π wraps. It changes the dataset; **Restore
+  pixel and does not see the 2π wraps. Along an axis with uneven steps the
+  ramp follows the axis values, and its slope is given per mean step. It
+  changes the dataset; **Restore
   from backup** undoes it. Right-click the image for the same command.
 
 Cursor A reads the part shown (``|z|``, ``Re``, ``Im`` or ``φ``); in the
@@ -445,7 +451,8 @@ and the experiment's layout.
 **Combine as complex…** in the Data Browser's right-click menu makes a
 complex dataset of two real ones with the same pixels: real + i · imaginary,
 or magnitude · e^(i · phase) with the phase in radians or degrees. It takes
-the axes and metadata of the first.
+the axes and metadata of the first. For a magnitude squared made by Extract it
+asks whether to take the square root.
 
 How the tools treat complex data:
 
