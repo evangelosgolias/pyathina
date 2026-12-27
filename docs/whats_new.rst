@@ -7,6 +7,58 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.80.3 — 28 December 2026
+-------------------------
+
+* **Report a Problem** by e-mail (:ref:`report-a-problem`): **Help > Report a Problem…**, and **Report…** in the message of an
+  unexpected error, ask what you did, add the version and the last error without the names of folders and files, and open
+  your mail program with the text. It was a public page that needs an account.
+
+The rest are corrections, from a search in the most important calculations: profiles, XMCD, XMLD, fits, energies.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **Line profile with a scale of its own** (Scale): Normalize, Mean = 1, Smoothing, Baseline, Background and Peak fitting
+  took the distances of before the scale, so a width read from their result was wrong by the scale factor. The graph,
+  Save and Export were right.
+* **Fit Maps of a stack that was calibrated and then turned round** with Flip Stack: the energies were taken in the wrong
+  order, and the areas were wrong. Make such maps again.
+* **Fit Maps with too few energies** for the model, or none on one of its lines, gave maps with arbitrary areas. It says so
+  now. A value that is fixed in the Peak fitting window stays fixed in every pixel.
+* **Peak fitting of a doublet with only its second line in the fit range** (Fe 2p1/2, say): the main line was moved into the
+  range, and its area came out as 0.
+* **XPS profiles of files whose layers are called photon_energy or start_voltage**: every layer had the energies of the
+  first one, and the binding energies of the others were wrong.
+* **Undo of an energy calibration** after the axis was given another unit, or kinetic for binding energies, took the old shift
+  from the new numbers, also after Rotate Axes. The dataset stays as it is now, and athina says so.
+* **Calibrate, Every open fit**: a spectrum over E − E_F beside one over binding energies was moved the wrong way.
+* **Stats in Interactive XMCD**: the averages of w1 and w2 were taken from different pixels where w2 has empty pixels or
+  was moved. The XMC(L)D image itself was right.
+* **Average line of a graph with curves of angles**: of 179° and -179° it is 180° now, and not 0°.
+* **Concatenate** of two energy stacks in the console: the layers of the second one got made-up energies, the steps of the
+  first one going on. They keep their own.
+* **XMLD angle maps in a folder**, in the console: after ``Bin(W('root:raw:map'), 2)`` the color wheel and the arrows started
+  at 0. A stack made of such maps starts as the maps do.
+
+Fixed
+~~~~~
+
+* **Fit XMLD Map** with an empty image in the series warns again when the light changed or there is only noise.
+* **Shift, Drift and Apply Saved Drift** of images of whole numbers give decimals: the result was rounded to whole counts.
+  With whole pixels or Nearest neighbor they stay as they are.
+* **Peak fitting**: with *Widths: As C1*, a width that the shape of C1 does not have is the line's own, and can be typed and
+  fixed. A saved fit with such a line has the same curve; fitted again, it can give other numbers.
+* **Normalise by image** counts all pixels without light in its message.
+* XMC(L)D within a stack names layers without values. Pair labels name no single pair on the mean of several.
+* **Compare** in a profile says when the other image has no values at your line or area.
+* The console says why a command such as ``XMCD(...)`` does not work beside a dataset of the same name.
+* **Export…** of a graph, and the picture of a plane profile: an earlier file stays when the disk is full, and you are told.
+* **FFT** and **Bin** of large stacks show their progress and can be cancelled.
+* When the memory is not enough, or a folder may not be written to, the message says so and names your file.
+
 1.80.2 — 27 December 2026
 -------------------------
 
