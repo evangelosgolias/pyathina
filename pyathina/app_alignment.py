@@ -619,6 +619,7 @@ class AlignmentMixin:
         self.experiment.metadata[
             GLOBAL_DRIFT_REFERENCE_METADATA_KEY
         ] = dict(self._global_drift_reference)
+        self._schedule_modified_marker()
         self._global_reference_visible = True
         self._sync_manual_drift_controls(item, display)
         self.statusBar().showMessage(
@@ -1776,6 +1777,7 @@ class AlignmentMixin:
             shifts = np.stack([run["results"][i][0] for i in order])
             transforms = np.stack([run["results"][i][1] for i in order])
             transform_models = [run["results"][i][2] for i in order]
+            details["chunk_models"] = [[str(model) for model in models] for models in transform_models]
         self._use_alignment_result(self._alignment_target_id, aligned_data, shifts, transforms, transform_models)
 
     @keys_wait()

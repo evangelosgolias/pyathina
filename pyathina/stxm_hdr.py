@@ -213,6 +213,18 @@ class StxmScan:
             )
         return files
 
+    def other_channels(self) -> list[str]:
+        """The names of the channels after the first that have images."""
+        names = []
+        for number, channel in enumerate(self.channels[1:], 1):
+            try:
+                self.image_files(number)
+            except ValueError:
+                continue  # named in the header, not recorded
+            letter = chr(ord("a") + number)
+            names.append(f"{channel.get('Name') or 'channel'} (_{letter})")
+        return names
+
 
 def _axis(item: Any, what: str) -> StxmAxis:
     if not isinstance(item, dict):

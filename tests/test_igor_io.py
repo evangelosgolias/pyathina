@@ -527,6 +527,16 @@ class IgorIOTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Text Igor binary waves"):
                 load_ibw(text)
 
+    def test_ibw_of_64_bit_integers_is_not_called_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "counts.ibw"
+            for shape, load in (((6,), load_ibw), ((3, 2), load_ibw), ((3, 2), load_stack_auto)):
+                raw = bytearray(_test_ibw_bytes(np.zeros(shape), name="counts"))
+                struct.pack_into("<h", raw, 64 + 16, 0x80)  # as many bytes as float64
+                path.write_bytes(raw)
+                with self.assertRaisesRegex(ValueError, "64-bit integers.*Redimension/D"):
+                    load(path)
+
     def test_ibw_imports_version7_long_wave_name(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "long.ibw"
@@ -915,6 +925,22 @@ class IgorComplexWaveTests(unittest.TestCase):
         np.testing.assert_array_equal(typed.data[0], wave.astype(np.complex128).T)
         self.assertFalse(np.iscomplexobj(items["plain"].stack.data))
         self.assertEqual(items["plain"].stack.data.shape, (1, 4, 6))
+
+    def test_h5xp_integer_images_load_as_those_of_an_ibw(self) -> None:
+        # As unsigned integers, a difference stopped at 0 without a word.
+        plus = np.array([[1000, 500, 40000], [60000, 3, 7]], dtype=np.uint16)
+        pairs = np.array([[4, 500], [1, 2]], dtype=np.int16)
+        path = self.directory / "igor.h5xp"
+        with h5py.File(path, "w") as h5:
+            h5.create_dataset("plus", data=plus).attrs["IGORWaveType"] = 0x50
+            h5.create_dataset("pairs", data=pairs).attrs["IGORWaveType"] = 0x11
+        items = {item.name: item.stack for item in load_h5xp_experiment(path).items()}
+        _write_test_ibw(self.directory / "plus.ibw", plus, name="plus")
+        for stack in (items["plus"], load_ibw(self.directory / "plus.ibw")):
+            self.assertEqual(stack.data.dtype, np.float32)
+            np.testing.assert_array_equal(stack.data[0], plus.T)
+        self.assertEqual(items["pairs"].data.dtype, np.complex64)
+        np.testing.assert_array_equal(items["pairs"].data[0], [[4 + 1j], [500 + 2j]])
 
     def test_h5xp_odd_rows_are_refused(self) -> None:
         with self.assertRaises(ValueError):

@@ -205,6 +205,7 @@ class UnsavedChangesMixin:
                     item.kind,
                     item.added_utc,
                     item.metadata,
+                    item.all_chunks,
                 ),
             )
             self._add_json(

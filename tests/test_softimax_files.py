@@ -187,6 +187,21 @@ class StxmScanTests(unittest.TestCase):
         self.assertEqual(attrs["stxm_energies_planned"], 4)
         self.assertEqual(len(attrs["stxm_image_info"]), 2)
 
+    def test_other_detector_channels_are_named(self) -> None:
+        with TemporaryDirectory() as tmp:
+            header = self._stopped_stack(Path(tmp))
+            text = header.read_bytes().replace(b"Channels = (1,", b"Channels = (3,")
+            text = text.replace(b'Unit = "Hz";});', b'Unit = "Hz";},{ Name = "Diode";},{ Name = "Spare";});')
+            header.write_bytes(text)
+            self.assertEqual(import_remarks([load_stack_auto(header)]), "")  # the images of one only
+            write_xim(header.with_name(f"{header.stem}_b000.xim"), np.full((3, 4), 7))
+            stack = load_stack_auto(header)
+        np.testing.assert_array_equal(stack.data[:, 0, 0], [100.0, 200.0])
+        self.assertEqual(
+            import_remarks([stack]),
+            f"; {header.name}: only PMT (_a) is loaded, not Diode (_b)",
+        )
+
     def test_a_missing_image_does_not_hide_the_later_ones(self) -> None:
         # A cloud drive brings the files in any order: the images behind a
         # missing one were left out without a word.

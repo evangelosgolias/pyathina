@@ -2247,11 +2247,17 @@ def load_stack_from_stxm_hdr(path: str | Path, dtype=np.float32) -> ImageStack:
         "stxm_header": scan.header,
         "user_metadata": {},
     }
+    notes = []
     if lacking:
-        metadata[IMPORT_NOTE_KEY] = (
-            f"{path.name}: {len(images)} of {scan.energies.size} images are loaded: "
+        notes.append(
+            f"{len(images)} of {scan.energies.size} images are loaded: "
             + ", ".join(lacking)
         )
+    if others := scan.other_channels():
+        first = f"{channel.get('Name') or 'channel'} (_a)"
+        notes.append(f"only {first} is loaded, not {', '.join(others)}")
+    if notes:
+        metadata[IMPORT_NOTE_KEY] = f"{path.name}: {'; '.join(notes)}"
     data_array = _build_xarray_from_numpy(
         data,
         name="intensity",

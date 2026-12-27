@@ -1156,6 +1156,12 @@ class ExperimentFilesMixin:
         self._commit_open_notebooks()
         self._commit_open_notes(ask=False)
         self._settle_figures()
+        # The windows, what is drawn in them and what goes with a backup: the
+        # file had those of the last File > Save Experiment, or none.
+        self._store_current_workspace_layout()
+        self.experiment.metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY] = (
+            self._alignment_settings_payload()
+        )
 
     def _ask_before_saving(self, text: str, *others: str) -> str:
         """A question before a save that should not go to its file as it is:

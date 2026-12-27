@@ -12,6 +12,7 @@ import xarray as xr
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata
+from pyathina.app_alignment import ALIGNMENT_EXPERIMENT_METADATA_KEY
 from pyathina.app_backups import BACKUP_STATE_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5
@@ -315,6 +316,29 @@ class GoingBackTests(MainWindowTestCase):
         self.assertEqual(drawn(self.second(item_id), "rectangle"), [BOX["points"]])
         self.saved_and_opened(item_id)
         self.assertNotIn(BACKUP_STATE_METADATA_KEY, self.window.experiment.metadata)
+
+    def test_what_the_console_saves_opens_as_what_the_menu_saves(self) -> None:
+        # session.save() wrote the windows, the drawings of a second window and
+        # what a backup needs as at the last File > Save Experiment, or not at
+        # all: Restore put saved areas beside the image.
+        item_id = self.shown(image("Fe"))
+        profile_id = self.measured(item_id)
+        self.window.backup_experiment_item(item_id)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "e.h5"
+            self.scale(item_id)
+            self.assertTrue(self.window.save_experiment_file(path))
+            set_scaling(self.window, self.item(item_id), (0.0, 110.0), (0.0, 90.0))
+            self.window.display_experiment_item(item_id)
+            self.second(item_id).viewer.drawing_layer.add_record(dict(BOX))
+            self.window.processing.chk_whole_pixels.toggle()
+            options = self.window._alignment_settings_payload()
+            self.window.script_session.save()
+            self.assertEqual(load_experiment_hdf5(path).metadata[ALIGNMENT_EXPERIMENT_METADATA_KEY], options)
+            self.assertTrue(self.window.open_experiment_file(path, confirm_unsaved=False))
+        self.assertEqual(drawn(self.second(item_id), "rectangle"), [BOX["points"]])
+        self.restore(item_id)
+        self.assertEqual(self.area(profile_id), AREA)
 
     def test_restore_after_revert_shows_the_chunk_and_layer_shown_last(self) -> None:
         item_id = self.shown(ImageStack(np.random.default_rng(5).random((4, 5, 8, 9)), name="Fe"))

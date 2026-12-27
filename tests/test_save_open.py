@@ -304,6 +304,31 @@ class SaveFeedbackTests(MainWindowTestCase):
         self.window.stack_display_windows[self.item_id].resize(500, 420)
         self.assertTrue(self._wait_until(self.window.isWindowModified))
 
+    def test_all_chunks_and_the_drift_reference_are_marked(self) -> None:
+        # Both are kept in the file; the title bar said that all was saved,
+        # and after All chunks quitting did not ask.
+        window = self.window
+        item_id = window.add_stack_to_experiment(ImageStack(np.zeros((2, 3, 16, 16)), name="Fe"))
+        window.display_experiment_item(item_id)
+        window._set_active_window(item_id)
+        window.set_manual_drift_enabled(True)
+
+        def looked_at() -> bool:
+            return not (window._windows_settle_timer.isActive() or window._modified_timer.isActive())
+
+        for name, change in (
+            ("All chunks", window.stack_display_windows[item_id].btn_all_chunks.click),
+            ("global reference", window.processing.btn_save_global_reference.click),
+        ):
+            with self.subTest(name):
+                self.assertTrue(window.save_experiment_file(self.path()))
+                self.assertTrue(self._wait_until(looked_at))
+                self.assertFalse(window.isWindowModified())
+                change()
+                self.assertTrue(self._wait_until(looked_at))
+                self.assertTrue(window.isWindowModified())
+                self.assertTrue(window._experiment_has_unsaved_changes())
+
     def test_slow_save_shows_progress_and_holds_quitting(self) -> None:
         real = app_experiment_files.save_experiment_hdf5
         seen = {}
@@ -448,6 +473,7 @@ class SaveFeedbackTests(MainWindowTestCase):
 
         for name, change, in_light in (
             ("metadata", lambda: item.metadata.update(note="a"), True),
+            ("All chunks", lambda: setattr(item, "all_chunks", True), True),
             ("attribute", lambda: array.attrs.update(comment="b"), True),
             ("attribute of an axis", lambda: array.coords["x"].attrs.update(note="a"), True),
             ("profile's attribute", lambda: profile.attrs.update(note="a"), True),

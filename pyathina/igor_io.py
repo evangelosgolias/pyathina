@@ -52,6 +52,8 @@ _WAVE6_BLOCK_HEAD_BYTES = 24
 _WAVE6_LABEL_BYTES = 32
 # Igor's number-type flag for complex waves.
 _IGOR_COMPLEX_TYPE = 0x01
+# That for 64-bit integers (Igor Pro 7 and later).
+_IGOR_INT64_TYPE = 0x80
 # Number types of waves of references, to data folders and to other waves.
 _IGOR_REFERENCE_TYPES = (256, 16384)
 # Version 5 and 7 binary waves (Igor Technical Note TN003): a 64-byte binary
@@ -832,6 +834,22 @@ def _wave_values(wave: dict[str, Any]) -> np.ndarray:
     return values
 
 
+def _require_numbers(wave: dict[str, Any], values: np.ndarray) -> None:
+    """Refuse a wave whose values igor2 does not read as numbers (it gives
+    them as one row, whatever the shape of the wave)."""
+    if np.issubdtype(values.dtype, np.number):
+        return
+    wave_type = int(wave["wave_header"].get("type", 0))
+    if wave_type == 0:
+        raise ValueError("Text Igor binary waves can not be imported.")
+    if wave_type & _IGOR_INT64_TYPE:
+        raise ValueError(
+            "Igor waves of 64-bit integers can not be imported: make them "
+            "double precision in Igor (Redimension/D) and save them again."
+        )
+    raise ValueError("Igor waves of references can not be imported.")
+
+
 def _ibw_payload_to_stack(
     source: Path,
     payload: dict[str, Any],
@@ -848,12 +866,11 @@ def _ibw_payload_to_stack(
     version = int(payload.get("version", 0))
     wave = payload["wave"]
     source_data = _wave_values(wave)
+    _require_numbers(wave, source_data)
     if source_data.ndim not in {2, 3, 4}:
         raise ValueError(
             "Only 2D, 3D or 4D numeric Igor binary waves can be imported as images."
         )
-    if not np.issubdtype(source_data.dtype, np.number):
-        raise ValueError("Text Igor binary waves can not be imported as images.")
     if complex_data.is_complex(source_data):
         # Complex values stay complex (complex64 for float32 images).
         dtype = complex_data.complex_dtype(dtype)
@@ -911,10 +928,9 @@ def _ibw_payload_to_profile(
     version = int(payload.get("version", 0))
     wave = payload["wave"]
     source_data = _wave_values(wave)
+    _require_numbers(wave, source_data)
     if source_data.ndim != 1:
         raise ValueError("Only 1D Igor binary waves can be imported as profiles.")
-    if not np.issubdtype(source_data.dtype, np.number):
-        raise ValueError("Text Igor binary waves can not be imported as profiles.")
     if complex_data.is_complex(source_data):
         dtype = complex_data.complex_dtype(dtype)  # complex128 for float64
 
@@ -1517,6 +1533,10 @@ def _h5_wave(
             name=name,
         )
     data = _igor_array_to_zyx(source_data)
+    if np.issubdtype(data.dtype, np.integer):
+        # As of an .ibw or .pxp: a difference of integers has no negative
+        # values, or stops at the type's largest one.
+        data = data.astype(np.float32)
     units = _string_vector(attrs.get("IGORWaveUnits"), 1)  # the data's, first
     if any(units):
         metadata["units"] = units[0]
