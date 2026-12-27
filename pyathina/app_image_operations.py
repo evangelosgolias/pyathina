@@ -152,24 +152,21 @@ class ImageOperationsMixin:
         rect = marquee.marquee() if marquee is not None else None
         region = self._rect_tuple(rect) if rect is not None else None
 
-        def transform(stack: ImageStack) -> ImageStack:
+        def transform(stack: ImageStack, progress) -> ImageStack:
             if region is not None:
                 stack = partition_stack(
                     stack, region, source_name=item.name, even=True
                 )
-            return fft_magnitude_stack(stack, source_name=item.name)
+            return fft_magnitude_stack(stack, source_name=item.name, progress=progress)
 
-        QApplication.setOverrideCursor(wait_cursor())
         try:
-            result = self._per_chunk(item, transform)
+            result = self._per_chunk(item, transform, by_layer="FFT")
             region_pixel = (
                 region_pixels(item.stack, region) if region is not None else None
             )
         except ValueError as exc:  # also a cancelled All chunks run
             QMessageBox.warning(self, "FFT", str(exc))
             return
-        finally:
-            QApplication.restoreOverrideCursor()
         details = {}
         if region is not None:
             details["roi"] = rectangular_roi_metadata(item, region, region_pixel)
@@ -713,11 +710,13 @@ class ImageOperationsMixin:
         try:
             result = self._per_chunk(
                 item,
-                lambda stack: bin_stack(
+                # (In one go: Cancel is heard when it is done.)
+                lambda stack, _progress: bin_stack(
                     stack,
                     factors,
                     source_name=item.name,
                 ),
+                by_layer="Bin image",
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot bin image", str(exc))

@@ -131,7 +131,9 @@ class ProcessingMixin:
             return run_with_progress(
                 lambda progress: operation(stack, progress),
                 dialog,
-                lambda done, total: ChunkRunCancelled(f"Cancelled after {done} of {total} layers. {cancelled_text}"),
+                lambda done, total: ChunkRunCancelled(
+                    f"Cancelled{f' after {done} of {total} layers' if total else ''}. {cancelled_text}"
+                ),
             )
         finally:
             self._chunk_runs -= 1

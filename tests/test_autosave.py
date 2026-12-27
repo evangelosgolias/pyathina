@@ -309,6 +309,22 @@ class AutosaveTests(MainWindowTestCase):
         self.assertIn("disk space", skipped[-1])
         self.assertFalse(self.autosave.recovery_path().exists())
 
+    def test_no_memory_for_the_copy_is_told_and_tried_again(self) -> None:
+        # Python may give this error without a text: nothing was said, and no
+        # copy was made until the next change.
+        self.autosave.enabled = True
+        self.add_data()
+        failed = []
+        self.autosave.failed.connect(failed.append)
+        with patch("pyathina.autosave.save_experiment_hdf5", side_effect=MemoryError):
+            self.assertTrue(self.autosave.autosave_if_changed())
+            self.autosave.wait()
+            self.assertTrue(self._wait_until(lambda: bool(failed)))
+        self.assertEqual(failed, ["Autosave failed: MemoryError"])
+        self.assertTrue(self.autosave.autosave_if_changed())
+        self.wait_for_write()
+        self.assertTrue(self.autosave.recovery_path().exists())
+
     def test_saving_during_a_write_drops_that_copy_without_waiting(self) -> None:
         from pyathina import autosave as autosave_module
 

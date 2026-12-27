@@ -440,7 +440,7 @@ class ExperimentFilesMixin:
             QApplication.restoreOverrideCursor()
             self.statusBar().clearMessage()
             logger.exception("Open Igor Pro experiment failed")
-            QMessageBox.critical(self, "Open Igor Pro experiment", str(exc))
+            QMessageBox.critical(self, "Open Igor Pro experiment", str(exc) or type(exc).__name__)
             return False
         QApplication.restoreOverrideCursor()
         self._close_data_windows()
@@ -593,7 +593,7 @@ class ExperimentFilesMixin:
             QMessageBox.critical(
                 self,
                 "Import experiment error",
-                str(exc),
+                str(exc) or type(exc).__name__,
             )
             return
         brought = [f"{len(added_ids)} dataset(s)"]
@@ -884,7 +884,7 @@ class ExperimentFilesMixin:
             QApplication.restoreOverrideCursor()
             self.statusBar().clearMessage()  # it went on saying "Opening …"
             logger.exception("Open experiment failed")
-            QMessageBox.critical(self, "Open experiment error", str(exc))
+            QMessageBox.critical(self, "Open experiment error", str(exc) or type(exc).__name__)
             return False
         QApplication.restoreOverrideCursor()
         self._close_data_windows()
@@ -1105,7 +1105,7 @@ class ExperimentFilesMixin:
             destination = self._write_experiment_with_progress(destination_path)
         except Exception as exc:
             logger.exception("Save experiment failed")
-            why = str(exc)
+            why = str(exc) or type(exc).__name__  # (no memory may have no text)
             if getattr(exc, "winerror", None) in (5, 32):  # access denied, in use
                 why = (
                     f"{destination_path.name} could not be saved. Is it open in another program, such as silx? "

@@ -351,7 +351,7 @@ def normalize_stack_by_image(
     return _ratio_stack(stack, result)
 
 
-DARK_FLAT = 0.05  # of its median
+DARK_FLAT = 0.05  # of its median light
 
 
 def dark_flat_note(reference: ImageStack, name: str) -> str:
@@ -367,7 +367,7 @@ def dark_flat_note(reference: ImageStack, name: str) -> str:
         return ""
     if not (values < 0).any():
         return ""
-    dark = int(np.count_nonzero((values < max(0.0, DARK_FLAT * float(np.median(values)))) & (values != 0)))
+    dark = int(np.count_nonzero((values < max(0.0, DARK_FLAT * lit_median(values))) & (values != 0)))
     return f"; {name} is almost 0 or negative in {pixels_and_share(dark, values.size)}: the result is noise there"
 
 
@@ -1548,7 +1548,12 @@ def _frequency_coordinate(coord: xr.DataArray, axis: str, size: int) -> xr.DataA
     )
 
 
-def fft_magnitude_stack(stack: ImageStack, *, source_name: str) -> ImageStack:
+def fft_magnitude_stack(
+    stack: ImageStack,
+    *,
+    source_name: str,
+    progress: Callable[[int, int], None] | None = None,
+) -> ImageStack:
     """The magnitude of the 2D Fourier transform of every layer.
 
     As Igor athina's FFT (``FFT/OUT=3`` of the image made complex): the
@@ -1556,6 +1561,7 @@ def fft_magnitude_stack(stack: ImageStack, *, source_name: str) -> ImageStack:
     the image (``np.fft.fftshift``). The x and y axes become spatial
     frequencies kx and ky in 1/(their units); the layers stay as they are.
     Values that are not finite count as the layer's mean.
+    ``progress(done, total)`` is told before each layer and may raise to cancel.
     """
     data = np.asarray(stack.data)
     if data.ndim != 3:
@@ -1567,6 +1573,8 @@ def fft_magnitude_stack(stack: ImageStack, *, source_name: str) -> ImageStack:
     # Complex values are transformed as they are (complex128).
     working = complex_data.working_dtype(data.dtype)
     for index in range(nz):  # one layer at a time: bounded memory
+        if progress is not None:
+            progress(index, nz)
         layer = np.asarray(data[index], dtype=working)
         finite = np.isfinite(layer)
         if not finite.all():
@@ -2669,6 +2677,12 @@ class EmptyLayers:
             info = stack.chunk_info
             self._empty.append((None if info is None else int(info.index), empty))
         return empty
+
+    def seen(self, stack: ImageStack, layers: Sequence[int] | None = None) -> ImageStack:
+        """``stack`` as it is; they are kept for the note. ``layers``: those
+        that are taken, where not all are (a random sample)."""
+        self._among(stack, list(range(stack.n_images)) if layers is None else sorted(set(layers)))
+        return stack
 
     def left_out(self, stack: ImageStack) -> ImageStack:
         """``stack`` without them, for an average: one (XMCD of two images of

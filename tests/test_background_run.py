@@ -468,6 +468,26 @@ class LayerRunWindowTests(MainWindowTestCase):
         for _key, display in list(self.window._all_stack_display_entries()):
             display.close()
 
+    def test_fft_and_binning_of_a_stack_can_be_cancelled(self) -> None:
+        values = np.random.default_rng(2).normal(100.0, 5.0, (4, 12, 16))
+        item_id = self.window.add_stack_to_experiment(ImageStack(values, name="views"))
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        for name, command, said in (
+            ("fft_magnitude_stack", self.window.fft_active_stack, r"^Cancelled after 0 of 4 layers\. No dataset was made\."),
+            ("bin_stack", self.window.bin_active_image, r"^Cancelled\. No dataset was made\."),
+        ):
+            cancel = during(lambda: QApplication.activeModalWidget().canceled.emit())
+            real = getattr(app_image_operations, name)
+            with self.subTest(name), patch.object(app_image_operations, name, waiting(cancel, real)), \
+                    patch.object(app_image_operations, "run_dialog", return_value=True), \
+                    patch.object(QMessageBox, "warning") as warning:
+                command()
+                self.assertRegex(warning.call_args[0][2], said)
+                self.assertEqual(len(self.window.experiment.items()), 1)
+        for _key, display in list(self.window._all_stack_display_entries()):
+            display.close()
+
 
 class ChunkOperationSourceTests(unittest.TestCase):
     """What runs on every chunk runs in a worker thread: the operations the

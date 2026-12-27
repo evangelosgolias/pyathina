@@ -191,6 +191,12 @@ class FailingDiskTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     output.__exit__()
 
+    def test_a_file_that_cannot_be_made_has_the_name_the_user_knows(self) -> None:
+        # In a folder without rights the message named a hidden file.
+        with self.assertRaises(OSError) as refused:
+            HDF5Output(self.folder / "no folder" / ".experiment.h5.5ad0a1c1.tmp", self.path)
+        self.assertEqual(refused.exception.filename, str(self.path))
+
     @unittest.skipIf(os.name == "nt", "Windows has no limit for a file's size")
     def test_athina_outlives_a_disk_that_takes_half_of_the_file(self) -> None:
         """In a process of its own, which HDF5 used to end."""

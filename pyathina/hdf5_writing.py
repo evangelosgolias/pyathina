@@ -37,7 +37,11 @@ class HDF5Output:
     def __init__(self, path: Path, destination: Path) -> None:
         self._destination = destination
         # Created as any file is, for whom the umask says.
-        self._file = open(path, "x+b", buffering=0)
+        try:
+            self._file = open(path, "x+b", buffering=0)
+        except OSError as exc:  # a folder without rights
+            exc.filename = str(destination)
+            raise
         self._position = 0
         self._end = 0
         self._error: BaseException | None = None

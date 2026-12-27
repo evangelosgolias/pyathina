@@ -364,7 +364,7 @@ class AutosaveManager(QObject):
             result = (None, None)
         except Exception as exc:  # noqa: BLE001 - reported to the user
             LOGGER.exception("Autosave failed")
-            result = (None, str(exc))
+            result = (None, str(exc) or type(exc).__name__)
         finally:
             for leftover in (partial, partial_info):
                 try:
