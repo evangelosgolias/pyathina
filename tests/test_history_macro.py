@@ -499,9 +499,127 @@ class ButtonTests(_Buttons):
         with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):
             self.window.set_item_scaling(item.item_id)
         self.assert_does_the_same(
-            item, "stack = Scale(stack, z=(635.0, 660.0), units={'z': 'eV'}, labels={'z': 'Photon energy'})",
+            item, "stack = Scale(stack, z=(635.0, 660.0), units={'x': 'µm', 'y': 'µm', 'z': 'eV'}, "
+            "labels={'x': 'x', 'y': 'y', 'z': 'Photon energy'})",
             "# The axes as they were set for this one.",
         )
+
+    def scaled(self, item, axis: str, end: str, units: dict[str, str], names: dict[str, str]) -> None:
+        """Set Dataset Scaling, as it is typed."""
+        def typed(dialog) -> bool:
+            rows = dialog._rows
+            rows[axis]["end"].setText(end)
+            rows[axis]["end"].textEdited.emit(end)
+            for one, texts in (("units", units), ("label", names)):
+                for name, text in texts.items():
+                    rows[name][one].setText(text)
+            return True
+
+        with patch("pyathina.app_scaling.run_dialog", typed):
+            self.window.set_item_scaling(item.item_id)
+
+    def test_units_and_names_typed_for_the_other_axes(self) -> None:
+        """Only those of the axis with a new range were set, without a word."""
+        item = self.load("w", frames())
+        was = str(item.full_stack.axis_units("x"))
+        self.scaled(item, "y", "10", {"y": "nm", "z": "eV"}, {"z": "Photon energy"})
+        text = re.sub(r",\n +", ", ", self.assert_does_the_same(self.experiment.get(item.item_id)).text)
+        self.assertIn("units={'y': 'nm', 'z': 'eV'}", text)  # (x has its own still)
+        self.assertIn("'z': 'Photon energy'}", text)
+        self.assertEqual(self.experiment.get(item.item_id).full_stack.axis_units("x"), was)
+
+    def test_the_time_axis_of_4d_data(self) -> None:
+        """Of one chunk the macro stopped: a chunk has no axis t."""
+        item = self.load("series", np.stack([frames(), frames() * 2]))
+        self.scaled(item, "t", "60", {"t": "s"}, {})
+        whole = self.assert_does_the_same(self.experiment.get(item.item_id))
+        self.assertIn("t=(0.0, 60.0)", whole.text)
+        self.window.set_item_chunk(item.item_id, 1)
+        average = self.made_by(self.window.average_active_stack)
+        self.assertNotIn("Scale(", self.assert_does_the_same(average).text)
+
+    def test_the_files_of_layers_that_the_console_took(self) -> None:
+        """After a step of a window they were those of the result, and Check
+        called a right macro wrong."""
+        names = [f"s{number}.tif" for number in range(5)]
+        for number, name in enumerate(names):
+            tifffile.imwrite(self.folder / name, (frames()[number] + 10 * number).astype(np.float32))
+        console = self.window._console_window().console
+        for number, line in enumerate(("r = {}[::-1]", "r = Reverse({})", "r = Average({}[1:])", "r = {} * 2")):
+            with self.subTest(line=line):
+                stack = load_stacks_from_files([self.folder / name for name in names], name=f"c{number}")
+                item = self.experiment.get(self.window.add_stack_to_experiment(stack))
+                self.show(item)
+                with self.dialog("ImageFilterDialog", filter_method="median", matrix_size=3, pass_count=1, sigma=1.0, apply_all_layers=True):
+                    self.made_by(self.window.filter_active_image)
+                console.push(line.format(f"c{number}"))
+                made = self.assert_does_the_same(console.find_wave("r"))
+                self.assertEqual([Path(file).name for file in made.given[0].files], names)
+
+    def series(self, name: str, count: int = 5):
+        """A stack of as many files, and their names."""
+        names = [f"{name}{number}.tif" for number in range(count)]
+        for number, file in enumerate(names):
+            tifffile.imwrite(self.folder / file, (np.resize(frames(), (count, 128, 128))[number] + 10 * number).astype(np.float32))
+        stack = load_stacks_from_files([self.folder / file for file in names], name=name)
+        return self.show(self.experiment.get(self.window.add_stack_to_experiment(stack))), names
+
+    def test_the_files_after_a_line_that_keeps_the_layers(self) -> None:
+        """They are those of the result, also when the dataset that the line
+        took is gone: w / w.mean() and np.log(w) passed for lines that may
+        take layers, and Check could not run."""
+        console = self.window._console_window().console
+        for number, line in enumerate(("r = {0} / {0}.mean()", "r = -np.log({0} / {0}.max())", "r = ({0} - {0}.min()).astype(float)")):
+            with self.subTest(line=line):
+                item, names = self.series(f"k{number}")
+                with self.dialog("ImageFilterDialog", filter_method="median", matrix_size=3, pass_count=1, sigma=1.0, apply_all_layers=True):
+                    self.made_by(self.window.filter_active_image)
+                console.push(line.format(item.name))
+                self.window.remove_experiment_item(item.item_id)
+                self.assertIsNone(self.experiment.get(item.item_id))
+                self.assertIsNone(self.experiment.backup_for(item.item_id))
+                made = self.assert_does_the_same(console.find_wave("r"))
+                self.assertEqual([Path(file).name for file in made.given[0].files], names)
+
+    def test_the_files_where_a_record_holds_an_array(self) -> None:
+        """An array, or a NaN, is not equal to itself: From History stopped."""
+        console = self.window._console_window().console
+        for number, value in enumerate((np.arange(3.0), np.array([np.nan, 1.0]))):
+            item, names = self.series(f"a{number}")
+            with self.dialog("ImageFilterDialog", filter_method="median", matrix_size=3, pass_count=1, sigma=1.0, apply_all_layers=True):
+                self.made_by(self.window.filter_active_image)
+            attrs = item.full_stack.data_array.attrs
+            attrs[IMAGE_OPERATIONS_METADATA_KEY][0]["measured"] = value
+            console.push(f"r = {item.name}[::-1]")
+            attrs[IMAGE_OPERATIONS_METADATA_KEY][0]["measured"] = value.copy()  # as read from a file
+            made = self.assert_does_the_same(console.find_wave("r"))
+            self.assertEqual([Path(file).name for file in made.given[0].files], names)
+
+    def test_flip_stack_after_fewer_layers_were_made(self) -> None:
+        """Flip Stack does not turn the list of files once the layers are no
+        longer the files: Check called a right macro wrong after Bin along z,
+        as after Resample."""
+        for number, (name, answers) in enumerate((
+            ("BinningDialog", {"factors": (2, 1, 1)}),
+            ("ResamplingDialog", {"target_shape": (4, 128, 128), "interpolation_method": "linear"}),
+        )):
+            with self.subTest(name):
+                item, names = self.series(f"b{number}", 6)
+                action = self.window.bin_active_image if name == "BinningDialog" else self.window.resample_active_image
+                with self.dialog(name, **answers):
+                    fewer = self.show(self.made_by(action))
+                self.assertLess(fewer.stack.n_images, 6)
+                made = self.assert_does_the_same(self.made_by(self.window.flip_active_stack))
+                self.assertEqual([Path(file).name for file in made.given[0].files], names)
+        # The same by a line of the console between two buttons.
+        item, names = self.series("b2", 6)
+        with self.dialog("ImageFilterDialog", filter_method="median", matrix_size=3, pass_count=1, sigma=1.0, apply_all_layers=True):
+            self.made_by(self.window.filter_active_image)
+        console = self.window._console_window().console
+        console.push("r = Bin(b2, 1, 1, 2)")
+        self.show(console.find_wave("r"))
+        made = self.assert_does_the_same(self.made_by(self.window.flip_active_stack))
+        self.assertEqual([Path(file).name for file in made.given[0].files], names)
 
     # ............................................................ two datasets
     def test_normalise(self) -> None:

@@ -319,7 +319,7 @@ class FunctionsTests(unittest.TestCase):
                 np.testing.assert_array_equal(np.asarray(call(wave(values)) * 300), call(double) * 300)
         # The counts are kept as they are, and as an array of numpy's they have no axes.
         stack = Wave(xr.DataArray(values, dims=("z", "y", "x"), coords={"z": [700.0, 705.0]}))
-        clipped = np.clip(stack, 0, 200)
+        clipped = np.sort(np.clip(stack, 0, 200), axis=0)  # (they are in order)
         self.assertEqual((clipped.dtype, repr(clipped)), (np.uint16, repr(np.clip(values, 0, 200))))
         for made in (clipped - stack, clipped * 2.0 - stack, clipped - stack.xr, stack.xr - clipped, xr.where(stack.xr > 11, clipped, 0)):
             self.assertEqual((made.dims, made.shape), (("z", "y", "x"), values.shape))
@@ -344,6 +344,94 @@ class FunctionsTests(unittest.TestCase):
         # What is made in a number type that was asked for is numpy's.
         self.assertIs(type(np.zeros_like(wave(values), np.uint16)), np.ndarray)
         self.assertIs(type(np.concatenate([wave(values)], dtype=np.uint16)), np.ndarray)
+
+    def test_where_clip_and_nan_to_num_keep_the_axes(self) -> None:
+        # Stored, np.where(w > 0, w, 0) counted its pixels, and Normalise
+        # turned it upside down when the y axis of w runs down.
+        axes = {"z": [700.0, 705.0], "y": [5.0, 0.0, -5.0], "x": [1.0, 3.0]}
+        values = np.arange(12.0).reshape(2, 3, 2)
+        for kind in (float, np.uint16, np.complex128):
+            w = Wave(xr.DataArray(values.astype(kind), dims=("z", "y", "x"), coords=axes, attrs={"units": "counts"}))
+            mask = Wave(xr.DataArray(np.ones((2, 3, 2)), dims=("z", "y", "x")))
+            for name, made in {
+                "where": np.where(w != 3, w, 0), "where, the other way": np.where(w == 3, 0, w), "nan_to_num": np.nan_to_num(w),
+                "the values' axes, not the mask's": np.where(mask, w, 0), **({} if kind is np.complex128 else {"clip": np.clip(w, 1, 9)}),
+            }.items():
+                with self.subTest(name, kind=kind):
+                    self.assertEqual((made.dims, made.attrs), (("z", "y", "x"), {"units": "counts"}))
+                    np.testing.assert_array_equal(made.coords["y"], axes["y"])
+            np.testing.assert_array_equal(np.asarray(np.where(w != 3, w, 0)), np.where(values != 3, values, 0))
+        self.assertIsInstance(np.where(w != 3), tuple)
+
+    def test_all_functions_that_work_point_by_point_keep_the_axes(self) -> None:
+        # All of numpy's that take one array: each point is worked out from
+        # itself alone when points in another order give the same in that order.
+        axes = {"y": [5.0, 0.0, -5.0], "x": [1.0, 3.0, 4.0, 6.0]}
+        order = np.random.default_rng(0).permutation(12)
+        asked_for_an_array = ("copy", "block", "stack", "_1d", "_2d", "_3d", "_like")
+        found = set()
+        for name, function in vars(np).items():
+            if not hasattr(function, "_implementation") or name.startswith("save") or name.endswith(asked_for_an_array):
+                continue
+            values = np.arange(12.0).reshape(3, 4) - 4.3
+            try:
+                plain, moved = function(values), function(values.ravel()[order].reshape(3, 4))
+            except Exception:  # (it takes more than an array, or no such numbers)
+                continue
+            if type(plain) is not np.ndarray or plain.shape != (3, 4) or not np.array_equal(plain.ravel()[order], moved.ravel()):
+                continue
+            found.add(name)
+            with self.subTest(name):
+                made = function(Wave(xr.DataArray(values, dims=("y", "x"), coords=axes)))
+                self.assertIsInstance(made, Wave)
+                np.testing.assert_array_equal(made.coords["y"], axes["y"])
+                np.testing.assert_array_equal(np.asarray(made), plain)
+        self.assertLessEqual({"round", "fix", "real", "imag", "angle", "sinc", "i0", "iscomplex", "nan_to_num"}, found)
+
+    def test_functions_of_several_arrays_that_work_point_by_point(self) -> None:
+        axes = {"z": [700.0, 705.0], "y": [5.0, 0.0, -5.0], "x": [1.0, 3.0]}
+        for kind in (float, np.uint16):
+            values = np.arange(12).reshape(2, 3, 2).astype(kind)
+            w = Wave(xr.DataArray(values, dims=("z", "y", "x"), coords=axes, attrs={"FoVRot": 20.0}))
+            for name, call in {
+                "select": lambda w: np.select([w > 8, w > 3], [w, w * 2], 0), "choose": lambda w: np.choose(w > 3, [w, 0]),
+                "isclose": lambda w: np.isclose(3, w), "isin": lambda w: np.isin(w, [3, 4]), "digitize": lambda w: np.digitize(w, [3, 8]),
+                "interp": lambda w: np.interp(w, [0, 11], [0, 1]), "searchsorted": lambda w: np.searchsorted([3, 8], w),
+                "clip": lambda w: np.clip(w, a_min=2, a_max=5), "where": lambda w: np.where(np.asarray(w) > 3, 1, w),
+            }.items():
+                with self.subTest(name, kind=kind):
+                    made = call(w)
+                    self.assertEqual((made.dims, made.attrs), (("z", "y", "x"), {"FoVRot": 20.0}))
+                    np.testing.assert_array_equal(made.coords["y"], axes["y"])
+                    np.testing.assert_array_equal(np.asarray(made), call(values))
+        # Of the curve that np.interp looks up nothing is taken, though it has as many points.
+        curve = Wave(xr.DataArray([1.0, 2.0, 4.0], dims=("x",), coords={"x": [700.0, 701.0, 702.0]}))
+        self.assertIs(type(np.interp([0.5, 1.5, 2.0], np.arange(3.0), curve)), np.ndarray)
+        # What is written into the result in place is written into the wave, where numpy does so.
+        w = Wave(xr.DataArray(np.arange(4.0), dims=("x",)))
+        same = np.nan_to_num(w, copy=False)
+        same += 1
+        np.testing.assert_array_equal(np.asarray(w), np.arange(4.0) + 1)
+
+    def test_a_single_image_counts_as_a_stack_of_one_layer(self) -> None:
+        # w[1] - dark had the unit and FoVRot of the dark image.
+        w = Wave(xr.DataArray(
+            np.arange(24.0).reshape(2, 3, 4), dims=("z", "y", "x"), attrs={"FoVRot": 20.0},
+            coords={"z": ("z", [700.0, 705.0], {"units": "eV"}), "y": [2.0, 1.0, 0.0], "x": np.arange(4.0)},
+        ))
+        dark = Wave(xr.DataArray(
+            np.ones((1, 3, 4)), dims=("z", "y", "x"), attrs={"FoVRot": -35.0},
+            coords={"z": ("z", [3.0], {"units": "s"}), "y": np.arange(3.0), "x": np.arange(4.0)},
+        ))
+        for made, rotation, layer, unit, first in (
+            (w[1] - dark, 20.0, 705.0, "eV", 2.0), (dark - w[1], -35.0, 3.0, "s", 0.0), (w.mean(axis=0) / dark, 20.0, 3.0, "s", 2.0),
+        ):
+            self.assertEqual((made.shape, made.dims, made.attrs["FoVRot"]), ((1, 3, 4), ("z", "y", "x"), rotation))
+            z = made.coords["z"]
+            self.assertEqual((float(z[0]), z.attrs["units"], float(made.coords["y"][0])), (layer, unit, first))
+        np.testing.assert_array_equal(np.asarray(w[1] - dark), np.asarray(w)[1:] - 1)
+        row = w[1, 0] - np.ones((1, 3, 4))  # (a row is no image)
+        self.assertEqual(row.shape, (1, 3, 4))
 
     def test_counts_handed_on_are_changed_as_an_array_is(self) -> None:
         # Through a part they were refused, and by np.putmask and the like.

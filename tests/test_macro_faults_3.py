@@ -104,9 +104,29 @@ class HistoryTests(history._Written, unittest.TestCase):
         self.refused("e", "it takes a part of a single image")
         self.assertIn("it counts the axes of a single image", str(self.macro_of(self.item("f"))[0].left_out[0]))
         self.assert_does_the_same(self.item("g"))
-        self.loaded("d = np.clip(w, 900, 1100)", "e = d * 2", "f = Smooth(d, 5)")
+        self.loaded("d = np.clip(w, 900, 1100)", "e = d * 2", "f = Smooth(d, 5)", "g = MakeStack([d[:2], d[:2]])", "h = Smooth(np.round(np.select([w > 900], [w], 0)), 5)")
+        for name in "efgh":
+            self.assert_does_the_same(self.item(name))
+        self.loaded("d = np.sort(w, axis=0)", "e = d * 2", "f = Smooth(d, 5)")
         self.assert_does_the_same(self.item("e"))
         self.assertIn("takes no array of numpy", str(self.macro_of(self.item("f"))[0].left_out[0]))
+
+    def test_lines_that_a_macro_cannot_run_are_named(self) -> None:
+        """They stopped it, and the window said nothing of them."""
+        for lines, why in (
+            (("d = np.gradient(w, axis=0)", "e = d[1]", "f = Smooth(e, 5)"), "Smooth takes no array of numpy"),
+            (("d = np.sort(w, axis=0)", "f = MakeStack([d, d])"), "MakeStack takes no array of numpy"),
+            (("d = np.stack([w[0], w[1]])", "e = d - d[0]", "f = Smooth(e, 5)"), "Smooth takes no array of numpy"),
+            (("d = np.sort(w, axis=0)", "e = d[1]", "f = w - e[0]"), "it takes a part of a single image"),
+            (("d = w[1]", "e = d * 2", "f = e.isel(z=0)"), "it takes a layer of a single image"),
+        ):
+            with self.subTest(line=lines[-1]):
+                self.loaded(*lines)
+                try:
+                    said = [str(left) for left in self.macro_of(self.item("f"))[0].left_out]
+                except NothingToWrite as nothing:
+                    said = [str(nothing)]
+                self.assertIn(why, said[-1])
 
     def test_loaded_anew_under_the_same_name(self) -> None:
         self.loaded("y = w * 1.0", f"d = Load({self.file('flat')})", "y = y - d", f"d = Load({self.file('minus')})", "y = y - d", "y = y - d")

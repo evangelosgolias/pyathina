@@ -382,6 +382,19 @@ _PUTTING = {
 }
 # Those that write into the array they are given first, and the place of what they write.
 _FILLING = {np.copyto: 1, np.putmask: 2, np.place: 2}
+# numpy's functions that are no ufuncs and yet work out each point from the
+# same point alone, as arithmetic does: the result keeps the axes. (Not np.copy
+# and np.array: they are how one asks for an array.) With the places of the
+# arguments whose axes count, the first ones before the others: of np.where the
+# values' before the condition's, of np.interp not those of the curve it looks up.
+_POINT_BY_POINT = {
+    **dict.fromkeys(_numpy_functions(
+        "round around fix real imag angle real_if_close isreal iscomplex isposinf isneginf nan_to_num sinc i0 "
+        "interp digitize isin"
+    ), (0,)),
+    np.searchsorted: (1,), np.isclose: (0, 1), np.clip: (0, 1, 2),
+    np.where: (1, 2, 0), np.select: (1, 2, 0), np.choose: (1, 0),
+}
 # Those that find a number type for all the arrays they are given.
 _TYPE_FOR_ALL = {np.where, np.select, np.choose, "where"}
 # xarray's methods that do.
@@ -405,6 +418,12 @@ def _counts_in_double(value, kinds: str = "iu"):
     if type(value) in (list, tuple) and any(isinstance(item, Wave) for item in value):
         return type(value)(_counts_in_double(item, kinds) for item in value)
     return value
+
+
+def _waves_of(values) -> list["Wave"]:
+    """The waves in ``values``, also in a list: np.select([w1 > 0], [w1])."""
+    parts = [_waves_of(value) if isinstance(value, (list, tuple)) else [value] for value in values]
+    return [value for part in parts for value in part if isinstance(value, Wave)]
 
 
 def _whole_types(value) -> set:
@@ -456,6 +475,23 @@ def _without_axes(data: xr.DataArray) -> bool:
     """Whether xarray's data are a plain array (as a wave: _of_numpy), or a
     part of one: the axes of np.clip(w1, 0, 200)[0] are dim_1 and dim_2."""
     return not data.coords and not data.attrs and all(_NO_NAME.fullmatch(str(dim)) for dim in data.dims)
+
+
+def _with_leading_axes(data: xr.DataArray, shape: tuple[int, ...], waves) -> xr.DataArray:
+    """``data`` as a stack or 4D data of ``shape``, if only leading axes of
+    length 1 are missing: w1[1] - dark has the metadata of w1, not those of
+    the dark image, which is a stack of one layer."""
+    missing = len(shape) - data.ndim
+    if not 0 < missing <= len(AXES_4D) - data.ndim or shape != (1,) * missing + data.shape:
+        return data
+    if data.ndim < 2 or tuple(data.dims) != AXES_4D[-data.ndim:]:
+        return data
+    for axis in reversed(AXES_4D[-len(shape):-data.ndim]):
+        # (The mean over the layers has no number of its own: that of the other.)
+        other = next((wave._da for wave in waves if wave.shape == shape and axis in wave._da.coords), None)
+        own = axis in data.coords or other is None
+        data = data.expand_dims(axis) if own else data.expand_dims(axis).assign_coords({axis: other.coords[axis]})
+    return data
 
 
 # By thread: the function of numpy that is at work on a wave (``function``).
@@ -620,11 +656,13 @@ class Wave(NDArrayOperatorsMixin):
     @_ForNumpyOnly
     def __array_function__(self, function, types, args, kwargs):
         """numpy's functions do with a wave what they did without this, those
-        that calculate with its counts in double, as the operators. Counts that
-        a function hands on (np.concatenate, np.clip) are a wave without axes,
-        as those of the wave's methods: np.clip(w1, 0, 200) - 104 wrapped
-        around as an array's. (Not within another of its functions, which
-        goes on with the array.)"""
+        that calculate with its counts in double, as the operators. What works
+        point by point (np.where) has the wave's axes, as arithmetic: Normalise
+        turned np.where(w1 > 0, w1, 0) upside down when the y axis of w1 runs
+        down. Counts that another function hands on (np.concatenate) are a wave
+        without axes, as those of the wave's methods: np.sort(w1) - 104 wrapped
+        around as an array's. (Not within another of its functions, which goes
+        on with the array.)"""
         if getattr(_IN_NUMPY, "function", None) is not None:
             return self._numpys(function, args, kwargs)
         # (A function of the user's within it does count: its waves are its own.)
@@ -637,7 +675,12 @@ class Wave(NDArrayOperatorsMixin):
         # (Made in the number type it was told, or an array of the user's own.)
         if function in _OF_ITS_SHAPE or kwargs.get("dtype") is not None or any(result is value for value in given):
             return result
-        made = _counts_as_waves(result, [value for value in given if isinstance(value, Wave)])
+        points = _waves_of(given[place] for place in _POINT_BY_POINT.get(function, ()) if place < len(given))
+        values = result._da.values if isinstance(result, Wave) else result  # (np.choose: by the wave's own method)
+        if points and type(values) is np.ndarray and values.dtype.kind in "biufc":
+            made = self._like(points, values)
+        else:
+            made = _counts_as_waves(result, [value for value in given if isinstance(value, Wave)])
         if args and args[0] is self:
             def again(wave):
                 part = function(wave, *args[1:], **kwargs)
@@ -752,11 +795,9 @@ class Wave(NDArrayOperatorsMixin):
             return result.item() if isinstance(result, np.ndarray) else result
         # (One without axes comes last: np.clip(w1, 0, 200) - w1 has those of w1.)
         for template in sorted(templates, key=lambda wave: _without_axes(wave._da)):
-            if template.shape == result.shape:
-                wave = Wave(
-                    template._da.copy(deep=False, data=result),
-                    name=template.name,
-                )
+            data = _with_leading_axes(template._da, result.shape, templates)
+            if data.shape == result.shape:
+                wave = Wave(data.copy(deep=False, data=result), name=template.name)
                 wave._layers, wave._widths = template._layers, template._widths
                 return wave._made_of(*templates)
         return Wave(xr.DataArray(result))._made_of(*templates)

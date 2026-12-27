@@ -55,6 +55,14 @@ class ScalingMixin:
                 axis_ranges={axis: values for axis, values in ranges.items() if values is not None},
                 axis_labels=labels,
                 axis_units=units,
+                # Those with another unit or name than before, for From History.
+                renamed_axes=[
+                    axis for axis in item.full_stack.axes
+                    if any(
+                        str(scaled_stack.data_array.coords[axis].attrs.get(key, "")) != str(item.full_stack.data_array.coords[axis].attrs.get(key, ""))
+                        for key in ("units", "long_name")
+                    )
+                ],
                 # Shown mirrored along these since.
                 reversed_axes=reversed_axes(item.full_stack, scaled_stack),
             )

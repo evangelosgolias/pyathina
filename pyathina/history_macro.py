@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from pyathina.analysis import stored_analysis_metadata
-from pyathina.console_lines import command_of
+from pyathina.console_lines import command_of, points_stay, told_by_its_command
 from pyathina.console_steps import BY_COMMAND
 from pyathina.drift import METHODS, MOVEMENTS, REGION_COUNT, UPSAMPLE_FACTOR, implausible_shifts
 from pyathina.experiment import ExperimentItem
@@ -436,11 +436,18 @@ def _layers(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
 
 def _scaled(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
     ranges = {str(axis): tuple(float(value) for value in span) for axis, span in (record.get("axis_ranges") or {}).items()}
-    named: dict = dict(ranges)
+    # The unit and name of the other axes were in the window too: those that were typed.
+    typed = record.get("renamed_axes") or ()
+    every = not ranges and not typed
+    left = set() if writer.all_chunks else {"t"}  # one chunk was taken: it has no axis t
+    named: dict = {axis: span for axis, span in ranges.items() if axis not in left}
     for key, name in (("axis_units", "units"), ("axis_labels", "labels")):
         texts = record.get(key)
         if isinstance(texts, Mapping):
-            named[name] = {str(axis): str(text) for axis, text in texts.items() if not ranges or axis in ranges}
+            of = {str(axis): str(text) for axis, text in texts.items() if every or axis in ranges or axis in typed}
+            named[name] = {axis: text for axis, text in of.items() if axis not in left}
+    if not any(named.values()):
+        return stack
     writer.remark("The axes as they were set for this one.")
     return _call("Scale", stack, **named)
 
@@ -600,6 +607,7 @@ class _Writer:
         self.shape: tuple[int, int] | None = None  # of the images, to know which drift was large
         self.backwards = (False, False)  # x, y: whether these axes run from high to low
         self.four_d: set[str] = set()  # the variables that hold 4D data
+        self.all_chunks = False  # whether the step at hand is made on all chunks of 4D data
         self.one_image = False  # whether the step at hand was made on a single image
         self._taken: set[str] = set()  # names in use
         self._made: dict[tuple, _Code] = {}  # the datasets there are, and their variables
@@ -609,7 +617,7 @@ class _Writer:
         # What a dataset holds always has layers, rows and columns. Of these
         # variables that is not known: they may be an image without layers
         # (stack[2]), or an array of numpy, which athina's commands refuse.
-        self._forms: dict[str, str] = {}  # variable: "image" or "array"
+        self._forms: dict[str, str] = {}  # variable: "image", "array" or "row"
         self._perhaps: set[str] = set()  # those of them that a macro of the user's gave
         self._known: dict[tuple, dict] = {}  # what records keep of datasets, by id and number of steps
         self._history: list[dict] = []  # the one at hand
@@ -645,7 +653,7 @@ class _Writer:
         if shares:
             self._borrowed.add(stack)
         self._forms.pop(stack, None)
-        if form in ("image", "array"):
+        if form in ("image", "array", "row"):
             self._forms[stack] = form
         names = {one.id for one in ast.walk(ast.parse(expression)) if isinstance(one, ast.Name)}
         (self._perhaps.add if names & {*self.words.macros, *self._perhaps} else self._perhaps.discard)(stack)
@@ -667,7 +675,8 @@ class _Writer:
 
     def form_of(self, expression: str | ast.expr) -> str:
         """What an expression gives: a "stack" as a dataset is one, an
-        "image" (perhaps without layers), an "array" of numpy or a "number"."""
+        "image" (perhaps without layers), an "array" of numpy, a "row" (one
+        layer of an array) or a "number"."""
         node = ast.parse(expression, mode="eval").body if isinstance(expression, str) else expression
         if isinstance(node, ast.Constant):
             return "number"
@@ -675,13 +684,12 @@ class _Writer:
             return self._forms.get(node.id, "stack")
         if isinstance(node, (ast.UnaryOp, ast.BinOp, ast.Compare)):
             forms = {self.form_of(one) for one in ast.iter_child_nodes(node) if isinstance(one, ast.expr)}
-            if "array" in forms and forms & {"stack", "image"}:
-                return "image" if "stack" not in forms else "stack"
-            return next((form for form in ("stack", "image", "array") if form in forms), "number")
+            return next((form for form in ("stack", "image", "array", "row") if form in forms), "number")
         if isinstance(node, ast.Subscript):
             first = node.slice.elts[0] if isinstance(node.slice, ast.Tuple) and node.slice.elts else node.slice
             whole = isinstance(first, (ast.Slice, ast.List)) or isinstance(first, ast.Constant) and first.value is Ellipsis
-            return self.form_of(node.value) if whole else "image"
+            of = self.form_of(node.value)
+            return of if whole else "row" if of in ("array", "row") else "image"
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id in self.words.commands.values():
                 return "stack"
@@ -689,9 +697,14 @@ class _Writer:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             method, of = node.func.attr, node.func.value
             if isinstance(of, ast.Name) and of.id in ("np", "numpy"):
-                if isinstance(getattr(np, method, None), np.ufunc) and node.args:
-                    return next((form for form in ("stack", "image", "array") if form in {self.form_of(one) for one in node.args}), "number")
-                return "image" if method in _REDUCE and node.args and self.form_of(node.args[0]) != "array" else "array"
+                from pyathina.wave_console import _POINT_BY_POINT
+
+                function = getattr(np, method, None)
+                places = range(len(node.args)) if isinstance(function, np.ufunc) else _POINT_BY_POINT.get(function, ())
+                if places and node.args:  # as arithmetic: with the axes of what it is given
+                    given = _one_by_one(node.args[place] for place in places if place < len(node.args))
+                    return next((form for form in ("stack", "image", "array", "row") if form in map(self.form_of, given)), "number")
+                return "image" if method in _REDUCE and node.args and self.form_of(node.args[0]) not in ("array", "row") else "array"
             if method in ("isel", "sel"):  # a range or a list of layers, as [0:2]; z=0 takes the layers away
                 taken = [word.value for word in node.keywords if word.arg not in ("method", "tolerance", "drop", "missing_dims")]
                 ranges = [
@@ -724,7 +737,7 @@ class _Writer:
             given = isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
             if given and node.value.func.id in self.words.macros:
                 continue  # a part of what it gives, as it was then
-            if isinstance(node, ast.Subscript) and self.form_of(node.value) == "image":
+            if isinstance(node, ast.Subscript) and self.form_of(node.value) in ("image", "row"):
                 raise _CannotWrite("it takes a part of a single image, which has no layers here")
             if not isinstance(node, ast.Call):
                 continue
@@ -733,12 +746,15 @@ class _Writer:
                 isinstance(one, ast.Name) and self._forms.get(one.id) == "image" and one.id not in self._perhaps for one in ast.walk(node)
             ):
                 raise _CannotWrite(f"{called} would get a single image that has no layers here")
+            if isinstance(node.func, ast.Attribute) and node.func.attr in ("isel", "sel") and self.form_of(node.func.value) == "image":
+                if any(word.arg == "z" for word in node.keywords):
+                    raise _CannotWrite("it takes a layer of a single image, which has no layers here")
             if called and (called in self.words.commands.values() or called in self.words.macros):
-                if any(self.form_of(one) == "array" for one in node.args):
+                if any(self.form_of(one) in ("array", "row") for one in _one_by_one(node.args)):
                     raise _CannotWrite(f"{node.func.id} takes no array of numpy")
             elif any(word.arg == "axis" for word in node.keywords) or isinstance(node.func, ast.Attribute) and node.func.attr in _REDUCE:
                 inside = [one.id for one in ast.walk(node) if isinstance(one, ast.Name)]
-                if any(self._forms.get(name) == "image" for name in inside):
+                if any(self._forms.get(name) in ("image", "row") for name in inside):
                     raise _CannotWrite("it counts the axes of a single image, which has no layers here")
 
     def release(self, stack: _Code) -> None:
@@ -844,9 +860,11 @@ class _Writer:
         if several and not files:  # layers were taken out: those of the dataset that has them all still
             loaded = self.experiment.get(raw)
             for one in (loaded, self.experiment.backup_for(raw) if loaded is not None else None):
-                if one is not None and not _steps(one):
-                    files = _files(one)
-                    break
+                # (As text: a record can hold a NaN, or an array, which are not equal to themselves.)
+                if one is not None and str(_steps(one)[:1]) in ("[]", str(history[:1])):
+                    files = _files_before(_files(one), _steps(one))
+                    if files:
+                        break
         return _Origin(called, tuple(str(file) for file in files), several, str(source.get("part") or ""), raw)
 
     # ............................................................ other datasets
@@ -971,6 +989,8 @@ class _Writer:
             self.four_d.discard(chunk)
             if self._forms.get(chunk) == "image":
                 del self._forms[chunk]  # a chunk is a stack
+            elif self._forms.get(chunk) == "row":
+                self._forms[chunk] = "array"
             return chunk
 
         for group in _groups(history):
@@ -983,7 +1003,7 @@ class _Writer:
             if not on_it:
                 continue  # made on other chunks than the one taken
             result, handed = _called_next(history, group.stop, called), len(self._handed)
-            self.one_image = single[group.stop - 1]
+            self.one_image, self.all_chunks = single[group.stop - 1], whole
             try:
                 with self._as_before_when_refused():
                     stack = self._step(record, covered, stack, begun, word, result, whole)
@@ -1041,7 +1061,8 @@ class _Writer:
         write = _WRITE.get(operation)
         if write is None:
             raise _CannotWrite(NOT_REPEATED.get(operation, BY_SCRIPT if "interface" in record else NO_COMMAND))
-        return self.let(stack, word, write(self, record, stack))
+        made = write(self, record, stack)
+        return stack if made == stack else self.let(stack, word, made)
 
     def in_place(self, stack: _Code, word: str) -> _Code:
         """A variable whose data may be changed: not the user's dataset."""
@@ -1082,13 +1103,19 @@ def _name_and_steps_fit(item: ExperimentItem, source: Mapping, history: list[dic
 
 def _files_before(files: tuple[str, ...], history: list[dict]) -> tuple[str, ...]:
     """The files of a stack in the order in which it was loaded, from those of
-    its layers now; () when that is not known."""
+    its layers now; () when that is not known: after a line of the console,
+    a script or a macro that may have taken layers, or turned their order."""
+    now = files
     for record in reversed(history):
         operation = record.get("operation")
-        if operation in _OTHER_LAYERS:
+        plain = told_by_its_command(record) or points_stay(command_of(record), rescaled=True)
+        if operation in _OTHER_LAYERS or operation == "macro" or "interface" in record and not plain:
             return ()
         if operation == "flip_stack":
             files = files[::-1]
+        before, after = (list(record.get(key) or ())[-3:][:1] for key in ("source_shape", "target_shape"))
+        if after and before != after:
+            files = now  # (other layers than files from here on: nothing turned these)
     return files
 
 
@@ -1596,6 +1623,11 @@ def _names_bound(node: ast.AST) -> set[str]:
     return {
         one.id for part in node.generators for one in ast.walk(part.target) if isinstance(one, ast.Name)
     }
+
+
+def _one_by_one(given) -> list[ast.expr]:
+    """What a call is given, a list's or tuple's parts one by one."""
+    return [part for one in given for part in (one.elts if isinstance(one, (ast.List, ast.Tuple)) else [one])]
 
 
 def _is_called(name: str, dataset: str) -> bool:
