@@ -166,9 +166,10 @@ to there, then the next. *Mean*: all count the same.
 leaves out a share of each window at both ends.
 
 **Correct small energy shifts.** Moves a window by up to 0.5 eV, but only where a
-line in its overlap shows clearly by how much. Else the table says *not found*,
-and the window stays where it is: a slope without a line can just as well be a
-factor or an offset. The next window beyond it can still be moved, but only to
+line in its overlap shows clearly by how much (4 of its errors or more). 0 means
+that a line shows that it needs none (within 2 errors). Else the table says
+*not found*, and the window stays where it is: a slope without a line can just as
+well be a factor or an offset. The next window beyond it can still be moved, but only to
 agree with that neighbour, and its error is only that of this step. How far it is
 from the fixed window is then not known: the sentence says so, and the shift is
 orange.

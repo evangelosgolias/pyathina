@@ -311,7 +311,8 @@ Data Browser selection when the Data Browser is in front.
 Robust PCA background, Particle analysis and FFT filtering stay open while
 you process their image: **Run**, **Update**, **Apply**, **Save** and **Export CSV** take the
 values it has then, and the window shows them. (After a change, Robust PCA is
-to be run again before it saves.) Spectral PCA works on a copy.
+to be run again before it saves.) Spectral PCA works on a copy, and so do Interactive
+XMCD and Interactive image calculation, which say so when a dataset was changed.
 
 These tools are experimental; inspect outputs against the source before
 quantitative use. Parameters and saved analysis metadata are described in

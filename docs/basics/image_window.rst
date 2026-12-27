@@ -463,7 +463,10 @@ How the tools treat complex data:
   values), crops (Partition region, Save current
   view), extracting, inserting and removing layers, Unpack to source (a real
   source given complex layers becomes complex), the 4D chunk tools, and
-  the average, Gaussian and unsharp filters. Interpolation and filtering
+  the average, Gaussian and unsharp filters. A stack made of real and complex
+  images is complex: the real ones get an imaginary part of 0, and athina says
+  so. Their values are those of **Real**; the magnitude has no sign.
+  Interpolation and filtering
   work on the real and imaginary parts, never on the magnitude and phase,
   as the phase wraps around.
 * **Drift correction** finds the drift on the magnitude and moves the real

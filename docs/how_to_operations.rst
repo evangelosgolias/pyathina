@@ -231,6 +231,10 @@ rest.
 
 ``Baseline...`` and ``Background...``
    Baseline controls, and linear, Shirley or Tougaard background subtraction.
+   With **Edge average** N, the background hangs on the means of the first and the
+   last N points. Linear is the straight line through the two, each at the mean
+   energy of its points, so it removes a straight slope for any N; Shirley and
+   Tougaard take them for the first and the last energy: on a steep slope take few.
    They keep the curve they were opened on; a line under its name says when
    the dataset was changed since.
 
@@ -732,7 +736,9 @@ Processing operations
    A phase that does not wrap is filtered as other values are.
 
 ``Edges``
-   Runs edge detection on the selected image.
+   Runs edge detection on the selected image. The two thresholds of **Canny**
+   count on 255 grey levels from the darkest to the brightest value; a few hot
+   or dead pixels are left out of them, as for **Threshold**.
 
 ``Partition wave``
    Crops every layer to the marquee (or, without a marquee, the rectangle

@@ -6,7 +6,9 @@ Interactive XMCD
 
 Open the interactive XMCD panel from the XMC(L)D tools with two same-shaped
 datasets. ``w1`` is treated as the reference image and ``w2`` as the movable
-image.
+image. The window works on copies of the two: when you process one of the datasets
+meanwhile (Flatten Background, a filter), it goes on with the values of before and says
+so. Open it again for the new ones.
 
 Core controls:
 
@@ -212,7 +214,9 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
 ``Angles in``
    Degrees or radians: from the map's units, else guessed from its values. When the
    units of the map change, it is set from them again. The
-   phase of a complex image is read in the unit its window shows.
+   phase of a complex image is read in the unit its window shows. Arithmetic in
+   the console keeps the units: after ``map = map*180/pi`` type
+   ``SetScale d 0, 0, "deg", map`` too, or the angles are still read as radians.
 
 ``Bin width`` and ``Symmetry``
    Bins of 1–30° (5° by default). With ``180°``, θ and θ + 180° count as one
@@ -335,7 +339,9 @@ wall or in noise.
    right (:ref:`xmld-unturned`). The **phase** map of athina 1.33 and earlier
    holds no directions, and the status says so: fit the stack again. It also
    says when the angle map lies turned against the image, as far as their
-   histories tell.
+   histories tell. A drift correction with **Allow rotation** that turned
+   layers of an angle map by 1° or more leaves its directions unknown, and the
+   status says so: correct the images first, then make the map.
 
    New arrows on a window with a color wheel take the wheel's rotation as
    their offset (:ref:`drawing`), so that each arrow lies along the wheel's
@@ -346,7 +352,8 @@ wall or in noise.
    (**View > Display Settings > Square Image**).
 
 The arrows of a stack follow its layer when the angle map is the window's
-own stack or has as many layers. They follow new values of the maps; they
+own stack or has as many layers. With another number of layers its layer 0 is
+used, and the status says so. They follow new values of the maps; they
 go when the angle map is deleted, and drop a deleted weight. Saved graphs
 and the experiment's layout keep them.
 

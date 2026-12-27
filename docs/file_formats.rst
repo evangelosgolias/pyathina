@@ -219,7 +219,9 @@ Imported image formats
    layers are at the header's energies
    in eV; a stack that was stopped loads the images recorded, one that still
    runs those that are whole, and the status bar names an image that is
-   missing between others. Values are the counts as recorded. The scan type, channel, dwell time, the energy, ring
+   missing between others. Values are the counts as recorded. Of a scan with
+   several detector channels the first (``_a``) is loaded, and the status bar
+   names the others. The scan type, channel, dwell time, the energy, ring
    current and time of each image, and the whole header are kept in the
    metadata. Load the ``.hdr`` file, or the folder that holds a stack; scans
    of several regions are not read.
@@ -271,7 +273,8 @@ Imported image formats
 ``.ibw``
    Igor binary waves of two to four dimensions; Igor's chunks become ``t``.
    Complex waves stay complex: complex64 images and complex128 curves
-   (complex integer waves too).
+   (complex integer waves too). Waves of 64-bit integers are not read: make
+   them double precision in Igor first (``Redimension/D``).
 
 Spectra in text files
 ---------------------

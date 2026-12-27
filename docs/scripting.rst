@@ -60,7 +60,12 @@ Both modes
   variables (``_tmp = w1 * 0``).
 * **Arithmetic** is point by point, as in Igor, even when two waves have
   different axis values. A new wave keeps the axes and metadata of the first
-  wave of the same shape. Waves of whole numbers (8- and 16-bit images) are
+  wave of the same shape; a single image counts as a stack of one layer
+  (``w1[1] - dark`` has those of ``w1``). numpy's functions that work point by
+  point, such as ``np.where(w1 > 0, w1, 0)``, ``np.clip``, ``np.nan_to_num`` and
+  ``np.angle``, keep them too. What others give (``np.stack``, ``np.sort``) and
+  ``w1.values`` have no axes: under a new name they are stored with pixels and
+  layers counted from 0. Waves of whole numbers (8- and 16-bit images) are
   worked out in double precision, so nothing wraps around. ``np`` (numpy) and
   ``w1.xr`` (the xarray data) work in both modes.
 * **Undo** reverts the last command line that changed, created, renamed,

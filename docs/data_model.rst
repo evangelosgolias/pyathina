@@ -151,7 +151,8 @@ hardly stand out (by less than 3.5 times the scatter of the pixels around them; 
 of plain noise reach 2 to 2.7, and particles that are there usually more than 4.5). Then
 try a larger **Gaussian sigma**, or the **Rolling-ball radius** for uneven light. The saved
 map keeps the number as ``contrast_to_noise``. As for **Threshold**, a few hot pixels are
-left out of the scale of **Otsu**, **Yen** and **Triangle**, but one that was smoothed can
+left out of the scale of **Otsu**, **Yen** and **Triangle**, and the ball does not sink
+into them, but one that was smoothed can
 itself be counted as a particle.
 
 Validation: on the BBBC039 nucleus benchmark (50 held-out test images, 5,720

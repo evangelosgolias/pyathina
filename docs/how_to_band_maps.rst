@@ -85,7 +85,8 @@ have its window in front).
 4. Read the line **It reads**: the angles and kinetic energies the choices take
    from the data, and the k range they give. It turns red, with the reason,
    when an axis does not look like angles in degrees (another unit, or a span
-   of a few degrees only), or when the numbers cannot be.
+   of a few degrees only), when most energies would lie above the Fermi level
+   (counted the other way), or when the numbers cannot be.
 5. Press **Convert**. The result is a new dataset ``<name>_k``.
 
 The formulas, with ``K = 0.5123167 Å⁻¹ eV^-½``, α the first angle and β the
