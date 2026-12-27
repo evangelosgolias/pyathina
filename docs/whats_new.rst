@@ -7,6 +7,25 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.72.0 — 27 December 2026
+-------------------------
+
+* **Experiments are NeXus files**: silx, h5py and other programs that read NeXus show your folders, images and spectra
+  under their names, with axes and units, the steps of each dataset and your notes (:ref:`nexus-in-experiments`). Nothing
+  changes in athina. Save an older experiment once to add this to its file.
+* **NeXus files of others open with their axes**: **Load** takes the images and spectra that the file calls its data
+  (``NXxps``, ``NXmpes``, ``NXxas``, ``NXstxm`` or no definition), with units, photon energy and work function. An XPS
+  spectrum is ready for Peak fitting, and the layers of an ARPES stack are its energies. **Browse…** shows the other
+  arrays of the file (:ref:`nexus-files`). Before, **Load** took every image in the file and no spectrum.
+  An axis that the file does not name is taken only where one list leaves no doubt. Otherwise it is numbered, and the
+  status bar names the lists it could be: choose one with an :doc:`HDF5 import profile <basics/hdf5_profiles>`, which is
+  for images, or name the axes in the file.
+
+  **Check your macros** that load such files: the layers and pixels of an ARPES stack (angle, angle, energy) were counted
+  along its first dimension until now, so ``Spectrum(stack, 2, 1)`` gives other numbers today. ``Load`` says so each time.
+  A scale factor that the file gives is applied now, too.
+* **HDF5 files with many datasets** open much faster: 400 images in one second in place of 20.
+
 1.71.1 — 27 December 2026
 -------------------------
 
