@@ -74,6 +74,14 @@ def pixels_stayed(present: ImageStack, restored: ImageStack, *, rescaled: bool =
     )
 
 
+def place_of_the_pixels(stack: ImageStack) -> tuple:
+    """What a rectangle kept in pixels of ``stack`` goes by: the size of its
+    images, their x and y values, and all that was done to it but changes of
+    its values. The same later: the rectangle lies on the same pixels."""
+    axes = tuple(stack.data_array.coords[axis].values.tobytes() for axis in ("y", "x"))
+    return (*axes, *(repr(record) for record in _recorded_operations(stack) if not _leave_the_pixels([record], rescaled=False)))
+
+
 def only_rescaled(stack: ImageStack) -> bool:
     """Whether every pixel of ``stack`` is where it was loaded or made: all
     that is recorded on it changed values, or its scale."""
@@ -95,6 +103,33 @@ def rescaled_since(present: ImageStack, restored: ImageStack) -> bool:
     """Whether ``present`` was given another scale since its backup
     ``restored``: Set dataset scaling, or SetScale or CopyScales in the console."""
     return any(map(_rescales, _recorded_operations(present)[len(operation_names(restored)) :]))
+
+
+def moved_in_console(present: ImageStack, restored: ImageStack) -> bool:
+    """Whether a line of the console since the backup ``restored`` may have
+    put the values of ``present`` on other pixels (a NumPy transpose of a
+    square image leaves the x and y values, and no step is marked for it), or
+    ``present`` is another image altogether."""
+    now, then = operation_names(present), operation_names(restored)
+    return now[: len(then)] != then or not _leave_the_pixels(
+        [record for record in _recorded_operations(present)[len(then) :] if record.get("operation") == "console"],
+        rescaled=True,
+    )
+
+
+def joined_scales(scales: list[tuple]) -> list[tuple]:
+    """The changes of an image's x and y values that its saved profiles
+    followed, each (old, new) with (x values, y values), in fewer steps: one
+    that goes on where the one before ended is part of it, and there and back
+    is none. (Rows taken out between two of them: those stay two.)"""
+    joined: list[tuple] = []
+    for old, new in scales:
+        if joined and all(map(np.array_equal, joined[-1][1], old)):
+            old = joined.pop()[0]
+        if not all(map(np.array_equal, old, new)):
+            joined.append((old, new))
+    # (Back on the axes of then, with other units perhaps.)
+    return joined or [(new, new) for _old, new in scales[-1:]]
 
 
 def _leave_the_pixels(records: list[dict], *, rescaled: bool) -> bool:
@@ -557,6 +592,10 @@ class Experiment:
         # What came before each removed dataset or folder in its list (None:
         # nothing), for putting it back where it was (Undo in the console).
         self._came_after: dict[str, str | None] = {}
+        # By image: the changes of its x and y values that the areas and lines
+        # of its saved profiles followed, oldest first (see joined_scales).
+        # Going back, they follow the same ones the other way.
+        self.scales_followed: dict[str, list[tuple]] = {}
 
     def __len__(self) -> int:
         return len(self._items)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import sys
 from time import monotonic
@@ -379,14 +379,15 @@ def keys_wait(seconds: float = 0.7):
 
 
 def run_dialog(dialog: QDialog) -> bool:
-    """Run a dialog with exec(): whether it was accepted. For one that holds
-    data: it is deleted when its caller has returned, who may read it, or run
-    it again, until then. As a child of its window it stayed there, hidden,
-    with a stack or the whole experiment, until athina quit."""
+    """Run a dialog with exec(): whether it was accepted. It is deleted when
+    its caller has returned, who may read it, or run it again, until then. As
+    a child of its window it stayed there, hidden, until athina quit: one more
+    at each opening, some with a stack or the whole experiment."""
     try:
         return dialog.exec() == QDialog.DialogCode.Accepted
     finally:
-        dialog.deleteLater()
+        with suppress(RuntimeError):  # it went with its window meanwhile
+            dialog.deleteLater()
 
 
 def menu_text(name: str) -> str:

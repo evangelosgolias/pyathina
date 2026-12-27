@@ -62,7 +62,7 @@ from pyathina.models import ImageStack
 from pyathina.project_io import is_experiment_file
 from pyathina.source_files import without_repeats
 from pyathina.text_spectra import TEXT_SPECTRUM_KEY, is_elmitec_dat, load_text_spectra
-from pyathina.ui_features import defer_call, keys_wait
+from pyathina.ui_features import defer_call, keys_wait, run_dialog
 from pyathina.workers import BackgroundCall
 
 # The main window's log, not one of this file's own.
@@ -187,7 +187,7 @@ class LoadingMixin:
                 with_files_read_along([path]), "Open sample HDF5 file", dialog
             )
         )
-        dialog.exec()
+        run_dialog(dialog)
 
     # ------------------------------------------- files kept in the cloud
     @staticmethod

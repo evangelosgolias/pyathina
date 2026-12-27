@@ -33,6 +33,7 @@ from pyathina.plain_text import html_text
 from pyathina.plot_defaults import show_grid
 from pyathina.qt_signals import signals_blocked
 from pyathina.signals import PEEMSignals
+from pyathina.spectrum_sets import curve_angle_period
 from pyathina.viewer import (
     HistogramLevelControls,
     PEEMImageView,
@@ -378,6 +379,14 @@ class SavedProfilesOverviewWindow(OwnTitle, QMainWindow):
             complex_data.curve_values(first.profile.values),
             extra_profiles,
         )
+
+    def _operation_angle_periods(self) -> list[float | None]:
+        """As ProfileGraphMixin has it. (Of complex values it shows the real
+        part.)"""
+        return [
+            None if complex_data.is_complex(item.profile) else curve_angle_period(item)
+            for item in self._ordered_operation_items()
+        ]
 
     def _refresh_curve_legend(self, graph: str) -> None:
         look = self.graph_looks.get(graph)

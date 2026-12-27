@@ -239,6 +239,18 @@ class LiveProfileTests(MainWindowTestCase):
             self.assertEqual(self.window.xps_profiles_from_saved_settings([first]), [])
         self.assertIn("outside this image", information.call_args.args[2])
 
+        # Each end of an axis with uneven steps has a border of its own: here
+        # the pixels reach from 0.75 to 15.
+        x = np.r_[1.0, np.arange(1.5, 6.5, 0.5), 12.0]
+        for coords in (x, x[::-1]):
+            array = self.window.experiment.get(first).stack.data_array
+            array = array.assign_coords(x=("x", coords, array.coords["x"].attrs))
+            uneven = self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="uneven"))
+            for end, inside in ((14.9, True), (15.1, False), (0.8, True), (0.7, False)):
+                with self.subTest(first=coords[0], end=end), patch("PyQt6.QtWidgets.QMessageBox.information"):
+                    saved["line_points"] = [[3.0, 2.0], [end, 2.0]]
+                    self.assertEqual(len(self.window.xps_profiles_from_saved_settings([uneven])), int(inside))
+
     def test_profile_can_be_appended_to_open_saved_profile_graph(self) -> None:
         def make_profile(name: str, values) -> str:
             x = np.arange(len(values), dtype=np.float64)

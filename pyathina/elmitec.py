@@ -11,7 +11,7 @@ from typing import Any, BinaryIO
 
 import numpy as np
 
-from pyathina.models import ev_in, runs_one_way
+from pyathina.models import ev_in, recorded_ev_in, runs_one_way
 
 
 FILE_HEADER_SIZE = 104
@@ -716,12 +716,19 @@ def is_scanned(values: np.ndarray) -> bool:
     return np.unique(values).size > 1 and runs_one_way(values)
 
 
+def nearly_one_value(values: np.ndarray, units: str) -> bool:
+    """Whether voltages or energies recorded with images lie so close
+    together, within 0.02 V or eV (20 mV), that they are readings of one
+    value: no scan has such steps."""
+    return bool(np.ptp(values) * (recorded_ev_in(units) or 1.0) <= 0.02)
+
+
 def infer_elmitec_z_axis(
     image_metadata: list[dict[str, Any]],
 ) -> tuple[np.ndarray, str, str] | None:
     """Return a calibrated z axis inferred from per-image LEEM metadata: the
-    first that is recorded, or when that is the same for all images the next
-    one that was scanned."""
+    first that is recorded, or when that is the same for all images (read back
+    it may scatter by some mV) the next one that was scanned."""
     if not image_metadata:
         return None
     same_for_all = None
@@ -748,12 +755,15 @@ def infer_elmitec_z_axis(
         ):
             axis = np.asarray(values, dtype=np.float64), candidate, units[0]
             if same_for_all is None:
-                if len(values) == 1 or np.unique(axis[0]).size > 1:
+                if len(values) == 1 or not nearly_one_value(axis[0], units[0]):
                     return axis
                 # The start voltage of a scan of the photon energy, say.
                 same_for_all = axis
-            elif is_scanned(axis[0]):
+            elif is_scanned(axis[0]) and not (nearly_one_value(axis[0], units[0]) and np.ptp(same_for_all[0]) > 0.0):
                 return axis
+    if same_for_all is not None and not runs_one_way(same_for_all[0]):
+        values, *named = same_for_all  # only scatters: no axis
+        return np.full(values.shape, np.median(values)), *named
     return same_for_all
 
 

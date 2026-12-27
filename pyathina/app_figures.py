@@ -24,16 +24,17 @@ from PyQt6.QtWidgets import QMenu, QMessageBox
 
 from pyathina import band_sharpen, command_search, complex_data, journals
 from pyathina import saved_graphs as graphs
-from pyathina.analysis import get_analysis_metadata
+from pyathina.analysis import get_analysis_metadata, moves_of
 from pyathina.app_saved_graphs import (
     _axes_changed_since,
-    _axis_values,
     _on_image,
     _rect_of,
     _saved_axes,
-    _saved_numbering,
+    _shows_all,
     _whole_number,
+    _whole_of,
     _with_all_for_a_lost_place,
+    _without_lost_places,
 )
 from pyathina.console_lines import calculates_nothing
 from pyathina.drawing import PROFILE_KIND, normalize_records, saved_records
@@ -44,9 +45,9 @@ from pyathina.figure_window import FigureContext, FigureWindow, OpenWindow, ask_
 from pyathina.formatting import attrs_unit, in_units, same_unit
 from pyathina.graph_axis import taken, usual_title
 from pyathina.graph_look import GraphLook, end_typing_over, look_state
-from pyathina.image_operations import layer_images
+from pyathina.layer_places import layers_record, saved_numbering
 from pyathina.info_cursor import log_axes
-from pyathina.models import _coord_edges, format_axis_value
+from pyathina.models import format_axis_value
 from pyathina.profile_style import ProfileCurveStyle
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.repeat_processing import history
@@ -507,13 +508,11 @@ class FiguresMixin:
         found = {
             "axes": _saved_axes(item.stack),
             "axis_units": _axis_units(item.stack),
-            "layers": {
-                **_saved_numbering(item.stack, "z"),
-                "names": [image for image, _path in layer_images(item.stack, source_name=item.name)],
-            },
+            "moves": moves_of(item.stack.data_array.attrs),
+            "layers": layers_record(item.stack, item.name),
         }
         if item.is_4d:
-            found["chunks"] = _saved_numbering(item.full_stack, "t")
+            found["chunks"] = saved_numbering(item.full_stack, "t")
         return found
 
     @staticmethod
@@ -631,11 +630,15 @@ class FiguresMixin:
         drawing = [record for record in normalize_records(look.get("drawing")) if record["kind"] != PROFILE_KIND]
         if new is not None and new.stack is not None and not new.stack.is_empty:
             if old is not None and old.stack is not None and not old.stack.is_empty:
-                change = _axes_changed_since(panel.look, old.stack)
+                look, drawing, _lost = _without_lost_places({**look, "axes": axes}, drawing, old.stack)
+                change = _axes_changed_since(look, old.stack)
                 if change is not None:
                     look, drawing = self._graph_on_new_axes(look, drawing, old.stack, *change)
                 axes, units = _saved_axes(old.stack), _axis_units(old.stack)
-            look.update(axes=_saved_axes(new.stack), axis_units=_axis_units(new.stack))
+                _typed_on(panel, moves_of(old.stack.data_array.attrs), moves_of(new.stack.data_array.attrs))
+            look.update(
+                axes=_saved_axes(new.stack), axis_units=_axis_units(new.stack), moves=moves_of(new.stack.data_array.attrs)
+            )
             shown, before, now = _rect_of(look.get("view_range")), _whole_of(axes), _whole_of(look["axes"])
             factors = _factors(units, look["axis_units"])
             if None not in factors:
@@ -714,7 +717,8 @@ class FiguresMixin:
             notes = window.figure_notes
             if panel.kind == "image":
                 look = window.viewer.look
-                self._put_axes_of_page(panel, look, {name: look.shows(name) for name in look.axes})
+                moves = moves_of(window.stack.data_array.attrs)
+                self._put_axes_of_page(panel, look, {name: [*look.shows(name), moves] for name in look.axes})
                 quantity = "" if window.is_complex else quantity_of(item, window.stack)
                 if window.is_complex:
                     quantity = _named(window.shown_as_text() if window.complex_view == "phase" else complex_data.VIEW_TEXT[window.complex_view])
@@ -739,6 +743,9 @@ class FiguresMixin:
         look, drawing, gone = self._graph_on_layers_now(look, drawing, item)
         if gone:
             notes.append(gone.strip().rstrip(".").replace("Its ", "its ").replace(": the", ", the"))
+        look, drawing, left_out = _without_lost_places(look, drawing, item.stack)
+        if left_out:
+            notes.append(f"the image was turned or flipped since; left out: {left_out}")
         change = _axes_changed_since(look, item.stack)
         if change is not None:
             look, drawing = self._graph_on_new_axes(look, drawing, item.stack, *change)
@@ -765,7 +772,7 @@ class FiguresMixin:
         if rect is None and look.get("view_range") is not None:
             notes.append("the place it showed is not on the image any more, so all of it is shown")
         view.setRange(rect=rect or image, padding=0.0, disableAutoRange=True)
-        if marks and change is not None:
+        if marks and (change is not None or left_out):
             shown = {record.get("source") for record in marks}
             window.profile_marks = lambda: [spec for spec in self._profile_mark_specs(item.item_id) if spec["source"] in shown]
             window.load_drawing()
@@ -808,7 +815,10 @@ class FiguresMixin:
                     notes.append("one of its curves is no longer here")
                     continue
                 x, unit = self._added_curve_x(item.profile)
-                window.add_dropped_profile(item.item_id, self._profile_part_name(item), x, self._profile_values(item), **unit, legend=False)
+                window.add_dropped_profile(
+                    item.item_id, self._profile_part_name(item), x, self._profile_values(item), **unit, legend=False,
+                    angle_period=self._profile_angle_period(item),
+                )
                 target = f"dropped:{len(window._dropped_profiles) - 1}"
             if isinstance(one.get("style"), dict):
                 window.set_profile_curve_style_state(target, one["style"], legend=False)
@@ -842,6 +852,8 @@ class FiguresMixin:
         each shows now."""
         for name, of in shown.items():
             own = panel.axes.get(name)
+            if isinstance(own, dict) and isinstance(own.get("of"), list) and len(own["of"]) == 3:
+                of = of[:3]  # (typed in 1.71.0, which did not look whether the image was turned)
             if not isinstance(own, dict) or own.get("of") != of:
                 panel.axes.pop(name, None)  # typed for something else
                 continue
@@ -916,6 +928,7 @@ class FiguresMixin:
             dict(panel.look),
             [record for record in normalize_records(panel.look.get("drawing")) if record["kind"] != PROFILE_KIND], item,
         )
+        look, drawing, _lost = _without_lost_places(look, drawing, item.stack)
         change = _axes_changed_since(look, item.stack)
         if change is not None:
             look, drawing = self._graph_on_new_axes(look, drawing, item.stack, *change)
@@ -970,6 +983,15 @@ class FiguresMixin:
         return "; ".join(part for part in parts if part)
 
 
+def _typed_on(panel: Panel, before: list, now: list) -> None:
+    """Another image in a panel: what was typed on the page for the old one as
+    it lies (``before``) is typed for the new one as that lies."""
+    panel.typed_after = {key: now if moves == before else moves for key, moves in panel.typed_after.items()}
+    for own in panel.axes.values():
+        if isinstance(own, dict) and isinstance(own.get("of"), list) and own["of"][3:] == [before]:
+            own["of"] = [*own["of"][:3], now]
+
+
 def _size_of(plot) -> tuple[float, float] | None:
     """The size of a window's plot from a look, which may come from a file."""
     sides = [taken("step", side) for side in plot[:2]] if isinstance(plot, (list, tuple)) else []
@@ -986,19 +1008,6 @@ def _factors(units, new_units: list[str]) -> list[float | None]:
     units = units if isinstance(units, (list, tuple)) and len(units) == 2 else new_units
     factors = [1.0 if same_unit(old, new) else in_units(1.0, str(old), new) for old, new in zip(units, new_units)]
     return [None if factor is None else float(factor) for factor in factors]
-
-
-def _whole_of(axes) -> QRectF | None:
-    """The place of a whole image whose axes a look kept."""
-    try:
-        return _rect_of([[edges[0], edges[-1]] for edges in (_coord_edges(_axis_values(axes[axis])) for axis in "xy")])
-    except (KeyError, IndexError, TypeError, ValueError):
-        return None
-
-
-def _shows_all(shown: QRectF, whole: QRectF) -> bool:
-    x, y = 1e-3 * whole.width(), 1e-3 * whole.height()
-    return shown.adjusted(-x, -y, x, y).contains(whole)
 
 
 def _with_same_margins(shown: QRectF, before: QRectF, now: QRectF) -> list[list[float]]:

@@ -33,7 +33,7 @@ from pyathina.formatting import name_part
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.qt_signals import signals_blocked
-from pyathina.spectrum_sets import with_quantity
+from pyathina.spectrum_sets import curve_angle_period, with_quantity
 from pyathina.window_placement import place_beside
 from pyathina.window_titles import restore_title
 
@@ -79,21 +79,23 @@ class SavedProfilesMixin:
     @staticmethod
     def _curve_styles_state(window) -> dict:
         """How a graph draws its curves, by Style and the legend: {"styles":
-        {item_id: {"style": ..., "visible": ...}}, "legend": ...}."""
-        styles = {}
+        {item_id: {"style": ..., "visible": ...}}, "legend": ...}. A dataset
+        added once more has ":2" behind its id, as in the legend."""
+        styles, keys = {}, window._added_curve_keys()
         for target in window._profile_graph_style_targets():
             if target["id"] == "main":
                 styles[str(window.item_id)] = {"style": target["style"]}
             elif target["id"].startswith("dropped:"):  # (Compare's curve is not kept)
-                entry = window._dropped_profiles[int(target["id"].partition(":")[2])]
+                index = int(target["id"].partition(":")[2])
+                entry = window._dropped_profiles[index]
                 shown = {"style": target["style"], "visible": bool(entry.get("visible", True))}
-                styles.setdefault(str(entry["item_id"]), shown)
+                styles.setdefault(keys[index], shown)
         legend = {"legend": bool(window._profile_legend_visible)} if window._has_profile_legend_entries() else {}
         return {"styles": styles, **legend}
 
     @staticmethod
     def _restore_curve_styles(window, styles) -> None:
-        for index, item_id in enumerate([window.item_id, *(entry["item_id"] for entry in window._dropped_profiles)]):
+        for index, item_id in enumerate([window.item_id, *window._added_curve_keys()]):
             shown = styles.get(str(item_id)) if isinstance(styles, dict) else None
             if not isinstance(shown, dict) or index and str(item_id) == str(window.item_id):
                 continue
@@ -140,7 +142,7 @@ class SavedProfilesMixin:
                     if other is not None and other.profile is not None and other.profile.ndim == 1
                 ]
                 if dropped:
-                    self._add_dropped_profiles(window, dropped)
+                    self._add_dropped_profiles(window, dropped, repeats=True)
                 self._restore_curve_styles(window, state.get("styles"))
                 window.graph_look.restore(state.get("graph_look"))
                 if isinstance(state.get("legend"), bool) and window.graph_look.legend_shown is None:
@@ -316,6 +318,9 @@ class SavedProfilesMixin:
             y_label=y_label,
             profile_type=profile_type,
             source_name=str(source.get("name", item.name)),
+            # As the curve is when it is asked for: a line of the console may
+            # have made a cosine of its angles while the window is open.
+            angle_period=lambda item_id=item.item_id: curve_angle_period(self.experiment.get(item_id)),
             annotation_color=str(
                 metadata.get(ANALYSIS_ANNOTATION_KEY, {}).get(
                     "color",

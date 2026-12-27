@@ -39,6 +39,7 @@ from pyathina.image_operations import (
 from pyathina.io import _file_holds_4d, choose_h5_dataset, load_stack_auto, load_stacks_from_files
 from pyathina.models import ImageStack
 from pyathina.processing import translation_transform_from_shift
+from pyathina.operation_dialogs import CombineChunksDialog
 from pyathina.project_io import (
     PROJECT_VERSION,
     PROJECT_VERSION_4D,
@@ -49,6 +50,7 @@ from pyathina.scripting import PyAthinaSession
 from pyathina.tiff_export import export_image_item_tiff
 from pyathina.wave_console import WaveConsole
 from tests.main_window_case import MainWindowTestCase
+from tests.qt_cleanup import dispose
 
 
 def hyper(nt=3, nz=4, ny=5, nx=6, dtype=np.float32) -> np.ndarray:
@@ -1552,6 +1554,19 @@ class AppUITests(MainWindowTestCase):
         self.display.set_frame(3)
         self.window.restore_experiment_backup(self.item_id)
         self.assertEqual((self.item.current_chunk, self.display.current_index), (1, 3))
+
+    def test_combine_takes_a_small_step(self) -> None:
+        # 200 ns in s: typed in full it was 0, one t for all chunks; 2e-7 was shown as 0.000000.
+        dialog = CombineChunksDialog(["a", "b"])
+        self.addCleanup(dispose, dialog)
+        self.assertEqual((dialog.spin_start.text(), dialog.spin_step.text()), ("0.000000", "1.000000"))
+        for typed in ("0.0000002", "2e-7", "200000", "-0.05"):
+            for spin, key in ((dialog.spin_start, "start"), (dialog.spin_step, "step")):
+                with self.subTest(typed=typed, box=key):
+                    spin.lineEdit().setText(typed)
+                    spin.interpretText()
+                    self.assertEqual(dialog.settings()[key], float(typed))
+                    self.assertEqual(float(spin.text()), float(typed))
 
     def test_combine_selected_stacks(self) -> None:
         first = self.window.add_stack_to_experiment(ImageStack(hyper()[0], name="a"))

@@ -552,6 +552,34 @@ class TextExportTests(unittest.TestCase):
             export_profile_item_txt(item, path)
             self.assertIn("/data/prov_\ufffd.txt", path.read_text(encoding="utf-8"))
 
+    def test_athinas_own_tiff_loses_no_digits(self) -> None:
+        # Its values came back in single precision: neighbours became equal,
+        # small ones 0 and large ones inf.
+        kept = {
+            "f8": [1.0, 1.00000001, 100000001.0, np.nan], "small": [1e-50, 2e-50, 1e39, -np.inf],
+            "u4": np.array([16777217, 33554435, 4294967295, 5], np.uint32), "i4": np.array([-16777217, 20000001, 1, 2], np.int32),
+        }
+        single = {"halves": [0.5, 1.5, np.nan, np.inf], "counts": np.array([1, 2, 3, 70000], np.int32), "u2": np.array([1, 2, 3, 65535], np.uint16)}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Fe.tif"
+
+            def loaded(values, shape):
+                item = Experiment().add_stack(ImageStack(np.asarray(values).reshape(shape), name="Fe"))
+                export_image_item_tiff(item, path)
+                return load_stack_auto(path).data
+
+            for name, values in {**kept, **single}.items():
+                for shape in ((1, 2, 2), (2, 1, 2), (2, 2, 1, 1)):
+                    with self.subTest(name, shape=shape):
+                        back = loaded(values, shape)
+                        np.testing.assert_array_equal(back, np.asarray(values).reshape(shape))
+                        self.assertEqual(back.dtype, np.float64 if name in kept else np.float32)
+            with patch("pyathina.ondemand.on_demand_threshold", return_value=1), self.subTest("read on demand"):
+                np.testing.assert_array_equal(loaded(kept["f8"], (2, 2, 1, 1)).ravel(), kept["f8"])
+            # A file of another program is read in single precision, as before.
+            tifffile.imwrite(path, np.array([[1.0, 1.00000001]]))
+            self.assertEqual(load_stack_auto(path).data.dtype, np.float32)
+
 
 if __name__ == "__main__":
     unittest.main()

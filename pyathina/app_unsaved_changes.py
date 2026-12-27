@@ -18,6 +18,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.app_alignment import ALIGNMENT_EXPERIMENT_METADATA_KEY
+from pyathina.app_backups import BACKUP_STATE_METADATA_KEY
 from pyathina.app_layout import CURRENT_WORKSPACE_LAYOUT_METADATA_KEY
 from pyathina.app_spaces import WORKPLACE_SPACES_METADATA_KEY
 from pyathina.experiment import named_pictures
@@ -25,6 +26,7 @@ from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.project_io import _json_value
 from pyathina.stack_display import StackDisplayWindow
+from pyathina.ui_features import run_dialog
 
 FINGERPRINT_BLOCK_BYTES = 32 * 1024 * 1024
 FINGERPRINT_WORKERS = max(1, min(8, os.cpu_count() or 1))
@@ -100,17 +102,23 @@ class UnsavedChangesMixin:
             # not heard yet what the system did with them.)
             self._begin_windows_settle(0 if late else 1)
             return
+        datasets = self._digest_datasets()
         if (
             not (self._experiment_dirty or self._experiment_data_dirty or self._experiment_layout_dirty)
-            and self._settling_fingerprint() == self._saved_settling_fingerprint
+            and self._settling_fingerprint(datasets) == self._saved_settling_fingerprint
         ):
-            self._saved_experiment_light_fingerprint = self._experiment_light_fingerprint()
-            self.autosave.discard()  # and no recovery copy of what nobody changed
-        self._update_modified_marker()
+            self._saved_experiment_light_fingerprint = self._experiment_light_fingerprint(datasets)
+            self._drop_recovery_copy()  # and no recovery copy of what nobody changed
+        self._update_modified_marker(datasets)
 
-    def _settling_fingerprint(self) -> str:
+    def _drop_recovery_copy(self) -> None:
+        """No longer needed: the experiment is as it was just marked as saved
+        (the state that autosave notes was worked out for that)."""
+        self.autosave.discard((self._autosave_generation, self._saved_experiment_light_fingerprint))
+
+    def _settling_fingerprint(self, datasets: bytes | None = None) -> str:
         """The light one, without the windows' places."""
-        return self._digest_experiment(include_arrays=False, pool=None, places=False)
+        return self._digest_experiment(include_arrays=False, pool=None, places=False, datasets=datasets)
 
     def _layout_to_compare(self, places: bool) -> dict:
         """The windows as they would be saved, without what is no change;
@@ -148,32 +156,25 @@ class UnsavedChangesMixin:
         return state
 
     @staticmethod
-    def _fingerprint_array(
-        parts: list,
-        value,
-        *,
-        include_values: bool = True,
-        pool: ThreadPoolExecutor | None = None,
-    ) -> None:
-        """Add one NumPy-compatible array to an experiment digest.
+    def _add_json(parts: list, value) -> None:
+        parts.append(
+            json.dumps(
+                _json_value(value),
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+
+    def _fingerprint_array(self, parts: list, value, pool: ThreadPoolExecutor | None) -> None:
+        """Add the values of one NumPy-compatible array to an experiment digest.
 
         Values are hashed in place, block by block; large blocks go to
         ``pool`` (hashlib releases the GIL), so nothing is copied and big
         experiments are checked on several cores.
         """
         array = np.asarray(value)
-        parts.append(str(array.dtype).encode("utf-8"))
-        parts.append(repr(tuple(array.shape)).encode("ascii"))
-        if not include_values:
-            return
         if array.dtype.hasobject:
-            parts.append(
-                json.dumps(
-                    _json_value(array),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            )
+            self._add_json(parts, array)
             return
         flat = np.ascontiguousarray(array).reshape(-1).view(np.uint8)
         for start in range(0, flat.size, FINGERPRINT_BLOCK_BYTES):
@@ -183,15 +184,59 @@ class UnsavedChangesMixin:
             else:
                 parts.append(_block_digest(block))
 
-    def _experiment_fingerprint(self, *, include_arrays: bool = True) -> str:
+    @staticmethod
+    def _arrays_of(item) -> list:
+        """Each array of a dataset, as a DataArray; None for a stack it has not."""
+        arrays = [stack if stack is None else stack.data_array for stack in (item.full_stack, item.original_stack)]
+        return arrays if item.profile is None else [*arrays, item.profile]
+
+    def _digest_datasets(self) -> bytes:
+        """The datasets without their values: names, metadata, sizes. It is the
+        long part of the light digests with hundreds of datasets; what looks at
+        several of them in a row works it out once and hands it on."""
+        parts: list = []
+        for item in self.experiment.items():
+            self._add_json(
+                parts,
+                (
+                    item.item_id,
+                    item.name,
+                    item.parent_id,
+                    item.kind,
+                    item.added_utc,
+                    item.metadata,
+                ),
+            )
+            self._add_json(
+                parts,
+                [
+                    stack if stack is None else (stack.name, stack.source_path)
+                    for stack in (item.full_stack, item.original_stack)
+                ],
+            )
+            for data_array in self._arrays_of(item):
+                if data_array is None:
+                    continue
+                self._add_json(parts, (data_array.name, data_array.dims, data_array.attrs))
+                parts.append(f"{data_array.dtype} {tuple(data_array.shape)}".encode())
+                for axis in data_array.dims:
+                    coordinate = data_array.coords[axis]
+                    self._add_json(parts, (axis, coordinate.attrs))
+                    parts.append(f"{coordinate.dtype} {tuple(coordinate.shape)}".encode())
+        digest = hashlib.sha256()
+        for part in parts:
+            digest.update(part)
+        return digest.digest()
+
+    def _experiment_fingerprint(self, *, include_arrays: bool = True, datasets: bytes | None = None) -> str:
         """Return a deterministic digest of all persistable experiment data:
         with the arrays, or with the windows' layout in their place."""
         if not include_arrays:
-            return self._digest_experiment(include_arrays=False, pool=None)
+            return self._digest_experiment(include_arrays=False, pool=None, datasets=datasets)
         with ThreadPoolExecutor(
             FINGERPRINT_WORKERS, thread_name_prefix="pyathina-hash"
         ) as pool:
-            return self._digest_experiment(include_arrays=True, pool=pool, layout=False)
+            return self._digest_experiment(include_arrays=True, pool=pool, layout=False, datasets=datasets)
 
     def _digest_experiment(
         self,
@@ -200,20 +245,17 @@ class UnsavedChangesMixin:
         pool: ThreadPoolExecutor | None,
         layout: bool = True,
         places: bool = True,
+        datasets: bytes | None = None,
     ) -> str:
+        """``datasets``: what :meth:`_digest_datasets` gave a moment ago."""
         # Bytes, or futures of array block digests, in a fixed order.
         parts: list = []
 
         def add_json(value) -> None:
-            parts.append(
-                json.dumps(
-                    _json_value(value),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            )
+            self._add_json(parts, value)
 
         metadata = dict(self.experiment.metadata)
+        metadata.pop(BACKUP_STATE_METADATA_KEY, None)  # follows from the rest
         if layout:
             metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = self._layout_to_compare(places)
             # As every save writes them. An experiment of a script or an older
@@ -256,75 +298,28 @@ class UnsavedChangesMixin:
                 add_json({name: len(data) for name, data in pictures.items()})
         for owner, _window, text in self._typed_notes():
             add_json(("typed note", owner.name, text))
-        for item in self.experiment.items():
-            add_json(
-                (
-                    item.item_id,
-                    item.name,
-                    item.parent_id,
-                    item.kind,
-                    item.added_utc,
-                    item.metadata,
-                )
-            )
-            for stack in (item.full_stack, item.original_stack):
-                if stack is None:
-                    add_json(None)
-                    continue
-                data_array = stack.data_array
-                add_json(
-                    (
-                        stack.name,
-                        stack.source_path,
-                        data_array.name,
-                        data_array.dims,
-                        data_array.attrs,
-                    )
-                )
-                self._fingerprint_array(
-                    parts,
-                    data_array.data,
-                    include_values=include_arrays,
-                    pool=pool,
-                )
-                for axis in data_array.dims:
-                    coordinate = data_array.coords[axis]
-                    add_json((axis, coordinate.attrs))
-                    self._fingerprint_array(
-                        parts,
-                        coordinate.values,
-                        include_values=include_arrays,
-                    )
-            if item.profile is not None:
-                profile = item.profile
-                add_json((profile.name, profile.dims, profile.attrs))
-                self._fingerprint_array(
-                    parts,
-                    profile.values,
-                    include_values=include_arrays,
-                    pool=pool,
-                )
-                for axis in profile.dims:
-                    coordinate = profile.coords[axis]
-                    add_json((axis, coordinate.attrs))
-                    self._fingerprint_array(
-                        parts,
-                        coordinate.values,
-                        include_values=include_arrays,
-                    )
+        parts.append(self._digest_datasets() if datasets is None else datasets)
+        if include_arrays:
+            for item in self.experiment.items():
+                for data_array in self._arrays_of(item):
+                    if data_array is None:
+                        continue
+                    self._fingerprint_array(parts, data_array.data, pool)
+                    for axis in data_array.dims:
+                        self._fingerprint_array(parts, data_array.coords[axis].values, None)
         digest = hashlib.sha256()
         for part in parts:
             digest.update(part.result() if isinstance(part, Future) else part)
         return digest.hexdigest()
 
-    def _experiment_light_fingerprint(self) -> str:
+    def _experiment_light_fingerprint(self, datasets: bytes | None = None) -> str:
         """Return a layout/metadata digest that skips bulk array payloads."""
-        return self._experiment_fingerprint(include_arrays=False)
+        return self._experiment_fingerprint(include_arrays=False, datasets=datasets)
 
-    def _data_fingerprint(self) -> str:
+    def _data_fingerprint(self, datasets: bytes | None = None) -> str:
         """As the light one, without the windows: of the datasets, their
         metadata, folders, notes and notebooks."""
-        return self._digest_experiment(include_arrays=False, pool=None, layout=False)
+        return self._digest_experiment(include_arrays=False, pool=None, layout=False, datasets=datasets)
 
     def _empty_experiment_fingerprint(self) -> str | None:
         """What a new experiment without datasets holds besides its windows
@@ -353,15 +348,16 @@ class UnsavedChangesMixin:
             or self._typed_notes()
         ):
             return True
+        datasets = self._digest_datasets()
         if self._windows_settle_timer.isActive():  # where the windows are is no change yet
-            if self._settling_fingerprint() != self._saved_settling_fingerprint:
+            if self._settling_fingerprint(datasets) != self._saved_settling_fingerprint:
                 return True
         elif (
-            self._experiment_light_fingerprint()
+            self._experiment_light_fingerprint(datasets)
             != self._saved_experiment_light_fingerprint
         ):
             return True
-        return self._experiment_fingerprint() != self._saved_experiment_fingerprint
+        return self._experiment_fingerprint(datasets=datasets) != self._saved_experiment_fingerprint
 
     def _mark_experiment_dirty(self, reason: str | None = None) -> None:
         """Mark persistable state dirty without immediately rehashing arrays."""
@@ -395,7 +391,7 @@ class UnsavedChangesMixin:
         if not self.isWindowModified():
             self._schedule_modified_marker()
 
-    def _update_modified_marker(self) -> None:
+    def _update_modified_marker(self, datasets: bytes | None = None) -> None:
         """Show whether the experiment has unsaved changes (cheap: flags,
         else a comparison without the data values)."""
         if self._windows_settle_timer.isActive():
@@ -405,19 +401,19 @@ class UnsavedChangesMixin:
             self._experiment_dirty
             or self._experiment_data_dirty
             or self._experiment_layout_dirty
-            or (saved is not None and self._experiment_light_fingerprint() != saved)
+            or (saved is not None and self._experiment_light_fingerprint(datasets) != saved)
         )
         self.setWindowModified(modified)
 
-    def _mark_experiment_clean(self) -> None:
+    def _mark_experiment_clean(self, datasets: bytes | None = None) -> None:
         """Record the current persistable state as saved."""
-        self._saved_experiment_fingerprint = self._experiment_fingerprint()
-        self._saved_experiment_light_fingerprint = (
-            self._experiment_light_fingerprint()
-        )
+        if datasets is None:
+            datasets = self._digest_datasets()
+        self._saved_experiment_fingerprint = self._experiment_fingerprint(datasets=datasets)
+        self._saved_experiment_light_fingerprint = self._experiment_light_fingerprint(datasets)
         if self._windows_put_back or self._windows_settle_timer.isActive():  # (saved so soon after Open)
             self._windows_put_back = False
-            self._saved_settling_fingerprint = self._settling_fingerprint()
+            self._saved_settling_fingerprint = self._settling_fingerprint(datasets)
             self._begin_windows_settle()
         self._new_experiment_fingerprint = self._empty_experiment_fingerprint()
         self._experiment_dirty = False
@@ -488,7 +484,7 @@ class UnsavedChangesMixin:
             QMessageBox.ButtonRole.RejectRole,
         )
         prompt.setDefaultButton(save_button)
-        prompt.exec()
+        run_dialog(prompt)
         clicked = prompt.clickedButton()
         if clicked is save_button:
             return self.save_experiment()

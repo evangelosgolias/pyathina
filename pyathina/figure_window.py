@@ -94,7 +94,7 @@ EMPTY = "Choose Panels, and tick open windows or saved graphs."
 # Of an image window's look what says nothing about the picture.
 _NOT_SEEN = frozenset({
     "plot", "view_range", "key_place", "hist_visible", "lock_contrast", "tight_display", "contrast_mode", "axes",
-    "axis_units", "layers", "chunks", "shape", "extent", "contrast_mode_before", "gradient_before",
+    "axis_units", "moves", "layers", "chunks", "shape", "extent", "contrast_mode_before", "gradient_before",
 })
 _RANGES = frozenset({"area", "levels"})  # of a look: pairs of ends, compared by what lies between them
 
@@ -611,7 +611,11 @@ class PanelAxes(QObject):
         return self._content().frame
 
     def _of_window(self) -> dict:
-        return self._panel.look.get("graph_look") or {}
+        look = self._panel.look
+        moves = getattr(self._content(), "moves", None)
+        found = look.get("graph_look") or {}
+        # (Of an image turned since the panel does not have what was typed.)
+        return found if look.get("moves", moves) == moves else {**found, "typed": {}}
 
     def set(self, name: str, key: str, value) -> None:
         self.window.do(lambda: self._set(name, key, value), typing=f"{self.key} {name} {key}")
@@ -1403,6 +1407,7 @@ class FigureWindow(QMainWindow):
     def put_word(self, panel: Panel, word: str, text: str | None) -> None:
         for one in [panel, *(self._sharing_bar(panel) if word == "bar" else ())]:
             one.typed_for.pop(word, None)
+            one.typed_after.pop(word, None)
             if text is None:
                 one.words.pop(word, None)
                 continue
@@ -1412,6 +1417,8 @@ class FigureWindow(QMainWindow):
                 one.typed_for[word] = content.quantity
             elif content is not None and word in content.real:
                 one.typed_for[word] = content.real[word]
+                if isinstance(content, ImagePanel):
+                    one.typed_after[word] = content.moves
 
     def open_axis_dialog(self, key: str, name: str) -> None:
         """The Axis dialog of the graph windows, for one on the page."""

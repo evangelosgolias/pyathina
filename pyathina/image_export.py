@@ -19,17 +19,21 @@ from pyathina.tiff_export import (
 
 
 def _normalized_uint8(data: np.ndarray) -> np.ndarray:
+    """Black to white over the finite values. As in the window, +inf is white
+    and what has no value, or -inf, black."""
     array = np.asarray(data, dtype=np.float64)
     finite = np.isfinite(array)
     if not finite.any():
-        return np.zeros(array.shape, dtype=np.uint8)
+        return np.where(np.isposinf(array), np.uint8(255), np.uint8(0))
     low = float(array[finite].min())
     high = float(array[finite].max())
     if high <= low:
         result = np.zeros(array.shape, dtype=np.uint8)
         result[finite] = 127
+        result[np.isposinf(array)] = 255
         return result
     scaled = np.zeros(array.shape, dtype=np.float64)
+    scaled[np.isposinf(array)] = 255.0
     scaled[finite] = (array[finite] - low) * (255.0 / (high - low))
     return np.clip(np.rint(scaled), 0, 255).astype(np.uint8)
 

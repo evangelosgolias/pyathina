@@ -89,7 +89,7 @@ from pyathina.rgb_composite import apply_class_colors
 from pyathina.settings import app_settings
 from pyathina.signals import PEEMSignals
 from pyathina.theme import set_button_role, set_label_role, tabular_digits
-from pyathina.ui_features import FlowLayout, defer_call, say_in_window, set_spin_box_width
+from pyathina.ui_features import FlowLayout, defer_call, run_dialog, say_in_window, set_spin_box_width
 from pyathina.viewer import (
     build_histogram_row,
     configure_aspect_toggle,
@@ -1878,7 +1878,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             source_files=self.source_files(),
             parent=self,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return False
         try:
             path, figure = dialog.export_settings()

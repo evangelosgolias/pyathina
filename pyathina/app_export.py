@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PyQt6.QtWidgets import QDialog, QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
 from pyathina.experiment import ExperimentItem
 from pyathina.export_dialogs import (
@@ -25,6 +25,7 @@ from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import source_data_paths
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.text_export import export_profile_item_txt
+from pyathina.ui_features import run_dialog
 
 # The main window's log, not one of this file's own.
 logger = logging.getLogger("pyathina.app")
@@ -146,7 +147,7 @@ class ExportMixin:
             source_files=self._source_data_paths(),
             parent=self,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return False
         try:
             destination, format_name, scope, dpi = (

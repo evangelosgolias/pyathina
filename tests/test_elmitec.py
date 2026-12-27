@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from pyathina.elmitec import build_elmitec_axis_info, read_elmitec_dat
+from pyathina.elmitec import build_elmitec_axis_info, infer_elmitec_z_axis, read_elmitec_dat
 from pyathina.image_operations import layer_labels
 from pyathina.io import (
     import_remarks,
@@ -175,6 +175,25 @@ def _write_single_frame(
 
 
 class ElmitecReaderTests(unittest.TestCase):
+    def test_a_scatter_is_none_in_any_unit(self) -> None:
+        # A start voltage of 3 V read back within 5 mV, beside a scan of the
+        # photon energy: in mV it became the axis, and in keV the scan was none.
+        energies = np.linspace(700.0, 715.0, 31)
+        voltages = 3.0 + 0.002 * np.sin(5.0 * np.arange(31.0))
+        for volt, per_volt in (("V", 1.0), ("mV", 1e3), ("kV", 1e-3)):
+            for unit, per_ev in (("eV", 1.0), ("keV", 1e-3), ("", 1.0)):
+                with self.subTest(voltage=volt, energy=unit):
+                    images = [
+                        {"leem_parameters": {
+                            "Start Voltage": {"value": float(voltage * per_volt), "units": volt},
+                            "Photon Energy": {"value": float(energy * per_ev), "units": unit},
+                        }}
+                        for voltage, energy in zip(voltages, energies)
+                    ]
+                    values, label, units = infer_elmitec_z_axis(images)
+                    self.assertEqual((label, units), ("Photon Energy", unit))
+                    np.testing.assert_allclose(values, energies * per_ev)
+
     def test_reads_stack_metadata_units_orientation_and_axes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "fixture.dat"
@@ -526,6 +545,35 @@ class ElmitecReaderTests(unittest.TestCase):
             for stack in (load_stack_auto(folder / "series.dat"), load_stacks_from_files(paths)):
                 self.assertEqual(stack.z_coords.tolist(), [0.0, 1.0, 2.0, 3.0])
                 self.assertEqual(stack.axis_label("z"), "layer (index)")
+
+    def test_a_start_voltage_that_is_read_back_a_little_different(self) -> None:
+        # The first value recorded was the z axis as soon as two of them
+        # differed: a spectrum was a knot of lines between 1.499 and 1.501 V.
+        def loaded(*images) -> list:
+            with tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                self._write_images(folder / "scan.dat", *images)
+                paths = [folder / f"single_{index}.dat" for index in range(len(images))]
+                for path, image in zip(paths, images):
+                    self._write_images(path, image)
+                return [load_stack_auto(folder / "scan.dat"), load_stacks_from_files(paths)]
+
+        readings = (1.501, 1.499, 1.5, 1.5015)
+        for stack in loaded(*((voltage, 706.0 + index, "5 um") for index, voltage in enumerate(readings))):
+            self.assertEqual(stack.z_coords.tolist(), [706.0, 707.0, 708.0, 709.0])
+            self.assertTrue(stack.axis_label("z").startswith("Photon Energy"), stack.axis_label("z"))
+        # Also when they happen to rise.
+        for stack in loaded(*((voltage, 706.0 + index, "5 um") for index, voltage in enumerate(sorted(readings)))):
+            self.assertEqual(stack.z_coords.tolist(), [706.0, 707.0, 708.0, 709.0])
+        # Nothing scanned: the layers are numbered.
+        for energies in ([707.0] * 4, [707.001, 707.0, 707.002, 707.0]):
+            for stack in loaded(*((voltage, energy, "5 um") for voltage, energy in zip(readings, energies))):
+                self.assertEqual((stack.z_coords.tolist(), stack.axis_label("z")), ([0.0, 1.0, 2.0, 3.0], "layer (index)"))
+        # Voltages that were set stay the axis, there and back as well.
+        for voltages in ([1.0, 1.1, 1.2, 1.3], [1.0, 3.0, 2.0, 1.0]):
+            for stack in loaded(*((voltage, 707.0, "5 um") for voltage in voltages)):
+                np.testing.assert_allclose(stack.z_coords, voltages, atol=1e-6)
+                self.assertEqual(stack.axis_label("z"), "Start Voltage (V)")
 
     def test_dat_folder_loads_naturally_sorted_files_as_one_stack(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

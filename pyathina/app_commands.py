@@ -19,7 +19,6 @@ from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QComboBox,
-    QDialog,
     QKeySequenceEdit,
     QLineEdit,
     QMenuBar,
@@ -42,6 +41,7 @@ from pyathina.ui_features import (
     returns_wait,
     ShortcutEditorDialog,
     UserCommand,
+    run_dialog,
 )
 from pyathina.window_placement import place_beside, show_remembered
 
@@ -1323,7 +1323,7 @@ class CommandsMixin:
             self,
             reserved=reserved,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         self._command_shortcuts = {
             command_id: self._shortcut_text_from_string(shortcut)

@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import (
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.experiment import ExperimentItem
 from pyathina.icons import set_icon
+from pyathina.layer_places import LayersSeen
 from pyathina.plain_text import plain_label
 from pyathina.profile_operations import (
     operation_label,
@@ -200,6 +201,7 @@ class ProcessingPanel(QWidget):
         # The dataset the reference frame is for, and the one typed for it.
         self._reference_item_id = ""
         self._typed_reference: int | None = None
+        self._reference_seen = LayersSeen()
         self.tabs = QTabWidget()
         content_pages = {
             "profilers": (
@@ -1909,6 +1911,9 @@ class ProcessingPanel(QWidget):
         self._stxm_stack = None
         self._stxm_frame = 0
         self._stxm_layers: dict[str, tuple[int, int, int]] = {}
+        self._stxm_seen: dict[str, LayersSeen] = {}
+        self._stxm_picked: set[str] = set()  # by hand; else they are the first and the last
+        self._stxm_gone: dict[str, str] = {}  # which of the two, until picked again
         self._stxm_from: dict[str, str] = {}  # "From" picked by hand
         # () -> [(name, item_id)]: the datasets that can give I₀.
         self.stxm_dataset_provider: Callable[[], list] | None = None
@@ -2191,12 +2196,6 @@ class ProcessingPanel(QWidget):
             count = 1
         else:
             count = stack.n_images
-            text = f"Target: {item.name}"
-            if count > 1:
-                text += f" ({count} layers, {layer_text(stack, 0)} – {layer_text(stack, count - 1)})"
-            if is_optical_density(stack):
-                text += " · OD"
-            self.lbl_stxm_target.setText(text)
         item_id = str(item.item_id) if enabled else ""
         another = item_id != self._stxm_item_id
         self._stxm_item_id = item_id
@@ -2206,6 +2205,24 @@ class ProcessingPanel(QWidget):
             if another
             else self.stxm_layers(),
         )
+        if enabled:
+            # They stay on their images when others are removed or turned round.
+            seen = self._stxm_seen.setdefault(item_id, LayersSeen())
+            (pre, pre_there), (on, on_there) = seen.follow(item, (pre, on))
+            if item_id in self._stxm_layers:
+                self._stxm_layers[item_id] = (pre, on, width)
+            if item_id in self._stxm_picked and not (pre_there and on_there):
+                self._stxm_gone[item_id] = " and ".join(
+                    name for name, there in (("Pre-edge", pre_there), ("On-edge", on_there)) if not there
+                )
+            text = f"Target: {item.name}"
+            if count > 1:
+                text += f" ({count} layers, {layer_text(stack, 0)} – {layer_text(stack, count - 1)})"
+            if is_optical_density(stack):
+                text += " · OD"
+            if item_id in self._stxm_gone:
+                text += f" · The layer picked for {self._stxm_gone[item_id]} is gone: pick another"
+            self.lbl_stxm_target.setText(text)
         # The same dataset too: its number of layers changes (Append, Remove).
         for spin, value in (
             (self.spin_stxm_pre, pre),
@@ -2267,6 +2284,8 @@ class ProcessingPanel(QWidget):
     def _stxm_layers_changed(self, *_args) -> None:
         if self._stxm_item_id:
             self._stxm_layers[self._stxm_item_id] = self.stxm_layers()
+            self._stxm_picked.add(self._stxm_item_id)
+            self._stxm_gone.pop(self._stxm_item_id, None)
         self._update_stxm_layer_labels(self._stxm_stack)
 
     def set_worker_range(self, maximum: int) -> None:
@@ -2309,10 +2328,15 @@ class ProcessingPanel(QWidget):
         self.lbl_drift_target.setText(text)
         self.lbl_operations_target.setText(text)
         self.lbl_four_d_target.setText(self._four_d_target_text(item))
-        self.spin_reference.setMaximum(frame_max)
         if item is not None and str(item.item_id) != self._reference_item_id:
             self._reference_item_id = str(item.item_id)
             self._typed_reference = None
+        if item is not None:
+            [(typed, there)] = self._reference_seen.follow(item, [self._typed_reference or 0])
+            if self._typed_reference is not None:
+                self._typed_reference = typed if there else None  # it goes with its image
+        with signals_blocked(self.spin_reference):
+            self.spin_reference.setMaximum(frame_max)
         # One typed for this dataset stays, whatever the layer shown: a drift
         # correction, a backup or a new name put the layer shown in its place.
         reference = current_frame if self._typed_reference is None else self._typed_reference

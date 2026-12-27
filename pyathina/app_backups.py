@@ -12,12 +12,38 @@ from functools import partial
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
-from pyathina.analysis import moves_undone
+from pyathina.analysis import moves_of, moves_undone
 from pyathina.app_sum_rules import on_other_axes
-from pyathina.experiment import ExperimentItem, format_size, pixels_stayed, rescaled_since
+from pyathina.experiment import (
+    Experiment,
+    ExperimentItem,
+    format_size,
+    joined_scales,
+    moved_in_console,
+    pixels_stayed,
+    rescaled_since,
+)
 from pyathina.repeat_processing import history as operation_history
 from pyathina.scripting import image_axes_change
 from pyathina.stack_display import StackDisplayWindow
+
+# In the metadata of a saved experiment, by backup id: _backup_window_state.
+BACKUP_STATE_METADATA_KEY = "pyathina_backup_state"
+
+
+def _axis_as_text(values) -> list | dict:
+    """The values of an axis for the file; of an even one, its ends."""
+    values = np.asarray(values, dtype=np.float64)
+    first, last, size = float(values[0]), float(values[-1]), int(values.size)
+    if np.array_equal(np.linspace(first, last, size), values):
+        return {"from": first, "to": last, "points": size}
+    return values.tolist()
+
+
+def _axis_from_text(record) -> np.ndarray:
+    if isinstance(record, dict):
+        return np.linspace(float(record["from"]), float(record["to"]), int(record["points"]))
+    return np.asarray(record, dtype=np.float64)
 
 
 class BackupsMixin:
@@ -34,9 +60,63 @@ class BackupsMixin:
                 self._display_key_for_window(window): window.drawing_records()
                 for window in self._stack_displays_for_item(item_id)
                 if window.own_drawing is not None
-            }
+            },
+            # What the saved profiles have followed before the backup.
+            "scales_from": len(self.experiment.scales_followed.get(item_id, ())),
         }
         return backup
+
+    def _scales_since_backup(self, backup: ExperimentItem, source: ExperimentItem) -> list[tuple] | None:
+        """The changes of its axes that the saved profiles of ``source``
+        followed since its backup; None when not known (a file of athina
+        1.71.0 or older)."""
+        start = self._backup_window_state.get(backup.item_id, {}).get("scales_from")
+        return None if start is None else self.experiment.scales_followed.get(source.item_id, [])[start:]
+
+    def _store_backup_state(self) -> None:
+        """Save, autosave: what Restore gives back beside the backup's data."""
+        states = {}
+        for backup_id, state in self._backup_window_state.items():
+            backup = self.experiment.get(backup_id)
+            source = self.experiment.source_for_backup(backup_id) if backup is not None else None
+            if source is None:
+                continue
+            scales = self._scales_since_backup(backup, source)
+            states[backup_id] = {key: state[key] for key in ("drawings", "view") if key in state}
+            if scales is not None:
+                states[backup_id]["scales"] = [
+                    [[_axis_as_text(values) for values in axes] for axes in change] for change in joined_scales(scales)
+                ]
+        if states:
+            self.experiment.metadata[BACKUP_STATE_METADATA_KEY] = states
+        else:
+            self.experiment.metadata.pop(BACKUP_STATE_METADATA_KEY, None)
+
+    def _take_backup_state(self) -> None:
+        """Another experiment is open, or the saved one again (Revert): its
+        backups have what was saved with them, none that of before."""
+        self._backup_window_state.clear()
+        states = self.experiment.metadata.get(BACKUP_STATE_METADATA_KEY)
+        for backup_id, state in states.items() if isinstance(states, dict) else ():
+            source = self.experiment.source_for_backup(backup_id) if self.experiment.get(backup_id) else None
+            if source is None or not isinstance(state, dict):
+                continue
+            self._backup_window_state[backup_id] = {
+                key: state[key] for key in ("drawings", "view") if key in state
+            }
+            self._take_backup_scales(self.experiment, {}, backup_id, source.item_id)
+
+    def _take_backup_scales(self, saved: Experiment, new_ids: dict, backup_id: str, source_id: str) -> None:
+        """What the saved profiles of an image have followed since its
+        backup, as the file of ``saved`` has it (there under other ids:
+        ``new_ids``, imported)."""
+        states = saved.metadata.get(BACKUP_STATE_METADATA_KEY)
+        for old_id, state in states.items() if isinstance(states, dict) else ():
+            if new_ids.get(old_id, old_id) == backup_id and isinstance(state, dict) and "scales" in state:
+                self.experiment.scales_followed[source_id] = [
+                    tuple(tuple(map(_axis_from_text, axes)) for axes in change) for change in state["scales"]
+                ]
+                self._backup_window_state.setdefault(backup_id, {})["scales_from"] = 0
 
     def _keep_view_for_restore(self, item: ExperimentItem) -> None:
         """Remove chunks and Swap z ↔ t show the same image at another chunk
@@ -112,7 +192,12 @@ class BackupsMixin:
         # nothing else that moved pixels: what is placed on the image goes
         # back to the old axes, as the console's Undo of SetScale does.
         before, shown = source.full_stack, source.stack
-        rescaled_only = pixels_stayed(before, backup.full_stack, rescaled=True)
+        rescaled_only = (
+            # (a = b of another size in Python says nothing of its pixels.)
+            before.data.shape[-2:] == backup.full_stack.data.shape[-2:]
+            and pixels_stayed(before, backup.full_stack, rescaled=True)
+        )
+        scales = self._scales_since_backup(backup, source)
         try:
             source, backup = self.experiment.restore_from_backup(
                 selected.item_id
@@ -125,9 +210,18 @@ class BackupsMixin:
         )
         # (An axis given the other way round is no Reverse here, whatever
         # became of the values.)
-        axes = [self._stack_xy_values(stack) for stack in (before, source.full_stack)] if rescaled_only else ()
+        axes = [self._stack_xy_values(stack) for stack in (before, source.full_stack)]
+        # (A drift correction too: the same rows and columns, by the scales.)
+        joined = joined_scales(scales or [])
+        followed = len(joined) == 1 and all(
+            np.array_equal(old, new)
+            for one, other in zip(joined[0], reversed(axes)) for old, new in zip(one, other)
+        )
+        axes = axes if rescaled_only or followed else ()
         change = tuple(axes) if any(not np.array_equal(old, new) for old, new in zip(*axes)) else None
-        if not rescaled_only and rescaled_since(before, source.full_stack):
+        if scales is not None:
+            self._saved_geometry_back(source, scales)
+        elif not rescaled_only and rescaled_since(before, source.full_stack):
             # Set scaling (or SetScale in the console) and a step that moved
             # the values (drift correction): the areas and lines of saved profiles are in the numbers of the
             # scale of now, and go back to the backup's, on the same pixels.
@@ -143,7 +237,14 @@ class BackupsMixin:
         if not drawing_kept:
             # The image's own drawing is the backup's; a window that draws
             # apart kept what was drawn on the moved pixels.
-            self._drawing_lost_its_place(source.item_id, None)
+            self._drawing_lost_its_place(
+                source.item_id,
+                None,
+                # (After a drift correction the axes are the same ones. A
+                # line of the console may have exchanged them unmarked.)
+                other_axes=moves_of(before.data_array.attrs) != moves_of(source.full_stack.data_array.attrs)
+                or moved_in_console(before, source.full_stack),
+            )
         # Every window of the backup, which is gone: a second one stayed open.
         self._close_tool_windows_for_item(backup.item_id)
         backup_windows = self._stack_displays_for_item(backup.item_id)
@@ -161,14 +262,15 @@ class BackupsMixin:
                     window.current_index = layer
         if change is not None:
             old_xy, new_xy = change
-            stack = source.full_stack
-            self._rescale_saved_geometry(
-                source.item_id,
-                old_xy,
-                new_xy,
-                {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-                stays=partial(on_other_axes, image=shown, restored=source.stack),
-            )
+            if scales is None:
+                stack = source.full_stack
+                self._rescale_saved_geometry(
+                    source.item_id,
+                    old_xy,
+                    new_xy,
+                    {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
+                    stays=partial(on_other_axes, image=shown, restored=source.stack),
+                )
             self._windows_to_new_axes(source, old_xy, new_xy)
         else:
             self._show_stack_in_windows(source)

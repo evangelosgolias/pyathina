@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.special import erf
 
-from pyathina.models import is_flat, is_uneven
+from pyathina.models import is_flat, is_uneven, within
 
 STEP_SHAPES = ("arctan", "erf")
 STEP_SHAPE_LABELS = {"arctan": "Arctan", "erf": "Erf"}
@@ -323,7 +323,7 @@ def inflection_point(x, y, low: float, high: float) -> float:
     if xs.size < 3:
         raise ValueError("Too few points to find an edge.")
     at, slope = smoothed_slope(xs, ys)
-    inside = (xs >= min(low, high)) & (xs <= max(low, high))
+    inside = within(xs, min(low, high), max(low, high))
     if not np.any(inside):
         raise ValueError("No data between the points to find the edge in.")
     candidates = np.where(inside, slope, -np.inf)

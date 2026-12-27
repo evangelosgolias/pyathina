@@ -46,6 +46,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         annotation_color: str = "#000000",
         annotation_visible: bool = False,
         x_unit: str = "",
+        angle_period=None,  # the period of a curve of angles, or what gives it as it is now
         parent=None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
@@ -55,6 +56,7 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         self.profile_type = str(profile_type)  # e.g. "xps profile"
         self._x = np.asarray(x, dtype=np.float64).copy()
         self._x_unit = str(x_unit)
+        self._angle_period = angle_period
         # Complex values (complex_data.CURVE_VIEWS): the window draws the
         # part chosen; tools take that part (the real part when both show).
         self._complex: np.ndarray | None = None
@@ -271,6 +273,11 @@ class SavedProfileWindow(ProfileGraphMixin, QMainWindow):
         if self._complex is None:
             return None
         return complex_data.curve_part(self.curve_view)
+
+    def _own_angle_period(self) -> float | None:
+        if self._complex is not None:
+            return self.shown_part().angle_period()
+        return self._angle_period() if callable(self._angle_period) else self._angle_period
 
     def _shown_y_label(self) -> str:
         """The title of the y axis. One part of complex values has its own:

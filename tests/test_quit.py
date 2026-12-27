@@ -177,14 +177,14 @@ class QuitTests(MainWindowTestCase):
         box: list = []
 
         def look() -> None:
-            box.append(QApplication.activeModalWidget())
-            if box[0] is not None:
-                box[0].reject()
+            question = QApplication.activeModalWidget()
+            if isinstance(question, QMessageBox):  # (gone once it is answered)
+                box.append(question.text())
+                question.reject()
 
         with patch.object(QMessageBox, "exec", lambda box: QDialog.exec(box)):
             self.assertFalse(self.quit((60, self.app.quit), (200, look)))
-        self.assertIsInstance(box[0], QMessageBox)
-        self.assertEqual(box[0].text(), QUESTION)
+        self.assertEqual(box, [QUESTION])
         self.assertEqual(self.visible(), before)
         self.assertEqual(self.asked, [])
 

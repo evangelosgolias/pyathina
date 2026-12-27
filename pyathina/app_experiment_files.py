@@ -54,7 +54,7 @@ from pyathina.tool_windows import (
     kinds_closing_with_experiment,
     windows_of,
 )
-from pyathina.ui_features import add_menu_entry
+from pyathina.ui_features import add_menu_entry, run_dialog
 from pyathina.window_placement import place_beside
 
 RECENT_EXPERIMENTS_SETTINGS_KEY = "experiment/recent_h5_files"
@@ -164,7 +164,7 @@ class ExperimentFilesMixin:
             discard = prompt.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
             later = prompt.addButton("Later", QMessageBox.ButtonRole.RejectRole)
             prompt.setDefaultButton(later if doubts else recover)
-            prompt.exec()
+            run_dialog(prompt)
             clicked = prompt.clickedButton()
             if clicked is discard:
                 delete_recovery(entry["path"])
@@ -221,7 +221,7 @@ class ExperimentFilesMixin:
         self._windows_put_back = True
         self._mark_space_windows_known()
         self._mark_experiment_clean()
-        self.autosave.discard()
+        self._drop_recovery_copy()
         self.statusBar().showMessage("This is the example. The notebook says what to try.")
 
     def create_new_experiment(self) -> None:
@@ -261,7 +261,7 @@ class ExperimentFilesMixin:
         )
         self._mark_experiment_clean()
         self._update_project_title()
-        self.autosave.discard()
+        self._drop_recovery_copy()
         self._reopen_data_browser()
         self.statusBar().showMessage("Created a new experiment.")
 
@@ -761,6 +761,7 @@ class ExperimentFilesMixin:
                 exclude_id=item.item_id,
             )
             item.full_stack.name = item.original_stack.name = item.name
+            self._take_backup_scales(imported, item_map, item.item_id, source.item_id)
         self.experiment.release_lone_backups(added_ids)
         if imported.root_folder_id in top_folders:  # all of it: with what was written
             note, target = imported.get_folder(imported.root_folder_id).note, self.experiment.get_folder(str(target_folder_id))
@@ -942,7 +943,7 @@ class ExperimentFilesMixin:
                 self._apply_workplace_space_visibility()
         self._mark_experiment_clean()
         self._update_project_title()
-        self.autosave.discard()
+        self._drop_recovery_copy()
         self.statusBar().showMessage(
             f"Opened experiment {source_path.name}"
         )
@@ -1114,10 +1115,11 @@ class ExperimentFilesMixin:
         self._remember_recent_experiment(self.project_path)
         # (Not every change is marked: a drift correction that ended meanwhile
         # was taken as saved, and lost.)
-        if self._data_generation == generation and self._data_fingerprint() == written:
-            self._mark_experiment_clean()
+        datasets = self._digest_datasets()
+        if self._data_generation == generation and self._data_fingerprint(datasets) == written:
+            self._mark_experiment_clean(datasets)
             # Saved for real: the recovery copy is no longer needed.
-            self.autosave.discard()
+            self._drop_recovery_copy()
         else:
             self.notify("Saved; changes made while saving are not saved yet.", 8000)
         return True

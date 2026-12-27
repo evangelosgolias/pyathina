@@ -415,19 +415,20 @@ class AutosaveManager(QObject):
             self._thread.join(timeout)
 
     # ---------------------------------------------------------- discarding
-    def discard(self) -> None:
+    def discard(self, state_key: object = None) -> None:
         """Delete this session's recovery file: the experiment was saved,
         or closed or replaced on purpose.
 
         Nothing waits: a write still running is cancelled and dropped. The
         current state counts as saved, so no new copy is written until the
-        experiment changes again.
+        experiment changes again (``state_key``: that state, where the caller
+        has just worked it out).
         """
         with self._lock:
             self._epoch += 1
             self._cancel.set()
             delete_recovery(self.recovery_path())
-        self._last_saved_key = self._state_key()
+        self._last_saved_key = self._state_key() if state_key is None else state_key
 
     def _owner(self) -> dict:
         """Whose recovery file it is: while this athina runs, no other one

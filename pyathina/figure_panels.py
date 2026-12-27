@@ -39,6 +39,7 @@ from PyQt6.QtGui import (
 from pyqtgraph.graphicsItems.ScatterPlotItem import Symbols
 
 from pyathina import figure_export
+from pyathina.analysis import moves_of
 from pyathina.color_wheel import render_wheel, wheel_turn
 from pyathina.drawing import KIND_STYLES, MARK_KINDS, DrawingLayer, FigureLook, nice_length, rect_area
 from pyathina.figure_page import Panel
@@ -925,7 +926,8 @@ class ImagePanel(_WithAxes):
             "left": Axis(*(y_ends if downwards else y_ends[::-1]), viewer.plot.getAxis("left")),
         }
         self._take_titles()
-        self.of = {name: viewer.look.shows(name) for name in self.axes}
+        self.moves = moves_of(window.stack.data_array.attrs)
+        self.of = {name: [*viewer.look.shows(name), self.moves] for name in self.axes}
         self.notes: list[str] = []  # what the maker of the window has to say
         values = viewer.visible_image_data()
         finite = values[np.isfinite(values)]
@@ -1021,6 +1023,8 @@ class ImagePanel(_WithAxes):
         if choices.scale == "axes":
             for key, axis in self.axes.items():
                 drawn.said[key] = axis.words
+                if panel.words.get(key) and panel.typed_after.get(key, self.moves) != self.moves:
+                    drawn.notes.append("its axis title was typed before the image was turned or flipped")
                 _look_at_title(panel, key, drawn, self.real[key])
                 sides.append(Side(key, axis, _word(panel, key, axis.words, typed="title" in axis.own), tick=axis.tick))
         if choices.color_bar:

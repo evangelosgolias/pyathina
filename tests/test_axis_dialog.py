@@ -20,7 +20,7 @@ import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QImage, QPainter
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel
 from pyqtgraph.exporters import CSVExporter, SVGExporter
 
 from pyathina import graph_dialogs
@@ -846,6 +846,60 @@ class ForgottenTests(GraphCase):
         settle(20)
         self.assertEqual(look.state(), {})
         self.assertFalse(look.dialog.isVisible())
+
+
+class AnotherDatasetTests(GraphCase):
+    """A live window that comes to show another dataset: the spectrum of C- had
+    the name typed for that of C+."""
+
+    def check(self, window, measure) -> None:
+        look = window.graph_look
+        measure("Fe_plus", "1")
+        window.add_dropped_profile("co", "Co_plus", ENERGY, CO, unit="eV")
+        look.set_legend(True)
+        settle(20)
+
+        def name(row: int, text: str) -> None:
+            double_click(look, look.legend.items[row][1].sceneBoundingRect().center())
+            type_over(look, text)
+
+        def names() -> list[str]:
+            return [label.text for _sample, label in look.legend.items]
+
+        first, _co = names()
+        name(0, "plus")
+        name(1, "cobalt")
+        look.set("left", "title", "Yield")
+        measure("Fe_plus", "1")  # another region of it
+        self.assertEqual(names(), ["plus", "cobalt"])
+        self.assertIsNone(window.findChild(QLabel, "window_message"))
+        measure("Fe_minus", "2")
+        self.assertEqual(names(), [first, "cobalt"])
+        self.assertEqual(look.names, {"co": "cobalt"})  # what is kept with it, and goes into a figure
+        said = window.findChild(QLabel, "window_message")
+        self.assertIn("Another dataset. Kept from the one before: titles.", said.accessibleDescription())
+        self.assertEqual(look.axes["left"].own, {"title": "Yield"})
+        name(0, "minus")
+        measure("Fe_plus", "1")
+        self.assertEqual(names(), ["plus", "cobalt"])
+        measure("Fe_minus_1", "2")  # renamed
+        self.assertEqual(names(), ["minus", "cobalt"])
+
+    def test_z_profile(self) -> None:
+        window = self.z()
+        window.set_profile(FE, ENERGY, (0, 1, 0, 1), "Fe", x_label="energy (eV)", y_label="Mean", analysis_metadata={"source": {"item_id": "1"}})
+        self.check(window, lambda name, item_id: window.set_profile(
+            FE, ENERGY, (0, 1, 0, 1), name, x_label="energy (eV)", y_label="Mean",
+            analysis_metadata={"source": {"item_id": item_id, "name": name}},
+        ))
+
+    def test_line_profile(self) -> None:
+        window = LineProfileWindow()
+        self.shown(window)
+        self.check(window, lambda name, item_id: window.set_profile(
+            ENERGY, FE, 0.0, name, ((0.0, 0.0), (39.0, 0.0)), 1, x_label="distance (px)",
+            analysis_metadata={"source": {"item_id": item_id, "name": name}},
+        ))
 
 
 class OnlyTheLookTests(GraphCase):

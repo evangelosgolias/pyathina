@@ -64,10 +64,11 @@ class NumericControlTests(unittest.TestCase):
 
 class ExportNormalizationTests(unittest.TestCase):
     def test_nonfinite_pixels_do_not_affect_finite_contrast(self):
+        # +inf (a ratio with 0 below) is white, as in the window; it was black.
         with np.errstate(all="raise"):
             values = _normalized_uint8(np.array([0., 1., 2., np.nan, np.inf, -np.inf]))
-        np.testing.assert_array_equal(values, [0, 128, 255, 0, 0, 0])
+        np.testing.assert_array_equal(values, [0, 128, 255, 0, 255, 0])
 
     def test_constant_and_invalid_images(self):
-        np.testing.assert_array_equal(_normalized_uint8(np.array([3., np.inf, 3.])), [127, 0, 127])
-        np.testing.assert_array_equal(_normalized_uint8(np.array([np.nan, np.inf, -np.inf])), [0, 0, 0])
+        np.testing.assert_array_equal(_normalized_uint8(np.array([3., np.inf, 3.])), [127, 255, 127])
+        np.testing.assert_array_equal(_normalized_uint8(np.array([np.nan, np.inf, -np.inf])), [0, 255, 0])

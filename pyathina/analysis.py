@@ -28,6 +28,7 @@ ANALYSIS_ANNOTATION_KEY = "annotation"
 # In a saved profile's annotation: the step of its image that moved the pixels
 # it was measured on (see mark_has_place). In a step of an image: it did.
 PIXELS_MOVED_KEY = "pixels_moved"
+AXES_EXCHANGED = "rotate_axes"  # what is drawn stays, and the same step again puts it right
 ANALYSIS_ANNOTATION_COLORS = (
     "#e53935",
     "#1e88e5",
@@ -69,13 +70,27 @@ def mark_has_place(annotation: dict, image_attrs: dict) -> bool:
     image (``image_attrs``) as this is now: not after a step that moved the
     pixels since it was measured (turned, flipped, rows taken out), while that
     step is in the image's history. Restore from backup and the console's
-    Undo take it out again."""
+    Undo take it out again. (``earlier``: such a step before that one, which
+    is of another history: a = b in Python. ``since``: measured after this
+    step, it has a place only while this one is in the history.)"""
+    history = history_in(image_attrs)
     moved = annotation.get(PIXELS_MOVED_KEY)
     if not isinstance(moved, dict):
         return True
+    while isinstance(moved.get("earlier"), dict) and not _stands_in(history, moved):
+        moved = moved["earlier"]
+    since = moved.get("since")
+    if isinstance(since, dict):
+        return _stands_in(history, since) and not _stands_in(history, moved)
+    return int(moved.get("step", 0)) > 0 and not _stands_in(history, moved)
+
+
+def _stands_in(history: list, moved: dict) -> bool:
+    """Whether the step ``moved`` (see _step_of) is one of a history."""
     number = int(moved.get("step", 0))
-    history = history_in(image_attrs)
-    return number > 0 and not (number <= len(history) and _step_of(history, number) == moved)
+    return 0 < number <= len(history) and all(
+        moved.get(key) == value for key, value in _step_of(history, number).items()
+    )
 
 
 def history_in(attrs: Mapping) -> list[dict]:
@@ -83,6 +98,17 @@ def history_in(attrs: Mapping) -> list[dict]:
     records = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
     records = [records] if isinstance(records, dict) else records
     return [record for record in records if isinstance(record, dict)] if isinstance(records, (list, tuple)) else []
+
+
+def moves_of(attrs: Mapping) -> list[list[str]]:
+    """The steps in the metadata of an image that turned or flipped it, took
+    rows out or exchanged its axes: [operation, when] of each. What was typed
+    for its axes or drawn before one of them is beside its place, and on a
+    square image nothing else tells."""
+    return [
+        [str(record.get("operation", "")), str(record.get("created_utc", ""))] for record in history_in(attrs)
+        if record.get(PIXELS_MOVED_KEY) or record.get("operation") == AXES_EXCHANGED
+    ]
 
 
 def _step_of(history: list, number: int) -> dict:
@@ -102,7 +128,14 @@ def pixels_moved(experiment, source_id: str, before: dict, after: dict) -> None:
     if not history:
         return
     after[IMAGE_OPERATIONS_METADATA_KEY] = [*history[:-1], {**history[-1], PIXELS_MOVED_KEY: True}]
-    _take_marks_off(experiment, source_id, before, _step_of(history, len(history)))
+    moved = _step_of(history, len(history))
+    old = history_in(before)
+    # Measured on an image turned before: without that turn (Restore from
+    # backup) it has no place either.
+    turns = [number for number in range(1, len(old) + 1) if old[number - 1].get(PIXELS_MOVED_KEY)]
+    if turns:
+        moved["since"] = _step_of(old, turns[-1])
+    _take_marks_off(experiment, source_id, before, moved, after)
 
 
 def moves_undone(experiment, source_id: str, before: dict, after: dict) -> None:
@@ -113,11 +146,17 @@ def moves_undone(experiment, source_id: str, before: dict, after: dict) -> None:
     same = 0
     while same < min(len(old), len(new)) and _step_of(old, same + 1) == _step_of(new, same + 1):
         same += 1
-    if any(record.get(PIXELS_MOVED_KEY) for record in old[same:]):
-        _take_marks_off(experiment, source_id, before, {"step": 0})  # for good
+    steps = [number for number in range(same + 1, len(old) + 1) if old[number - 1].get(PIXELS_MOVED_KEY)]
+    if steps:
+        # For good, unless that step comes back (a = b in Python, undone).
+        _take_marks_off(experiment, source_id, before, {"step": 0, "since": _step_of(old, steps[-1])})
 
 
-def _take_marks_off(experiment, source_id: str, before: dict, moved: dict) -> None:
+def _take_marks_off(experiment, source_id: str, before: dict, moved: dict, after: dict | None = None) -> None:
+    """The marks that have a place on the image as it was ``before`` get the
+    record ``moved``. So do those without one there that would seem to have
+    one on the image ``after``, with the history of another image: they keep
+    their own record in it."""
     for item in experiment.items():
         metadata = stored_analysis_metadata(item)
         source = metadata.get("source") if metadata is not None else None
@@ -126,11 +165,14 @@ def _take_marks_off(experiment, source_id: str, before: dict, moved: dict) -> No
             isinstance(source, dict)
             and str(source.get("item_id", "")) == str(source_id)
             and isinstance(mark, dict)
-            and mark_has_place(mark, before)
+            and (mark_has_place(mark, before) or after is not None and mark_has_place(mark, after))
         ):
             data = item.profile if item.profile is not None else item.stack.data_array
+            earlier = mark.get(PIXELS_MOVED_KEY)
+            keep = not mark_has_place(mark, before) and isinstance(earlier, dict)
+            record = {**moved, "earlier": earlier} if keep else dict(moved)  # (its own "since" is in there)
             data.attrs[ANALYSIS_METADATA_KEY] = {
-                **metadata, ANALYSIS_ANNOTATION_KEY: {**mark, PIXELS_MOVED_KEY: dict(moved)}
+                **metadata, ANALYSIS_ANNOTATION_KEY: {**mark, PIXELS_MOVED_KEY: record}
             }
 
 
@@ -194,6 +236,18 @@ def get_analysis_metadata(
     """Return a defensive copy of analysis metadata, if present."""
     metadata = stored_analysis_metadata(value)
     return deepcopy(metadata) if metadata is not None else None
+
+
+def recorded_angle_period(metadata: dict[str, Any] | None) -> float | None:
+    """The period of the angles a profile holds, by its record; None for other
+    values, and for what an operation made of angles (the cosine of a phase,
+    a mean set to 1), but for a circular mean of them."""
+    parameters = (metadata or {}).get("parameters") or {}
+    made = parameters.get("profile_operation")
+    if isinstance(made, dict) and made.get("mean") != "circular":
+        return None
+    period = parameters.get("angle_period")
+    return float(period) if period else None
 
 
 def _absolute_source_path(item: ExperimentItem) -> str | None:

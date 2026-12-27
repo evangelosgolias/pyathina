@@ -696,6 +696,8 @@ class GraphLook(AxesLook):
     def _take_legend(self, legend: pg.LegendItem | None, usual: Callable[[], bool]) -> None:
         self.legend, self._legend_usual = legend, usual
         self.names: dict[str, str] = {}  # typed, by the key of the curve
+        self._curves_of: dict[str, str] = {}  # the dataset that a curve shows
+        self._names_of: dict[tuple[str, str], str] = {}  # typed for the datasets shown before
         self.legend_shown: bool | None = None  # as the user chose; None: as usual
         self.legend_place: list[float] | None = None
         # (curve, key, usual name) of each row
@@ -705,6 +707,37 @@ class GraphLook(AxesLook):
             legend.sigDoubleClicked.connect(self._legend_double_clicked)
             if self.rows:
                 legend.setVisible(self.has_legend())
+
+    def names_follow(self, datasets: dict[str, str]) -> bool:
+        """The dataset that a curve shows now, by its key, where the same curve
+        shows one after the other. A typed name goes and comes with its dataset:
+        the spectrum of C- had the name typed for that of C+. Whether one of
+        them is another dataset than before."""
+        others = {key: one for key, one in datasets.items() if self._curves_of.get(key, one) != one}
+        for key, dataset in others.items():
+            if key in self.names:
+                self._names_of[key, self._curves_of[key]] = self.names.pop(key)
+            if (name := self._names_of.pop((key, dataset), None)) is not None:
+                self.names[key] = name
+        self._curves_of |= datasets
+        return bool(others)
+
+    def curves_of(self, datasets: dict[str, str]) -> None:
+        """The graph is about to show these datasets (:meth:`names_follow`).
+        What was typed for the axes and drawn stays, and that is said."""
+        if not self.names_follow(datasets):
+            return
+        self.show_legend(self.rows)
+        own = [axis.own for axis in self.axes.values()]
+        kept = [
+            word for word, there in (
+                ("titles", any("title" in one for one in own)),
+                ("ranges", any("from" in one or "to" in one for one in own)),
+                ("drawing", bool(self.drawing.records())),
+            ) if there
+        ]
+        if kept:
+            say_in_window(self.window, f"Another dataset. Kept from the one before: {', '.join(kept)}.", 8000)
 
     def show_legend(self, rows: list[tuple]) -> None:
         """Fill the legend: (curve, key, usual name) of each row."""
@@ -780,6 +813,7 @@ class GraphLook(AxesLook):
         forgotten = super().restore(state)
         state = state if isinstance(state, dict) else {}
         self.names = {str(key): name for key, name in _part(state, "names").items() if taken("title", name)}
+        self._names_of = {}
         place = state.get("legend")
         if isinstance(place, (list, tuple)) and len(place) == 2 and all(taken("from", one) is not None for one in place):
             self.legend_place = [min(1.0, max(0.0, float(one))) for one in place]

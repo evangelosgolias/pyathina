@@ -28,6 +28,7 @@ from pyathina.elmitec import (
     elmitec_fields_of_view,
     infer_elmitec_z_axis,
     is_scanned,
+    nearly_one_value,
     read_elmitec_dat,
 )
 
@@ -1234,7 +1235,8 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
 
     A hyperstack with time frames and slices (ImageJ ``TZYX``, or athina's
     own 4D export) gives 4D data, one chunk per frame. Large ones are read
-    on demand, one frame at a time.
+    on demand, one frame at a time. athina's own export comes back in double
+    precision where single precision, the default, does not hold its values.
     """
     path = Path(path)
     with tifffile.TiffFile(path) as tiff:
@@ -1253,6 +1255,9 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
             raw, axes, left_out = cut.values, cut.axes, cut.left_out
             shape, stored = raw.shape, raw.dtype
         dtype = _loaded_dtype(stored, dtype)
+        own = _own_export(tiff)
+        # Values single precision may not hold: the export promises them back.
+        double = own is not None and dtype == np.float32 and not np.can_cast(stored, dtype)
         layout = _tiff_chunk_layout(shape, axes)
         chunked, frames_first = layout if layout is not None else (None, True)
         if (
@@ -1262,6 +1267,8 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
             and ondemand.wants_on_demand(chunked, dtype)
         ):
             per_chunk = int(chunked[1])
+            if double:  # (its values are not known before they are read)
+                dtype = np.dtype(np.float64)
             data = ondemand.fill_temporary(
                 chunked,
                 lambda index: np.asarray(
@@ -1305,6 +1312,8 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                     )
                 if not layout[1]:
                     data = np.asarray(data).transpose(1, 0, 2, 3)
+            if double and not _single_holds(data):
+                dtype = np.dtype(np.float64)
             data = np.asarray(data, dtype=dtype)
             own_shape = _own_4d_export(tiff) if cut is None else None
             if own_shape is not None and data.ndim < 4:
@@ -1314,7 +1323,6 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
                     data = data.reshape(own_shape)
                 elif data.ndim == 3:  # written before the shape was (1.42.2)
                     data = data[:, np.newaxis]
-        own = _own_export(tiff)
         if own is not None and cut is not None:
             own = _own_export_cut_off(own, np.shape(data))
     metadata = {
@@ -1333,6 +1341,12 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
             _own_export_coords(own, dict(data_array.sizes))
         )
     return ImageStack.from_xarray(data_array, name=path.name, source_path=str(path))
+
+
+def _single_holds(values: np.ndarray) -> bool:
+    """Whether single precision holds each of these values exactly."""
+    with np.errstate(over="ignore"):
+        return all(np.array_equal(part, part.astype(np.float32), equal_nan=part.dtype.kind == "f") for part in values)
 
 
 def _own_export(tiff) -> dict | None:
@@ -2344,9 +2358,14 @@ def _combined_z_axis(
     labels = {label for _, label, _ in candidates}
     units = {unit for _, _, unit in candidates}
     values = np.concatenate([item[0] for item in candidates])
-    if len(labels) == 1 and len(units) == 1 and np.unique(values).size > 1:
+    # Whether all of them are what the microscope recorded with its images.
+    fields = (stack.data_array.attrs.get(label) for stack, (_, label, _) in zip(stacks, candidates))
+    readings = all(isinstance(entry, dict) and "source" in entry for entry in fields)
+    one_axis = len(labels) == 1 and len(units) == 1 and np.unique(values).size > 1
+    if one_axis and not (readings and nearly_one_value(values, candidates[0][2])):
         return values, candidates[0][1], candidates[0][2]
     # DAT files of one start voltage each, over the photon energy, say.
+    nearly_one = None
     for name in ("Start Voltage", "Photon Energy"):
         entries = [stack.data_array.attrs.get(name) for stack in stacks]
         if not all(isinstance(entry, dict) and isinstance(entry.get("units"), str) for entry in entries):
@@ -2359,8 +2378,11 @@ def _combined_z_axis(
             continue
         values = np.concatenate(recorded)
         if len({entry["units"] for entry in entries}) == 1 and is_scanned(values):
-            return values, name, entries[0]["units"]
-    return (
+            found = values, name, entries[0]["units"]
+            if not (readings and nearly_one_value(values, found[2])):
+                return found
+            nearly_one = nearly_one or found
+    return nearly_one or (
         np.arange(sum(item.n_images for item in stacks), dtype=np.float64),
         "layer",
         "index",

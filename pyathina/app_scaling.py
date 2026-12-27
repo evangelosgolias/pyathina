@@ -8,17 +8,17 @@ from __future__ import annotations
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QDialog
 
 from pyathina.analysis import ANALYSIS_METADATA_KEY, get_analysis_metadata, pixels_moved
-from pyathina.drawing import rescaled_drawing, rescaled_geometry
-from pyathina.experiment import DRAWING_KEY_KINDS, ExperimentItem, keep_drawing_keys
+from pyathina.drawing import coordinate_map, rescaled_drawing, rescaled_geometry
+from pyathina.experiment import DRAWING_KEY_KINDS, ExperimentItem, joined_scales, keep_drawing_keys
 from pyathina.image_frame import reversed_axes
 from pyathina.image_operations import append_operation_name
 from pyathina.lineprofile import scale_still_holds
 from pyathina.measurement_marks import mark_units
 from pyathina.models import ImageStack
 from pyathina.operation_dialogs import DatasetScalingDialog
+from pyathina.ui_features import run_dialog
 
 
 class ScalingMixin:
@@ -33,7 +33,7 @@ class ScalingMixin:
         if dataset is None:
             return
         dialog = DatasetScalingDialog(dataset, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         ranges, labels, units = dialog.scaling()
         if item.full_stack is not None:
@@ -199,20 +199,23 @@ class ScalingMixin:
             for axis in window.viewer.look.axes.values():
                 window.viewer.look.forget(axis)
 
-    def _drawing_lost_its_place(self, item_id: str, attrs: dict | None) -> None:
+    def _drawing_lost_its_place(self, item_id: str, attrs: dict | None, *, other_axes: bool = True) -> None:
         """The pixels of an image move (turned, axes swapped, rows taken
         out): text, shapes and marks would stay at their old places while
         their features move. Of the drawing in ``attrs`` (the new image's)
         and of the windows that draw apart, only the scale bars and color
         wheels stay; a backup keeps the rest. The marks of its saved
-        profiles have no place on it either."""
+        profiles have no place on it either. ``other_axes``: False where the
+        axes show what they did (values shifted along them, or a scale, of
+        which they tell themselves): what is typed for them stays."""
         if attrs is not None:
             keep_drawing_keys(attrs)
             pixels_moved(
                 self.experiment, item_id, self.experiment.get(item_id).full_stack.data_array.attrs, attrs
             )
         self._forget_drawing_undo(item_id)
-        self._forget_axis_looks(item_id)
+        if other_axes:
+            self._forget_axis_looks(item_id)
         for window in self._stack_displays_for_item(item_id):
             if window.own_drawing is not None:
                 window.use_own_drawing(
@@ -227,6 +230,9 @@ class ScalingMixin:
         """Set scaling of an image: its saved profiles keep where they were
         measured on its pixels (their marks stay with the image). ``stays``
         tells of a saved profile whether it keeps its numbers."""
+        if None in map(coordinate_map, old_axes, new_axes):
+            return  # no profile can follow
+        self.experiment.scales_followed.setdefault(str(source_id), []).append((old_axes, new_axes))
         for other in self.experiment.items():
             metadata = self._stored_analysis_metadata(other)
             source = metadata.get("source") if metadata is not None else None
@@ -240,6 +246,16 @@ class ScalingMixin:
             )
             if geometry is not None:
                 self._store_analysis_metadata(other, {**metadata, "geometry": geometry})
+
+    def _saved_geometry_back(self, item: ExperimentItem, scales: list[tuple]) -> None:
+        """An image is as it was before these ``scales`` (of
+        Experiment.scales_followed): the areas and lines of its saved
+        profiles go back through them, whatever else was done in between.
+        Its x and y values of now and then do not tell: cropped or turned
+        too, they are other pixels'."""
+        units = {axis: item.full_stack.axis_units(axis) for axis in ("x", "y")}
+        for old_axes, new_axes in reversed(joined_scales(scales)):
+            self._rescale_saved_geometry(item.item_id, new_axes, old_axes, units)
 
     @staticmethod
     def _profile_axis_label(profile: xr.DataArray) -> str:

@@ -34,7 +34,7 @@ from pyathina.formatting import (
 )
 from pyathina.image_operations import angle_period
 from pyathina.lineslice import LineSliceWindow
-from pyathina.models import format_axis_value, scanned_oppositely
+from pyathina.models import format_axis_value
 from pyathina.profile_operations import on_same_points
 from pyathina.profile_sampling import (
     sample_line_profile_from_points,
@@ -115,11 +115,14 @@ class ProfileCurvesMixin:
         graph_window.activateWindow()
         self._set_1d_operations_target(graph_window)
 
-    def _add_dropped_profiles(self, window, item_ids) -> None:
+    def _add_dropped_profiles(self, window, item_ids, *, repeats: bool = False) -> None:
+        """``repeats``: one named twice is added twice (a graph as it was
+        saved); selected and dropped, each comes once."""
         added = []
         rejected = []
         target_item_id = str(getattr(window, "item_id", "") or "")
-        for item_id in dict.fromkeys(str(value) for value in item_ids):
+        ids = [str(value) for value in item_ids]
+        for item_id in ids if repeats else dict.fromkeys(ids):
             if target_item_id and item_id == target_item_id:
                 continue
             item = self.experiment.get(item_id)
@@ -133,6 +136,7 @@ class ProfileCurvesMixin:
                 x,
                 self._profile_values(item),
                 **x_unit,
+                angle_period=self._profile_angle_period(item),
                 legend=False,
             )
             added.append(item.name)
@@ -198,6 +202,7 @@ class ProfileCurvesMixin:
                 x,
                 self._profile_values(item),
                 **x_unit,
+                angle_period=self._profile_angle_period(item),
             )
             self._refresh_1d_operations_target(window)
 
@@ -301,6 +306,7 @@ class ProfileCurvesMixin:
         """Show Compare's curve, ``set_curve`` of its x values: in ``unit``,
         they go where the graph's axis has them. ``label``: what they are."""
         name = comparison.name
+        window._comparison_item_id = str(comparison.item_id)  # whose name in the legend it is
         own_unit = window.own_x_unit()
         placed = in_units(x, unit, own_unit)
         missing = one_unit_missing(unit, own_unit)
@@ -352,10 +358,8 @@ class ProfileCurvesMixin:
         other way, since stacks are paired by energy (ImageStack.along)."""
         parameters = dict((window._analysis_metadata or {}).get("parameters") or {})
         own, there = self._profile_window_item(window), comparison.stack
-        if own is not None and own.stack is not None and scanned_oppositely(
-            there.z_coords, there.axis_units("z"), own.stack.z_coords, own.stack.axis_units("z")
-        ):
-            parameters["frame_index"] = there.n_images - 1 - int(parameters.get("frame_index", 0))
+        if own is not None and own.stack is not None and there.scanned_opposite_to(own.stack):
+            parameters["frame_index"] = int(there.layers_along(own.stack)[int(parameters.get("frame_index", 0))])
         return parameters
 
     def _signal_label(self, window, comparison: ExperimentItem, layer: int) -> str:
@@ -433,8 +437,9 @@ class ProfileCurvesMixin:
                 window.clear_comparison_profile()
                 return
             selected = np.asarray(stack.data)[:, mask]
+            period = angle_period(stack) if mode == "mean" else None
             if mode == "mean":
-                profile = area_statistic(selected, "mean", period=angle_period(stack))
+                profile = area_statistic(selected, "mean", period=period)
                 label = "Comparison mean"
             else:
                 profile = area_statistic(selected, "sum")
@@ -451,7 +456,7 @@ class ProfileCurvesMixin:
             comparison.stack.z_coords,
             attrs_unit(comparison.stack.data_array.coords["z"].attrs),
             lambda x: window.set_comparison_profile(
-                profile, x, label=f"{self._part_name(comparison, display)} {label}"
+                profile, x, label=f"{self._part_name(comparison, display)} {label}", angle_period=period
             ),
             comparison,
             str(comparison.stack.data_array.coords["z"].attrs.get("long_name", "")),
@@ -506,7 +511,8 @@ class ProfileCurvesMixin:
             sample.distance,
             comparison.stack.distance_units(start_xy, end_xy).strip(),
             lambda x: window.set_comparison_profile(
-                x, sample.profile, label=self._signal_label(window, comparison, frame_index)
+                x, sample.profile, label=self._signal_label(window, comparison, frame_index),
+                angle_period=sample.angle_period,
             ),
             comparison,
         )
@@ -574,6 +580,7 @@ class ProfileCurvesMixin:
                 f"binding energies would go below {XPS_MIN_BINDING_ENERGY_EV:g} eV",
             )
             return
+        window._comparison_item_id = str(comparison.item_id)
         window.set_comparison_profile(
             on_same_points(energy, window._x),
             sample.profile,

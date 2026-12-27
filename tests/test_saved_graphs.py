@@ -607,6 +607,30 @@ class SavedGraphWindowTests(MainWindowTestCase):
         self.settle(recreated)
         self.assert_view(recreated, ((20.0, 45.0), (10.0, 30.0)))
 
+    def test_a_graph_of_an_image_that_was_turned(self) -> None:
+        """On a square image nothing else tells that k_x is k_y now."""
+        item_id, display = self.show_image(shape=(1, 40, 40))
+        look = display.viewer.look
+        look.set("top", "title", "k_{x}")
+        look.set("top", "from", 20.0)
+        display.viewer.drawing_layer.replace_records([
+            {"kind": "text", "text": "K", "pin": "image", "points": [[25.0, 10.0]]},
+            {"kind": "scalebar", "length": 5.0, "units": "px", "pin": "figure", "points": [[0.1, 0.9]]},
+        ])
+        self.save_graph(display)
+        self.assertEqual(self.recreate("Graph").viewer.look.typed("top"), {"title": "k_{x}", "from": 20.0})
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window._overwrite_with_rotation(item_id, 90.0, False)
+        turned = self.recreate("Graph")
+        self.settle(turned)
+        self.assertEqual(turned.viewer.look.typed("top"), {})
+        self.assertLess(turned.viewer.plot.vb.viewRange()[0][0], 1.0)
+        self.assertEqual([record["kind"] for record in turned.viewer.drawing_layer.records()], ["scalebar"])
+        self.assertIn(
+            "Its image was turned or flipped since. Left out: what was typed for its axes, text and shapes, the place it showed.",
+            self.window.statusBar().currentMessage(),
+        )
+
     def test_the_chunk_of_4d_data_comes_back(self) -> None:
         item_id, display = self.show_image("hs", shape=(3, 4, 20, 24))
         self.window.set_item_chunk(item_id, 2)

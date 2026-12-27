@@ -17,6 +17,7 @@ from __future__ import annotations
 import html
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 
 from PyQt6.QtCore import (
@@ -341,6 +342,7 @@ class WorkspaceDock(QWidget):
         self.user_data_rows: Callable[[], list] = list  # of pyathina.app_user_data
         self._user_data_open = True  # its rows are seen
         self._active_item_id: str | None = None
+        self._preview_holds = 0
         self._sort_mode = "name"
         self._sort_descending = False
         self._loader_current_path: str | None = None
@@ -2033,7 +2035,20 @@ class WorkspaceDock(QWidget):
             return None
         return selected[1]
 
+    @contextmanager
+    def preview_drawn_later(self):
+        """The rows are built and selected anew: no preview of each selection on the
+        way, the caller draws it once at the end. It holds the whole processing
+        history, which took ever longer with the steps recorded."""
+        self._preview_holds += 1
+        try:
+            yield
+        finally:
+            self._preview_holds -= 1
+
     def _update_preview(self) -> None:
+        if self._preview_holds:
+            return
         self._set_browser_actions_enabled(True)
         selected = self.selected_node()
         if selected is None or self._experiment is None:

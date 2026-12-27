@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -17,7 +18,7 @@ import numpy as np
 from PyQt6.QtCore import QByteArray, QPoint, QPointF, QSize, Qt
 from PyQt6.QtGui import QImage, QPainter
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QPushButton
+from PyQt6.QtWidgets import QMessageBox, QPushButton
 
 from pyathina.figure_clipboard import render_view
 from pyathina.figure_files import bitmap, write_page
@@ -475,6 +476,85 @@ class TypedOnThePageTests(PageAxesTestCase):
 
     def test_a_legend_nobody_chose_opened_with_the_preference_off(self) -> None:
         self.opened_with_another_preference(True, hidden=True)
+
+
+class TurnedImageTests(PageAxesTestCase):
+    """An image is turned in place: on a square one the units and the ends of
+    the axes stay the same, but k_x is k_y now."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        yes = patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)
+        yes.start()
+        self.addCleanup(yes.stop)
+
+    def panel(self, figure):
+        key = figure.page.panels()[0].key
+        figure.look_again(at_once=True)
+        one = figure.contents[key]
+        return figure.page.panel(key), one, {name: (axis.start, axis.end) for name, axis in one.axes.items()}, " ".join(figure.problems())
+
+    def test_what_was_typed_on_the_page(self) -> None:
+        window = self.image("map")
+        figure = self.still(self.figure())
+        key = figure.page.panels()[0].key
+        figure.choose(key)
+        figure._set_option("scale", "axes")
+        _panel, _one, usual, _said = self.panel(figure)
+        self.dialog(figure, "top")
+        type_in(figure.axis_dialog, "title", "k_{x}")
+        type_in(figure.axis_dialog, "from", "0.5")
+        type_in(figure.axis_dialog, "to", "1.5")
+        panel, one, axes, said = self.panel(figure)
+        self.assertEqual((axes["top"], panel.words, said), ((0.5, 1.5), {"top": "k_{x}"}, ""))
+        self.save_and_open()  # the turns are kept with it
+        figure = self.window.open_figure(self.window.experiment.figures()[0].figure_id)
+        self.still(figure)
+        panel, one, axes, said = self.panel(figure)
+        self.assertEqual((axes["top"], said), ((0.5, 1.5), ""))
+        self.window._overwrite_with_rotation(panel.item_id, 90.0, False)
+        panel, one, axes, said = self.panel(figure)
+        self.assertEqual(axes, usual)
+        self.assertIn("Its axis title was typed before the image was turned or flipped.", said)
+        self.dialog(figure, "top")
+        type_in(figure.axis_dialog, "title", "k_{y}")
+        type_in(figure.axis_dialog, "from", "0.5")
+        panel, one, axes, said = self.panel(figure)
+        self.assertEqual((axes["top"][0], panel.words, said), (0.5, {"top": "k_{y}"}, ""))
+
+    def test_a_panel_whose_window_was_closed(self) -> None:
+        window = self.image("map")
+        item_id, look = window.item_id, window.viewer.look
+        look.set("top", "title", "k_{x}")
+        look.set("top", "from", 0.5)
+        layer = window.viewer.drawing_layer
+        layer.replace_records([
+            {"kind": "text", "text": "K", "pin": "image", "points": [[0.6, 1.2]]},
+            {"kind": "scalebar", "length": 0.5, "units": "µm", "pin": "figure", "points": [[0.1, 0.9]]},
+        ])
+        figure = self.still(self.figure())
+        figure.choose(figure.page.panels()[0].key)
+        figure._set_option("scale", "axes")
+        window.close()
+        settle(20)
+        panel, one, axes, said = self.panel(figure)
+        self.assertEqual((axes["top"][0], [record["kind"] for record in one._records], said), (0.5, ["text", "scalebar"], ""))
+        self.window.display_experiment_item(item_id)
+        self.window._overwrite_with_rotation(item_id, 90.0, False)
+        panel, one, axes, said = self.panel(figure)
+        self.assertLess(axes["top"][0], 0.1)
+        self.assertNotIn("title", one.axes["top"].own)
+        self.assertEqual([record["kind"] for record in one._records], ["scalebar"])
+        self.assertIn("The image was turned or flipped since; left out: what was typed for its axes, text and shapes, the place it showed.", said)
+        self.dialog(figure, "top")
+        type_in(figure.axis_dialog, "from", "0.5")  # as it was in the window once
+        self.assertEqual(self.panel(figure)[2]["top"][0], 0.5)
+        # As before the turn, all of it is right again.
+        backup = next(item for item in self.window.experiment.items() if item.kind == "backup")
+        self.window.restore_experiment_backup(backup.item_id)
+        panel, one, axes, said = self.panel(figure)
+        self.assertEqual([record["kind"] for record in one._records], ["text", "scalebar"])
+        self.assertEqual((one.axes["top"].own["title"], said), ("k_{x}", ""))
 
 
 class NewValuesTests(PageAxesTestCase):

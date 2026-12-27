@@ -7,12 +7,13 @@ methods from :class:`DataBrowserMixin`.
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from pyathina.analysis import ANALYSIS_ANNOTATION_KEY, get_analysis_metadata
 from pyathina.data_editor import DataEditorWindow
 from pyathina.experiment import ExperimentItem, arrays_in_memory, arrays_nbytes
 from pyathina.experiment_dialogs import CleanupExperimentDialog
+from pyathina.ui_features import run_dialog
 
 
 class DataBrowserMixin:
@@ -651,7 +652,7 @@ class DataBrowserMixin:
         listed = [self.experiment.get(entry["item_id"]) for entry in candidates]
         total_mb = arrays_nbytes(map(arrays_in_memory, listed)) / 1e6
         dialog = CleanupExperimentDialog(candidates, threshold, self, total_mb=total_mb)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         self._delete_cleanup_selection(dialog.checked_ids(), dialog.force_delete_displayed())
 
@@ -807,7 +808,7 @@ class DataBrowserMixin:
         remove = box.addButton("Remove", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
+        run_dialog(box)
         return box.clickedButton() is remove
 
     def close_and_remove_dataset(self, item_id: str) -> None:

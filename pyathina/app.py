@@ -540,6 +540,9 @@ class MainWindow(
         # By backup id: what Restore from backup gives back that the backup's
         # data do not hold (see app_backups.py).
         self._backup_window_state: dict[str, dict] = {}
+        # By image: what the console took off windows that draw apart (see
+        # app_consoles.py), for its Undo.
+        self._own_drawings_before: dict[str, list[tuple]] = {}
         # A moment after images closed or datasets were removed, once for
         # many (see _free_memory).
         self._free_memory_timer = QTimer(self)
@@ -2162,14 +2165,15 @@ class MainWindow(
             if select_id is not None or self._browser_held is None:
                 self._browser_held = [select_id]
             return
-        self.workspace.refresh_experiment(
-            self.experiment,
-            self.active_window_id,
-        )
-        if select_id is not None:
-            if not self.workspace.reveal_node("dataset", select_id):
-                self.workspace.reveal_node("folder", select_id)
-        self._select_image_in_front()
+        with self.workspace.preview_drawn_later():
+            self.workspace.refresh_experiment(
+                self.experiment,
+                self.active_window_id,
+            )
+            if select_id is not None:
+                if not self.workspace.reveal_node("dataset", select_id):
+                    self.workspace.reveal_node("folder", select_id)
+            self._select_image_in_front()
         self._refresh_browser_preview()
         self._sync_folder_note_windows()
         self._sync_metadata_windows()

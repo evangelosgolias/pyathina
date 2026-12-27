@@ -6,6 +6,7 @@ from PyQt6.QtCore import QPoint
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QApplication, QMenu
 
+from pyathina.analysis import recorded_angle_period
 from pyathina.energy_calibration import unlike_energies
 from pyathina.figure_clipboard import make_copy_figure_button
 from pyathina.formatting import attrs_unit, axis_unit, in_units, no_unit
@@ -70,6 +71,12 @@ class ProfileGraphMixin(OwnTitle):
                     self._update_comparison_view()
 
             view.sigXRangeChanged.connect(turn)
+
+    def _main_curve_of(self, analysis_metadata, name: str) -> None:
+        """The main curve is about to show this dataset."""
+        source = (analysis_metadata or {}).get("source")
+        source = source if isinstance(source, dict) else {}
+        self.graph_look.curves_of({"main": str(source.get("item_id") or name)})
 
     def _curve_double_clicked(self, scene_pos) -> bool:
         """Profile Style for the curve there, if there is one."""
@@ -485,6 +492,7 @@ class ProfileGraphMixin(OwnTitle):
             "y": y_values,
             "curve": curve,
             "unlike": unlike,
+            "angle_period": getattr(self, "_comparison_angle_period", None),
         }
 
     def _comparison_log_mode_changed(self) -> None:
@@ -513,6 +521,17 @@ class ProfileGraphMixin(OwnTitle):
             unlike = entry.get("unlike")
             extra_profiles.append((entry["name"], x, entry["y"], *([unlike] if unlike else [])))
         return x_values, y_values, extra_profiles
+
+    def _own_angle_period(self) -> float | None:
+        """The period of this graph's own curve where it holds angles."""
+        return recorded_angle_period(getattr(self, "_analysis_metadata", None))
+
+    def _operation_angle_periods(self) -> list[float | None]:
+        """For w1, w2 … of _operation_profile_data: the period of a curve of
+        angles, None for one of other values."""
+        comparison = self._profile_graph_comparison_entry()
+        entries = ([] if comparison is None else [comparison]) + self._dropped_profiles
+        return [self._own_angle_period(), *(entry.get("angle_period") for entry in entries)]
 
     def own_x_unit(self) -> str:
         """The unit of the numbers of this graph's own curve."""
@@ -569,10 +588,12 @@ class ProfileGraphMixin(OwnTitle):
     def add_dropped_profile(
         self, item_id: str, name: str, x, y, *,
         unit: str | None = None, calibrated: bool = False, label: str = "", legend: bool = True,
+        angle_period: float | None = None,
     ) -> None:
         """Another curve on this graph. Its x values are in ``unit`` (None:
         in the graph's own) and are drawn, and used in w1/w2, as the graph's
-        axis counts them. ``label``: the name of its x axis. ``legend``
+        axis counts them. ``label``: the name of its x axis. ``angle_period``:
+        that of a curve of angles. ``legend``
         False: others follow, and the caller calls
         :meth:`refresh_added_curves` after the last one (400 curves took two
         minutes with a new legend after each)."""
@@ -609,6 +630,7 @@ class ProfileGraphMixin(OwnTitle):
                 "original_name": original_name,
                 **place,
                 "y": y_values,
+                "angle_period": angle_period,
                 "curve": curve,
                 "color": color,
                 "own_color": color,
@@ -630,6 +652,7 @@ class ProfileGraphMixin(OwnTitle):
     def update_dropped_profile(
         self, item_id: str, name: str, x, y, *,
         unit: str | None = None, calibrated: bool = False, label: str = "",
+        angle_period: float | None = None,
     ) -> None:
         """The added curves of one dataset take its values, unit (and name)
         as they are now."""
@@ -640,7 +663,9 @@ class ProfileGraphMixin(OwnTitle):
                 continue
             if str(entry.get("original_name", entry["name"])) != str(name):
                 entry["name"] = entry["original_name"] = str(name)
-            entry.update(given_x=x_values, y=y_values, unit=unit, calibrated=calibrated, label=label)
+            entry.update(
+                given_x=x_values, y=y_values, unit=unit, calibrated=calibrated, label=label, angle_period=angle_period
+            )
             self._place_added_curve(entry)
             entry["curve"].setData(entry["x"], y_values)
         self._refresh_profile_legend()
@@ -710,7 +735,9 @@ class ProfileGraphMixin(OwnTitle):
         rows = [(self.curve, "main", f"w1 · {self._profile_graph_main_legend_label()}")]
         comparison = self._profile_graph_comparison_entry()
         if comparison is not None and comparison.get("curve") is not None:
-            rows.append((comparison["curve"], f"comparison:{comparison['name']}", f"w2 · {comparison['name']}"))
+            key = f"comparison:{comparison['name']}"  # (which two datasets can have, in two folders)
+            self.graph_look.names_follow({key: getattr(self, "_comparison_item_id", "")})
+            rows.append((comparison["curve"], key, f"w2 · {comparison['name']}"))
         first = len(rows) + 1
         for number, (key, entry) in enumerate(zip(self._added_curve_keys(), self._dropped_profiles), start=first):
             if entry.get("visible", True):

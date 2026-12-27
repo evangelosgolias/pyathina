@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
-from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -21,8 +20,8 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMenu, QMessageBox
 
 from pyathina import saved_graphs as graphs
+from pyathina.analysis import AXES_EXCHANGED, moves_of
 from pyathina.arrow_map import ArrowMapSettings
-from pyathina.console_lines import command_of, points_stay
 from pyathina.direction_maps import is_direction_map, wheels_along
 from pyathina.drawing import (
     PROFILE_KIND,
@@ -32,10 +31,12 @@ from pyathina.drawing import (
     saved_records,
     with_drawing,
 )
+from pyathina.experiment import DRAWING_KEY_KINDS
 from pyathina.graph_look import look_state
-from pyathina.image_operations import fitted_directions, layer_images, layers_known
+from pyathina.image_operations import fitted_directions
+from pyathina.layer_places import axis_values, layers_record, place_now, saved_axis, saved_numbering
 from pyathina.measurement_marks import mark_units
-from pyathina.repeat_processing import history
+from pyathina.models import _coord_edges
 from pyathina.ui_features import add_menu_entry
 from pyathina.window_titles import restore_title, title_state
 
@@ -55,112 +56,10 @@ def _whole_number(value, default: int) -> int:
         return default
 
 
-def _saved_axis(values) -> list | dict | None:
-    """An axis for the record of a graph: the first and last value and the
-    size, or every value of an axis of uneven steps (energies with finer
-    steps at an edge); None when it has a value that is no number."""
-    values = np.asarray(values, dtype=np.float64)
-    if not values.size or not np.isfinite(values).all():
-        return None
-    even = np.linspace(values[0], values[-1], values.size)
-    step = abs(even[1] - even[0]) if values.size > 1 else 0.0
-    if np.all(np.abs(values - even) <= 1e-3 * step):
-        return [float(values[0]), float(values[-1]), int(values.size)]
-    return {"values": values.tolist()}
-
-
-def _axis_values(saved) -> np.ndarray:
-    """The values :func:`_saved_axis` kept."""
-    if isinstance(saved, dict):
-        return np.asarray(saved["values"], dtype=np.float64)
-    first, last, size = saved
-    return np.linspace(float(first), float(last), int(size))
-
-
 def _saved_axes(stack: ImageStack) -> dict:
     """An image's x and y axes for the record of a graph."""
-    axes = {axis: _saved_axis(stack.data_array.coords[axis].values) for axis in ("x", "y")}
+    axes = {axis: saved_axis(stack.data_array.coords[axis].values) for axis in ("x", "y")}
     return {axis: saved for axis, saved in axes.items() if saved is not None}
-
-
-def _saved_numbering(stack: ImageStack, axis: str) -> dict:
-    """The z values of a stack's layers (or the t values of its chunks) and
-    their unit: by these a graph finds its layer when some were taken out."""
-    return {"axis": _saved_axis(stack.data_array.coords[axis].values), "unit": stack.axis_units(axis)}
-
-
-def _place_by_name(names, stack: ImageStack, number: int) -> int | None:
-    """Where the layer that was ``number`` when the layers' images had these
-    ``names`` is now (-1: gone): athina's commands take the names along with
-    the layers, and name those of a stack without at the first change of them.
-    None when the names do not tell (after a console line that can have moved
-    the layers, say)."""
-    if not isinstance(names, list) or not 0 <= number < len(names) or not layers_known(stack.data_array.attrs):
-        return None
-    now, wanted = [name for name, _path in layer_images(stack, source_name="")], names[number]
-    if names.count(wanted) == 1 == now.count(wanted):
-        return now.index(wanted)
-    if len(now) == len(names) and now[0] in ("", "[0]"):
-        # Still without: no command took a layer out, added or turned them
-        # over; a console line (Reverse/DIM=2) can have, and names none.
-        lines = [command_of(step) for step in history(stack) if step.get("operation") == "console"]
-        return number if all(points_stay(line, rescaled=True) for line in lines) else None
-    return -1 if wanted not in now and set(names) & set(now) else None
-
-
-def _place_in_run(then: np.ndarray, now: np.ndarray, number: int, slack: float) -> int | None:
-    """Where layer (or chunk) ``number`` is now when some of those that shared
-    its value are gone (a field loop whose first images were removed): by the
-    run it stood in, which the others kept, or kept backwards. None when it is
-    one of those that are gone."""
-    kinds = [int(np.argmax(np.abs(then - value) <= slack)) for value in then]
-    left = [kinds[at[0]] if (at := np.flatnonzero(np.abs(then - value) <= slack)).size else -1 for value in now]
-    runs = [SequenceMatcher(None, kinds, order, autojunk=False).get_matching_blocks() for order in (left, left[::-1])]
-    backwards = sum(run.size for run in runs[1]) > sum(run.size for run in runs[0])
-    for run in runs[backwards]:
-        if run.a <= number < run.a + run.size:
-            place = run.b + number - run.a
-            return now.size - 1 - place if backwards else place
-    return None
-
-
-def _place_now(saved, stack: ImageStack, axis: str, number: int) -> tuple[int, bool]:
-    """Where the layer (or chunk) that was ``number`` when a graph was saved
-    is now, and whether it is there still (else: the nearest one): by the name
-    of its image, or else by its z (t) value when layers were removed,
-    inserted, reversed or averaged since.
-    Its number as it was when they only have other values (calibrated), or
-    when it cannot be told: another quantity, or a graph of athina 1.51 or
-    earlier."""
-    try:
-        then, unit = _axis_values(saved["axis"]), str(saved["unit"])
-    except (KeyError, TypeError, ValueError):
-        return number, True
-    named = _place_by_name(saved.get("names"), stack, number)
-    if named is not None and named >= 0:
-        return named, True
-    now = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
-    if unit != stack.axis_units(axis) or not 0 <= number < then.size or not np.isfinite(now).all():
-        return number, True
-    slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
-    if named is None and then.size == now.size and (
-        # (As they were: a field loop there and back reads the same backwards.)
-        np.all(np.abs(now - then) <= slack) or not np.all(np.abs(np.sort(now) - np.sort(then)) <= slack)
-    ):
-        return number, True
-    value = then[number]
-    same = np.flatnonzero(np.abs(now - value) <= slack)
-    if named is not None or not same.size:
-        return int(np.argmin(np.abs(now - value))), False
-    alike = np.flatnonzero(np.abs(then - value) <= slack)
-    if alike.size != same.size:
-        place = _place_in_run(then, now, number, slack)
-        return (int(same[0]), same.size > alike.size) if place is None else (place, True)
-    # Energies measured twice: the first, second… of that value.
-    order = int(np.count_nonzero(alike < number))
-    if then.size == now.size and np.all(np.abs(now[::-1] - then) <= slack):
-        order = alike.size - 1 - order  # reversed
-    return int(same[order]), True
 
 
 def _axes_changed_since(record: dict, stack: ImageStack):
@@ -176,7 +75,7 @@ def _axes_changed_since(record: dict, stack: ImageStack):
     for axis in ("x", "y"):
         now = np.asarray(stack.data_array.coords[axis].values, dtype=np.float64)
         try:
-            then = _axis_values(saved[axis]) if axis in saved else now
+            then = axis_values(saved[axis]) if axis in saved else now
         except (KeyError, TypeError, ValueError):
             return None
         if then.shape != now.shape or not (np.isfinite(then).all() and np.isfinite(now).all()):
@@ -191,6 +90,44 @@ def _axes_changed_since(record: dict, stack: ImageStack):
     if all(then is now for then, now in zip(old, new)):
         return None
     return tuple(old), tuple(new)
+
+
+def _whole_of(axes) -> QRectF | None:
+    """The place of a whole image whose axes a look kept."""
+    try:
+        return _rect_of([[edges[0], edges[-1]] for edges in (_coord_edges(axis_values(axes[axis])) for axis in "xy")])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def _shows_all(shown: QRectF, whole: QRectF) -> bool:
+    x, y = 1e-3 * whole.width(), 1e-3 * whole.height()
+    return shown.adjusted(-x, -y, x, y).contains(whole)
+
+
+def _without_lost_places(record: dict, drawing: list[dict], stack: ImageStack) -> tuple[dict, list[dict], str]:
+    """The record and the drawing of a saved graph (a panel of a figure)
+    without what lost its place when the image was turned, flipped or had its
+    axes exchanged since, as open windows lose it: k_x stood on the axis of
+    k_y. And what is left out, in words. (A graph of 1.71.0 or earlier does
+    not tell.)"""
+    before, now = record.get("moves"), moves_of(stack.data_array.attrs)
+    if not isinstance(before, list) or before == now:
+        return record, drawing, ""
+    lost, whole = [], _whole_of(record.get("axes"))
+    look, shown = record.get("graph_look"), _rect_of(record.get("view_range"))
+    record = {**record, "moves": now, "axes": _saved_axes(stack)}
+    if isinstance(look, dict) and look.get("typed"):
+        lost.append("what was typed for its axes")
+        record["graph_look"] = {key: value for key, value in look.items() if key != "typed"}
+    turns = [[step for step in steps if step[:1] != [AXES_EXCHANGED]] for steps in (before, now)]
+    kept = [one for one in drawing if one.get("kind") in DRAWING_KEY_KINDS] if turns[0] != turns[1] else drawing
+    if len(kept) < len(drawing):
+        lost.append("text and shapes")
+    if shown is not None and not (whole is not None and _shows_all(shown, whole)):
+        lost.append("the place it showed")
+    record["view_range"] = None
+    return record, kept, ", ".join(lost)
 
 
 def _rect_of(view_range) -> QRectF | None:
@@ -406,18 +343,16 @@ class SavedGraphsMixin:
             # What the view and the drawing are in, should the dataset be
             # calibrated later.
             "axes": _saved_axes(item.stack),
+            "moves": moves_of(item.stack.data_array.attrs),
             # Its layer, should others be removed or inserted.
-            "layers": {
-                **_saved_numbering(item.stack, "z"),
-                "names": [image for image, _path in layer_images(item.stack, source_name=item.name)],
-            },
+            "layers": layers_record(item.stack, item.name),
             # The window's drawing: the image's, or the window's own when it
             # draws apart (the saved profiles keep their marks).
             "drawing": window.drawing_records(),
         }
         if item.is_4d:
             record["chunk"] = int(item.current_chunk)
-            record["chunks"] = _saved_numbering(item.full_stack, "t")
+            record["chunks"] = saved_numbering(item.full_stack, "t")
         try:
             # A name in use: the dialog asked before replacing that graph.
             graphs.add_graph(self.experiment.metadata, record, replace=True)
@@ -455,6 +390,9 @@ class SavedGraphsMixin:
             if existing.get("kind") != PROFILE_KIND
         ]
         record, drawing, gone = self._graph_on_layers_now(record, drawing, item)
+        record, drawing, left_out = _without_lost_places(record, drawing, item.stack)
+        if left_out:
+            gone += f" Its image was turned or flipped since. Left out: {left_out}."
         change = _axes_changed_since(record, item.stack)
         if change is not None:
             record, drawing = self._graph_on_new_axes(record, drawing, item.stack, *change)
@@ -502,12 +440,12 @@ class SavedGraphsMixin:
         708 eV showed 710.5 eV after five layers before it were removed."""
         gone, stack = "", item.stack
         layers, chunks = record.get("layers"), record.get("chunks")
-        number, there = _place_now(layers, stack, "z", _whole_number(record.get("layer"), -1))
+        number, there = place_now(layers, stack, "z", _whole_number(record.get("layer"), -1))
         if not there:
             gone += f" Its layer is no longer in {item.name}: the nearest one is shown."
         record = {**record, "layer": max(number, 0)}
         if item.is_4d and "chunk" in record:
-            number, there = _place_now(chunks, item.full_stack, "t", _whole_number(record["chunk"], -1))
+            number, there = place_now(chunks, item.full_stack, "t", _whole_number(record["chunk"], -1))
             if not there:
                 gone += f" Its chunk is no longer in {item.name}: the nearest one is shown."
             if number >= 0:
@@ -516,7 +454,7 @@ class SavedGraphsMixin:
         for existing in drawing:
             layer = _whole_number(existing.get("layer"), -1)
             if layer >= 0:
-                layer, there = _place_now(layers, stack, "z", layer)
+                layer, there = place_now(layers, stack, "z", layer)
                 if not there:
                     continue  # the mark went with its layer
                 existing = {**existing, "layer": layer}

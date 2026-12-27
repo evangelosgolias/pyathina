@@ -124,6 +124,7 @@ class WindowLayoutMixin:
         self.experiment.metadata[CURRENT_WORKSPACE_LAYOUT_METADATA_KEY] = (
             self._current_workspace_layout_state()
         )
+        self._store_backup_state()
 
     def _restore_stack_display_layouts(self, layout: dict) -> None:
         window_states = layout.get("windows", {})

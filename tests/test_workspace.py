@@ -276,6 +276,21 @@ class WorkspaceTests(MainWindowTestCase):
         self.assertIn("2. flip", history)
         self.assertNotIn("itself", history)
 
+    def test_a_step_draws_the_preview_once(self) -> None:
+        # Three times, each with the whole history: a step took ever longer.
+        workspace = self.window.workspace
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 3, 4)), name="Fe"))
+        other_id = self.window.add_stack_to_experiment(ImageStack(np.zeros((2, 3, 4)), name="Co"))
+        for select_id, name in ((item_id, "Fe"), (item_id, "Fe"), (other_id, "Co"), (None, "Co")):
+            with patch.object(workspace, "update_preview", wraps=workspace.update_preview) as drawn:
+                self.window._refresh_browser(select_id=select_id)
+            self.assertEqual([call.args[0].name for call in drawn.call_args_list], [name])
+            self.assertIn(f"Dataset: {name}", workspace.history_text.toPlainText())
+            self.assertTrue(workspace.btn_display.isEnabled())
+        with patch.object(workspace, "update_preview", wraps=workspace.update_preview) as drawn:
+            workspace.reveal_node("dataset", item_id)
+        self.assertEqual(drawn.call_count, 1)  # a click draws as before
+
     def test_metadata_windows_are_non_modal_and_multiple(self) -> None:
         first_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((1, 3, 4)), name="first-meta")

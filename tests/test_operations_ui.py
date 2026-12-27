@@ -2329,6 +2329,56 @@ class OperationsUITests(MainWindowTestCase):
                 viewer._emit_line_profile_finished()
                 np.testing.assert_array_equal(self.window.experiment.get(item_id).stack.data, original)
 
+    def test_a_drawn_background_is_off_when_its_rectangle_lies_elsewhere(self) -> None:
+        # The rectangle was kept in pixels: after a turn the fit was made on
+        # whatever had come to lie there, and the history named it as chosen.
+        original = np.broadcast_to(np.linspace(1.0, 4.0, 13) ** 2, (2, 8, 13)).copy()
+        for change in ("nothing", "values", "turn", "scale"):
+            with self.subTest(change):
+                item_id = self.window.add_stack_to_experiment(ImageStack(original.copy(), name="waits"))
+                display = self.window.display_experiment_item(item_id)
+                self.window._set_active_window(item_id)
+                display.show_roi(True)
+                display.viewer.set_roi(1.0, 1.0, 5.0, 5.0)
+                with (
+                    patch("pyathina.app_image_operations.BackgroundRemovalDialog") as dialog_type,
+                    patch("PyQt6.QtWidgets.QMessageBox.information"),
+                ):
+                    dialog = dialog_type.return_value
+                    dialog.exec.return_value = QDialog.DialogCode.Accepted
+                    dialog.background_method.return_value = "drawn_profile"
+                    dialog.polynomial_order.return_value = 2
+                    dialog.apply_all_layers.return_value = True
+                    dialog.use_roi.return_value = True
+                    self.window.processing.btn_remove_background.click()
+                item = self.window.experiment.get(item_id)
+                if change == "turn":
+                    with patch("PyQt6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+                        self.window._overwrite_with_rotation(item_id, 180.0, False)
+                elif change != "nothing":
+                    stack = item.stack if change == "values" else item.stack.with_linear_axis_ranges(
+                        x_range=(0.0, 0.5), y_range=(0.0, 0.5), axis_units={"x": "um", "y": "um"},
+                    )
+                    stack = ImageStack.from_xarray(stack.data_array * (2.0 if change == "values" else 1.0), name="waits")
+                    stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+                        {"operation": "normalise_by_image" if change == "values" else "set_dataset_scaling"}
+                    ]
+                    self.window._replace_active_processed_stack(item, display, stack)
+                item = self.window.experiment.get(item_id)
+                before = item.stack.data.copy()
+                viewer = self.window.stack_display_windows[item_id].viewer
+                x, y = item.stack.x_coords, item.stack.y_coords
+                viewer._set_line_roi_points(QPointF(x[0], y[3]), QPointF(x[-1], y[3]))
+                viewer.set_line_profile_defined(True)
+                viewer._emit_line_profile_finished()
+                self.assertIsNone(self.window._pending_background_removal)
+                after = self.window.experiment.get(item_id).stack.data
+                if change in ("nothing", "values"):
+                    self.assertLess(np.abs(after).max(), 1e-6)
+                else:
+                    np.testing.assert_array_equal(after, before)
+                    self.assertIn("No background removed", self.window.statusBar().currentMessage())
+
     def test_the_background_takes_the_line_of_the_window_it_was_drawn_in(self) -> None:
         # Of two windows of the image, the one not marked active: the line
         # was looked for in the other, which ended in an uncaught error.

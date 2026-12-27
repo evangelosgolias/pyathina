@@ -18,6 +18,7 @@ from PyQt6.QtGui import QImage, QPainter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
+from pyathina import graph_dialogs
 from pyathina import stitch_spectra as st
 from pyathina.baseline import BaselineSubtractionWindow
 from pyathina.figure_clipboard import render_view
@@ -378,6 +379,25 @@ class PeakFitTests(WindowCase):
 
 
 class OtherWindowTests(WindowCase):
+    def test_the_names_of_other_spectra_in_the_sum_rules(self) -> None:
+        window = self.open("sum rules")
+        x, w1, w2 = (np.array(one) for one in (window._x, window._w1, window._w2))
+        entries = [(name, name) for name in ("Fe_plus", "Fe_minus", "Co_plus", "Co_minus")]
+        look = window.looks[0]
+
+        def measure(first: str, second: str) -> list[str]:
+            window.set_sources(entries, first, second, [])
+            window.set_spectra(x, w1, w2, names=(first, second))
+            return [label.text for _sample, label in look.legend.items]
+
+        usual = measure("Fe_plus", "Fe_minus")
+        look.names = {key: f"iron {number}" for number, (_curve, key, _name) in enumerate(look.rows)}
+        look.show_legend(look.rows)
+        self.assertEqual(measure("Fe_plus", "Fe_minus"), ["iron 0", "iron 1", "iron 2", "iron 3"])
+        self.assertEqual(measure("Fe_plus", "Co_minus"), ["iron 0", *usual[1:]])
+        self.assertEqual(measure("Co_plus", "Co_minus"), usual)
+        self.assertEqual(measure("Fe_plus", "Fe_minus"), ["iron 0", "iron 1", "iron 2", "iron 3"])
+
     def test_the_points_and_the_zoom_of_the_sum_rules(self) -> None:
         window = self.open("sum rules")
         above, below = window.looks
@@ -539,6 +559,9 @@ class OtherWindowTests(WindowCase):
         names = [label.text for _sample, label in look.legend.items]
         self.assertEqual(names[0], "ROI (12 px)")
         self.assertIn("Fe2O3 &lt;a&gt;", names[2])
+        # Export… writes the names of the curves in the header of its file.
+        curves = [name for name, _x, _y in graph_dialogs._curves_of(look.plot)]
+        self.assertTrue(curves[2].startswith("Fe2O3 <a> "), curves)
         for row in (1, 3):
             double_click(look, look.legend.items[row][1].sceneBoundingRect().center())
             type_over(look, f"name {row}")

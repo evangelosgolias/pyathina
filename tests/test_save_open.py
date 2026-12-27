@@ -21,6 +21,7 @@ use_isolated_settings()
 import cv2
 import h5py
 import numpy as np
+import xarray as xr
 from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 
@@ -380,6 +381,62 @@ class SaveFeedbackTests(MainWindowTestCase):
         self.assertEqual(self.window._experiment_fingerprint(), before)
         self.window.experiment.get(item_id).stack.data[39, 511, 511] = 1.0
         self.assertNotEqual(self.window._experiment_fingerprint(), before)
+
+    def test_the_metadata_is_read_through_once_or_twice(self) -> None:
+        # Five times at Save and six at Open: with 300 datasets, most of the time.
+        window = self.window
+        item_id = window.add_stack_to_experiment(ImageStack(np.zeros((2, 4, 5)), name="Fe"))
+        read = []
+
+        def counted(value):
+            if isinstance(value, tuple) and value and value[0] == item_id:
+                read.append(value)
+            return project_io._json_value(value)
+
+        with patch("pyathina.app_unsaved_changes._json_value", counted):
+            self.assertTrue(window.save_experiment_file(self.path()))
+            self.assertEqual(len(read), 2)  # before writing, and whether it is still so
+            self.assertFalse(window.isWindowModified())
+            self.assertFalse(window.autosave.autosave_if_changed())  # nothing new to copy
+            read.clear()
+            self.assertTrue(window.open_experiment_file(self.path()))
+            self.assertEqual(len(read), 2)  # of the one that goes, and of the one opened
+            window._windows_settle_timer.stop()
+            window._windows_settle_begun, window._windows_settle_times = time.monotonic(), 1
+            read.clear()
+            window._windows_have_settled()
+            self.assertEqual(len(read), 1)
+            self.assertFalse(window.autosave.autosave_if_changed())
+        self.assertFalse(window._experiment_has_unsaved_changes())
+
+    def test_every_part_of_a_dataset_counts(self) -> None:
+        window = self.window
+        stack = ImageStack(np.zeros((2, 4, 5)), name="Fe")
+        item = window.experiment.get(window.add_stack_to_experiment(stack))
+        window.experiment.add_profile(xr.DataArray(np.zeros(3), dims="x", coords={"x": [0.0, 1.0, 2.0]}), name="Co", kind="line_profile")
+        profile = window.experiment.items()[-1].profile
+        array = item.stack.data_array
+
+        def put(target, value):
+            target[...] = value
+
+        for name, change, in_light in (
+            ("metadata", lambda: item.metadata.update(note="a"), True),
+            ("attribute", lambda: array.attrs.update(comment="b"), True),
+            ("attribute of an axis", lambda: array.coords["x"].attrs.update(note="a"), True),
+            ("profile's attribute", lambda: profile.attrs.update(note="a"), True),
+            ("values", lambda: put(array.values, 1.0), False),
+            ("profile's values", lambda: put(profile.values, 1.0), False),
+            ("backup", lambda: setattr(item, "original_stack", ImageStack(np.zeros((2, 4, 5)), name="before")), True),
+            ("backup's values", lambda: put(item.original_stack.data, 1.0), False),
+            ("axis", lambda: item.stack.data_array.__setitem__("x", ("x", np.arange(5) + 7.0)), None),
+        ):
+            with self.subTest(name):
+                light, whole = window._experiment_light_fingerprint(), window._experiment_fingerprint()
+                change()
+                self.assertNotEqual(window._experiment_fingerprint(), whole)
+                if in_light is not None:
+                    self.assertEqual(window._experiment_light_fingerprint() != light, in_light)
 
 
 class AlignmentThreadSettingTests(unittest.TestCase):

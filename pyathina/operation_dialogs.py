@@ -32,6 +32,8 @@ from PyQt6.QtWidgets import (
 
 from pyathina.experiment import ExperimentItem
 from pyathina.image_operations import (
+    ANGLE_UNITS,
+    RADIAN_UNITS,
     angle_period,
     interpolation_for,
     is_angle_map,
@@ -345,7 +347,7 @@ class BinningDialog(QDialog):
         # wrapping text, and a narrowed dialog squeezed its spin boxes.
         intro = QLabel(
             "Choose integer block-averaging factors.\n"
-            "Incomplete trailing blocks are trimmed."
+            "Pixels and layers that fill no whole block are left out."
         )
         layout.addWidget(intro)
 
@@ -1026,11 +1028,10 @@ class CombineChunksDialog(QDialog):
         self.edit_label = QLineEdit("t")
         self.edit_label.setPlaceholderText("t, time, temperature…")
         self.edit_units = QLineEdit("index")
-        self.spin_start = QDoubleSpinBox()
-        self.spin_step = QDoubleSpinBox()
+        # A step of 200 ns in s is 2e-7: kept and shown as typed.
+        self.spin_start = ExactDoubleSpinBox(6)
+        self.spin_step = ExactDoubleSpinBox(6)
         for spin, value in ((self.spin_start, 0.0), (self.spin_step, 1.0)):
-            spin.setRange(-1e12, 1e12)
-            spin.setDecimals(6)
             spin.setValue(value)
         form.addRow("Name", self.edit_name)
         form.addRow("Chunk axis label", self.edit_label)
@@ -1156,14 +1157,13 @@ class XMLDFitDialog(QDialog):
         self.spin_angle_step.setDecimals(8)
         self.spin_angle_step.setValue(10.0)
         self._layer_count = int(stack.n_images)
-        # The angles of the stack's z axis, when it is in degrees.
+        # The angles of the stack's z axis, when it is one of angles.
         stack_angles = None
-        if (
-            stack.n_images > 1
-            and stack.axis_units("z").strip().casefold()
-            in {"deg", "degree", "degrees", "°"}
-        ):
+        z_units = stack.axis_units("z").strip().casefold()
+        if stack.n_images > 1 and z_units in ANGLE_UNITS:
             z_values = np.asarray(stack.z_coords, dtype=np.float64)
+            if z_units in RADIAN_UNITS:
+                z_values = np.degrees(z_values)
             if np.all(np.isfinite(z_values)):
                 stack_angles = z_values
                 self.spin_first_angle.setValue(float(z_values[0]))
@@ -1502,7 +1502,7 @@ class XMLDFitDialog(QDialog):
 
     def done(self, result: int) -> None:
         super().done(result)
-        self._stack = None  # not kept in memory: a closed dialog stays with its window
+        self._stack = None  # not kept in memory while its caller goes on
 
     def settings(self) -> dict:
         return {
