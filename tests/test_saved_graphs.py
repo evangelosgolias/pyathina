@@ -640,6 +640,90 @@ class SavedGraphWindowTests(MainWindowTestCase):
         self.assertEqual(self.window.experiment.get(item_id).current_chunk, 2)
         self.assertIs(recreated.stack, self.window.experiment.get(item_id).stack)
 
+    def show_chunks(self, chunks: int, layers: int, units=("s", "eV")):
+        """4D data whose every image holds 10 x chunk + layer; chunk 1, layer 0 shown."""
+        values = np.zeros((chunks, layers, 6, 7), np.float32)
+        values += np.add.outer(10.0 * np.arange(chunks), np.arange(layers))[..., None, None]
+        values[..., 0, 0] += 0.5
+        stack = ImageStack(values, name="hs").with_linear_axis_ranges(
+            t_range=(0.0, chunks - 1.0), z_range=(700.0, 699.0 + layers) if units[1] else (0.0, layers - 1.0),
+            axis_units={"t": units[0], "z": units[1]},
+        )
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.window.set_item_chunk(item_id, 1)
+        display.set_frame(0)
+        return item_id, display
+
+    def remove_chunks(self, item_id: str, which: str) -> None:
+        self.window._set_active_window(item_id)
+        with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=(which, True)):
+            self.window.remove_active_chunks()
+
+    def test_a_graph_whose_chunk_is_gone_when_one_is_left(self) -> None:
+        # "Recreated", and nothing else, over the image of another chunk.
+        for removed, there in (("1", False), ("0", True)):
+            with self.subTest(removed=removed):
+                item_id, display = self.show_chunks(2, 4)
+                self.save_graph(display, name=f"G{removed}")
+                self.remove_chunks(item_id, removed)
+                self.assertFalse(self.window.experiment.get(item_id).is_4d)
+                recreated = self.window.recreate_saved_graph(f"G{removed}")
+                said = self.window.statusBar().currentMessage()
+                self.assertEqual("Its chunk is no longer in hs" in said, not there, said)
+                self.assertEqual(recreated.stack.data[recreated.current_index, 3, 3], 10.0 if there else 0.0)
+
+    def test_a_graph_of_chunks_and_layers_that_changed_places(self) -> None:
+        # The old numbers were taken: layer 0 of chunk 1 became layer 1 of
+        # chunk 0 there, another image, and nothing was said.
+        for number, (units, then) in enumerate((
+            (("s", "eV"), ""), (("index", "index"), ""), (("s", "eV"), "0"), (("s", "eV"), "1"), (("s", "eV"), "1,2"),
+        )):
+            with self.subTest(units=units, then=then):
+                item_id, display = self.show_chunks(3, 3, units)
+                display.viewer.drawing_layer.replace_records(
+                    [{"kind": "text", "text": "B", "layer": 0, "points": [[2.0, 2.0]]}]
+                )
+                record, _ask = self.save_graph(display, name=f"S{number}")
+                self.window._set_active_window(item_id)
+                self.window.swap_active_layers_and_chunks()
+                if then:
+                    self.remove_chunks(item_id, then)
+                self.window.set_item_chunk(item_id, 0)
+                with patch("pyathina.saved_graphs.ask_drawing_choice", return_value="keep"):
+                    recreated = self.window.recreate_saved_graph(f"S{number}")
+                said = self.window.statusBar().currentMessage()
+                gone = "0" in then
+                self.assertEqual("Its layer is no longer in hs" in said, gone, said)
+                self.assertEqual(recreated.stack.data[recreated.current_index, 3, 3], 11.0 if gone else 10.0)
+                # A graph of athina 1.80.0 or earlier did not count the swaps: by its units.
+                if units[1] == "eV" and not then:
+                    del record["chunks"]["swaps"]
+                    self.window.set_item_chunk(item_id, 2)
+                    with patch("pyathina.saved_graphs.ask_drawing_choice", return_value="keep"):
+                        recreated = self.window.recreate_saved_graph(f"S{number}")
+                    self.assertEqual(recreated.stack.data[recreated.current_index, 3, 3], 10.0)
+
+    def test_a_graph_saved_after_a_swap_that_was_taken_back(self) -> None:
+        # No swap in the history any more: layer 0 of chunk 1 was shown, which
+        # is layer 1 of chunk 0 again.
+        item_id, _display = self.show_chunks(3, 3)
+        self.window._set_active_window(item_id)
+        self.window.swap_active_layers_and_chunks()
+        display = self.window.stack_display_windows[item_id]
+        self.window._set_active_window(item_id, display)
+        self.window.set_item_chunk(item_id, 1)
+        display.set_frame(0)
+        self.assertEqual(self.window.experiment.get(item_id).stack.data[0, 3, 3], 1.0)
+        self.save_graph(display, name="Back")
+        self.window.restore_experiment_backup(item_id)
+        with patch("pyathina.saved_graphs.ask_drawing_choice", return_value="keep"):
+            recreated = self.window.recreate_saved_graph("Back")
+        self.assertEqual(self.window.experiment.get(item_id).current_chunk, 0)
+        self.assertEqual(recreated.stack.data[recreated.current_index, 3, 3], 1.0)
+
     def test_a_graph_of_a_removed_dataset_says_so(self) -> None:
         item_id, display = self.show_image()
         self.save_graph(display)

@@ -13,6 +13,7 @@ from copy import deepcopy
 import numpy as np
 from PyQt6.QtWidgets import QMessageBox
 
+from pyathina import chunks as chunk_ops
 from pyathina import complex_data
 from pyathina.analysis import source_metadata
 from pyathina.angle_histogram import AngleHistogramWindow
@@ -55,14 +56,27 @@ class ImageToolsMixin:
                 return item
         return None
 
+    def _item_of_image_in_front(self) -> ExperimentItem | None:
+        """The dataset of the image window in front, which a menu entry is for
+        whatever is selected in the Data Browser (Duplicate Graph leaves its
+        copy selected there); None with another window in front."""
+        front = self._front_window()
+        return self.experiment.get(front.item_id) if isinstance(front, StackDisplayWindow) else None
+
+    def _fft_filter_item(self) -> ExperimentItem | None:
+        item = self._item_of_image_in_front() or self.experiment.get(self.workspace.selected_item_id() or "")
+        return item if item is not None and item.is_image and item.kind != "backup" else None
+
     def _present_values(self, item: ExperimentItem, display=None) -> Callable[[], ImageStack | None]:
         """For a tool window that stays open: what it works on (the chunk,
         and of complex data the part, that it is opened on) with the values
         the dataset has when it asks: the same stack until they are others.
         None once the dataset is gone; ValueError when it no longer holds
-        anything of the kind."""
+        anything of the kind, or when its chunks were removed or changed
+        places: another one can have the number then."""
         item_id = item.item_id
         chunk = item.current_chunk if item.is_4d else None
+        layout = chunk_ops.chunk_layout(item.full_stack)
         part = self._shown_part(item, display)
         made_of, values = item.full_stack, self._values_stack(item, display)
 
@@ -82,6 +96,11 @@ class ImageToolsMixin:
                     raise ValueError(
                         f"{source.name} is no longer the kind of data this window was opened on "
                         "(pixels, chunks, complex values): open it on the dataset again."
+                    )
+                if chunk_ops.chunk_layout(stack) != layout:
+                    raise ValueError(
+                        f"The chunks of {source.name} changed since this window was opened on chunk {chunk}, "
+                        "which may be another one now: open it on the dataset again."
                     )
                 made_of = stack
                 stack = stack if chunk is None else stack.chunk(chunk)
@@ -362,14 +381,14 @@ class ImageToolsMixin:
         )
 
     def open_fft_filter(self) -> None:
-        """Open the FFT mask editor for the selected Data Browser image."""
-        item_id = self.workspace.selected_item_id()
-        item = self.experiment.get(item_id or "")
-        if item is None or not item.is_image or item.kind == "backup":
+        """Open the FFT mask editor for the image in front, or the one
+        selected in the Data Browser."""
+        item = self._fft_filter_item()
+        if item is None:
             QMessageBox.information(
                 self,
                 "Select an image",
-                "Select an image dataset in the Data Browser first.",
+                "Click an image window, or select an image in the Data Browser, first.",
             )
             return
         if self._refuse_complex([item], "FFT filtering"):

@@ -8,13 +8,16 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from scipy.ndimage import gaussian_filter, shift as nd_shift
+from scipy.ndimage import gaussian_filter, map_coordinates, shift as nd_shift
 from scipy.special import erf
 
 from pyathina import drift
 from pyathina.models import ImageStack
 from pyathina.processing import (
+    align_stack_to_reference,
     apply_shift,
+    drift_by_phase_correlation,
+    drift_uncertain,
     estimate_ecc_transform,
     estimate_feature_transform,
     estimate_shift_correlation,
@@ -437,6 +440,70 @@ class NotMeasuredTests(unittest.TestCase):
         self.assertEqual(result.details["unaligned_layers"], [3])
         right = [0, 1, 2, 4, 5]
         np.testing.assert_allclose(result.shifts[right], SHIFTS[right], atol=0.3)
+
+
+class TurnsAboutTheMiddle(unittest.TestCase):
+    def test_a_layer_that_only_turned_is_not_told_as_drifted(self) -> None:
+        """The shift told was that of the corner: 9 pixels for a turn of 3
+        degrees about the middle, and largest=5 refused it."""
+        side = 256
+        sample, middle = blobs(4.0, side), side / 2 - 0.5 + 16
+        y, x = np.mgrid[:side, :side] + 16 - middle
+        layers = []
+        for degrees in (0.0, 3.0):
+            cos, sin = np.cos(np.deg2rad(degrees)), np.sin(np.deg2rad(degrees))
+            layers.append(map_coordinates(sample, [cos * y - sin * x + middle, sin * y + cos * x + middle], order=3))
+        stack = ImageStack((1000 + 100 * np.stack(layers)).astype(np.float32), name="turned")
+        done = drift.corrected(stack, method="Registration", allow=("rotation",), largest=5)
+        self.assertLess(np.abs(done.middles).max(), 0.2)
+        self.assertAlmostEqual(abs(float(done.turns[1])), 3.0, delta=0.1)
+        self.assertRegex(done.summary(), r"^largest shift 0\.\d\d px \(layer \d\) in the middle of the image, largest turn (2\.9|3\.0)\d° \(layer 1\)$")
+        # The shifts kept are those of the matrices, as before.
+        np.testing.assert_allclose(done.shifts, done.stack.data_array.attrs["alignment_shifts"])
+        with self.assertRaises(drift.DriftTooLarge):
+            drift.corrected(ImageStack(series(blobs(4.0))), method="Registration", allow=("rotation",), largest=3)
+
+
+class TurnsStepByStep(unittest.TestCase):
+    """Registration with Cumulative where one layer could only be shifted:
+    its turn is not known, and the layers after it, measured on it, missed
+    that turn too, without a word."""
+
+    TURNS = np.deg2rad([0.0, 2.0, 3.0, 1.0])
+
+    def corrected(self, impossible: set) -> tuple[list, list]:
+        """The turns found in degrees, and the models, where a registration
+        of the pairs of layers ``impossible`` fails."""
+        sample = blobs(4.0, 64)[16:-16, 16:-16]
+        layers = np.stack([sample + 100.0 * number for number in range(4)])
+
+        def register(reference, moving, **_options):
+            base, layer = (int(round(float(np.mean(image - sample)) / 100.0)) for image in (reference, moving))
+            if (base, layer) in impossible:
+                raise ValueError("no match")
+            turn = self.TURNS[layer] - self.TURNS[base]
+            matrix = np.eye(3)
+            matrix[:2, :2] = [[np.cos(turn), -np.sin(turn)], [np.sin(turn), np.cos(turn)]]
+            return matrix, "euclidean", 1.0
+
+        with patch("pyathina.processing.estimate_feature_transform", register):
+            _moved, _shifts, transforms, models = align_stack_to_reference(
+                layers, method="feature_registration", allow_rotation=True, reference_mode="frame_to_frame_cumulative",
+            )
+        return np.rad2deg(np.arctan2(transforms[:, 1, 0], transforms[:, 0, 0])).round(3).tolist(), models
+
+    def test_the_layers_after_it_are_measured_on_the_last_one_turned(self) -> None:
+        turns, models = self.corrected({(0, 1)})
+        self.assertEqual(turns, [0.0, 0.0, 3.0, 1.0])
+        self.assertEqual([drift_by_phase_correlation(model) for model in models], [False, True, False, False])
+        self.assertFalse(any(drift_uncertain(model) for model in models), models)
+
+    def test_measured_on_it_all_the_same_they_are_uncertain(self) -> None:
+        found = [Measured(np.zeros(2), 1.0, 0.01, 1.0, 64), ValueError("no shift")]  # of layer 1, and of layer 2 on layer 0
+        with patch("pyathina.processing.measured_shift", side_effect=found):
+            turns, models = self.corrected({(0, 1), (0, 2), (0, 3)})
+        self.assertEqual(turns, [0.0, 0.0, 1.0, -1.0])
+        self.assertEqual([drift_uncertain(model) for model in models], [False, False, True, True], models)
 
 
 if __name__ == "__main__":

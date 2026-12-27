@@ -35,9 +35,11 @@ from pyathina.drawing import (
 from pyathina.experiment import DRAWING_KEY_KINDS, with_new_ids
 from pyathina.graph_look import look_state
 from pyathina.image_operations import fitted_directions
-from pyathina.layer_places import axis_values, layers_record, place_now, saved_axis, saved_numbering
+from pyathina.layer_places import (
+    axis_values, chunk_taken_out, layers_record, place_now, saved_axis, saved_numbering, swapped_since, swaps_of,
+)
 from pyathina.lineslice import LineSliceWindow
-from pyathina.measurement_marks import mark_units
+from pyathina.measurement_marks import mark_units, xy_units
 from pyathina.models import _coord_edges
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.stack_display import StackDisplayWindow
@@ -401,6 +403,7 @@ class SavedGraphsMixin:
             # What the view and the drawing are in, should the dataset be
             # calibrated later.
             "axes": _saved_axes(item.stack),
+            "axis_units": xy_units(item.stack),
             "moves": moves_of(item.stack.data_array.attrs),
             # Its layer, should others be removed or inserted.
             "layers": layers_record(item.stack, item.name),
@@ -410,7 +413,7 @@ class SavedGraphsMixin:
         }
         if item.is_4d:
             record["chunk"] = int(item.current_chunk)
-            record["chunks"] = saved_numbering(item.full_stack, "t")
+            record["chunks"] = {**saved_numbering(item.full_stack, "t"), "swaps": swaps_of(item.full_stack)}
         try:
             # A name in use: the dialog asked before replacing that graph.
             graphs.add_graph(self.experiment.metadata, record, replace=True)
@@ -498,21 +501,31 @@ class SavedGraphsMixin:
         708 eV showed 710.5 eV after five layers before it were removed."""
         gone, stack = "", item.stack
         layers, chunks = record.get("layers"), record.get("chunks")
-        number, there = place_now(layers, stack, "z", _whole_number(record.get("layer"), -1))
+        layer, chunk = _whole_number(record.get("layer"), -1), _whole_number(record.get("chunk"), -1)
+        words = {"layer": "layer", "chunk": "chunk"}
+        swapped = "chunk" in record and swapped_since(layers, chunks, stack)
+        if swapped:
+            # Its image is layer c of chunk l now. (Layers get other names then.)
+            layer, chunk, words = chunk, layer, {"layer": "chunk", "chunk": "layer"}
+            layers, chunks = chunks, {key: value for key, value in layers.items() if key != "names"}
+        number, there = place_now(layers, stack, "z", layer)
         if not there:
-            gone += f" Its layer is no longer in {item.name}: the nearest one is shown."
+            gone += f" Its {words['layer']} is no longer in {item.name}: the nearest one is shown."
         record = {**record, "layer": max(number, 0)}
-        if item.is_4d and "chunk" in record:
-            number, there = place_now(chunks, item.full_stack, "t", _whole_number(record["chunk"], -1))
+        if "chunk" in record:
+            if item.is_4d:
+                number, there = place_now(chunks, item.full_stack, "t", chunk)
+            else:
+                number, there = 0, not chunk_taken_out(chunks, stack, chunk)
             if not there:
-                gone += f" Its chunk is no longer in {item.name}: the nearest one is shown."
+                gone += f" Its {words['chunk']} is no longer in {item.name}: the nearest one is shown."
             if number >= 0:
                 record["chunk"] = number
         kept = []
         for existing in drawing:
             layer = _whole_number(existing.get("layer"), -1)
             if layer >= 0:
-                layer, there = place_now(layers, stack, "z", layer)
+                layer, there = (-1, False) if swapped else place_now(layers, stack, "z", layer)
                 if not there:
                     continue  # the mark went with its layer
                 existing = {**existing, "layer": layer}
@@ -526,8 +539,9 @@ class SavedGraphsMixin:
     def _graph_on_new_axes(record: dict, drawing: list[dict], stack: ImageStack, old_xy, new_xy):
         """The record and the drawing of a saved graph with the view and what
         is drawn on the same pixels, as open windows keep them."""
-        units = mark_units(stack.axis_units("x"), stack.axis_units("y"))
-        moved = rescaled_drawing(with_drawing({}, drawing, units), old_xy, new_xy, units)
+        units, kept = xy_units(stack), record.get("axis_units")
+        old_units = [str(unit) for unit in kept] if isinstance(kept, (list, tuple)) and len(kept) == 2 else None
+        moved = rescaled_drawing(with_drawing({}, drawing, mark_units(*units)), old_xy, new_xy, units, old_units)
         if moved is not None:
             drawing = saved_records(moved)
         maps = [coordinate_map(old, new) for old, new in zip(old_xy, new_xy)]

@@ -388,15 +388,19 @@ class XMCDMixin:
         *,
         operation_name: str,
     ) -> ExperimentItem | None:
-        selected_ids = self.workspace.selected_item_ids()
-        if len(selected_ids) != 1:
-            QMessageBox.information(
-                self,
-                "Select one image stack",
-                f"Select exactly one image stack for {operation_name}.",
-            )
-            return None
-        source = self.experiment.get(selected_ids[0])
+        """The stack of the image window in front; with another window in
+        front (the Data Browser, the Operations Panel) the selected one."""
+        source = self._item_of_image_in_front()
+        if source is None:
+            selected_ids = self.workspace.selected_item_ids()
+            if len(selected_ids) != 1:
+                QMessageBox.information(
+                    self,
+                    "Select one image stack",
+                    f"Select exactly one image stack in the Data Browser for {operation_name}.",
+                )
+                return None
+            source = self.experiment.get(selected_ids[0])
         if (
             source is None
             or not source.is_image
@@ -567,30 +571,10 @@ class XMCDMixin:
         self.statusBar().showMessage(message)
 
     def calculate_xmcd_combinations(self) -> None:
-        selected_ids = self.workspace.selected_item_ids()
-        if len(selected_ids) != 1:
-            QMessageBox.information(
-                self,
-                "Select one image stack",
-                "Select exactly one image stack in the Data Browser.",
-            )
+        source = self._selected_xmcd_stack(operation_name="XMC(L)D combinations")
+        if source is None:
             return
-        source = self.experiment.get(selected_ids[0])
-        if (
-            source is None
-            or not source.is_image
-            or source.stack is None
-            or source.stack.n_images < 2
-        ):
-            QMessageBox.warning(
-                self,
-                "Image stack required",
-                "XMC(L)D combinations require one image stack with at "
-                "least two layers.",
-            )
-            return
-        if self._refuse_complex_intensity(source, "XMC(L)D combinations"):
-            return
+        assert source.stack is not None
         pair_count = (
             source.stack.n_images * (source.stack.n_images - 1) // 2
         )
@@ -644,7 +628,7 @@ class XMCDMixin:
             drawn_on=source,
         )
         self.statusBar().showMessage(
-            f"Calculated {pair_count} XMC(L)D combinations as {saved.name}"
+            f"Calculated {pair_count} XMC(L)D combinations of {source.name} as {saved.name}"
             f"{left_out.dark_note(percent)}{beyond_one_note(result)}."
         )
 

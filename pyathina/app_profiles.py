@@ -45,6 +45,7 @@ from pyathina.graph_look import look_state
 from pyathina.image_operations import angle_period, period_record, shared_value_attrs
 from pyathina.lineprofile import LineProfileWindow
 from pyathina.lineslice import LineSliceWindow, rows_are_values
+from pyathina.measurement_marks import UnlikeUnits, report_lines
 from pyathina.models import format_axis_value
 from pyathina.operands import kept_history
 from pyathina.plot_options import range_to_keep
@@ -492,49 +493,18 @@ class LiveProfilesMixin:
         values = self.line_slice_window.distance_measurement_values()
         x1, y1 = values["first"]
         x2, y2 = values["second"]
-        dx = values["raw_dx"]
-        dy = values["raw_dy"]
-        distance = values["raw_distance"]
         positions = (
             '<span style="color:#d32f2f"><b>Cursor 1</b>: '
             f"x={x1:.7g}, y={y1:.7g}</span><br>"
             '<span style="color:#1976d2"><b>Cursor 2</b>: '
             f"x={x2:.7g}, y={y2:.7g}</span>"
         )
-        lines = [
-            "Original axes:",
-            f"  distance = {distance:.7g}",
-            f"  Δx = {dx:.7g}",
-            f"  Δy = {dy:.7g}",
-        ]
-        if self.line_slice_window._measurement_reciprocal:
-            factor = (
-                2.0 * np.pi
-                if self.line_slice_window._measurement_two_pi
-                else 1.0
-            )
-
-            def inverse(value: float) -> float:
-                # Exactly zero only: 5 nm in metres (5e-9) have an inverse.
-                return np.inf if value == 0.0 else factor / abs(value)
-
-            lines.extend(
-                [
-                    "Reciprocal scale:",
-                    f"  R distance = {inverse(values['scaled_distance']):.7g}",
-                    f"  R horizontal = {inverse(values['scaled_dx']):.7g}",
-                    f"  R vertical = {inverse(values['scaled_dy']):.7g}",
-                ]
-            )
-        else:
-            lines.extend(
-                [
-                    "Scaled direct distance:",
-                    f"  D distance = {values['scaled_distance']:.7g}",
-                    f"  D horizontal = {values['scaled_dx']:.7g}",
-                    f"  D vertical = {values['scaled_dy']:.7g}",
-                ]
-            )
+        plane = self.line_slice_window
+        units = plane.measurement_units()
+        lines = report_lines(
+            values, units, plane._measurement_scale, plane._measurement_reciprocal, plane._measurement_two_pi,
+            bare=not (units and isinstance(units, UnlikeUnits)),  # µm and nm: which one the distance is in
+        )
         report.set_report("distance", "\n".join(lines), positions)
         report.set_markings_available(False)
 

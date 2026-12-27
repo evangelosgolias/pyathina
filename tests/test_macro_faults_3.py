@@ -170,13 +170,36 @@ class DriftTests(_Console, unittest.TestCase):
     def test_a_correction_is_not_applied_to_itself(self) -> None:
         self.experiment.add_stack(self.chunks(), name="ts")
         before = self.data("ts").copy()
-        self.assertIn("Chunk 0 has these corrections already", self.line("r = ApplyDrift(ts, ts)"))
+        said = self.line("r = ApplyDrift(ts, ts)")
+        self.assertIn("Chunk 0 has these corrections already", said)
+        self.assertNotIn("before", said)
         np.testing.assert_array_equal(self.data("r")[0], before[0])
         self.assertGreater(float(np.abs(self.data("r")[1] - before[1]).max()), 50)
+        # A chunk that took the first of two already gets it once more, which is said.
+        twice = self.chunks()
+        twice.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] += [
+            {"operation": "apply_saved_drift_corrections", "chunks": [1], "chunk_left_as_it_was": 0},
+            {"operation": "drift_correction", "chunks": [0]},
+        ]
+        self.experiment.add_stack(twice, name="twice")
+        self.assertIn("Chunk 1 was moved by a drift correction before", self.line("again = ApplyDrift(twice, twice)"))
         self.experiment.add_stack(stack_of(frames(), "w"))
         self.line("a = Drift(w)")
         self.assertIn("a has these corrections already", self.line("b = ApplyDrift(a, a)"))
         self.assertIsNone(self.console.find_wave("b"))
+
+    def test_4d_data_keep_what_moves_their_corrected_chunk_again(self) -> None:
+        # They kept the corrections before ApplyDrift alone, a part of all.
+        self.experiment.add_stack(self.chunks(), name="ts")
+        self.experiment.add_stack(stack_of(frames(), "w"))
+        shape = (5, 128, 128)
+        saved = {}
+        for name, line in (("ts", ""), ("a", "a = Drift(w)"), ("r", "r = ApplyDrift(ts, a)")):
+            if line:
+                self.line(line)
+            attrs = self.console.find_wave(name).full_stack.data_array.attrs
+            saved[name] = np.asarray(drift.saved_drift_in(attrs, shape)["shifts_yx"])
+        np.testing.assert_allclose(saved["r"], saved["ts"] + saved["a"], atol=1e-4)
 
     def test_the_corrections_stay_known_after_arithmetic(self) -> None:
         self.experiment.add_stack(self.chunks(), name="ts")

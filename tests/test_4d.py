@@ -1591,6 +1591,45 @@ class AppUITests(MainWindowTestCase):
             self.window.combine_stacks_to_4d([first, third])
         self.assertIn("with the z values of a.", self.window.statusBar().currentMessage())
 
+    def test_a_tool_opened_on_a_chunk_does_not_go_on_with_another(self) -> None:
+        # It kept the number alone: with chunk 0 removed, it took the images of
+        # the next chunk, and could save them as this one's.
+        window = self.window
+        for tool, windows, use in (
+            ("open_particle_analysis", "particle_analysis_windows", lambda tool: tool.update_analysis()),
+            ("open_fft_filter", "fft_filter_windows", lambda tool: tool.apply_filtering()),
+            ("open_pca_background", "pca_background_windows", lambda tool: tool.save_result("background")),
+        ):
+            for change in ("remove", "swap"):
+                with self.subTest(tool=tool, change=change):
+                    item_id = window.add_stack_to_experiment(hyper_stack(name="four", nt=4, nz=4, ny=9, nx=10))
+                    window.display_experiment_item(item_id)
+                    window.set_item_chunk(item_id, 1)
+                    window._set_active_window(item_id)
+                    window._refresh_browser(select_id=item_id)
+                    getattr(window, tool)()
+                    opened = getattr(window, windows)[-1]
+                    shown = opened.stack.data.copy()
+                    self.assertEqual(shown[0, 0, 0], 1000)
+                    if change == "remove":
+                        with patch.object(QInputDialog, "getText", return_value=("0", True)):
+                            window.remove_active_chunks()
+                    else:
+                        window.swap_active_layers_and_chunks()
+                    if tool == "open_pca_background":
+                        opened._background = opened._corrected = opened.stack.data
+                    with patch("PyQt6.QtWidgets.QMessageBox.warning"):
+                        use(opened)
+                    self.assertIn(" changed since this window was opened on chunk 1", opened.status.text())
+                    np.testing.assert_array_equal(opened.stack.data, shown)
+                    # Restored, they are the ones it was opened on.
+                    window._set_active_window(item_id)
+                    window.restore_experiment_backup(item_id)
+                    use(opened)
+                    self.assertNotIn("changed since", opened.status.text())
+                    np.testing.assert_array_equal(opened.stack.data, shown)
+                    opened.close()
+
 
 def _write_ibw(path: Path, data: np.ndarray, *, sf_a, sf_b, units) -> None:
     """A minimal version-5 Igor binary wave (as in test_igor_io)."""

@@ -229,6 +229,79 @@ class ImageTests(DuplicateCase):
             self.assertIs(self.window._graph_to_duplicate(), display)
 
 
+class SourceInFrontTests(DuplicateCase):
+    """⇧D leaves the copy selected in the Data Browser. The entries of the
+    menus are for the graph in front all the same."""
+
+    def in_front(self, window) -> None:
+        window.show()
+        window.activateWindow()
+        self.assertTrue(self._wait_until(lambda: self.app.activeWindow() is window))
+
+    def entry(self, key: str) -> list:
+        """Choose an entry of the menu bar; the new datasets."""
+        before = {item.item_id for item in self.window.experiment.items()}
+        self.window._refresh_subject_menus()
+        action = self.window.subject_actions[key]
+        self.assertTrue(action.isEnabled(), key)
+        action.trigger()
+        settle(20)
+        return [item for item in self.window.experiment.items() if item.item_id not in before]
+
+    def halves(self):
+        """A stack with an XMC(L)D of (120 - 80) / (120 + 80), and its copy with the opposite one."""
+        values = np.repeat(np.float32([120, 80]), 2)[:, None, None] * np.ones((1, 20, 30), np.float32)
+        source = self.window.experiment.get(self.window.add_stack_to_experiment(ImageStack(values, name="Fe")))
+        display = self.window.display_experiment_item(source.item_id)
+        shown, [copied] = self.duplicate(display)
+        self.entry("processing.btn_flip_stack")
+        self.assertEqual(copied.stack.data[:, 0, 0].tolist(), [80, 80, 120, 120])
+        self.window.workspace.select_datasets([copied.item_id])
+        return source, display, copied, shown
+
+    def test_xmcd_within_a_stack(self) -> None:
+        source, display, copied, shown = self.halves()
+        whole = patch("pyathina.app_xmcd.random_sample_xmcd_indices", lambda _count, _size: ([0, 1], [2, 3], 1))
+        size = patch("pyathina.app_xmcd.QInputDialog.getInt", lambda *_args: (2, True))
+        with whole, size:
+            for item, graph, value in ((source, display, 0.2), (copied, shown, -0.2)):
+                other = copied if item is source else source
+                for button, layer in (("split_stack_xmcd", 0), ("random_sample_xmcd", 0), ("xmcd_combinations", 1)):
+                    with self.subTest(button, item=item.name):
+                        self.window.workspace.select_datasets([other.item_id])
+                        self.in_front(graph)
+                        [made] = self.entry(f"processing.btn_{button}")
+                        self.assertAlmostEqual(float(made.stack.data[layer, 0, 0]), value, places=6)
+            # The selection counts when the Data Browser is in front.
+            self.window.workspace.select_datasets([copied.item_id])
+            self.in_front(self.window)
+            self.window.calculate_split_stack_xmcd()
+            self.assertAlmostEqual(float(self.window.experiment.items()[-1].stack.data[0, 0, 0]), -0.2, places=6)
+
+    def test_scaling_and_the_fft_filter(self) -> None:
+        source, display, copied, _shown = self.halves()
+        with patch("pyathina.app_scaling.run_dialog", return_value=False) as asked:
+            self.in_front(display)
+            self.entry("processing.waves_buttons.scaling")
+            self.assertEqual(asked.call_args.args[0].windowTitle(), f"Set Dataset Scaling - {source.name}")
+            self.in_front(self.window)
+            self.window.open_waves_dialog("scaling")
+            self.assertEqual(asked.call_args.args[0].windowTitle(), f"Set Dataset Scaling - {copied.name}")
+            [spectrum], graph = self.show_profile("Fe_XAS")
+            self.window.workspace.select_datasets([copied.item_id])
+            self.in_front(graph)
+            self.entry("processing.waves_buttons.scaling")
+            self.assertEqual(asked.call_args.args[0].windowTitle(), f"Set Dataset Scaling - {spectrum.name}")
+        for selected in ([copied.item_id], []):
+            with self.subTest(selected=len(selected)):
+                self.window.workspace.select_datasets(selected)
+                self.in_front(display)
+                self.entry("fft_filter")
+                tool = self.window.fft_filter_windows[-1]
+                self.assertEqual(tool.windowTitle(), f"FFT filtering - {source.name}")
+                tool.close()
+
+
 class ProfileGraphTests(DuplicateCase):
     def test_every_curve_is_copied_with_its_look(self) -> None:
         window = self.window

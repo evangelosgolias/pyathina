@@ -6,7 +6,7 @@ correction of a stack in one call (:func:`corrected`), as Auto Drift does it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -15,8 +15,15 @@ from scipy.ndimage import distance_transform_edt
 
 from pyathina.console_lines import changes_values_alone, command_of
 from pyathina.experiment import VALUES_ONLY_OPERATIONS
-from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, moved_by_nearest_pixels
-from pyathina.models import ImageStack
+from pyathina.image_frame import _own_chunks
+from pyathina.image_operations import (
+    DRIFT_KEYS,
+    DRIFT_NOT_KNOWN,
+    IMAGE_OPERATIONS_METADATA_KEY,
+    forget_saved_drift,
+    moved_by_nearest_pixels,
+)
+from pyathina.models import ImageStack, is_uneven
 from pyathina.processing import (
     ALIGNMENT_METHOD_CORRELATION,
     ALIGNMENT_METHOD_ECC,
@@ -48,11 +55,19 @@ from pyathina.processing import (
 from pyathina.shift_measurement import dark_surroundings, in_pixels, is_field_of_view, single_columns, single_spikes
 
 SAVED_DRIFT_CORRECTIONS_METADATA_KEY = "pyathina_saved_drift_corrections"
-# Commands that leave the chunks of 4D data their numbers.
-_CHUNKS_STAY = VALUES_ONLY_OPERATIONS | {
-    "apply_saved_drift_corrections", "global_reference_drift", "linear_drift_correction",
-    "manual_cascade_drift", "manual_click_drift", "manual_drift_image", "set_dataset_scaling",
+# The corrections that move layers, by the names their histories give them.
+_MOVES = {
+    "apply_saved_drift_corrections", "drift_correction", "global_reference_drift", "linear_drift_correction",
+    "manual_cascade_drift", "manual_click_drift", "manual_drift_image", "shift_layers",
 }
+# Commands that leave the chunks of 4D data their numbers, and their images
+# their rows and columns.
+_CHUNKS_STAY = VALUES_ONLY_OPERATIONS | _MOVES | {"set_dataset_scaling"}
+# What athina says after a correction that store_saved_drift did not save.
+NOT_SAVED = (
+    "The shifts are not saved for Apply saved: an earlier drift correction of these images is not saved with them, "
+    "or they were cropped, binned, turned or given other layers after it"
+)
 # Version 2: the matrix of a translation is the one apply_warp reads. Version
 # 1 stored it with the opposite sign (Correlation, Phase, and a layer that
 # Registration or Feature registration measured by phase correlation
@@ -139,17 +154,51 @@ def chunk_with_saved_drift(attrs: dict) -> int | None:
     return None
 
 
-def without_drift_of_others(attrs: dict, chunk: int | None = None) -> dict:
+def chunk_was_moved(attrs: dict, chunk: int) -> bool:
+    """Whether a drift correction moved this ``chunk`` of 4D data (as it is
+    numbered now; -1: any), or may have, by their history."""
+    if attrs.get(DRIFT_NOT_KNOWN):
+        return True
+    records = attrs.get(IMAGE_OPERATIONS_METADATA_KEY)
+    records = [record for record in (records if isinstance(records, list) else []) if isinstance(record, dict)]
+    return any(
+        str(record.get("operation", "")) in _MOVES
+        and (chunk < 0 or place is None or (on_it and place != record.get("chunk_left_as_it_was")))
+        for record, (on_it, place) in zip(records, _own_chunks(records, chunk))
+    )
+
+
+def moved_before_text(attrs: dict, chunks) -> str:
+    """What to say when the saved corrections of 4D data are applied to
+    ``chunks`` of the same data that a drift correction moved before (to
+    those that got the first of two corrections already, say): they get
+    all of them on top of it. '' for none."""
+    found = [int(chunk) for chunk in chunks if chunk_was_moved(attrs, int(chunk))]
+    if not found:
+        return ""
+    names = ", ".join(map(str, found[:6])) + ("…" if len(found) > 6 else "")
+    which = f"Chunk {names} was" if len(found) == 1 else f"Chunks {names} were"
+    return f"{which} moved by a drift correction before: these came on top of it."
+
+
+def without_drift_of_others(
+    attrs: dict, chunks: int | Sequence[int] | None = None, *, still_4d: bool = False
+) -> dict:
     """The metadata of a part of a dataset without the corrections saved with
-    it, which are not the part's: those of another ``chunk`` of 4D data than
-    the one taken, or (None) of rows or columns that run the other way. Where
-    the part may have been moved by them, that is marked: a correction made
-    after it is not all that moved it (DRIFT_NOT_KNOWN)."""
-    of = chunk_with_saved_drift(attrs)
-    if chunk is not None and of == chunk:
+    it, which are not the part's: those of another chunk of 4D data than
+    the one taken (``chunks``: its number, or those of several; -1: which ones
+    is not known), or (None) of rows or columns that run the other way. Where
+    the part was moved, or may have been, by corrections that are not saved
+    with it, that is marked: a correction made after it is not all that moved
+    it (DRIFT_NOT_KNOWN). ``still_4d``: the part has several chunks, of which
+    its history says it."""
+    saved = any(key in attrs for key in DRIFT_KEYS)
+    taken = [] if chunks is None else [int(chunk) for chunk in np.atleast_1d(chunks)]
+    if saved and taken == [chunk_with_saved_drift(attrs)]:
         return attrs
     left = {key: value for key, value in attrs.items() if key not in DRIFT_KEYS}
-    if len(left) < len(attrs) and (of is None or chunk is None or chunk < 0):
+    untold = saved and (chunks is None or not chunk_was_moved(attrs, -1))
+    if untold or not still_4d and any(chunk_was_moved(attrs, chunk) for chunk in taken):
         left[DRIFT_NOT_KNOWN] = True
     return left
 
@@ -226,6 +275,27 @@ def moved_as_saved(
     return own
 
 
+def turned_axes(stack: ImageStack, measured_on: ImageStack | None) -> list[str]:
+    """The axes, of "x" and "y", that the two store in opposite directions:
+    :func:`moved_as_saved` takes the two for mirror images there."""
+    if measured_on is None:
+        return []
+    found = []
+    for axis in "xy":
+        mine, theirs = (one.data_array.coords[axis].values for one in (stack, measured_on))
+        if min(mine.size, theirs.size) > 1 and (mine[-1] < mine[0]) != (theirs[-1] < theirs[0]):
+            found.append(axis)
+    return found
+
+
+def turned_axes_text(axes: list[str], name: str) -> str:
+    """The same in a sentence, for a stack corrected as ``name`` was; "" for none."""
+    if not axes:
+        return ""
+    axis = " and ".join(axes)
+    return f"{axis} {'run' if len(axes) > 1 else 'runs'} the other way than in {name}: the shifts along {axis} were turned round."
+
+
 def corrections_in_own_rows(stack: ImageStack, measured_on: ImageStack | None, transforms) -> tuple:
     """(shifts, matrices) of the corrections ``measured_on`` got, in the rows
     and columns of ``stack``, which :func:`moved_as_saved` moved by them: what
@@ -233,12 +303,10 @@ def corrections_in_own_rows(stack: ImageStack, measured_on: ImageStack | None, t
     opposite directions is turned round."""
     matrices = np.array(transforms, dtype=np.float64)
     turn = np.eye(3)
-    if measured_on is not None:
-        for row, axis, count in ((0, "x", stack.shape2d[1]), (1, "y", stack.shape2d[0])):
-            mine, theirs = (one.data_array.coords[axis].values for one in (stack, measured_on))
-            if min(mine.size, theirs.size) > 1 and (mine[-1] < mine[0]) != (theirs[-1] < theirs[0]):
-                turn[row] = 0.0
-                turn[row, row], turn[row, 2] = -1.0, count - 1.0
+    for axis in turned_axes(stack, measured_on):
+        row, count = (0, stack.shape2d[1]) if axis == "x" else (1, stack.shape2d[0])
+        turn[row] = 0.0
+        turn[row, row], turn[row, 2] = -1.0, count - 1.0
     matrices = turn @ matrices @ turn
     return np.stack([_shift_from_transform(matrix) for matrix in matrices]) + 0.0, matrices
 
@@ -253,7 +321,7 @@ def composed_saved_drift(
     corrected again by ``transforms``, as one matrix per layer: Apply saved
     then moves a partner stack as all the corrections together moved this
     one (it moved it by the last only). None without earlier corrections of
-    these layers and this image size (then the new ones are all there is).
+    these layers and this image size.
     apply_warp takes each output pixel from the input at matrix · position,
     so the earlier correction's matrix comes first: previous @ new."""
     if not isinstance(previous, dict):
@@ -287,6 +355,38 @@ def composed_saved_drift(
         for index in range(shape[0])
     ]
     return composed, names
+
+
+def uneven_for(stack: ImageStack, shift_yx) -> str:
+    """The axis ("x" or "y") whose steps are too uneven for a shift by (dy, dx)
+    rows and columns to be the one of the window, by one length; "" where none
+    is. As far as a tenth of a mean step beside its place, the shift is right."""
+    for name, axis, shift in zip("yx", (stack.y_coords, stack.x_coords), shift_yx):
+        if not is_uneven(axis):
+            continue
+        axis = np.asarray(axis, dtype=np.float64)
+        step = (axis[-1] - axis[0]) / (axis.size - 1)
+        pixels = np.arange(axis.size)
+        lands = pixels + shift
+        there = (lands >= 0) & (lands <= axis.size - 1)
+        moved = np.interp(lands[there], pixels, axis) - axis[there]
+        if np.any(np.abs(moved - shift * step) > 0.1 * abs(step)):
+            return name
+    return ""
+
+
+def uneven_text(stack: ImageStack, shifts) -> str:
+    """What to say of a ``stack`` with an axis in uneven steps after its layers
+    were moved by ``shifts`` ((dy, dx) of each), or ""."""
+    axes = sorted({uneven_for(stack, shift) for shift in np.reshape(shifts, (-1, 2)) if np.any(shift)} - {""})
+    if not axes:
+        return ""
+    lines = {"x": "columns", "y": "rows"}
+    return (
+        f"The steps of {' and '.join(axes)} are uneven, so the pixels cannot all move by one length: parts of the images "
+        f"are not on their place. Resample the images to another number of {' and '.join(lines[one] for one in axes)} "
+        "first (the steps are even then), and correct those"
+    )
 
 
 def layers_where(models: list, test) -> list:
@@ -356,17 +456,6 @@ def implausible_shifts(shifts, image_shape) -> list[tuple[str, float]]:
     return found
 
 
-# In the metadata of a part that saved corrections may have moved, which are
-# not its own as they stand (another chunk's, or of turned rows).
-DRIFT_NOT_KNOWN = "pyathina_drift_not_known"
-DRIFT_KEYS = (
-    "alignment_shifts",
-    "alignment_transforms",
-    "alignment_models",
-    SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
-)
-
-
 def store_saved_drift(
     attrs: dict,
     shape,
@@ -375,22 +464,27 @@ def store_saved_drift(
     models: list,
     details: dict,
     *,
-    compose: bool = True,
-) -> None:
+    chunk: int | None = None,
+    wanted: bool = True,
+) -> bool:
     """Into ``attrs`` of a stack of ``shape`` that was just corrected by
-    ``transforms``: its saved drift corrections, these after those it had
-    (``compose``), so that Apply saved repeats all of them. None when it was
-    moved before by corrections that are not known any more."""
-    if attrs.get(DRIFT_NOT_KNOWN) and compose:
-        for key in DRIFT_KEYS:
-            attrs.pop(key, None)
-        return
-    attrs.pop(DRIFT_NOT_KNOWN, None)
-    composed = (
-        composed_saved_drift(saved_drift_in(attrs, shape), transforms, models, shape)
-        if compose
-        else None
-    )
+    ``transforms``: its saved drift corrections, these after those it had,
+    so that Apply saved repeats all that moved it. False, and none are saved,
+    when it was moved before by corrections that are not known any more, or
+    that were of images of another size or of other layers (it was cropped,
+    say, since), and when they are not ``wanted`` (Save drift metadata).
+    ``chunk``: this one of 4D data was corrected (-1: which one is not known)."""
+    own = attrs if chunk is None else dict(without_drift_of_others(attrs, chunk))
+    composed = composed_saved_drift(saved_drift_in(own, shape), transforms, models, shape)
+    if composed is None:
+        forget_saved_drift(own)
+    known = wanted and not own.get(DRIFT_NOT_KNOWN)
+    for key in DRIFT_KEYS:
+        attrs.pop(key, None)
+    if not known:
+        if chunk is None:  # (of 4D data the history says which chunks were moved)
+            attrs[DRIFT_NOT_KNOWN] = True
+        return False
     if composed is not None:
         transforms, models = composed
         shifts = np.stack([_shift_from_transform(matrix) for matrix in transforms]) + 0.0
@@ -405,6 +499,22 @@ def store_saved_drift(
         "transforms": np.asarray(transforms).tolist(),
         "models": list(models),
     }
+    return True
+
+
+def add_to_saved_drift(
+    attrs: dict, shape, *correction, moved: Collection[int] | None = None, wanted: bool = True
+) -> bool:
+    """:func:`store_saved_drift` of a ``correction`` that was not measured on
+    these images: by hand, or that of others. ``moved``: the chunks of 4D data
+    that it moved. Their saved corrections are those of one chunk: it goes
+    after them where it moved that one, and they stay as they are where not."""
+    if moved is None:
+        return store_saved_drift(attrs, shape, *correction, wanted=wanted)
+    of = chunk_with_saved_drift(attrs)
+    if not any(key in attrs for key in DRIFT_KEYS) or (of is not None and of not in moved):
+        return True
+    return store_saved_drift(attrs, shape, *correction, chunk=-1 if of is None else of, wanted=wanted)
 
 
 def shifted(
@@ -435,14 +545,10 @@ def shifted(
 
     result = stack.map_chunks(moved)
     attrs = result.data_array.attrs
-    if result.is_4d:
-        for key in DRIFT_KEYS:
-            attrs.pop(key, None)
-    else:
-        store_saved_drift(
-            attrs, result.data.shape, by, np.stack([translation_transform_from_shift(shift) for shift in by]),
-            [WARP_MODEL_TRANSLATION] * len(by), {"method": "shift"},
-        )
+    add_to_saved_drift(
+        attrs, result.data.shape[-3:], by, np.stack([translation_transform_from_shift(shift) for shift in by]),
+        [WARP_MODEL_TRANSLATION] * len(by), {"method": "shift"}, moved=range(result.n_chunks) if result.is_4d else None,
+    )
     return result
 
 
@@ -480,13 +586,23 @@ class Corrected:
     shifts: np.ndarray  # (dy, dx) of each layer; of each chunk's, for 4D data
     models: list
     details: dict  # for the history, under the names the panel records
+    # Where layers were turned, scaled or skewed: how far the middle of the
+    # image moved (``shifts`` are the matrices', of the corner), and the turns.
+    middles: np.ndarray | None = None
+    turns: np.ndarray | None = None  # degrees
 
     def summary(self) -> str:
         """In a line: "largest shift 2.13 px (layer 17)"."""
-        sizes = np.hypot(self.shifts[..., 0], self.shifts[..., 1])
-        at = np.unravel_index(int(np.argmax(sizes)), sizes.shape)
-        layer = f"layer {at[-1]}" if len(at) == 1 else f"chunk {at[0]} layer {at[1]}"
-        said = f"largest shift {sizes[at]:.2f} px ({layer})"
+        def largest(sizes) -> tuple[float, str]:
+            at = np.unravel_index(int(np.argmax(sizes)), sizes.shape)
+            return sizes[at], f"layer {at[-1]}" if len(at) == 1 else f"chunk {at[0]} layer {at[1]}"
+
+        moved = self.shifts if self.middles is None else self.middles
+        size, layer = largest(np.hypot(moved[..., 0], moved[..., 1]))
+        said = f"largest shift {size:.2f} px ({layer})"
+        if self.turns is not None:
+            turn, layer = largest(np.abs(self.turns))
+            said += f" in the middle of the image, largest turn {turn:.2f}° ({layer})"
         for layers, what in (
             (
                 layers_where(self.models, lambda model: not drift_measured(model)),
@@ -499,7 +615,9 @@ class Corrected:
             if layers:
                 count, names = layers_text(layers)
                 said += f"; {count} {'layer' if count == 1 else 'layers'} {what} ({names})"
-        return said
+        uneven = uneven_text(self.stack, self.shifts)
+        said = f"{said}. {uneven}" if uneven else said
+        return f"{said}. {NOT_SAVED}" if DRIFT_NOT_KNOWN in self.stack.data_array.attrs else said
 
 
 def method_named(name: str) -> str:
@@ -631,7 +749,10 @@ def corrected(
             )
     shifts = np.stack([result[1] for result in results]) if stack.is_4d else results[0][1]
     models = [result[3] for result in results] if stack.is_4d else results[0][3]
-    _believed(shifts, shape, largest, stack.name)
+    middles, turned = _middles_and_turns([result[2] for result in results], shifts, shape)
+    # (A limit of one's own is one for the shift; the usual one, as the
+    # panel's, holds a false turn back too.)
+    _believed(shifts if largest is None or middles is None else middles, shape, largest, stack.name)
     details = {
         "method": key,
         "source_shape": [int(size) for size in stack.data_array.shape],
@@ -688,7 +809,22 @@ def corrected(
     moved.attrs = attrs
     return Corrected(
         ImageStack.from_xarray(moved, name=stack.name, source_path=stack.source_path), np.asarray(shifts), models, details,
+        middles, turned,
     )
+
+
+def _middles_and_turns(chunks: list, shifts, shape) -> tuple:
+    """(shifts, turns in degrees) of the middle of each layer, in the form of
+    ``shifts``, from the matrices of each of the ``chunks``; (None, None)
+    where layers were only moved."""
+    matrices = np.concatenate([np.asarray(chunk, dtype=np.float64) for chunk in chunks])
+    if max(correction_rank(matrix) for matrix in matrices) < 2:
+        return None, None
+    middle = np.array([(shape[1] - 1) / 2.0, (shape[0] - 1) / 2.0, 1.0])
+    moved = (middle - matrices @ middle)[:, 1::-1]  # each point is taken from matrix · point
+    turns = np.degrees(np.arctan2(matrices[:, 1, 0] - matrices[:, 0, 1], matrices[:, 0, 0] + matrices[:, 1, 1]))
+    form = np.shape(shifts)
+    return moved.reshape(form) + 0.0, turns.reshape(form[:-1])
 
 
 def _part_of(told, start: float, end: float):

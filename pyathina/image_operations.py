@@ -182,6 +182,7 @@ def average_stack(stack: ImageStack) -> ImageStack:
     # What was recorded for every layer is averaged with them, as Binning
     # does: read as one value it was the first layer's (a start voltage).
     _aggregate_per_frame_metadata(attrs, original_size=stack.n_images, groups=[layers])
+    start_without_drift(attrs)
     result = xr.DataArray(
         averaged[np.newaxis, :, :],
         dims=("z", "y", "x"),
@@ -332,7 +333,7 @@ def normalize_stack_by_image(
     dtype = complex_data.working_dtype(np.result_type(stack.data.dtype, reference.data.dtype))
     source = np.asarray(stack.data, dtype=dtype)
     denominator = np.asarray(reference.along(stack).data[0], dtype=dtype)
-    result = np.full(source.shape, np.nan, dtype=dtype)
+    result = np.full(source.shape, complex_data.no_value(dtype), dtype=dtype)
     np.divide(
         source,
         denominator[np.newaxis, :, :],
@@ -341,7 +342,7 @@ def normalize_stack_by_image(
     )
     if leave_out:
         dark = without_light(np.abs(denominator) if np.iscomplexobj(denominator) else denominator, leave_out)
-        result[:, dark] = np.nan
+        result[:, dark] = complex_data.no_value(dtype)
         if left_out is not None:
             left_out.append(int(np.count_nonzero(dark)))
     return _ratio_stack(stack, result)
@@ -379,7 +380,7 @@ def normalize_stack_by_line(
         )
     dtype = complex_data.working_dtype(stack.data.dtype)
     source = np.asarray(stack.data, dtype=dtype)
-    result = np.full(source.shape, np.nan, dtype=dtype)
+    result = np.full(source.shape, complex_data.no_value(dtype), dtype=dtype)
     denominator = line[:, np.newaxis, np.newaxis]
     np.divide(source, denominator, out=result, where=denominator != 0.0)
     return _ratio_stack(stack, result)
@@ -471,7 +472,7 @@ def normalize_stack_by_stack(
             )
         denominator = divisor_stack[layer][np.newaxis, :, :]
     denominator = np.broadcast_to(denominator, source.shape)
-    result = np.full(source.shape, np.nan, dtype=dtype)
+    result = np.full(source.shape, complex_data.no_value(dtype), dtype=dtype)
     np.divide(source, denominator, out=result, where=denominator != 0.0)
     return _ratio_stack(stack, result)
 
@@ -709,12 +710,12 @@ def rotate_axes(
     if source_for_output["z"] != "z":
         for key in LAYER_METADATA_KEYS:
             attrs.pop(key, None)
+        forget_saved_drift(attrs)
         forget_layer_values(attrs, stack.n_images)
     if any(source != output for output, source in source_for_output.items()):
         # Drift measured along the old axes (a drift along y stayed saved
         # as dy after x and y were swapped).
-        for key in ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY):
-            attrs.pop(key, None)
+        forget_saved_drift(attrs)
         attrs = energy_per_pixel_to_new_pixels(
             attrs, axes=(source_for_output["x"], source_for_output["y"])
         )
@@ -1363,8 +1364,7 @@ def rotate_stack(
     if float(angle) % 360.0 or flip_y or flip_x:
         # Drift measured on the old rows and columns (as rotate_axes): kept
         # unturned, Apply saved on the partner stack doubled the drift.
-        for key in ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY):
-            result.attrs.pop(key, None)
+        forget_saved_drift(result.attrs)
     from pyathina.direction_maps import is_direction_map
 
     _turn_color_wheels(
@@ -2469,6 +2469,8 @@ def insert_stack_data(
     order = list(range(target.n_images))
     order[insertion_index:insertion_index] = range(target.n_images, expected_metadata)
     _join_recorded_values(attrs, [target, *additions], order)
+    if target.n_images > 1:  # (one image starts a new stack: its next correction is the first of that)
+        forget_saved_drift(attrs)
     for key in (*LAYER_METADATA_KEYS, *PER_LAYER_METADATA_KEYS, SAVED_DRIFT_METADATA_KEY):
         attrs.pop(key, None)
     attrs[STACKED_IMAGES_METADATA_KEY] = deepcopy(stacked_images)
@@ -3095,6 +3097,7 @@ def resample_stack(
     if target[0] != stack.n_images:
         for key in LAYER_METADATA_KEYS:
             attrs.pop(key, None)
+        forget_saved_drift(attrs)
         forget_layer_values(attrs, stack.n_images)
         attrs[STACKED_DATA_METADATA_KEY] = [
             f"{source_name} resampled z[{index}]"
@@ -3253,11 +3256,16 @@ def _layer_images(attrs: Mapping, count: int, source_name: str) -> list[tuple[st
     return [(str(name), path) for name, path in zip(names, paths)]
 
 
-def rearrange_layers(attrs: Mapping, indices: list[int] | None, *, n_images: int) -> dict[str, Any]:
+def rearrange_layers(
+    attrs: Mapping, indices: list[int] | None, *, n_images: int, one_image: bool = False
+) -> dict[str, Any]:
     """The metadata of a stack of ``n_images`` layers that were rearranged
     outside athina's own commands (the console): what belongs to each layer
     goes with it, ``indices`` being the old layer of every new one. None:
-    with layers that were none before, so nothing is known of any."""
+    with layers that were none before, so nothing is known of any.
+    ``one_image``: they are one image now (an average, say), which starts
+    without drift corrections; more of them may hold the corrected ones, as
+    a stack that layers were appended to."""
     if indices is not None:
         named = any(
             isinstance(attrs.get(key), (list, tuple)) and len(attrs[key]) == n_images for key in LAYER_METADATA_KEYS
@@ -3267,13 +3275,16 @@ def rearrange_layers(attrs: Mapping, indices: list[int] | None, *, n_images: int
             result.pop(STACKED_DATA_METADATA_KEY, None)
         return result
     result = deepcopy(dict(attrs))
+    if one_image:
+        start_without_drift(result)
+    else:
+        forget_saved_drift(result)
     for key in LAYER_METADATA_KEYS:  # of whatever length: none fits the new layers
         result.pop(key, None)
     for key in (*PER_LAYER_METADATA_KEYS, "source_files"):
         if _one_a_layer(result.get(key), n_images):
             result.pop(key)
     _forget_recorded_values(result, n_images)
-    result.pop(SAVED_DRIFT_METADATA_KEY, None)
     return result
 
 
@@ -3368,6 +3379,26 @@ def crop_stack_to_roi(
 
 
 SAVED_DRIFT_METADATA_KEY = "pyathina_saved_drift_corrections"  # as app_alignment
+DRIFT_KEYS = ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY)
+# In the metadata of data that drift corrections moved, or may have moved,
+# which are not known in its rows, columns and layers as they are now.
+DRIFT_NOT_KNOWN = "pyathina_drift_not_known"
+
+
+def start_without_drift(attrs: dict) -> None:
+    """For an average of layers, which is an image of its own: its next drift
+    correction is all that moves another one like it."""
+    for key in (*DRIFT_KEYS, DRIFT_NOT_KNOWN):
+        attrs.pop(key, None)
+
+
+def forget_saved_drift(attrs: dict) -> None:
+    """Take the saved drift corrections out of ``attrs``, which do not fit
+    the images any more, and mark that there were some: the next correction
+    is then not all that moved them, and Apply saved is not to repeat it as
+    if it were."""
+    if any([attrs.pop(key, None) is not None for key in DRIFT_KEYS]):
+        attrs[DRIFT_NOT_KNOWN] = True
 
 
 def _saved_drift_on_layers(saved, indices: list[int], n_images: int):
@@ -3482,7 +3513,10 @@ def keep_shared_layer_values(attrs: dict, others: Sequence[Mapping], n_images: i
             for other in theirs
         ):
             _group_of(attrs, keys).pop(keys[-1])
-    for key in (*PER_LAYER_METADATA_KEYS, SAVED_DRIFT_METADATA_KEY):
+    if any(not _same_metadata(attrs.get(key), other.get(key)) for key in (*DRIFT_KEYS, DRIFT_NOT_KNOWN) for other in others):
+        forget_saved_drift(attrs)
+        attrs[DRIFT_NOT_KNOWN] = True  # some of the chunks were corrected
+    for key in PER_LAYER_METADATA_KEYS:
         if key in attrs and not all(_same_metadata(attrs[key], other.get(key)) for other in others):
             attrs.pop(key)
 

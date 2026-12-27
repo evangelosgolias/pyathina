@@ -21,18 +21,25 @@ from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.drawing import coordinate_map
 from pyathina.drift import (
     DRIFT_KEYS,
+    NOT_SAVED,
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
+    add_to_saved_drift,
     chunk_with_saved_drift,
     corrections_in_own_rows,
     implausible_limit_text,
     implausible_shifts,
     layers_text,
+    moved_before_text,
     layers_where,
     moved_as_saved,
     repaired_saved_drift_transforms,
     saved_drift_in,
     saved_drift_ranks,
     store_saved_drift,
+    turned_axes,
+    turned_axes_text,
+    uneven_text,
+    without_drift_of_others,
 )
 from pyathina.experiment import (
     ExperimentItem,
@@ -284,6 +291,16 @@ class AlignmentMixin:
             and context[0].item_id == self._alignment_target_id
         )
 
+    def _refuse_while_aligning(self, item, before_what: str) -> bool:
+        """True, after telling the user, for the dataset that drift correction
+        is still working on: changed, it could not take the result."""
+        if not (self._alignment_running and item.item_id == self._alignment_target_id):
+            return False
+        QMessageBox.information(
+            self, "Alignment running", f"Wait for drift correction to finish before {before_what}."
+        )
+        return True
+
     def _mark_alignment_reference_user_set(self, *_args) -> None:
         self._alignment_reference_user_set = True
 
@@ -377,6 +394,43 @@ class AlignmentMixin:
         state = self._manual_drift_states.get(str(item_id))
         if state is not None and state.get("axes") is not None:
             self._manual_points_to_axes(state, new_axes, rescaled=True)
+        reference = self._global_drift_reference
+        if reference is not None and reference.get("source_item_id") == str(item_id):
+            self._global_reference_follows(old_axes, new_axes)
+
+    def _global_reference_follows(self, old_axes=None, new_axes=None) -> None:
+        """The global reference stays on its pixel of the image it was saved
+        from when that has other x and y values since, as the anchor does
+        (:meth:`_manual_points_follow`): Drift to ref moved a stack beside
+        its place. ``old_axes``, ``new_axes``: told by Set scaling."""
+        reference = self._global_drift_reference
+        item = None if reference is None else self.experiment.get(str(reference.get("source_item_id") or ""))
+        if item is None or item.stack is None:
+            return
+        now = (item.stack.x_coords, item.stack.y_coords)
+        state = self._global_reference_state
+        if state is None or state["of"] is not reference:  # just saved, or read from a file
+            first = now if old_axes is None else old_axes
+            state = {
+                "of": reference, "axes": tuple(np.array(values, dtype=np.float64) for values in first),
+                "anchor_physical": tuple(reference["point_physical"]), "linear_start": None, "click_mode": False,
+            }
+            self._global_reference_state = state
+        self._manual_points_to_axes(state, now if new_axes is None else new_axes, rescaled=new_axes is not None)
+        point = state["anchor_physical"]
+        if point == tuple(reference["point_physical"]):
+            return
+        if point is None:  # its rows or columns may have been turned round
+            self._global_drift_reference = None
+            self.experiment.metadata.pop(GLOBAL_DRIFT_REFERENCE_METADATA_KEY, None)
+            self.notify(f"The axes of {item.name} were turned round: save the global drift reference again.", 6000)
+            return
+        state["of"] = self._global_drift_reference = {
+            **reference,
+            "point_physical": point,
+            "axis_units": {axis: item.stack.axis_units(axis) for axis in "xy"},
+        }
+        self.experiment.metadata[GLOBAL_DRIFT_REFERENCE_METADATA_KEY] = dict(self._global_drift_reference)
 
     @staticmethod
     def _manual_points_to_axes(state: dict, axes, *, rescaled: bool = False) -> None:
@@ -561,6 +615,7 @@ class AlignmentMixin:
             "source_name": item.name,
             "source_layer": int(display.current_index),
         }
+        self._global_reference_follows()
         self.experiment.metadata[
             GLOBAL_DRIFT_REFERENCE_METADATA_KEY
         ] = dict(self._global_drift_reference)
@@ -590,6 +645,7 @@ class AlignmentMixin:
             return
         item, display = context
         state = self._manual_drift_state(item.item_id)
+        self._global_reference_follows()
         reference = self._global_drift_reference
         if not state["enabled"] or reference is None:
             QMessageBox.information(
@@ -642,6 +698,7 @@ class AlignmentMixin:
             self._sync_manual_drift_controls(item, display)
             self.statusBar().showMessage(
                 f"Drifted {scope} relative to the global reference{self._moved_angles_note(item.full_stack)}."
+                + self._manual_drift_note
             )
 
     def _visible_global_reference_point(
@@ -650,6 +707,7 @@ class AlignmentMixin:
     ) -> tuple[float, float] | None:
         if not self._global_reference_visible:
             return None
+        self._global_reference_follows()
         if self._global_reference_compatibility_error(item) is not None:
             return None
         assert self._global_drift_reference is not None
@@ -883,7 +941,9 @@ class AlignmentMixin:
             state["linear_start"] = None
             display.viewer.set_linear_reference(None)
             self._sync_manual_drift_controls(item, display)
-            self.statusBar().showMessage(f"Linear drift correction applied{self._moved_angles_note(item.full_stack)}.")
+            self.statusBar().showMessage(
+                f"Linear drift correction applied{self._moved_angles_note(item.full_stack)}.{self._manual_drift_note}"
+            )
 
     def _moved_angles_note(self, stack: ImageStack) -> str:
         """For the message of a correction that moves a map of angles by parts
@@ -942,23 +1002,19 @@ class AlignmentMixin:
             }
             for layer, shift_yx in sorted(shifts.items())
         ]
-        if not result.is_4d and not item.is_4d:
-            # Saved with the stack's other drift corrections, so that Apply
-            # saved moves a partner stack by all of them (4D data: left as
-            # they were).
-            moved_by = np.zeros((result.n_images, 2))
-            for layer, shift_yx in shifts.items():
-                moved_by[layer] = shift_yx
-            attrs = dict(result.data_array.attrs)
-            self._store_saved_drift(
-                attrs,
-                result.data.shape,
-                moved_by,
-                np.stack([translation_transform_from_shift(shift) for shift in moved_by]),
-                [WARP_MODEL_TRANSLATION] * result.n_images,
-                {"method": operation},
-            )
-            result.data_array.attrs = attrs
+        # Saved with the stack's other drift corrections, so that Apply
+        # saved moves a partner stack by all of them.
+        moved_by = np.zeros((result.n_images, 2))
+        for layer, shift_yx in shifts.items():
+            moved_by[layer] = shift_yx
+        not_saved = self._add_to_saved_drift(
+            item,
+            result,
+            moved_by,
+            np.stack([translation_transform_from_shift(shift) for shift in moved_by]),
+            [WARP_MODEL_TRANSLATION] * result.n_images,
+            {"method": operation},
+        )
         details = dict(details)
         details["subpixel_correction"] = not whole_pixels
         details["whole_pixels"] = whole_pixels
@@ -974,8 +1030,10 @@ class AlignmentMixin:
         )
         self._replace_active_processed_stack(item, display, result)
         display.viewer.set_crosshair_position(*crosshair_target)
-        if angles:
-            self.notify(f"Drift corrected{angles}.")
+        uneven = uneven_text(result, list(shifts.values()))
+        self._manual_drift_note = (f" {uneven}." if uneven else "") + not_saved
+        if angles or self._manual_drift_note:
+            self.notify(f"Drift corrected{angles}.{self._manual_drift_note}")
         return True
 
     @staticmethod
@@ -1044,27 +1102,19 @@ class AlignmentMixin:
             return None
         return saved_drift_in(item.stack.data_array.attrs, item.stack.data.shape)
 
-    def _store_saved_drift(
-        self,
-        attrs: dict,
-        shape,
-        shifts,
-        transforms,
-        models: list,
-        details: dict,
-        *,
-        compose: bool = True,
-    ) -> None:
-        """Into ``attrs`` of a stack of ``shape`` that was just corrected by
-        ``transforms`` (Save drift metadata ticked): its saved drift
-        corrections, these after those it had (``compose``), so that Apply
-        saved repeats all of them; with it unticked, none (they would no
-        longer be what the stack got)."""
-        if not self.processing.chk_save_drift_metadata.isChecked():
-            for key in DRIFT_KEYS:
-                attrs.pop(key, None)
-            return
-        store_saved_drift(attrs, shape, shifts, transforms, models, details, compose=compose)
+    def _add_to_saved_drift(self, item: ExperimentItem, result: ImageStack, *correction, stays: int | None = None) -> str:
+        """The images of ``item`` were moved by hand or as others were, to
+        ``result``: the ``correction`` (shifts, matrices, models, details) goes
+        after its saved ones, with Save drift metadata ticked. ``stays``: a
+        chunk that was not moved. Returns what to say where none are saved."""
+        moved = None
+        if item.is_4d:
+            moved = set(range(item.full_stack.n_chunks) if item.all_chunks else [item.current_chunk]) - {stays}
+        attrs = dict(result.data_array.attrs)
+        wanted = self.processing.chk_save_drift_metadata.isChecked()
+        saved = add_to_saved_drift(attrs, result.data.shape[-3:], *correction, moved=moved, wanted=wanted)
+        result.data_array.attrs = attrs
+        return "" if saved or not wanted else f" {NOT_SAVED}."
 
     @staticmethod
     def _chunk_with_saved_drift(item: ExperimentItem) -> int | None:
@@ -1124,6 +1174,16 @@ class AlignmentMixin:
                 f"to the front, and select {source.name} in the Data Browser."
             )
             return
+        # Those of a chunk corrected twice hold both: a chunk that took the
+        # first one already gets it again, which is said.
+        again = "" if done is None else moved_before_text(
+            target.full_stack.data_array.attrs,
+            [
+                chunk
+                for chunk in (range(target.full_stack.n_chunks) if target.all_chunks else [target.current_chunk])
+                if chunk != done
+            ],
+        )
         metadata = self._saved_drift_metadata(source)
         assert metadata is not None
         try:
@@ -1204,17 +1264,20 @@ class AlignmentMixin:
             applied_shifts = shifts
             applied_transforms = transforms
         applied_models = [WARP_MODEL_TRANSLATION] * len(applied_transforms) if whole_pixels else models
-        if not result.is_4d and not target.is_4d:
-            # Its own saved corrections from now on, after those it had.
-            attrs = dict(result.data_array.attrs)
-            self._store_saved_drift(
-                attrs,
-                result.data.shape,
-                *corrections_in_own_rows(result, measured_on, applied_transforms),
-                applied_models,
-                {"method": "shift" if whole_pixels else str(metadata.get("method", ""))},
-            )
-            result.data_array.attrs = attrs
+        turned = turned_axes(result, measured_on)
+        own_shifts, own_transforms = corrections_in_own_rows(result, measured_on, applied_transforms)
+        if turned:  # in the rows and columns of the stack that was moved
+            applied_shifts, applied_transforms = own_shifts, own_transforms
+        # Its own saved corrections from now on, after those it had.
+        not_saved = self._add_to_saved_drift(
+            target,
+            result,
+            own_shifts,
+            own_transforms,
+            applied_models,
+            {"method": "shift" if whole_pixels else str(metadata.get("method", ""))},
+            stays=done,
+        )
         self._record_image_operation(
             result,
             target,
@@ -1246,6 +1309,10 @@ class AlignmentMixin:
         self.notify(
             f"Applied saved drift corrections from {source.name} to {chunks}{target.name}{angles}."
             + (" Their z values run opposite ways: layers were paired by number." if opposite else "")
+            + (f" {turned_axes_text(turned, source.name)}" if turned else "")
+            + (f" {uneven}." if (uneven := uneven_text(result, applied_shifts)) else "")
+            + not_saved
+            + (f" {again}" if again else "")
         )
 
     def run_alignment(self, auto_roi: bool = False) -> None:
@@ -1892,7 +1959,11 @@ class AlignmentMixin:
                     attrs["alignment_models"] = [list(models) for models in transform_models]
             else:
                 details = self._alignment_operation_details
-                self._store_saved_drift(
+                chunk = None if source_full is None else int(self._alignment_source_chunk)
+                if chunk is not None and changed_meanwhile:  # kept as a stack of its own
+                    attrs, chunk = dict(without_drift_of_others(attrs, chunk)), None
+                wanted = self.processing.chk_save_drift_metadata.isChecked()
+                if not store_saved_drift(
                     attrs,
                     base_stack.data.shape,
                     shifts,
@@ -1903,10 +1974,10 @@ class AlignmentMixin:
                         "reference_mode": str(details.get("reference_mode", "")),
                         "reference_index": int(details.get("reference_index", 0)),
                     },
-                    # One chunk of 4D data: the saved corrections may be
-                    # another chunk's.
-                    compose=source_full is None,
-                )
+                    chunk=chunk,
+                    wanted=wanted,
+                ) and wanted:
+                    self._alignment_method_note += f" {NOT_SAVED}."
                 auto_roi_details = details.get("auto_roi_details")
                 if (
                     auto_roi_details is not None
@@ -1915,6 +1986,8 @@ class AlignmentMixin:
                     attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY][
                         "auto_roi"
                     ] = dict(auto_roi_details)
+            if uneven := uneven_text(base_stack, shifts):
+                self._alignment_method_note += f" {uneven}."
             aligned_da = xr.DataArray(
                 np.asarray(aligned_data),
                 dims=base_stack.data_array.dims,
@@ -2093,6 +2166,8 @@ class AlignmentMixin:
         self._alignment_chunk_waits = False  # the next one, for the clean-up of the last thread
         self._alignment_chunk_item_id: str | None = None
         self._alignment_operation_details: dict = {}
+        self._global_reference_state: dict | None = None  # the axes its point is given in
+        self._manual_drift_note = ""  # what to say of the last correction by hand
         self._alignment_reference_target_id: str | None = None
         self._alignment_reference_user_set = False
         self._manual_drift_states: dict[str, dict] = {}

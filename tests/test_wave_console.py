@@ -2640,5 +2640,49 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertEqual((self.console.locals["shared"], self.console.locals["note1"]), (7.0, "hi"))
 
 
+class DriftAfterMoreLayersTests(unittest.TestCase):
+    def test_more_layers_after_a_correction_nothing_is_saved(self) -> None:
+        """A drift corrected stack that got more layers in the console, and
+        was corrected again: the saved drift was the small rest alone, as it
+        was after Append in the windows."""
+        from scipy.ndimage import gaussian_filter, shift as nd_shift
+
+        from pyathina.drift import saved_drift_in
+        from pyathina.image_operations import DRIFT_NOT_KNOWN
+
+        image = np.zeros((48, 56))
+        for y, x in ((10, 12), (14, 40), (30, 20), (36, 44), (24, 30)):
+            image[y - 2 : y + 3, x - 2 : x + 3] = 1.0
+        image = gaussian_filter(image, 1.0) + 0.1
+        data = np.stack([nd_shift(image, step, order=1, mode="nearest") for step in ((0, 0), (2, -3), (-3, 4))])
+
+        def after(*lines: str, name: str = "w") -> tuple:
+            experiment = Experiment()
+            experiment.add_stack(ImageStack(data.copy(), name="w"))
+            session = PyAthinaSession(experiment)
+            consoles = {mode: WaveConsole(session, mode=mode) for mode in ("python", "igor")}
+            stream = StringIO()
+            with redirect_stdout(stream), redirect_stderr(stream):
+                for line in lines:
+                    consoles["python" if "Drift(" in line else "igor"].push(line)
+            self.assertNotIn("rror", stream.getvalue())
+            stack = next(item for item in experiment.items() if item.name == name).stack
+            attrs = stack.data_array.attrs
+            return saved_drift_in(attrs, stack.data.shape), bool(attrs.get(DRIFT_NOT_KNOWN))
+
+        fill = "w[][][3] = w[p][q][0]"
+        for name, more in (
+            ("w", ("InsertPoints/M=2 3, 1, w", fill)),
+            ("w", ("Redimension/N=(-1,-1,4) w", fill)),
+            ("both", ("Concatenate/NP=2 {w, w}, both",)),
+        ):
+            with self.subTest(more[0]):
+                self.assertEqual(after("w = Drift(w)", *more, f"{name} = Drift({name})", name=name), (None, True))
+                saved, marked = after(*more, f"{name} = Drift({name})", name=name)  # no correction before: all is saved
+                self.assertEqual((len(saved["shifts_yx"]), marked), (4 if name == "w" else 6, False))
+        # One image of them is an image of its own.
+        self.assertEqual(after("w = Drift(w)", "Redimension/N=(-1,-1,1) w"), (None, False))
+
+
 if __name__ == "__main__":
     unittest.main()

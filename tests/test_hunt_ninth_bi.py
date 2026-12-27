@@ -61,6 +61,8 @@ class DichroismKeepsTheScaleBarTests(MainWindowTestCase):
 
     def result_of(self, command, *selected) -> ImageStack:
         window = self.window
+        window.stack_display_windows[selected[0]].activateWindow()
+        self.app.processEvents()
         window._set_active_window(selected[0])
         self.select(*selected)
         before = {item.item_id for item in window.experiment.items()}

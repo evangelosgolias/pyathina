@@ -937,7 +937,7 @@ class Wave(NDArrayOperatorsMixin):
             layers = _numbers_taken(self._da, key, "z")
             if layers is not None:
                 part._take_layers(self, layers.tolist())
-            if any(name in self._da.attrs for name in DRIFT_KEYS):
+            if "t" in self._da.dims or any(name in self._da.attrs for name in DRIFT_KEYS):
                 part._drop_drift_of_others(self._da, key)
             apart = _pixels_apart(self._da, key)
             part._widths = self._widths[0] * apart[0], self._widths[1] * apart[1]

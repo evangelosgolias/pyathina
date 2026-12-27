@@ -1333,9 +1333,11 @@ class PEEMImageView(pg.GraphicsLayoutWidget):
             new_x, new_y = points[moved_index]
             other_index = 1 - moved_index
             other_x, other_y = self._measurement_last_positions[other_index]
+            # (In this order a level or upright line stays exactly so: it
+            # alone has a distance where x and y have unlike units.)
             self._measurement_raw_positions[other_index] = (
-                other_x + new_x - old_x,
-                other_y + new_y - old_y,
+                new_x + (other_x - old_x),
+                new_y + (other_y - old_y),
             )
             points = self.measurement_points()
         self._measurement_last_positions = points

@@ -33,6 +33,7 @@ from pyathina.image_operations import (
     angle_period,
     angles_wrap,
     append_operation_name,
+    forget_saved_drift,
     interpolation_for,
     is_numbered_map,
     moved_by_nearest_pixels,
@@ -48,6 +49,7 @@ from pyathina.file_formats import SPECTRUM_FILE_SUFFIXES
 from pyathina.formatting import composed
 from pyathina.io import (
     HDF5_FILE_EXTENSIONS,
+    MORE_IMAGES_KEY,
     filename_pattern_regex,
     find_files_matching,
     import_remarks,
@@ -273,6 +275,8 @@ def _load_file(path: Path, part, profile) -> tuple[ImageStack | xr.DataArray, st
             return _with_an_image(load_h5_dataset(path, wanted)), said
         inside = list_h5_datasets(path, curves=True)
         data = _with_an_image(load_h5_file(path))
+        # Its other images are named here, with the way to read them: not counted once more.
+        getattr(data, "data_array", data).attrs.pop(MORE_IMAGES_KEY, None)
         read = str(getattr(data, "data_array", data).attrs.get("h5_dataset_path", ""))
         others = [one for one in inside if one.strip("/") != read.strip("/")]
         more = f' and {len(others) - 2} more' if len(others) > 2 else ""
@@ -500,8 +504,9 @@ def commands(console) -> list[Callable]:
         name = corrected.name or "It"
         if saved is None and measured_on.data_array.attrs.get(drift.DRIFT_NOT_KNOWN):
             raise ValueError(
-                f"What moved {name} is not all known: it is a part of a dataset with drift corrections of its own. "
-                "Correct that one as a whole."
+                f"What moved {name} is not all known: it had a drift correction before it was cropped, binned, turned, "
+                "given other layers or taken out of its dataset, or one that was not saved with it. Apply the drift "
+                "correction of the whole images first, and then do the same with both."
             )
         if saved is None:
             raise ValueError(f"{name} has no drift correction to apply: ApplyDrift(w, Drift(other)).")
@@ -538,22 +543,35 @@ def commands(console) -> list[Callable]:
             print("Their z values run opposite ways: layers were paired by number.")
         if done is not None:
             print(f"Chunk {done} has these corrections already: the others were moved.")
+            again = drift.moved_before_text(
+                stack.data_array.attrs, [chunk for chunk in range(stack.n_chunks) if chunk != done]
+            )
+            if again:
+                print(again)
         warped = max(ranks, default=0) == 2 and whole is None
         applied = transforms if whole is None else np.stack([translation_transform_from_shift(shift) for shift in whole])
+        turned = drift.turned_axes(result, measured_on)
+        own_shifts, own = drift.corrections_in_own_rows(result, measured_on, applied)
+        if turned:
+            print(drift.turned_axes_text(turned, name))
+        if uneven := drift.uneven_text(result, own_shifts):
+            print(f"{uneven}.")
         applied_models = models if whole is None else ["translation"] * len(whole)
-        if not result.is_4d:  # its own from now on, after those it had
-            attrs = dict(result.data_array.attrs)
-            drift.store_saved_drift(
-                attrs, result.data.shape, *drift.corrections_in_own_rows(result, measured_on, applied), applied_models,
-                {"method": str(saved.get("method", "")) if whole is None else "shift"},
-            )
-            result.data_array.attrs = attrs
+        attrs = dict(result.data_array.attrs)
+        # Its own from now on, after those it had.
+        if not drift.add_to_saved_drift(
+            attrs, result.data.shape[-3:], own_shifts, own, applied_models,
+            {"method": str(saved.get("method", "")) if whole is None else "shift"},
+            moved=[chunk for chunk in range(result.n_chunks) if chunk != done] if result.is_4d else None,
+        ):
+            print(f"{drift.NOT_SAVED}.")
+        result.data_array.attrs = attrs
         return with_step(
             result, wave, "apply_saved_drift_corrections", "apply_warp" if warped else "apply_shift", others=(corrected,),
             interpolation_order=0 if whole is not None or nearest else 1 if warped else spline,
             correction_source=operand(corrected), saved_method=str(saved.get("method", "")),
-            shifts_yx=(shifts if whole is None else np.asarray(whole)).tolist(),
-            transforms=applied.tolist(), transform_models=applied_models, whole_pixels=whole is not None,
+            shifts_yx=(own_shifts if turned else shifts if whole is None else np.asarray(whole)).tolist(),
+            transforms=(own if turned else applied).tolist(), transform_models=applied_models, whole_pixels=whole is not None,
             **({} if done is None else {"chunk_left_as_it_was": done}),
         )
 
@@ -607,8 +625,7 @@ def commands(console) -> list[Callable]:
 
         result = worked_out(wave, "Warp", every_layer(warped))
         keep_drawing_keys(result.data_array.attrs)
-        for key in drift.DRIFT_KEYS:
-            result.data_array.attrs.pop(key, None)
+        forget_saved_drift(result.data_array.attrs)
         return with_step(
             result, wave, "warp_image", "_warp_image_with_affine", affine_matrix_xy=numbers.tolist(),
             **({} if order else {"interpolation_order": 0}),

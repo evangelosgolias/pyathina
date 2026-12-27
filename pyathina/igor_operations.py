@@ -612,7 +612,7 @@ def _follow_layers(data: xr.DataArray, new: xr.DataArray, dim: int, order) -> xr
     layers, 3 the chunks): the metadata of each layer go with it (``order``:
     the old layer of every new one; None when there are new ones)."""
     if dim == 2 and "z" in data.dims:
-        new.attrs = rearrange_layers(data.attrs, order, n_images=data.sizes["z"])
+        new.attrs = rearrange_layers(data.attrs, order, n_images=data.sizes["z"], one_image=new.sizes.get("z") == 1)
     elif dim == 3 and CHUNKS_METADATA_KEY in new.attrs:
         # Which stack each chunk was is not followed here.
         new.attrs[CHUNKS_METADATA_KEY] = [*new.attrs[CHUNKS_METADATA_KEY], {"operation": "console"}]

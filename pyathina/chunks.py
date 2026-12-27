@@ -25,6 +25,7 @@ from pyathina.image_operations import (
     CHUNKS_METADATA_KEY,
     angle_period,
     forget_layer_values,
+    forget_saved_drift,
     is_an_amount,
     keep_every_layer_marks,
     keep_shared_layer_values,
@@ -105,7 +106,7 @@ def extract_chunks(stack: ImageStack, indices: Sequence[int]) -> ImageStack:
         values,
         dims=AXES_4D,
         coords={axis: selected.coords[axis].copy(deep=True) for axis in AXES_4D},
-        attrs=deepcopy(without_drift_of_others(dict(stack.data_array.attrs), indices[0] if len(indices) == 1 else -1)),
+        attrs=deepcopy(without_drift_of_others(dict(stack.data_array.attrs), indices, still_4d=len(indices) > 1)),
         name=stack.data_array.name,
     )
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
@@ -241,6 +242,7 @@ def swap_z_and_t(stack: ImageStack) -> ImageStack:
         "x": da.coords["x"].copy(deep=True),
     }
     attrs = deepcopy(dict(da.attrs))
+    forget_saved_drift(attrs)
     forget_layer_values(attrs, stack.n_images)
     # A mark on one layer was on that layer of every chunk, which is a chunk
     # now: no layer of the result holds its images.
@@ -307,7 +309,8 @@ def reduce_chunks(
         result_values.astype(dtype),
         dims=AXES_3D,
         coords={axis: da.coords[axis].copy(deep=True) for axis in AXES_3D},
-        attrs=deepcopy(dict(da.attrs)),
+        # (The drift corrections saved with 4D data are those of one chunk.)
+        attrs=deepcopy(without_drift_of_others(dict(da.attrs), chosen)),
         name=da.name,
     )
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
@@ -387,11 +390,14 @@ def _region_by_chunk(
         raise ValueError(f"Layer {layer} is outside 0..{stack.n_images - 1}.")
     data = np.asarray(stack.data)
     period = region_angle_period(stack, statistic, part)
-    rows = []
+    rows, before = [], None
     for t in range(stack.n_chunks):
         chunk = data[t] if layer is None else data[t, int(layer)]
         if part is not None and complex_data.is_complex(chunk):
             chunk = part.values(chunk)  # unwrapping needs whole images
+            if part.part == "phase" and part.unwrap:  # on the turns of the chunk before
+                images = chunk if layer is None else chunk[np.newaxis]
+                before = complex_data.join_turns(images, degrees=part.degrees, before=before)
         values = chunk[:, mask] if layer is None else chunk[mask]
         rows.append(_region_statistic(np.asarray(values, dtype=np.float64), statistic, period))
     return np.stack(rows)

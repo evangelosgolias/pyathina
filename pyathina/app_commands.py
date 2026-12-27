@@ -82,6 +82,9 @@ DATA_EDIT_COMMANDS = frozenset(
         "bin",
         "resample",
         "background",
+        "centre_histogram",
+        "chunks_remove",
+        "chunks_swap",
         "filter",
         "threshold",
         "edges",
@@ -239,16 +242,17 @@ class CommandsMixin:
         )
         has_selection = lambda: self.workspace.selected_item_id() is not None
 
-        def can_edit_selected(*, image: bool = False) -> bool:
-            """For what changes the dataset selected in the Data Browser,
-            whichever image is active."""
-            item = self.experiment.get(self.workspace.selected_item_id() or "")
+        def is_free(item) -> bool:  # for changes, of what a drift correction does not work on
             return (
                 item is not None
                 and item.kind != "backup"
-                and (item.is_image or not image)
                 and not (self._alignment_running and item.item_id == self._alignment_target_id)
             )
+
+        def can_edit_selected() -> bool:
+            """For what changes the dataset selected in the Data Browser,
+            whichever image is active."""
+            return is_free(self.experiment.get(self.workspace.selected_item_id() or ""))
 
         def has_backup() -> bool:
             context = self._active_context(show_message=False, complex_ok=True)
@@ -794,7 +798,7 @@ class CommandsMixin:
                 "FFT filtering (interactive)",
                 self.open_fft_filter,
                 "Image processing",
-                lambda: can_edit_selected(image=True),
+                lambda: is_free(self._fft_filter_item()),
             ),
             UserCommand(
                 "rotate_image",
@@ -982,12 +986,13 @@ class CommandsMixin:
         ]
         # Commands that change the active dataset's data are unavailable for
         # the dataset that drift correction is still working on.
-        editable = lambda: (
-            has_active() and not self._active_item_is_aligning()
-        )
-        editable.needs = "an image window"
+        def editable(applies):
+            still = lambda: applies() and not self._active_item_is_aligning()
+            still.needs = applies.needs
+            return still
+
         commands = [
-            replace(command, enabled=editable)
+            replace(command, enabled=editable(command.enabled))
             if command.command_id in DATA_EDIT_COMMANDS
             else command
             for command in commands

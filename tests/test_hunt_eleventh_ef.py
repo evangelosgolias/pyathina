@@ -99,7 +99,7 @@ class MenuKeysTests(MainWindowTestCase):
 class CommandTargetTests(MainWindowTestCase):
     """A command is there when what it works on is."""
 
-    def test_scaling_and_fft_filtering_go_by_the_data_browser_selection(self) -> None:
+    def test_scaling_and_fft_filtering_are_there_with_a_dataset_for_them(self) -> None:
         window = self.window
         first = window.experiment.add_stack(image(name="first"))
         second = window.experiment.add_stack(image(name="second"))
@@ -118,6 +118,10 @@ class CommandTargetTests(MainWindowTestCase):
         self.assertEqual(there(), [True, True])
         # Another image is being drift corrected: the selected one is free.
         window.display_experiment_item(second.item_id)
+        window.show()
+        self.app.processEvents()  # the Operations panel opens at the start
+        window.activateWindow()
+        self.assertTrue(self._wait_until(lambda: self.app.activeWindow() is window))
         window._alignment_running, window._alignment_target_id = True, second.item_id
         try:
             self.assertEqual(there(), [True, True])
@@ -125,11 +129,14 @@ class CommandTargetTests(MainWindowTestCase):
             self.assertEqual(there(), [False, False])
         finally:
             window._alignment_running, window._alignment_target_id = False, None
-        # An image in front and nothing selected: there is nothing to open on.
+        # Nothing selected: the filter opens on the image in front only.
         window.workspace.data_tree.setCurrentItem(None)
         window.workspace.data_tree.clearSelection()
         self.assertIsNone(window.workspace.selected_item_id())
         self.assertEqual(there(), [False, False])
+        window.stack_display_windows[second.item_id].activateWindow()
+        self.assertTrue(self._wait_until(lambda: self.app.activeWindow() is not window))
+        self.assertEqual(there(), [False, True])
 
 
 class MenuBarOfTheDataBrowserTests(MainWindowTestCase):

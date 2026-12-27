@@ -16,6 +16,7 @@ from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.cloud_files import online_only_files
 from pyathina.console_steps import Stopped
 from pyathina.experiment import ExperimentItem
+from pyathina.profileviewer import SavedProfileWindow
 from pyathina.scripting import image_axes_change
 from pyathina.scripting_ui import BUSY, PythonConsoleWindow
 from pyathina.ui_features import run_dialog
@@ -214,10 +215,15 @@ class ConsolesMixin:
         ``key`` (waves_dialogs.DIALOGS), or athina's scaling dialog for
         Change scaling…. True when it was accepted."""
         if key == "scaling":
-            # The wave the tab's line names: the first selected, else the
-            # active window's.
-            selected = list(self.workspace.selected_item_ids())
-            item = self.experiment.get(selected[0] if selected else self.active_window_id or "")
+            # That of the graph in front (a menu entry); else the wave the
+            # tab's line names: the first selected, else the active window's.
+            front = self._front_window()
+            item = self._item_of_image_in_front()
+            if isinstance(front, SavedProfileWindow):
+                item = self.experiment.get(front.item_id)
+            if item is None:
+                selected = list(self.workspace.selected_item_ids())
+                item = self.experiment.get(selected[0] if selected else self.active_window_id or "")
             if item is None:
                 QMessageBox.information(
                     self,

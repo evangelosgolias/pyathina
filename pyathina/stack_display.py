@@ -74,13 +74,16 @@ from pyathina.formatting import compact_number, same_unit
 from pyathina.icons import set_icon
 from pyathina.info_cursor import ImageReadout, InfoCursor, insert_bar_after
 from pyathina.measurement_marks import (
+    NO_DISTANCE,
     drawing_to_mark,
+    mark_distance,
+    mark_labels,
     mark_to_drawing,
     mark_units,
     mark_values,
     now_utc,
-    reciprocal_units,
-    scaled_units,
+    report_lines,
+    xy_units,
 )
 from pyathina.models import ImageStack
 from pyathina.plain_text import html_text, plain_label
@@ -900,6 +903,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             degrees_text,
             is_joined_phase,
             k2_meaning,
+            lost_note,
             turn_not_made,
             value_directions,
             zero_of_the_lab,
@@ -926,7 +930,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
                 "This map was made of a fit's phase, which need not be the light's angle.\n"
                 "For directions, fit the stack again (Analysis > Magnetism > Fit XMLD Map…)."
             )
-        return zero_of_the_lab(self.stack)
+        return zero_of_the_lab(self.stack) or lost_note(self.stack)
 
     # ------------------------------------------------------------ arrow map
     def show_arrow_map(self, arrows, settings: dict, grid=None) -> None:
@@ -1386,15 +1390,16 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             return saved_records(self.stack.data_array.attrs)
         return copy.deepcopy(self.own_drawing)
 
-    def rescale_own_drawing(self, old_axes, new_axes) -> None:
+    def rescale_own_drawing(self, old_axes, new_axes, old_units=None) -> None:
         """Set scaling of the image (``old_axes`` and ``new_axes``: its x
-        and y values before and after): the window's own drawing stays on
-        its pixels, as the image's does."""
+        and y values before and after; ``old_units``: their xy_units
+        before): the window's own drawing stays on its pixels, as the
+        image's does."""
         if not self.own_drawing:
             return
-        units = self._measurement_units()
         moved = rescaled_drawing(
-            with_drawing({}, self.own_drawing, units), old_axes, new_axes, units
+            with_drawing({}, self.own_drawing, self._measurement_units()),
+            old_axes, new_axes, xy_units(self.stack), old_units,
         )
         if moved is not None:
             self.own_drawing = saved_records(moved)
@@ -1481,6 +1486,8 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             raise ValueError(
                 "The two main crosshairs must be at different positions."
             )
+        if math.isnan(raw):
+            raise ValueError(NO_DISTANCE)
         scaled_value = float(value)
         if not np.isfinite(scaled_value) or scaled_value <= 0.0:
             raise ValueError("Scale distance must be a positive number.")
@@ -1488,10 +1495,10 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self._measurement_scale_reference = scaled_value
         self._update_measurement_report()
 
-    def rescale_measurement(self, old_axes, new_axes) -> None:
+    def rescale_measurement(self, old_axes, new_axes, old_units=None) -> None:
         """Set scaling of the image (``old_axes`` and ``new_axes``: its x and
-        y values before and after): the Measure cursors stay on their
-        pixels, and a calibration (Set scale…) keeps the distance it gives
+        y values before and after; ``old_units``: their xy_units before): the
+        Measure cursors stay on their pixels, and a calibration (Set scale…) keeps the distance it gives
         them, as calibrated marks do."""
         map_x = coordinate_map(old_axes[0], new_axes[0])
         map_y = coordinate_map(old_axes[1], new_axes[1])
@@ -1499,10 +1506,12 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             return
         first, second = self.viewer.measurement_points()[:2]
         if self._measurement_scale != 1.0:
-            old = math.dist(first, second)
-            new = math.dist(
+            units = self._measurement_units()
+            old = mark_distance(first, second, units if old_units is None else mark_units(*old_units))
+            new = mark_distance(
                 (map_x(first[0]), map_y(first[1])),
                 (map_x(second[0]), map_y(second[1])),
+                units,
             )
             if old > 0.0 and new > 0.0 and math.isfinite(old / new):
                 self._measurement_scale *= old / new
@@ -1531,12 +1540,13 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             [first, second, corner],
             self._measurement_scale,
             self._measurement_two_pi,
+            self._measurement_units(),
         )
         values["points"] = [first, second, corner]
         return values
 
     def _measurement_units(self) -> str:
-        return mark_units(self.stack.axis_units("x"), self.stack.axis_units("y"))
+        return mark_units(*xy_units(self.stack))
 
     @staticmethod
     def _measurement_number(value: float) -> str:
@@ -1547,62 +1557,27 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
             return
         values = self.measurement_values()
         unit = self._measurement_units()
-        suffix = f" {unit}" if unit else ""
-        scaled_unit = scaled_units(unit, self._measurement_scale)
-        scaled_suffix = f" {scaled_unit}" if scaled_unit else ""
         first, second, corner = values["points"]
-        html_suffix = html_text(suffix)
+        x_suffix, y_suffix = (
+            html_text(f" {own}") if own else "" for own in (getattr(unit, "x", unit), getattr(unit, "y", unit))
+        )
         positions = [
             '<span style="color:#d32f2f"><b>Cursor 1</b>: '
-            f"x={self._measurement_number(first[0])}{html_suffix}, "
-            f"y={self._measurement_number(first[1])}{html_suffix}</span>",
+            f"x={self._measurement_number(first[0])}{x_suffix}, "
+            f"y={self._measurement_number(first[1])}{y_suffix}</span>",
             '<span style="color:#1976d2"><b>Cursor 2</b>: '
-            f"x={self._measurement_number(second[0])}{html_suffix}, "
-            f"y={self._measurement_number(second[1])}{html_suffix}</span>",
+            f"x={self._measurement_number(second[0])}{x_suffix}, "
+            f"y={self._measurement_number(second[1])}{y_suffix}</span>",
         ]
         if self._measurement_mode == "angle":
             positions.append(
                 '<span style="color:#d81b60"><b>Angle corner</b>: '
-                f"x={self._measurement_number(corner[0])}{html_suffix}, "
-                f"y={self._measurement_number(corner[1])}{html_suffix}</span>"
+                f"x={self._measurement_number(corner[0])}{x_suffix}, "
+                f"y={self._measurement_number(corner[1])}{y_suffix}</span>"
             )
-        lines = [
-            "Original axes:",
-            "  distance = "
-            f"{self._measurement_number(values['raw_distance'])}{suffix}",
-            f"  Δx = {self._measurement_number(values['raw_dx'])}{suffix}",
-            f"  Δy = {self._measurement_number(values['raw_dy'])}{suffix}",
-        ]
-        if self._measurement_reciprocal:
-            inverse_unit = f" {reciprocal_units(scaled_unit)}" if scaled_unit else ""
-            prefix = "2π/" if self._measurement_two_pi else "1/"
-            lines.extend(
-                [
-                    f"Reciprocal scale ({prefix}distance):",
-                    "  R distance = "
-                    f"{self._measurement_number(values['reciprocal_distance'])}"
-                    f"{inverse_unit}",
-                    "  R horizontal = "
-                    f"{self._measurement_number(values['reciprocal_dx'])}"
-                    f"{inverse_unit}",
-                    "  R vertical = "
-                    f"{self._measurement_number(values['reciprocal_dy'])}"
-                    f"{inverse_unit}",
-                ]
-            )
-        else:
-            lines.extend(
-                [
-                    "Scaled direct distance:",
-                    "  D distance = "
-                    f"{self._measurement_number(values['scaled_distance'])}"
-                    f"{scaled_suffix}",
-                    "  D horizontal = "
-                    f"{self._measurement_number(values['scaled_dx'])}{scaled_suffix}",
-                    "  D vertical = "
-                    f"{self._measurement_number(values['scaled_dy'])}{scaled_suffix}",
-                ]
-            )
+        lines = report_lines(
+            values, unit, self._measurement_scale, self._measurement_reciprocal, self._measurement_two_pi
+        )
         if self._measurement_mode == "angle":
             angle = values["angle_degrees"]
             lines.append(
@@ -1620,27 +1595,16 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         )
 
     def measurement_label(self, mode: str) -> str:
-        values = self.measurement_values()
-        if str(mode) == "angle":
-            angle = values["angle_degrees"]
-            return (
-                "Angle undefined"
-                if angle is None
-                else f"{angle:.6g}°"
-            )
-        prefix = "R" if self._measurement_reciprocal else "D"
-        value = (
-            values["reciprocal_distance"]
-            if self._measurement_reciprocal
-            else values["scaled_distance"]
-        )
-        unit = scaled_units(self._measurement_units(), self._measurement_scale)
-        if self._measurement_reciprocal:
-            unit = reciprocal_units(unit)
-        return (
-            f"{prefix} = {self._measurement_number(value)}"
-            + (f" {unit}" if unit else "")
-        )
+        return mark_labels(
+            {
+                "kind": "angle" if str(mode) == "angle" else "distance",
+                "points": self.measurement_values()["points"],
+                "space": "reciprocal" if self._measurement_reciprocal else "direct",
+                "inverse_two_pi": self._measurement_two_pi,
+                "scale_factor": self._measurement_scale,
+            },
+            self._measurement_units(),
+        )[1]
 
     def save_measurement_mark(self, mode: str, note: str = "") -> dict:
         """Keep the measurement on the image as a mark: a drawing object

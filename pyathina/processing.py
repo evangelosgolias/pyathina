@@ -2015,10 +2015,11 @@ def _placed(steps: np.ndarray, upsample_factor: Optional[int]) -> tuple[np.ndarr
     return shift, translation_transform_from_shift(shift)
 
 
-def _cumulative_model(step: str, base: str) -> str:
+def _cumulative_model(step: str, base: str, *, turn_missing: bool = False) -> str:
     """The model of a layer moved by a step from another one with the model
-    ``base``: where the place of that one is not known, nor is its own."""
-    doubt = _doubt(np.inf) if _drift_certain(step) and not _drift_certain(base) else ""
+    ``base``: where the place of that one is not known, or its turn
+    (``turn_missing``), nor is its own."""
+    doubt = _doubt(np.inf) if _drift_certain(step) and (turn_missing or not _drift_certain(base)) else ""
     return f"{step}{doubt} cumulative"
 
 
@@ -2458,8 +2459,15 @@ def _align_stack_cumulative(
 
     if method != ALIGNMENT_METHOD_PHASE:
         upsample_factor = None
+    turns = method in (ALIGNMENT_METHOD_ECC, ALIGNMENT_METHOD_FEATURE) and (allow_rotation or allow_scale or allow_skew)
+
+    def turn_missing(model: str) -> bool:
+        """Whether a layer was only shifted, though it may be turned: the
+        next ones, measured on it, would miss its turn too."""
+        return turns and drift_by_phase_correlation(model)
+
     steps = transforms.copy()  # multiplied, as they were measured
-    last = reference_index  # the last layer that was measured for certain
+    last = reference_index  # the last layer that was measured for certain, with its turn
     for index in range(reference_index + 1, n_images):
         step_transform, step_model, base = _step_from_measured(
             lambda base: _align_single_image(
@@ -2480,10 +2488,12 @@ def _align_stack_cumulative(
             index - 1,
         )
         steps[index] = np.asarray(step_transform, dtype=np.float32) @ steps[base]
-        if _drift_certain(step_model):
+        if _drift_certain(step_model) and not turn_missing(step_model):
             last = index
         shifts[index], transforms[index] = _placed(steps[index], upsample_factor)
-        transform_models[index] = _cumulative_model(step_model, transform_models[base])
+        transform_models[index] = _cumulative_model(
+            step_model, transform_models[base], turn_missing=turn_missing(transform_models[base])
+        )
         if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
             aligned[index] = apply_shift(
                 arr[index],
@@ -2503,7 +2513,7 @@ def _align_stack_cumulative(
         if progress_callback is not None:
             progress_callback(done, n_images)
 
-    last = reference_index  # the last layer that was measured for certain
+    last = reference_index  # the last layer that was measured for certain, with its turn
     for index in range(reference_index - 1, -1, -1):
         step_transform, step_model, base = _step_from_measured(
             lambda base: _align_single_image(
@@ -2524,10 +2534,12 @@ def _align_stack_cumulative(
             index + 1,
         )
         steps[index] = np.asarray(step_transform, dtype=np.float32) @ steps[base]
-        if _drift_certain(step_model):
+        if _drift_certain(step_model) and not turn_missing(step_model):
             last = index
         shifts[index], transforms[index] = _placed(steps[index], upsample_factor)
-        transform_models[index] = _cumulative_model(step_model, transform_models[base])
+        transform_models[index] = _cumulative_model(
+            step_model, transform_models[base], turn_missing=turn_missing(transform_models[base])
+        )
         if method in (ALIGNMENT_METHOD_PHASE, ALIGNMENT_METHOD_CORRELATION):
             aligned[index] = apply_shift(
                 arr[index],

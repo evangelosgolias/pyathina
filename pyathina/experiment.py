@@ -1162,7 +1162,9 @@ class Experiment:
         stacked_images: list[str] = []
         stacked_sources: list[dict] = []
         from pyathina.image_frame import image_frame_record
-        from pyathina.image_operations import _names_fov_rotation, joined_recorded_values, shared_value_attrs
+        from pyathina.image_operations import (
+            DRIFT_KEYS, DRIFT_NOT_KNOWN, _names_fov_rotation, joined_recorded_values, shared_value_attrs,
+        )
 
         for item in selected:
             assert item.stack is not None
@@ -1180,6 +1182,12 @@ class Experiment:
         for values in (recorded, recorded.get("h5_mapped_metadata", {}), recorded.get("user_metadata", {})):
             for key in [key for key in values if _names_fov_rotation(key)]:
                 del values[key]
+        # Of stacks that drift corrections moved, as Append: the next one is not all.
+        if any(
+            item.stack.n_images > 1 and not {*DRIFT_KEYS, DRIFT_NOT_KNOWN}.isdisjoint(item.stack.data_array.attrs)
+            for item in selected
+        ):
+            recorded[DRIFT_NOT_KNOWN] = True
 
         data_array = xr.DataArray(
             data,

@@ -447,6 +447,11 @@ def image_frame(stack: ImageStack) -> Frame | None:
     return common_frame([image.frame for image in images_of(stack)])
 
 
+def images_by(attrs: Mapping) -> list[Image]:
+    """As :func:`images_of`, of a dataset that had this metadata."""
+    return _images(attrs)
+
+
 def recorded_frame(attrs: Mapping) -> Frame | None:
     """As :func:`image_frame`, of a dataset that had this metadata."""
     return common_frame([image.frame for image in _images(attrs)])

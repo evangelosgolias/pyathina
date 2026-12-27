@@ -27,8 +27,8 @@ from pyathina.experiment import (
 from pyathina.file_checks import whole_path
 from pyathina.formatting import composed
 from pyathina.image_operations import (
+    DRIFT_KEYS,
     IMAGE_OPERATIONS_METADATA_KEY,
-    SAVED_DRIFT_METADATA_KEY,
     SCRIPT_OPERATION_METADATA_KEY,
     append_operation_name,
     apply_image_filter,
@@ -36,6 +36,7 @@ from pyathina.image_operations import (
     bin_stack,
     crop_stack_to_roi,
     detect_image_edges,
+    forget_saved_drift,
     remove_stack_layers,
     resample_stack,
     reverse_stack,
@@ -689,8 +690,7 @@ class PyAthinaSession:
         corrections go, as with Rotate image: Apply saved moved a partner
         stack the other way by them, twice the drift."""
         before, attrs = item.full_stack, stack.data_array.attrs
-        keys = ("alignment_shifts", "alignment_transforms", "alignment_models", SAVED_DRIFT_METADATA_KEY)
-        if before is None or not any(key in attrs for key in keys):
+        if before is None or not any(key in attrs for key in DRIFT_KEYS):
             return
         moved = item.item_id in self.pixels_moved
         if not moved and before.data.shape == stack.data.shape:
@@ -701,8 +701,7 @@ class PyAthinaSession:
             # (Rescaled only, the values stay in their rows.)
             moved = turned and not np.array_equal(before.data, stack.data, equal_nan=True)
         if moved:
-            for key in keys:
-                attrs.pop(key, None)
+            forget_saved_drift(attrs)
 
     def _drawing_follows(self, item: ExperimentItem, stack: ImageStack) -> None:
         """``stack`` replaces the image of ``item``. With other x and y
@@ -732,13 +731,14 @@ class PyAthinaSession:
         else:
             # Lazily: the drawing module needs Qt, a script may not.
             from pyathina.drawing import rescaled_drawing
-            from pyathina.measurement_marks import mark_units
+            from pyathina.measurement_marks import xy_units
 
             moved = rescaled_drawing(
                 stack.data_array.attrs,
                 old_xy,
                 new_xy,
-                mark_units(stack.axis_units("x"), stack.axis_units("y")),
+                xy_units(stack),
+                xy_units(item.full_stack),
             )
             if moved is not None:
                 stack.data_array.attrs = moved

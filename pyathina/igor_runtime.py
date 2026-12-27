@@ -2458,7 +2458,9 @@ def resize_like(data: xr.DataArray, values: np.ndarray) -> xr.DataArray:
     attrs = dict(data.attrs)
     if "z" in data.dims and "z" in dims_names and data.sizes["z"] != values.shape[dims_names.index("z")]:
         # Another number of layers: the names of the old ones are no use.
-        attrs = rearrange_layers(attrs, None, n_images=data.sizes["z"])
+        attrs = rearrange_layers(
+            attrs, None, n_images=data.sizes["z"], one_image=values.shape[dims_names.index("z")] == 1
+        )
     return xr.DataArray(values, dims=dims_names, coords=coords, attrs=attrs, name=data.name)
 
 

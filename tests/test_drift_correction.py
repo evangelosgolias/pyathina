@@ -14,6 +14,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+import xarray as xr
 from PyQt6.QtWidgets import QGroupBox, QLabel, QMessageBox, QRadioButton
 
 from pyathina.app import MainWindow
@@ -22,9 +23,18 @@ from pyathina.app_alignment import (
     ALIGNMENT_SETTINGS_KEY,
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
 )
+from pyathina.chunks import extract_chunks, reduce_chunks
+from pyathina.drift import DRIFT_NOT_KNOWN, corrected, saved_drift_in, shifted
+from pyathina.experiment import Experiment
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LIST_OF_OPERATIONS_METADATA_KEY,
+    average_stack,
+    bin_stack,
+    crop_stack_to_roi,
+    insert_stack_data,
+    rotate_axes,
+    rotate_stack,
 )
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
@@ -99,6 +109,39 @@ class DriftCorrectionTests(MainWindowTestCase):
             self.assertIs(self.window.experiment.get(item_id).stack, before)
         finally:
             self._stop_fake_alignment()
+
+    def test_the_data_being_corrected_stay_as_they_are(self) -> None:
+        """Changed meanwhile, they kept their drift: the result came beside them."""
+        window, said = self.window, []
+        stack = ImageStack(np.random.default_rng(5).random((3, 4, 8, 10)), name="aligning")
+        item = window.experiment.get(window.add_stack_to_experiment(stack))
+        window.display_experiment_item(item.item_id)
+        window._set_active_window(item.item_id)
+        commands = "centre_histogram", "chunks_swap", "chunks_remove"
+
+        def on() -> list[bool]:
+            window._refresh_subject_menus()
+            return [window.subject_actions[name].isEnabled() for name in commands]
+
+        self.assertEqual(on(), [True] * 3)
+        before = item.full_stack
+        self._start_fake_alignment(item.item_id)
+        with patch(
+            "pyathina.app_alignment.QMessageBox.information", lambda _parent, _title, text: said.append(text)
+        ), patch("pyathina.app_scaling.run_dialog", side_effect=AssertionError), patch(
+            "pyathina.app_chunks.QInputDialog.getText", side_effect=AssertionError
+        ):
+            try:
+                self.assertEqual(on(), [False] * 3)
+                window.subject_actions["processing.waves_buttons.scaling"].trigger()
+                window.processing.btn_swap_chunks.click()
+                window.processing.btn_remove_chunks.click()
+            finally:
+                self._stop_fake_alignment()
+        self.assertEqual(len(said), 3)
+        self.assertTrue(all(text.startswith("Wait for drift correction to finish") for text in said))
+        self.assertIs(item.full_stack, before)
+        self.assertEqual(on(), [True] * 3)
 
     def test_restore_from_backup_applies_where_there_is_a_backup(self) -> None:
         window, said = self.window, []
@@ -1460,6 +1503,228 @@ class DriftCorrectionTests(MainWindowTestCase):
         apply(first, second)
         self.assertIsNone(self.window._saved_drift_metadata(self.window.experiment.get(second)))
 
+    SECOND = np.array([[0.0, 0.0], [0.5, -0.25], [-0.75, 0.5]])
+
+    def _shown(self, stack: ImageStack) -> str:
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id)
+        return item_id
+
+    def _correct_by(self, item_id: str, shifts, chunk: int | None = None) -> None:
+        """The dataset (a chunk of it) moved by a drift correction that found
+        ``shifts``."""
+        if chunk is not None:
+            self.window.set_item_chunk(item_id, chunk)
+        self.window.processing.radio_correlation.setChecked(True)
+        self.window._set_active_window(item_id)
+        with (
+            patch("pyathina.app_alignment.AlignmentWorker", return_value=MagicMock()),
+            patch("pyathina.app_alignment.create_alignment_thread", return_value=MagicMock()),
+        ):
+            self.window.run_alignment()
+        shifts = np.asarray(shifts, dtype=np.float64)
+        layers = self.window.experiment.get(item_id).stack.data
+        self.window._on_alignment_finished(
+            np.stack([apply_shift(layer, shift) for layer, shift in zip(layers, shifts)]),
+            shifts,
+            np.stack([translation_transform_from_shift(shift) for shift in shifts]),
+            ["translation"] * len(shifts),
+        )
+
+    def _apply_saved(self, source_id: str, target_id: str) -> np.ndarray:
+        self.window.workspace.select_datasets([source_id])
+        self.window._set_active_window(target_id)
+        self.window.apply_selected_saved_drift()
+        return self.window.experiment.get(target_id).full_stack.data
+
+    def _saved_shifts(self, stack: ImageStack):
+        saved = saved_drift_in(stack.data_array.attrs, stack.data.shape)
+        return None if saved is None else np.asarray(saved["shifts_yx"])
+
+    def test_a_correction_that_was_not_saved_is_not_forgotten(self) -> None:
+        """Save drift metadata unticked, then ticked again: the saved drift
+        was that of the second correction, and Apply saved left a partner
+        with nearly all of its own."""
+        data, moved = self._drifting_stack()
+        item_id = self._shown(ImageStack(data, name="plus"))
+        tick = self.window.processing.chk_save_drift_metadata
+        tick.setChecked(False)
+        self._correct_by(item_id, -moved)
+        tick.setChecked(True)
+        self._correct_by(item_id, self.SECOND)
+        stack = self.window.experiment.get(item_id).stack
+        self.assertIsNone(self._saved_shifts(stack))
+        self.assertIn("not saved for Apply saved", self.window.statusBar().currentMessage())
+        # The images as they were before are known again.
+        self.window.restore_experiment_backup(item_id)
+        self._correct_by(item_id, self.SECOND)
+        np.testing.assert_allclose(self._saved_shifts(self.window.experiment.get(item_id).stack), self.SECOND)
+
+    def test_corrected_again_as_other_images_nothing_is_saved(self) -> None:
+        """Cropped, binned, turned or appended to after its drift correction,
+        and corrected again: the saved drift was the small rest alone."""
+        data, moved = self._drifting_stack()
+        first = shifted(ImageStack(data, name="plus"), -moved)
+        for name, change in (
+            ("cropped", lambda stack: crop_stack_to_roi(stack, (4, 4, 40, 40), source_name="plus")),
+            ("binned", lambda stack: bin_stack(stack, (1, 2, 2), source_name="plus")),
+            ("turned", lambda stack: rotate_axes(stack, "YXZ")),
+            ("turned round", lambda stack: rotate_stack(stack, 180)),
+            ("appended", lambda stack: insert_stack_data(
+                stack, [ImageStack(data[:1], name="one")], index=3, stacked_images=list("abcd"), stacked_sources=[{}] * 4,
+            )),
+        ):
+            with self.subTest(name):
+                part = change(first)
+                self.assertNotIn(DRIFT_NOT_KNOWN, change(ImageStack(data, name="raw")).data_array.attrs)
+                again = shifted(part, np.zeros((part.n_images, 2)) + (0.25, -0.5))
+                self.assertIsNone(self._saved_shifts(again))
+                item_id = self._shown(part)
+                self._correct_by(item_id, np.zeros((part.n_images, 2)) + (0.25, -0.5))
+                self.assertIsNone(self._saved_shifts(self.window.experiment.get(item_id).stack))
+        joined = Experiment()
+        parts = [joined.add_stack(stack, name="part").item_id for stack in (first, first)]
+        self.assertIsNone(self._saved_shifts(shifted(joined.stack_items(parts).stack, np.zeros((6, 2)) + 0.25)))
+        # An average is an image of its own.
+        moved_on = shifted(average_stack(first), [(0.25, -0.5)])
+        np.testing.assert_allclose(self._saved_shifts(moved_on), [(0.25, -0.5)])
+
+    def _chunks(self, name: str = "scan") -> tuple[str, np.ndarray, np.ndarray]:
+        data, moved = self._drifting_stack()
+        whole = xr.DataArray(np.stack([data, 2.0 * data, 3.0 * data]), dims=("t", "z", "y", "x"))
+        return self._shown(ImageStack.from_xarray(whole, name=name)), data, moved
+
+    def test_a_chunk_keeps_all_its_corrections(self) -> None:
+        """Corrected twice, or by hand after it, the saved drift of a chunk of
+        4D data was the last automatic correction: Apply saved gave the other
+        chunks that alone."""
+        inner = (..., slice(8, -8), slice(8, -8))
+        self.window.processing.chk_save_drift_metadata.setChecked(True)
+        item_id, data, moved = self._chunks()
+        self._correct_by(item_id, -moved, chunk=0)
+        self._correct_by(item_id, self.SECOND, chunk=0)
+        item = self.window.experiment.get(item_id)
+        np.testing.assert_allclose(self._saved_shifts(item.stack), self.SECOND - moved, atol=1e-6)
+        self.assertTrue(self.window._apply_manual_drift_shifts(
+            item, self.window.stack_display_windows[item_id], {2: (1.0, -1.0)},
+            operation="manual_drift_image", details={}, crosshair_target=(0.0, 0.0),
+        ))
+        total = self.SECOND - moved + [[0, 0], [0, 0], [1.0, -1.0]]
+        item = self.window.experiment.get(item_id)
+        np.testing.assert_allclose(self._saved_shifts(item.stack), total, atol=1e-6)
+        self.window.set_item_chunk(item_id, 1)
+        result = self._apply_saved(item_id, item_id)
+        np.testing.assert_allclose(result[1][inner], 2 * result[0][inner], atol=0.05)
+        # What the others have is not saved with them, and known to be not.
+        full = self.window.experiment.get(item_id).full_stack
+        np.testing.assert_allclose(self._saved_shifts(extract_chunks(full, [0])), total, atol=1e-6)
+        self.assertIn(DRIFT_NOT_KNOWN, extract_chunks(full, [1]).data_array.attrs)
+        self.assertNotIn(DRIFT_NOT_KNOWN, extract_chunks(full, [2]).data_array.attrs)
+        self._correct_by(item_id, self.SECOND, chunk=1)
+        self.assertIsNone(self._saved_shifts(self.window.experiment.get(item_id).stack))
+        # A chunk that nothing moved before has the new correction alone.
+        self._correct_by(item_id, self.SECOND, chunk=2)
+        np.testing.assert_allclose(self._saved_shifts(self.window.experiment.get(item_id).stack), self.SECOND)
+
+    def test_every_chunk_moved_by_hand_one_has_all_of_it_saved(self) -> None:
+        self.window.processing.chk_save_drift_metadata.setChecked(True)
+        item_id, _data, moved = self._chunks()
+        self._correct_by(item_id, -moved, chunk=0)
+        self.window.set_item_all_chunks(item_id, True)
+        self.assertTrue(self.window._apply_manual_drift_shifts(
+            self.window.experiment.get(item_id), self.window.stack_display_windows[item_id], {2: (1.0, -1.0)},
+            operation="manual_cascade_drift", details={}, crosshair_target=(0.0, 0.0),
+        ))
+        full = self.window.experiment.get(item_id).full_stack
+        total = -moved + [[0, 0], [0, 0], [1.0, -1.0]]
+        for stack in (full.chunk(0), extract_chunks(full, [0])):
+            np.testing.assert_allclose(self._saved_shifts(stack), total, atol=1e-6)
+        for chunk in (1, 2):
+            self.assertIn(DRIFT_NOT_KNOWN, extract_chunks(full, [chunk]).data_array.attrs)
+
+    @staticmethod
+    def _scaled(data: np.ndarray, name: str, x, y=None) -> ImageStack:
+        array = ImageStack(data, name=name).data_array.assign_coords(
+            x=("x", np.asarray(x, dtype=np.float64), {"units": "um"}),
+            y=("y", np.arange(data.shape[1], dtype=np.float64) if y is None else y, {"units": "um"}),
+        )
+        return ImageStack.from_xarray(array, name=name)
+
+    def test_the_history_holds_the_shifts_of_a_stack_stored_the_other_way(self) -> None:
+        """Apply saved turned the shifts along x round for it, and its history
+        held them as they were for the other one; the status bar said nothing."""
+        data, moved = self._drifting_stack()
+        columns = np.arange(data.shape[2])
+        self.window.processing.chk_save_drift_metadata.setChecked(True)
+        source_id = self._shown(self._scaled(data, "plus", columns))
+        self._correct_by(source_id, -moved)
+        for name, axis, factor in (("alike", columns, 1), ("mirrored", columns[::-1], -1)):
+            with self.subTest(name):
+                raw = data if factor > 0 else data[:, :, ::-1].copy()
+                target_id = self._shown(self._scaled(raw, name, axis))
+                result = self._apply_saved(source_id, target_id)
+                record = self.window.experiment.get(target_id).stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+                np.testing.assert_allclose(record["shifts_yx"], -moved * (1, factor), atol=1e-9)
+                again = np.stack([apply_shift(layer, shift) for layer, shift in zip(raw, record["shifts_yx"])])
+                np.testing.assert_allclose(again[:, 8:-8, 8:-8], result[:, 8:-8, 8:-8], atol=1e-6)
+                self.assertEqual(
+                    "x runs the other way than in plus" in self.window.statusBar().currentMessage(), factor < 0
+                )
+
+    def test_uneven_axes_are_told(self) -> None:
+        """Pixels of two sizes cannot move by one length: half of the image
+        stayed beside its place, and drift correction said nothing."""
+        data, moved = self._drifting_stack()
+        half = data.shape[2] // 2
+        for name, x, told in (
+            ("even", np.arange(2.0 * half), False),
+            ("uneven", np.concatenate([np.arange(half), half + 3.0 * np.arange(half)]), True),
+        ):
+            with self.subTest(name):
+                said = []
+                source_id = self._shown(self._scaled(data, name, x))
+                self._correct_by(source_id, -moved)
+                said.append(self.window.statusBar().currentMessage())
+                target_id = self._shown(self._scaled(data, f"{name} partner", x))
+                self._apply_saved(source_id, target_id)
+                said.append(self.window.statusBar().currentMessage())
+                self.window._apply_manual_drift_shifts(
+                    self.window.experiment.get(target_id), self.window.stack_display_windows[target_id], {1: (0.0, 5.0)},
+                    operation="manual_drift_image", details={}, crosshair_target=(0.0, 0.0),
+                )
+                said.append(self.window._manual_drift_note)
+                said.append(corrected(self._scaled(data, name, x), region="all").summary())
+                self.assertEqual(["The steps of x are uneven" in one for one in said], [told] * 4, said)
+
+    def test_the_global_reference_stays_on_its_pixel(self) -> None:
+        """After Set scaling of its image it lay at the old numbers, and
+        Drift to ref moved another stack beside its place."""
+        first, second = (np.zeros((1, 30, 40)) for _ in range(2))
+        first[0, 10, 20] = second[0, 13, 24] = 1.0
+        for name in ("Set scaling", "a change nobody told of"):
+            with self.subTest(name):
+                fine = 0.5 * np.arange(40), 0.5 * np.arange(30)
+                item_id = self._shown(self._scaled(first, "first", np.arange(40)))
+                self.window.set_manual_drift_enabled(True)
+                self.window.stack_display_windows[item_id].viewer.set_crosshair_position(20.0, 10.0)
+                self.window.save_global_drift_reference()
+                item = self.window.experiment.get(item_id)
+                old = item.stack.x_coords, item.stack.y_coords
+                rescaled = self._scaled(first, "first", *fine)
+                self.window.experiment.update_stack(item_id, rescaled, update_name=False)
+                if name == "Set scaling":
+                    self.window._windows_to_new_axes(self.window.experiment.get(item_id), old, fine)
+                other_id = self._shown(self._scaled(second, "second", *fine))
+                self.window.set_manual_drift_enabled(True)
+                self.window.stack_display_windows[other_id].viewer.set_crosshair_position(12.0, 6.5)
+                with patch.object(QMessageBox, "warning", side_effect=AssertionError("refused")):
+                    self.window.drift_wrt_global_reference()
+                moved = self.window.experiment.get(other_id).stack.data
+                self.assertEqual(np.unravel_index(int(np.argmax(moved[0])), (30, 40)), (10, 20))
+                saved = self.window.experiment.metadata["GlobalDriftReference"]
+                np.testing.assert_allclose(saved["point_physical"], (10.0, 5.0))
+
     def test_saved_drift_composition_is_the_order_apply_warp_reads(self) -> None:
         """A turn, then a shift: warping once by the composed matrix gives
         what warping by one and then the other gave."""
@@ -1956,3 +2221,153 @@ class WholePixelTests(unittest.TestCase):
         inner = (slice(8, -8), slice(8, -8))
         for layer in aligned:
             np.testing.assert_array_equal(layer[inner], base[inner])
+
+
+class SavedDriftOfChunksTests(MainWindowTestCase):
+    """4D data: the saved corrections are those of one chunk, all of them or none."""
+
+    FIRST = [[0.0, 0.0], [-2.0, 1.0], [-4.0, 2.0]]
+    REST = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
+    BOTH = [[0.0, 0.0], [-2.0, 2.0], [-3.0, 2.0]]
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.window.processing.chk_save_drift_metadata.setChecked(True)
+        values = np.random.default_rng(5).normal(100.0, 20.0, (3, 3, 30, 32))
+        self.item_id = self.window.add_stack_to_experiment(ImageStack(values, name="chunks"))
+        self.window.display_experiment_item(self.item_id)
+        self.window._set_active_window(self.item_id)
+        self.item = self.window.experiment.get(self.item_id)
+
+    def corrected(self, item_id: str, chunk: int | None, shifts) -> None:
+        """Drift correction of a stack, or of one chunk, that found ``shifts``."""
+        window, item = self.window, self.window.experiment.get(item_id)
+        window._set_active_window(item_id)
+        if chunk is not None:
+            window.set_item_chunk(item_id, chunk)
+        window._alignment_target_id, window._alignment_running = item_id, True
+        window._alignment_source_stack = item.stack
+        window._alignment_source_full = None if chunk is None else item.full_stack
+        window._alignment_source_chunk = 0 if chunk is None else chunk
+        window._alignment_method_note = ""  # as when it starts
+        window._alignment_operation_details = {
+            "method": ALIGNMENT_METHOD_CORRELATION, "reference_index": 0, **({} if chunk is None else {"chunks": [chunk]}),
+        }
+        window._on_alignment_finished(
+            np.stack([apply_shift(layer, shift) for layer, shift in zip(item.stack.data, shifts)]), np.array(shifts),
+            np.stack([translation_transform_from_shift(shift) for shift in shifts]), ["translation"] * 3,
+        )
+
+    def by_hand(self, chunk: int, shifts: dict) -> None:
+        self.window.set_item_chunk(self.item_id, chunk)
+        self.assertTrue(self.window._apply_manual_drift_shifts(
+            self.item, self.window.stack_display_windows[self.item_id], shifts,
+            operation="manual_drift_image", details={}, crosshair_target=(0.0, 0.0),
+        ))
+
+    def apply_saved(self, chunk: int) -> None:
+        self.window.set_item_chunk(self.item_id, chunk)
+        self.window.workspace.select_datasets([self.item_id])
+        self.window.apply_selected_saved_drift()
+
+    def saved(self, item=None):
+        attrs = (item or self.item).full_stack.data_array.attrs
+        found = attrs.get(SAVED_DRIFT_CORRECTIONS_METADATA_KEY)
+        return None if found is None else (np.round(found["shifts_yx"], 6) + 0.0).tolist()
+
+    def test_a_chunk_corrected_twice_keeps_both_corrections(self) -> None:
+        # The second one alone was kept: Apply saved then hardly moved the
+        # other chunks, and said that it had.
+        self.corrected(self.item_id, 0, self.FIRST)
+        self.assertEqual(self.saved(), self.FIRST)
+        self.corrected(self.item_id, 0, self.REST)
+        self.assertEqual(self.saved(), self.BOTH)
+        before = self.item.full_stack.data[1].copy()
+        self.apply_saved(1)
+        for layer, shift in enumerate(self.BOTH):
+            np.testing.assert_allclose(self.item.full_stack.data[1, layer], apply_shift(before[layer], shift), atol=1e-9)
+        # A move by hand of that chunk is one of its corrections; of another, not.
+        self.by_hand(0, {2: (0.0, 3.0)})
+        self.assertEqual(self.saved(), [*self.BOTH[:2], [-3.0, 5.0]])
+        self.by_hand(2, {2: (4.0, 0.0)})
+        self.assertEqual(self.saved(), [*self.BOTH[:2], [-3.0, 5.0]])
+
+    def test_a_chunk_that_took_the_first_of_two_corrections_is_told(self) -> None:
+        # Both together came on top of the first one, without a word.
+        self.corrected(self.item_id, 0, self.FIRST)
+        self.apply_saved(1)
+        self.assertNotIn("moved by a drift correction before", self.window.statusBar().currentMessage())
+        self.corrected(self.item_id, 0, self.REST)
+        self.apply_saved(2)  # this one takes them for the first time
+        self.assertNotIn("moved by a drift correction before", self.window.statusBar().currentMessage())
+        self.apply_saved(1)
+        self.assertIn(
+            "Chunk 1 was moved by a drift correction before: these came on top of it.",
+            self.window.statusBar().currentMessage(),
+        )
+
+    def test_a_part_of_what_moved_a_chunk_is_not_saved_as_all_of_it(self) -> None:
+        self.corrected(self.item_id, 0, self.FIRST)
+        self.apply_saved(1)
+        self.assertEqual(self.saved(), self.FIRST)
+        self.corrected(self.item_id, 1, self.REST)  # chunk 1 was moved by both
+        self.assertIsNone(self.saved())
+        self.assertIn("not saved for Apply saved", self.window.statusBar().currentMessage())
+        # One that nothing moved before is known again.
+        self.corrected(self.item_id, 2, self.REST)
+        self.assertEqual(self.saved(), self.REST)
+        self.assertNotIn("not saved", self.window.statusBar().currentMessage())
+
+    def test_a_correction_of_a_chunk_that_was_not_saved_is_not_forgotten(self) -> None:
+        # Save drift metadata unticked for the first one, as with a 3D stack.
+        tick = self.window.processing.chk_save_drift_metadata
+        for by_hand in (False, True):
+            with self.subTest(by_hand=by_hand):
+                chunk = int(by_hand)
+                if by_hand:
+                    self.corrected(self.item_id, chunk, self.FIRST)
+                tick.setChecked(False)
+                if by_hand:
+                    self.by_hand(chunk, {2: (0.0, 3.0)})
+                else:
+                    self.corrected(self.item_id, chunk, self.FIRST)
+                self.assertIsNone(self.saved())
+                tick.setChecked(True)
+                self.corrected(self.item_id, chunk, self.REST)
+                self.assertIsNone(self.saved())
+                self.assertIn("not saved for Apply saved", self.window.statusBar().currentMessage())
+        self.corrected(self.item_id, 2, self.REST)  # nothing moved this one
+        self.assertEqual(self.saved(), self.REST)
+        moved = shifted(self.item.full_stack, self.REST)  # every chunk, by the console or Save Moved
+        np.testing.assert_allclose(
+            moved.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY]["shifts_yx"], 2 * np.array(self.REST), atol=1e-6
+        )
+
+    def test_a_chunk_moved_by_another_ones_corrections_and_extracted(self) -> None:
+        self.corrected(self.item_id, 0, self.FIRST)
+        self.apply_saved(1)
+        for chunk, saved in ((0, self.BOTH), (1, None), (2, self.REST)):
+            with self.subTest(chunk=chunk):
+                part = extract_chunks(self.item.full_stack, [chunk])
+                part_id = self.window.add_stack_to_experiment(part)
+                self.window.display_experiment_item(part_id)
+                self.corrected(part_id, None, self.REST)
+                self.assertEqual(self.saved(self.window.experiment.get(part_id)), saved)
+        # Of several chunks the history says it: chunk 2 is chunk 1 here, and was not moved.
+        for chunk, saved in ((1, self.REST), (0, None)):
+            with self.subTest(left=chunk):
+                part = extract_chunks(self.item.full_stack, [1, 2])
+                self.window._record_image_operation(part, self.item, "extract_chunks", function_name="extract_chunks", chunks=[1, 2])
+                part_id = self.window.add_stack_to_experiment(part)
+                self.window.display_experiment_item(part_id)
+                self.corrected(part_id, chunk, self.REST)
+                self.assertEqual(self.saved(self.window.experiment.get(part_id)), saved)
+
+    def test_an_average_of_chunks_has_not_the_corrections_of_one(self) -> None:
+        self.corrected(self.item_id, 0, self.FIRST)
+        for how in ("mean", "sum"):
+            attrs = reduce_chunks(self.item.full_stack, how).data_array.attrs
+            self.assertFalse({SAVED_DRIFT_CORRECTIONS_METADATA_KEY, "alignment_shifts"} & set(attrs))
+            self.assertTrue(attrs[DRIFT_NOT_KNOWN])
+        # Of chunks that nothing moved there is nothing to say.
+        self.assertNotIn(DRIFT_NOT_KNOWN, reduce_chunks(self.item.full_stack, "mean", [1, 2]).data_array.attrs)

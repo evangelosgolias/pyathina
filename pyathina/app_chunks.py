@@ -171,6 +171,8 @@ class ChunksMixin:
         if context is None:
             return
         item, display = context
+        if self._refuse_while_aligning(item, "removing chunks of this data"):
+            return
         indices = self._ask_chunks(item, "Remove chunks", "Chunks to remove")
         if indices is None:
             return
@@ -205,6 +207,8 @@ class ChunksMixin:
         if context is None:
             return
         item, display = context
+        if self._refuse_while_aligning(item, "swapping z and t of this data"):
+            return
         result = chunk_ops.swap_z_and_t(item.full_stack)
         if not self._ensure_processing_backup(item, display):
             return

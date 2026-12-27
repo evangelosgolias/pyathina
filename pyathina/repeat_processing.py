@@ -599,6 +599,8 @@ def run_step(
         return result
 
     result = stack.map_chunks(one, progress=after_chunk) if stack.is_4d else one(stack)
+    if result.is_4d and record.get("operation") == "extract_complex_part" and _part(record).unwrap:
+        complex_data.join_turns_of_chunks(result.data, degrees=_part(record).degrees)
     # The first chunk's (4D: the sizes are put right below); fits are each
     # chunk's own, in the order of the chunks, as the command records them.
     settings = details[0]
