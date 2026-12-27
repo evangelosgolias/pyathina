@@ -9,9 +9,11 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import threading
-from contextlib import nullcontext
+import time
+import traceback
 from pathlib import Path
 
 LOG_FILE_NAME = "pyathina.log"
@@ -86,32 +88,94 @@ def configure_logging(
     return Path(handler.baseFilename)
 
 
+def without_places(text: str) -> str:
+    """``text`` without the folders and files it names: they can tell of a
+    sample or a proposal. A name in quotes goes; without them it can hold
+    blanks, so all of the line up to its end does."""
+    from pyathina.file_formats import suffixes
+
+    endings = "|".join(re.escape(one[1:]) for one in sorted({*suffixes(), ".csv", ".json", ".pdf", ".py", ".svg", ".txt"}))
+    ending = rf"\.(?:{endings})\b"
+    text = re.sub(rf"(['\"])(?=[^'\"\n]*(?:[\\/]|{ending}))[^'\"\n]*\1", "'…'", text, flags=re.IGNORECASE)
+    return re.sub(
+        rf"^(?=.*(?:[\\/][^\s\\/]+[\\/]|\w{ending})).*(?:[\\/]|{ending})\S*", "…", text,
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
+
+
+def _said(error) -> str:
+    try:
+        return str(error)[:2000]
+    except Exception:  # noqa: BLE001 - an error that cannot say what it is
+        return "(no text)"
+
+
+class _LastError(logging.Handler):
+    """Keeps the last error that was logged as a text for a report: where in
+    the code it came up, and what it said."""
+
+    MOST_PLACES = 8
+
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.told = ""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.told = self._told(record)
+        except Exception:  # noqa: BLE001 - logging goes on
+            self.handleError(record)
+
+    def _told(self, record: logging.LogRecord) -> str:
+        # (The message as it is in the code, without the names put into it.)
+        lines = [f"{time.strftime('%H:%M', time.localtime(record.created))} {record.msg}"]
+        if record.exc_info and record.exc_info[0] is not None:
+            kind, value, trace = record.exc_info
+            ours = (str(Path(__file__).parents[1]), sys.prefix, sys.base_prefix)
+            for place in traceback.extract_tb(trace)[-self.MOST_PLACES:]:
+                known = place.filename.startswith(ours)
+                name = f"{Path(place.filename).name}, line {place.lineno}, in {place.name}" if known else "other code"
+                lines.append(f"  {name}")
+            said = _said(value)
+            for name in (getattr(value, "filename", None), getattr(value, "filename2", None)):
+                if isinstance(name, str) and name:
+                    said = said.replace(repr(name), "'…'")
+            lines.append(f"{kind.__name__}: {without_places(said)[:500]}")
+        return "\n".join(lines)
+
+
+_last_error = _LastError()
+
+
+def last_error() -> str:
+    """The last error since athina started, for a report; "" for none."""
+    return _last_error.told
+
+
 def _show_error_dialog(exc_type, exc_value) -> None:
     try:
         from PyQt6.QtWidgets import QApplication, QMessageBox
     except ImportError:
         return
-    try:
-        from pyathina.ui_features import keys_wait
-    except Exception:  # what failed may be athina's own modules
-        keys_wait = nullcontext
     app = QApplication.instance()
     if app is None or threading.current_thread() is not threading.main_thread():
         return
-    path = log_file_path()
-    details = f"\n\nThe full traceback was written to:\n{path}" if path else ""
-    with keys_wait():  # it comes at any moment, also at the end of background work
-        QMessageBox.critical(
-            None,
-            "Unexpected error",
-            f"{exc_type.__name__}: {exc_value}{details}",
-        )
+    what = f"{exc_type.__name__}: {_said(exc_value)}"
+    try:
+        from pyathina.problem_report import tell_of_error
+    except Exception:  # what failed may be athina's own modules
+        path = log_file_path()
+        details = f"\n\nThe full traceback was written to:\n{path}" if path else ""
+        QMessageBox.critical(None, "Unexpected error", what + details)
+        return
+    tell_of_error(what)
 
 
 def install_exception_hooks(*, show_dialog: bool = True) -> None:
     """Log uncaught exceptions instead of letting PyQt abort the process."""
     previous = sys.excepthook
     reporting = threading.local()
+    logger.addHandler(_last_error)
 
     def handle(exc_type, exc_value, exc_traceback) -> None:
         if issubclass(exc_type, KeyboardInterrupt):

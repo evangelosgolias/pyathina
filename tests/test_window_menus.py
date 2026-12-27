@@ -32,10 +32,10 @@ from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 
 from pyathina.app_window_menus import (
     MANUAL_URL,
-    REPORT_PROBLEM_URL,
     WHATS_NEW_URL,
 )
 from pyathina.models import ImageStack
+from pyathina.problem_report import ReportDialog
 from pyathina.shortcut_cheatsheet import CATEGORY_ORDER
 from pyathina.ui_features import CommandPaletteDialog, add_menu_entry
 from pyathina.window_titles import WINDOW_TITLE_SHORTCUT
@@ -121,16 +121,6 @@ class MenuEntryTests(unittest.TestCase):
         self.assertEqual(action.text(), "Settings && notes")
         self.assertIs(action.parent(), menu)  # menu.clear() deletes it
         self.assertEqual(menu.actions(), [action])
-
-
-class ReportAProblemTests(unittest.TestCase):
-    def test_report_a_problem_opens_a_new_issue_on_github(self) -> None:
-        """Problems go where the code, the manual and the app downloads are:
-        GitHub (Report a Problem… opened a new issue on GitLab)."""
-        self.assertEqual(
-            REPORT_PROBLEM_URL,
-            "https://github.com/evangelosgolias/pyathina/issues/new",
-        )
 
 
 class WindowAndHelpMenuTests(MainWindowTestCase):
@@ -378,9 +368,12 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
             "pyathina.app_window_menus.QDesktopServices.openUrl",
             side_effect=open_url,
         ):
-            for text in ("athina Manual", "What's New in athina", "Report a Problem…"):
+            for text in ("athina Manual", "What's New in athina"):
                 self.entry(self.window.help_menu, text).trigger()
-        self.assertEqual(opened, [MANUAL_URL, WHATS_NEW_URL, REPORT_PROBLEM_URL])
+        self.assertEqual(opened, [MANUAL_URL, WHATS_NEW_URL])
+        with patch("pyathina.app_window_menus.run_dialog") as ran:
+            self.entry(self.window.help_menu, "Report a Problem…").trigger()
+        self.assertIsInstance(ran.call_args.args[0], ReportDialog)
         self.assertTrue(WHATS_NEW_URL.startswith(MANUAL_URL))
         self.assertTrue(WHATS_NEW_URL.endswith("whats_new.html"))
 

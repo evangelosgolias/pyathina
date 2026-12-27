@@ -246,7 +246,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "shortcuts": ("change keys", "hotkeys"),
     "manual": ("documentation", "help", "tutorial"),
     "whats_new": ("release notes", "changes", "version"),
-    "report_problem": ("bug", "crash", "help", "contact"),
+    "report_problem": ("bug", "crash", "help", "contact", "e-mail", "email"),
     "check_updates": ("new version", "upgrade"),
     "close_window": ("close",),
     "zoom_window": ("maximize",),

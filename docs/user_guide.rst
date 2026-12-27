@@ -93,10 +93,23 @@ the other windows — with a tick on the front one: choose one to bring it to
 the front (a minimized one comes back from the Dock). The **Help** menu opens
 the online manual, **Keyboard Shortcuts** (⇧⌘H), **Search Commands…**
 (⌘K: :ref:`command-search`), **Commands** (favorite and recent ones, and the keys to
-change), **What's New in athina** (:doc:`whats_new`) and **Report a Problem…**,
-which opens a new `issue on GitHub
-<https://github.com/evangelosgolias/pyathina/issues>`_; on macOS its search
-field finds any menu entry.
+change), **What's New in athina** (:doc:`whats_new`) and **Report a Problem…**
+(:ref:`report-a-problem`); on macOS its search field finds any menu entry.
+
+.. _report-a-problem:
+
+Report a problem
+~~~~~~~~~~~~~~~~
+
+**Help > Report a Problem…**, and **Report…** in the message of an unexpected
+error, ask what you did and what happened. athina adds its version, your system
+and the last error since it started, and takes the names of folders and files out.
+Read it before you send it, and change what you like: a name that does not look
+like one, of a dataset say, can still be there. **Send E-mail** opens your mail program with the text; add a screenshot
+there if it helps, and send it. **Copy Text** is for mail in the browser. athina
+itself sends nothing. All errors are also in the log file: ``pyathina.log`` in
+``~/Library/Logs/pyathina`` on a Mac, ``%LOCALAPPDATA%\pyathina\logs`` on Windows and
+``~/.local/state/pyathina`` on Linux.
 
 Compare and measure images
 --------------------------

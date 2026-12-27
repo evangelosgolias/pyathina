@@ -10,8 +10,8 @@ The windows stay separate windows: the menu only switches between them.
 
 Help: the manual, the keyboard shortcuts, the command search, Commands (the
 keys to change, Favorites, Recent), what is new,
-Check for Updates… (in the application menu on macOS) and where to report a
-problem (online pages open in the browser). On macOS the system adds its
+Check for Updates… (in the application menu on macOS) and Report a Problem…
+(problem_report); online pages open in the browser. On macOS the system adds its
 search field to the Help menu.
 
 MainWindow takes these methods from :class:`WindowMenusMixin`.
@@ -29,9 +29,10 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QWidget
 
 from pyathina.figure_window import FigureWindow
 from pyathina.lineslice import LineSliceWindow
+from pyathina.problem_report import ReportDialog
 from pyathina.profile_graph import ProfileGraphMixin
 from pyathina.profileoverview import SavedProfilesOverviewWindow
-from pyathina.ui_features import UserCommand, add_menu_entry, menu_text
+from pyathina.ui_features import UserCommand, add_menu_entry, menu_text, run_dialog
 from pyathina.window_titles import WINDOW_TITLE_SHORTCUT, OwnTitle, ask_window_title
 from pyathina.workspace import ExperimentBrowserWindow, StackDisplayWindow
 
@@ -39,7 +40,6 @@ MANUAL_URL = "https://evangelosgolias.github.io/pyathina/"
 WHATS_NEW_URL = MANUAL_URL + "whats_new.html"
 # The table of every kind of file athina reads (made from file_formats).
 SUPPORTED_FILES_URL = MANUAL_URL + "file_formats.html"
-REPORT_PROBLEM_URL = "https://github.com/evangelosgolias/pyathina/issues/new"
 
 # (command id, menu text), None for a line, or the method that makes a submenu.
 # Entries run their command, so the palette, the keys and the menu do the same
@@ -165,7 +165,7 @@ class WindowMenusMixin:
             ),
             UserCommand(
                 "report_problem",
-                "Report a problem (opens the issue page)",
+                "Report a problem by e-mail",
                 self.report_problem,
                 "Help",
             ),
@@ -517,7 +517,7 @@ class WindowMenusMixin:
         self._open_url(SUPPORTED_FILES_URL)
 
     def report_problem(self) -> None:
-        self._open_url(REPORT_PROBLEM_URL)
+        run_dialog(ReportDialog(self))
 
     def _open_url(self, url: str) -> None:
         if not QDesktopServices.openUrl(QUrl(url)):
