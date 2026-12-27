@@ -1012,6 +1012,33 @@ class IgorOperationTests(_IgorCase):
         self.assertAlmostEqual(self.number("V_PeakLoc"), 20.0 - 2.0 * 3.9)
         self.assertEqual(self.number("V_PeakVal"), 0.0)
 
+    def test_a_peak_on_uneven_steps(self) -> None:
+        # Slopes 2 before 1, and −1 from 1 to 5: middles 0.5 and 3, so 0 at
+        # 0.5 + 2.5 · 2/3. Counted by points, 2 and −4 gave 0.5 + 1/3.
+        x = np.array([-2.0, -1.0, 0.0, 1.0, 5.0, 9.0, 13.0])
+        y = np.array([0.0, 0.0, 1.0, 3.0, -1.0, -2.0, -2.0])
+        # Second derivatives at −1 … 9: 1, 1, −1.2, 0.1875, 0.0625.
+        wanted = {"PeakLoc": 0.5 + 5.0 / 3.0, "LeadingEdgeLoc": 1.0 / 2.2, "TrailingEdgeLoc": 1.0 + 4.0 * 1.2 / 1.3875}
+        for tag, coords, flags in (("rising", x, ""), ("falling", x[::-1], "/R=[6,0]")):
+            self.add("wave1", y if tag == "rising" else y[::-1], x=coords)
+            self.do(f"FindPeak/Q{flags} wave1")
+            for name, value in wanted.items():
+                with self.subTest(tag, name=name):
+                    self.assertAlmostEqual(self.number(f"V_{name}"), value)
+        self.do("FindPeak/Q/P/R=[6,0] wave1")  # by point: 13/24 of the way from 1 to 5, at points 3 and 2
+        self.assertAlmostEqual(self.number("V_PeakLoc"), 3.0 - (wanted["PeakLoc"] - 1.0) / 4.0)
+
+    def test_a_peak_on_even_steps_is_found_as_before(self) -> None:
+        # A triangle of straight slopes: where their second derivative, 0 but
+        # for rounding, changes its sign depends on how it is worked out. It
+        # stays y[i-1] - 2 y[i] + y[i+1], as in 1.71.0 (edges at 2 and 5.67,
+        # not at 2.33 and 5.67).
+        self.add("wave2", 0.1 * (4.0 - np.abs(np.arange(9.0) - 4.0)))
+        self.do("FindPeak/Q wave2")
+        for name, value in (("PeakLoc", 4.0), ("LeadingEdgeLoc", 2.0), ("TrailingEdgeLoc", 17.0 / 3.0)):
+            with self.subTest(name=name):
+                self.assertAlmostEqual(self.number(f"V_{name}"), value)
+
     def test_calculus_on_given_x(self) -> None:
         y = np.array([1.0, 3.0, 2.0, 6.0])
         self.add("curve", y, x=[0.0, 1.0, 3.0, 4.0])

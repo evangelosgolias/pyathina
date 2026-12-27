@@ -50,6 +50,7 @@ from pyathina.image_operations import (
 )
 from pyathina.models import ImageStack, otsu_border, physical_memory
 from pyathina.particle_analysis import analyze_particles
+from pyathina.processing import _mean_angle
 from pyathina.xmcd import segment_domains
 
 
@@ -425,6 +426,10 @@ class ImageOperationTests(unittest.TestCase):
         np.testing.assert_allclose(bin_stack(self._angles(values), (1, 2, 2), source_name="a").data, [[[0.0]]], atol=1e-9)
         # A value that is not finite makes its bin NaN, as for other data;
         # so do angles that cancel exactly (no mean axis).
+        for angles, turn in (([0.0, np.pi], 2.0 * np.pi), (np.radians([170.0, 350.0]), 2.0 * np.pi), ([170.1, 350.1], 360.0)):
+            single = np.array([[angles]], dtype=np.float32)  # not exact there
+            self.assertTrue(np.isnan(circular_block_mean(single, (1, 1, 2), turn)).all())
+            self.assertTrue(np.isnan(_mean_angle(single[0].T, turn)).all())
         values = np.array([[10.0, np.nan, 0.0, 90.0], [10.0, 10.0, 0.0, 90.0]])
         binned = np.asarray(bin_stack(self._angles(values, xmld=True), (1, 2, 2), source_name="a").data[0])
         self.assertTrue(np.isnan(binned).all())
@@ -966,6 +971,43 @@ class ImageOperationTests(unittest.TestCase):
         np.testing.assert_allclose(along_x.data, 0.0, atol=1e-10)
         np.testing.assert_allclose(drawn.data, 0.0, atol=1e-10)
 
+    def test_a_slanted_line_leaves_nothing_outside_its_rectangle(self) -> None:
+        # The corners of the rectangle hold a few pixels of a slanted line;
+        # their fit was taken for all the lines beyond them.
+        y, x = np.mgrid[0:100, 0:120].astype(float)
+        noise = np.random.default_rng(1).normal(0.0, 5.0, x.shape)
+        roi = (40, 30, 40, 40)
+        for dx, dy in ((60, 60), (60, 22), (60, 2), (-20, 55)):
+            length = np.hypot(dx, dy)
+            along, across = (dx * x + dy * y) / length, (dx * y - dy * x) / length
+            line = ((60.0, 40.0), (60.0 + dx, 40.0 + dy))
+
+            def left(image, order=1, fit_roi=roi):
+                return remove_background(
+                    ImageStack(image[np.newaxis], name="plane"), method="drawn_profile", order=order,
+                    line_points=line, fit_roi=fit_roi,
+                ).data[0]
+
+            with self.subTest(dx=dx, dy=dy):
+                np.testing.assert_allclose(left(1000 + 2 * along), 0.0, atol=1e-8)
+                np.testing.assert_allclose(left(1000 + 2 * along + 0.02 * along**2, 2), 0.0, atol=1e-6)
+                self.assertLess(left(1000 + 2 * along + noise).std(), 8.0)
+                if dy > 50:
+                    # A bright pixel in a corner says nothing about the lines beyond.
+                    corner = (30, 79 if dx > 0 else 40)
+                    bright = 1000 + 2 * along
+                    bright[corner] += 1000.0
+                    side = np.sign(across[corner] - across[50, 60])
+                    beyond = side * (across - across[corner]) > 1.5
+                    self.assertGreater(np.count_nonzero(beyond), 300)
+                    np.testing.assert_allclose(left(bright)[beyond], 0.0, atol=1e-8)
+                # Beside the line's direction, too, the rectangle comes out flat.
+                self.assertLess(np.abs(left(1000 + 2 * along + across)[30:70, 40:80]).max(), 1.0)
+                # The whole image as rectangle is no rectangle.
+                np.testing.assert_array_equal(
+                    left(1000 + 2 * along + noise, 1, (0, 0, 120, 100)), left(1000 + 2 * along + noise, 1, None)
+                )
+
     def test_flatten_background_can_limit_operation_to_current_layer(
         self,
     ) -> None:
@@ -1327,6 +1369,24 @@ class ImageOperationTests(unittest.TestCase):
                 with self.subTest(size=size, angle=angle):
                     turned = rotate_stack(ImageStack(image, name="q"), angle)
                     np.testing.assert_array_equal(turned.data, expected)
+
+    def test_layers_without_any_value_do_not_bend_those_beside_them(self):
+        # They counted as 0 for the spline along z: 1000 everywhere became 966 to 1009.
+        z = np.concatenate([np.arange(8.0), 8.0 + 2.0 * np.arange(7)])
+        for coords in (z, -z):
+            values = np.repeat(1000.0 + 50.0 * z[:, None, None], 4, axis=1).repeat(5, axis=2)
+            values[[0, 6, 7]] = np.nan
+            values[10, 1, 2] = np.nan
+            stack = ImageStack(values, name="s")
+            stack.data_array.coords["z"] = coords
+            for method in ("linear", "cubic"):
+                with self.subTest(method=method, falls=coords[-1] < 0):
+                    found = resample_stack(stack, (39, 4, 5), method=method, source_name="s")
+                    expected = 1000.0 + 50.0 * np.abs(found.data_array.coords["z"].values)
+                    there = np.isfinite(found.data)
+                    np.testing.assert_allclose(found.data[there], np.broadcast_to(expected[:, None, None], there.shape)[there])
+                    self.assertTrue(there[2 * len(z):].any() and not there[0].any())
+                    self.assertTrue(np.isnan(found.data[np.abs(np.abs(found.data_array.coords["z"].values) - 6.5) < 0.5]).all())
 
     def test_a_pixel_without_a_value_stays_a_local_gap(self):
         # One NaN pixel: a cubic spline turned the whole rotated image NaN

@@ -32,7 +32,9 @@ import numpy as np
 from pyathina import complex_data
 from pyathina.console_lines import calculates_nothing, command_of, operation_key, step_moves_nothing, told_by_its_command
 from pyathina.experiment import DRAWING_METADATA_KEY
-from pyathina.image_frame import NEGLIGIBLE_TURN, Frame, Image, _after, _own_chunks, _records, _runs_backwards, folded_turn
+from pyathina.image_frame import (
+    NEGLIGIBLE_TURN, Frame, Image, _after, _own_chunks, _records, _runs_backwards, folded_turn, lie_alike,
+)
 from pyathina.image_operations import ANGLE_UNITS, RADIAN_UNITS, fitted_directions, is_angle_map
 from pyathina.models import ImageStack
 
@@ -211,6 +213,41 @@ def same_directions(first: tuple[bool, float] | None, second: tuple[bool, float]
     if first is None or second is None:
         return None
     return first[0] == second[0] and abs(folded_turn(first[1] - second[1])) < NEGLIGIBLE_TURN
+
+
+def _since_it_was_made(stack: ImageStack) -> tuple[str, Frame | None]:
+    """Of a map of the magnetization or of an XMLD fit: what the maps of one
+    calculation share (the fingerprint of the XMCD images, the fit's id), and
+    how its image lies now against the one it was then. ("", None) for other
+    data."""
+    if stack.is_4d and stack.chunk_info is None:
+        return "", None
+    for index, record in enumerate(_records(stack.data_array.attrs)):
+        made, sources = "", record.get("sources")
+        if record.get("operation") == "magnetization_map" and isinstance(sources, Mapping):
+            source = sources.get("xmcd")
+            made = source.get("fingerprint") if isinstance(source, Mapping) else ""
+        elif record.get("operation") == "xmld_map_fit":
+            made = record.get("fit_id")
+        if made:
+            chunk = None if stack.chunk_info is None else stack.chunk_info.index
+            return str(made), _followed(stack, {"zero": 0.0, "steps_before": index + 1}, chunk)
+    return "", None
+
+
+def maps_lie_alike(first: ImageStack, second: ImageStack) -> bool | None:
+    """As :func:`pyathina.image_frame.lie_alike`, also for maps of
+    which it is not known how their images lay: those of one calculation lay
+    alike when they were made, so their steps since tell; else their marks."""
+    alike = lie_alike(first, second)
+    if alike is not None:
+        return alike
+    (made, frame), (other_made, other) = _since_it_was_made(first), _since_it_was_made(second)
+    if made and made == other_made and frame is not None and other is not None:
+        return frame.agrees(other)
+    return same_directions(*(
+        directions_on_image(stack, SIZE if mark_of(stack, SIZE) is not None else DIRECTION) for stack in (first, second)
+    ))
 
 
 def joined_mark(stacks: Sequence[ImageStack]) -> dict | None:

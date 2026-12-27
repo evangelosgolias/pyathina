@@ -27,7 +27,7 @@ from pyathina.plot_defaults import plot_defaults, show_grid
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.formatting import axis_unit, compact_number, in_units
-from pyathina.ui_features import CompactDoubleSpinBox
+from pyathina.ui_features import CompactDoubleSpinBox, run_dialog
 from pyathina.viewer import LinkedCrosshairLine
 from pyathina.profile_operations import (
     ProfileDropPlotWidget,
@@ -628,6 +628,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         self._x_label = str(x_label)
         self._source_name = str(source_name or stack_name)
         self._analysis_metadata = analysis_metadata
+        self._main_curve_of(analysis_metadata, self._source_name)
         if self.is_calibrated() and scale_basis(analysis_metadata, self._x_label) != basis:
             self.reset_scale()  # set for the line of another image
         self.btn_save_profile.setEnabled(self._y.size > 0)
@@ -744,7 +745,9 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
         profile,
         *,
         label: str = "Comparison",
+        angle_period: float | None = None,
     ) -> None:
+        self._comparison_angle_period = angle_period
         self._comparison_x = np.asarray(distance_axis, dtype=np.float64)
         self._comparison_y = np.asarray(profile, dtype=np.float64)
         self._comparison_label = str(label)
@@ -853,7 +856,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             )
             return
         dialog = self._calibration_dialog(raw_dx)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         self.calibrate_distance(dialog.distance(), dialog.unit())
 
@@ -895,7 +898,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             ),
             distance_label="Length of the line:",
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         self.scale_to_line_length(dialog.distance(), dialog.unit())
 
@@ -963,7 +966,7 @@ class LineProfileWindow(ProfileGraphMixin, LiveProfileHideMixin, QMainWindow):
             can_calibrate=can_calibrate,
             parent=self,
         )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if run_dialog(dialog):
             if dialog.reset_requested():
                 self.reset_scale()
             else:

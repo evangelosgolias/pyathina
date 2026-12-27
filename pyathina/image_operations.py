@@ -34,9 +34,13 @@ from pyathina.console_lines import (
     command_of, may_wrap, operation_key, points_stay, step_moves_nothing, told_by_its_command,
 )
 from pyathina.models import (
+    NO_DIRECTION,
     ImageStack,
+    falls,
     is_flat,
+    is_uneven,
     otsu_border,
+    paired_by_values,
     physical_memory,
     recorded_ev_in,
     runs_one_way,
@@ -757,8 +761,13 @@ def _units(stack: ImageStack) -> str:
 
 def is_angle_map(stack: ImageStack) -> bool:
     """Whether a dataset's values are angles: its units are degrees or
-    radians (an XMLD angle map's are degrees)."""
-    return _units(stack) in ANGLE_UNITS
+    radians (an XMLD angle map's are degrees). Not complex values, nor their
+    real part, imaginary part or magnitude, whatever units they carry."""
+    if _units(stack) not in ANGLE_UNITS or complex_data.is_complex(stack):
+        return False
+    record = stack.data_array.attrs.get(complex_data.COMPLEX_METADATA_KEY)
+    part = record.get("part") if isinstance(record, dict) else None
+    return part in (None, "phase") or not is_an_amount(stack)
 
 
 def is_xmld_k2_map(stack: ImageStack) -> bool:
@@ -828,7 +837,7 @@ def angle_period(stack: ImageStack) -> float | None:
     XMLD angle map (θ and θ + 180° are one axis), a whole turn for other
     angles (directions); None when the values are not angles."""
     units = _units(stack)
-    if complex_data.is_complex(stack) or _is_unwrapped_phase(stack):
+    if complex_data.is_complex(stack) or is_an_amount(stack):
         return None
     if units in DEGREE_UNITS:
         turn = 360.0
@@ -844,29 +853,33 @@ def angle_period(stack: ImageStack) -> float | None:
     return turn if _within_one_turn(stack, turn) else None
 
 
-def _is_unwrapped_phase(stack: ImageStack) -> bool:
-    """Whether these values are an unwrapped phase, made by Extract or shown
-    in the window of complex data (complex_data.part_stack). It is an
-    amount and no direction, also while it stays within one turn (a step of
-    5.6 rad between 0.3 and 5.9 rad): its means are ordinary ones, or the
-    two levels would average to 6.2 rad. Not after a line of the console or
-    a script that may have wrapped it again since: 3.1 and -3.1 rad would
-    average to 0."""
+def is_an_amount(stack: ImageStack) -> bool:
+    """Whether these values are the real part, the imaginary part, the
+    magnitude or the unwrapped phase of complex values, made by Extract or
+    shown in the window of complex data (complex_data.part_stack). They are
+    amounts and no directions, an unwrapped phase also while it stays within
+    one turn (a step of 5.6 rad between 0.3 and 5.9 rad): its means are
+    ordinary ones, or the two levels would average to 6.2 rad. Not after a
+    line of the console or a script that may have wrapped them again since:
+    3.1 and -3.1 rad would average to 0."""
     record = stack.data_array.attrs.get(complex_data.COMPLEX_METADATA_KEY)
-    unwrapped = (
+    amount = (
         isinstance(record, dict)
         and record.get("operation") == "extract"
-        and record.get("part") == "phase"
-        and bool(record.get("unwrapped"))
+        and record.get("part") in complex_data.COMPONENTS
+        and (record["part"] != "phase" or bool(record.get("unwrapped")))
     )
-    if not unwrapped:
+    if not amount:
         return False
     history = stack.data_array.attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
     steps = [step for step in history if isinstance(step, Mapping)] if isinstance(history, (list, tuple)) else []
     names = [operation_key(step) for step in steps]
-    if "extract_complex_part" not in names:
-        return True  # what the window of complex data shows
-    for step in steps[len(names) - names[::-1].index("extract_complex_part"):]:
+    before = record.get("steps_before")
+    if before is None:
+        if "extract_complex_part" not in names:
+            return True
+        before = len(names) - names[::-1].index("extract_complex_part")
+    for step in steps[int(before):]:  # those after the part was taken
         if operation_key(step) != "console":
             if not step_moves_nothing(step):
                 return False
@@ -1010,7 +1023,7 @@ def mean_direction(c: np.ndarray, s: np.ndarray, period: float, *, positive: boo
     k = 2.0 * np.pi / float(period)
     mean = np.arctan2(s, c) / k
     mean = np.where(mean <= -period / 2.0, mean + period, mean)
-    mean = np.where(np.hypot(c, s) < 1e-9, np.nan, mean)
+    mean = np.where(np.hypot(c, s) < NO_DIRECTION, np.nan, mean)
     if positive:
         mean = np.mod(mean, period)
         # np.mod(-1e-15, 360) is 360.0 in floating point: that is 0.
@@ -1651,7 +1664,14 @@ def bin_stack(
     source_name: str,
 ) -> ImageStack:
     """Bin a stack by integer ``(z, y, x)`` factors: the mean of each bin;
-    for a map of angles the circular mean (see angle_period)."""
+    for a map of angles the circular mean (see angle_period). What is left
+    over goes from the end with the highest coordinate, also where an axis is
+    stored from high to low: the same places of two datasets that are paired
+    by their axes (ImageStack.along); of layers that are paired by number
+    (models.paired_by_values) from the stored end. Of binding energies the
+    lowest goes, which is the highest kinetic one."""
+    from pyathina.energy_calibration import energy_axis_kind
+
     z_factor, y_factor, x_factor = _validated_axis_values(
         factors,
         stack.data.shape,
@@ -1665,7 +1685,21 @@ def bin_stack(
         ny - ny % y_factor,
         nx - nx % x_factor,
     )
-    trimmed_data = data[: trimmed[0], : trimmed[1], : trimmed[2]]
+    da = stack.data_array
+    assert da is not None
+    # The first layer, row and column that are kept. Layers that are paired by
+    # number (a stack turned with Flip stack to match another, whose layers
+    # only have numbers) go from the stored end, as those of the other one.
+    from_high = {axis: falls(da.coords[axis].values) for axis in ("z", "y", "x")}
+    z = da.coords["z"].values
+    from_high["z"] = paired_by_values(z, stack.axis_units("z")) and (
+        bool(z[-1] < z[0]) != (energy_axis_kind(stack.axis_label("z")) == "binding")
+    )
+    first = {
+        axis: size - kept if from_high[axis] else 0
+        for axis, size, kept in zip(("z", "y", "x"), data.shape, trimmed)
+    }
+    trimmed_data = data[tuple(slice(first[axis], first[axis] + kept) for axis, kept in zip("zyx", trimmed))]
     period = angle_period(stack)
     if period is not None:
         # Angles: the circular mean of each bin, not the mean of the numbers.
@@ -1680,8 +1714,6 @@ def bin_stack(
             x_factor,
         ).mean(axis=(1, 3, 5))
 
-    da = stack.data_array
-    assert da is not None
     coords = {}
     for axis, factor, size in zip(
         ("z", "y", "x"),
@@ -1689,7 +1721,7 @@ def bin_stack(
         trimmed,
     ):
         coord = da.coords[axis]
-        values = np.asarray(coord.values, dtype=np.float64)[:size]
+        values = np.asarray(coord.values, dtype=np.float64)[first[axis] : first[axis] + size]
         coords[axis] = xr.DataArray(
             values.reshape(-1, factor).mean(axis=1),
             dims=(axis,),
@@ -1699,10 +1731,8 @@ def bin_stack(
     attrs = deepcopy(dict(da.attrs))
     if z_factor > 1:
         labels = layer_labels(stack, source_name=source_name)
-        groups = [
-            labels[start : start + z_factor]
-            for start in range(0, trimmed[0], z_factor)
-        ]
+        starts = range(first["z"], first["z"] + trimmed[0], z_factor)
+        groups = [labels[start : start + z_factor] for start in starts]
         for key in LAYER_METADATA_KEYS:
             attrs.pop(key, None)
         attrs[STACKED_DATA_METADATA_KEY] = [
@@ -1714,7 +1744,7 @@ def bin_stack(
             original_size=nz,
             groups=[
                 list(range(start, start + z_factor))
-                for start in range(0, trimmed[0], z_factor)
+                for start in starts
             ],
         )
     attrs = energy_per_pixel_to_new_pixels(attrs, x_factor, y_factor)
@@ -1814,6 +1844,7 @@ def remove_background(
         )
 
     data = np.asarray(stack.data, dtype=np.float64).copy()
+    places = _pixel_places_for_fit(stack.y_coords), _pixel_places_for_fit(stack.x_coords)
     indices = _operation_layer_indices(
         stack,
         apply_all_layers=apply_all_layers,
@@ -1827,12 +1858,14 @@ def remove_background(
             background = _polynomial_surface(
                 image,
                 polynomial_order,
+                places,
                 fit_roi=fit_roi,
             )
             data[index] = image - background
         elif method_key == "x_profile":
             data[index] = _subtract_parallel_line_background(
                 image,
+                places=places,
                 direction=(1.0, 0.0),
                 order=polynomial_order,
                 fit_roi=fit_roi,
@@ -1840,16 +1873,19 @@ def remove_background(
         elif method_key == "y_profile":
             data[index] = _subtract_parallel_line_background(
                 image,
+                places=places,
                 direction=(0.0, 1.0),
                 order=polynomial_order,
                 fit_roi=fit_roi,
             )
         else:
             assert line_points is not None
-            x0, y0 = line_points[0]
-            x1, y1 = line_points[1]
+            (x0, x1), (y0, y1) = (
+                _places_of_pixels(ends, where) for ends, where in zip(zip(*line_points), places[::-1])
+            )
             data[index] = _subtract_parallel_line_background(
                 image,
+                places=places,
                 direction=(x1 - x0, y1 - y0),
                 order=polynomial_order,
                 fit_roi=fit_roi,
@@ -2644,9 +2680,35 @@ class LeftOut:
         return f"; {self.dark_text(percent)}" if percent else ""
 
 
+def _pixel_places_for_fit(coords: np.ndarray) -> np.ndarray:
+    """Where the pixels of an axis lie, from 0 to their number less one:
+    their numbers; on an axis with uneven steps, places as far apart as their
+    values. Counted by pixels, a straight slope is a bent one there."""
+    numbers = np.arange(coords.size, dtype=np.float64)
+    if not is_uneven(coords):
+        return numbers
+    values = np.asarray(coords, dtype=np.float64)
+    return (values - values[0]) / (values[-1] - values[0]) * numbers[-1]
+
+
+def _places_of_pixels(pixels, places: np.ndarray) -> np.ndarray:
+    """The places of points given in pixels (the ends of a drawn line, which
+    may lie beside the image): between the pixels' own, and beyond the first
+    and the last pixel with the step there, as the line's ends were counted
+    in pixels (ImageStack.physical_line_to_pixel). Held at the border, a line
+    that reaches out of the image got another direction."""
+    pixels = np.asarray(pixels, dtype=np.float64)
+    if places.size < 2:
+        return pixels
+    last = places.size - 1.0
+    beyond = np.minimum(pixels, 0.0) * (places[1] - places[0]) + np.maximum(pixels - last, 0.0) * (places[-1] - places[-2])
+    return np.interp(pixels, np.arange(places.size, dtype=np.float64), places) + beyond
+
+
 def _polynomial_surface(
     image: np.ndarray,
     order: int,
+    places: tuple[np.ndarray, np.ndarray],
     *,
     fit_roi: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
@@ -2666,8 +2728,7 @@ def _polynomial_surface(
             "finite image values."
         )
     y_grid, x_grid = np.meshgrid(
-        np.linspace(-1.0, 1.0, values.shape[0], dtype=np.float64),
-        np.linspace(-1.0, 1.0, values.shape[1], dtype=np.float64),
+        *(np.interp(where, (0.0, max(where.size - 1.0, 1.0)), (-1.0, 1.0)) for where in places),
         indexing="ij",
     )
     design = np.column_stack(
@@ -2695,6 +2756,7 @@ def _polynomial_surface(
 def _subtract_parallel_line_background(
     image: np.ndarray,
     *,
+    places: tuple[np.ndarray, np.ndarray],
     direction: tuple[float, float],
     order: int,
     fit_roi: tuple[int, int, int, int] | None = None,
@@ -2705,8 +2767,10 @@ def _subtract_parallel_line_background(
     if length <= np.finfo(np.float64).eps:
         raise ValueError("The drawn line must have a non-zero length.")
     ux, uy = dx / length, dy / length
-    y_grid, x_grid = np.indices(values.shape, dtype=np.float64)
+    y_grid, x_grid = np.meshgrid(*places, indexing="ij")
     along = ux * x_grid + uy * y_grid
+    if ux == 0.0 or uy == 0.0:  # each row or column by itself, also where they lie close together
+        y_grid, x_grid = np.indices(values.shape, dtype=np.float64)
     across = -uy * x_grid + ux * y_grid
     line_ids = np.rint(across - float(np.min(across))).astype(np.int64)
     finite = np.isfinite(values)
@@ -2719,6 +2783,8 @@ def _subtract_parallel_line_background(
     normalized_along = 2.0 * (along - along_min) / along_span - 1.0
     fitted_ids = []
     fitted_coefficients = []
+    counts = []
+    runs = []
     for line_id in np.unique(line_ids):
         mask = (line_ids == line_id) & fit_mask
         count = int(np.count_nonzero(mask))
@@ -2734,6 +2800,8 @@ def _subtract_parallel_line_background(
         padded[:coefficients.size] = coefficients
         fitted_ids.append(int(line_id))
         fitted_coefficients.append(padded)
+        counts.append(count)
+        runs.append(float(np.ptp(normalized_along[mask])))
     if not fitted_ids:
         raise ValueError("The background ROI contains no finite image values.")
 
@@ -2742,22 +2810,54 @@ def _subtract_parallel_line_background(
         fitted_coefficients,
         dtype=np.float64,
     )
+
+    def coefficients_at(line_id: float, lines: np.ndarray, terms: slice) -> np.ndarray:
+        return np.array(
+            [
+                np.interp(line_id, fitted_ids_array[lines], column)
+                for column in coefficient_table[lines][:, terms].T
+            ],
+            dtype=np.float64,
+        )
+
+    # A slanted line crosses the corners of the rectangle with a few pixels
+    # only. Their fit says nothing about the rest of the image: the shape of
+    # the background comes from the lines with a long run in the rectangle, and
+    # a short one gives its own level alone. Lines beside the rectangle take
+    # the level of the last one that is not a mere corner.
+    levels = np.ones(len(fitted_ids), dtype=bool)
+    own_lines: dict[int, np.ndarray] = {}
+    if fit_roi is not None:
+        run, enough = np.asarray(runs), np.asarray(counts) > int(order)
+        if not np.any(enough):
+            enough = np.asarray(counts) == max(counts)
+        longest = float(np.max(run[enough]))
+        shapes = enough & (run >= 0.75 * longest)
+        levels = shapes | (run >= 0.25 * longest)
+        for position in np.flatnonzero(~shapes):
+            line_id = fitted_ids[position]
+            line = line_ids == line_id
+            if np.array_equal(line & fit_mask, line & finite):
+                # Nothing of this line lies outside: its fit is not extended.
+                own_lines[line_id] = coefficient_table[position].copy()
+            mask = line & fit_mask
+            shape = np.zeros(int(order) + 1, dtype=np.float64)
+            shape[1:] = coefficients_at(float(line_id), shapes, slice(1, None))
+            shape[0] = np.mean(
+                values[mask]
+                - np.polynomial.polynomial.polyval(normalized_along[mask], shape)
+            )
+            own_lines.setdefault(line_id, shape)
+            coefficient_table[position] = shape
+
     result = values.copy()
     for line_id in np.unique(line_ids):
         mask = (line_ids == line_id) & finite
         if not np.any(mask):
             continue
-        coefficients = np.array(
-            [
-                np.interp(
-                    float(line_id),
-                    fitted_ids_array,
-                    coefficient_table[:, coefficient_index],
-                )
-                for coefficient_index in range(int(order) + 1)
-            ],
-            dtype=np.float64,
-        )
+        coefficients = own_lines.get(int(line_id))
+        if coefficients is None:
+            coefficients = coefficients_at(float(line_id), levels, slice(None))
         background = np.polynomial.polynomial.polyval(
             normalized_along[mask],
             coefficients,
@@ -2929,6 +3029,10 @@ def resample_stack(
             attrs=dict(coord.attrs),
         )
 
+    resampled = np.asarray(stack.data, dtype=np.float64).copy()
+    invalid = ~np.isfinite(resampled)
+    with_value = ~invalid.all(axis=(1, 2))  # which layers
+
     def interpolated(array: np.ndarray, kind: str) -> np.ndarray:
         for index, values, new_values in changes:
             falls = values[0] > values[-1]
@@ -2941,12 +3045,16 @@ def resample_stack(
                 array = np.take(array, np.searchsorted(halfway, places), axis=index)
                 continue
             ordered = values
+            if kind == "cubic" and index == 0 and not with_value.all() and with_value.sum() > 1:
+                # Through the layers that have a value: with an empty one as
+                # zeros the spline rang in the layers beside it.
+                ordered, array = values[with_value], array[with_value]
             if falls:
-                ordered = values[::-1]
+                ordered = ordered[::-1]
                 array = np.flip(array, axis=index)
             if kind == "cubic":
                 array = make_interp_spline(
-                    ordered, array, k=min(3, values.size - 1), axis=index,
+                    ordered, array, k=min(3, ordered.size - 1), axis=index,
                 )(new_values)
             else:
                 # In slabs: interp1d takes over four times the memory of what
@@ -2959,8 +3067,6 @@ def resample_stack(
                 array = _in_slabs(run, array, index, new_values.size)
         return array
 
-    resampled = np.asarray(stack.data, dtype=np.float64).copy()
-    invalid = ~np.isfinite(resampled)
     if method_key != "nearest" and invalid.any():
         # A spline cannot take values that are not finite (it stopped with
         # "Array must not contain infs or nans"), and linear interpolation

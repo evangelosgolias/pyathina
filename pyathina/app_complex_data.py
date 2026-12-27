@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 import numpy as np
 from PyQt6.QtCore import QThread
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from pyathina import complex_data
 from pyathina.analysis import source_metadata
@@ -20,6 +20,7 @@ from pyathina.experiment import ExperimentItem
 from pyathina.models import ImageStack
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import remember_raw_files
+from pyathina.spectrum_sets import curve_angle_period
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.ui_features import run_dialog
 
@@ -117,6 +118,12 @@ class ComplexDataMixin:
         if part is None:
             return np.asarray(item.profile.values, dtype=np.float64)
         return np.asarray(part.values(item.profile.values), dtype=np.float64)
+
+    def _profile_angle_period(self, item, window=None) -> float | None:
+        """The period of the angles :meth:`_profile_values` gives, None when
+        they are none."""
+        part = self._profile_part(item, window)
+        return curve_angle_period(item) if part is None else part.angle_period()
 
     def _profile_part_name(self, item, window=None) -> str:
         """A curve's name, with the part a real-valued tool took of complex
@@ -286,7 +293,7 @@ class ComplexDataMixin:
             unwrap=display.unwrap_phase,
             parent=self,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return []
         degrees, unwrap = dialog.degrees(), dialog.unwrap()
         made: list[ExperimentItem] = []
@@ -354,7 +361,7 @@ class ComplexDataMixin:
         dialog = PhaseRampDialog(
             item.name, roi_available=display.viewer.has_roi(), parent=self
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return False
         plane, weighted, all_layers = dialog.plane(), dialog.weighted(), dialog.all_layers()
         region = (

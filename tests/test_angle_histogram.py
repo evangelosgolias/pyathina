@@ -72,6 +72,22 @@ class CountingTests(unittest.TestCase):
         self.assertEqual(histogram.bins, 26)
         self.assertAlmostEqual(histogram.bin_width, 180 / 26)
 
+    def test_a_set_direction_in_radians_is_in_the_bin_that_begins_there(self) -> None:
+        # One axis at +-pi/2 filled two wedges, 85-90 and 90-95 (2026-12-26).
+        for precision in (np.float32, np.float64):
+            for period in (360, 180, 90):
+                for width in (1.0, 2.5, 3.0, 5.0, 7.5, 15.0, 22.5, 45.0):
+                    with self.subTest(precision=precision, period=period, width=width):
+                        borders = np.arange(round(period / width)) * width
+                        for turned in (borders, borders - period):
+                            angles = np.radians(turned).astype(precision)
+                            histogram = count_angles(angles, unit="radians", period=period, bin_width=width)
+                            np.testing.assert_array_equal(histogram.counts, 1)
+            axis = np.array([np.pi / 2, -np.pi / 2] * 5, dtype=precision)
+            self.assertEqual(count_angles(axis, unit="radians", bin_width=5).counts[18], 10)
+        # Only within the rounding: 0.001 degrees below is below.
+        self.assertEqual(count_angles(np.radians([89.999]), unit="radians", bin_width=5).counts[17], 1)
+
     def test_values_at_the_top_of_a_period_land_in_the_last_bin(self) -> None:
         histogram = count_angles([np.nextafter(180.0, 0.0), -1e-12], period=180, bin_width=10)
         self.assertEqual(histogram.counts[-1], 2)
@@ -213,6 +229,46 @@ class WindowTests(MainWindowTestCase):
         self.assertTrue(histogram.isVisible())
         return histogram
 
+    def test_only_where_takes_the_layer_at_the_same_field(self) -> None:
+        """An amplitude measured with the field down picked the pixels of the
+        first layer with its values at the last field; so did the arrow map's
+        weight. A dataset of a series is counted with the layer of its own
+        first field."""
+        from pyathina.arrow_map import ArrowMapSettings
+
+        def add(values, fields, name, units=""):
+            stack = ImageStack(np.asarray(values, dtype=float), name=name)
+            stack.data_array.attrs["units"] = units
+            z = xr.DataArray(np.asarray(fields, dtype=float), dims="z", attrs={"units": "mT", "long_name": "Field"})
+            return self.window.add_stack_to_experiment(
+                ImageStack.from_xarray(stack.data_array.assign_coords(z=z), name=name)
+            )
+
+        fields = np.array([0.0, 10.0, 20.0, 30.0])
+        strong = np.arange(24)[None, None, :] < 4 * np.arange(1, 5)[:, None, None]  # 4 columns more at each field
+        strong = np.broadcast_to(strong, (4, 16, 24))
+        angle_id = add(np.where(strong, 10.0, 80.0), fields, "angle", "deg")
+        up, down = add(strong, fields, "up"), add(strong[::-1], fields[::-1], "down")
+        self.window.display_experiment_item(angle_id)
+        display = self.window.stack_display_windows[angle_id]
+        self.window._set_active_window(angle_id, display)
+        histogram = self.open_histogram()
+        for weight in (up, down):
+            histogram._fill_only_where()
+            histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(weight))
+            histogram.spin_threshold.setValue(0.5)
+            settings = ArrowMapSettings(angle_item_id=angle_id, weight_item_id=weight, period=360, block=4)
+            for layer in range(4):
+                display.set_frame(layer)
+                mask = histogram._pixel_mask(display, (16, 24), layer)
+                np.testing.assert_array_equal(mask, strong[layer])
+                field = self.window._arrow_map_field(display, settings)
+                np.testing.assert_array_equal(np.nan_to_num(field.weight[0]), np.arange(6) <= layer)
+            # Of a series: its own first layer, at 30 mT here.
+            other = self.window.experiment.get(down)
+            counted = histogram._pixel_mask(display, (16, 24), 0, other)
+            np.testing.assert_array_equal(counted, strong[3])
+
     def test_the_domains_button_opens_it_on_the_active_image(self) -> None:
         self.window.processing.btn_angle_histogram.click()
         self.settle()
@@ -294,6 +350,86 @@ class WindowTests(MainWindowTestCase):
         self.settle()
         keep = np.isfinite(self.layers[0]) & (self.amplitude >= 0.5)
         self.assertEqual(histogram.histogram.total, int(keep.sum()))
+
+    def test_only_where_is_kept_while_that_map_is_in_front(self) -> None:
+        """A look at the map chosen under Only where, and the rose of the
+        angle map counted every pixel again."""
+        histogram = self.open_histogram()
+        histogram._fill_only_where()
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(self.amp_id))
+        histogram.spin_threshold.setValue(0.5)
+        histogram.refresh()
+        counted = histogram.histogram.total
+        self.window.display_experiment_item(self.amp_id)
+        weights = self.window.stack_display_windows[self.amp_id]
+        histogram.set_target(weights)
+        self.assertEqual(histogram.cmb_only.currentText(), "All pixels")  # not by itself
+        histogram.set_target(self.display)
+        histogram.refresh()
+        self.assertEqual(histogram.cmb_only.currentData(), self.amp_id)
+        self.assertEqual(histogram.histogram.total, counted)
+        # All pixels, picked while it is shown already, is a choice too.
+        histogram.set_target(weights)
+        histogram.cmb_only.activated.emit(0)
+        histogram.set_target(self.display)
+        histogram.refresh()
+        self.assertEqual(histogram.cmb_only.currentData(), "")
+        self.assertEqual(histogram.histogram.total, int(np.isfinite(self.layers[0]).sum()))
+
+    def test_all_pixels_picked_ends_the_own_significance_too(self) -> None:
+        """Picked while the significance of the fit was in front, it was not
+        taken: back on the angle map, 99 % was there again."""
+        fit = {"pyathina_image_operations": [{"operation": "xmld_map_fit", "fit_id": "f1"}]}
+        shown = {}
+        for name, values, attrs in (
+            ("Fe_significance", np.tile(np.linspace(0.0, 100.0, 40), (30, 1)), {"quantity": "XMLD significance"}),
+            ("Fe_angle", self.layers[0], {"units": "deg"}),
+        ):
+            stack = ImageStack(np.asarray(values, dtype=float)[np.newaxis], name=name)
+            stack.data_array.attrs.update({**attrs, **fit})
+            item_id = self.window.add_stack_to_experiment(stack)
+            self.window.display_experiment_item(item_id)
+            shown[name] = item_id, self.window.stack_display_windows[item_id]
+        (significance_id, significance), (angle_id, angle) = shown["Fe_significance"], shown["Fe_angle"]
+        self.window._set_active_window(angle_id, angle)
+        histogram = self.open_histogram()
+        histogram.spin_threshold.setValue(0.5)
+        histogram._fill_only_where()
+        histogram.cmb_only.setCurrentIndex(histogram.cmb_only.findData(significance_id))
+        histogram.refresh()
+        self.assertEqual(histogram.spin_threshold.value(), 99.0)
+        # After a look at the significance itself it is chosen again ...
+        histogram.set_target(significance)
+        histogram.set_target(angle)
+        self.assertEqual(histogram.cmb_only.currentData(), significance_id)
+        # ... but not when All pixels was picked there.
+        histogram.set_target(significance)
+        histogram.cmb_only.activated.emit(0)
+        histogram.set_target(angle)
+        histogram.refresh()
+        self.assertEqual(histogram.cmb_only.currentData(), "")
+        self.assertEqual(histogram.spin_threshold.value(), 0.5)  # the number from before the 99 %
+        self.assertEqual(histogram.histogram.total, int(np.isfinite(self.layers[0]).sum()))
+
+    def test_a_map_changed_from_radians_to_degrees_is_read_in_degrees(self) -> None:
+        stack = ImageStack(np.radians(np.where(np.arange(40) < 20, 32.0, 77.0) * np.ones((1, 30, 1))), name="theta")
+        stack.data_array.attrs["units"] = "rad"
+        item_id = self.window.add_stack_to_experiment(stack)
+        self.window.display_experiment_item(item_id)
+        self.window._set_active_window(item_id, self.window.stack_display_windows[item_id])
+        histogram = self.open_histogram()
+        peaks = lambda: list(histogram.histogram.centers[histogram.histogram.counts > 0])
+        self.assertEqual((histogram.unit, peaks()), ("radians", [32.5, 77.5]))
+        console = self.window._console_window().console
+        console.run_igor_line("theta = theta*180/pi")
+        self.settle()
+        console.run_igor_line('SetScale d 0,0,"deg", theta')
+        self.settle()
+        self.assertEqual((histogram.unit, peaks()), ("degrees", [32.5, 77.5]))
+        # A unit chosen by hand stays as long as the units do.
+        histogram.cmb_unit.setCurrentIndex(histogram.cmb_unit.findData("radians"))
+        histogram.refresh()
+        self.assertEqual(histogram.unit, "radians")
 
     def test_only_where_a_map_stored_from_high_to_low_y(self) -> None:
         # The image has 45° above y = 20, where this map is 1; its rows are
@@ -435,6 +571,34 @@ class WindowTests(MainWindowTestCase):
         histogram.show_layer_series()
         series = histogram.series_windows[-1]
         self.assertEqual([angles(counted) for _, counted in series.entries], [[22.5], [62.5], [102.5]])
+
+    def test_a_series_of_complex_datasets(self) -> None:
+        """It stopped with an error of its own."""
+        items = []
+        for angle in (32.0, 122.0):
+            stack = ImageStack(np.full((1, 30, 40), np.exp(1j * np.radians(angle))), name=f"psi{angle:.0f}")
+            items.append(self.window.experiment.get(self.window.add_stack_to_experiment(stack)))
+        self.window.display_experiment_item(items[0].item_id)
+        display = self.window.stack_display_windows[items[0].item_id]
+        self.window._set_active_window(items[0].item_id, display)
+        display.set_complex_view("phase")
+        histogram = self.open_histogram()
+        for degrees in (False, True):
+            display.set_phase_degrees(degrees)
+            histogram.refresh()
+            with patch.object(histogram, "_selected_items", return_value=items):
+                histogram.show_dataset_series()
+            entries = histogram.series_windows[-1].entries
+            self.assertEqual([list(counted.centers[counted.counts > 0]) for _, counted in entries], [[32.5], [122.5]])
+        # With a real map in front no part is shown that could be taken.
+        histogram.set_target(self.display)
+        histogram.refresh()
+        with patch.object(histogram, "_selected_items", return_value=items), patch.object(
+            QMessageBox, "information"
+        ) as told:
+            histogram.show_dataset_series()
+        self.assertIn("psi32 holds complex values", told.call_args.args[2])
+        self.assertEqual(len(histogram.series_windows), 2)
 
     def test_the_labels_follow_the_appearance(self) -> None:
         self.addCleanup(apply_appearance, "system")

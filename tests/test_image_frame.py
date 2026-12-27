@@ -39,6 +39,7 @@ from pyathina.models import ImageStack
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.repeat_processing import run_step
 from pyathina.scripting import PyAthinaSession
+from pyathina.stitching import layers_side_by_side
 from pyathina.xmcd import InteractiveXMCDWindow, calculate_image_expression_stack, calculate_xmcd_stack
 from pyathina.xmld_angle import lab_start
 from tests.main_window_case import MainWindowTestCase
@@ -558,6 +559,91 @@ class FrameWindowTests(MainWindowTestCase):
                 [normalised] = self.made(self.window.normalize_active_stack_by_line)
             np.testing.assert_allclose(normalised.stack.data, 1.0)
 
+    def test_energies_measured_twice_do_not_hide_the_direction(self) -> None:
+        # The border of two regions, or an energy read back 1 meV lower: the
+        # two were paired by number then, 700 eV with 710 eV.
+        for z in (
+            [700, 702, 704, 706, 706, 707, 708, 710],
+            [700, 702, 704, 707, 707.003, 707.002, 708, 710],
+            [700, 700, 710, 710],
+        ):
+            up, down = self.scan(z).stack, self.scan(z[::-1]).stack
+            for one, two in ((up, down), (down, up)):
+                near = {"rtol": 0.0, "atol": 2e-4}  # (images at one energy keep their order: 2 meV of 17 eV above 690)
+                np.testing.assert_allclose(calculate_xmcd_stack(one, two).data, 0.0, **near)
+                np.testing.assert_allclose(normalize_stack_by_stack(one, two).data, 1.0, **near)
+                four = chunks.combine_stacks([one, two], name="four")
+                np.testing.assert_allclose(four.data[0], four.data[1], rtol=2e-4)
+                for here, there in layers_side_by_side([one, two]):
+                    self.assertAlmostEqual(one.z_coords[here], two.z_coords[there], delta=0.0021)  # (2 meV)
+        # Another energy at one layer, but the other way: not 700 with 703 eV.
+        two = calculate_image_expression_stack(self.scan([700, 701, 703]).stack, self.scan([703, 701, 701]).stack, expression="w2")
+        np.testing.assert_allclose(two.data[:, 0, 0], [11.0, 11.0, 13.0])
+        # A loop stays as it is, and so does one energy read back again and again.
+        for one, two in (
+            ([700, 705, 710, 705, 700.5], [710, 705, 700, 705, 710.5]),
+            ([707.0, 707.001, 707.001], [707.001, 707.001, 707.0]),
+            ([707.001, 707.0], [707.0, 707.001]),
+        ):
+            one, two = self.scan(one).stack, self.scan(two).stack
+            result = calculate_image_expression_stack(one, two, expression="w2")
+            np.testing.assert_allclose(result.data, two.data)
+        # One energy read back beside a scan: by number in both orders.
+        one, two = self.scan([707.0, 707.001, 707.002]).stack, self.scan([709.0, 708.0, 707.0]).stack
+        for w1, w2 in ((one, two), (two, one)):
+            np.testing.assert_array_equal(calculate_image_expression_stack(w1, w2, expression="w2").data, w2.data)
+
+    def test_kinetic_and_binding_energies_of_one_scan_are_not_turned_round(self) -> None:
+        # Of the same numbers, at a photon energy twice the kinetic energy:
+        # 97 eV of kinetic energy was put together with 97 eV of binding energy.
+        kinetic = np.arange(94.0, 107.0)
+        values = np.exp(-0.5 * (kinetic - 97.0) ** 2)[:, None, None] + np.ones((13, 4, 5))
+
+        def over(energies, name):
+            z = xr.DataArray(energies, dims="z", attrs={"units": "eV", "long_name": name})
+            return ImageStack.from_xarray(stack(values).data_array.assign_coords(z=z), name=name)
+
+        measured = over(kinetic, "Kinetic energy")
+        one, two = measured, over(200.0 - kinetic, "Binding energy")
+        for w1, w2 in ((one, two), (two, one)):
+            np.testing.assert_allclose(calculate_xmcd_stack(w1, w2).data, 0.0)
+            np.testing.assert_allclose(normalize_stack_by_stack(w1, w2).data, 1.0)
+        back = over(kinetic[::-1], "Kinetic energy")
+        np.testing.assert_array_equal(back.along(one, layers=True).data, values[::-1])
+        # Binned, with a layer left over: the same energy goes from each, over
+        # either kind and in either direction (one lay a layer beside the other).
+        for photon in (200.0, 700.0):
+            two = over(photon - kinetic, "Binding energy")
+            down = ImageStack.from_xarray(two.data_array.isel(z=slice(None, None, -1)), name="down")
+            one, two, down = (bin_stack(entry, (2, 1, 1), source_name="s") for entry in (measured, two, down))
+            for w1, w2 in ((one, two), (two, down)):
+                np.testing.assert_allclose(calculate_xmcd_stack(w1, w2).data, 0.0, atol=1e-12)
+
+    def test_a_dataset_stored_the_other_way_is_binned_over_the_same_places(self) -> None:
+        # The rows and layers left over went from the stored end: w2 lay one
+        # pixel, or one energy, beside w1.
+        rng = np.random.default_rng(1)
+        w1 = stack(rng.uniform(1.0, 2.0, (5, 7, 9)))
+        w1.data_array = w1.data_array.assign_coords(z=("z", 700.0 + np.arange(5.0), {"units": "eV"}))
+        for turned in ("y", "x", "z", "zyx"):
+            w2 = ImageStack.from_xarray(w1.data_array.isel({axis: slice(None, None, -1) for axis in turned}), name="w2")
+            one, two = (bin_stack(entry, (2, 2, 2), source_name="s") for entry in (w1, w2))
+            other = two.along(one, layers=True)
+            for axis in ("z", "y", "x"):
+                np.testing.assert_allclose(other.data_array[axis], one.data_array[axis])
+            np.testing.assert_allclose(other.data, one.data)
+            np.testing.assert_allclose(calculate_xmcd_stack(one, two).data, 0.0, atol=1e-12)
+        self.assertEqual(two.data_array.attrs["BinnedSourceLayers"], [["s[1]", "s[2]"], ["s[3]", "s[4]"]])
+        # Layers that are paired by number keep their partners: a stack turned
+        # with Flip stack to match the other, one energy read back five times.
+        for z, units in ((np.arange(5.0), "index"), (707.0 + 0.001 * np.arange(5.0), "eV")):
+            w1.data_array = w1.data_array.assign_coords(z=("z", z, {"units": units}))
+            w2 = ImageStack.from_xarray(w1.data_array.assign_coords(z=("z", z[::-1], {"units": units})), name="w2")
+            np.testing.assert_allclose(calculate_xmcd_stack(w1, w2).data, 0.0, atol=1e-12)
+            one, two = (bin_stack(entry, (2, 1, 1), source_name="s") for entry in (w1, w2))
+            np.testing.assert_allclose(calculate_xmcd_stack(one, two).data, 0.0, atol=1e-12)
+            self.assertEqual(two.data_array.attrs["BinnedSourceLayers"], [["s[0]", "s[1]"], ["s[2]", "s[3]"]])
+
     def test_other_layers_are_paired_by_number(self) -> None:
         # Layers that only have numbers: Flip stack turned one to match the
         # other. Also another unit, energies that go up and down again, and
@@ -567,7 +653,6 @@ class FrameWindowTests(MainWindowTestCase):
             (self.scan([0, 1, 2], "index"), self.scan([2, 1, 0], "index")),
             (self.scan([0, 1, 2], "index"), self.scan([703, 701, 700])),
             (up, self.scan([703, 700, 701])),
-            (up, self.scan([703, 701, 701])),
             (up, self.scan([700, 701, 703])),
             (up, self.scan([702, 704, 705])),
             (up, self.scan([853, 851, 850])),
@@ -578,6 +663,9 @@ class FrameWindowTests(MainWindowTestCase):
                 one.stack.data / normalize_stack_by_stack(one.stack, two.stack).data,
             ):
                 np.testing.assert_allclose(result, two.stack.data)
+        # An energy measured twice is no turning back: 703 goes with 703.
+        two = self.scan([703, 701, 701]).stack
+        np.testing.assert_allclose(calculate_image_expression_stack(up.stack, two, expression="w2").data, two.data[[1, 2, 0]])
 
     def test_a_preview_turned_before_it_is_saved(self) -> None:
         # The steps made on the preview came before its XMC(L)D in the

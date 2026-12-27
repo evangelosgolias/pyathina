@@ -16,6 +16,7 @@ from pyathina.direction_maps import (
     SIZE,
     directions_on_image,
     is_direction_map,
+    maps_lie_alike,
     mark_of,
     place_note,
     same_directions,
@@ -433,17 +434,10 @@ class ArrowMapMixin:
         them, or ("", "")."""
         angle, shown = self.experiment.get(settings.angle_item_id), self.experiment.get(window.item_id)
         weight = self.experiment.get(settings.weight_item_id)
-        lying = directions_on_image(angle.stack)
         for other, what in ((shown, "this image"), (weight, "its weight map")):
             if other is None or other.stack is None or other is angle:
                 continue
-            if mark_of(other.stack, SIZE) is not None:
-                alike = same_directions(lying, directions_on_image(other.stack, SIZE))
-            elif is_direction_map(other.stack):
-                alike = same_directions(lying, directions_on_image(other.stack))
-            else:
-                alike = lie_alike(angle.stack, other.stack)
-            if alike is False:
+            if maps_lie_alike(angle.stack, other.stack) is False:
                 return f"⚠ The angle map lies turned against {what}.", ""
         if settings.period != 360:
             return "⚠ This map holds directions: 180° takes opposite ones for the same.", MATCH_MAP_LINK
@@ -633,14 +627,15 @@ class ArrowMapMixin:
     # -------------------------------------------------------- the arrows
     def _arrow_map_layer(self, source, window) -> int:
         """The layer of ``source`` the arrows of ``window`` take: the one the
-        window shows when it shows that dataset, or one with as many layers."""
+        window shows when it shows that dataset, or one with as many layers
+        (of one scanned the other way, the layer at the same field or energy)."""
         try:
             index = int(window.current_index)
         except (RuntimeError, AttributeError):
             index = 0
         n_images = source.stack.n_images
         if source.item_id == window.item_id or n_images == window.stack.n_images:
-            return min(max(index, 0), n_images - 1)
+            return int(source.stack.layers_along(window.stack)[min(max(index, 0), n_images - 1)])
         return 0
 
     def _arrow_map_field(self, window, settings: ArrowMapSettings):

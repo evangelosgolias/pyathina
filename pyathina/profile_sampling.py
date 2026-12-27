@@ -56,15 +56,24 @@ class XPSProfileSample:
 def sampled_angle_period(stack: ImageStack, values: np.ndarray) -> float | None:
     """The period of the angles (``values``, an image or all of ``stack``) a
     line is sampled from, or None: they are none, or an unwrapped phase, which
-    goes on beyond one turn and is interpolated as other values are."""
+    goes on beyond one turn and is interpolated as other values are. The turn
+    of a map of angles may begin anywhere, as in one with 30° added; a phase
+    that was unwrapped elsewhere can stay within one, too (2 to 8 rad). Those
+    two are told apart by the jumps from the end of the turn to its beginning."""
     # Plane profiles saved until 1.50 have no unit, only their record says it.
     record = (stored_analysis_metadata(stack) or {}).get("parameters") or {}
-    period = record.get("angle_period") or angle_period(stack)
+    period = angle_period(stack) or record.get("angle_period")
     if period is None:
         return None
     low, high = np.fmin.reduce(values, axis=None), np.fmax.reduce(values, axis=None)
     turn = period * (1.0 + PIXEL_ROUNDING)  # π in single precision is above π
-    return period if max(-low, high) <= 0.5 * turn or 0.0 <= low and high <= turn else None
+    if max(-low, high) <= 0.5 * turn or 0.0 <= low and high <= turn:
+        return period
+    folded = high - low <= turn and any(
+        np.any(np.abs(np.diff(image.astype(np.float64), axis=axis)) > 0.5 * period)
+        for image in np.reshape(values, (-1, *np.shape(values)[-2:])) for axis in (0, 1)
+    )
+    return period if folded else None
 
 
 def sampling_record(period: float | None) -> dict:

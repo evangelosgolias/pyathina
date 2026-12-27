@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from pyathina.analysis import (
     line_roi_metadata,
@@ -19,7 +19,7 @@ from pyathina.analysis import (
     stored_analysis_metadata,
 )
 from pyathina.cursors import wait_cursor
-from pyathina.experiment import ExperimentItem
+from pyathina.experiment import ExperimentItem, place_of_the_pixels
 from pyathina.image_frame import NEGLIGIBLE_TURN, image_frame, turn_left, turn_to_lab
 from pyathina.image_operations import (
     AVERAGING_IMAGE_FILTERS,
@@ -63,7 +63,7 @@ from pyathina.image_operations import (
     rotate_image_from_metadata,
     threshold_image_stack,
 )
-from pyathina.models import ImageStack, ev_in, is_uneven, runs_one_way, scanned_oppositely, strays_note
+from pyathina.models import ImageStack, ev_in, is_uneven, layers_turned_round, runs_one_way, scanned_oppositely, strays_note
 from pyathina.operands import operand_metadata
 from pyathina.operation_dialogs import (
     BackgroundRemovalDialog,
@@ -79,6 +79,7 @@ from pyathina.region_operations import partition_stack, region_pixels
 from pyathina.repeat_processing import history
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import match_i0_spectrum
+from pyathina.ui_features import run_dialog
 
 
 def _two_peaks_note(two_peaks: list[bool]) -> str:
@@ -672,7 +673,7 @@ class ImageOperationsMixin:
         item, _ = context
         assert item.stack is not None
         dialog = BinningDialog(item.stack, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         factors = dialog.factors()
         try:
@@ -731,7 +732,7 @@ class ImageOperationsMixin:
         item, _ = context
         assert item.stack is not None
         dialog = ResamplingDialog(item.stack, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         target_shape = dialog.target_shape()
         method = dialog.interpolation_method()
@@ -890,7 +891,8 @@ class ImageOperationsMixin:
             and (x[-1] > x[0]) == (z[-1] > z[0])
         ):
             return np.asarray(values, dtype=np.float64).ravel()
-        return match_i0_spectrum(values, x, str(axis.attrs.get("units", "")), item.stack, what)
+        units, name = (str(axis.attrs.get(key, "")) for key in ("units", "long_name"))
+        return match_i0_spectrum(values, x, units, item.stack, what, name=name)
 
     def _line_normalization_values(
         self,
@@ -920,7 +922,7 @@ class ImageOperationsMixin:
             # By number: a series over time can begin at another one. A scan of
             # a field or voltage the other way is turned round.
             turned = scanned_oppositely(axis.values, units, stack.z_coords, stack.axis_units("z"))
-            return values[::-1] if turned else values
+            return values[layers_turned_round(axis.values, units)] if turned else values
         return self._values_by_layer(values, axis, reference, item, "reference")
 
     def normalize_active_stack_by_line(self) -> None:
@@ -1175,7 +1177,7 @@ class ImageOperationsMixin:
             self,
             roi_available=display.viewer.has_roi(),
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
 
         method = dialog.background_method()
@@ -1206,6 +1208,7 @@ class ImageOperationsMixin:
                 "apply_all": apply_all,
                 "fit_roi_physical": fit_roi_physical,
                 "fit_roi_pixel": fit_roi_pixel,
+                "roi_drawn_on": place_of_the_pixels(item.stack) if use_roi else None,
             }
             self.processing.chk_line_roi.setChecked(True)
             display.raise_()
@@ -1346,7 +1349,7 @@ class ImageOperationsMixin:
         item, display = context
         assert item.stack is not None
         dialog = FlattenBackgroundDialog(self._values_stack(item, display), self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         size = dialog.array_size()
         passes = dialog.pass_count()
@@ -1418,7 +1421,7 @@ class ImageOperationsMixin:
         item, display = context
         assert item.stack is not None
         dialog = ImageFilterDialog(self._values_stack(item, display), self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         method = dialog.filter_method()
         size = dialog.matrix_size()
@@ -1497,7 +1500,7 @@ class ImageOperationsMixin:
         item, display = context
         assert item.stack is not None
         dialog = ThresholdDialog(self._values_stack(item, display), self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         method = dialog.threshold_method()
         threshold = dialog.threshold_value()
@@ -1573,7 +1576,7 @@ class ImageOperationsMixin:
         item, display = context
         assert item.stack is not None
         dialog = EdgeDetectionDialog(self._values_stack(item, display), self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         method = dialog.edge_method()
         size = dialog.matrix_size()

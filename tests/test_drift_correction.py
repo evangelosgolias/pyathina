@@ -1373,6 +1373,57 @@ class DriftCorrectionTests(MainWindowTestCase):
         ]
         np.testing.assert_allclose(saved["shifts_yx"], np.add(two_runs, second), atol=1e-6)
 
+    def test_a_stack_keeps_the_corrections_it_got_from_another(self) -> None:
+        """A gave its corrections to B, B a further one by hand: C, which
+        drifted as B, was moved by the last alone, and nothing said so."""
+        rng = np.random.default_rng(9)
+        raw = rng.normal(100.0, 20.0, (3, 40, 40))
+        quarter = np.array([[0.0, -1.0, 39.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+        moves = [np.eye(3), translation_transform_from_shift((-2, 1)), translation_transform_from_shift((-4, 0))]
+        self.window.processing.chk_save_drift_metadata.setChecked(True)
+
+        def stack(name: str, *, upwards: bool = False) -> str:
+            made = ImageStack(raw.copy(), name=name).with_linear_axis_ranges(
+                x_range=(0.0, 39.0), y_range=(39.0, 0.0) if upwards else (0.0, 39.0), axis_units={"x": "um", "y": "um"},
+            )
+            item_id = self.window.add_stack_to_experiment(made)
+            self.window.display_experiment_item(item_id)
+            return item_id
+
+        def apply(source_id: str, target_id: str) -> np.ndarray:
+            self.window.workspace.select_datasets([source_id])
+            self.window._set_active_window(target_id)
+            self.window.apply_selected_saved_drift()
+            return self.window.experiment.get(target_id).stack.data
+
+        for name, matrices, models, upwards, whole in (
+            ("shifts", moves, ["translation"] * 3, False, False),
+            ("whole pixels", moves, ["translation"] * 3, False, True),
+            ("rows the other way", moves, ["translation"] * 3, True, False),
+            ("a turn", [np.eye(3), quarter, moves[2]], ["translation", "euclidean", "translation"], True, False),
+        ):
+            with self.subTest(name):
+                self.window.processing.chk_whole_pixels.setChecked(whole)
+                first = stack("A")
+                self.window.experiment.get(first).stack.data_array.attrs[SAVED_DRIFT_CORRECTIONS_METADATA_KEY] = {
+                    "version": 2, "method": ALIGNMENT_METHOD_CORRELATION, "source_shape": [3, 40, 40],
+                    "shifts_yx": [[-matrix[1, 2], -matrix[0, 2]] for matrix in matrices],
+                    "transforms": np.asarray(matrices).tolist(), "models": models,
+                }
+                second, third = stack("B", upwards=upwards), stack("C", upwards=upwards)
+                self.assertFalse(np.array_equal(apply(first, second), raw))
+                self.assertTrue(self.window._apply_manual_drift_shifts(
+                    self.window.experiment.get(second), self.window.stack_display_windows[second], {2: (0.0, -3.0)},
+                    operation="manual_drift", details={}, crosshair_target=(0.0, 0.0),
+                ))
+                expected = self.window.experiment.get(second).stack.data
+                self.window.processing.chk_whole_pixels.setChecked(False)
+                np.testing.assert_allclose(apply(second, third)[:, 8:-8, 8:-8], expected[:, 8:-8, 8:-8], atol=1e-9)
+        # Unticked, it keeps none: they would not be all that moved it.
+        self.window.processing.chk_save_drift_metadata.setChecked(False)
+        apply(first, second)
+        self.assertIsNone(self.window._saved_drift_metadata(self.window.experiment.get(second)))
+
     def test_saved_drift_composition_is_the_order_apply_warp_reads(self) -> None:
         """A turn, then a shift: warping once by the composed matrix gives
         what warping by one and then the other gave."""

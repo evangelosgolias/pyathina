@@ -31,6 +31,7 @@ from PyQt6.QtCore import QRectF
 from PyQt6.QtWidgets import QDialog, QDoubleSpinBox, QInputDialog, QLabel, QMessageBox
 
 from pyathina import xmld
+from pyathina.direction_maps import maps_lie_alike
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY as HISTORY
 from pyathina.image_frame import (
     LAB_TURN,
@@ -1120,6 +1121,14 @@ class XMLDMapWindowTests(_FitWindow):
             angle = self.fit(self.add(camera_images(25.0), name, **attrs), as_it_is)
             self.assertEqual(angle.name, f"{name}_xmld_angle")
             self.assertEqual(image_frame(angle.stack), frame)
+            # The maps of one fit lie alike, until one of them is turned.
+            amplitude = self.item(f"{name}_xmld_amplitude").stack
+            self.assertTrue(maps_lie_alike(angle.stack, amplitude))
+            history = amplitude.data_array.attrs[HISTORY]
+            turned = ImageStack.from_xarray(
+                amplitude.data_array.assign_attrs({HISTORY: [*history, by_hand(180.0)]}), name="turned"
+            )
+            self.assertIs(maps_lie_alike(angle.stack, turned), False)
             display = self.show(angle.item_id)
             self.assertNotIn("⚠", self.arrows(display).lbl_status.toolTip())
             display.close()

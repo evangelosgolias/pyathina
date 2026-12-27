@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import xarray as xr
@@ -325,6 +325,13 @@ class ShownPart:
     def key(self) -> tuple:
         return (self.part, self.degrees, self.unwrap)
 
+    def angle_period(self) -> float | None:
+        """The period of a phase, whose means are circular; None for the other
+        parts and an unwrapped phase."""
+        if self.part != "phase" or self.unwrap:
+            return None
+        return 360.0 if self.degrees else 2.0 * np.pi
+
     def values(self, values) -> np.ndarray:
         """This part of complex ``values`` (see :func:`component`)."""
         return component(values, self.part, degrees=self.degrees, unwrap=self.unwrap)
@@ -335,9 +342,9 @@ class ShownPart:
         return part_stack(stack, self.part, degrees=self.degrees, unwrap=self.unwrap)
 
     def attrs(self, attrs: dict) -> dict:
-        """Metadata of the complex values for this part: the units set as
-        Extract sets them."""
-        return part_attrs(attrs, self.part, degrees=self.degrees)
+        """Metadata of the complex values for this part: the units and the
+        mark of values that are no directions, as Extract sets them."""
+        return part_attrs(attrs, self.part, degrees=self.degrees, unwrap=self.unwrap)
 
     def suffix(self) -> str:
         """The part in dataset names: ``phase``, ``phase_deg``, ``magnitude``…"""
@@ -391,13 +398,9 @@ def part_stack(
 ) -> ImageStack:
     """One part of a complex stack as a real stack that keeps its name,
     axes (also a 4D stack's chunks) and metadata, for a tool that works on
-    real values. The values' units are set as Extract sets them, and its
-    record that a phase was unwrapped: such values are no directions
-    (image_operations.angle_period)."""
+    real values, with the units and the record of :func:`part_attrs`."""
     values = component(stack.data, part, degrees=degrees, unwrap=unwrap)
-    attrs = part_attrs(stack.data_array.attrs, part, degrees=degrees)
-    if part == "phase" and unwrap:
-        attrs[COMPLEX_METADATA_KEY] = _extract_record(part, degrees=degrees, unwrap=True)
+    attrs = part_attrs(stack.data_array.attrs, part, degrees=degrees, unwrap=unwrap)
     data_array = stack.data_array.copy(deep=False, data=values)
     data_array.attrs = attrs
     result = ImageStack.from_xarray(data_array, name=stack.name, source_path=stack.source_path)
@@ -405,10 +408,19 @@ def part_stack(
     return result
 
 
-def part_attrs(attrs, part: str, *, degrees: bool = False) -> dict:
+def part_attrs(attrs, part: str, *, degrees: bool = False, unwrap: bool = False) -> dict:
     """A copy of the metadata ``attrs`` of complex values for one part of
-    them: the phase in rad or °, the magnitude squared in units²."""
+    them: the phase in rad or °, the magnitude squared in units². An
+    unwrapped phase, and the other parts of values in rad or ° (exp(iφ) with
+    the units of φ, the FFT of a phase), get Extract's record: they are
+    amounts and no directions, whatever their units say
+    (image_operations.angle_period)."""
+    from pyathina.image_operations import ANGLE_UNITS, IMAGE_OPERATIONS_METADATA_KEY
+
     attrs = dict(attrs)
+    record = attrs.get(COMPLEX_METADATA_KEY)
+    if isinstance(record, Mapping) and record.get("operation") == "extract":
+        del attrs[COMPLEX_METADATA_KEY]  # of the part these values were made of
     units = str(attrs.get("units", "") or "").strip()
     if part == "phase":
         attrs["units"] = phase_units(degrees)
@@ -416,6 +428,13 @@ def part_attrs(attrs, part: str, *, degrees: bool = False) -> dict:
             attrs["long_name"] = "Phase"
     elif part == "magnitude_squared" and units:
         attrs["units"] = f"({units})²" if " " in units or "/" in units else f"{units}²"
+    if unwrap if part == "phase" else units.casefold() in ANGLE_UNITS:
+        history = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+        # The steps so far made the complex values, not this part of them.
+        before = sum(isinstance(step, Mapping) for step in history) if isinstance(history, (list, tuple)) else 0
+        attrs[COMPLEX_METADATA_KEY] = {
+            **_extract_record(part, degrees=degrees, unwrap=unwrap), "steps_before": before,
+        }
     return attrs
 
 
@@ -433,8 +452,12 @@ def by_parts(function, stack: ImageStack) -> ImageStack:
         raise ValueError("The real and imaginary parts came out in different sizes.")
     values = combine_values(real.data, imag.data, "real_imaginary")
     data_array = real.data_array.copy(deep=False, data=values)
+    # The units of the complex values (part_stack keeps them for re and im),
+    # and their own record, not that of the real part.
     data_array.attrs = dict(real.data_array.attrs)
-    # The units of the complex values (part_stack keeps them for re and im).
+    data_array.attrs.pop(COMPLEX_METADATA_KEY, None)
+    if COMPLEX_METADATA_KEY in stack.data_array.attrs:
+        data_array.attrs[COMPLEX_METADATA_KEY] = stack.data_array.attrs[COMPLEX_METADATA_KEY]
     result = ImageStack.from_xarray(data_array, name=real.name, source_path=real.source_path)
     result.chunk_info = getattr(real, "chunk_info", None)
     return result

@@ -601,14 +601,17 @@ def magnetization_map(
     sign, grazing = (1.0 if settings.along else -1.0), np.radians(settings.grazing)
     flat, up = np.cos(grazing), np.sin(grazing)
     with np.errstate(all="ignore"):
-        square = a * a + b * b
-        cross = 2.0 * a * b * own[3]
-        error = np.degrees(np.sqrt(np.maximum(b * b * own[0] + a * a * own[1] - cross, 0.0)) / square)
-        vague = np.degrees(np.sqrt(np.maximum(a * a * own[0] + b * b * own[1] + cross, 0.0)) / square)
+        # By the vector of length 1: the square of the signal times that of its noise is 0 in single
+        # precision for values of about 1e-9 (differences in A), and every direction was known to 0°.
+        length = np.hypot(a, b)
+        ea, eb = a / length, b / length
+        cross = 2.0 * ea * eb * own[3]
+        error = np.degrees(np.sqrt(np.maximum(eb * eb * own[0] + ea * ea * own[1] - cross, 0.0)) / length)
+        vague = np.degrees(np.sqrt(np.maximum(ea * ea * own[0] + eb * eb * own[1] + cross, 0.0)) / length)
         kept = _kept(error, vague, settings.worst)
         way = np.degrees(np.arctan2(sign * b, sign * a))
         angle = np.where(kept, (way + 180.0) % 360.0 - 180.0, np.nan).astype(np.float32)
-    in_plane, out = (np.sqrt(square) / flat).astype(np.float32), (-sign / up * c).astype(np.float32)
+    in_plane, out = (length / flat).astype(np.float32), (-sign / up * c).astype(np.float32)
 
     contrasts, odd = [np.nan] * len(used), None
     found, whole, worst = compared([directions[k] for k in shared], some, typical[shared])

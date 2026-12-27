@@ -52,7 +52,9 @@ from pyathina.direction_maps import (
 )
 from pyathina.domain_polar import DomainPolarDialog
 from pyathina.image_export import export_image_item
+from pyathina.magnetization_map import Settings, magnetization_map, saved_maps
 from pyathina.models import ImageStack
+from tests import magnetic_sample
 from tests.main_window_case import MainWindowTestCase, set_scaling
 
 HISTORY = "pyathina_image_operations"
@@ -863,6 +865,72 @@ class HistogramTests(_MapWindow):
             window.show_dataset_series()
         self.assertIn("cannot be counted together", self.boxes[-1])
         self.assertEqual(window.series_windows, [])
+
+    def two_domains(self) -> None:
+        """The maps of a sample of which the domain along 30° is the strong
+        one (0.05) and that along 150° the weak one. No FoVRot."""
+        way = np.where(np.arange(96)[:, None] < 48, 30.0, 150.0) * np.ones(96)
+        film = magnetic_sample.film(way, size=np.where(way == 30.0, 0.05, 0.02), out=np.where(way == 30.0, 0.05, 0.02))
+        light = (0.0, 72.0, 144.0, 216.0, 288.0)
+        stack = magnetic_sample.stack_of(magnetic_sample.xmcd_images(light, film, noise=1e-5), z=light, unit="deg")
+        self.add(saved_maps(magnetization_map(stack, Settings(light)), stack, {"name": "Co_xmcd"}))
+
+    def turn(self, name: str) -> None:
+        self.show(name)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window._overwrite_with_rotation(self.ids[name], 180.0, False)
+
+    def test_only_where_a_map_turned_since_is_said(self) -> None:
+        """The rose showed the direction of the weak domain as that of the
+        strong one, without a word."""
+        self.two_domains()
+        display = self.show()
+        self.window.show_angle_histogram()
+        window = self.window.angle_histogram_window
+
+        def strongest(name: str) -> tuple[float, str]:
+            window.set_target(self.show())
+            window._fill_only_where()
+            window.cmb_only.setCurrentIndex(window.cmb_only.findData(self.ids[name]))
+            values = self.stack(name).data
+            window.spin_threshold.setValue(float(values.min() + values.max()) / 2)
+            window.refresh()
+            return window.histogram.centers[np.argmax(window.histogram.counts)] // 60, window.lbl_error.text()
+
+        for name in ("inplane", "out"):
+            with self.subTest(name=name):
+                self.assertEqual(strongest(name), (0, ""))
+                self.turn(name)
+                domain, said = strongest(name)
+                self.assertEqual(domain, 2)
+                self.assertIn("lies turned against this image", said)
+                # The arrows on it say the same.
+                self.assertIn("⚠ The angle map lies turned", self.arrows(self.show(name)).lbl_status.toolTip())
+                self.turn(name)
+                self.assertEqual(strongest(name), (0, ""))
+        self.assertIs(self.show(), display)
+
+    def test_the_polar_plot_of_a_map_turned_since_is_said(self) -> None:
+        self.two_domains()
+        chosen = [self.ids["angle"], self.ids["inplane"]]
+
+        def plot():
+            with patch.object(self.window.workspace, "selected_item_ids", return_value=chosen), patch(
+                "pyathina.app_xmcd.run_dialog", return_value=True
+            ):
+                self.window.make_domain_polar_plot()
+            window = self.window.domain_polar_windows[-1]
+            self.addCleanup(window.close)
+            return window
+
+        self.assertTrue(plot().note_label.isHidden())
+        self.turn("inplane")
+        note = plot().note_label
+        self.assertFalse(note.isHidden())
+        self.assertIn("lies turned against", note.text())
+        self.turn("angle")  # both alike
+        self.assertTrue(plot().note_label.isHidden())
+        self.assertEqual(self.boxes, [])
 
     def test_the_polar_plot_covers_the_whole_circle(self) -> None:
         self.add(maps())

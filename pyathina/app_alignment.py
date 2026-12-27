@@ -23,6 +23,7 @@ from pyathina.drift import (
     DRIFT_KEYS,
     SAVED_DRIFT_CORRECTIONS_METADATA_KEY,
     chunk_with_saved_drift,
+    corrections_in_own_rows,
     implausible_limit_text,
     implausible_shifts,
     layers_text,
@@ -39,7 +40,8 @@ from pyathina.experiment import (
 )
 from pyathina.formatting import same_units
 from pyathina.image_operations import angles_wrap, is_numbered_map
-from pyathina.models import ImageStack, physical_memory, scanned_oppositely
+from pyathina.layer_places import LayersSeen
+from pyathina.models import ImageStack, physical_memory
 from pyathina.operands import operand_metadata
 from pyathina.preferences import Preferences
 from pyathina.processing import (
@@ -344,21 +346,30 @@ class AlignmentMixin:
                 "click_mode": False,
                 "linear_start": None,
                 "axes": None,  # the x and y values the points are given in
+                "layers": LayersSeen(),
             },
         )
         item = self.experiment.get(str(item_id))
         if item is not None and item.stack is not None:
-            self._manual_points_follow(state, item.stack)
+            self._manual_points_follow(state, item)
         return state
 
-    def _manual_points_follow(self, state: dict, stack: ImageStack) -> None:
+    def _manual_points_follow(self, state: dict, item: ExperimentItem) -> None:
         """The anchor and the start of Linear drift stay on their pixels when
         the image has other x and y values since they were set: an anchor set
-        in µm was read in nm, and drifted the layer out of the picture. A
-        start on a layer that is gone is given up."""
-        start = state["linear_start"]
-        if start is not None and int(start["layer"]) >= stack.n_images:
+        in µm was read in nm, and drifted the layer out of the picture. The
+        start goes with its layer when others were removed, inserted or
+        turned round; on a layer that is gone it is given up."""
+        stack, start = item.stack, state["linear_start"]
+        numbers = [int(start["layer"]) if start is not None else 0, int(state["anchor_layer"] or 0)]
+        (layer, there), (anchor_layer, _there) = state["layers"].follow(item, numbers)
+        if state["anchor_layer"] is not None:
+            state["anchor_layer"] = anchor_layer
+        if start is not None and there:
+            start["layer"] = layer
+        elif start is not None:
             state["linear_start"] = None
+            self.notify("The layer with the start of Linear drift is gone: set the start again.", 6000)
         self._manual_points_to_axes(state, (stack.x_coords, stack.y_coords))
 
     def _rescale_manual_drift(self, item_id: str, old_axes, new_axes) -> None:
@@ -1193,6 +1204,18 @@ class AlignmentMixin:
         else:
             applied_shifts = shifts
             applied_transforms = transforms
+        applied_models = [WARP_MODEL_TRANSLATION] * len(applied_transforms) if whole_pixels else models
+        if not result.is_4d and not target.is_4d:
+            # Its own saved corrections from now on, after those it had.
+            attrs = dict(result.data_array.attrs)
+            self._store_saved_drift(
+                attrs,
+                result.data.shape,
+                *corrections_in_own_rows(result, measured_on, applied_transforms),
+                applied_models,
+                {"method": "shift" if whole_pixels else str(metadata.get("method", ""))},
+            )
+            result.data_array.attrs = attrs
         self._record_image_operation(
             result,
             target,
@@ -1214,16 +1237,12 @@ class AlignmentMixin:
             saved_method=str(metadata.get("method", "")),
             shifts_yx=np.asarray(applied_shifts).tolist(),
             transforms=np.asarray(applied_transforms).tolist(),
-            transform_models=(
-                ["translation"] * len(whole_shifts) if whole_pixels else models
-            ),
+            transform_models=applied_models,
             whole_pixels=whole_pixels,
             **({"chunk_left_as_it_was": done} if done is not None and result.is_4d else {}),
         )
         self._replace_active_processed_stack(target, display, result)
-        opposite = measured_on is not None and scanned_oppositely(
-            measured_on.z_coords, measured_on.axis_units("z"), result.z_coords, result.axis_units("z")
-        )
+        opposite = measured_on is not None and measured_on.scanned_opposite_to(result)
         chunks = "" if not result.is_4d else "every chunk of " if done is None else "the other chunks of "
         self.notify(
             f"Applied saved drift corrections from {source.name} to {chunks}{target.name}{angles}."
@@ -1827,7 +1846,10 @@ class AlignmentMixin:
             QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Apply
         )
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        return box.exec() == QMessageBox.StandardButton.Apply
+        try:
+            return box.exec() == QMessageBox.StandardButton.Apply
+        finally:
+            box.deleteLater()
 
     def _apply_alignment_result(
         self,

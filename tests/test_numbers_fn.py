@@ -42,7 +42,8 @@ from pyathina import xas_edges as xe
 from pyathina import xmld
 from pyathina import xmld_angle
 from pyathina.chunks import reduce_chunks
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, scanned_oppositely
+from pyathina.stxm import match_i0_spectrum
 from pyathina.region_operations import format_region_statistics, partition_pixels, region_statistics
 from pyathina.shift_measurement import Measured
 from pyathina.xmcd import (
@@ -50,6 +51,8 @@ from pyathina.xmcd import (
     _segment_domain_image,
     _warp_image_with_affine,
     calculate_averaged_xmcd,
+    calculate_image_expression_stack,
+    calculate_xmcd_stack,
     segment_domains,
     split_stack_xmcd_indices,
 )
@@ -1021,6 +1024,144 @@ class DirectionNumbers(unittest.TestCase):
 
 
 class ImageOperationNumbers(unittest.TestCase):
+    def test_opposite_scans_with_an_energy_measured_twice(self) -> None:
+        # By number, 700 eV was divided by 720 eV because 710 was there twice.
+        def scan(energies, light):
+            return image((light * (np.asarray(energies) - 690.0))[:, None, None] * np.ones((1, 2, 3)), z=energies)
+
+        steady, read_back = [700, 705, 710, 710, 715, 720], [700, 705, 710.002, 710.0, 715, 720]
+        for up, down in ((steady, steady[::-1]), (read_back, steady[::-1]), (steady[::-1], read_back)):
+            w1, w2 = scan(up, 2.0), scan(down, 1.0)
+            with self.subTest(up=up):
+                tolerance = {"rtol": 2e-4}  # (2 meV)
+                np.testing.assert_allclose(image_operations.normalize_stack_by_stack(w1, w2).data, 2.0, **tolerance)
+                np.testing.assert_allclose(calculate_xmcd_stack(w1, w2).data, 1.0 / 3.0, **tolerance)
+                np.testing.assert_allclose(calculate_image_expression_stack(w1, w2, expression="w1/w2").data, 2.0, **tolerance)
+                chunks = ImageStack.from_chunks([w1, w2], name="four").data
+                np.testing.assert_allclose(chunks[0], 2.0 * chunks[1], **tolerance)
+        # Plus and minus at each energy: plus stays paired with plus.
+        up, down = scan([700, 700, 701, 701], 1.0), scan([701, 701, 700, 700], 1.0)
+        for stack in (up, down):
+            stack.data[1::2] *= 3.0
+        np.testing.assert_allclose(image_operations.normalize_stack_by_stack(up, down).data, 1.0)
+        # Fine steps with one step back as large as they are (a scan taken up
+        # again) are no one energy: they are turned round with the others.
+        z = np.concatenate([690.0 + np.arange(10), [700.0, 700.05, 700.1, 700.05, 700.1, 700.15, 700.2], 701.0 + np.arange(10)])
+        np.testing.assert_allclose(scan(z[::-1], 1.0).along(scan(z, 1.0), layers=True).z_coords, z)
+        # Up and down again, or one energy all the time, is no direction.
+        for some, other in (([700, 710, 700], [710, 700, 710]), ([700, 700], [700, 700]), ([700, 701, 700.5], [701, 700, 699])):
+            self.assertFalse(scanned_oppositely(np.array(some), "eV", np.array(other), "eV"))
+
+    def test_opposite_scans_with_plus_and_minus_read_back_at_each_energy(self) -> None:
+        def scan(energies, light, units="eV"):
+            stack = image((np.asarray(light, dtype=float))[:, None, None] * np.ones((1, 2, 3)), z=energies)
+            stack.data_array.coords["z"].attrs["units"] = units
+            return stack
+
+        def w1_and_w2(up, down, light, units="eV"):
+            pair = scan(up, light, units), scan(down, light, units)
+            return calculate_image_expression_stack(*pair, expression="100*w1 + w2").data[:, 0, 0]
+
+        # The second of a pair is read higher as often as lower: at 701 eV by
+        # more than any step back, and plus was put beside minus there.
+        plus_minus = [1.0, 2.0] * 4
+        up = [700.0, 699.999, 700.5, 700.501, 701.0, 701.003, 701.5, 701.499]
+        down = [701.501, 701.5, 700.999, 701.003, 700.5, 700.501, 700.001, 700.0]
+        for first, second in ((up, down), (down, up)):
+            np.testing.assert_allclose(w1_and_w2(first, second, plus_minus), [101.0, 202.0] * 4)
+        # All of them read higher: as many at each energy, and near each other.
+        higher = [701.5, 701.501, 701.0, 701.001, 700.5, 700.502, 700.0, 700.003]
+        np.testing.assert_allclose(w1_and_w2(up, higher, plus_minus), [101.0, 202.0] * 4)
+        # A 705.4 eV image alone among pairs.
+        uneven = [705.0, 705.001, 705.2, 705.199, 705.4, 705.6, 705.603]
+        back = [705.603, 705.602, 705.4, 705.2, 705.204, 705.001, 705.002]
+        alone = scan(back, [1, 2, 5, 1, 2, 1, 2]).along(scan(uneven, [1, 2, 1, 2, 5, 1, 2]), layers=True)
+        np.testing.assert_allclose(alone.data[:, 0, 0], [1, 2, 1, 2, 5, 1, 2])
+        # Steps of 0.1 eV: 6 or 8 meV back at one energy are no way back.
+        energies = np.arange(11) * 0.1 + 705.0
+        for wobble in ([0.0, -0.006], [0.0, 0.004, -0.004, 0.002]):
+            count = len(wobble)
+            up = np.repeat(energies, count) + np.tile(wobble, energies.size)
+            down = np.repeat(energies[::-1], count) + np.tile(wobble, energies.size)
+            light = np.arange(up.size, dtype=float)
+            order = light.reshape(-1, count)[::-1].ravel()
+            with self.subTest(count=count):
+                np.testing.assert_allclose(scan(down, light).along(scan(up, light), layers=True).data[:, 0, 0], order)
+                np.testing.assert_allclose(match_i0_spectrum(light, down, "eV", scan(up, light)), order)
+                # Binning leaves out the same energies of both.
+                bins = (3 * count, 1, 1)
+                kept = [image_operations.bin_stack(scan(z, light), bins, source_name="w").z_coords for z in (up, down)]
+                np.testing.assert_allclose(kept[0], kept[1][::-1], atol=1e-9)
+        # Steps of a scan are steps, however near each other two of them lie.
+        for fields in ([-1000.0, -10.0, 10.0, 1000.0], [0.0, 0.5, 1000.0], [0.0, 100.0, 200.0, 200.5, 300.0]):
+            back = scan(fields[::-1], fields[::-1], "mT").along(scan(fields, fields, "mT"), layers=True)
+            np.testing.assert_allclose(back.data[:, 0, 0], fields)
+        # A loop with two images at each field is paired by number.
+        loop = np.repeat([-50.0, 0.0, 50.0, 0.0, -50.0], 2) + np.tile([0.0, 0.01], 5)
+        self.assertFalse(scanned_oppositely(loop, "mT", -loop, "mT"))
+
+    def test_images_at_one_field_or_temperature_are_no_scan(self) -> None:
+        # Plus and minus at 50 mT: the last digit turned one stack round.
+        for units, one, other in (
+            ("mT", [49.999, 50.006], [50.014, 49.993]), ("K", [299.999, 300.006], [300.014, 299.993]),
+            ("deg", [45.0, 45.001], [45.001, 45.0]), ("mT", [0.004, -0.011], [-0.003, 0.002]),
+            # Five of them lie in two groups by chance.
+            ("K", [299.99, 299.98, 299.99, 299.99, 300.02], [300.03, 300.0, 300.01, 300.01, 300.01]),
+        ):
+            with self.subTest(units=units, one=one):
+                self.assertFalse(scanned_oppositely(np.array(one), units, np.array(other), units))
+                self.assertFalse(scanned_oppositely(np.array(other), units, np.array(one), units))
+        # Two fields are one, and so is a scan in small steps.
+        small = np.linspace(45.0, 45.04, 9)
+        for one, other in (([-50.0, 50.0], [50.3, -49.8]), ([0.0, 5.0], [5.0, 0.1]), (small, small[::-1])):
+            self.assertTrue(scanned_oppositely(np.array(one), "mT", np.array(other), "mT"))
+
+    def test_the_background_of_uneven_steps_is_fitted_over_the_axis(self) -> None:
+        # The image is a plane: counted by pixels, a sixth of it was left.
+        x = np.r_[np.arange(700.0, 706.0, 0.5), np.arange(706.0, 712.0, 0.1), np.arange(712.0, 726.1, 0.5)]
+        y = np.r_[np.arange(0.0, 1.0, 0.1), np.arange(1.0, 10.0, 0.4)]
+        for columns, rows in ((x, y), (x[::-1], y), (x, y[::-1])):
+            plane = image(4.0 * (columns - 700.0)[None, None, :] + 10.0 * rows[None, :, None], columns, rows)
+            line = ((10.0, 5.0), (60.0, 5.0))
+            for method, points in (("surface", None), ("x_profile", None), ("y_profile", None), ("drawn_profile", line)):
+                with self.subTest(method, first=(columns[0], rows[0])):
+                    left = image_operations.remove_background(plane, method=method, order=1, line_points=points).data
+                    np.testing.assert_allclose(left, 0.0, atol=1e-8)
+            # Along a slanted line, as drawn on the image, the slope is
+            # straight but for the half pixel a line of pixels is wide.
+            ends = [plane.coord_to_pixel_float("x", at) for at in (704.0, 722.0)], [plane.coord_to_pixel_float("y", at) for at in (2.0, 8.0)]
+            left = image_operations.remove_background(plane, method="drawn_profile", order=1, line_points=tuple(zip(*ends))).data
+            self.assertLess(np.abs(left).max(), 4.0)
+        # A line on it, by least squares over the axes' own values.
+        bumpy = 4.0 * (x - 700.0) + 10.0 * y[:, None] + 20.0 * np.exp(-((x - 709.0) ** 2))
+        grid_x, grid_y = (grid.ravel() for grid in np.meshgrid(x - 712.0, y))
+        terms = np.column_stack([np.ones(grid_x.size), grid_x, grid_y, grid_x**2, grid_x * grid_y, grid_y**2])
+        wanted = bumpy.ravel() - terms @ np.linalg.lstsq(terms, bumpy.ravel(), rcond=None)[0]
+        left = image_operations.remove_background(image(bumpy[None], x, y), method="surface", order=2).data
+        np.testing.assert_allclose(left.ravel(), wanted, atol=1e-7)
+
+    def test_a_line_drawn_out_of_the_image_keeps_its_direction(self) -> None:
+        # Its ends were held at the border of the image: a line at 34° that
+        # began 16 pixels to the left of it was taken for one at 43°.
+        rows, columns = np.mgrid[0:24, 0:30].astype(float)
+        even = image((3.0 + 0.2 * columns - 0.1 * rows + np.sin(0.4 * columns) * np.cos(0.3 * rows))[None])
+        within = image_operations.remove_background(even, method="drawn_profile", order=1, line_points=((2.0, 3.0), (20.0, 15.0))).data
+        beyond = image_operations.remove_background(even, method="drawn_profile", order=1, line_points=((-16.0, -9.0), (38.0, 27.0))).data
+        np.testing.assert_allclose(beyond, within, atol=1e-9)
+        # On uneven steps too: the same line on the image, drawn three times as long.
+        x = np.r_[np.arange(700.0, 706.0, 0.5), np.arange(706.0, 712.0, 0.1), np.arange(712.0, 726.1, 0.5)]
+        y = np.r_[np.arange(0.0, 1.0, 0.1), np.arange(1.0, 10.0, 0.4)]
+        for columns, rows in ((x, y), (x[::-1], y), (x, y[::-1])):
+            with self.subTest(first=(columns[0], rows[0])):
+                uneven = image((np.sin(0.3 * columns)[None, :] * np.cos(0.5 * rows)[:, None] + 0.1 * columns[None, :])[None], columns, rows)
+                found = [
+                    image_operations.remove_background(
+                        uneven, method="drawn_profile", order=1, line_points=uneven.physical_line_to_pixel(*ends)
+                    ).data
+                    for ends in (((704.0, 2.0), (722.0, 8.0)), ((686.0, -4.0), (740.0, 14.0)))
+                ]
+                np.testing.assert_allclose(found[1], found[0], atol=1e-9)
+
     def test_a_spot_turns_about_the_centre_as_it_is_seen(self) -> None:
         # y goes down on the screen, however the rows are stored: a turn to the
         # left takes a place dx to the right and dy below the centre to

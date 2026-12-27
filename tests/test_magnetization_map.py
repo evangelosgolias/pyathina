@@ -87,6 +87,21 @@ class FitTests(unittest.TestCase):
                 self.assertAlmostEqual(scatter(off / result.angle_error), 1.0, delta=0.12)
                 self.assertGreater(np.mean(np.abs(off) < result.angle_error), 0.6)  # one sigma: 68 %
 
+    def test_the_same_map_in_any_unit_of_the_signal(self) -> None:
+        # Of 1e-9 and less (differences in A) the error was 0° everywhere: the noise kept its directions.
+        size = np.zeros((96, 96))
+        size[24:72, 24:72] = 1.0
+        images = xmcd_images(FIVE, film(30.0, size)).astype(np.float32)
+        right = solved(images)
+        self.assertGreater(right.left_out, 0.6)
+        for unit in (1e-12, 1e-9, 1e-6, 1e6, 1e10):
+            with self.subTest(unit=unit):
+                found = solved((images * unit).astype(np.float32))
+                np.testing.assert_allclose(found.angle_error, right.angle_error, rtol=1e-3)
+                np.testing.assert_allclose(found.in_plane, right.in_plane * unit, rtol=1e-3)
+                self.assertAlmostEqual(found.left_out, right.left_out, places=3)
+                self.assertEqual(found.answers[2].value, right.answers[2].value)
+
     def test_dark_places_have_larger_errors(self) -> None:
         dark = ndimage.gaussian_filter((np.add(*np.mgrid[:192, :192]) // 48 % 2).astype(float), 1.0)
         for directions in (FIVE, FOUR):  # the misfit tells it, pixel by pixel

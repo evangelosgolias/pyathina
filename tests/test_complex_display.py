@@ -404,6 +404,24 @@ class ComplexWindowTests(MainWindowTestCase):
         self.assertTrue(dialog.degrees())
         self.assertEqual(dialog.name(), "obj_complex")
 
+    def test_combine_goes_by_the_marked_parts_before_the_names(self) -> None:
+        # Of an object called phase plate the real or imaginary part was taken
+        # for a phase, and the magnitude, too.
+        self.window.experiment.get(self.item_id).name = "phase_plate"
+        for parts, mode in ((["real", "imaginary"], "real_imaginary"), (["magnitude", "phase"], "magnitude_phase")):
+            made = self._extract(parts)
+            for order in (made, made[::-1]):
+                with self.subTest(parts, first=order[0].name):
+                    self.assertTrue(all("phase" in item.name for item in order))
+                    dialog = complex_dialogs.CombineComplexDialog(order, self.window)
+                    self.addCleanup(dialog.deleteLater)
+                    self.assertEqual(dialog.mode(), mode)
+                    marked = {
+                        item.item_id: item.stack.data_array.attrs[complex_data.COMPLEX_METADATA_KEY]["part"]
+                        for item in order
+                    }
+                    self.assertEqual([marked[item_id] for item_id in dialog.item_ids()], parts)
+
     def test_combine_refuses_complex_and_asks_about_negative_magnitudes(self) -> None:
         real_id = self.window.add_stack_to_experiment(
             ImageStack(np.ones((2, 12, 16), dtype=np.float32), name="ones")

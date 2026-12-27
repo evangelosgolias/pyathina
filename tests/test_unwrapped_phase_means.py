@@ -5,15 +5,20 @@ sawtooth (hunt of 19 Dec)."""
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 
 from pyathina import complex_data
 from pyathina.analysis import area_statistic
-from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, angle_period, average_stack
+from pyathina.experiment import Experiment
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, angle_period, average_stack, bin_stack
+from pyathina.io import load_stack_auto
 from pyathina.models import ImageStack
 from pyathina.region_operations import region_statistics
+from pyathina.tiff_export import export_image_item_tiff
 
 
 def stack_of(values, units: str) -> ImageStack:
@@ -65,6 +70,25 @@ class UnwrappedPhaseTests(unittest.TestCase):
         # The same of the phase the window of complex data shows.
         self.assertIsNone(angle_period(complex_data.part_stack(psi, "phase", unwrap=True)))
         self.assertAlmostEqual(angle_period(complex_data.part_stack(psi, "phase")), 2.0 * np.pi)
+
+    def test_a_tiff_of_the_unwrapped_phase_shown_is_an_amount(self) -> None:
+        # Opened again it was a map of directions: the mean came out at 6.25
+        # rad in place of 3.04.
+        true = 0.3 + 5.6 / (1.0 + np.exp(-(np.arange(48) - 24) / 3.0)) * np.ones((1, 12, 1))
+        item = Experiment().add_stack(ImageStack(np.exp(1j * true), name="psi"), name="psi")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "psi.tif"
+            for part, period in (
+                (complex_data.ShownPart("phase", unwrap=True), None),
+                (complex_data.ShownPart("phase"), 2.0 * np.pi),
+            ):
+                export_image_item_tiff(item, path, part=part)
+                back = load_stack_auto(path)
+                self.assertEqual(back.data_array.attrs["units"], "rad")
+                self.assertEqual(angle_period(back), period)
+                if period is None:
+                    mean = bin_stack(back, (1, 12, 48), source_name="psi").data
+                    np.testing.assert_allclose(mean, back.data.mean(), rtol=1e-6)
 
     def test_a_phase_wrapped_again_in_the_console_is_one_of_directions(self) -> None:
         # Its record still said unwrapped: 3.1 and -3.1 rad averaged to 0.

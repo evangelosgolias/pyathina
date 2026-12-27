@@ -57,6 +57,74 @@ class ParticleAnalysisTests(unittest.TestCase):
         areas = [row["area_px"] for row in result.measurements]
         self.assertAlmostEqual(np.median(areas), np.pi * 36, delta=10)
 
+    @staticmethod
+    def _on_uneven_axes(shape, x, y, **more) -> list[dict]:
+        """The particles of ``shape(x, y)`` (true or false), as they are."""
+        image = 100.0 * shape(*np.meshgrid(x, y))
+        return analyze_particles(
+            image, x_coords=x, y_coords=y, threshold_method="manual", manual_threshold=50.0, gaussian_sigma=0.0,
+            min_area=5, **more,
+        ).measurements
+
+    def test_a_round_particle_stays_whole_on_an_uneven_axis(self) -> None:
+        # The separation took every step as the mean one: 2 to 13 particles for one.
+        x = np.concatenate([np.arange(200) * 0.05, 10.0 + np.arange(50) * 0.2])
+        y = np.arange(120) * 0.1
+        for across, down in ((x, y), (x[::-1], y[::-1])):
+            for middle, radius in ((5.0, 1.0), (5.0, 3.0), (15.0, 2.0), (15.0, 4.0), (10.0, 3.0)):
+                with self.subTest(middle=middle, radius=radius, falls=across[0] > across[-1]):
+                    found = self._on_uneven_axes(lambda x, y: np.hypot(x - middle, y - 6.0) <= radius, across, down)
+                    self.assertEqual(len(found), 1)
+                    self.assertAlmostEqual(found[0]["area"] / (np.pi * radius**2), 1.0, delta=0.06)
+            # The same with x and y exchanged; and two that touch are still two.
+            found = self._on_uneven_axes(lambda y, x: np.hypot(x - 5.0, y - 6.0) <= 3.0, down, across)
+            self.assertEqual(len(found), 1)
+            for middle in (5.0, 15.0):
+                found = self._on_uneven_axes(
+                    lambda x, y: (np.hypot(x - middle, y - 3.5) <= 2.0) | (np.hypot(x - middle, y - 7.1) <= 2.0),
+                    across, down,
+                )
+                self.assertEqual(len(found), 2)
+
+    def test_solidity_on_an_uneven_axis_is_that_of_the_shape(self) -> None:
+        # Counted in pixels the long side of a triangle was bent: 0.70.
+        x = np.concatenate([np.arange(50) * 0.2, 10.0 + np.arange(200) * 0.05])
+        y = np.arange(200) * 0.1
+        for across in (x, x[::-1]):
+            triangle, = self._on_uneven_axes(
+                lambda x, y: (x > 2.0) & (y > 2.0) & ((x - 2.0) + (y - 2.0) < 15.0), across, y, watershed_enabled=False
+            )
+            self.assertGreater(triangle["solidity"], 0.98)
+            self.assertLessEqual(triangle["solidity"], 1.0)
+            corner, = self._on_uneven_axes(  # 1 - 1/4 of a square, over the hull of it: 3/4 to 7/8
+                lambda x, y: (abs(x - 10) < 5) & (abs(y - 10) < 5) & ~((x > 10) & (y > 10)), across, y,
+                watershed_enabled=False,
+            )
+            self.assertAlmostEqual(corner["solidity"], 6 / 7, delta=0.02)
+
+    def test_an_axis_that_is_no_length_keeps_the_measures_it_had(self) -> None:
+        # The exact distances and the hull need two axes that run one way and have a step: beside one
+        # that turns back the centre fell back to a count of pixels (3.95), and beside one of a single
+        # value the distances were divided by 0.
+        x = np.concatenate([np.arange(40) * 0.1, 4.0 + np.arange(40) * 0.5])
+        image = np.zeros((60, 80))
+        image[10:20, 30:50] = 100.0  # from 2.95 to 8.75 along x
+        image[35:50, 5:25] = 100.0
+        for y in (np.concatenate([np.arange(30), np.arange(30)[::-1]]) * 0.3, np.full(60, 2.0)):
+            for separated in (False, True):
+                with self.subTest(turns_back=y[0] != y[1], separated=separated), warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    found = analyze_particles(
+                        image, x_coords=x, y_coords=y, threshold_method="manual", manual_threshold=50.0,
+                        gaussian_sigma=0.0, min_area=5, watershed_enabled=separated,
+                    ).measurements
+                    self.assertEqual(sum(row["area_px"] for row in found), 500.0)
+                    self.assertTrue(all(0.9 < row["solidity"] <= 1.0 for row in found))
+                    if not separated:  # (the separation cuts a long rectangle, as on even axes)
+                        self.assertEqual([row["area_px"] for row in found], [200.0, 300.0])
+                        self.assertAlmostEqual(found[0]["centroid_x"], 5.85, places=6)
+                        self.assertTrue(np.isnan(found[0]["perimeter"]))
+
     def test_a_particle_around_a_pixel_without_a_value_has_a_mean(self) -> None:
         # Filling the particle's hole takes the NaN pixel in: its mean
         # intensity is that of its pixels with a value (it was NaN).

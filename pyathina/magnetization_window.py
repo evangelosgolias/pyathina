@@ -68,6 +68,7 @@ from pyathina.ui_features import (
     set_spin_box_width,
     show_tick_boxes,
     wrap_without_widening,
+    run_dialog,
 )
 from pyathina.viewer import PEEMImageView
 from pyathina.xmld import parse_angle_list
@@ -771,7 +772,7 @@ class MagnetizationWindow(QMainWindow):
             )
             save = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
             box.setDefaultButton(QMessageBox.StandardButton.Cancel)
-            box.exec()
+            run_dialog(box)
             if box.clickedButton() is not save:
                 return False
         say_in_window(self, self.context.save(result), 8000)

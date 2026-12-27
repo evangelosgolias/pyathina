@@ -22,6 +22,7 @@ from pyathina.xmld import (
     XMLDInteractiveFitWindow,
     _TwoFoldForm,
     _form_start,
+    _in_unit_of_signal,
     _two_fold_model_form,
     compile_fit_function,
     fit_xmld_map,
@@ -733,6 +734,78 @@ class XMLDClosedFormTests(unittest.TestCase):
         elapsed = time.perf_counter() - start
         self.assertEqual(result.closed_form_pixels, 256 * 256)
         self.assertLess(elapsed, 5.0)
+
+
+class SignalUnitTests(unittest.TestCase):
+    """A formula of one's own gives the same in any unit of the signal: of 1e9
+    and more K3 and K4 stayed at the 0 they start from, called a success."""
+
+    WAVE = "K0 + K1*cos(2*(x - K2)) + K3*cos(4*x) + K4*sin(4*x)"
+
+    def test_every_parameter_is_fitted(self) -> None:
+        light = np.deg2rad(np.arange(0.0, 180.0, 15.0))
+        right = np.array([1.0, 0.05, 0.3, 0.012, -0.02])
+        wave = compile_fit_function(self.WAVE)[0](light, right)
+        for unit in (1e-12, 1.0, 1e4, 1e9, -1e9, 1e12):
+            with self.subTest(unit=unit):
+                fit = fit_xmld_map((unit * wave)[:, None, None], light, fit_function=self.WAVE, constraints="")
+                self.assertTrue(fit.success[0, 0])
+                found = fit.coefficients[:, 0, 0]
+                np.testing.assert_allclose(found[3:], unit * right[3:], rtol=1e-6)
+                again = compile_fit_function(self.WAVE)[0](light, found)
+                np.testing.assert_allclose(again / unit, wave, rtol=1e-9)
+
+    def test_parameters_that_are_a_share_of_the_signal(self) -> None:
+        # K1 has no unit here, but started at the size of the signal: from 1e7 on most pixels ended elsewhere.
+        function = "K0*(1 + K1*cos(2*(x - K2)) + K3*cos(4*x))"
+        light = np.deg2rad(np.arange(0.0, 180.0, 15.0))
+        model = compile_fit_function(function)[0]
+        waves = np.array([model(light, np.array([1.0, 0.05, axis, 0.012])) for axis in np.linspace(-1.4, 1.4, 9)]).T
+        for unit in (1e-12, 1.0, 1e4, 1e7, 1e10):
+            with self.subTest(unit=unit):
+                fit = fit_xmld_map(unit * waves[:, None, :], light, fit_function=function)
+                np.testing.assert_allclose(fit.coefficients[0, 0], unit, rtol=1e-6)
+                np.testing.assert_allclose(fit.coefficients[3, 0], 0.012, rtol=1e-4)
+                self.assertLess(float(fit.chi_square.max()), 1e-12 * unit**2)
+
+    def test_the_limits_hold(self) -> None:
+        light = np.deg2rad(np.arange(0.0, 180.0, 15.0))
+        wave = 1e9 * compile_fit_function(self.WAVE)[0](light, np.array([1.0, 0.05, 0.3, 0.012, -0.02]))
+        fit = fit_xmld_map(wave[:, None, None], light, fit_function=self.WAVE, constraints="K3 <= 7e6; K4 >= -9e6")
+        np.testing.assert_allclose(fit.coefficients[3:, 0, 0], (7e6, -9e6), rtol=1e-6)
+        self.assertLessEqual(fit.coefficients[3, 0, 0], 7e6)
+        self.assertGreaterEqual(fit.coefficients[4, 0, 0], -9e6)
+
+    def test_a_number_of_the_formula_as_small_as_the_signal_counts(self) -> None:
+        # A dark current of 0.2 nA taken off in the formula: beside numbers of about 1 it is nothing, and
+        # K0 was said to have the unit of the signal. In a signal of 1 nA K0 came out 0.2 nA too small.
+        function = "(K0 - 2e-10)*(1 + K1*cos(2*(x - K2)))"
+        light = np.deg2rad(np.arange(0.0, 180.0, 15.0))
+        model, names = compile_fit_function(function)
+        for unit in (1e-9, 1.0, 1e9):
+            with self.subTest(unit=unit):
+                wave = model(light, np.array([1.2 * unit, 0.05, 0.3]))
+                fit = fit_xmld_map(wave[:, None, None], light, fit_function=function, constraints="")
+                found = fit.coefficients[:, 0, 0]
+                np.testing.assert_allclose(found[0], 1.2 * unit, rtol=1e-6)
+                np.testing.assert_allclose(model(light, found), wave, rtol=1e-9)
+                self.assertLess(fit.chi_square[0, 0], 1e-12 * unit**2)
+        self.assertEqual(_in_unit_of_signal(model, 3).tolist(), [True, False, False])
+        self.assertEqual(_in_unit_of_signal(model, 3, (2.0**30,)).tolist(), [True, False, False])
+        self.assertFalse(_in_unit_of_signal(model, 3, (2.0**-29, 2.0**30)).any())
+
+    def test_which_parameters_have_the_unit_of_the_signal(self) -> None:
+        for function, expected in (
+            (self.WAVE, "K0 K1 K3 K4"),
+            ("K0 + K1*(1 + K3*cos(4*x))*cos(2*(x - K2))", "K0 K1"),
+            ("K0*(1 + K1*cos(2*(x - K2)))", "K0"),
+            ("K0 + K1*cos(2*pi*x/K3 - K2)", "K0 K1"),
+            ("1 + K0*cos(2*x)", ""),
+        ):
+            with self.subTest(function=function):
+                model, names = compile_fit_function(function)
+                mask = _in_unit_of_signal(model, len(names))
+                self.assertEqual(" ".join(name for name, one in zip(names, mask) if one), expected)
 
 
 class XMLDFitCancellationTests(unittest.TestCase):

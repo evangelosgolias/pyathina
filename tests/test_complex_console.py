@@ -487,6 +487,18 @@ class BothPartsTests(_Console):
         np.testing.assert_array_equal(self.igor("cw"), self.cw)
         np.testing.assert_array_equal(self.igor("whole"), 0)
 
+    def test_the_cosine_of_an_angle_is_no_angle(self) -> None:
+        # cos and exp kept the unit rad: their averages were circular means.
+        phase = ImageStack(np.linspace(-1.5, 1.5, 48).reshape(1, 6, 8), name="phase")
+        phase.data_array.attrs["units"] = "rad"
+        experiment = Experiment()
+        experiment.add_stack(phase, name="phase")
+        console = WaveConsole(PyAthinaSession(experiment), mode="python")
+        for line in ("c = np.cos(phase)", "z = np.exp(1j * phase)", "twice = 2 * phase"):
+            console.push(line)
+        units = {item.name: item.stack.data_array.attrs.get("units") for item in experiment.items()}
+        self.assertEqual(units, {"phase": "rad", "c": None, "z": None, "twice": "rad"})
+
 
 class ComplexViewCommandTests(_Console):
     def setUp(self) -> None:

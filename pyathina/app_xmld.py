@@ -18,7 +18,7 @@ from dataclasses import replace
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox, QProgressDialog
+from PyQt6.QtWidgets import QInputDialog, QMessageBox, QProgressDialog
 
 from pyathina.analysis import mask_pixel_bounds, source_metadata
 from pyathina.angle_histogram import area_selection
@@ -41,7 +41,7 @@ from pyathina.image_operations import (
 )
 from pyathina.info_cursor import info_cursor_for
 from pyathina.models import ImageStack
-from pyathina.ui_features import defer_call, keys_wait
+from pyathina.ui_features import defer_call, keys_wait, run_dialog
 from pyathina.window_placement import place_beside
 from pyathina.workers import XMLDFitWorker, create_xmld_fit_thread
 from pyathina.workspace import XMLDFitDialog
@@ -101,7 +101,7 @@ class XMLDFitMixin:
             )
             return
         dialog = XMLDFitDialog(item.stack, self, region=self._drawn_region_of(item))
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         settings = dialog.settings()
         try:
@@ -1179,6 +1179,7 @@ class XMLDFitMixin:
             # mistaken for the user pressing Abort.
             self._xmld_fit_progress.canceled.disconnect(self.abort_xmld_fit)
             self._xmld_fit_progress.close()
+            self._xmld_fit_progress.deleteLater()
             self._xmld_fit_progress = None
         self.processing.btn_fit_xmld.setEnabled(True)
         self._xmld_fit_worker = None

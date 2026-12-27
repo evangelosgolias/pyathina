@@ -164,9 +164,18 @@ class ProfileSamplingTests(unittest.TestCase):
             np.abs(profile(ring, 0.5, 2, x=(0.0, 6.0)).profile), [180, 180, 180, 179, 180, 180, np.nan]
         )
         # An unwrapped phase goes on beyond one turn: interpolated as ever.
-        unwrapped = profile(self._angles([3.0, 5.0, 9.0], "rad"), 1.25, 1)
-        np.testing.assert_allclose(unwrapped.profile, 6.0)
+        unwrapped = profile(self._angles([3.0, 5.0, 10.0], "rad"), 1.25, 1)
+        np.testing.assert_allclose(unwrapped.profile, 6.25)
         self.assertIsNone(unwrapped.angle_period)
+        # Also one that ends before that, unwrapped by another program: a
+        # wide line folded it back at 2π.
+        within = profile(self._angles([3.0, 5.0, 8.0], "rad"), 1.25, 1)
+        np.testing.assert_allclose(within.profile, 5.75)
+        self.assertIsNone(within.angle_period)
+        # One turn may begin anywhere: 180° ± 2° in a map with 30° added.
+        turned = self._angles([209.0, -149.0, 209.0, -149.0])
+        self.assertEqual(profile(turned, 0.5, 2).angle_period, 360.0)
+        np.testing.assert_allclose(np.mod(profile(turned, 1.5, 4).profile, 360.0), 210.0)
         np.testing.assert_allclose(profile(self._angles([3.0, 5.0], "a.u."), 0.5, 1).profile, 4.0)
 
     def test_xps_sampling_normalizes_reverse_line_to_low_to_high_ke(self) -> None:

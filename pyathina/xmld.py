@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import itertools
 import re
-from typing import Callable
+from typing import Callable, Sequence
 
 import numpy as np
 import pyqtgraph as pg
@@ -939,6 +939,47 @@ def _bounded_starts(
     return starts
 
 
+def _size_of(signal: np.ndarray | float) -> float:
+    """The power of 2 that is as large as the largest of ``signal`` (not 0),
+    or the next one: divided by it, a number keeps all its digits."""
+    return float(2.0 ** np.ceil(np.log2(np.max(np.abs(signal)))))
+
+
+def _in_unit_of_signal(model: FitModel, count: int, sizes: Sequence[float] = ()) -> np.ndarray:
+    """A mask of the parameters that have the unit of the signal: with them
+    2.5 times as large the function is, too. Of K0 + K1*cos(2*(x - K2)) +
+    K3*cos(4*x) all but K2. All False where there are none such, as of a
+    formula with a number of its own for the signal: 1 + K0*cos(2*x), or
+    (K0 - 2e-10)*(1 + K1*cos(2*(x - K2))) for a signal of 1e-9. ``sizes``:
+    those of the signals that are fitted (_size_of), which tell whether such
+    a number counts beside them: 2e-10 is nothing beside 1."""
+    mask = np.zeros(count, dtype=bool)
+    if count > 10:  # (more than anyone fits; every choice of them is tried)
+        return mask
+    x = np.linspace(-1.3, 1.9, 23)
+    some = np.array([np.linspace(0.63, 1.37, count), np.linspace(1.21, 0.38, count) ** 2])
+    factors = (2.5, *(float(size) for size in sizes if np.isfinite(size) and size > 0.0))
+    try:
+        before = model.at_each(x, some)
+        if not np.isfinite(before).all():
+            return mask
+        rounding = 1e-12 * float(np.max(np.abs(before)))
+
+        def times(chosen: tuple[int, ...], factor: float) -> bool:
+            larger = some.copy()
+            larger[:, chosen] *= factor
+            return np.allclose(model.at_each(x, larger), factor * before, rtol=1e-9, atol=factor * rounding)
+
+        for size in range(1, count + 1):
+            for chosen in itertools.combinations(range(count), size):
+                if all(times(chosen, factor) for factor in factors):
+                    mask[list(chosen)] = True
+                    return mask
+    except (ArithmeticError, TypeError, ValueError, ComplexWarning):
+        pass
+    return mask
+
+
 def nothing_to_fit(values: np.ndarray, angles: np.ndarray, needed: int) -> np.ndarray:
     """A mask of the pixels of ``values`` (layers, rows, columns) that hold
     no angular signal: fewer than ``needed`` finite values (the corners a
@@ -1173,6 +1214,7 @@ def fit_xmld_map(
     chi_square = np.full((rows, columns), np.nan, dtype=np.float64)
     success = np.zeros((rows, columns), dtype=bool)
     total = rows * columns
+    of_signal = np.zeros(0, dtype=bool)  # found below, when a pixel needs the iterative fitter
 
     def fit_pixel(row: int, column: int):
         from scipy.optimize import least_squares
@@ -1182,6 +1224,12 @@ def fit_xmld_map(
             return row, column, None, np.nan, False
         x = angles[finite]
         y = signal[finite]
+        # Fitted in the signal's own size (a power of 2: exact). The solver
+        # steps by 1.5e-8 at least: K3, at 0 to start with, never moved in a
+        # signal of 1e9; and a K1 that is a share of K0 started at 1e7.
+        size = _size_of(y) if of_signal.any() and np.any(y) else 1.0
+        whole = np.where(of_signal, size, 1.0)
+        y, low, high = y / size, lower / whole, upper / whole
         initial = np.zeros(len(parameter_names), dtype=np.float64)
         initial[0] = float(np.mean(y))
         if len(initial) > 1:
@@ -1191,19 +1239,19 @@ def fit_xmld_map(
             # Also from the exact fit of a two-fold wave: one start can end
             # in a local minimum (one pixel in ten of a model with a second
             # harmonic in a test).
-            seeds = _phase_starts(model, x, y, initial, lower, upper)
+            seeds = _phase_starts(model, x, y, initial, low, high)
             guesses.extend(seeds[:1])
             phases = seeds[1:]
             if model_form is not None:
                 # And from the same fit in a two-fold model's own terms,
                 # inside the bounds (a K2 outside a K2 window is clipped to
                 # its edge above). More starts: never a worse best fit.
-                own = _form_start(x, y, initial, model_form, lower, upper)
+                own = _form_start(x, y, initial, model_form, low, high)
                 if own is not None and not any(
                     np.allclose(own, seed, rtol=1e-12, atol=1e-12) for seed in seeds
                 ):
                     guesses.append(own)
-                guesses.extend(_bounded_starts(x, y, initial, model_form, lower, upper))
+                guesses.extend(_bounded_starts(x, y, initial, model_form, low, high))
         if multiple_initial_values and len(initial) > 2:
             for phase in initial_guesses:
                 candidate = initial.copy()
@@ -1219,12 +1267,12 @@ def fit_xmld_map(
         def better(guess, best):
             """The best fit so far, or the one from ``guess``: not when it is
             better by rounding only (another K2 for the same curve)."""
-            guess = np.maximum(np.minimum(guess, upper), lower)
+            guess = np.maximum(np.minimum(guess, high), low)
             try:
                 fitted = least_squares(
                     lambda coefficients: (model(x, coefficients) - y) / unit,
                     guess,
-                    bounds=(lower, upper),
+                    bounds=(low, high),
                     method="trf",
                     # Coefficients of very different sizes (an offset of 1e10
                     # beside an angle): each in its own scale.
@@ -1246,11 +1294,11 @@ def fit_xmld_map(
         for guess in phases:
             if best is None or abs(guess[2] - best[0][2]) >= _SAME_PHASE or guess[1] * best[0][1] < 0.0:
                 best = better(guess, best)
-        if best is not None and len(initial) > 2 and np.isfinite(upper[2] - lower[2]):
+        if best is not None and len(initial) > 2 and np.isfinite(high[2] - low[2]):
             # A phase that ran into one end of its range may go on from the
             # other, as −90° and 90° are one polarization.
-            reach = 0.01 * (upper[2] - lower[2])
-            for here, there in ((lower[2], upper[2]), (upper[2], lower[2])):
+            reach = 0.01 * (high[2] - low[2])
+            for here, there in ((low[2], high[2]), (high[2], low[2])):
                 if abs(best[0][2] - here) < reach:
                     other = best[0].copy()
                     other[2] = there
@@ -1264,7 +1312,8 @@ def fit_xmld_map(
                     best = better(np.where(guess == 0.0, start, guess), best)
         if best is None:
             return row, column, None, np.nan, False
-        return row, column, *best
+        coefficients, chisq, fitted = best
+        return row, column, coefficients * whole, chisq * size**2, fitted
 
     done = 0
 
@@ -1309,6 +1358,16 @@ def fit_xmld_map(
         return results
 
     remaining_rows = [row for row in range(rows) if not solved[row].all()]
+    if remaining_rows:
+        # The smallest and the largest signal that is fitted so: a number of
+        # the formula's own may count beside the one and not beside the other.
+        peaks = np.concatenate([
+            np.max(np.abs(np.where(np.isfinite(values[:, row]), values[:, row], 0.0)), axis=0)[~solved[row]]
+            for row in remaining_rows
+        ])
+        peaks = peaks[peaks > 0.0]
+        sizes = (_size_of(peaks.min()), _size_of(peaks.max())) if peaks.size else ()
+        of_signal = _in_unit_of_signal(model, len(parameter_names), sizes)
     workers = max(1, min(int(num_workers), max(1, len(remaining_rows))))
     with one_matrix_thread(), ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [

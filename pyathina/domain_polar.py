@@ -85,7 +85,8 @@ def build_domain_polar_profile(
     smoothing: int = 1,
 ) -> DomainPolarProfile:
     """Bin pixel-paired angle/radius maps and apply domain symmetry."""
-    angle_values = np.asarray(polar_angles, dtype=float)
+    given = np.asarray(polar_angles)
+    angle_values = np.asarray(given, dtype=float)
     radius_values = np.asarray(radii, dtype=float)
     if angle_values.shape != radius_values.shape:
         raise ValueError("Polar-angle and radius datasets must match exactly.")
@@ -97,8 +98,13 @@ def build_domain_polar_profile(
         raise ValueError("The selected datasets contain no finite pixel pairs.")
     angle_values = angle_values[finite]
     angle_unit_key = str(angle_unit).lower()
+    rounding = 0.0
     if angle_unit_key in {"radian", "radians", "rad"}:
         angle_values = np.rad2deg(angle_values)
+        # A little below a border is on it, as in the angle histogram
+        # (count_angles): 90° in radians is no round number.
+        single = given.dtype.kind == "f" and given.dtype.itemsize <= 4
+        rounding = 720.0 * float(np.finfo(np.float32 if single else np.float64).eps)
     elif angle_unit_key not in {"degree", "degrees", "deg"}:
         raise ValueError(f"Unsupported angle unit: {angle_unit}")
     angle_values = np.mod(angle_values, float(periodicity))
@@ -109,6 +115,8 @@ def build_domain_polar_profile(
     edges = np.linspace(0.0, float(periodicity), bins + 1)
     indices = np.searchsorted(edges, angle_values, side="right") - 1
     indices = np.clip(indices, 0, bins - 1)
+    if rounding:
+        indices = np.where(edges[indices + 1] - angle_values <= rounding, (indices + 1) % bins, indices)
     counts = np.bincount(indices, minlength=bins).astype(np.int64)
     profile = np.full(bins, np.nan, dtype=float)
     statistic_key = str(statistic).lower()
@@ -347,7 +355,11 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
         angle_name: str,
         radius_name: str,
         parent=None,
+        *,
+        turned: bool = False,
     ) -> None:
+        """``turned``: the two maps lie turned against each other, by their
+        histories; the window says so."""
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.profile = profile
@@ -366,6 +378,16 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
         )
         self.info_label.setWordWrap(True)
         layout.addWidget(self.info_label)
+        notes = [self._negative_note()]
+        if turned:
+            notes.insert(0, (
+                f"⚠ {radius_name} lies turned against {angle_name}, by their histories: "
+                "the plot pairs the wrong pixels. Turn or flip both alike."
+            ))
+        self.note_label = plain_label("\n".join(filter(None, notes)))
+        self.note_label.setWordWrap(True)
+        self.note_label.setVisible(any(notes))
+        layout.addWidget(self.note_label)
         self.plot_widget = pg.PlotWidget()
         apply_plot_theme(self.plot_widget)
         self.plot_widget.setAspectLocked(True)
@@ -384,6 +406,18 @@ class DomainPolarPlotWindow(OwnTitle, QMainWindow):
         self.btn_save_data.clicked.connect(self._save_data)
         self.btn_copy.clicked.connect(self._copy_plot)
         self._draw_plot()
+
+    def _negative_note(self) -> str:
+        """Where radii below 0 are drawn, "" when there are none."""
+        radius = self.profile.base_radius
+        with np.errstate(invalid="ignore"):
+            count = int(np.count_nonzero(radius < 0))
+        if not count:
+            return ""
+        bins = "1 bin has a radius" if count == 1 else f"{count} bins have radii"
+        if int(self.settings["periodicity"]) == 360:
+            return f"⚠ {bins} below 0, drawn on the opposite side of the center."
+        return f"⚠ {bins} below 0: the plot cannot show the sign, the saved data have it."
 
     def _display_theta(self, theta_degrees) -> np.ndarray:
         sign = -1.0 if self.settings["direction"] == "clockwise" else 1.0

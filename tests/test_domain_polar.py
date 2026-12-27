@@ -83,6 +83,17 @@ class DomainPolarTests(unittest.TestCase):
             equal_nan=True,
         )
 
+    def test_a_direction_on_a_border_counts_in_the_same_wedge_in_radians(self) -> None:
+        degrees = np.arange(-90.0, 95.0, 5.0)  # one axis at both ends
+        radii = 2.0 + np.cos(4.0 * np.radians(degrees))
+        wanted = build_domain_polar_profile(degrees, radii, bins=36)
+        self.assertEqual(wanted.base_counts.tolist(), [1] * 18 + [2] + [1] * 17)
+        for dtype in (np.float64, np.float32):
+            with self.subTest(dtype=dtype):
+                found = build_domain_polar_profile(np.radians(degrees).astype(dtype), radii, bins=36, angle_unit="radians")
+                np.testing.assert_array_equal(found.base_counts, wanted.base_counts)
+                np.testing.assert_allclose(found.base_radius, wanted.base_radius)
+
     def test_dialog_defaults_to_180_period_1_degree_bins_and_degrees(self) -> None:
         experiment = Experiment()
         first = experiment.add_stack(
@@ -126,6 +137,25 @@ class DomainPolarTests(unittest.TestCase):
         self.addCleanup(window.close)
         self.assertEqual(window.windowTitle(), "Domains")
         self.assertGreater(len(window.plot_widget.listDataItems()), 1)
+
+    def test_radii_below_zero_are_said(self) -> None:
+        """A domain along 30° with the radius -0.02 was drawn at 210°, as
+        one with +0.02, without a word."""
+        settings = {
+            "title": "Domains", "statistic": "mean", "direction": "ccw", "zero_location": "E",
+            "fill": False, "show_points": True, "color": "#1565c0",
+        }
+        for period, radii, note in (
+            (360, (-0.02, 0.03), "1 bin has a radius below 0, drawn on the opposite side"),
+            (180, (-0.02, -0.03), "2 bins have radii below 0: the plot cannot show the sign"),
+            (360, (0.02, 0.03), ""),
+        ):
+            with self.subTest(period=period, radii=radii):
+                profile = build_domain_polar_profile([30.5, 150.5], radii, periodicity=period, bins=period, absolute_radius=False)
+                window = DomainPolarPlotWindow(profile, {**settings, "periodicity": period}, "angle", "out")
+                self.addCleanup(window.close)
+                self.assertIn(note, window.note_label.text())
+                self.assertEqual(window.note_label.isHidden(), not note)
 
 
 if __name__ == "__main__":

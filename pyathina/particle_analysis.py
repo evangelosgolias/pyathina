@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from scipy import ndimage as ndi
+from scipy.spatial import ConvexHull
 from skimage import feature, filters, measure, restoration, segmentation
 from PyQt6.QtCore import QRectF, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -38,7 +39,8 @@ from pyathina.export_dialogs import save_csv
 from pyathina.formatting import same_unit
 from pyathina.image_operations import angle_period, period_record, select_stack_layers
 from pyathina.models import (
-    ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, strays_note, without_strays, yen_border,
+    ImageStack, even_grid, is_flat, is_uneven, nearest_pixel, otsu_border, runs_one_way, strays_note, without_strays,
+    yen_border,
 )
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
@@ -108,6 +110,62 @@ def _place_and_eccentricity(pixels: np.ndarray, x_edges: np.ndarray, y_edges: np
     x, y = np.average(places, axis=1, weights=weights)
     small, large = np.linalg.eigvalsh(np.atleast_2d(np.cov(places, aweights=weights, ddof=0)))
     return float(x), float(y), float(np.sqrt(np.clip(1.0 - small / large, 0.0, 1.0))) if large > 0.0 else 0.0
+
+
+def _uneven_distance(mask: np.ndarray, x_edges: np.ndarray, y_edges: np.ndarray) -> np.ndarray:
+    """How far the middle of each pixel of ``mask`` lies from the nearest
+    pixel that is not of it, by the edges of the pixels on uneven axes."""
+    x, y = (0.5 * (edges[1:] + edges[:-1]) for edges in (x_edges, y_edges))
+    # Along x: from the last pixel of the ground before it, and to the next one.
+    sides = np.sort(np.stack([x_edges[:-1], x_edges[1:]]), axis=0)
+    if x[0] > x[-1]:
+        before, after = np.where(mask, np.inf, sides[0]), np.where(mask, -np.inf, sides[1])
+        before = np.minimum.accumulate(before, axis=1) - x
+        after = x - np.maximum.accumulate(after[:, ::-1], axis=1)[:, ::-1]
+    else:
+        before, after = np.where(mask, -np.inf, sides[1]), np.where(mask, np.inf, sides[0])
+        before = x - np.maximum.accumulate(before, axis=1)
+        after = np.minimum.accumulate(after[:, ::-1], axis=1)[:, ::-1] - x
+    along = np.where(mask, np.maximum(np.minimum(before, after), 0.0), 0.0) ** 2
+    # And up and down, row after row, as long as one can still be nearer.
+    found = along.copy()
+    low, high = np.sort(np.stack([y_edges[:-1], y_edges[1:]]), axis=0)
+    for rows in range(1, y.size):
+        nearer = False
+        for here, there in ((slice(rows, None), slice(None, -rows)), (slice(None, -rows), slice(rows, None))):
+            away = np.maximum(np.maximum(low[there] - y[here], y[here] - high[there]), 0.0) ** 2
+            if np.any(away < found[here].max(axis=1)):
+                nearer = True
+                found[here] = np.minimum(found[here], along[there] + away[:, None])
+        if not nearer:
+            break
+    return np.sqrt(np.where(np.isfinite(found), found, 0.0))  # no ground at all: no distance
+
+
+def _uneven_solidity(pixels: np.ndarray, x_edges: np.ndarray, y_edges: np.ndarray) -> float:
+    """The area of a particle over that of its convex hull, by the edges of
+    the pixels on uneven axes: a straight edge that crosses a change of the
+    step is bent when it is counted in pixels. As scikit-image's: the hull
+    goes through the middles of the pixels' sides, and holds the pixels whose
+    middle is in it."""
+    first = pixels.min(axis=0)
+    inside = np.zeros(pixels.max(axis=0) - first + 1, dtype=bool)
+    inside[tuple((pixels - first).T)] = True
+    sides = []
+    for edges, start, size in ((y_edges, first[0], inside.shape[0]), (x_edges, first[1], inside.shape[1])):
+        own = np.asarray(edges[start:start + size + 1], dtype=np.float64)
+        sides.append((own - own[0]) / (own[-1] - own[0]))  # the share stays the same
+    y, x = (0.5 * (own[1:] + own[:-1]) for own in sides)
+    rows = np.flatnonzero(inside.any(axis=1))  # of each the two ends: the others lie between
+    left, right = inside[rows].argmax(axis=1), inside.shape[1] - 1 - inside[rows, ::-1].argmax(axis=1)
+    corners = [(sides[1][left], y[rows]), (sides[1][right + 1], y[rows])]
+    corners += [(x[ends], sides[0][rows + more]) for ends in (left, right) for more in (0, 1)]
+    hull = ConvexHull(np.concatenate([np.stack(some, axis=1) for some in corners]))
+    within = np.ones(inside.shape, dtype=bool)
+    for along_x, along_y, offset in hull.equations:
+        within &= along_x * x[None, :] + along_y * y[:, None] + offset <= 1e-10
+    areas = np.outer(np.abs(np.diff(sides[0])), np.abs(np.diff(sides[1])))
+    return float(areas[inside].sum() / areas[within | inside].sum())
 
 
 def _finite_mean(values, period: float | None = None) -> float:
@@ -362,6 +420,10 @@ def analyze_particles(
 
     dx = _axis_step(x_coords)
     dy = _axis_step(y_coords)
+    uneven = is_uneven(x_coords) or is_uneven(y_coords)
+    # The edges of the pixels give distances and a hull only where both axes
+    # run one way (centre, area and perimeter go on as before where one does not).
+    by_edges = uneven and runs_one_way(x_coords) and runs_one_way(y_coords)
     if watershed_enabled and np.any(mask):
         # Where the pixels are not square (to 1 %), distances as they are on the
         # image, in sides of a square pixel of the same area: counted in pixels
@@ -369,7 +431,12 @@ def analyze_particles(
         side = np.sqrt(dx * dy)
         oblong = one_unit and side > 0.0 and abs(dx - dy) > 0.01 * dy
         sampling = (dy / side, dx / side) if oblong else None
-        distance = ndi.distance_transform_edt(mask, sampling=sampling)
+        if one_unit and by_edges and side > 0.0 and not (_nearly_even(x_coords) and _nearly_even(y_coords)):
+            # By the mean steps a round particle was cut to pieces where the
+            # steps are finer or coarser.
+            distance = _uneven_distance(mask, _coord_edges(x_coords), _coord_edges(y_coords)) / side
+        else:
+            distance = ndi.distance_transform_edt(mask, sampling=sampling)
         # The peaks of each particle by itself: looked for in all of them as
         # one, a particle nearer than the peak distance to a larger one, with
         # a gap between the two, got no peak and was lost.
@@ -416,7 +483,6 @@ def analyze_particles(
     # particle had the mean pixel's (both of 6 × 6 px: 10.1 for 1.8 and 18).
     x_edges, y_edges = _coord_edges(x_coords), _coord_edges(y_coords)
     pixel_areas = np.outer(np.abs(np.diff(y_edges)), np.abs(np.diff(x_edges)))
-    uneven = is_uneven(x_coords) or is_uneven(y_coords)
     length_scale = float(np.sqrt(pixel_area))
     # A perimeter is counted along the pixels' sides and diagonals: a length
     # only where they are square (to 1 %, as exact as the count). On an axis
@@ -457,7 +523,7 @@ def analyze_particles(
                     else float("nan")
                 ),
                 "eccentricity": eccentricity,
-                "solidity": float(region.solidity),
+                "solidity": _uneven_solidity(region.coords, x_edges, y_edges) if by_edges else float(region.solidity),
                 # Over the particle's pixels that have a value: filled holes
                 # and closing can take in pixels without one (NaN).
                 "mean_intensity": _finite_mean(region.image_intensity[region.image], period),

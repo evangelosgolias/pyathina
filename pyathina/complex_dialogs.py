@@ -169,22 +169,30 @@ class CombineComplexDialog(QDialog):
         self._update_name()
 
     def _guess_mode(self) -> None:
-        """Magnitude and phase when a dataset is named or marked as a phase,
-        with degrees when its units say so; else real and imaginary."""
+        """The parts as Extract marked them; a dataset without a mark is a
+        phase when it is named so (an object can be called phase plate).
+        Degrees when the phase's units say so; else real and imaginary."""
         mode = "real_imaginary"
-        for index, item in enumerate(self._items):
-            attrs = item.stack.data_array.attrs if item.stack is not None else {}
-            record = attrs.get(complex_data.COMPLEX_METADATA_KEY)
-            is_phase = (
-                isinstance(record, dict) and record.get("part") == "phase"
-            ) or "phase" in str(item.name).lower()
-            if is_phase:
-                mode = "magnitude_phase"
-                self.cmb_second.setCurrentIndex(index)
-                self.cmb_first.setCurrentIndex(1 - index if len(self._items) == 2 else 0)
-                units = str(attrs.get("units", "") or "").casefold()
-                self.cmb_phase_units.setCurrentIndex(1 if same_unit(units, "°") else 0)
-                break
+        attributes = [item.stack.data_array.attrs if item.stack is not None else {} for item in self._items]
+        records = [attrs.get(complex_data.COMPLEX_METADATA_KEY) for attrs in attributes]
+        parts = [str(record.get("part") or "") if isinstance(record, dict) else "" for record in records]
+        named = [
+            index for index, item in enumerate(self._items)
+            if not parts[index] and "phase" in str(item.name).lower()
+        ]
+        second = None
+        if "phase" in parts or named:
+            mode = "magnitude_phase"
+            second = parts.index("phase") if "phase" in parts else named[0]
+            units = str(attributes[second].get("units", "") or "").casefold()
+            self.cmb_phase_units.setCurrentIndex(1 if same_unit(units, "°") else 0)
+        elif "imaginary" in parts:
+            second = parts.index("imaginary")
+        elif "real" in parts and len(parts) == 2:
+            second = 1 - parts.index("real")
+        if second is not None:
+            self.cmb_second.setCurrentIndex(second)
+            self.cmb_first.setCurrentIndex(1 - second if len(self._items) == 2 else 0)
         self._mode_buttons[mode].setChecked(True)
 
     def _update(self, *_args) -> None:

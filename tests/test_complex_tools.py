@@ -153,6 +153,75 @@ class LinearOperationTests(unittest.TestCase):
             tz.data[0], np.nanmean(np.abs(values[:, :, mask]).astype(np.float64), axis=2), rtol=1e-6
         )
 
+    def test_the_t_z_map_keeps_the_unit_of_a_phase(self) -> None:
+        # Phases of +3 and -3 rad in turns are 0.28 rad apart: without the
+        # unit, Binning of the map made 0 rad of them.
+        phase = np.where(np.add.outer(np.arange(6), np.arange(4)) % 2, -3.0, 3.0)[:, :, None, None] * np.ones((5, 7))
+        mask = np.ones((5, 7), dtype=bool)
+        real = ImageStack(phase, name="phi")
+        real.data_array.attrs["units"] = "rad"
+        shown = complex_data.ShownPart("phase")
+        for tz in (
+            chunk_ops.tz_map(real, mask),
+            chunk_ops.tz_map(ImageStack(np.exp(1j * phase), name="psi"), mask, part=shown),
+        ):
+            self.assertEqual(tz.data_array.attrs["units"], "rad")
+            binned = ops.bin_stack(tz, (1, 2, 2), source_name="tz").data
+            np.testing.assert_allclose(np.abs(binned), np.pi, rtol=1e-6)
+        # A sum of angles is no angle; an unwrapped phase stays an amount.
+        self.assertNotIn("units", chunk_ops.tz_map(real, mask, "sum").data_array.attrs)
+        steps = np.where(np.arange(6)[:, None] < 3, 0.3, 5.9)[:, :, None, None] * np.ones((4, 5, 7))
+        psi = ImageStack(np.exp(1j * steps), name="psi")
+        for tz in (
+            chunk_ops.tz_map(psi, mask, part=complex_data.ShownPart("phase", unwrap=True)),
+            chunk_ops.tz_map(complex_data.extract_stack(psi, "phase", unwrap=True), mask),
+        ):
+            self.assertEqual(tz.data_array.attrs["units"], "rad")
+            self.assertIsNone(ops.angle_period(tz))
+        counts = ImageStack(np.ones((2, 3, 5, 7)), name="counts")
+        counts.data_array.attrs["units"] = "ph"
+        self.assertEqual(chunk_ops.tz_map(counts, mask, "sum").data_array.attrs["units"], "ph")
+        self.assertNotIn("units", chunk_ops.tz_map(ImageStack(np.ones((2, 3, 5, 7)), name="n"), mask).data_array.attrs)
+
+    def test_parts_of_values_in_rad_are_no_angles(self) -> None:
+        # exp(i phi) with the unit of phi: the average of its imaginary part
+        # was a circular mean of numbers that are no angles.
+        rng = np.random.default_rng(1)
+        phase = np.where(rng.random((1, 12, 12)) < 0.6, 1.2, -1.2)
+        values = np.exp(1j * phase)
+        history = [
+            {"operation": "extract_complex_part"},
+            {"operation": "console", "parameters": {"command": "z = np.exp(1j * phase)"}},
+        ]
+        for units in ("rad", "°"):
+            stack = ImageStack(values.copy(), name="z")
+            stack.data_array.attrs.update({"units": units, IMAGE_OPERATIONS_METADATA_KEY: history})
+            # The record of the dataset it was made of says nothing of it.
+            old = {"operation": "extract", "part": "real"}
+            stack.data_array.attrs[complex_data.COMPLEX_METADATA_KEY] = old
+            filtered = ops.apply_image_filter(stack, method="average", size=3, passes=1)
+            np.testing.assert_allclose(filtered.data[0, 5, 5], values[0, 4:7, 4:7].mean(), rtol=1e-6)
+            self.assertEqual(filtered.data_array.attrs["units"], units)
+            self.assertEqual(filtered.data_array.attrs[complex_data.COMPLEX_METADATA_KEY], old)
+            between = ops.resample_stack(stack, (1, 12, 23), method="linear", source_name="z").data
+            np.testing.assert_allclose(between[0, :, 1], values[0, :, :2].mean(axis=1), rtol=1e-6)
+            for part in ("real", "imaginary", "magnitude"):
+                self.assertIsNone(ops.angle_period(complex_data.part_stack(stack, part)), part)
+                extracted = complex_data.extract_stack(stack, part)
+                extracted.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+                    *history, {"operation": "extract_complex_part"},
+                ]
+                self.assertIsNone(ops.angle_period(extracted), part)
+                self.assertEqual(ops.interpolation_for(extracted), "linear")
+            self.assertIsNone(ops.angle_period(complex_data.part_stack(stack, "phase", unwrap=True)))
+            self.assertAlmostEqual(ops.angle_period(complex_data.part_stack(stack, "phase")), 2.0 * np.pi)
+            # A phase the console makes of the parts is one of directions again.
+            shown = complex_data.part_stack(stack, "imaginary")
+            shown.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY] = [
+                *history, {"operation": "console", "parameters": {"command": "p = np.arctan2(im, re)"}},
+            ]
+            self.assertIsNotNone(ops.angle_period(shown))
+
 
 class AlignmentTests(unittest.TestCase):
     def setUp(self) -> None:

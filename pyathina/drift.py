@@ -226,6 +226,23 @@ def moved_as_saved(
     return own
 
 
+def corrections_in_own_rows(stack: ImageStack, measured_on: ImageStack | None, transforms) -> tuple:
+    """(shifts, matrices) of the corrections ``measured_on`` got, in the rows
+    and columns of ``stack``, which :func:`moved_as_saved` moved by them: what
+    ``stack`` keeps as its own saved drift. An axis that the two store in
+    opposite directions is turned round."""
+    matrices = np.array(transforms, dtype=np.float64)
+    turn = np.eye(3)
+    if measured_on is not None:
+        for row, axis, count in ((0, "x", stack.shape2d[1]), (1, "y", stack.shape2d[0])):
+            mine, theirs = (one.data_array.coords[axis].values for one in (stack, measured_on))
+            if min(mine.size, theirs.size) > 1 and (mine[-1] < mine[0]) != (theirs[-1] < theirs[0]):
+                turn[row] = 0.0
+                turn[row, row], turn[row, 2] = -1.0, count - 1.0
+    matrices = turn @ matrices @ turn
+    return np.stack([_shift_from_transform(matrix) for matrix in matrices]) + 0.0, matrices
+
+
 def composed_saved_drift(
     previous: dict | None,
     transforms,
@@ -259,10 +276,12 @@ def composed_saved_drift(
     if old.shape != (shape[0], 3, 3) or new.shape != old.shape:
         return None
     composed = old @ new
-    # Each layer named by the correction that did most to it.
+    # Each layer named by the correction that did most to it. (Corrections
+    # taken from another stack can come without names: saved ones need none.)
+    new_models = [str(model) for model in models] + [""] * shape[0]
     names = [
-        str(models[index])
-        if correction_rank(new[index]) >= correction_rank(old[index])
+        new_models[index]
+        if (correction_rank(new[index]) >= correction_rank(old[index]) and index < len(models))
         or index >= len(old_models)
         else old_models[index]
         for index in range(shape[0])

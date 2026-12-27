@@ -50,11 +50,10 @@ from pyathina.analysis import (
     rectangular_roi_metadata,
 )
 from pyathina.color_wheel import lut_colors, wheel_values
-from pyathina.direction_maps import is_direction_map
+from pyathina.direction_maps import is_direction_map, maps_lie_alike
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.export_dialogs import save_csv
 from pyathina.image_operations import DEGREE_UNITS, IMAGE_OPERATIONS_METADATA_KEY, RADIAN_UNITS
-from pyathina.image_frame import lie_alike
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_label_role, tokens
 from pyathina.dataset_drops import accept_dataset_drops
@@ -137,7 +136,8 @@ def count_angles(
     if not np.isfinite(width) or width <= 0.0:
         raise ValueError("The bin width must be above 0°.")
     bins = max(1, int(round(period / width)))
-    values = np.asarray(angles, dtype=np.float64)
+    given = np.asarray(angles)
+    values = given.astype(np.float64)
     selected = np.isfinite(values)
     if mask is not None:
         mask = np.asarray(mask, dtype=bool)
@@ -145,10 +145,18 @@ def count_angles(
             raise ValueError("The mask must have the image's size.")
         selected &= mask
     values = values[selected]
+    rounding = 0.0
     if str(unit).casefold() in {"radians", "radian", "rad"}:
         values = np.degrees(values)
+        # 45° in radians is no round number, nor is what single precision
+        # makes of it: a little below a border is on it. (One axis at ± π/2
+        # filled two wedges.)
+        single = given.dtype.kind == "f" and given.dtype.itemsize <= 4
+        rounding = 720.0 * float(np.finfo(np.float32 if single else np.float64).eps)
     folded = np.mod(values, float(period))
     index = np.minimum((folded * (bins / period)).astype(np.int64), bins - 1)
+    if rounding:
+        index = np.where((index + 1) * (period / bins) - folded <= rounding, (index + 1) % bins, index)
     counts = np.bincount(index, minlength=bins).astype(np.int64)
     if not values.size:
         return AngleHistogram(counts=counts, period=period)
@@ -577,6 +585,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         # another series showed the angles of noise), and after a look at the
         # map itself it is chosen again.
         self._own_significance = False
+        # The map chosen under Only where. It stays the choice while the image
+        # in front cannot take it, as that very map.
+        self._only_chosen = ""
+        self._units_read: str | None = None  # the units Angles in was set from
         self.series_windows: list[AngleSeriesWindow] = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -722,6 +734,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
 
         self._restore_settings()
         self.cmb_only.currentIndexChanged.connect(self._only_where_chosen)
+        self.cmb_only.activated.connect(self._only_where_picked)  # All pixels, where it is shown already
         for combo in (self.cmb_pixels, self.cmb_only, self.cmb_unit, self.cmb_period,
                       self.cmb_radius, self.cmb_labels):
             combo.currentIndexChanged.connect(self._options_changed)
@@ -773,10 +786,22 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         settings.setValue(f"{key}/first", self.edit_first.text().strip())
         settings.setValue(f"{key}/second", self.edit_second.text().strip())
 
+    def _keep_only_where(self, *_args) -> None:
+        self._only_chosen = str(self.cmb_only.currentData() or "")
+
+    def _only_where_picked(self, *_args) -> None:
+        """By hand, also the entry that is shown already: All pixels, picked
+        while the chosen map is in front, ends the fit's own significance too."""
+        if self.cmb_only.currentData():
+            self._keep_only_where()
+        else:
+            self._only_where_chosen()
+
     def _only_where_chosen(self, *_args) -> None:
         """The significance of an XMLD fit starts at 99 % (0 keeps every
         pixel); the next map has the number again that was there before."""
-        item = self._item_for(str(self.cmb_only.currentData() or ""))
+        self._keep_only_where()
+        item = self._item_for(self._only_chosen)
         chosen = (
             item is not None and item.stack is not None
             and item.stack.data_array.attrs.get("quantity") == SIGNIFICANCE
@@ -886,14 +911,16 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         window = self.target
         return self._item_for(str(window.item_id)) if window is not None else None
 
+    @staticmethod
+    def _units_of(item) -> str:
+        return "" if item is None or item.stack is None else str(item.stack.data_array.attrs.get("units", "") or "")
+
     def _guess_unit(self) -> None:
         window = self.target
         item = self._target_item()
         if window is None or window.viewer.current_image is None:
             return
-        units = ""
-        if item is not None and item.stack is not None:
-            units = str(item.stack.data_array.attrs.get("units", ""))
+        units = self._units_read = self._units_of(item)
         unit = guess_angle_unit(window.viewer.current_image, units)
         with signals_blocked(self.cmb_unit):
             self.cmb_unit.setCurrentIndex(self.cmb_unit.findData(unit))
@@ -926,11 +953,11 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
     def _fill_only_where(self) -> None:
         """The maps that can pick pixels: same size as the image, one layer
         or as many layers as it has."""
-        current = str(self.cmb_only.currentData() or "")
+        current = self._only_chosen
         window = self.target
         if self._own_significance and window is not None:
             own = self._significance_of(window.stack)
-            current = own.item_id if own is not None else current
+            current = self._only_chosen = own.item_id if own is not None else current
         candidates = []
         if window is not None and window.viewer.current_image is not None:
             shape = tuple(window.viewer.current_image.shape)
@@ -1024,7 +1051,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         that is not known. (No refusal: an image turned outside athina, as
         the user said in the fit's dialog, has a history that is wrong.)"""
         item = self._only_where_item(counted)
-        if item is None or lie_alike(stack, item.stack) is not False:
+        if item is None or maps_lie_alike(stack, item.stack) is not False:
             return ""
         image = "this image" if counted is None else counted.name
         return (
@@ -1049,7 +1076,10 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 raise LookupError("The ROI belongs to an image of another size.")
         item = self._only_where_item(counted)
         if item is not None:
-            stack = item.stack.along(window.stack)
+            # Its layers as those of the image (at the same field or energy),
+            # its rows and columns as the window's.
+            scanned = window.stack if counted is None else counted.stack
+            stack = item.stack.along(scanned, layers=True).along(window.stack)
             if tuple(stack.shape2d) != tuple(shape):
                 raise LookupError(f"{item.name} has another size than the image.")
             values = np.asarray(stack.data[layer if stack.n_images > 1 else 0])
@@ -1144,6 +1174,8 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
             self.lbl_count.setText("")
             self.canvas.draw(None, labels=labels, message="Click an image window")
             return
+        if self._units_of(item) != self._units_read:
+            self._guess_unit()  # changed since, as from rad to deg in the console
         if window.complex_view == "phase":
             # Its unit is known, and can change while this window is open.
             unit = "degrees" if window.phase_degrees else "radians"
@@ -1268,6 +1300,15 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
         self._save_profile(profile, f"{item.name}_angles")
 
     # ---------------------------------------------------------------- series
+    @staticmethod
+    def _part_shown(images: np.ndarray, window) -> np.ndarray:
+        """Of complex images the part ``window`` shows; real ones as they are."""
+        if not complex_data.is_complex(images):
+            return images
+        return complex_data.view_image(
+            images, window.complex_view, degrees=window.phase_degrees, unwrap=window.unwrap_phase
+        )
+
     def show_layer_series(self) -> None:
         """One rose per layer of the active image, on one scale."""
         window = self.target
@@ -1293,14 +1334,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 f"{MAX_SERIES_ROSES} roses. Extract the layers to compare first.",
             )
             return
-        images = np.asarray(stack.data)
-        if complex_data.is_complex(images):  # the part the window shows
-            images = complex_data.view_image(
-                images,
-                window.complex_view,
-                degrees=window.phase_degrees,
-                unwrap=window.unwrap_phase,
-            )
+        images = self._part_shown(np.asarray(stack.data), window)
         entries = []
         try:
             for layer in range(stack.n_images):
@@ -1352,9 +1386,12 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
                 # where map are places on the sample, and a dataset stored
                 # from high y to low was counted in other pixels.
                 image = np.asarray(item.stack.along(window.stack).data[0])
-                entries.append(
-                    (name, self.count(image, window, 0, self._dataset_unit(item), item))
-                )
+                unit = self._dataset_unit(item)
+                if complex_data.is_complex(image):
+                    if not window.is_complex:  # it shows no part to take
+                        raise LookupError(complex_data.REAL_ONLY_MESSAGE.format(name=item.name))
+                    image, unit = self._part_shown(image, window), self.unit
+                entries.append((name, self.count(image, window, 0, unit, item)))
                 turned.append(self._turned_note(item.stack, item))
             shown = self.count(window.viewer.current_image, window, int(window.current_index))
         except LookupError as exc:
@@ -1395,6 +1432,7 @@ class AngleHistogramWindow(OwnTitle, QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._timer.stop()
         self._own_significance = False
+        self._only_chosen = ""
         self.set_target(None)
         self.set_own_title("")  # this window is shown again
         super().closeEvent(event)
