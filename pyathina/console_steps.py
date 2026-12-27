@@ -51,8 +51,10 @@ from pyathina.io import (
     filename_pattern_regex,
     find_files_matching,
     import_remarks,
-    list_h5_image_datasets,
+    list_h5_datasets,
     load_dat_folder,
+    load_h5_dataset,
+    load_h5_file,
     load_stack_auto,
     load_stacks_from_files,
     reading_error,
@@ -188,7 +190,7 @@ def load(source, part=None, profile=None, progress=None) -> tuple[ImageStack | x
         profile = _for_all_files(paths, part, profile)
         # A list stays in the order in which it was typed: plus, minus.
         stack = load_stacks_from_files(paths, name=name or None, h5_import_profile=profile, keep_order=True, progress=progress)
-        return stack, _files_of(stack, paths), import_remarks([stack])
+        return stack, _files_of(stack, paths), _turned(stack) + import_remarks([stack])
     path = paths[0]
     try:
         data, said = _load_file(path, part, profile)
@@ -196,7 +198,22 @@ def load(source, part=None, profile=None, progress=None) -> tuple[ImageStack | x
         raise
     except Exception as error:
         raise ValueError(reading_error(path, error)) from error
-    return data, paths, said + import_remarks([data])
+    return data, paths, said + _turned(data) + import_remarks([data])
+
+
+def _turned(data: ImageStack | xr.DataArray) -> str:
+    """What to say of a NeXus stack (angle, angle, energy): a macro from
+    before athina read NeXus has numbers of layers and pixels for the array
+    as it is in the file."""
+    attrs = getattr(data, "data_array", data).attrs
+    for record in (attrs, *attrs.get("source_metadata", ())):  # of each file
+        layers = record.get("h5_axis_info", {}).get("z", {})
+        if "file_dimension" in layers:
+            return (
+                f"; its layers are dimension {layers['file_dimension']} of the array in the file "
+                f"(dimension {layers['first_dimension']} in athina 1.71 and older)"
+            )
+    return ""
 
 
 def _files_of(stack: ImageStack, paths: list[Path]) -> list[Path]:
@@ -215,11 +232,13 @@ def _for_all_files(paths: list[Path], part, profile) -> dict | None:
     if part is not None:
         if len(held) < len(paths):
             raise ValueError("Of several files a part can be chosen only where all are HDF5 files.")
-        inside = list_h5_image_datasets(held[0])
-        return {**(profile or {}), "data_path": _chosen(inside, inside, part, held[0], "images")}
+        wanted, images, _said = _h5_part(held[0], part)
+        if not images:
+            raise ValueError(f"{wanted} in {held[0].name} is a spectrum: load such files one by one, not as a stack.")
+        return {**(profile or {}), "data_path": wanted}
     if profile is None:
         for path in held:
-            inside = list_h5_image_datasets(path)
+            inside = list_h5_datasets(path)
             if len(inside) > 1:
                 raise ValueError(
                     f'{path.name} holds {len(inside)} images: say which one to take of every file, '
@@ -245,21 +264,38 @@ def _load_file(path: Path, part, profile) -> tuple[ImageStack | xr.DataArray, st
     if suffix in HDF5_FILE_EXTENSIONS:
         if is_experiment_file(path):
             raise ValueError("an athina experiment: open it, or drag datasets out of it (File > Browse)")
+        if part is None and profile is not None:
+            return _with_an_image(load_stack_auto(path, import_profile=profile)), ""
         if part is not None:
-            inside = list_h5_image_datasets(path)
-            wanted = _chosen(inside, inside, part, path, "images")
-            said = f"; read {wanted}" if isinstance(part, (int, np.integer)) and len(inside) > 1 else ""
-            return _with_an_image(load_stack_auto(path, wanted)), said
-        stack = _with_an_image(load_stack_auto(path, import_profile=profile))
-        if profile is not None:
-            return stack, ""
-        read = str(stack.data_array.attrs.get("h5_dataset_path", ""))
-        others = [one for one in list_h5_image_datasets(path) if one.strip("/") != read.strip("/")]
+            wanted, images, said = _h5_part(path, part)
+            if images and profile is not None:  # as of several files
+                return _with_an_image(load_stack_auto(path, import_profile={**profile, "data_path": wanted})), said
+            return _with_an_image(load_h5_dataset(path, wanted)), said
+        inside = list_h5_datasets(path, curves=True)
+        data = _with_an_image(load_h5_file(path))
+        read = str(getattr(data, "data_array", data).attrs.get("h5_dataset_path", ""))
+        others = [one for one in inside if one.strip("/") != read.strip("/")]
         more = f' and {len(others) - 2} more' if len(others) > 2 else ""
         said = f"; read {read}, it also holds {', '.join(others[:2])}{more} (Load(file, \"…\") reads those)"
-        return stack, said if others and read else ""
+        return data, said if others and read else ""
     _no_part(path, part)
     return _with_an_image(load_stack_auto(path)), ""
+
+
+def _h5_part(path: Path, part) -> tuple[str, bool, str]:
+    """(the path of the dataset ``part`` in an HDF5 file, whether it is images,
+    what to say of it). The numbers count the spectra too, of one file as of
+    several. A name that images and spectra end with is that of the images."""
+    inside, images = list_h5_datasets(path, curves=True), list_h5_datasets(path)
+    try:
+        wanted = _chosen(inside, inside, part, path, "datasets")
+    except ValueError as unclear:
+        try:
+            wanted = _chosen(images, images, part, path, "images")
+        except ValueError:
+            raise unclear from None
+    by_number = isinstance(part, (int, np.integer)) and len(inside) > 1
+    return wanted, wanted in images, f"; read {wanted}" if by_number else ""
 
 
 def _no_part(path: Path, part) -> None:
@@ -267,10 +303,10 @@ def _no_part(path: Path, part) -> None:
         raise ValueError("it holds one image or stack, no part to choose")
 
 
-def _with_an_image(stack: ImageStack) -> ImageStack:
-    if not stack.data.size:
+def _with_an_image(data: ImageStack | xr.DataArray) -> ImageStack | xr.DataArray:
+    if not data.data.size:
         raise ValueError("no image in it")
-    return stack
+    return data
 
 
 def _chosen(things: list, names: list[str], part, path: Path, what: str):

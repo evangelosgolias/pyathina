@@ -30,6 +30,7 @@ from pyathina.formatting import axis_unit, no_unit
 from pyathina.layer_places import layer_ids
 from pyathina.models import ev_in
 from pyathina.profile_sampling import sample_xps_profile_from_points
+from pyathina.spectrum_sets import with_step_named
 from pyathina.stitch_spectra import MOST_WINDOWS, Stitched, Window
 from pyathina.stitch_window import StartVoltagesDialog, StitchSource, StitchWindow, places_before
 from pyathina.ui_features import run_dialog
@@ -331,6 +332,7 @@ class StitchMixin:
                 attrs=deepcopy(dict(base.profile.coords[axis].attrs)) if axis in base.profile.coords else {},
             )},
         )
+        with_step_named(profile, base, record)
         saved = self._save_line_analysis(profile, name=f"{base.name}_stitched", kind=base.kind)
         if isinstance(metadata, dict):
             self._refresh_profile_overview_for_metadata(self._annotate_saved_analysis(saved, show_on_source=False))

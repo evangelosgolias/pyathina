@@ -16,7 +16,7 @@ from typing import Any
 from pyathina.analysis import history_in, source_metadata, stored_analysis_metadata
 from pyathina.console_lines import BY_COMMAND
 from pyathina.experiment import ExperimentItem
-from pyathina.text_spectra import TEXT_SPECTRUM_KEY
+from pyathina.text_spectra import file_of_spectrum
 
 # The histories in a history hold others in turn, and a = a * b, b = b * a ...
 # doubles them each time: no more steps than this are kept with one.
@@ -80,6 +80,17 @@ def whole_history(entry: Mapping, own: list) -> list[dict] | None:
     return [record for record in (*own[: int(entry.get("shared_steps") or 0)], *history) if isinstance(record, dict)]
 
 
+def part_of(item: ExperimentItem) -> str:
+    """The path of a dataset in its HDF5 file, or of its images in each of
+    several files; "" of others."""
+    attrs = item.full_stack.data_array.attrs if item.full_stack is not None else item.profile.attrs
+    if attrs.get(_PART):
+        return str(attrs[_PART])
+    files = attrs.get("source_metadata")
+    parts = {str(one.get(_PART) or "") for one in files if isinstance(one, Mapping)} if isinstance(files, (list, tuple)) else set()
+    return parts.pop() if len(parts) == 1 else ""
+
+
 def operand_metadata(item: ExperimentItem, *, data_browser_path: str | None = None) -> dict[str, Any]:
     """:func:`source_metadata` of a step's second dataset, with its files when
     there are several, the part of an HDF5 file it is, and its history. Of a
@@ -94,7 +105,7 @@ def operand_metadata(item: ExperimentItem, *, data_browser_path: str | None = No
     return {
         **source_metadata(item, data_browser_path=data_browser_path),
         **({"files": [str(file) for file in files]} if isinstance(files, (list, tuple)) and len(files) > 1 else {}),
-        **({"part": str(attrs[_PART])} if attrs.get(_PART) else {}),
+        **({"part": part} if (part := part_of(item)) else {}),
         "shape": [int(size) for size in item.full_stack.data.shape],
         **kept_history(attrs),
     }
@@ -139,10 +150,12 @@ def profile_metadata(item: ExperimentItem) -> dict[str, Any]:
     """The file a spectrum was read from, or the image it was measured on and
     where (its analysis record), and its history."""
     attrs = item.profile.attrs
-    read = attrs.get(TEXT_SPECTRUM_KEY)
-    file = read.get("file") if isinstance(read, dict) else None
+    file = file_of_spectrum(attrs)
     analysis = stored_analysis_metadata(item)
     known = {} if analysis is None or number_of_steps(history_in(attrs)) > STEPS_MOST else {
         "analysis": {key: deepcopy(analysis[key]) for key in ("analysis_type", "source", "geometry", "parameters") if key in analysis}
     }
-    return {**({"system_path": str(file)} if file else {}), **known, **kept_history(attrs)}
+    return {
+        **({"system_path": file} if file else {}), **({"part": part} if (part := part_of(item)) else {}),
+        **known, **kept_history(attrs),
+    }

@@ -13,7 +13,7 @@ from pyathina.file_formats import IMPORTABLE_SUFFIXES
 from pyathina.formatting import composed
 from pyathina.igor_io import IGOR_WAVE_METADATA_KEY, UNREAD_DATASETS_KEY
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
-from pyathina.text_spectra import TEXT_SPECTRUM_KEY
+from pyathina.text_spectra import file_of_spectrum
 
 
 # The files behind a dataset joined from others (Make stack, Insert, Combine):
@@ -45,13 +45,13 @@ def source_data_paths(experiment) -> set[Path]:
     paths: set[Path] = set()
     for item in experiment.items() if hasattr(experiment, "items") else experiment:
         if item.full_stack is None:
-            for key in (TEXT_SPECTRUM_KEY, IGOR_WAVE_METADATA_KEY):
-                record = item.metadata.get(key)
-                if isinstance(record, dict):  # a spectrum, a 1D wave
-                    # A wave of an experiment: "path" is its Igor path.
-                    path = Path(str(record.get("file") or record.get("path") or ""))
-                    if path.suffix.lower() in IMPORTABLE_SUFFIXES:
-                        paths.add(_resolved(path))
+            wave = item.metadata.get(IGOR_WAVE_METADATA_KEY)
+            # A wave of an experiment: "path" is its Igor path.
+            wave = wave.get("file") or wave.get("path") if isinstance(wave, dict) else None
+            for file in (file_of_spectrum(item.metadata), wave):
+                path = Path(str(file or ""))
+                if path.suffix.lower() in IMPORTABLE_SUFFIXES:
+                    paths.add(_resolved(path))
             source = (get_analysis_metadata(item) or {}).get("source", {})
             if isinstance(source, dict):
                 source_path = source.get("system_path") or source.get("source_path")

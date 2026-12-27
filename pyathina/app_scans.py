@@ -248,8 +248,8 @@ class ScansMixin:
             item = self.experiment.get(item_id)
             self._put_note(item.metadata, note)
             together.made.append(item_id)
-            lacks = import_remarks([item.stack]) if getattr(item, "stack", None) is not None else ""
-            together.done.append(f"{item.name} imported{lacks}.")
+            data = item.stack if item.stack is not None else item.profile
+            together.done.append(f"{item.name} imported{'' if data is None else import_remarks([data])}.")
 
     def _read_scans(self, together: _Import, work):
         """``work(progress)``, which only reads files: in a thread, behind the

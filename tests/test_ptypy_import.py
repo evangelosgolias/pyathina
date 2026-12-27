@@ -13,7 +13,7 @@ from pyathina import ondemand
 from pyathina.igor_io import load_browsable_experiment
 from pyathina.io import (
     HDF5_FILE_EXTENSIONS,
-    load_all_stacks_from_h5,
+    load_all_from_h5,
     load_stack_auto,
     load_stack_from_h5,
 )
@@ -149,7 +149,7 @@ class PtyPyImportTests(unittest.TestCase):
         )
 
     def test_load_all_gives_complex_object_and_probe(self) -> None:
-        stacks = load_all_stacks_from_h5(self.path)
+        stacks = load_all_from_h5(self.path)
 
         names = [stack.name for stack in stacks]
         self.assertEqual(len(stacks), 2)
@@ -186,7 +186,7 @@ class PtyPyImportTests(unittest.TestCase):
         from pyathina.experiment import Experiment
 
         experiment = Experiment()
-        for stack in load_all_stacks_from_h5(self.path):
+        for stack in load_all_from_h5(self.path):
             experiment.add_stack(stack)
         destination = save_experiment_hdf5(experiment, self.directory / "project.h5")
 
@@ -204,14 +204,14 @@ class PtyPyImportTests(unittest.TestCase):
         with h5py.File(path, "w") as h5:
             h5.create_dataset("/a/b/field", data=data)
 
-        stacks = load_all_stacks_from_h5(path)
+        stacks = load_all_from_h5(path)
 
         self.assertEqual(len(stacks), 1)
         # complex128 in the file, read as complex64 (float32's complex type).
         self.assertEqual(stacks[0].data.dtype, np.complex64)
         np.testing.assert_array_equal(stacks[0].data[0], data.astype(np.complex64))
         self.assertEqual(stacks[0].axis_units("x"), "px")
-        double = load_all_stacks_from_h5(path, dtype=np.float64)
+        double = load_all_from_h5(path, dtype=np.float64)
         self.assertEqual(double[0].data.dtype, np.complex128)
         np.testing.assert_array_equal(double[0].data[0], data)
 

@@ -83,7 +83,9 @@ FORMATS: tuple[FileFormat, ...] = (
         (LOAD, BROWSE), match=True, hdf5=True,
     ),
     FileFormat(
-        "NeXus", (".nxs",), "NeXus data, read as HDF5",
+        "NeXus", (".nxs",),
+        "The images and spectra the file calls its data, with axes and units; "
+        "also in HDF5 files of another ending",
         (LOAD, BROWSE), match=True, hdf5=True,
     ),
     FileFormat(

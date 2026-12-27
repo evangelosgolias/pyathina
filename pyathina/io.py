@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import struct
 from collections.abc import Callable
-from typing import Any, Dict, List, NamedTuple
+from typing import Any, NamedTuple
 
 import h5py
 import numpy as np
@@ -17,11 +17,25 @@ import tifffile
 import xarray as xr
 
 from pyathina import file_formats
-from pyathina.file_checks import is_file, is_folder, whole_path
-from pyathina.formatting import composed, plain_digits, python_scalar, same_unit
+from pyathina.file_checks import is_file, is_folder
+from pyathina.formatting import composed, plain_digits, same_unit
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
 from pyathina.hdf5_parallel import unwritten_images
+from pyathina.hdf5_reading import (
+    absolute_h5_path,
+    decode_h5_value,
+    files_linked_to,
+    files_not_there,
+    h5_attributes,
+    h5_get,
+    h5_is_list,
+    h5_list,
+    h5_source_there,
+    h5_units,
+    is_image_dataset,
+)
+from pyathina.nexus_reading import Contents, Signal, athina_unit, is_energy, label_of, scaled
 from pyathina.elmitec import (
     build_elmitec_axis_info,
     build_elmitec_import_metadata,
@@ -72,19 +86,6 @@ _PREFERRED_H5_DATASET_PATHS = (
 )
 
 
-def _is_numeric_image_dataset(obj) -> bool:
-    return isinstance(obj, h5py.Dataset) and obj.ndim in {2, 3, 4} and np.issubdtype(obj.dtype, np.number)
-
-
-def _is_complex_dataset(obj) -> bool:
-    """Return whether an HDF5 dataset holds complex values.
-
-    h5py maps HDF5 compounds of real and imaginary parts (``r``/``i``) to
-    NumPy complex dtypes, which is how PtyPy stores object and probe arrays.
-    """
-    return isinstance(obj, h5py.Dataset) and np.issubdtype(obj.dtype, np.complexfloating)
-
-
 def _complex_to_real(data: np.ndarray, component: str) -> np.ndarray:
     try:
         function = _COMPLEX_COMPONENT_FUNCTIONS[component]
@@ -123,7 +124,7 @@ def _h5_images_there(ds: h5py.Dataset) -> tuple[int, str]:
         if files:
             # (None, when a dataset that can grow ends before theirs.)
             lacking = f"{int(missing.sum())} of {total} images are {filled}, whole or in part: "
-            return int(ds.shape[0]), f"{lacking if missing.any() else ''}{_not_there(files)}"
+            return int(ds.shape[0]), f"{lacking if missing.any() else ''}{files_not_there(files)}"
     return int(ds.shape[0]), ""
 
 
@@ -131,14 +132,13 @@ def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
     """Which images of a virtual dataset come, whole or in part, from files
     that are not where it says, and the names of those files."""
     missing = np.zeros(ds.shape[:-2], dtype=bool)
-    folder = Path(ds.file.filename).parent
     found: dict[tuple[str, str], bool] = {}
     for source in ds.virtual_sources():
         place = (source.file_name, source.dset_name)
         if "%" in place[0]:
             continue  # a pattern: HDF5 takes the files there are
         if place not in found:
-            found[place] = _h5_source_there(ds.file, folder, *place)
+            found[place] = h5_source_there(ds.file, *place)
         if not found[place]:
             space = source.vspace
             if space.get_select_type() == h5py.h5s.SEL_HYPERSLABS and space.is_regular_hyperslab():
@@ -157,35 +157,6 @@ def _h5_sources_missing(ds: h5py.Dataset) -> tuple[np.ndarray, list[str]]:
                 images = [np.arange(a, b + 1) for a, b in zip(low, high)][: missing.ndim]
             missing[np.ix_(*images)] = True
     return missing, [name for (name, _dataset), there in found.items() if not there]
-
-
-def _not_there(files: list[str], relation: str = "") -> str:
-    """"raw_1.h5 and 2 more are not there or cannot be read"."""
-    files = list(dict.fromkeys(files))
-    if len(files) == 1:
-        return f"{files[0]}{relation} is not there or cannot be read"
-    return f"{files[0]} and {len(files) - 1} more{relation} are not there or cannot be read"
-
-
-def files_linked_to(missing: list[str]) -> str:
-    """What to say of the files an HDF5 file links to that are ``missing``
-    (_visit_h5_items); "" of none."""
-    return _not_there(missing, ", to which it links,") if missing else ""
-
-
-def _h5_source_there(h5: h5py.File, folder: Path, name: str, dataset: str) -> bool:
-    if name == ".":
-        return dataset in h5
-    # As HDF5 looks for it: from the file's folder, else a full path's file
-    # beside it, and any other from the current folder.
-    others = folder / Path(name).name if Path(name).is_absolute() else Path(name)
-    for path in (folder / name, others):
-        try:
-            with h5py.File(path, "r") as source:
-                return dataset in source
-        except (OSError, KeyError, RuntimeError):
-            continue
-    return False
 
 
 def _read_h5_image_data(
@@ -232,59 +203,6 @@ def _read_h5_on_demand(ds: h5py.Dataset, shape, dtype, component: str | None) ->
         return np.asarray(values, dtype=dtype)
 
     return ondemand.fill_temporary(shape, read_chunk, dtype=dtype)
-
-
-def _decode_h5_value(value: Any) -> Any:
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    if isinstance(value, h5py.Reference):
-        # A pointer to another object of the file, as the axes of netCDF
-        # files are attached with: it can be neither copied nor saved.
-        return repr(value)
-    if isinstance(value, tuple):  # a row of a compound array
-        return tuple(
-            _decode_h5_value(v) if isinstance(v, (h5py.Reference, tuple)) else v
-            for v in value
-        )
-    if isinstance(value, np.void) and value.dtype.names:
-        return {
-            str(field): _decode_h5_value(value[field])
-            for field in value.dtype.names
-        }
-    if isinstance(value, np.ndarray):
-        if value.ndim == 0:
-            return _decode_h5_value(value[()])
-        if value.dtype.kind in {"S", "O", "U", "V", "c"}:
-            return [_decode_h5_value(v) for v in value.tolist()]
-        return value.tolist()
-    if isinstance(value, (complex, np.complexfloating)):
-        # Keep metadata JSON-friendly: complex scalars become [real, imag].
-        return [float(value.real), float(value.imag)]
-    if isinstance(value, np.generic):
-        return _decode_h5_value(python_scalar(value))
-    return value
-
-
-def _read_h5_attrs(obj) -> Dict[str, Any]:
-    return {str(k): _decode_h5_value(v) for k, v in obj.attrs.items()}
-
-
-def _collect_h5_scalar_and_string_datasets(h5: h5py.File) -> Dict[str, Any]:
-    items: Dict[str, Any] = {}
-
-    def visitor(name: str, obj) -> None:
-        if not isinstance(obj, h5py.Dataset):
-            return
-        try:
-            if obj.ndim == 0:
-                items[f"/{name}"] = _decode_h5_value(obj[()])
-            elif obj.dtype.kind in {"S", "O", "U"} and obj.size <= 128:
-                items[f"/{name}"] = _decode_h5_value(obj[()])
-        except Exception:
-            pass
-
-    h5.visititems(visitor)
-    return items
 
 
 def _default_pixel_index_axis_info(shape: tuple[int, ...]) -> dict[str, dict[str, Any]]:
@@ -370,61 +288,21 @@ def _read_optional_h5_value(h5: h5py.File, path: str | None) -> Any:
     if not path:
         return None
     try:
-        if path in h5:
-            return _decode_h5_value(h5[path][()])
+        node = h5_get(h5, path)
+        return decode_h5_value(node[()]) if isinstance(node, h5py.Dataset) else None
     except Exception:
         return None
-    return None
 
 
 def _h5_import_profile_data_path(import_profile: dict[str, Any] | None) -> str | None:
     if not isinstance(import_profile, dict):
         return None
     value = str(import_profile.get("data_path", "")).strip()
-    return _normalize_h5_path(value) if value else None
+    return absolute_h5_path(value) if value else None
 
 
 # More values than this are data, not metadata.
 METADATA_VALUES_MAX = 100_000
-
-
-def _h5_node(h5: h5py.File, path: str):
-    """What lies at ``path``; None when nothing does (a link that leads
-    round in a circle is an error of its own in HDF5)."""
-    try:
-        return h5.get(path)
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
-def h5_is_list(node) -> bool:
-    """Whether an HDF5 dataset holds its values one after the other (a row
-    or a column too)."""
-    return isinstance(node, h5py.Dataset) and sum(size != 1 for size in node.shape or ()) <= 1
-
-
-def h5_text(value: Any) -> str:
-    """The text of an HDF5 attribute, or of a list of them."""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    if isinstance(value, h5py.Empty):
-        return ""  # an attribute without a value: its unit was "Empty(dtype=…)"
-    if isinstance(value, np.ndarray) and value.ndim == 0:
-        return h5_text(value[()])
-    if isinstance(value, (list, tuple, np.ndarray)):
-        return " ".join(h5_text(item) for item in value)
-    return str(value)
-
-
-def h5_units(node) -> str:
-    """The unit an HDF5 dataset names for its values; "" when it names none."""
-    for key in ("units", "unit", "Units"):
-        if key in node.attrs:
-            try:
-                return h5_text(node.attrs[key]).strip()
-            except (OSError, TypeError):  # of a kind h5py cannot read
-                return ""
-    return ""
 
 
 def _h5_axis_info_from_import_profile(
@@ -447,7 +325,7 @@ def _h5_axis_info_from_import_profile(
             continue
         path = str(mapping.get("path", "")).strip()
         if path:
-            node = _h5_node(h5, path)
+            node = h5_get(h5, path)
             # (Images put there by mistake are not read: as lists of numbers
             # they take twenty times their memory.)
             no_list = isinstance(node, h5py.Dataset) and not h5_is_list(node)
@@ -505,29 +383,35 @@ def reading_error(path: str | Path, exc: Exception) -> str:
 # in the file (it is cut off)"). Of the file, not of the dataset's history: a
 # file athina exports later is whole.
 IMPORT_NOTE_KEY = "import_note"
+# How many arrays a NeXus file has besides what it calls its data.
+OTHER_ARRAYS_KEY = "nexus_other_arrays"
 
 
 def import_remarks(stacks) -> str:
     """What the status bar says of loaded stacks that miss something: axes
     whose values an import profile could not give ("; z axis numbered:
-    /entry/mono not found"), images of a TIFF file that are not alike, what
-    is missing in the file (IMPORT_NOTE_KEY)."""
+    /entry/mono not found") or that a file leaves unsure, images of a TIFF
+    file that are not alike, what is missing in the file (IMPORT_NOTE_KEY)."""
     records = [
         record
         for stack in stacks
         for attrs in [getattr(stack, "data_array", stack).attrs]  # (or a spectrum)
         for record in (attrs, *attrs.get("source_metadata", ()))  # of each file
     ]
-    problems = dict.fromkeys(
-        f"; {axis} axis numbered: {info['problem']}"
-        for record in records
-        for axis, info in record.get("h5_axis_info", {}).items()
-        if "problem" in info
-    )
-    remarks = list(problems)[:2]
+    axes: dict[str, dict[str, None]] = {}  # by what is said of them
+    for record in records:
+        for axis, info in record.get("h5_axis_info", {}).items():
+            if "problem" in info:
+                axes.setdefault(f"numbered: {info['problem']}", {})[axis] = None
+            elif "unsure" in info:
+                axes.setdefault(f"is {info['label']}: {info['unsure']}", {})[axis] = None
+    remarks = [f"; {', '.join(names)} axis {said}" for said, names in axes.items()][:4]
     left_out = sum(record.get("tiff_images_left_out", 0) for record in records)
     if left_out:
         remarks.append(f"; {left_out} image(s) of another size, type or series left out")
+    others = sum(record.get(OTHER_ARRAYS_KEY, 0) for record in records)
+    if others:
+        remarks.append(f"; {others} other array(s) in the file: Browse… shows them")
     notes = list(dict.fromkeys(record[IMPORT_NOTE_KEY] for record in records if IMPORT_NOTE_KEY in record))
     remarks += [f"; {note}" for note in notes[:2]]
     if len(notes) > 2:
@@ -553,7 +437,7 @@ def _h5_metadata_from_import_profile(
         if not path:
             continue
         label = str(mapping.get("label", "")).strip() or Path(path).name or f"metadata_{index + 1}"
-        node = _h5_node(h5, path)
+        node = h5_get(h5, path)
         units = str(mapping.get("units", "")).strip()
         if not units and isinstance(node, h5py.Dataset):
             units = h5_units(node)  # else 0.7 keV was read as 0.7 eV
@@ -563,7 +447,7 @@ def _h5_metadata_from_import_profile(
         if value is None:
             continue
         result[label] = {
-            "path": _normalize_h5_path(path),
+            "path": absolute_h5_path(path),
             "value": value,
             "units": units,
         }
@@ -686,7 +570,7 @@ def _extract_h5_axis_info_for_user_tags(
 
 def is_ptypy_h5(h5: h5py.File) -> bool:
     """Return whether an open HDF5 file looks like a PtyPy reconstruction."""
-    description = _decode_h5_value(_read_optional_h5_value(h5, "/header/description"))
+    description = decode_h5_value(_read_optional_h5_value(h5, "/header/description"))
     if isinstance(description, str) and "ptypy" in description.casefold():
         return True
     return "/content/obj" in h5 and "/content/probe" in h5
@@ -856,71 +740,32 @@ def _build_xarray_from_numpy(
     return xr.DataArray(arr, dims=dims, coords=coord_map, attrs=attrs, name=name)
 
 
-def _visit_h5_items(h5: h5py.File, visitor, missing: list[str] | None = None) -> None:
-    """``h5.visititems(visitor)``, then the groups and datasets that only
-    links lead to: the images of a beamline's master file are in files of
-    their own. Each object once, by its path in this file. The files that
-    are not there, or cannot be read, are added to ``missing``."""
-    files: dict[str, str] = {}  # the same file, however its links spell it
-    seen: set[tuple[str, int]] = set()
-
-    def take(path: str, obj) -> bool:
-        """Show a group or dataset to the visitor, if it is a new one."""
-        if not isinstance(obj, (h5py.Group, h5py.Dataset)):
-            return False  # a named type, or a link that leads nowhere
-        file = obj.file.filename
-        if file not in files:
-            files[file] = str(whole_path(file))
-        # Not its hash, nor ==: they change when its file is opened again.
-        place = (files[file], h5py.h5o.get_info(obj.id).addr)
-        if place in seen:
-            return False
-        seen.add(place)
-        visitor(path, obj)
-        return True
-
-    def visit(top: str) -> None:
-        groups = [top]
-
-        def each(name: str, obj) -> None:
-            if take(f"{top}{name}", obj) and isinstance(obj, h5py.Group):
-                groups.append(f"{top}{name}/")
-
-        h5[top or "/"].visititems(each)
-        for path in groups:
-            group = h5[path or "/"]
-            for name in group:
-                link = group.get(name, getlink=True)
-                if isinstance(link, h5py.HardLink):
-                    continue
-                obj = group.get(name)
-                if obj is None and isinstance(link, h5py.ExternalLink) and missing is not None:
-                    missing.append(link.filename)
-                if take(f"{path}{name}", obj) and isinstance(obj, h5py.Group):
-                    visit(f"{path}{name}/")
-
-    take("", h5["/"])
-    visit("")
+def list_h5_datasets(path: str | Path, *, curves: bool = False) -> list[str]:
+    """The images and stacks in an HDF5 file by their paths, what a NeXus
+    file calls its data first; with ``curves`` its spectra too."""
+    with h5py.File(Path(path), "r") as h5:
+        contents = Contents(h5)
+        signals = [signal.path for signal in (*contents.first, *contents.others) if curves or not signal.is_curve]
+        return signals + contents.images
 
 
-def list_h5_image_datasets(path: str | Path, missing: list[str] | None = None) -> List[str]:
-    """List numeric two- to four-dimensional HDF5 datasets; ``missing``: see
-    :func:`_visit_h5_items`."""
-    path = Path(path)
-    dataset_paths: List[str] = []
-    with h5py.File(path, "r") as h5:
-        def visitor(name, obj):
-            if _is_numeric_image_dataset(obj):
-                dataset_paths.append(f"/{name}")
-        _visit_h5_items(h5, visitor, missing)
-    return dataset_paths
+def load_h5_file(path: str | Path, dtype=np.float32) -> ImageStack | xr.DataArray:
+    """What an HDF5 file is loaded for: a spectrum, where a NeXus file has
+    nothing but spectra as its data; else the images (choose_h5_dataset)."""
+    path = Path(path).absolute()
+    if not softimax_ptycho.is_softimax_ptycho_file(path):
+        with h5py.File(path, "r") as h5:
+            contents = Contents(h5)
+            spectra = contents.first and all(signal.is_curve for signal in contents.first)
+            if spectra and not _preferred_images(h5):
+                return _h5_curve(contents, path, contents.first[0])
+    return load_stack_from_h5(path, dtype=dtype)
 
 
-def _normalize_h5_path(path: str) -> str:
-    path = str(path).strip()
-    if not path:
-        return "/"
-    return path if path.startswith("/") else f"/{path}"
+def choose_h5_dataset(path: str | Path) -> str:
+    """The images of an HDF5 file to load when none are asked for."""
+    with h5py.File(Path(path), "r") as h5:
+        return _chosen_images(Contents(h5))
 
 
 # Small user-editable hook for the primary image dataset path.
@@ -929,85 +774,95 @@ def _normalize_h5_path(path: str) -> str:
 # this file (_PREFERRED_H5_DATASET_PATHS). For now, athina will first try:
 #   /root/entry/instrument/tvips/data
 # and only if that is absent will it revert to automatic dataset discovery.
-def choose_h5_dataset(path: str | Path, missing: list[str] | None = None) -> str:
-    """Choose the preferred or largest compatible HDF5 image dataset;
-    ``missing``: see :func:`_visit_h5_items`."""
-    missing = [] if missing is None else missing
-    path = Path(path)
-    with h5py.File(path, "r") as h5:
-        for preferred in _PREFERRED_H5_DATASET_PATHS:
-            normalized = _normalize_h5_path(preferred)
-            if normalized in h5 and _is_numeric_image_dataset(h5[normalized]):
-                return normalized
-
-        candidates = []
-
-        def visitor(name, obj):
-            if _is_numeric_image_dataset(obj):
-                candidates.append(f"/{name}")
-
-        _visit_h5_items(h5, visitor, missing)
-
-        if is_ptypy_h5(h5):
-            # A PtyPy reconstruction's sample image is the object, even when
-            # the (multi-mode) probe array is larger.
-            objects = [name for name in candidates if name.startswith("/content/obj/")]
-            if objects:
-                return objects[0]
-
-        if not candidates:
-            links = files_linked_to(missing)
-            raise ValueError(
-                "No numeric 2D, 3D or 4D image datasets were found in this "
-                f"HDF5 file{f' ({links})' if links else ''}. Expected TVIPS "
-                "data at /root/entry/instrument/tvips/data."
-            )
-        if len(candidates) == 1:
-            return candidates[0]
-
-        def sort_key(name: str) -> tuple[int, int]:
-            # A stack first (as before 4D support), then 4D data, then a
-            # single image; the largest of a kind. The Import window opens
-            # any other dataset.
-            ds = h5[name]
-            rank = {3: 2, 4: 1}.get(int(ds.ndim), 0)
-            return (rank, int(np.prod(ds.shape)))
-
-        return max(candidates, key=sort_key)
+def _preferred_images(h5: h5py.File) -> str | None:
+    paths = (path for path in _PREFERRED_H5_DATASET_PATHS if is_image_dataset(h5_get(h5, path)))
+    return next(map(absolute_h5_path, paths), None)
 
 
-def _read_h5_metadata_template(
-    path: Path,
+def _chosen_images(contents: Contents) -> str:
+    """The preferred images, else those a NeXus file calls its data, else the
+    largest."""
+    h5 = contents.h5
+    if preferred := _preferred_images(h5):
+        return preferred
+    for signal in contents.first:
+        if not signal.is_curve:
+            return signal.path
+    candidates = [signal.path for signal in contents.others if not signal.is_curve] + contents.images
+    if is_ptypy_h5(h5):
+        # A PtyPy reconstruction's sample image is the object, even when
+        # the (multi-mode) probe array is larger.
+        objects = [name for name in candidates if name.startswith("/content/obj/")]
+        if objects:
+            return objects[0]
+    if not candidates and contents.first:
+        raise ValueError("it holds spectra and no images.")
+    if not candidates:
+        links = files_linked_to(contents.missing)
+        raise ValueError(
+            "No numeric 2D, 3D or 4D image datasets were found in this "
+            f"HDF5 file{f' ({links})' if links else ''}. Expected TVIPS "
+            "data at /root/entry/instrument/tvips/data."
+        )
+
+    def sort_key(name: str) -> tuple[int, int]:
+        # A stack first (as before 4D support), then 4D data, then a
+        # single image; the largest of a kind. The Import window opens
+        # any other dataset.
+        ds = h5_get(h5, name)
+        rank = {3: 2, 4: 1}.get(int(ds.ndim), 0)
+        return (rank, int(np.prod(ds.shape)))
+
+    return max(candidates, key=sort_key)
+
+
+def _h5_metadata(
+    contents: Contents,
     dataset_path: str,
-    shape: tuple[int, ...],
+    axis_info: dict[str, dict[str, Any]],
     import_profile: dict[str, Any] | None = None,
+    layers: int = 1,
 ) -> dict[str, Any]:
-    """The metadata of a dataset loaded with ``shape``."""
-    with h5py.File(path, "r") as h5:
-        ds = h5[dataset_path]
-        parent = ds.parent if isinstance(ds.parent, h5py.Group) else h5
-        axis_info = _h5_axis_info(h5, dataset_path, shape, import_profile)
-        mapped_metadata = _h5_metadata_from_import_profile(h5, import_profile)
-        return {
-            "h5_dataset_path": dataset_path,
-            "h5_file_attrs": _read_h5_attrs(h5),
-            "h5_group_attrs": _read_h5_attrs(parent),
-            "h5_dataset_attrs": _read_h5_attrs(ds),
-            "h5_scalar_and_string_items": _collect_h5_scalar_and_string_datasets(h5),
-            "h5_import_profile": dict(import_profile or {}),
-            "h5_mapped_metadata": mapped_metadata,
-            "h5_axis_info": {
-                axis: {
-                    "label": str(meta.get("label", axis)),
-                    "units": str(meta.get("units", "")),
-                    "n_values": int(np.asarray(meta.get("values", [])).size),
-                    **({"problem": meta["problem"]} if "problem" in meta else {}),
-                }
-                for axis, meta in axis_info.items()
-            },
-            # Placeholder for user mapping of HDF5 metadata into domain-specific attrs.
-            "user_metadata": dict(mapped_metadata),
-        }
+    """The metadata of a dataset; in a NeXus file with those of its own entry,
+    and of a signal with what the entry says under athina's names; ``layers``: how
+    many images it was planned with, for energies given one by one."""
+    h5, signal = contents.h5, contents.signals.get(dataset_path)
+    ds = h5_get(h5, dataset_path)
+    parent = ds.parent if isinstance(ds.parent, h5py.Group) else h5
+    mapped_metadata = _h5_metadata_from_import_profile(h5, import_profile)
+    # Of a file without NXdata: the values of the whole file.
+    entry = contents.entry_of(dataset_path) if contents.signals else ""
+    nexus = {}
+    if signal is not None:
+        parent = h5_get(h5, signal.group)
+        # What the import profile names comes first, and is read first.
+        recorded = contents.recorded(signal, layers)
+        mapped_metadata |= {name: value for name, value in recorded.items() if name not in mapped_metadata}
+        if definition := contents.definition(signal.group):
+            nexus["nexus_definition"] = definition
+        if start := contents.start_time(signal):
+            nexus["timestamp"] = {"value": start, "units": "", "format": "ISO 8601"}
+    return {
+        "h5_dataset_path": dataset_path,
+        **nexus,
+        "h5_file_attrs": h5_attributes(h5),
+        "h5_group_attrs": h5_attributes(parent),
+        "h5_dataset_attrs": h5_attributes(ds),
+        "h5_scalar_and_string_items": dict(contents.scalars(entry)),
+        "h5_import_profile": dict(import_profile or {}),
+        "h5_mapped_metadata": mapped_metadata,
+        "h5_axis_info": {
+            axis: {
+                "label": str(meta.get("label", axis)),
+                "units": str(meta.get("units", "")),
+                "n_values": int(np.asarray(meta.get("values", [])).size),
+                **{key: meta[key] for key in ("problem", "unsure", "file_dimension", "first_dimension") if key in meta},
+            }
+            for axis, meta in axis_info.items()
+        },
+        # Placeholder for user mapping of HDF5 metadata into domain-specific attrs.
+        "user_metadata": dict(mapped_metadata),
+    }
 
 
 def load_stack_from_h5(
@@ -1032,60 +887,160 @@ def load_stack_from_h5(
         # A raw SoftiMAX ptychography scan opens as its transmission map;
         # a dataset asked for by path still opens as itself.
         return load_ptycho_transmission_map(path, dtype=dtype)
-    missing: list[str] = []
-    chosen_dataset = (
-        _h5_import_profile_data_path(import_profile)
-        or (_normalize_h5_path(dataset_path) if dataset_path else choose_h5_dataset(path, missing))
-    )
+    chosen = _h5_import_profile_data_path(import_profile) or (absolute_h5_path(dataset_path) if dataset_path else None)
     with h5py.File(path, "r") as h5:
-        link = h5.get(chosen_dataset, getlink=True)
-        if isinstance(link, h5py.ExternalLink) and h5.get(chosen_dataset) is None:
-            raise ValueError(f"{chosen_dataset}: {_not_there([link.filename])}.")
-        if chosen_dataset not in h5:
-            raise ValueError(
-                f"Requested HDF5 dataset not found: {chosen_dataset}. "
-                "Expected TVIPS data at /root/entry/instrument/tvips/data."
-            )
-        ds = h5[chosen_dataset]
-        if not isinstance(ds, h5py.Dataset):
-            raise ValueError(
-                f"{chosen_dataset} is a group, not a dataset: give the path of the images in it."
-            )
-        if ds.shape is None or ds.ndim not in {2, 3, 4} or ds.dtype.kind not in "biufc":
-            raise ValueError(
-                f"{chosen_dataset} holds no images (shape {ds.shape}, {ds.dtype}): "
-                "a 2D, 3D or 4D dataset of numbers is expected."
-            )
-        count, note = _h5_images_there(ds)
-        planned = int(ds.shape[0])
-        data, component = _read_h5_image_data(ds, dtype, complex_component, count)
-        arr = _normalize_image_array(data)
-        axis_info = _h5_axis_info(h5, chosen_dataset, arr.shape, import_profile)
-        coords = _build_coords_from_axis_info(arr.shape, axis_info)
-    metadata = _read_h5_metadata_template(path, chosen_dataset, arr.shape, import_profile)
-    if count < planned and arr.ndim == 3:
+        contents = Contents(h5)
+        stack = _h5_stack(contents, path, chosen or _chosen_images(contents), dtype, import_profile, complex_component)
+    if chosen is None:  # a larger one could be in a file that is not there
+        _add_import_note(stack, path, files_linked_to(contents.missing))
+    return stack
+
+
+def _add_import_note(data: ImageStack | xr.DataArray, path: Path, note: str) -> None:
+    if note:
+        attrs = getattr(data, "data_array", data).attrs
+        attrs[IMPORT_NOTE_KEY] = "; ".join(filter(None, [attrs.get(IMPORT_NOTE_KEY), f"{path.name}: {note}"]))
+
+
+def _h5_stack(
+    contents: Contents,
+    path: Path,
+    dataset_path: str,
+    dtype=np.float32,
+    import_profile: dict[str, Any] | None = None,
+    complex_component: str | None = None,
+) -> ImageStack:
+    """One dataset of an open HDF5 file as an image stack."""
+    missing: list[str] = []
+    ds = h5_get(contents.h5, dataset_path, missing)
+    if ds is None and missing:
+        raise ValueError(f"{dataset_path}: {files_not_there(missing)}.")
+    if ds is None:
+        raise ValueError(
+            f"Requested HDF5 dataset not found: {dataset_path}. "
+            "Expected TVIPS data at /root/entry/instrument/tvips/data."
+        )
+    if not isinstance(ds, h5py.Dataset):
+        raise ValueError(
+            f"{dataset_path} is a group, not a dataset: give the path of the images in it."
+        )
+    # An import profile with axes says itself what the dimensions are.
+    signal = None if (import_profile or {}).get("axes") else contents.signals.get(dataset_path)
+    images = signal is not None and not signal.is_curve or ds.shape is not None and ds.ndim in {2, 3, 4}
+    if not images or ds.dtype.kind not in "biufc":
+        raise ValueError(
+            f"{dataset_path} holds no images (shape {ds.shape}, {ds.dtype}): "
+            "a 2D, 3D or 4D dataset of numbers is expected."
+        )
+    count, note = _h5_images_there(ds)
+    planned = int(ds.shape[0])
+    data, component = _read_h5_image_data(ds, dtype, complex_component, count)
+    turned = False
+    if signal is None or signal.is_curve:
+        data = _normalize_image_array(data)
+        axis_info = _h5_axis_info(contents.h5, dataset_path, data.shape, import_profile)
+    else:
+        data, axis_info, turned = _nexus_images(contents, signal, data)
+    first = signal is None or signal.is_curve or signal.dimensions[0] == 0  # the layers are the first dimension
+    by_layer = count < planned and data.ndim == 3 and not turned and first
+    coords = _build_coords_from_axis_info(data.shape, axis_info)
+    layers = planned if by_layer else data.shape[-3]
+    metadata = _h5_metadata(contents, dataset_path, axis_info, import_profile, layers)
+    if by_layer:
         # The photon energies (say) of the images that are there: of a list
         # for all that were planned, each layer was given the first.
         from pyathina.image_operations import rearrange_layers  # (it loads cv2)
 
         metadata = rearrange_layers(metadata, list(range(count)), n_images=planned)
-    # (A larger one could be in a file that is not there.)
-    note = "; ".join(filter(None, [note, files_linked_to(missing)]))
     if note:
         metadata[IMPORT_NOTE_KEY] = f"{path.name}: {note}"
     if count < planned:
         metadata["hdf5_images_left_out"] = planned - count
-    stack_name = f"{path.name}:{chosen_dataset}"
+    name = f"{path.name}:{dataset_path}" if signal is None else contents.names[dataset_path]
     if component is not None:
         metadata["complex_component"] = component
-        stack_name = f"{stack_name} [{component}]"
+        name = f"{name} [{component}]"
     data_array = _build_xarray_from_numpy(
         data,
         name=component or "intensity",
         metadata=metadata,
         coords=coords,
     )
-    return ImageStack.from_xarray(data_array, name=stack_name, source_path=str(path))
+    return ImageStack.from_xarray(data_array, name=name, source_path=str(path))
+
+
+def _nexus_images(
+    contents: Contents, signal: Signal, data: np.ndarray
+) -> tuple[np.ndarray, dict[str, dict[str, Any]], bool]:
+    """The images of a NeXus signal and its axes, from the values read, which
+    can be fewer along the first dimension; and whether they were turned: of
+    a stack with its energies along another dimension (angle, angle, energy)
+    the layers become the energies; one image over energies stays one."""
+    data = scaled(h5_get(contents.h5, signal.group), signal.field, data)
+    if signal.colors:
+        data = rgb_to_grayscale(data).astype(data.dtype)
+    sizes = [data.shape[index] for index in signal.dimensions]
+    if not data.size:  # nothing was written, of a first dimension of length 1 that is left out too
+        sizes[0] = 0
+    data = data.reshape(sizes)
+    axes = contents.axes(signal)
+    for axis, size in zip(axes, data.shape):
+        if "values" in axis:
+            axis["values"] = axis["values"][:size]
+    energies = [
+        index for index, axis in enumerate(axes) if "values" in axis and is_energy(axis["label"], axis["units"])
+    ]
+    turned = data.ndim == 3 and len(energies) == 1 and energies != [0]
+    if turned:
+        single = [index for index, size in enumerate(data.shape) if size == 1]
+        layers = (single or energies)[0]
+        data = np.ascontiguousarray(np.moveaxis(data, layers, 0))
+        axes.insert(0, axes.pop(layers))
+    data = _normalize_image_array(data)
+    axis_info = _default_pixel_index_axis_info(data.shape)
+    for name, axis in zip(("t", "z", "y", "x")[-len(axes):], axes):
+        known = np.isfinite(axis.get("values", ()))
+        if name in "xy" and not known.all():  # an image over them could not be drawn
+            axis = {"problem": f"{axis['label']} gives {np.count_nonzero(known)} of {known.size} values"}
+        axis_info[name].update(axis)
+    if turned and layers:  # Load tells the dimension of the layers, and which it was before: the first
+        axis_info["z"].update(file_dimension=signal.dimensions[layers] + 1, first_dimension=signal.dimensions[0] + 1)
+    return data, axis_info, turned
+
+
+def _h5_curve(contents: Contents, path: Path, signal: Signal) -> xr.DataArray:
+    """A spectrum of an open NeXus file as a 1D dataset (dimension ``x``)."""
+    ds, group = contents.dataset(signal), h5_get(contents.h5, signal.group)
+    values = scaled(group, signal.field, h5_list(ds, _loaded_dtype(ds.dtype, np.float64)))
+    [axis] = contents.axes(signal)
+    x = axis.get("values", np.arange(values.size, dtype=np.float64))
+    unwritten = unwritten_images(ds, 0)  # HDF5 gives zeros for them
+    there = np.ones(x.size, dtype=bool) if unwritten is None else ~unwritten.ravel()
+    if not there.any():
+        raise ValueError("its values were never written")
+    units = athina_unit(h5_units(ds))
+    attrs = {
+        **_h5_metadata(contents, signal.path, {"x": axis}),
+        "source_filepath": str(path),
+        "long_name": label_of(ds, signal.field, units),
+        "units": units,
+    }
+    known = there & np.isfinite(x)
+    notes = []
+    if not there.all():
+        notes.append(f"{np.count_nonzero(there)} of {x.size} points are in the file (the others were never written)")
+    if not known[there].all():  # a scan that was stopped
+        notes.append(f"{np.count_nonzero(known)} of {np.count_nonzero(there)} points have a place on the axis")
+    if notes:
+        attrs[IMPORT_NOTE_KEY] = f"{path.name}: {'; '.join(notes)}"
+    about = {"long_name": axis.get("label", "point"), "units": axis.get("units", "index")}
+    return xr.DataArray(
+        values[known],
+        dims=("x",),
+        coords={"x": xr.DataArray(x[known], dims=("x",), attrs=about)},
+        attrs=attrs,
+        name=contents.names[signal.path],
+    )
 
 
 def _h5_axis_info(
@@ -1108,25 +1063,29 @@ def _h5_axis_info(
     return axis_info
 
 
-def h5_dataset_is_complex(path: str | Path, dataset_path: str) -> bool:
-    """Return whether one HDF5 dataset holds complex values."""
-    with h5py.File(Path(path), "r") as h5:
-        return _is_complex_dataset(h5.get(_normalize_h5_path(dataset_path)))
+def load_h5_dataset(
+    path: str | Path, dataset_path: str, dtype=np.float32, *, contents: Contents | None = None
+) -> ImageStack | xr.DataArray:
+    """One dataset of an HDF5 file: images as a stack, a spectrum of a NeXus
+    file as a 1D dataset. Complex values stay complex. ``contents``: those of
+    the file, where it is open for several of its datasets."""
+    path = Path(path).absolute()
+    if contents is None:
+        with h5py.File(path, "r") as h5:
+            return load_h5_dataset(path, dataset_path, dtype, contents=Contents(h5))
+    dataset_path = absolute_h5_path(dataset_path)
+    signal = contents.signals.get(dataset_path)
+    if signal is not None and signal.is_curve:
+        return _h5_curve(contents, path, signal)
+    return _h5_stack(contents, path, dataset_path, dtype)
 
 
-def load_h5_dataset_stacks(
-    path: str | Path,
-    dataset_path: str,
-    dtype=np.float32,
-) -> list[ImageStack]:
-    """Load one HDF5 image dataset (complex data stay complex)."""
-    return [load_stack_from_h5(path, dataset_path=dataset_path, dtype=dtype)]
-
-
-def load_all_stacks_from_h5(
-    path: str | Path, dtype=np.float32, *, unread: list[str] | None = None
-) -> list[ImageStack]:
-    """Load every compatible numeric image dataset from an HDF5 file.
+def load_all_from_h5(
+    path: str | Path, dtype=np.float32, *, unread: list[str] | None = None, everything: bool = True
+) -> list[ImageStack | xr.DataArray]:
+    """The numeric image datasets of an HDF5 file, and the images and spectra
+    a NeXus file calls its data, those first; without ``everything`` of a
+    NeXus file only these.
 
     Complex datasets, such as PtyPy object and probe arrays, stay complex.
     One that cannot be read, in a damaged file, is an error; with a list
@@ -1137,32 +1096,34 @@ def load_all_stacks_from_h5(
         # Its image datasets are placeholders (eiger_integrals is left NaN)
         # and position tables; the frames give the transmission map.
         return [load_ptycho_transmission_map(path, dtype=dtype)]
-    missing: list[str] = []
-    dataset_paths = list_h5_image_datasets(path, missing)
-    links = files_linked_to(missing)
-    if not dataset_paths:
-        raise ValueError(
-            "No numeric 2D, 3D or 4D image datasets were found in this HDF5 file"
-            + (f": {links}." if links else ".")
-        )
-    stacks: list[ImageStack] = []
-    failed: list[str] = []
-    for index, dataset_path in enumerate(dataset_paths, start=1):
-        try:
-            stacks.extend(load_h5_dataset_stacks(path, dataset_path, dtype=dtype))
-        except Exception as exc:
-            nothing_left = index == len(dataset_paths) and not stacks
-            if unread is None or isinstance(exc, MemoryError) or nothing_left:
-                raise
-            failed.append(f"{path.name}:{dataset_path} ({exc})")
+    loaded: list[ImageStack | xr.DataArray] = []
+    with h5py.File(path, "r") as h5:
+        contents = Contents(h5)
+        links = files_linked_to(contents.missing)
+        failed = [f"{path.name}:{place} ({why})" for place, why in contents.left_out]
+        others = [signal.path for signal in contents.others] + contents.images
+        chosen = [signal.path for signal in contents.first]
+        if everything or not chosen or _preferred_images(h5):
+            chosen, others = chosen + others, []
+        if not chosen:
+            raise ValueError(
+                "No numeric 2D, 3D or 4D image datasets were found in this HDF5 file"
+                + (f": {'; '.join(filter(None, [links, *failed]))}." if links or failed else ".")
+            )
+        for index, dataset_path in enumerate(chosen, start=1):
+            try:
+                loaded.append(load_h5_dataset(path, dataset_path, dtype, contents=contents))
+            except Exception as exc:
+                nothing_left = index == len(chosen) and not loaded
+                if unread is None or isinstance(exc, MemoryError) or nothing_left:
+                    raise
+                failed.append(f"{path.name}:{dataset_path} ({exc})")
     if unread is not None:
         unread.extend(failed)
-    if links:
-        attrs = stacks[0].data_array.attrs
-        attrs[IMPORT_NOTE_KEY] = "; ".join(
-            filter(None, [attrs.get(IMPORT_NOTE_KEY), f"{path.name}: {links}"])
-        )
-    return stacks
+    _add_import_note(loaded[0], path, links)
+    if others:
+        getattr(loaded[0], "data_array", loaded[0]).attrs[OTHER_ARRAYS_KEY] = len(others)
+    return loaded
 
 
 def _loaded_dtype(stored: np.dtype, dtype) -> np.dtype:
@@ -2426,7 +2387,12 @@ def _file_holds_4d(path: Path, import_profile: dict[str, Any] | None = None) -> 
             dataset_path = _h5_import_profile_data_path(import_profile) or choose_h5_dataset(path)
             with h5py.File(path, "r") as h5:
                 dataset = h5[dataset_path]
-                return dataset.ndim == 4 and int(dataset.shape[0]) > 1
+                if dataset.ndim != 4 or int(dataset.shape[0]) <= 1:
+                    return False
+                # A NeXus file can say that one of the four is the colors.
+                has_axes = (import_profile or {}).get("axes")
+                signal = None if has_axes else Contents(h5).signals.get(absolute_h5_path(dataset_path))
+                return signal is None or len(signal.dimensions) == 4
     except Exception:
         return False
     return False
@@ -2578,9 +2544,6 @@ def load_dat_folder(
     stack.source_path = str(folder)
     return stack
 
-
-# Backward-compatible alias kept in case other modules import the old helper name.
-list_h5_3d_datasets = list_h5_image_datasets
 
 def load_stack_auto(
     path: str | Path,

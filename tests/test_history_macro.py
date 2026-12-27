@@ -25,6 +25,7 @@ from pyathina.io import load_stack_auto, load_stacks_from_files
 from pyathina.macros import MacroFile, names_for, run
 from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
+from tests import nexus_files
 from tests.main_window_case import MainWindowTestCase
 from tests.test_console_steps import SHIFTS, frames
 
@@ -186,6 +187,44 @@ class ConsoleTests(_Written, unittest.TestCase):
         self.line(f"a = Load({self.file('plus')})")
         self.line("s = Spectrum(Drift(a), 5, 6, 20, 30, statistic='sum')")
         self.assert_does_the_same(self.item("s"), "stack = Spectrum(Drift(stack), 5, 6, 20, 30, statistic='sum')")
+
+    def test_a_curve_that_ends_as_a_plain_array(self) -> None:
+        self.line(f"s = Spectrum(Load({self.file('plus')}), 10, 20, 60, 50)")
+        self.line("r = np.asarray(s) - 1")
+        self.assert_does_the_same(self.item("r"))
+
+    def test_the_datasets_of_one_file_are_not_taken_for_each_other(self) -> None:
+        paths, rng = [str(self.folder / f"parts_{number}.nxs") for number in range(2)], np.random.default_rng(3)
+        for path in paths:
+            with nexus_files.writing(Path(path)) as h5:
+                entry = nexus_files.entry(h5)
+                for name in ("a", "b"):
+                    curve = nexus_files.group(entry, name, "NXdata", signal="counts", axes=["energy"])
+                    nexus_files.field(curve, "counts", rng.random(5))
+                    nexus_files.field(curve, "energy", np.arange(700.0, 705.0), "eV")
+                for name in ("i", "j"):
+                    images = nexus_files.group(entry, name, "NXdata", signal="data")
+                    nexus_files.field(images, "data", rng.random((4, 6, 7)))
+        for name, part in (("a", "a/counts"), ("b", "b/counts"), ("i", "i/data"), ("j", "j/data")):
+            self.line(f"{name} = Load({paths[0]!r}, {part!r})")
+        for name in "ij":
+            self.line(f"both_{name} = Load({paths!r}, '{name}/data')")
+        self.line("c = b * 2 + 1")
+        self.line("k = Average(j)")
+        self.line("d = Average(j) - Average(i)")
+        self.line("e = Average(both_j) - Average(both_i)")
+        for name, given in (("c", ["b"]), ("k", ["j"]), ("d", ["j", "i"]), ("e", ["both_j", "both_i"])):
+            made = self.assert_does_the_same(self.item(name), from_files=False)
+            self.assertEqual([(one.kind, one.called) for one in made.given], [("dataset", one) for one in given])
+        # The other one of the file does not stand for one that is gone: it is read again.
+        for name in ("b", "j", "both_j"):
+            self.experiment.remove(self.item(name).item_id)
+        for name, part, kinds in (
+            ("c", "/entry/b/counts", ["file"]), ("k", "/entry/j/data", ["file"]), ("e", "/entry/j/data", ["files", "dataset"]),
+        ):
+            made = self.assert_does_the_same(self.item(name), from_files=False)
+            self.assertEqual([one.kind for one in made.given], kinds)
+            self.assertIn(repr(part), made.text)
 
     def test_several_files_and_patterns(self) -> None:
         for number in range(4):

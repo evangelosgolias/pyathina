@@ -20,12 +20,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+import xarray as xr
 
 from pyathina import peak_fit as pf
-from pyathina.analysis import PROFILE_OPERATION_METADATA_KEY, recorded_angle_period, stored_analysis_metadata
+from pyathina.analysis import (
+    PROFILE_OPERATION_METADATA_KEY,
+    history_in,
+    recorded_angle_period,
+    stored_analysis_metadata,
+)
 from pyathina.console_lines import calculates_nothing, operation_key
 from pyathina.experiment import ROOT_FOLDER_ID, Experiment, ExperimentItem
-from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.image_operations import (
+    IMAGE_OPERATIONS_METADATA_KEY,
+    LIST_OF_OPERATIONS_METADATA_KEY,
+    append_operation_name,
+)
 
 # The geometry types of an area (a Z profile's region; not a line).
 AREA_TYPES = frozenset(
@@ -109,6 +119,50 @@ def _console_steps(item: ExperimentItem) -> list[dict]:
     records = item.profile.attrs.get(IMAGE_OPERATIONS_METADATA_KEY)
     records = records if isinstance(records, (list, tuple)) else [records]
     return [record for record in records if isinstance(record, dict) and operation_key(record) == "console"]
+
+
+def with_step_named(profile: xr.DataArray, source: ExperimentItem, operation: dict) -> None:
+    """The names of the steps of ``source`` and of the 1D ``operation`` in the
+    metadata of its result ``profile``, which keeps only the last operation:
+    they tell when that one was done (:func:`curve_steps`)."""
+    key = LIST_OF_OPERATIONS_METADATA_KEY
+    names = {key: source.profile.attrs[key]} if key in source.profile.attrs else {}
+    if name := operation.get("operation"):
+        names = append_operation_name(names, str(name))
+    profile.attrs = {**profile.attrs, **names}
+
+
+def curve_steps(item: ExperimentItem) -> list[dict]:
+    """What was done to a curve, oldest first: the steps recorded with their
+    settings, the 1D operation that made it, and by its name alone each of the
+    others (a new scaling, a calibration, typed values)."""
+    records, operation = history_in(item.profile.attrs), profile_operation(item)
+    names = item.profile.attrs.get(LIST_OF_OPERATIONS_METADATA_KEY, [])
+    names = [names] if isinstance(names, str) else list(names) if isinstance(names, (list, tuple)) else []
+
+    def is_of(record: dict | None, name: str) -> bool:
+        return record is not None and name in (record.get("operation"), record.get("function"))
+
+    steps = []
+    # From the last one back: a result can have the names alone of what was done before it.
+    for name in reversed(names):
+        while records and not any(is_of(records[-1], one) for one in names):
+            steps.insert(0, records.pop())
+        if is_of(operation, name):
+            steps.insert(0, operation)
+            operation = None
+        else:
+            steps.insert(0, records.pop() if records and is_of(records[-1], name) else {"operation": name})
+    steps = [*records, *steps]
+    if operation is not None:  # not named, as before 1.71.1
+        if stored_analysis_metadata(item) is not None:
+            place = 0  # what it made of a measured profile had none of the steps before it
+        else:  # after as many lines of the console as were there
+            lines = [index for index, step in enumerate(steps) if operation_key(step) == "console"]
+            before = operation.get("console_steps_before")  # (a number, as quantity_known asks)
+            place = [*lines, len(steps)][min(max(before, 0) if isinstance(before, int) else 0, len(lines))]
+        steps.insert(place, operation)
+    return steps
 
 
 def quantity_known(item: ExperimentItem) -> bool:

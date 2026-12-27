@@ -54,6 +54,7 @@ CHUNKS_METADATA_KEY = "pyathina_chunks"
 STACKED_DATA_METADATA_KEY = "StackedData"
 LOADED_DATA_METADATA_KEY = "LoadedData"
 IMAGE_OPERATIONS_METADATA_KEY = "pyathina_image_operations"
+SCRIPT_OPERATION_METADATA_KEY = "pyathina_script_operation"  # its last step once more, when a script made it
 LIST_OF_OPERATIONS_METADATA_KEY = "ListOfOperations"
 LAYER_METADATA_KEYS = (
     STACKED_DATA_METADATA_KEY,

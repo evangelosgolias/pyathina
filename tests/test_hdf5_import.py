@@ -12,8 +12,8 @@ from pyathina.igor_io import load_browsable_experiment
 from pyathina.io import (
     choose_h5_dataset,
     import_remarks,
-    list_h5_image_datasets,
-    load_all_stacks_from_h5,
+    list_h5_datasets,
+    load_all_from_h5,
     load_stack_from_h5,
     load_stacks_from_files,
 )
@@ -184,18 +184,18 @@ class HDF5ImportProfileTests(unittest.TestCase):
             with h5py.File(folder / "links.h5", "w") as h5:
                 for number in range(3):
                     h5[f"image_{number}"] = h5py.ExternalLink(f"raw_{number}.h5", "/image")
-            self.assertEqual(import_remarks(load_all_stacks_from_h5(folder / "master.h5")), "")
-            self.assertEqual(import_remarks(load_all_stacks_from_h5(folder / "links.h5")), "")
+            self.assertEqual(import_remarks(load_all_from_h5(folder / "master.h5")), "")
+            self.assertEqual(import_remarks(load_all_from_h5(folder / "links.h5")), "")
 
             (folder / "raw_1.h5").unlink()
-            (stack,) = load_all_stacks_from_h5(folder / "master.h5")
+            (stack,) = load_all_from_h5(folder / "master.h5")
             np.testing.assert_array_equal(stack.data[:, 0, 0], [10, 0, 12])
             self.assertEqual(
                 import_remarks([stack]),
                 "; master.h5: 1 of 3 images are zeros, whole or in part: raw_1.h5 is "
                 "not there or cannot be read",
             )
-            stacks = load_all_stacks_from_h5(folder / "links.h5")
+            stacks = load_all_from_h5(folder / "links.h5")
             self.assertEqual([stack.data[0, 0, 0] for stack in stacks], [10, 12])
             self.assertEqual(
                 import_remarks(stacks),
@@ -297,7 +297,7 @@ class HDF5LinkTests(unittest.TestCase):
             h5["images"] = self.frames
             h5["energy"].make_scale("energy")
             h5["images"].dims[0].attach_scale(h5["energy"])
-        [stack] = load_all_stacks_from_h5(self.path)
+        [stack] = load_all_from_h5(self.path)
         np.testing.assert_array_equal(stack.data, self.frames)
         attrs = deepcopy(stack.data_array.attrs)["h5_dataset_attrs"]
         self.assertEqual(attrs["DIMENSION_LIST"][0], ["<HDF5 object reference>"])
@@ -317,11 +317,11 @@ class HDF5LinkTests(unittest.TestCase):
             h5["default"] = h5py.SoftLink("/entry/data")
         # Each once, its own first; the links that lead nowhere are skipped.
         self.assertEqual(
-            list_h5_image_datasets(self.path),
+            list_h5_datasets(self.path),
             ["/entry/mask", "/default", "/entry/more/dark"],
         )
         self.assertEqual(choose_h5_dataset(self.path), "/default")  # the stack
-        stacks = load_all_stacks_from_h5(self.path)
+        stacks = load_all_from_h5(self.path)
         np.testing.assert_array_equal(stacks[1].data, self.frames)
         np.testing.assert_array_equal(stacks[2].data[0], self.frames[0])
         browsed = self.browsed()  # a tree, which shows every place
@@ -371,7 +371,7 @@ class HDF5LinkTests(unittest.TestCase):
             h5["entry/data/hard"] = h5["entry/detector/frames"]
             h5["a_shortcut"] = h5py.SoftLink("/entry/detector/frames")
             h5["entry/up"] = h5py.SoftLink("/")
-        self.assertEqual(list_h5_image_datasets(self.path), ["/entry/data/hard"])
+        self.assertEqual(list_h5_datasets(self.path), ["/entry/data/hard"])
         self.assertEqual(
             list(self.browsed()),
             ["root/a_shortcut", "root/entry/data/hard", "root/entry/detector/frames"],

@@ -183,7 +183,9 @@ def _shows_an_image(path: str) -> bool:
         return not head_is_profile(head)
     # (Not with h5py, which does one thing at a time in the whole program: with
     # a drive that hangs, saving the experiment would wait for this.)
-    return b"pyathina_format" not in head
+    # An attribute that another program added can move the first name to the end
+    # of the file; the names of the groups are at its beginning then.
+    return b"pyathina_format" not in head and not (b"Notebooks" in head and b"metadata" in head)
 
 
 # ------------------------------------------------------------- the scans

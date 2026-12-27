@@ -17,7 +17,7 @@ from pyathina.io import (
     MATCHABLE_IMAGE_SUFFIXES,
     import_remarks,
     list_folder_stack_files,
-    load_all_stacks_from_h5,
+    load_all_from_h5,
     load_dat_folder,
     load_stack_auto,
     load_stack_from_h5,
@@ -323,7 +323,7 @@ class SoftimaxPtychographyTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             main = self._write_scan(Path(tmp))
             self.assertTrue(is_softimax_ptycho_file(main))
-            stacks = load_all_stacks_from_h5(main)
+            stacks = load_all_from_h5(main)
         self.assertEqual(len(stacks), 1)
         stack = stacks[0]
         self.assertEqual(stack.name, "ptycho_000043 transmission")
@@ -383,7 +383,7 @@ class SoftimaxPtychographyTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             main = self._write_scan(Path(tmp))
             [item] = load_browsable_experiment(main).items()
-            [loaded] = load_all_stacks_from_h5(main)
+            [loaded] = load_all_from_h5(main)
         self.assertEqual(item.name, "ptycho_000043 transmission")
         np.testing.assert_array_equal(item.stack.data, loaded.data)
 
@@ -391,7 +391,7 @@ class SoftimaxPtychographyTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             main = self._write_scan(Path(tmp), with_frames=False)
             with self.assertRaisesRegex(ValueError, "ptycho_000043_eiger.hdf5"):
-                load_all_stacks_from_h5(main)
+                load_all_from_h5(main)
 
     def test_a_detector_file_that_cannot_be_read_is_not_missing(self) -> None:
         # "Which is not beside it", said of a file that is there.
@@ -400,10 +400,10 @@ class SoftimaxPtychographyTests(unittest.TestCase):
             eiger = main.with_name("ptycho_000043_eiger.hdf5")
             eiger.write_bytes(eiger.read_bytes()[:-100])
             with self.assertRaisesRegex(ValueError, "eiger.hdf5, which cannot be read: it is not whole"):
-                load_all_stacks_from_h5(main)
+                load_all_from_h5(main)
             eiger.unlink()
             with self.assertRaisesRegex(ValueError, "eiger.hdf5, which is not beside it"):
-                load_all_stacks_from_h5(main)
+                load_all_from_h5(main)
 
     def test_other_nxstxm_files_are_not_taken_for_ptychography(self) -> None:
         with TemporaryDirectory() as tmp:

@@ -13,7 +13,9 @@ from typing import Any
 import h5py
 import numpy as np
 
-from pyathina.io import _is_numeric_image_dataset, choose_h5_dataset, h5_text, h5_units
+from pyathina.hdf5_reading import h5_get, h5_units
+from pyathina.io import choose_h5_dataset
+from pyathina.nexus_reading import Contents, scaled
 
 # Dataset names that usually hold each axis (lower case, compared to the
 # last path component).
@@ -41,42 +43,6 @@ AXIS_NAME_HINTS = {
 }
 
 
-def _nexus_signal(h5: h5py.File) -> tuple[str | None, list[str]]:
-    """The first NXdata group's signal with images, and the paths of its
-    axes, one per dimension ("" where the group names none)."""
-    found: list[tuple[str, list[str]]] = []
-
-    def visit(name, obj):
-        if not isinstance(obj, h5py.Group):
-            return
-        if h5_text(obj.attrs.get("NX_class", "")) != "NXdata":
-            return
-        signal = obj.attrs.get("signal")
-        # Not a counter's or a spectrum's group, which may come first.
-        if signal is None or not _is_numeric_image_dataset(obj.get(h5_text(signal))):
-            return
-        axes = obj.attrs.get("axes", [])
-        axes_list = (
-            [h5_text(axis) for axis in axes]
-            if isinstance(axes, (list, tuple, np.ndarray))
-            else [h5_text(axes)]
-        )
-        found.append(
-            (
-                f"{obj.name.rstrip('/')}/{h5_text(signal)}",
-                [
-                    f"{obj.name.rstrip('/')}/{axis}"
-                    if axis and axis != "." and axis in obj
-                    else ""  # keeps the others at their dimensions
-                    for axis in axes_list
-                ],
-            )
-        )
-
-    h5.visititems(visit)
-    return found[0] if found else (None, [])
-
-
 def _numeric_1d(h5: h5py.File) -> list[h5py.Dataset]:
     datasets: list[h5py.Dataset] = []
 
@@ -93,6 +59,22 @@ def _numeric_1d(h5: h5py.File) -> list[h5py.Dataset]:
     return datasets
 
 
+def _left_empty(h5: h5py.File, path: str, size: int | None, axis: str) -> str:
+    """Why a profile cannot give the axis that a NeXus file names; "" when it can."""
+    field = h5_get(h5, path)
+    if not isinstance(field, h5py.Dataset):
+        return f"{path} is not in the file"
+    if field.size != size:
+        return f"{path} holds {field.size} values, the data {size} along {axis}"
+    return f"{path} has an offset or a factor in the file, which a profile does not apply" if _is_scaled(h5, path) else ""
+
+
+def _is_scaled(h5: h5py.File, path: str) -> bool:
+    group, _slash, name = path.rpartition("/")
+    values = np.array([1.0, 2.0])
+    return not np.array_equal(scaled(h5_get(h5, group or "/"), name, values), values)
+
+
 def _last_name(dataset: h5py.Dataset) -> str:
     return dataset.name.rsplit("/", 1)[-1].casefold()
 
@@ -101,10 +83,10 @@ def _partly_named(name: str, axis: str, names: set[str], shared: bool) -> bool:
     """Whether ``name`` holds a hint for ``axis`` ("motor_x", "samy"). With
     another axis as long (``shared``), one letter says little ("intensity"
     holds a y): it stands on its own then, or the file has the twin ("samx"
-    beside "samy")."""
+    beside "samy"). (xpos and y_axis begin a word: not "exposure", "energy_axis".)"""
     twin = name.translate(str.maketrans("xy", "yx"))
     return any(
-        hint in name
+        re.search(rf"(?<![a-z]){hint}" if len(hint) > 1 and axis in "yx" else hint, name)
         and (
             len(hint) > 1
             or not shared
@@ -181,15 +163,21 @@ def guess_import_profile(path: str | Path) -> dict[str, Any]:
     Keys: ``name``, ``data_path``, ``data_shape``, ``axes`` (z/y/x, and t of
     4D data, with ``path``, ``label``, ``units``) and ``metadata`` (every
     scalar or short string dataset, with ``path``, ``label`` and ``units``).
+    ``left_empty``: of an axis that a NeXus file names, why no other list is
+    taken for it (a ring current was, for the energies); of ``data``, what a
+    profile does not do with the values.
     """
     source = Path(path)
     with h5py.File(source, "r") as h5:
-        data_path, nexus_axes = _nexus_signal(h5)
-        if data_path is None:
-            try:
-                data_path = choose_h5_dataset(source)
-            except ValueError:
-                data_path = ""
+        try:
+            data_path = choose_h5_dataset(source)
+        except ValueError:
+            data_path = ""
+        contents = Contents(h5)
+        signal = contents.signals.get(data_path)
+        nexus_axes = [
+            f"{signal.group}/{name}" if name else "" for name in contents.axis_fields(signal)
+        ] if signal else []
         shape: tuple[int, ...] = ()
         if data_path and data_path in h5:
             shape = tuple(int(size) for size in h5[data_path].shape)
@@ -202,9 +190,17 @@ def guess_import_profile(path: str | Path) -> dict[str, Any]:
             for axis in (*(("t",) if len(shape) == 4 else ()), "z", "y", "x")
         }
         used: set[str] = {data_path} if data_path else set()
+        left_empty: dict[str, str] = {}
+        if signal and _is_scaled(h5, data_path):
+            left_empty["data"] = "a profile reads the values as they are stored, without the offset and the factor in the file"
         for axis, axis_path in zip(order, nexus_axes):
-            if axis_path and axis_path in h5 and h5[axis_path].size == dims.get(axis):
-                dataset = h5[axis_path]
+            if not axis_path:
+                continue
+            dataset = h5_get(h5, axis_path)
+            if why := _left_empty(h5, axis_path, dims.get(axis), axis):
+                left_empty[axis] = why
+                used.update((axis_path, *([dataset.name] if dataset is not None else [])))
+            else:
                 # Not dataset.name: a linked one may be in another file.
                 axes[axis] = {
                     "path": axis_path,
@@ -214,7 +210,7 @@ def guess_import_profile(path: str | Path) -> dict[str, Any]:
                 used.update((axis_path, dataset.name))
         candidates = _numeric_1d(h5)
         parent = data_path.rsplit("/", 1)[0] if data_path else "/"
-        open_dims = {axis: size for axis, size in dims.items() if not axes[axis]["path"]}
+        open_dims = {axis: size for axis, size in dims.items() if not axes[axis]["path"] and axis not in left_empty}
         for axis, dataset in _guess_axes(open_dims, candidates, parent, used).items():
             axes[axis] = {
                 "path": dataset.name,
@@ -252,4 +248,5 @@ def guess_import_profile(path: str | Path) -> dict[str, Any]:
         "data_shape": list(shape),
         "axes": axes,
         "metadata": metadata,
+        "left_empty": left_empty,
     }

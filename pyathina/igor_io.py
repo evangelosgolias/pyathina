@@ -16,14 +16,10 @@ import xarray as xr
 
 from pyathina import complex_data, ondemand
 from pyathina.experiment import Experiment
-from pyathina.io import (
-    IMPORT_NOTE_KEY,
-    files_linked_to,
-    import_remarks,
-    load_all_stacks_from_h5,
-    load_h5_dataset_stacks,
-)
+from pyathina.hdf5_reading import files_linked_to, h5_get, h5_place
+from pyathina.io import IMPORT_NOTE_KEY, import_remarks, load_h5_dataset, load_ptycho_transmission_map
 from pyathina.models import AXES_3D, AXES_4D, ImageStack
+from pyathina.nexus_reading import Contents
 from pyathina.softimax_ptycho import is_softimax_ptycho_file
 
 
@@ -72,6 +68,10 @@ _WAVE5_PLATFORM_AT = 64 + 228
 # by Igor 9 on a Mac has 1 in five of them.
 _WAVE5_SAID_ENCODINGS_AT = (64 + 23, 64 + 24, 64 + 25, 64 + 229, 64 + 230, 64 + 231)
 _OLD_ENCODING_KEY = "pyathina_old_encoding"
+# The id of what a plain HDF5 file holds: this and its path in the file, so that
+# another reading of the file, which may have grown, finds it. (Not the path
+# alone: with_new_ids would change it where the metadata say it.)
+H5_ID_PREFIX = "h5:"
 
 
 def load_browsable_experiment(path: str | Path) -> Experiment:
@@ -118,25 +118,30 @@ def load_browsable_experiment(path: str | Path) -> Experiment:
 
 
 def load_hdf5_dataset_experiment(path: str | Path) -> Experiment:
-    """Create a browsable experiment from numeric HDF5 image datasets."""
+    """Create a browsable experiment from numeric HDF5 image datasets. Of a
+    NeXus file what it calls its data comes first, spectra too; the folder
+    "Other arrays" has the rest."""
     source = Path(path).expanduser()
     experiment = Experiment()
-    missing: list[str] = []
+    links = ""
     if is_softimax_ptycho_file(source):
         # As Load: its transmission map, not the gigabytes of detector
         # frames that a link leads to.
-        for stack in load_all_stacks_from_h5(source):
-            experiment.add_stack(stack, name=stack.name, kind="HDF5 dataset")
+        _add_h5_data(experiment, load_ptycho_transmission_map(source))
     else:
         with h5py.File(source, "r") as h5:
-            _import_hdf5_dataset_group(
-                h5,
-                experiment,
-                experiment.root_folder_id,
-                source,
-                missing,
-            )
-    links = files_linked_to(missing)
+            contents = Contents(h5)
+            links = files_linked_to(contents.missing)
+            for place, reason in contents.left_out:
+                _note_unread(experiment, place, reason)
+            for signal in contents.first:
+                _import_h5_dataset(contents, signal.path, experiment, experiment.root_folder_id, source)
+            if not contents.first:
+                _import_hdf5_dataset_group(contents, h5, experiment, experiment.root_folder_id, source)
+            elif contents.others or contents.images:
+                folder = experiment.create_folder("Other arrays", parent_id=experiment.root_folder_id)
+                if not _import_hdf5_dataset_group(contents, h5, experiment, folder.folder_id, source):
+                    experiment.remove_folder(folder.folder_id)
     if not experiment.items():
         unread = unread_datasets_text(experiment.metadata.get(UNREAD_DATASETS_KEY, []))
         why = "; ".join(filter(None, [links, unread]))
@@ -144,7 +149,9 @@ def load_hdf5_dataset_experiment(path: str | Path) -> Experiment:
             "No numeric 2D or 3D image datasets were found in this HDF5 file"
             + (f" ({why})." if why else ".")
         )
-    remarks = import_remarks(item.full_stack for item in experiment.items()).removeprefix("; ")
+    remarks = import_remarks(
+        item.profile if item.full_stack is None else item.full_stack for item in experiment.items()
+    ).removeprefix("; ")
     note = "; ".join(filter(None, [links and f"{source.name}: {links}", remarks]))
     if note:  # what the file lacks
         experiment.metadata[IMPORT_NOTE_KEY] = note
@@ -160,36 +167,66 @@ def _free_folder_name(experiment: Experiment, name: str, parent_id: str) -> str:
     return next(free for free in names if free.casefold() not in used)
 
 
+def _note_unread(experiment: Experiment, path: str, reason: str) -> None:
+    experiment.metadata.setdefault(UNREAD_DATASETS_KEY, []).append({"path": path, "reason": reason})
+
+
+def _add_h5_data(
+    experiment: Experiment, data: ImageStack | xr.DataArray, name: str = "", parent_id: str | None = None,
+    item_id: str | None = None,
+) -> None:
+    more = {"kind": "HDF5 dataset", "parent_id": parent_id, "item_id": item_id}
+    if isinstance(data, ImageStack):
+        experiment.add_stack(data, name=name or data.name, **more)
+    else:
+        experiment.add_profile(data, name=name or str(data.name), **more)
+
+
+def _import_h5_dataset(
+    contents: Contents, path: str, experiment: Experiment, parent_id: str, source: Path, name: str = ""
+) -> int:
+    """One dataset into a folder, if it can be read and holds something."""
+    try:
+        data = load_h5_dataset(source, path, contents=contents)
+    except MemoryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the others are whole
+        _note_unread(experiment, path, str(exc))
+        return 0
+    if isinstance(data, ImageStack) and not data.data.size:  # none of its images was ever written
+        return 0
+    _add_h5_data(experiment, data, name, parent_id, f"{H5_ID_PREFIX}{path}")
+    return 1
+
+
 def _import_hdf5_dataset_group(
+    contents: Contents,
     group: h5py.Group,
     experiment: Experiment,
     parent_id: str,
     source: Path,
-    missing: list[str],
     path: str = "",
     above: tuple[h5py.Group, ...] = (),
 ) -> int:
-    """The images in ``group``, with its groups as folders; how many. Files
-    it links to that are not there are added to ``missing``."""
+    """The images in ``group``, with its groups as folders; how many. Not
+    those that a NeXus file calls its data, which have come before."""
     imported = 0
     above = (*above, group)
-    for name, obj in group.items():
-        if obj is None:
-            link = group.get(name, getlink=True)
-            if isinstance(link, h5py.ExternalLink):
-                missing.append(link.filename)
+    for name in group:
+        obj = h5_get(group, name)
         if isinstance(obj, h5py.Group):
             if obj in above:  # a link back up
                 continue
             folder = experiment.create_folder(
-                _free_folder_name(experiment, name, parent_id), parent_id=parent_id
+                _free_folder_name(experiment, name, parent_id), parent_id=parent_id,
+                folder_id=f"{H5_ID_PREFIX}{path}/{name}",
             )
             child_imported = _import_hdf5_dataset_group(
+                contents,
                 obj,
                 experiment,
                 folder.folder_id,
                 source,
-                missing,
                 f"{path}/{name}",
                 above,
             )
@@ -198,29 +235,13 @@ def _import_hdf5_dataset_group(
             else:
                 experiment.remove_folder(folder.folder_id)
             continue
-        if not _is_numeric_wave(obj) or not obj.size:
-            continue
         # Not obj.name: of a linked dataset, that is its name in its own file.
-        try:
-            stacks = load_h5_dataset_stacks(source, f"{path}/{name}")
-        except MemoryError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the others are whole
-            experiment.metadata.setdefault(UNREAD_DATASETS_KEY, []).append(
-                {"path": f"{path}/{name}", "reason": str(exc)}
-            )
+        dataset_path = f"{path}/{name}"
+        if dataset_path not in contents.signals and (not _is_numeric_wave(obj) or not obj.size):
             continue
-        for stack in stacks:
-            if not stack.data.size:  # none of its images was ever written
-                continue
-            component = stack.data_array.attrs.get("complex_component")
-            experiment.add_stack(
-                stack,
-                name=f"{name} {component}" if component else name,
-                kind="HDF5 dataset",
-                parent_id=parent_id,
-            )
-            imported += 1
+        if h5_place(obj) in contents.first_places:
+            continue
+        imported += _import_h5_dataset(contents, dataset_path, experiment, parent_id, source, name)
     return imported
 
 

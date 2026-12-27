@@ -9,7 +9,7 @@ from typing import Any
 from pyathina.experiment import Experiment
 from pyathina.file_checks import whole_path
 from pyathina.io import import_remarks, load_stack_auto
-from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
+from pyathina.project_io import is_experiment_file, load_experiment_hdf5, save_experiment_hdf5
 from pyathina.scripting import PyAthinaSession
 
 
@@ -156,6 +156,8 @@ def _run(args: argparse.Namespace) -> int:
         for index, source in enumerate(args.files):
             # (By the name given: a link is not named after the file it leads to,
             # which may have no ending.)
+            if is_experiment_file(source):
+                raise ValueError(f"{source} is an athina experiment: open it, or drag datasets out of it (File > Browse)")
             stack = load_stack_auto(source)
             name = args.name or stack.name  # (of several files, those after the first get a number)
             imported.append(

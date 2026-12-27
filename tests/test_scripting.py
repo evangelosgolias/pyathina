@@ -325,6 +325,21 @@ class ScriptingTests(unittest.TestCase):
                     self.assertEqual(cli_main([*command, str(path)]), 0)
                 self.assertEqual([item.name for item in load_experiment_hdf5(path).items()], ["Fe", "Fe [bin]"])
 
+    def test_cli_import_takes_no_dataset_out_of_an_experiment(self) -> None:
+        # One of its datasets was taken, without a word of the others.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            PyAthinaSession(Experiment()).save(root / "a.h5")
+            source = Experiment()
+            for name in ("Fe", "Co"):
+                source.add_stack(ImageStack(np.zeros((1, 4, 4))), name=name)
+            PyAthinaSession(source).save(root / "b.h5")
+            said = StringIO()
+            with redirect_stdout(StringIO()), redirect_stderr(said):
+                self.assertEqual(cli_main(["import", str(root / "a.h5"), str(root / "b.h5")]), 1)
+            self.assertIn("b.h5 is an athina experiment", said.getvalue())
+            self.assertEqual(load_experiment_hdf5(root / "a.h5").items(), [])
+
     def test_cli_import_names_several_files(self) -> None:
         # --name counted for nothing when there were two files.
         with tempfile.TemporaryDirectory() as directory:

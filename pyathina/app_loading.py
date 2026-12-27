@@ -49,7 +49,7 @@ from pyathina.io import (
     find_files_matching,
     import_remarks,
     list_folder_stack_files,
-    load_all_stacks_from_h5,
+    load_all_from_h5,
     load_dat_folder,
     load_stack_auto,
     load_stacks_from_files,
@@ -448,8 +448,8 @@ class LoadingMixin:
             try:
                 if cls._is_hdf5_path(path) and profile is None:
                     loaded_items.extend(
-                        ("stack", stack)
-                        for stack in load_all_stacks_from_h5(path, unread=not_imported)
+                        ("hdf5", data)
+                        for data in load_all_from_h5(path, unread=not_imported, everything=False)
                     )
                 elif cls._is_igor_binary_wave_path(path):
                     loaded_items.append(("ibw", load_ibw(path)))
@@ -532,7 +532,7 @@ class LoadingMixin:
                 item = self.experiment.add_profile(
                     data,
                     name=str(data.name or "profile"),
-                    kind="Text spectrum" if kind == "text" else "Igor wave",
+                    kind={"text": "Text spectrum", "hdf5": "HDF5 dataset"}.get(kind, "Igor wave"),
                     parent_id=parent_id,
                 )
                 profile_count += 1
@@ -1093,22 +1093,19 @@ class LoadingMixin:
             unread: list[str] = []
             for file_path in files:
                 try:
-                    stacks = load_all_stacks_from_h5(file_path, unread=unread)
+                    datasets = load_all_from_h5(file_path, unread=unread)
                 except Exception as exc:
                     logger.exception("Full HDF5 import failed")
                     unread.append(reading_error(file_path, exc))
                     continue
-                for stack in stacks:
-                    if self._holds_no_image(stack):
-                        empty.append(stack.name)
+                for data in datasets:
+                    if self._holds_no_image(data):
+                        empty.append(data.name)
                         continue
-                    component = stack.data_array.attrs.get("complex_component")
-                    stack.name = (
-                        f"{file_path.name} {component}"
-                        if component
-                        else file_path.name
-                    )
-                    imported.append(stack)
+                    # (What a NeXus file calls its data has a name.)
+                    if data.name.startswith(f"{file_path.name}:"):
+                        data.name = file_path.name
+                    imported.append(data)
             if unread and not imported and not empty:
                 raise ValueError("\n".join(unread[:10]))
         except Exception as exc:
@@ -1117,8 +1114,13 @@ class LoadingMixin:
             return
         last_item_id = None
         parent_id = self._drop_folder(None)
-        for stack in imported:
-            item = self.experiment.add_stack(stack, parent_id=parent_id)
+        for data in imported:
+            if isinstance(data, ImageStack):
+                item = self.experiment.add_stack(data, parent_id=parent_id)
+            else:
+                item = self.experiment.add_profile(
+                    data, name=str(data.name), kind="HDF5 dataset", parent_id=parent_id
+                )
             last_item_id = item.item_id
         self._mark_experiment_dirty("full_hdf5_import")
         self._refresh_browser(select_id=last_item_id)

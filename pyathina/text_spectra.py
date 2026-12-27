@@ -727,6 +727,15 @@ def load_text_spectra(path: str | Path) -> list[xr.DataArray]:
     return arrays
 
 
+def file_of_spectrum(attrs) -> str:
+    """The file a 1D dataset was read from: a text file, or a NeXus file; ""
+    of a profile measured in athina."""
+    record = attrs.get(TEXT_SPECTRUM_KEY)
+    if isinstance(record, dict):
+        return str(record.get("file") or "")
+    return str(attrs.get("source_filepath") or "") if attrs.get("h5_dataset_path") else ""
+
+
 def is_elmitec_dat(path: str | Path) -> bool:
     """Whether a ``.dat`` file is an Elmitec/UView image (its header starts
     with UKSOFT2001), not a text spectrum."""

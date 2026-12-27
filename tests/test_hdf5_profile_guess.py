@@ -91,6 +91,29 @@ class GuessTests(unittest.TestCase):
                     tuple(guessed[axis]["path"] for axis in ("z", "y", "x")), expected
                 )
 
+    def test_an_axis_that_a_profile_cannot_give_stays_empty(self) -> None:
+        """Not a ring current of the right length in its place."""
+        path = self.dir / "nexus.h5"
+        for energies, scale, why in (
+            (np.arange(5.0), None, "holds 5 values, the data 4 along z"),  # the edges of the bins
+            (np.arange(4.0), 0.5, "has an offset or a factor"),
+            (np.arange(4.0), 1.0, ""),
+        ):
+            with h5py.File(path, "w") as h5:
+                data = h5.create_group("entry")
+                data.attrs.update({"NX_class": "NXdata", "signal": "counts", "axes": ["energy", ".", "."]})
+                data["counts"] = np.zeros((4, 5, 6))
+                data["energy"] = energies
+                data["ring_current"] = [300.1, 300.0, 299.8, 299.7]
+                if scale is not None:
+                    data["energy_scaling_factor"] = scale
+                    data["counts_scaling_factor"] = scale
+            with self.subTest(why=why):
+                guessed = guess_import_profile(path)
+                self.assertEqual(guessed["axes"]["z"]["path"], "" if why else "/entry/energy")
+                self.assertIn(why, guessed["left_empty"].get("z", ""))
+                self.assertEqual("data" in guessed["left_empty"], scale == 0.5)
+
     def test_nexus_group_of_the_images_not_of_a_counter(self) -> None:
         path = self.dir / "nexus.h5"
         _write_nexus(path)
@@ -150,6 +173,7 @@ class GuessTests(unittest.TestCase):
             # Which of the two these belong to is not known.
             ({"histogram": 6}, "", ""),
             ({"intensity": 6}, "", ""),
+            ({"exposure": 6, "energy_axis": 6}, "", ""),
         ):
             with self.subTest(lists=lists):
                 self.assertEqual(
@@ -198,6 +222,29 @@ class DialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_the_preview_says_which_axis_the_guess_left_empty(self) -> None:
+        from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "edges.nxs"
+            with h5py.File(path, "w") as h5:
+                data = h5.create_group("entry")
+                data.attrs.update({"NX_class": "NXdata", "signal": "counts", "axes": ["energy", ".", "."]})
+                data["counts"], data["energy"] = np.zeros((4, 5, 6)), np.arange(5.0)
+            dialog = HDF5ImportProfileDialog()
+            self.addCleanup(dispose, dialog)
+            dialog.load_sample_file(path)
+            self.assertEqual(dialog.axis_fields["z"][0].text(), "")
+            said = "z axis: left empty, so numbered: /entry/energy holds 5 values, the data 4 along z"
+            self.assertIn(said, dialog.preview.toPlainText())
+            self.assertNotIn("left_empty", dialog.profile())
+            dialog.axis_fields["z"][0].setText("/entry/energy")
+            dialog._update_preview()
+            self.assertNotIn(said, dialog.preview.toPlainText())
+            dialog._apply_profile({"name": "of mine"})
+            dialog._update_preview()
+            self.assertNotIn("Without a profile", dialog.preview.toPlainText())
 
     def test_open_hdf5_file_fills_the_form_and_metadata(self) -> None:
         from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog

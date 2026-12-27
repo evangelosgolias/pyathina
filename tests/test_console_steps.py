@@ -21,6 +21,7 @@ from scipy.ndimage import gaussian_filter, shift as moved
 
 from pyathina import console_steps, drift
 from pyathina.experiment import Experiment
+from pyathina.hdf5_profile_guess import guess_import_profile
 from pyathina.image_export import export_image_item
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
@@ -32,6 +33,7 @@ from pyathina.models import ImageStack
 from pyathina.processing import available_worker_count
 from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
+from tests import nexus_files
 from tests.main_window_case import MainWindowTestCase
 
 SHIFTS = np.array([(0.0, 0.0), (1.5, -2.25), (3.0, 1.0), (-2.0, 4.5), (5.25, -3.0)])
@@ -157,6 +159,78 @@ class LoadTests(_Console, unittest.TestCase):
         self.line(f"p = Load({str(path)!r}, 'picture')")
         np.testing.assert_array_equal(self.data("p")[0], second)
         self.assertIn("say which", self.line(f"Load({str(path)!r}, 'nothing')").splitlines()[-1])
+
+    def test_a_part_is_read_with_the_import_profile_in_use(self) -> None:
+        paths = [self.folder / f"scan_{number}.nxs" for number in range(2)]
+        for path in paths:
+            nexus_files.nxmpes_arpes(path)
+        profile = guess_import_profile(paths[0])
+        self.session.import_profile = lambda: profile
+        self.line(f"whole = Load({str(paths[0])!r})")
+        self.line(f"part = Load({str(paths[0])!r}, 'data/data')")
+        self.line(f"both = Load({[str(path) for path in paths]!r}, 'data/data')")
+        self.assertEqual(self.data("part").shape, (5, 7, 13))
+        np.testing.assert_array_equal(self.data("part"), self.data("whole"))
+        np.testing.assert_array_equal(self.data("both")[:5], self.data("part"))
+        axes = [self.console.find_wave(name).full_stack.data_array.coords["x"] for name in ("part", "whole")]
+        np.testing.assert_array_equal(*(axis.values for axis in axes))
+        self.assertEqual(axes[0].attrs["units"], "eV")
+        # Without one the layers are the energies.
+        self.session.import_profile = lambda: None
+        said = self.line(f"turned = Load({str(paths[0])!r}, 'data/data')")
+        self.assertEqual(self.data("turned").shape, (13, 5, 7))
+        # A macro of athina 1.71 counts the layers and pixels of the array as it is in the file.
+        told = "its layers are dimension 3 of the array in the file"
+        self.assertIn(f"scan_0.nxs: {told}", said)
+        self.assertIn(told, self.line(f"Load({str(paths[0])!r})"))
+        self.assertIn(told, self.line(f"Load({[str(path) for path in paths]!r}, 'data/data')"))
+        self.session.import_profile = lambda: profile
+        self.assertNotIn("dimension", self.line(f"Load({str(paths[0])!r}, 'data/data')"))
+
+    def test_the_layers_are_told_only_where_they_are_another_dimension_than_before(self) -> None:
+        for number, (shape, told) in enumerate({
+            (5, 7, 13): "dimension 3 of the array in the file (dimension 1 in",
+            (1, 5, 7, 13): "dimension 4 of the array in the file (dimension 2 in",  # one temperature
+            (1, 7, 13): "",  # one image over angle and energy, read as before
+            (1, 1, 7, 13): "",
+        }.items()):
+            path = self.folder / f"cut_{number}.nxs"
+            values = np.random.default_rng(number).random(shape)
+            names = ["temperature", "tilt", "angle", "energy"][-len(shape):]
+            with nexus_files.writing(path) as h5:
+                data = nexus_files.group(nexus_files.entry(h5), "data", "NXdata", signal="data", axes=names)
+                nexus_files.field(data, "data", values)
+                for name, size, units in zip(names, shape, ["K", "degree", "degree", "eV"][-len(shape):]):
+                    nexus_files.field(data, name, np.arange(1.0, size + 1), units)
+            with self.subTest(shape=shape):
+                said = self.line(f"cut_{number} = Load({str(path)!r})")
+                if told:
+                    self.assertIn(told, said)
+                    np.testing.assert_allclose(self.data(f"cut_{number}")[2], values[..., 2].reshape(5, 7), rtol=1e-6)
+                else:
+                    self.assertNotIn("dimension", said)
+                    np.testing.assert_allclose(self.data(f"cut_{number}"), values.reshape(1, 7, 13), rtol=1e-6)
+
+    def test_the_numbers_of_parts_are_those_of_one_file_and_of_several(self) -> None:
+        paths = [str(self.folder / f"scan_{number}.nxs") for number in range(2)]
+        for path in paths:
+            with nexus_files.writing(Path(path)) as h5:
+                entry = nexus_files.entry(h5)
+                for name, values in (("image", np.ones((4, 6))), ("sum", np.arange(5.0))):
+                    group = nexus_files.group(entry, name, "NXdata", signal="data")
+                    nexus_files.field(group, "data", values)
+                nexus_files.field(nexus_files.group(entry, "detector", "NXdetector"), "dark", np.full((4, 6), -1.0))
+        self.assertIn("read /entry/sum/data", self.line(f"one = Load({paths[0]!r}, 1)"))
+        self.assertIn("/entry/sum/data in scan_0.nxs is a spectrum", self.line(f"both = Load({paths!r}, 1)"))
+        self.assertIsNone(self.console.find_wave("both"))
+        self.line(f"dark = Load({paths[0]!r}, 2)")
+        self.line(f"darks = Load({paths!r}, 2)")
+        self.assertEqual((float(self.data("dark").max()), self.data("darks").shape), (-1.0, (2, 4, 6)))
+        self.assertEqual(float(self.data("darks").max()), -1.0)
+        # A name that a spectrum ends with too is that of the only images, as before there were spectra.
+        self.line(f"image = Load({paths[0]!r}, 'data')")
+        self.line(f"images = Load({paths!r}, 'data')")
+        self.assertEqual((self.data("image").shape, self.data("images").shape), ((1, 4, 6), (2, 4, 6)))
 
     def test_files_of_a_cloud_drive_are_asked_for_before_one_is_opened(self) -> None:
         for name in ("run_1.tif", "run_2.tif", "beside.tif"):

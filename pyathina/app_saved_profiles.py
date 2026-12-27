@@ -33,7 +33,7 @@ from pyathina.formatting import name_part
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.qt_signals import signals_blocked
-from pyathina.spectrum_sets import curve_angle_period, with_quantity
+from pyathina.spectrum_sets import curve_angle_period, with_quantity, with_step_named
 from pyathina.window_placement import place_beside
 from pyathina.window_titles import restore_title
 
@@ -239,6 +239,7 @@ class SavedProfilesMixin:
                 axis=axis,
             )
             kind = f"{axis} profile"
+        with_step_named(profile, source_profile, parameters["profile_operation"])
         item = self._save_line_analysis(
             profile,
             name=f"{source_profile.name}_{safe_name}",

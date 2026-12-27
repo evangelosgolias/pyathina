@@ -47,6 +47,7 @@ from pyathina.spectrum_sets import (
     area_source_id,
     find_sets,
     stored_analysis_metadata,
+    with_step_named,
 )
 from pyathina.spectrum_sets import area_statistic as spectrum_statistic
 from pyathina.sum_rules_window import SumRulesWindow
@@ -1015,6 +1016,7 @@ class SumRulesMixin:
                 dict(source.profile.coords[axis].attrs) if axis in source.profile.coords else {}
             )
             profile = z_profile_data_array(x, values, metadata=metadata, z_attrs=z_attrs)
+            with_step_named(profile, source, operation)
             item = self._save_line_analysis(
                 profile, name=f"{source.name}_{safe_name}_zprof", kind="z profile"
             )

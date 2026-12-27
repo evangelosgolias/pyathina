@@ -75,6 +75,7 @@ from pyathina.scans import (
 from pyathina.settings import app_settings
 from pyathina.theme import apply_appearance, tokens
 from pyathina.ui_features import CommandPaletteDialog
+from tests import nexus_files
 from tests.cloud_drive import CloudDrive
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
@@ -2228,6 +2229,18 @@ class ImportTests(ScanCase):
         self.scans.btn_import.click()
         self.assertIn("the file is cut off after 1 image", self.said())
         self.assertEqual(self.boxes, [])
+
+    def test_what_a_spectrum_lacks_is_said(self) -> None:
+        with nexus_files.writing(self.root / "stopped.nxs") as h5:
+            data = nexus_files.group(nexus_files.entry(h5), "data", "NXdata", signal="counts", axes=["energy"])
+            nexus_files.field(data, "counts", np.arange(5.0))
+            nexus_files.field(data, "energy", [700.0, 701.0, 702.0, np.nan, np.nan], "eV")
+        self.open()
+        self.choose("stopped.nxs")
+        self.scans.btn_import.click()
+        self.assertEqual(self.window.experiment.items()[-1].profile.size, 3)
+        for said in (self.said(), self.window.statusBar().currentMessage()):
+            self.assertIn("imported; stopped.nxs: 3 of 5 points have a place on the axis.", said)
 
     def test_one_message_for_all_that_failed(self) -> None:
         for number in range(9):

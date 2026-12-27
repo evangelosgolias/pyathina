@@ -22,7 +22,7 @@ import tifffile
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 
-from pyathina import io as pyathina_io
+from pyathina import hdf5_reading
 from pyathina.experiment import BACKUP_METADATA_KEY, Experiment
 from pyathina.experiment_dialogs import CleanupExperimentDialog
 from pyathina.hdf5_profile_dialog import HDF5ImportProfileDialog
@@ -471,8 +471,8 @@ class ProfileDialogTests(FolderCase, MainWindowTestCase):
             h5["images"] = np.ones((3, 20, 30), dtype=np.uint16)
         profile = {"data_path": "/images", "axes": {"z": {"path": "/images", "units": "eV"}}}
         read = []
-        real = pyathina_io._decode_h5_value
-        with patch("pyathina.io._decode_h5_value", lambda value: read.append(np.size(value)) or real(value)):
+        real = hdf5_reading.decode_h5_value
+        with patch("pyathina.io.decode_h5_value", lambda value: read.append(np.size(value)) or real(value)):
             stack = load_stack_from_h5(sample, import_profile=profile)
         self.assertLess(max(read, default=0), 1800)
         self.assertEqual(stack.axis_units("z"), "index")

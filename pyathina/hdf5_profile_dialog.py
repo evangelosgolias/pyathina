@@ -35,7 +35,8 @@ from PyQt6.QtWidgets import (
 
 from pyathina import file_formats
 from pyathina.hdf5_profile_guess import guess_import_profile
-from pyathina.io import METADATA_VALUES_MAX, _h5_axis_info_from_import_profile, h5_is_list, h5_units
+from pyathina.hdf5_reading import h5_is_list, h5_units
+from pyathina.io import METADATA_VALUES_MAX, _h5_axis_info_from_import_profile
 from pyathina.models import AXES_4D
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
@@ -65,6 +66,7 @@ class HDF5ImportProfileDialog(QDialog):
         # The file the form was guessed from, until that is saved or a
         # stored profile is chosen.
         self._guessed_from = ""
+        self._left_empty: dict[str, str] = {}  # what the guess did not fill in, and why
         self.setWindowTitle(
             f"HDF5 import profile - {self.h5_path.name}"
             if self.h5_path is not None
@@ -457,7 +459,7 @@ class HDF5ImportProfileDialog(QDialog):
         self._apply_profile(profile)
 
     def _apply_profile(self, profile: dict) -> None:
-        self._guessed_from = ""
+        self._guessed_from, self._left_empty = "", {}
         self.profile_name.setText(str(profile.get("name", "")))
         self.data_path.setText(str(profile.get("data_path", "")))
         axes = profile.get("axes", {})
@@ -594,7 +596,7 @@ class HDF5ImportProfileDialog(QDialog):
 
     def load_sample_file(self, path: str | Path, *, guess: bool = True) -> None:
         """Show a sample file's structure and (optionally) guess the profile."""
-        self.h5_path = Path(path)
+        self.h5_path, self._left_empty = Path(path), {}
         self.settings.setValue(
             self.SAMPLE_DIRECTORY_KEY,
             str(self.h5_path.parent),
@@ -618,6 +620,7 @@ class HDF5ImportProfileDialog(QDialog):
         if not self.profile_name.text().strip():
             self.profile_name.setText(str(guessed.get("name", "")))
         self.data_path.setText(str(guessed.get("data_path", "")))
+        self._left_empty = dict(guessed.get("left_empty", {}))
         axes = guessed.get("axes", {})
         for axis, (path_edit, label_edit, units_edit) in self.axis_fields.items():
             values = axes.get(axis, {}) if isinstance(axes, dict) else {}
@@ -777,6 +780,8 @@ class HDF5ImportProfileDialog(QDialog):
                 for axis, fields in axes.items():
                     path = str(fields.get("path", "")) if isinstance(fields, dict) else ""
                     if not path:
+                        if axis in self._left_empty:
+                            lines.append(f"{axis} axis: left empty, so numbered: {self._left_empty[axis]}")
                         continue
                     node = h5.get(path)
                     if not isinstance(node, h5py.Dataset):
@@ -810,6 +815,10 @@ class HDF5ImportProfileDialog(QDialog):
                         )
                     else:
                         lines.append(f"{axis} axis: {path} ({count} value{'s' if count != 1 else ''})")
+                if "data" in self._left_empty:
+                    lines.append(f"Data: {self._left_empty['data']}")
+                if self._left_empty:
+                    lines.append("Without a profile, Load reads this NeXus file with its own axes and factors.")
                 for mapping in self.profile().get("metadata", []):
                     path = str(mapping.get("path", ""))
                     label = str(mapping.get("label", "")) or Path(path).name

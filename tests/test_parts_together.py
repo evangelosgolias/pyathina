@@ -9,15 +9,20 @@ import os
 import time
 import unittest
 import weakref
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import xarray as xr
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QImage
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QDialog
 
 from pyathina import figure_export, file_checks, saved_graphs, tiff_export
+from pyathina.analysis import ANALYSIS_METADATA_KEY, analysis_metadata
 from pyathina.app_scan_notes import keep_scan_notes, kept_scan_notes
 from pyathina.browser_items import _history_text
 from pyathina.console_steps import Stopped
@@ -25,10 +30,15 @@ from pyathina.experiment import Experiment, with_new_ids
 from pyathina.history_macro import files_typed
 from pyathina.metadata_view import MetadataView
 from pyathina.models import ImageStack
+from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.scans import Finder
+from pyathina.scripting import PyAthinaSession
+from pyathina.spectrum_sets import curve_steps
+from pyathina.wave_console import WaveConsole
 from tests import test_console_steps as steps_tests
 from tests import test_history_macro as history
 from tests import test_scan_notes_copy as copy_tests
+from tests.main_window_case import MainWindowTestCase
 from tests.test_console_steps import _Console
 from tests.test_figure_window import FigureTestCase, spectrum
 from tests.test_scan_window import ScanCase, write_scan
@@ -296,6 +306,70 @@ class HistoriesInHistoriesTests(unittest.TestCase):
         text = _history_text(item)
         self.assertIn("'history': 'step 1, average_stack'", text)
         self.assertNotIn("step 0", text)
+
+
+class HistoryOfACurveTests(MainWindowTestCase):
+    """What is done to a curve with the windows and in the console is one
+    history: in the History tab and for other programs (/entry)."""
+
+    def add(self, name: str, **attrs):
+        axis = xr.DataArray(np.arange(80.0, 85.0), dims="energy", attrs={"long_name": "Energy", "units": "eV"})
+        data = xr.DataArray(np.arange(1.0, 6.0), dims="energy", coords={"energy": axis}, attrs=attrs)
+        return self.window.experiment.add_profile(data, name=name, kind="Text spectrum")
+
+    def console(self, line: str) -> None:
+        session = PyAthinaSession(self.window.experiment)
+        with redirect_stdout(StringIO()):
+            WaveConsole(session).push(line)
+
+    def assert_steps(self, item, names: list[str]) -> None:
+        text = _history_text(item).split("Processing history:")[1]
+        self.assertEqual([line.split()[1] for line in text.splitlines() if line[:1].isdigit()], names)
+        self.assertEqual([step["operation"] for step in curve_steps(item)], names)
+
+    def normalized(self, item):
+        shown = SimpleNamespace(item_id=item.item_id)
+        with patch.object(self.window, "_profile_part", return_value=None):
+            return self.window._save_saved_profile_operation(
+                shown, item.profile["energy"].values, item.profile.values / 5, "norm",
+                {"operation": "normalize", "mode": "maximum"}, display=False, show_on_source=False,
+            )
+
+    def shift(self, item, *, undo: bool = False) -> None:
+        self.window._shift_dataset_energies(item, 2.0 if undo else -2.0, {"id": "1", "delta_eV": -2.0}, undo=undo)
+
+    def test_each_step_is_at_its_place(self) -> None:
+        item = self.add("w")
+        axes = ("x", "y", "z", "energy")
+        scaling = ({axis: (90.0, 94.0) if axis == "energy" else None for axis in axes},
+                   {axis: axis for axis in axes}, {axis: "eV" for axis in axes})
+        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), patch.object(
+            DatasetScalingDialog, "scaling", return_value=scaling
+        ):
+            self.window.set_item_scaling(item.item_id)
+        self.console("w = w * 2")
+        self.shift(item)
+        result = self.normalized(item)
+        self.console(f"{result.name} = {result.name} + 1")
+        result = self.window.experiment.get(result.item_id)
+        values = result.profile.values.copy()
+        self.assertTrue(
+            self.window._apply_data_edits(result.item_id, values, 1, [result.change_signature(), None, {}])
+        )
+        steps = ["set_dataset_scaling", "console", "energy_calibration", "normalize", "console", "edit_data"]
+        self.assert_steps(result, steps)
+        self.shift(result)
+        self.assert_steps(result, [*steps, "energy_calibration"])
+        self.shift(result, undo=True)
+        self.assert_steps(result, steps)
+
+    def test_the_steps_before_the_operation_on_a_measured_profile_are_named(self) -> None:
+        source = self.window.experiment.add_stack(ImageStack(np.ones((5, 4, 4)), name="Fe"), name="Fe")
+        metadata = analysis_metadata("z_profile", source, {}, data_browser_path="root:Fe", parameters={}, result={})
+        item = self.add("w", **{ANALYSIS_METADATA_KEY: metadata})
+        self.shift(item)
+        result = self.normalized(item)
+        self.assert_steps(result, ["energy_calibration", "normalize"])
 
 
 class OtherSystemsTests(unittest.TestCase):

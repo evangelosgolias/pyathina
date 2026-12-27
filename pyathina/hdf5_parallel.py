@@ -185,12 +185,13 @@ def _parallel_filters(dataset: h5py.Dataset) -> list[int] | None:
     return filters
 
 
-def unwritten_images(dataset: h5py.Dataset) -> np.ndarray | None:
-    """Which images of a stack (the axes before the last two) were never
-    written: a scan that was stopped, or still runs, in a file that has the
-    room for all its images. They read as the fill value, mostly zero, and
-    no error tells it. None when all were, or when it can not be told."""
-    images = dataset.shape[:-2]
+def unwritten_images(dataset: h5py.Dataset, image_axes: int = 2) -> np.ndarray | None:
+    """Which images of a stack (the axes before the last two), or with
+    ``image_axes`` 0 which values of a list, were never written: a scan that
+    was stopped, or still runs, in a file that has the room for all its
+    images. They read as the fill value, mostly zero, and no error tells it.
+    None when all were, or when it can not be told."""
+    images = dataset.shape[: dataset.ndim - image_axes]
     try:
         if dataset.is_virtual or not dataset.size:
             return None

@@ -26,7 +26,7 @@ from pyathina.igor_io import (
     load_pxp_experiment,
     skipped_waves_summary,
 )
-from pyathina.io import load_all_stacks_from_h5, load_stack_auto
+from pyathina.io import load_all_from_h5, load_stack_auto
 
 
 def _igor_c_string(value: str, size: int) -> bytes:
@@ -734,9 +734,9 @@ class IgorIOTests(unittest.TestCase):
                         "1 could not be read: /entry/b",
                     )
                     with self.assertRaises(OSError):  # not without a word
-                        load_all_stacks_from_h5(path)
+                        load_all_from_h5(path)
                     unread = []
-                    loaded = load_all_stacks_from_h5(path, unread=unread)
+                    loaded = load_all_from_h5(path, unread=unread)
                     self.assertEqual(
                         [stack.name for stack in loaded], ["scan.h5:/entry/a", "scan.h5:/entry/c"]
                     )

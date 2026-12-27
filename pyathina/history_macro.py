@@ -40,7 +40,7 @@ from pyathina.experiment import ExperimentItem
 from pyathina.file_checks import folder_name_of, is_there, name_of
 from pyathina.image_frame import _CHUNK_COMMAND, TURNED_AS_SEEN, _runs_backwards, _turned_the_other_way
 from pyathina.macros import Dataset, MacroFile, run
-from pyathina.operands import history_in, operand_metadata, operands_of, whole_history
+from pyathina.operands import history_in, operand_metadata, operands_of, part_of, whole_history
 from pyathina.processing import (
     ALIGNMENT_METHOD_ECC,
     ALIGNMENT_METHOD_FEATURE,
@@ -48,6 +48,7 @@ from pyathina.processing import (
 )
 from pyathina.region_operations import partition_pixels
 from pyathina.repeat_processing import NOT_REPEATED, REPEATS, _by_sigma, settings_of
+from pyathina.text_spectra import file_of_spectrum
 
 NO_COMMAND = "there is no command for it yet"
 BY_SCRIPT = "made by a script (session, or the command line), whose steps are not written"
@@ -779,7 +780,9 @@ class _Writer:
             kind = "files" if origin.several else "file"  # Load in the middle of a line
         # (Two datasets, or two files, of one name are two: A/w.tif and B/w.tif.)
         raw = self._raw_dataset(origin) if kind == "dataset" else ""
-        same = (kind, raw) if raw else (kind, origin.called, origin.files, origin.item_id if kind == "dataset" else "")
+        same = (kind, raw) if raw else (
+            kind, origin.called, origin.files, *((origin.item_id, origin.part) if kind == "dataset" else ()),
+        )
         if same in self._arguments:
             return self._arguments[same]
         name = word if kind == "dataset" else kind if word == "stack" else f"{word}_{kind}"
@@ -797,19 +800,25 @@ class _Writer:
             self._borrowed.add(given.name)
             self._kept.add(given.name)
             return _Code(given.name)
-        part = [origin.part] if origin.part and given.kind == "file" else []
+        # (Of several files too: each can hold many, and Load(files) then asks which.)
+        part = [origin.part] if origin.part and given.kind in ("file", "files") else []
         return self.let(None, word, _call("Load", _Code(given.name), *part))
 
     def _raw_dataset(self, origin: _Origin) -> str:
         """The dataset with these data as they were before any step: itself, a
-        backup of it, or another one of the same files."""
+        backup of it, or another one of the same files, and of the same part
+        of them: an HDF5 file can hold many."""
         items = [item for item in self.experiment.items() if item.full_stack is not None or item.profile is not None]
         first = self.experiment.get(origin.item_id) if origin.item_id else None
         backup = self.experiment.backup_for(first.item_id) if first is not None else None
         for item in (first, backup, *items):
             if item is None or not _as_loaded(_steps(item)):
                 continue
-            if item in (first, backup) or (origin.files and _files(item) == origin.files):
+            if item in (first, backup):
+                return item.item_id
+            # (Of several files it was not recorded until 1.71.)
+            same_part = part_of(item) == origin.part or origin.several and not origin.part
+            if origin.files and _files(item) == origin.files and same_part:
                 return item.item_id
         return ""
 
@@ -817,7 +826,8 @@ class _Writer:
         """The raw data behind a dataset that a record names."""
         if history and _as_loaded(history[:1]):  # a = Load("w034.tif")
             files = tuple(str(file) for file in (history[0].get("parameters") or {}).get("files") or ())
-            return _Origin(command_of(history[0]).partition("=")[0].strip(), files, len(files) > 1)
+            part = str(source.get("part") or "")
+            return _Origin(command_of(history[0]).partition("=")[0].strip(), files, len(files) > 1, part)
         item = self.experiment.get(str(source.get("item_id") or ""))
         files = source.get("files") if isinstance(source.get("files"), (list, tuple)) else ()
         path = str(source.get("system_path") or "")
@@ -1056,8 +1066,8 @@ def _files(item: ExperimentItem) -> tuple[str, ...]:
     """The files a dataset came from, one for each layer when there are
     several, as far as they are known."""
     if item.full_stack is None:
-        record = item.profile.attrs.get("text_spectrum")
-        return (str(record["file"]),) if isinstance(record, Mapping) and record.get("file") else ()
+        file = file_of_spectrum(item.profile.attrs)
+        return (file,) if file else ()
     listed = item.full_stack.data_array.attrs.get("source_files")
     if isinstance(listed, (list, tuple)) and len(listed) > 1:
         return tuple(str(file) for file in listed)
@@ -1734,7 +1744,7 @@ def tried(
     """Run the macro (it is in ``file``, after ``before`` lines of the user's)
     on what ``item`` was made of, and compare (``look()`` after each image). (True, "The same ..."), (False, "Not the same ..."), or None with
     why it did not come to its end. Nothing of it stays in the experiment."""
-    from pyathina.scripting import PyAthinaSession
+    from pyathina.scripting import PyAthinaSession, _as_profile
     from pyathina.wave_console import _storable
 
     results: list = []
@@ -1743,7 +1753,7 @@ def tried(
         data = _storable(result)
         if data is None:
             raise ValueError("The macro gives no data.")
-        results.append(data if np.ndim(data) == 1 else PyAthinaSession._as_stack(data, name=item.name).data_array)
+        results.append(_as_profile(data) if np.ndim(data) == 1 else PyAthinaSession._as_stack(data, name=item.name).data_array)
 
     steps = console.steps_made
     outcome = run(console, file, made.name, values_for(made.given), None, stopped=stopped, keep=take)

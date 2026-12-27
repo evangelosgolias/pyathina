@@ -26,7 +26,9 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from pyathina import stitch_spectra as st
 from pyathina.analysis import get_analysis_metadata
 from pyathina.energy_calibration import energy_axis_kind
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
+from pyathina.spectrum_sets import curve_steps
 from pyathina.stitch_window import SHIFT, StartVoltagesDialog, with_error
 from pyathina.theme import tokens
 from tests.main_window_case import MainWindowTestCase
@@ -676,12 +678,18 @@ class StitchWindowTests(MainWindowTestCase):
             self.add_spectrum("a", 700.0, 708.0, turn=True), self.add_spectrum("b", 705.0, 713.0, 0.04, factor=2.0),
             self.add_spectrum("c", 0.710, 0.722, 5e-5, units="keV"),
         ]
+        line = {"operation": "console", "command": "a = a"}
+        self.window.experiment.get(ids[0]).profile.attrs.update(
+            {"ListOfOperations": ["console"], IMAGE_OPERATIONS_METADATA_KEY: [line]}
+        )
         window = self.stitch(ids)
         np.testing.assert_allclose(window.result.factors, [2.0, 1.0, 2.0], rtol=1e-2)
         self.assertFalse(window.chk_sensitivity.isVisibleTo(window))
         window.cmb_fixed.setCurrentIndex(1)  # a, which goes down in energy
         window.save()
-        saved = next(i for i in self.window.experiment.items() if i.name == "a_stitched").profile
+        saved = next(i for i in self.window.experiment.items() if i.name == "a_stitched")
+        self.assertEqual([step["operation"] for step in curve_steps(saved)], ["console", "stitch_spectra"])
+        saved = saved.profile
         energy = saved.coords["x"]
         self.assertGreater(float(energy[0]), float(energy[-1]))
         self.assertEqual(dict(energy.attrs), {"long_name": "Binding energy", "units": "eV"})

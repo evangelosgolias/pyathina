@@ -29,6 +29,7 @@ from pyathina.formatting import composed
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     SAVED_DRIFT_METADATA_KEY,
+    SCRIPT_OPERATION_METADATA_KEY,
     append_operation_name,
     apply_image_filter,
     average_stack,
@@ -46,9 +47,6 @@ from pyathina.models import AXES_3D, AXES_4D, ImageStack
 from pyathina.operands import goes_on, operand_of_a_line
 from pyathina.project_io import save_experiment_hdf5
 from pyathina.source_files import is_source_file, source_data_paths
-
-
-SCRIPT_OPERATION_METADATA_KEY = "pyathina_script_operation"
 
 
 def _utc_now_iso() -> str:

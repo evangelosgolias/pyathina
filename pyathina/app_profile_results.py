@@ -27,7 +27,7 @@ from pyathina.kept_curve import ValuesThen
 from pyathina.peak_fit import PEAK_FIT_METADATA_KEY
 from pyathina.profileoverview import SavedProfilesOverviewWindow
 from pyathina.profileviewer import SavedProfileWindow
-from pyathina.spectrum_sets import with_quantity
+from pyathina.spectrum_sets import with_quantity, with_step_named
 from pyathina.window_placement import place_beside
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
 
@@ -336,6 +336,7 @@ class ProfileResultsMixin:
             )
             kind = "line profile"
             suffix = "lprof"
+        with_step_named(profile, item, operation_details)
         saved = self._save_line_analysis(
             profile,
             name=f"{item.name}_{safe_name}_{suffix}",
@@ -405,6 +406,7 @@ class ProfileResultsMixin:
             attrs=attrs,
             name=source.name,
         )
+        with_step_named(profile, item, operation)
         safe_name = name_part(result_name)
         return self._save_line_analysis(
             profile,
