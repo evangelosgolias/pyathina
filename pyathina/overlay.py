@@ -15,7 +15,7 @@ from pyathina import complex_data, drift
 from pyathina.chunks import ChunkRunCancelled
 from pyathina.formatting import in_units, no_unit
 from pyathina.image_operations import angle_period
-from pyathina.models import ImageStack, even_grid, is_uneven
+from pyathina.models import ImageStack, even_grid
 from pyathina.processing import drift_measured, drift_uncertain
 
 # The colour of an image's pixels is a number from 0 to 254, black to white
@@ -273,19 +273,3 @@ def stored_shift(layer: Layer, shift_xy) -> tuple[float, float]:
     return (-dy if turned_y else dy) + 0.0, (-dx if turned_x else dx) + 0.0
 
 
-def uneven_for(stack: ImageStack, shift_yx) -> str:
-    """The axis ("x" or "y") whose steps are too uneven for a shift by (dy, dx)
-    rows and columns to be the one of the window, by one length; "" where none
-    is. As far as a tenth of a mean step beside its place, the shift is right."""
-    for name, axis, shift in zip("yx", (stack.y_coords, stack.x_coords), shift_yx):
-        if not is_uneven(axis):
-            continue
-        axis = np.asarray(axis, dtype=np.float64)
-        step = (axis[-1] - axis[0]) / (axis.size - 1)
-        pixels = np.arange(axis.size)
-        lands = pixels + shift
-        there = (lands >= 0) & (lands <= axis.size - 1)
-        moved = np.interp(lands[there], pixels, axis) - axis[there]
-        if np.any(np.abs(moved - shift * step) > 0.1 * abs(step)):
-            return name
-    return ""

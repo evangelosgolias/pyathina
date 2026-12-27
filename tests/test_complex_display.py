@@ -363,6 +363,29 @@ class ComplexWindowTests(MainWindowTestCase):
         np.testing.assert_allclose(every.full_stack.data, np.angle(values), rtol=1e-6)
         self.assertEqual(every.full_stack.data_array.attrs["units"], "rad")
 
+    def test_unwrapped_chunks_are_extracted_on_the_same_turns(self) -> None:
+        y, x = np.mgrid[0:12, 0:16]
+        phase = np.arange(9)[:, None, None, None] * 0.9 + np.arange(3)[None, :, None, None] * 0.7 + 0.4 * x + 0.2 * y
+        item_id = self.window.add_stack_to_experiment(ImageStack(np.exp(1j * phase), name="obj4"))
+        self.window.display_experiment_item(item_id)
+        self.window.experiment.get(item_id).all_chunks = True
+
+        def accept(dialog):
+            dialog.set_parts(["phase"])
+            dialog.chk_unwrap.setChecked(True)
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(complex_dialogs.ExtractComplexDialog, "exec", accept):
+            made = self.window.extract_complex_parts(self.window.stack_display_windows[item_id])[0]
+        off = (made.full_stack.data - phase) / (2 * np.pi)
+        np.testing.assert_allclose(off, np.round(off.flat[0]), atol=1e-5)
+        # The step repeated on another dataset gives the same.
+        from pyathina.repeat_processing import run_step
+
+        record = made.full_stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+        repeated, _settings = run_step(self.window.experiment.get(item_id).full_stack, record)
+        np.testing.assert_allclose(repeated.data, made.full_stack.data, atol=1e-5)
+
     def test_extract_suggests_the_parts_shown(self) -> None:
         self.display.set_complex_view("colour")
         self.display.set_phase_degrees(True)
@@ -392,6 +415,24 @@ class ComplexWindowTests(MainWindowTestCase):
         self.assertEqual(history["mode"], "magnitude_phase")
         self.assertEqual(history["phase_units"], "rad")
         self.assertIn(saved.item_id, self.window.stack_display_windows)
+
+    def test_combine_asks_whether_a_magnitude_squared_is_the_magnitude(self) -> None:
+        ids = [item.item_id for item in self._extract(["magnitude_squared", "phase"])]
+        buttons = QMessageBox.StandardButton
+        for answer in (buttons.Yes, buttons.No, buttons.Cancel):
+            with self.subTest(answer), patch.object(
+                complex_dialogs.CombineComplexDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted
+            ), patch.object(QMessageBox, "question", return_value=answer) as asked:
+                saved = self.window.combine_selected_as_complex(ids)
+            asked.assert_called_once()
+            self.assertIn("|z|²", asked.call_args.args[2])
+            if answer == buttons.Cancel:
+                self.assertIsNone(saved)
+                continue
+            factor = 1.0 if answer == buttons.Yes else np.abs(self.values)
+            np.testing.assert_allclose(saved.stack.data, self.values * factor, rtol=0, atol=1e-5)
+            record = saved.stack.data_array.attrs[IMAGE_OPERATIONS_METADATA_KEY][-1]
+            self.assertEqual("magnitude" in record, answer == buttons.Yes)
 
     def test_combine_dialog_guesses_magnitude_and_phase(self) -> None:
         made = self._extract(["phase", "magnitude"], degrees=True)

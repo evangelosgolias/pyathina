@@ -17,7 +17,7 @@ from pyathina.analysis import source_metadata
 from pyathina.complex_dialogs import CombineComplexDialog, ExtractComplexDialog, PhaseRampDialog
 from pyathina.cursors import wait_cursor
 from pyathina.experiment import ExperimentItem
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, is_uneven
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.source_files import remember_raw_files
 from pyathina.spectrum_sets import curve_angle_period
@@ -307,6 +307,9 @@ class ComplexDataMixin:
                         source_name=item.name,
                     ),
                 )
+                if part == "phase" and unwrap and result.is_4d:
+                    # Each chunk was unwrapped alone.
+                    complex_data.join_turns_of_chunks(result.data, degrees=degrees)
                 details = {"part": part}
                 if part == "phase":
                     details["phase_units"] = complex_data.phase_units(degrees)
@@ -411,10 +414,15 @@ class ComplexDataMixin:
         )
         self._replace_active_processed_stack(item, display, result)
         shown = fits[0][0] if fits and fits[0] else None
+        # Which axis has uneven steps: there "per pixel" is per mean step.
+        uneven = [
+            axis for axis, values in (("x", item.stack.x_coords), ("y", item.stack.y_coords)) if is_uneven(values)
+        ]
+        per = f"rad/px (the mean step of {' and '.join(uneven)})" if uneven else "rad/px"
         if shown is not None and len(fits) == 1 and len(fits[0]) == 1:
             detail = (
                 f": a = {shown['a_rad_per_px']:.4g}, b = {shown['b_rad_per_px']:.4g} "
-                f"rad/px, offset {shown['offset_rad']:.4g} rad"
+                f"{per}, offset {shown['offset_rad']:.4g} rad"
                 if plane
                 else f": offset {shown['offset_rad']:.4g} rad"
             )
@@ -465,21 +473,40 @@ class ComplexDataMixin:
         first, second = by_id[first_id], by_id[second_id]
         mode, degrees = dialog.mode(), dialog.degrees()
         first_stack, second_stack = first.full_stack, second.full_stack
+        squared = False
         if mode == "magnitude_phase":
-            negatives = complex_data.negative_count(first_stack.data)
-            if negatives:
+            if complex_data.extracted_part(first_stack) == "magnitude_squared":
                 answer = QMessageBox.question(
                     self,
                     title,
-                    f"{first.name} has {negatives} negative value(s). A "
-                    "negative magnitude turns the phase by π. Combine anyway?",
+                    f"{first.name} was extracted as the magnitude squared, |z|². Take its "
+                    "square root as the magnitude? With No its values are taken as they are.",
+                    QMessageBox.StandardButton.Yes
+                    | QMessageBox.StandardButton.No
+                    | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if answer not in (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No):
+                    return None
+                squared = answer == QMessageBox.StandardButton.Yes
+            negatives = complex_data.negative_count(first_stack.data)
+            if negatives:
+                effect = (
+                    "They have no square root: these pixels get no value."
+                    if squared
+                    else "A negative magnitude turns the phase by π."
+                )
+                answer = QMessageBox.question(
+                    self,
+                    title,
+                    f"{first.name} has {negatives} negative value(s). {effect} Combine anyway?",
                 )
                 if answer != QMessageBox.StandardButton.Yes:
                     return None
         try:
             result = complex_data.combine_stacks(
                 first_stack, second_stack, mode,
-                degrees=degrees, name=dialog.name() or None,
+                degrees=degrees, name=dialog.name() or None, squared=squared,
             )
         except ValueError as exc:
             QMessageBox.warning(self, title, str(exc))
@@ -493,6 +520,8 @@ class ComplexDataMixin:
         }
         if mode == "magnitude_phase":
             details["phase_units"] = complex_data.phase_units(degrees)
+            if squared:
+                details["magnitude"] = "square root of the first"
         self._record_image_operation(
             result,
             first,

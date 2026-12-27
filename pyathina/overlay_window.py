@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
 
 from pyathina import complex_data
 from pyathina.dataset_drops import accept_dataset_drops
+from pyathina.drift import uneven_for
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number, no_unit, same_unit
 from pyathina.layer_places import LayersSeen
@@ -53,7 +54,6 @@ from pyathina.overlay import (
     layer_of,
     shades,
     stored_shift,
-    uneven_for,
 )
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked

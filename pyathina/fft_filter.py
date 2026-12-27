@@ -20,8 +20,12 @@ from PyQt6.QtWidgets import (
 from pyathina.theme import apply_plot_theme, set_label_role
 from pyathina.toolbar import Toolbar, ToolButton, captioned
 from pyathina.image_operations import (
+    angle_period,
+    angles_wrap,
     frequency_axis,
     frequency_units,
+    mean_direction,
+    period_record,
     select_stack_layers,
 )
 from pyathina.models import ImageStack, is_uneven
@@ -244,6 +248,19 @@ class FFTFilterWindow(QMainWindow):
         )
         finite = image[np.isfinite(image)]
         fill_value = float(np.mean(finite)) if finite.size else 0.0
+        # Of angles their unit vectors are filtered, as Filter smooths them:
+        # 179° and -179° are next to each other, not 358° apart. Where no two
+        # neighbours are that far apart (the phase of a thin object), the
+        # numbers are amounts, whose background can be taken off.
+        self._period = angle_period(self.stack) if angles_wrap(self.stack) else None
+        if self._period is not None:
+            turn = 2.0 * np.pi / self._period
+            values = np.asarray(self.stack.data)
+            self._positive = not np.any(values[np.isfinite(values)] < 0.0)
+            mean = np.mean(np.exp(1j * turn * finite)) if finite.size else 1.0 + 0.0j
+            if finite.size:
+                filled = mean_direction(mean.real, mean.imag, self._period, positive=self._positive)
+                fill_value = float(np.nan_to_num(filled))
         sanitized = np.nan_to_num(
             image,
             nan=fill_value,
@@ -254,7 +271,10 @@ class FFTFilterWindow(QMainWindow):
         # Pixels without a value take part as the layer's mean and have no
         # value in the filtered image either.
         self._without_value = ~np.isfinite(image)
-        self._spectrum = np.fft.fftshift(np.fft.fft2(sanitized))
+        amounts = sanitized
+        if self._period is not None:
+            amounts = np.where(self._without_value, mean, np.exp(1j * turn * sanitized))
+        self._spectrum = np.fft.fftshift(np.fft.fft2(amounts))
         # Along an axis whose coordinates run downward the frequencies run
         # downward too, so the transform is shown as the image is.
         self._frequency_x = frequency_axis(self.stack.x_coords, sanitized.shape[1])
@@ -624,7 +644,14 @@ class FFTFilterWindow(QMainWindow):
         reconstructed = np.fft.ifft2(
             np.fft.ifftshift(filtered_spectrum)
         )
-        self._filtered_image = np.array(np.real(reconstructed), dtype=np.float64)
+        if self._period is None:
+            self._filtered_image = np.array(np.real(reconstructed), dtype=np.float64)
+        else:
+            # The mask is the same at k and -k: it filters the cosines (the
+            # real part) and the sines (the imaginary part) each on their own.
+            self._filtered_image = np.array(mean_direction(
+                reconstructed.real, reconstructed.imag, self._period, positive=self._positive
+            ))
         self._filtered_image[self._without_value] = np.nan
         self.image_item.setImage(self._filtered_image, autoLevels=True)
         self.btn_save.setEnabled(True)
@@ -633,6 +660,12 @@ class FFTFilterWindow(QMainWindow):
             ("The dataset changed: its current data are filtered. " if changed else "")
             + f"Filtering preview applied. {retained:.2f}% of Fourier "
             "components are retained."
+            + (
+                " Zero frequency is removed: what is left of the angles is no direction."
+                if self._period is not None
+                and not self._allowed_mask[tuple(size // 2 for size in self._allowed_mask.shape)]
+                else ""
+            )
         )
         self.status.setText(self._applied_text)
         return self._filtered_image
@@ -651,6 +684,7 @@ class FFTFilterWindow(QMainWindow):
             "conjugate_symmetric": True,
             "retained_fraction": float(np.mean(self._allowed_mask)),
             "shapes": deepcopy(self._shapes),
+            **period_record(self._period),
             "frequency_units": {
                 "x": self._frequency_label("x"),
                 "y": self._frequency_label("y"),

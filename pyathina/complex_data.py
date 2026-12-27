@@ -28,7 +28,8 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import xarray as xr
 
-from pyathina.models import AXES_3D, AXES_4D, ImageStack
+from pyathina.formatting import no_unit, same_unit
+from pyathina.models import AXES_3D, AXES_4D, ImageStack, is_uneven
 
 try:  # NumPy 1.25 and later
     from numpy.exceptions import ComplexWarning
@@ -143,6 +144,12 @@ def working_dtype(dtype) -> np.dtype:
     return np.dtype(np.complex128) if np.issubdtype(np.dtype(dtype), np.complexfloating) else np.dtype(np.float64)
 
 
+def no_value(dtype) -> float | complex:
+    """What a pixel without a value holds: NaN, of complex values in both
+    parts (NaN alone is NaN + 0i, whose imaginary part is a number)."""
+    return complex(np.nan, np.nan) if np.issubdtype(np.dtype(dtype), np.complexfloating) else np.nan
+
+
 def phase_range(degrees: bool = False) -> tuple[float, float]:
     """The range of the (wrapped) phase: −π…π, or −180…180 in degrees."""
     return (-180.0, 180.0) if degrees else (-float(np.pi), float(np.pi))
@@ -161,7 +168,7 @@ def _unwrap(phase: np.ndarray) -> np.ndarray:
     phase = np.asarray(phase, dtype=np.float64)
     if phase.ndim < 2:
         raise ValueError("Phase unwrapping needs images (2D or more).")
-    result = np.empty_like(phase)
+    result = np.empty(phase.shape)  # C order: written through reshape
     images = phase.reshape(-1, *phase.shape[-2:])
     out = result.reshape(-1, *phase.shape[-2:])
     for index, image in enumerate(images):
@@ -175,7 +182,43 @@ def _unwrap(phase: np.ndarray) -> np.ndarray:
             # when one of them holds NaN: they hold 0 instead.
             masked = np.ma.masked_array(np.where(finite, image, 0.0), mask=~finite)
             out[index] = np.ma.filled(unwrap_phase(masked), np.nan)
+    if phase.ndim > 2:
+        join_turns_of_chunks(result.reshape(-1, *phase.shape[-3:]))
     return result
+
+
+def join_turns(
+    layers: np.ndarray, *, degrees: bool = False, before: np.ndarray | None = None
+) -> np.ndarray | None:
+    """Unwrapping tells the phase of an image but for a whole number of
+    turns: each layer of ``layers`` (layers, rows, columns; changed in place)
+    is moved by the turns that bring it nearest to the layer before it (the
+    median over the pixels both have). Else a phase that goes up smoothly
+    with the energy jumped by 2π, and a mean over the layers was that of
+    different turns. ``before``: the layer the first one follows. Returns the
+    first layer with values, which that of the next chunk follows."""
+    turn = 360.0 if degrees else 2.0 * np.pi
+    first = None
+    for layer in layers:
+        if not np.isfinite(layer).any():
+            continue
+        if before is not None:
+            step = np.asarray(layer, dtype=np.float64) - before
+            step = step[np.isfinite(step)]
+            turns = np.round(np.median(step) / turn) if step.size else 0.0
+            if turns:
+                layer -= turn * turns
+        first = layer if first is None else first
+        before = layer
+    return before if first is None else first
+
+
+def join_turns_of_chunks(chunks: np.ndarray, *, degrees: bool = False) -> None:
+    """The same for 4D values (changed in place): the first layer of each
+    chunk follows that of the chunk before it, and the others follow it."""
+    before = None
+    for chunk in chunks:
+        before = join_turns(chunk, degrees=degrees, before=before)
 
 
 def component(
@@ -190,7 +233,8 @@ def component(
     ``name`` is ``"magnitude"`` (|z|), ``"magnitude_squared"``
     (re² + im², Igor's magsqr), ``"real"``, ``"imaginary"`` or ``"phase"``
     (atan2(im, re), in −π…π; ``degrees`` gives −180…180; ``unwrap`` removes
-    the 2π jumps within each image). The result has the real type of the
+    the 2π jumps within each image and brings the layers onto the same turns,
+    see :func:`join_turns`). The result has the real type of the
     values' parts: float32 for complex64, float64 for complex128.
     """
     values = np.asarray(values)
@@ -511,6 +555,15 @@ def extract_stack(
     )
 
 
+def extracted_part(stack: ImageStack) -> str:
+    """The part of complex values Extract made this dataset of, by its record;
+    "" for other data."""
+    record = stack.data_array.attrs.get(COMPLEX_METADATA_KEY)
+    if not isinstance(record, Mapping) or record.get("operation") != "extract":
+        return ""
+    return str(record.get("part") or "")
+
+
 def extract_name(source: str, part: str, *, degrees: bool = False, unwrap: bool = False) -> str:
     """The name of a dataset Extract makes: ``obj_phase``, ``obj_phase_deg``,
     ``obj_phase_unwrapped``, ``obj_magnitude``…"""
@@ -559,8 +612,15 @@ def _check_same_axes(first: ImageStack, second: ImageStack) -> None:
     for axis in first.axes:
         a = np.asarray(first.data_array.coords[axis].values, dtype=np.float64)
         b = np.asarray(second.data_array.coords[axis].values, dtype=np.float64)
+        # By the size of the axis and its step, whatever the unit: delays of
+        # 0 to 50 ps in seconds are not those of 500 to 550 ps.
         scale = float(np.nanmax(np.abs(np.concatenate([a, b])))) if a.size else 0.0
-        if not np.allclose(a, b, rtol=1e-6, atol=1e-9 * max(scale, 1.0), equal_nan=True):
+        steps = np.abs(np.diff(a))
+        steps = steps[np.isfinite(steps) & (steps > 0)]
+        near = max(1e-9 * scale, 1e-3 * float(np.min(steps)) if steps.size else 0.0)
+        units = [stack.axis_units(axis) for stack in (first, second)]
+        other_unit = not any(map(no_unit, units)) and not same_unit(*units)  # (0 to 5 m are not 0 to 5 µm)
+        if other_unit or not np.allclose(a, b, rtol=1e-6, atol=near, equal_nan=True):
             raise ValueError(
                 f"The {axis} axes of {first.name} and {second.name} differ: "
                 "they must hold values of the same pixels."
@@ -614,16 +674,28 @@ def combine_stacks(
     *,
     degrees: bool = False,
     name: str | None = None,
+    squared: bool = False,
 ) -> ImageStack:
     """A complex dataset from two real ones with the same axes (see
-    :func:`combine_values`); it takes the axes and metadata of ``first``."""
+    :func:`combine_values`); it takes the axes and metadata of ``first``.
+    ``squared``: ``first`` is |z|², its square root the magnitude."""
     for stack in (first, second):
         if is_complex(stack):
             raise ValueError(f"{stack.name} already holds complex values.")
     _check_same_axes(first, second)
-    values = combine_values(first.data, second.data, mode, degrees=degrees)
+    magnitude = first.data
     attrs = dict(first.data_array.attrs)
     attrs.pop(COMPLEX_METADATA_KEY, None)
+    if squared:
+        with np.errstate(invalid="ignore"):  # a negative one has no value
+            magnitude = np.sqrt(np.asarray(magnitude))
+        units = str(attrs.get("units", "") or "").strip()
+        if units.endswith("²"):  # as Extract wrote them
+            units = units[:-1]
+            attrs["units"] = units[1:-1] if units.startswith("(") and units.endswith(")") else units
+        elif units:
+            del attrs["units"]
+    values = combine_values(magnitude, second.data, mode, degrees=degrees)
     record = {
         "operation": "combine",
         "mode": mode,
@@ -632,6 +704,8 @@ def combine_stacks(
     }
     if mode == "magnitude_phase":
         record["phase_units"] = phase_units(degrees)
+        if squared:
+            record["magnitude"] = "square root of the first"
     attrs[COMPLEX_METADATA_KEY] = record
     return _stack_like(
         first,
@@ -647,9 +721,13 @@ def phase_ramp_fit(
     plane: bool = True,
     weighted: bool = True,
     region: tuple[int, int, int, int] | None = None,
+    columns: np.ndarray | None = None,
+    rows: np.ndarray | None = None,
 ) -> tuple[float, float, float]:
     """The phase ramp of a complex image: (a, b, c) with the phase
-    ≈ a·column + b·row + c (radians, per pixel).
+    ≈ a·column + b·row + c (radians, per pixel). ``columns`` and ``rows``:
+    where the pixels lie on an axis with uneven steps, in its mean step
+    (:func:`_pixel_places`); None counts them.
 
     The slopes are the phase of the sum of the products of neighbouring
     pixels, z[q, p+1]·conj(z[q, p]) along a row for a and z[q+1, p]·
@@ -683,10 +761,9 @@ def phase_ramp_fit(
         down = values[1:, :] * np.conj(values[:-1, :])
         if not np.any(along) or not np.any(down):
             raise ValueError("Too few neighbouring pixels to fit a phase ramp.")
-        a = float(np.angle(along.sum()))
-        b = float(np.angle(down.sum()))
-    rows, columns = np.indices(values.shape)
-    flattened = values * np.exp(-1j * (a * columns + b * rows))
+        a = _slope(along.sum(axis=0), columns)
+        b = _slope(down.sum(axis=1), rows)
+    flattened = values * np.exp(-1j * _ramp(values.shape, a, b, columns, rows))
     total = flattened.sum()
     if total == 0:
         raise ValueError("The phase offset is undefined (the values cancel).")
@@ -694,16 +771,59 @@ def phase_ramp_fit(
     return a, b, c
 
 
+def _pixel_places(coords) -> np.ndarray | None:
+    """Where the pixels of an axis with uneven steps lie, from 0 at the first
+    one, counted in the mean step; None for even steps: there it is the
+    pixel's number."""
+    values = np.asarray(coords, dtype=np.float64)
+    if not is_uneven(values):
+        return None
+    return (values - values[0]) * ((values.size - 1) / (values[-1] - values[0]))
+
+
+def _slope(products: np.ndarray, places: np.ndarray | None) -> float:
+    """The slope of a phase ramp along one axis, from the summed products of
+    each pixel and the next one: the phase of their sum where the steps are
+    even; else the slope that turns each back by its own step so that they
+    add up to most (the same for even steps), below π over the largest step."""
+    if places is None:
+        return float(np.angle(products.sum()))
+    from scipy.optimize import brentq
+
+    steps = np.diff(places)
+    slopes = np.linspace(-np.pi, np.pi, 1441) / np.max(np.abs(steps))
+    sums = (products[None, :] * np.exp(-1j * slopes[:, None] * steps[None, :])).sum(axis=1).real
+    best = int(np.argmax(sums))
+    low, high = slopes[max(best - 1, 0)], slopes[min(best + 1, slopes.size - 1)]
+
+    def rise(slope: float) -> float:
+        return float(np.sum(steps * np.imag(products * np.exp(-1j * slope * steps))))
+
+    if rise(low) > 0.0 > rise(high):
+        return float(brentq(rise, low, high, xtol=1e-14))
+    return float(slopes[best])
+
+
+def _ramp(shape, a: float, b: float, columns, rows) -> np.ndarray:
+    """a·column + b·row for each pixel of an image."""
+    columns = np.arange(shape[1]) if columns is None else np.asarray(columns)
+    rows = np.arange(shape[0]) if rows is None else np.asarray(rows)
+    return a * columns[None, :] + b * rows[:, None]
+
+
 def remove_phase_ramp(
     image: np.ndarray,
     fit: tuple[float, float, float],
+    *,
+    columns: np.ndarray | None = None,
+    rows: np.ndarray | None = None,
 ) -> np.ndarray:
     """``image`` times e^(−i(a·column + b·row + c)): its phase without the
-    ramp (a, b, c) of :func:`phase_ramp_fit`; magnitudes stay as they are."""
+    ramp (a, b, c) of :func:`phase_ramp_fit`, with the same ``columns`` and
+    ``rows``; magnitudes stay as they are."""
     values = np.asarray(image)
     a, b, c = (float(v) for v in fit)
-    rows, columns = np.indices(values.shape)
-    factor = np.exp(-1j * (a * columns + b * rows + c))
+    factor = np.exp(-1j * (_ramp(values.shape, a, b, columns, rows) + c))
     return (values * factor).astype(values.dtype, copy=False)
 
 
@@ -718,17 +838,20 @@ def remove_phase_ramp_stack(
 ) -> tuple[ImageStack, list[dict]]:
     """The stack with the phase ramp (or only the offset) of each layer
     removed, each fitted on its own (see :func:`phase_ramp_fit`), and the
-    fits: layer, a and b (rad per pixel along x and y) and c (rad)."""
+    fits: layer, a and b (rad per pixel along x and y) and c (rad). Along an
+    axis with uneven steps the ramp goes by its values, and a (b) is per mean
+    step."""
     if not is_complex(stack):
         raise ValueError(f"{stack.name} does not hold complex values.")
     data = np.array(stack.data, copy=True)
     layers = range(data.shape[0]) if apply_all_layers else [int(current_index)]
     fits = []
+    places = {"columns": _pixel_places(stack.x_coords), "rows": _pixel_places(stack.y_coords)}
     for layer in layers:
         if not 0 <= layer < data.shape[0]:
             raise ValueError(f"Layer {layer} is outside 0..{data.shape[0] - 1}.")
-        fit = phase_ramp_fit(data[layer], plane=plane, weighted=weighted, region=region)
-        data[layer] = remove_phase_ramp(data[layer], fit)
+        fit = phase_ramp_fit(data[layer], plane=plane, weighted=weighted, region=region, **places)
+        data[layer] = remove_phase_ramp(data[layer], fit, **places)
         fits.append({"layer": int(layer), "a_rad_per_px": fit[0], "b_rad_per_px": fit[1], "offset_rad": fit[2]})
     data_array = stack.data_array.copy(deep=False, data=data)
     data_array.attrs = dict(stack.data_array.attrs)

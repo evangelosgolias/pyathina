@@ -10,6 +10,7 @@ of athina's code."""
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 import time
@@ -1943,6 +1944,72 @@ class UnturnedImageTests(_FitWindow):
             display.close()
         display = self.show(self.item("domains").item_id)
         self.assertIn("⚠ The angle map lies turned against this image.", self.arrows(display).lbl_status.toolTip())
+
+    def test_a_map_changed_in_the_console(self) -> None:
+        # Its wheel and arrows started at 0 and nothing was said, also after
+        # athina's own commands and the mask of weak pixels.
+        angle = self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)
+        name, amplitude = angle.name, "domains_flipped_xmld_amplitude"
+        console = self.window._console_window().console
+        lost = "⚠ It is not known how its angles lie now: check a direction that you know."
+
+        for number, (line, rotation) in enumerate((
+            (f"a = Crop({name}, 6, 6, 90, 90)", -25.0),
+            (f"a = Bin({name}, 2)", -25.0),
+            (f"a = RotateImage({name}, 30)", 5.0),
+            (f"a = {name}.copy()", -25.0),
+            (f"a[{amplitude} < 0.001] = np.nan", -25.0),
+            (f"a = np.where({amplitude} > 0.001, a, np.nan)", -25.0),
+            (f"a = np.where((np.abs({amplitude}) <= 0.001) | (a > 90), np.nan, a)", -25.0),
+            (f"a = {name}[:, 6:90, 6:90]", None),
+            ("a = np.where(a > 0, a, np.nan) + np.where(a > 0, a, np.nan)", None),
+            ("a[a > 0] = a[a > 0] * 2; a[a < 0] = np.nan", None),
+        )):
+            with self.subTest(line=line):
+                # Each on a dataset of its own: arrows and wheels that are there stay.
+                own = f"a{number}"
+                if name not in line:
+                    console.push(f"{own} = {name}.copy()")
+                console.push(re.sub(r"\ba\b", own, line))
+                self.app.processEvents()
+                display = self.show(self.item(own).item_id)
+                asked = self.wheel_dialog(display)
+                dialog = self.arrows(display)
+                self.assertEqual((asked["rotation"], dialog.settings().offset), (rotation or 0.0, rotation or 0.0))
+                self.assertEqual(
+                    (asked["note"] == lost, lost in dialog.lbl_status.toolTip()), (rotation is None, rotation is None)
+                )
+                display.close()
+
+    def test_a_weight_map_that_was_not_turned_along_is_said(self) -> None:
+        # Half a turn: the same pixels, so each block took the amplitude of
+        # another place, and the status gave only the number of arrows.
+        said = "⚠ The angle map lies turned against its weight map."
+        for name, values in (("domains", {"FoVRot": 25.0}), ("unknown", {})):
+            with self.subTest(name=name):
+                angle = self.fit(self.add(camera_images(25.0), name, **values))
+                weight = self.item(angle.name.replace("_angle", "_amplitude"))
+                display = self.show(angle.item_id)
+                dialog = self.arrows(display)
+                self.assertEqual(dialog.settings().weight_item_id, weight.item_id)
+                self.assertNotIn(said, dialog.lbl_status.toolTip())
+                for item, wrong in ((angle, True), (weight, False)):
+                    self.rotate_by_hand(item.item_id, 180.0)
+                    self.window._set_active_window(angle.item_id, display)
+                    self.window._refresh_arrow_map(display)
+                    self.assertEqual(said in self.window._arrow_map_dialog_for(display).lbl_status.toolTip(), wrong)
+                display.close()
+
+    def test_maps_that_lie_differently_in_one_stack_are_said(self) -> None:
+        maps = [self.fit(self.add(camera_images(turn), name, FoVRot=turn), self.wheel) for name, turn in (("one", 25.0), ("two", -40.0))]
+        self.window.make_stack_from_selected([item.item_id for item in maps])
+        joined = list(self.window.experiment.items())[-1]
+        self.assertEqual(joined.stack.n_images, 2)
+        display = self.show(joined.item_id)
+        lost = "⚠ It is not known how its angles lie now: check a direction that you know."
+        self.assertEqual(self.wheel_dialog(display)["note"], lost)
+        self.window._set_active_window(joined.item_id, display)
+        self.assertIn(lost, self.arrows(display).lbl_status.toolTip())
 
     def test_the_wheels_dialog_says_when_its_rotation_is_wrong(self) -> None:
         angle = self.fit(self.add(camera_images(-13.21), "domains", FoVRot=-13.21), self.wheel)

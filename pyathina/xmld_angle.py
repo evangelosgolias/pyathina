@@ -43,12 +43,13 @@ from pyathina.image_frame import (
     common_frame,
     folded_turn,
     image_fov_rotations,
+    images_by,
     images_of,
     turn_left,
     turn_to_lab,
     turned_in_athina,
 )
-from pyathina.image_operations import XMLD_K2_QUANTITIES, rotate_stack
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, XMLD_K2_QUANTITIES, is_angle_map, rotate_stack
 from pyathina.models import ImageStack
 from pyathina.repeat_processing import history
 from pyathina.xmld import (
@@ -272,6 +273,26 @@ def zero_of_the_lab(stack: ImageStack) -> str:
     if left is None or k2_meaning(stack):
         return ""
     return f"This image was not turned by FoVRot: 0° of the lab is at {degrees_text(wheel_rotation(left))} on it."
+
+
+def lost_note(stack: ImageStack) -> str:
+    """For the user, that nothing says any more where the angles of a fit's K2
+    map ``stack`` lie on its image, though it was known once: a line of the
+    console may have moved or changed them, or images that lie differently were
+    put into one stack. "" for every other map."""
+    attrs, record = stack.data_array.attrs, fit_record(stack)
+    steps = history(stack)
+    fits = [index for index, entry in enumerate(steps) if entry.get("operation") == "xmld_map_fit"]
+    made_by = steps[fits[-1]] if fits else {"output_quantity": attrs.get("quantity")}
+    if (
+        made_by.get("output_quantity") != ANGLE_QUANTITY or not is_angle_map(stack)
+        or (record is not None and k2_meaning(stack) != "angle") or value_directions(stack) is not None
+    ):
+        return ""
+    for count in range(fits[-1] + 1 if fits else 0, len(steps) + 1):
+        if any(image.left is not None for image in images_by({**attrs, IMAGE_OPERATIONS_METADATA_KEY: steps[:count]})):
+            return "⚠ It is not known how its angles lie now: check a direction that you know."
+    return ""
 
 
 # -------------------------------------------------------------- to the lab

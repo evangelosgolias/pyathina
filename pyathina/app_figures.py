@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import re
 import weakref
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,9 @@ from pyathina.app_saved_graphs import (
     _with_all_for_a_lost_place,
     _without_lost_places,
 )
+from pyathina.arrow_map import ArrowMapSettings
 from pyathina.console_lines import calculates_nothing
+from pyathina.direction_maps import SIZE, maps_lie_alike, mark_of
 from pyathina.drawing import PROFILE_KIND, normalize_records, saved_records
 from pyathina.experiment import Experiment, ExperimentFigure, ExperimentItem, with_new_ids
 from pyathina.figure_page import MOST_AT_START, Page, Panel
@@ -47,6 +50,7 @@ from pyathina.graph_axis import taken, usual_title
 from pyathina.graph_look import GraphLook, end_typing_over, look_state
 from pyathina.layer_places import layers_record, saved_numbering
 from pyathina.info_cursor import log_axes
+from pyathina.measurement_marks import xy_units
 from pyathina.models import format_axis_value
 from pyathina.profile_style import ProfileCurveStyle
 from pyathina.profileviewer import SavedProfileWindow
@@ -507,7 +511,7 @@ class FiguresMixin:
     def _numbering_of(item: ExperimentItem) -> dict:
         found = {
             "axes": _saved_axes(item.stack),
-            "axis_units": _axis_units(item.stack),
+            "axis_units": xy_units(item.stack),
             "moves": moves_of(item.stack.data_array.attrs),
             "layers": layers_record(item.stack, item.name),
         }
@@ -621,7 +625,7 @@ class FiguresMixin:
         """Another image in a panel's place. All of it, where all of the old
         one was shown; else the same place, in the units of the new axes (3 µm
         of the old one were 3 nm of the new one: a single pixel)."""
-        old, new = self.experiment.get(panel.item_id), self.experiment.get(item_id)
+        old, new, old_id = self.experiment.get(panel.item_id), self.experiment.get(item_id), panel.item_id
         panel.item_id, look = item_id, dict(panel.look)
         for name in ("layers", "chunks", "area"):  # they number and measure the old one
             look.pop(name, None)
@@ -633,11 +637,11 @@ class FiguresMixin:
                 look, drawing, _lost = _without_lost_places({**look, "axes": axes}, drawing, old.stack)
                 change = _axes_changed_since(look, old.stack)
                 if change is not None:
-                    look, drawing = self._graph_on_new_axes(look, drawing, old.stack, *change)
-                axes, units = _saved_axes(old.stack), _axis_units(old.stack)
+                    look, drawing = self._graph_on_new_axes({**look, "axis_units": units}, drawing, old.stack, *change)
+                axes, units = _saved_axes(old.stack), xy_units(old.stack)
                 _typed_on(panel, moves_of(old.stack.data_array.attrs), moves_of(new.stack.data_array.attrs))
             look.update(
-                axes=_saved_axes(new.stack), axis_units=_axis_units(new.stack), moves=moves_of(new.stack.data_array.attrs)
+                axes=_saved_axes(new.stack), axis_units=xy_units(new.stack), moves=moves_of(new.stack.data_array.attrs)
             )
             shown, before, now = _rect_of(look.get("view_range")), _whole_of(axes), _whole_of(look["axes"])
             factors = _factors(units, look["axis_units"])
@@ -658,7 +662,63 @@ class FiguresMixin:
             elif before is not None and now is not None and _shows_all(shown, before):
                 look["view_range"] = _with_same_margins(shown, before, now)
         look["drawing"] = drawing
+        if new is not None and new.stack is not None and isinstance(look.get("arrow_map"), dict):
+            self._arrows_on_other_image(look, old_id, new)
         panel.look = plain(look)
+
+    def _arrows_on_other_image(self, look: dict, old_id: str, new: ExperimentItem) -> None:
+        """The arrows of a panel's ``look`` that belong to the image ``old_id``,
+        its own angles or those of its fit, are those of ``new`` in its place,
+        with the weight map that belongs to them, as in a window of it; those
+        of any other angle map stay."""
+        settings = ArrowMapSettings.from_dict(look["arrow_map"])
+        angle_ids, weights = self._arrow_map_choices(new)
+        weighted = bool(settings.weight_item_id or look["arrow_map"].get("weight_left_out"))
+        old, angle = self.experiment.get(old_id), self.experiment.get(settings.angle_item_id)
+        if settings.angle_item_id == old_id:
+            angle_id = new.item_id
+        elif angle is not None and old is not None and self._made_with(old) and self._made_with(angle) == self._made_with(old):
+            angle_id = self._usual_angle_map(new, [item_id for item_id, _label in angle_ids]) if angle_ids else ""
+            found = self.experiment.get(angle_id)
+            if found is None or not self._made_with(new) or self._made_with(found) != self._made_with(new):
+                return
+        else:
+            return
+        if angle_id == settings.angle_item_id:
+            return
+        now = replace(settings, angle_item_id=angle_id)
+        start = self._map_settings(new, new, angle_id, weights)
+        if self._directions_shown(settings) != self._directions_shown(now):  # axes for directions, or back
+            now = replace(now, period=start.period, anticlockwise=start.anticlockwise, offset=start.offset)
+            look["arrow_directions"] = self._light_directions(now)
+        if weighted:
+            now = replace(now, weight_item_id=start.weight_item_id)
+        look["arrow_map"] = {**now.to_dict(), **({"weight_left_out": True} if weighted and not now.weight_item_id else {})}
+
+    def _made_with(self, item: ExperimentItem) -> str:
+        """What the maps of one XMLD fit, or of one calculation of the
+        magnetization, share; "" for other data."""
+        mark = None if item.stack is None else mark_of(item.stack) or mark_of(item.stack, SIZE)
+        return str((mark or {}).get("map_id") or (self._xmld_fit_operation(item) or {}).get("fit_id") or "")
+
+    def _arrows_note(self, window: StackDisplayWindow, look: dict) -> str:
+        """What is to be said of the arrows of a panel's ``look``, or ""."""
+        settings = self._arrow_settings_now(look)
+        if window.arrow_map_item is None:
+            of = "angle map is"
+            if settings.weight_item_id:
+                try:
+                    self._arrow_map_field(window, replace(settings, weight_item_id=""))
+                    of = "weight map is"
+                except ValueError:
+                    pass
+            return f"its arrows cannot be drawn: their {of} gone or has other pixels"
+        if look["arrow_map"].get("weight_left_out"):
+            return "its arrows have no weight map any more: none belongs to its angle map"
+        angle, weight = self.experiment.get(settings.angle_item_id), self.experiment.get(settings.weight_item_id)
+        if weight is not None and maps_lie_alike(angle.stack, weight.stack) is False:
+            return "the angle map of its arrows lies turned against their weight map"
+        return ""
 
     def _bring_figure(
         self, figure: ExperimentFigure, other: Experiment, new_ids: dict[str, str], named: dict[str, str],
@@ -783,8 +843,8 @@ class FiguresMixin:
         arrows = look.get("arrow_map")
         if isinstance(arrows, dict):
             self._apply_arrow_map(window, self._arrow_settings_now(look))
-            if window.arrow_map_item is None:
-                notes.append("its arrows cannot be drawn: their angle map is gone or has other pixels")
+            if note := self._arrows_note(window, look):
+                notes.append(note)
         window.figure_look, window.figure_notes, window.figure_chunk = look, notes, chunk
         return window
 
@@ -996,10 +1056,6 @@ def _size_of(plot) -> tuple[float, float] | None:
     """The size of a window's plot from a look, which may come from a file."""
     sides = [taken("step", side) for side in plot[:2]] if isinstance(plot, (list, tuple)) else []
     return tuple(sides) if len(sides) == 2 and None not in sides else None
-
-
-def _axis_units(stack) -> list[str]:
-    return [stack.axis_units(axis).strip() for axis in "xy"]
 
 
 def _factors(units, new_units: list[str]) -> list[float | None]:

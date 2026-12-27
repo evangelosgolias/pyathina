@@ -1480,9 +1480,6 @@ class FigureWindow(QMainWindow):
                 panel.words = {word.replace(f"curve:{old}", f"curve:{item_id}"): text for word, text in panel.words.items()}
             else:
                 self.context.other_image(panel, item_id)
-                arrows = panel.look.get("arrow_map")
-                if isinstance(arrows, dict) and arrows.get("angle_item_id") == old:
-                    arrows["angle_item_id"] = item_id
             panel.apart = False
             self._follows.pop(key, None)
             self._live.pop(key, None)

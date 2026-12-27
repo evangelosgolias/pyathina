@@ -68,6 +68,57 @@ class FFTFilterValueTests(unittest.TestCase):
                 self.assertLess(float(np.nanstd(filtered)), 0.5)
 
 
+    def test_of_angles_the_directions_are_filtered(self) -> None:
+        # The numbers 179 and -179 gave a direction of about 0.
+        rng = np.random.default_rng(5)
+        noisy = 180.0 + 11.0 * rng.normal(size=(1, 48, 64))
+        for period, units, wrapped in (
+            (360.0, "°", (noisy + 180.0) % 360.0 - 180.0),
+            (360.0, "°", (noisy + 180.0) % 360.0),  # 0 … 360, around 0
+            (2 * np.pi, "rad", np.radians((noisy + 180.0) % 360.0 - 180.0)),
+        ):
+            with self.subTest(units=units, low=float(wrapped.min())):
+                image = wrapped.copy()
+                image[0, 3, 4] = np.nan
+                stack = ImageStack(image, name="angles")
+                stack.data_array.attrs["units"] = units
+                editor = FFTFilterWindow("source", stack)
+                self.addCleanup(editor.close)
+                editor.cmb_effect.setCurrentIndex(editor.cmb_effect.findData("allow"))
+                editor._add_shape({"type": "circle", "center": (0.0, 0.0), "radius": 0.06})
+                filtered = editor.apply_filtering()
+                self.assertTrue(np.isnan(filtered[3, 4]))
+                self.assertEqual(int(np.isnan(filtered).sum()), 1)
+                middle = 0.0 if wrapped.min() >= 0 and units == "°" else period / 2
+                off = (filtered - middle + period / 2) % period - period / 2
+                self.assertLess(float(np.nanmax(np.abs(off))), 10.0 / 360.0 * period)
+                self.assertEqual(bool(np.nanmin(filtered) < 0), bool(np.nanmin(image) < 0))
+                saved = []
+                editor.save_requested.connect(lambda *given: saved.append(given[2]))
+                editor.save_image()
+                self.assertEqual(saved[0]["mean"], "circular")
+                self.assertAlmostEqual(saved[0]["angle_period"], period)
+        # All frequencies: the map as it is.
+        editor.clear_mask()
+        editor.cmb_effect.setCurrentIndex(editor.cmb_effect.findData("remove"))
+        np.testing.assert_allclose(editor.apply_filtering(), image[0], atol=1e-9)
+        self.assertNotIn("no direction", editor.status.text())
+        editor._add_shape({"type": "circle", "center": (0.0, 0.0), "radius": 0.06})
+        editor.apply_filtering()
+        self.assertIn("no direction", editor.status.text())
+
+    def test_a_phase_that_does_not_wrap_is_filtered_as_amounts(self) -> None:
+        # Its background can be taken off, with numbers that stay as they are.
+        rows, columns = np.mgrid[0:40, 0:50]
+        wave = 0.2 * np.cos(2 * np.pi * 8 * columns / 50)
+        stack = ImageStack((0.4 * np.sin(2 * np.pi * rows / 40) + wave)[None], name="thin")
+        stack.data_array.attrs["units"] = "rad"
+        editor = FFTFilterWindow("source", stack)
+        self.addCleanup(editor.close)
+        editor._add_shape({"type": "circle", "center": (0.0, 0.0), "radius": 0.06})
+        np.testing.assert_allclose(editor.apply_filtering(), wave, atol=1e-12)
+        self.assertNotIn("no direction", editor.status.text())
+
     def test_frequency_labels_say_per_pixel_only_for_pixel_axes(self) -> None:
         # x: steps of 0.2 without a unit (Igor's SetScale with ""), per x
         # unit; y: 0, 1, 2 ... without a unit, per pixel.

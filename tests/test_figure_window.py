@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pyathina import command_search, journals, theme
 from pyathina.app_figures import names_of_options, quantity_of
+from pyathina.arrow_map import ArrowMapSettings
 from pyathina.band_sharpen import sharpen_stack
 from pyathina.experiment import FIGURES_METADATA_KEY, Experiment
 from pyathina.export_dialogs import ExportFigureDialog
@@ -567,6 +568,21 @@ class FollowingTests(FigureTestCase):
         self.assertLess(colors[1], 5)
         self.assertEqual(item.current_chunk, 0)  # the window did not move
 
+    def test_a_panel_whose_chunk_is_gone_says_so(self) -> None:
+        # With one chunk left, it was drawn in its place without a word.
+        image = self.image("4d", np.stack([np.full((2, 12, 12), value) for value in (0.0, 1.0)]))
+        item = self.item_of(image)
+        self.window.set_item_chunk(item.item_id, 1)
+        image.viewer.hist.setLevels(0.0, 1.0)
+        figure = self.figure()
+        self.assertEqual(self.content(figure, 0).notes, [])
+        figure._follows.clear()
+        self.window._set_active_window(item.item_id)
+        with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("1", True)):
+            self.window.remove_active_chunks()
+        notes = self.window._figure_content(figure.page.panels()[0]).notes
+        self.assertIn("its chunk is no longer in 4d, the nearest one is shown", notes)
+
     def test_the_layer_and_the_place_are_found_again(self) -> None:
         image = self.image("stack", np.stack([np.full((20, 20), n / 10.0) for n in range(6)]))
         image.viewer.hist.setLevels(0.0, 1.0)
@@ -939,6 +955,60 @@ class EditingTests(FigureTestCase):
         self.assertEqual(panel.words, {"bar": "Kept word"})
         self.assertEqual(figure.laid.panels[0].drawn.bar_length, 0.4)
         self.assertIsNone(figure.followed(panel.key))
+
+    def _maps_of_a_fit(self, name: str, shape, *, amplitude: bool = True):
+        """The angle map and the amplitude map of an XMLD fit."""
+        made = []
+        for quantity, units in (("XMLD angle", "deg"), ("XMLD amplitude", ""))[:1 + amplitude]:
+            stack = stack_of(self.rng.random(shape) * 80.0, name=f"{name}_{quantity[5:]}")
+            record = {
+                "operation": "xmld_map_fit", "fit_id": name, "output_quantity": quantity,
+                "fit_function": "K0 + K1*cos(2*(x - K2))", "constraints": "K1 > 0; -pi/2 < K2 < pi/2",
+            }
+            stack.data_array.attrs.update({IMAGE_OPERATIONS_METADATA_KEY: [record], "quantity": quantity, "units": units})
+            made.append(self.window.experiment.add_stack(stack, name=stack.name))
+        return made
+
+    def test_arrows_take_the_weight_map_of_the_other_dataset(self) -> None:
+        # The arrows of a second sample were weighted by the first one's
+        # amplitude; with other pixels they vanished, and the note blamed the
+        # angle map, which was there.
+        (first, first_size), (second, second_size) = (self._maps_of_a_fit(name, (24, 24)) for name in ("one", "two"))
+        (large, large_size), (bare,) = self._maps_of_a_fit("large", (36, 36)), self._maps_of_a_fit("bare", (24, 24), amplitude=False)
+        self.window.display_experiment_item(first.item_id)
+        window = self.window.stack_display_windows[first.item_id]
+        arrows = ArrowMapSettings(first.item_id, weight_item_id=first_size.item_id, period=180, block=4, threshold=0.0)
+        self.window._apply_arrow_map(window, arrows)
+        figure = self.figure()
+        key = figure.page.panels()[0].key
+
+        def drawn_with():
+            look, content = figure.page.panel(key).look["arrow_map"], figure.contents[key]
+            self.assertIsNotNone(content._arrows)
+            return look["angle_item_id"], look["weight_item_id"], content.notes
+
+        self.assertEqual(drawn_with(), (first.item_id, first_size.item_id, []))
+        none = ["its arrows have no weight map any more: none belongs to its angle map"]
+        for item, angle, weight, notes in (
+            (second, second, second_size.item_id, []), (large, large, large_size.item_id, []), (bare, bare, "", none),
+            (second, second, second_size.item_id, []),
+        ):
+            figure.set_dataset(key, item.item_id)
+            self.assertEqual(drawn_with(), (angle.item_id, weight, notes))
+        # Arrows on another map of their fit go along too.
+        self.window.display_experiment_item(first_size.item_id)
+        window = self.window.stack_display_windows[first_size.item_id]
+        self.window._apply_arrow_map(window, arrows)
+        figure.add_window(window)
+        key = figure.page.panels()[-1].key
+        figure.set_dataset(key, second_size.item_id)
+        self.assertEqual(drawn_with(), (second.item_id, second_size.item_id, []))
+        self.window.experiment.remove(second_size.item_id)
+        key = figure.page.panels()[0].key  # the angles of the second sample, whose weight map is gone
+        self.assertEqual(
+            self.window._figure_content(figure.page.panel(key)).notes,
+            ["its arrows cannot be drawn: their weight map is gone or has other pixels"],
+        )
 
     def test_journal_and_width(self) -> None:
         figure = self.four()

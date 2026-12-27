@@ -48,6 +48,7 @@ from pyathina.xmld_angle import (
     is_joined_phase,
     k2_meaning,
     k2_period,
+    lost_note,
     value_directions,
     zero_of_the_lab,
 )
@@ -458,7 +459,7 @@ class ArrowMapMixin:
     def _angle_map_note(self, window, settings: ArrowMapSettings) -> str | None:
         """What is wrong with the arrows of ``settings`` on this window, as
         far as the datasets' histories say: that the angle map lies turned
-        against the image, that its values are a fit's phase, or that its
+        against the image or its weight map, that its values are a fit's phase, or that its
         image shows the lab mirrored. "" when the arrows lie along the light's
         angle all the same (offset and sense set by hand for such a map);
         None when there is nothing to say (of an image that is only not
@@ -477,6 +478,9 @@ class ArrowMapMixin:
                 turned = then is not None and now is not None and not then.agrees(now)
             if turned:
                 return "⚠ The angle map lies turned against this image."
+        weight = self.experiment.get(settings.weight_item_id)
+        if weight is not None and weight.stack is not None and maps_lie_alike(angle.stack, weight.stack) is False:
+            return "⚠ The angle map lies turned against its weight map."
         meaning, directions = k2_meaning(angle.stack), value_directions(angle.stack)
         if is_joined_phase(angle.stack):
             return "⚠ Made of a fit's phase, which need not be the light's angle. Fit the stack again."
@@ -558,6 +562,8 @@ class ArrowMapMixin:
         angle = self.experiment.get(settings.angle_item_id) if dialog.status_wheel_note else None
         if angle is not None and angle.stack is not None and zero_of_the_lab(angle.stack):
             lines.append(zero_of_the_lab(angle.stack))
+        elif angle is not None and angle.stack is not None and lost_note(angle.stack):
+            lines.append(lost_note(angle.stack))
         directions = self._window_wheel_directions(window) if dialog.status_wheel_note else None
         if directions is None or self._arrows_follow(settings, directions, float(settings.period)):
             light = self._light_directions(settings) if dialog.status_wheel_note and directions is None else None

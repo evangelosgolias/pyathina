@@ -128,6 +128,44 @@ class LinearOperationTests(unittest.TestCase):
             by_real.data, values.astype(complex) / real_reference[:2].astype(np.float64).mean(axis=0)
         )
 
+    def test_a_pixel_normalised_by_zero_has_no_value_in_either_part(self) -> None:
+        # The imaginary part was 0 there: a number that counted in its mean.
+        reference = np.ones((1, 4, 6))
+        reference[0, :, :3] = 0.0
+        for dtype in (np.complex64, np.complex128):
+            source = ImageStack(np.full((2, 4, 6), 3 + 4j, dtype=dtype), name="z")
+            dim = reference.copy()
+            dim[0, :, :3] = 0.001
+            results = {
+                "image": ops.normalize_stack_by_image(source, ImageStack(reference, name="ref")),
+                "complex image": ops.normalize_stack_by_image(source, ImageStack(reference.astype(dtype), name="ref")),
+                "left out": ops.normalize_stack_by_image(source, ImageStack(dim, name="ref"), leave_out=5.0),
+                "stack": ops.normalize_stack_by_stack(
+                    source, ImageStack(np.repeat(reference, 2, axis=0), name="ref")
+                ),
+            }
+            for name, result in results.items():
+                with self.subTest(name, dtype=dtype):
+                    for part, value in (("real", 3.0), ("imaginary", 4.0)):
+                        values = complex_data.component(result.data, part)
+                        self.assertTrue(np.isnan(values[:, :, :3]).all())
+                        np.testing.assert_allclose(values[:, :, 3:], value)
+            line = ops.normalize_stack_by_line(source, np.array([0.0, 2.0])).data
+            self.assertTrue(np.isnan(line[0].imag).all() and np.isnan(line[0].real).all())
+            np.testing.assert_allclose(line[1], 1.5 + 2j)
+
+    def test_a_t_profile_of_an_unwrapped_phase_stays_on_its_turns(self) -> None:
+        y, x = np.mgrid[0:10, 0:12]
+        true = 2.0 + 0.5 * np.arange(15)[:, None] + 0.8 * np.arange(3)[None, :]
+        values = np.exp(1j * (true[..., None, None] + 0.6 * (x - 5.5) - 0.3 * (y - 4.5)))
+        psi, mask = ImageStack(values, name="psi"), np.ones((10, 12), dtype=bool)
+        for degrees, turn in ((False, 2 * np.pi), (True, 360.0)):
+            part = complex_data.ShownPart("phase", degrees=degrees, unwrap=True)
+            profile = chunk_ops.t_profile(psi, mask, 1, part=part) * 2 * np.pi / turn
+            np.testing.assert_allclose(np.diff(profile), 0.5, atol=1e-6)
+            tz = chunk_ops.tz_map(psi, mask, part=part).data[0] * 2 * np.pi / turn
+            np.testing.assert_allclose(tz - tz[0, 0], true - true[0, 0], atol=1e-5)
+
     def test_chunks_reduce_to_complex_means_and_t_profiles_take_a_part(self) -> None:
         values = _values(shape=(4, 2, 5, 6), seed=5)
         values[1, 0, 2, 3] = complex(np.nan, np.nan)
@@ -144,9 +182,9 @@ class LinearOperationTests(unittest.TestCase):
         np.testing.assert_allclose(phase, np.angle(directions.mean(axis=1)), rtol=1e-5)
         shown = complex_data.ShownPart("phase", unwrap=True)
         flat = np.stack([shown.values(chunk[1])[mask] for chunk in values])
-        np.testing.assert_allclose(
-            chunk_ops.t_profile(stack, mask, 1, part=shown), flat.astype(np.float64).mean(axis=1), rtol=1e-6
-        )
+        # (but for the whole turns that bring the chunks together)
+        turns = (chunk_ops.t_profile(stack, mask, 1, part=shown) - flat.astype(np.float64).mean(axis=1)) / (2 * np.pi)
+        np.testing.assert_allclose(turns, np.round(turns), atol=1e-6)
         tz = chunk_ops.tz_map(stack, mask, part=complex_data.ShownPart("magnitude"))
         # The region's mean, a missing value left out (as for real data).
         np.testing.assert_allclose(
@@ -303,6 +341,31 @@ class PhaseRampTests(unittest.TestCase):
         np.testing.assert_allclose(fit, (0.4, 0.0, 1.1), atol=1e-12)
         with self.assertRaises(ValueError):
             complex_data.phase_ramp_fit(np.full((4, 4), np.nan, dtype=complex))
+
+    def test_a_ramp_along_an_uneven_axis_goes_by_its_values(self) -> None:
+        # Fitted per pixel, the whole phase was left in.
+        x = np.concatenate([np.arange(700.0, 706.0), np.arange(706.0, 710.0, 0.25), np.arange(710.0, 719.0)])
+        y = np.arange(20.0)
+        rng = np.random.default_rng(3)
+        for name, columns, rows, slope_x, slope_y in (
+            ("uneven x", x, y, 1.3, 0.1), ("downward", x[::-1], y, -2.9, 0.1), ("uneven y", y, x, 0.1, -0.7),
+        ):
+            for noise in (0.0, 0.05):
+                with self.subTest(name, noise=noise):
+                    phase = slope_x * columns[None, :] + slope_y * rows[:, None] + 0.3
+                    phase = phase + noise * rng.normal(size=phase.shape)
+                    stack = ImageStack(np.exp(1j * phase)[None], name="z")
+                    stack = ImageStack.from_xarray(
+                        stack.data_array.assign_coords(x=columns, y=rows), name="z"
+                    )
+                    result, fits = complex_data.remove_phase_ramp_stack(stack)
+                    left = np.angle(result.data)
+                    self.assertLess(float(np.abs(left).max()), 1e-6 if noise == 0.0 else 6 * noise)
+                    np.testing.assert_allclose(np.abs(result.data), 1.0)
+                    if noise == 0.0:  # the slopes are per mean step
+                        mean = [np.diff(axis).mean() for axis in (columns, rows)]
+                        self.assertAlmostEqual(fits[0]["a_rad_per_px"], slope_x * mean[0], places=9)
+                        self.assertAlmostEqual(fits[0]["b_rad_per_px"], slope_y * mean[1], places=9)
 
     def test_stack_layers_are_fitted_one_by_one(self) -> None:
         rows, columns = np.indices((8, 9))

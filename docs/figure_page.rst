@@ -140,6 +140,8 @@ The experiment keeps its figures: **View > Figures** opens one again or deletes 
 * **For new data** click a panel and choose another dataset in its list. The look, the
   place and your words stay. An image that was shown whole is shown whole again; of one
   you zoomed into, the page shows the same place, in µm or nm as the new image has it.
+  Arrows of the old map become those of the new one, with the amplitude map that belongs
+  to it.
 * **When a dataset was removed**, its panel says so and keeps its place. Choose another
   one, or take the panel out; until then the figure cannot be exported.
 

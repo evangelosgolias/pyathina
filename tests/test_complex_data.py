@@ -100,6 +100,35 @@ class ComponentTests(unittest.TestCase):
         for layer, ramp in zip(unwrapped, (0.5 * x, -0.7 * y)):
             self.assertAlmostEqual(float(np.ptp(layer - ramp)), 0.0, places=9)
 
+    def test_unwrapped_layers_and_chunks_lie_on_the_same_turns(self) -> None:
+        # Each image was unwrapped on turns of its own: a phase that goes up
+        # smoothly with the energy jumped by 2π between the layers.
+        y, x = np.mgrid[0:16, 0:20]
+        true = np.array([[3.0 + 0.4 * z + 0.7 * t for z in range(20)] for t in range(12)])
+        phase = true[..., None, None] + 0.5 * x - 0.3 * y
+        for degrees, turn in ((False, 2 * np.pi), (True, 360.0)):
+            for wanted in (phase[0], phase, phase.transpose(1, 0, 2, 3)):
+                with self.subTest(degrees=degrees, shape=wanted.shape):
+                    values = np.exp(1j * wanted)
+                    values[1] = np.nan  # a layer (chunk) without values does not matter
+                    unwrapped = complex_data.component(values, "phase", unwrap=True, degrees=degrees)
+                    offset = unwrapped / turn - wanted / (2 * np.pi)
+                    offset = offset[np.isfinite(offset)]
+                    np.testing.assert_allclose(offset, np.round(offset[0]), atol=1e-6)
+                    self.assertTrue(np.isnan(unwrapped[1]).all())
+
+    def test_unwrap_takes_values_in_any_memory_order(self) -> None:
+        # 4D values with other axes first in memory came back as whatever the
+        # memory held.
+        y, x = np.mgrid[0:12, 0:15]
+        phase = 0.5 * x - 0.3 * y + 0.4 * np.arange(6).reshape(3, 2, 1, 1)
+        for order in ((3, 2, 1, 0), (1, 0, 2, 3), (2, 3, 0, 1)):
+            stored = np.ascontiguousarray(np.exp(1j * phase).transpose(order))
+            values = stored.transpose(np.argsort(order))
+            with self.subTest(order=order):
+                offset = (complex_data.component(values, "phase", unwrap=True) - phase) / (2 * np.pi)
+                np.testing.assert_allclose(offset, np.round(offset.flat[0]), atol=1e-9)
+
     def test_view_images(self) -> None:
         values = np.array([[3 + 4j, -1j]], dtype=np.complex64)
         np.testing.assert_allclose(complex_data.view_image(values, "colour"), [[5.0, 1.0]])
@@ -226,6 +255,40 @@ class CombineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not hold complex"):
             complex_data.extract_stack(first, "phase")
 
+    def test_axes_are_compared_by_their_steps_in_any_unit(self) -> None:
+        # In seconds (metres) any two axes below 1e-9 counted as the same.
+        def stack(axis, values, name, unit="s"):
+            result = ImageStack(np.ones((6, 6, 6)), name=name)
+            result.data_array = result.data_array.assign_coords({axis: (axis, values, {"units": unit})})
+            return ImageStack.from_xarray(result.data_array, name=name)
+
+        delays = 1e-11 * np.arange(6)
+        for axis in "xyz":
+            first = stack(axis, delays, "magnitude")
+            for other in (delays[::-1], delays + 5e-10, 1.1 * delays):
+                with self.subTest(axis, other=other[0]), self.assertRaisesRegex(ValueError, "axes"):
+                    complex_data.combine_stacks(first, stack(axis, other, "phase"), "magnitude_phase")
+            # Read back in single precision, or a hair beside 0: the same.
+            for same in (delays.astype(np.float32), delays - 1e-17):
+                complex_data.combine_stacks(first, stack(axis, same, "phase"), "magnitude_phase")
+            # The same numbers in another unit are other places; without a unit they are taken as they are.
+            with self.assertRaisesRegex(ValueError, "axes"):
+                complex_data.combine_stacks(first, stack(axis, delays, "phase", "ps"), "magnitude_phase")
+            complex_data.combine_stacks(first, stack(axis, delays, "phase", ""), "magnitude_phase")
+
+    def test_a_magnitude_squared_gives_its_square_root(self) -> None:
+        z = np.array([[[3 + 4j, -1j], [2.0, 5j]]])
+        source = ImageStack(z, name="q")
+        for units, squared in (("nm", "nm²"), ("a/b", "(a/b)²"), ("", "")):
+            source.data_array.attrs["units"] = units
+            parts = [complex_data.extract_stack(source, part) for part in ("magnitude_squared", "phase")]
+            self.assertEqual(complex_data.extracted_part(parts[0]), "magnitude_squared")
+            self.assertEqual(parts[0].data_array.attrs["units"], squared)
+            back = complex_data.combine_stacks(*parts, "magnitude_phase", squared=True)
+            np.testing.assert_allclose(back.data, z, atol=1e-12)
+            self.assertEqual(back.data_array.attrs["units"], units)
+        self.assertEqual(complex_data.extracted_part(source), "")
+
     def test_combined_name(self) -> None:
         self.assertEqual(complex_data.combined_name("obj_magnitude", "obj_phase"), "obj_complex")
         self.assertEqual(complex_data.combined_name("obj real", "obj imag"), "obj_complex")
@@ -266,6 +329,22 @@ class ComplexFileTests(unittest.TestCase):
         self.assertEqual(fast.dtype, np.complex64)
         np.testing.assert_array_equal(fast, data)
         np.testing.assert_array_equal(one, data[1])
+
+    def test_three_or_four_complex_images_of_a_tiff_are_no_colours(self) -> None:
+        # tifffile writes them as RGB: the file could not be opened.
+        rng = np.random.default_rng(4)
+        with tempfile.TemporaryDirectory() as directory, warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            for layers in (3, 4, 5):
+                for stored in (np.complex64, np.complex128):
+                    with self.subTest(layers=layers, stored=stored):
+                        path = Path(directory) / f"{layers}_{np.dtype(stored)}.tif"
+                        values = (rng.normal(size=(layers, 24, 30)) + 1j * rng.normal(size=(layers, 24, 30))).astype(stored)
+                        tifffile.imwrite(path, values)
+                        stack = load_stack_auto(path)
+                        self.assertEqual(stack.data.dtype, np.complex64)
+                        np.testing.assert_array_equal(stack.data, values.astype(np.complex64))
+                        self.assertNotIn("source_color_mode", stack.data_array.attrs)
 
     def test_numpy_and_tiff_files_stay_complex(self) -> None:
         # As HDF5 files do. The imaginary parts were refused in the program,

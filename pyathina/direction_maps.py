@@ -71,6 +71,15 @@ _CONSOLE_KEEPS = re.compile(
     r"\([^()]*\)\s*;?\s*",
     re.IGNORECASE,
 )
+# A mask typed there: m[amp < 100] = np.nan, m = np.where(amp > 100, m, np.nan).
+# (Its brackets, to the third within one another, must close.)
+_PLAIN, _NO_VALUE = r"[^()=;\n]|[<>=!]=", r"(?:(?:np|numpy)\.)?nan"
+_CONDITION = rf"(?:{_PLAIN}|\((?:{_PLAIN}|\((?:{_PLAIN})*\))*\))+"
+_CONSOLE_MASK = re.compile(
+    rf"\s*(?:\w+\s*\[{_CONDITION}\]\s*=\s*{_NO_VALUE}"
+    rf"|(\w+)\s*=\s*(?:(?:np|numpy)\.)?where\({_CONDITION},\s*(?:\1\s*,\s*{_NO_VALUE}|{_NO_VALUE}\s*,\s*\1)\s*\))\s*;?\s*",
+    re.IGNORECASE,
+)
 
 
 # ---------------------------------------------------------------- the mark
@@ -140,22 +149,22 @@ def is_direction_map(stack: ImageStack) -> bool:
 def keeps_angles(entry: dict, stack: ImageStack) -> bool:
     """Whether the values of ``stack`` are still angles after the step
     ``entry`` of its history (an unsharp mask goes beyond the angles beside
-    a border)."""
+    a border). Of the lines of the console: after athina's own commands, a mask,
+    and those that calculate nothing."""
+    if operation_key(entry) == "console":
+        return (
+            told_by_its_command(entry) or calculates_nothing(entry)
+            or bool(_CONSOLE_MASK.fullmatch(command_of(entry)))
+            or bool(_CONSOLE_KEEPS.fullmatch(command_of(entry))) and step_moves_nothing(entry)
+        )
     if entry.get("operation") in _JOIN_ANGLES:
         return is_angle_map(stack)
     return entry.get("operation") in _KEEP_ANGLES and entry.get("method") != "unsharp"
 
 
 def _still_directions(record: Mapping, stack: ImageStack) -> bool:
-    """Whether the values are still directions after a step of the history.
-    More steps of the console than for an XMLD map: athina's own commands, and
-    lines that calculate nothing."""
-    if operation_key(record) != "console":
-        return keeps_angles(dict(record), stack) or operation_key(record) == "shift_layers"
-    return (
-        told_by_its_command(record) or calculates_nothing(record)
-        or bool(_CONSOLE_KEEPS.fullmatch(command_of(record))) and step_moves_nothing(record)
-    )
+    """Whether the values are still directions after a step of the history."""
+    return keeps_angles(dict(record), stack) or operation_key(record) == "shift_layers"
 
 
 def _followed(stack: ImageStack, mark: Mapping, chunk: int | None) -> Frame | None:
