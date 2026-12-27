@@ -1,6 +1,6 @@
 """Saved graphs: an image window saved under a name, with its colours, zoom
 and pan, display range, layer, drawing and size and place, and recreated
-from Profiles > Saved Graphs, as Igor's window recreation macros. They are kept
+from Window > Saved Graphs, as Igor's window recreation macros. They are kept
 with the experiment."""
 
 from __future__ import annotations
@@ -214,9 +214,9 @@ class SavedGraphWindowTests(MainWindowTestCase):
         return record, ask
 
     def saved_entries(self) -> list[str]:
-        """Profiles > Saved Graphs as the user sees it: '--' for a line, then
+        """Window > Saved Graphs as the user sees it: '--' for a line, then
         the entries, '(off)' after greyed-out ones."""
-        self.window.subject_menus["Profiles"].aboutToShow.emit()
+        self.window.window_menu.aboutToShow.emit()
         menu = self.window.saved_graphs_menu
         menu.aboutToShow.emit()
         return [
@@ -227,14 +227,14 @@ class SavedGraphWindowTests(MainWindowTestCase):
         ]
 
     def menu_action(self, menu, text: str):
-        self.window.subject_menus["Profiles"].aboutToShow.emit()
+        self.window.window_menu.aboutToShow.emit()
         menu.aboutToShow.emit()
         matches = [action for action in menu.actions() if action.text() == text]
         self.assertEqual(len(matches), 1, [a.text() for a in menu.actions()])
         return matches[0]
 
     def recreate(self, name: str, choice: str | None = "not asked"):
-        """Choose Profiles > Saved Graphs > name; ``choice`` answers the
+        """Choose Window > Saved Graphs > name; ``choice`` answers the
         question about the drawing: "put_back", "keep" or None (Cancel); by
         default it must not be asked. Returns the window it opened, or
         None."""
@@ -285,7 +285,7 @@ class SavedGraphWindowTests(MainWindowTestCase):
         button = second.btn_save_graph
         self.assertEqual(button.text(), "")  # an icon, as Copy
         self.assertEqual(button.accessibleName(), "Save graph")
-        self.assertIn("Profiles > Saved Graphs", button.toolTip())
+        self.assertIn("Window > Saved Graphs", button.toolTip())
         self.assertEqual(button.width(), second.btn_copy_display.width())
         # On the toolbar's line, at its right end: the button, then the badge.
         self.assertFalse(second.lbl_active.isHidden())
@@ -681,12 +681,12 @@ class SavedGraphWindowTests(MainWindowTestCase):
         self.assertEqual(ask.call_args.args[1], ["Graph0"])
 
     def test_plot_save_graph_saves_the_active_window(self) -> None:
-        self.window.subject_menus["Profiles"].aboutToShow.emit()
-        self.assertFalse(self.window.subject_actions["save_graph"].isEnabled())
+        self.window.window_menu.aboutToShow.emit()
+        self.assertFalse(self.window._window_menu_entries["save_graph"][0].isEnabled())
         _first_id, _first = self.show_image("first")
         second_id, _second = self.show_image("second")  # active
-        self.window.subject_menus["Profiles"].aboutToShow.emit()
-        action = self.window.subject_actions["save_graph"]
+        self.window.window_menu.aboutToShow.emit()
+        action = self.window._window_menu_entries["save_graph"][0]
         self.assertTrue(action.isEnabled())
         self.assertEqual(self.window._commands["save_graph"].category, "Plot")
         with patch("pyathina.saved_graphs.ask_graph_name", return_value="Graph"):

@@ -1,13 +1,15 @@
 """The Window and Help menus of the menu bar.
 
 Window: Minimize (⌘M) and Zoom of the front window, Window Title… (⌘Y) for
-an image window or a graph, Spaces, Background Tasks, the Data Browser (⌘B,
-app_browser_window), the Operations Panel, Bring All to Front,
-then every open athina window by its title, the front one ticked; choosing
-one brings it to the front. The windows stay separate windows: the menu only
-switches between them.
+an image window or a graph; Duplicate Graph (⇧D), Save Graph… and Saved Graphs
+(app_saved_graphs); Spaces and Background Tasks; the Data Browser (⌘B,
+app_browser_window), the Operations Panel, each panel on its own
+(app_subject_menus) and Scripts; Bring All to Front, then every open athina
+window by its title, the front one ticked; choosing one brings it to the front.
+The windows stay separate windows: the menu only switches between them.
 
-Help: the manual, the keyboard shortcuts, the command search, what is new,
+Help: the manual, the keyboard shortcuts, the command search, Commands (the
+keys to change, Favorites, Recent), what is new,
 Check for Updates… (in the application menu on macOS) and where to report a
 problem (online pages open in the browser). On macOS the system adds its
 search field to the Help menu.
@@ -22,7 +24,7 @@ import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt, QUrl
-from PyQt6.QtGui import QAction, QDesktopServices
+from PyQt6.QtGui import QAction, QDesktopServices, QKeySequence
 from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QWidget
 
 from pyathina.figure_window import FigureWindow
@@ -39,26 +41,33 @@ WHATS_NEW_URL = MANUAL_URL + "whats_new.html"
 SUPPORTED_FILES_URL = MANUAL_URL + "file_formats.html"
 REPORT_PROBLEM_URL = "https://github.com/evangelosgolias/pyathina/issues/new"
 
-# (command id, menu text), or None for a line. Entries run their command,
-# so the palette, the keys and the menu do the same thing.
+# (command id, menu text), None for a line, or the method that makes a submenu.
+# Entries run their command, so the palette, the keys and the menu do the same
+# thing.
 WINDOW_MENU = (
     ("close_window", "Close Window"),
     ("minimize_window", "Minimize"),
     ("zoom_window", "Zoom"),
     ("window_title", "Window Title…"),
     None,
+    ("duplicate_graph", "Duplicate Graph"),
+    ("save_graph", "Save Graph…"),
+    "_create_saved_graphs_menu",
+    None,
     ("workplace_spaces", "Spaces"),
     ("tasks", "Background Tasks"),
     None,
     ("data_browser", "Data Browser"),
-    # The Operations panel with its tabs; Window > Panels (app_subject_menus)
-    # follows it, with each panel on its own.
-    ("processing", "Operations Panel"),
+    ("processing", "Operations Panel"),  # the panel with its tabs
+    "_create_panels_menu",
+    "_create_scripts_menu",
+    None,
     ("bring_all_to_front", "Bring All to Front"),
 )
 HELP_MENU = (
     ("manual", "athina Manual"),
     ("shortcut_cheatsheet", "Keyboard Shortcuts"),
+    # Help > Commands follows it (_add_commands_menu).
     ("command_palette", "Search Commands…"),
     None,
     ("whats_new", "What's New in athina"),
@@ -164,17 +173,12 @@ class WindowMenusMixin:
 
     # ------------------------------------------------------------- menus
     def _create_window_and_help_menus(self) -> None:
-        """Window and Help, after Utilities (Help last, as on every Mac)."""
+        """Window and Help, the last two (Help last, as on every Mac)."""
         self.window_menu = self.menuBar().addMenu("Window")
         self._window_menu_entries = self._add_command_entries(
             self.window_menu, WINDOW_MENU
         )
         self.action_workplace_spaces = self._window_menu_entries["workplace_spaces"][0]
-        # Window > Panels: the panels of buttons and settings
-        # (app_subject_menus), above Bring All to Front.
-        self._add_panels_menu(
-            self.window_menu, self._window_menu_entries["bring_all_to_front"][0]
-        )
         self._window_list_separator = self.window_menu.addSeparator()
         self._window_list_actions: list[QAction] = []
         self.window_menu.aboutToShow.connect(self._refresh_window_menu)
@@ -183,17 +187,32 @@ class WindowMenusMixin:
         self._help_menu_entries = self._add_command_entries(
             self.help_menu, HELP_MENU
         )
+        self._add_commands_menu()
         self.help_menu.aboutToShow.connect(
             lambda: self._refresh_menu_commands(self._help_menu_entries)
         )
         self._refresh_window_and_help_menus()
         self._menu_keys_from_every_window()
 
+    def _add_commands_menu(self) -> None:
+        """Help > Commands, below Search Commands…: the keys to change, and
+        the favorite and recent commands."""
+        self.commands_menu = QMenu("Commands", self.help_menu)
+        self.commands_menu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
+        self.action_shortcut_editor = self.commands_menu.addAction("Keyboard shortcuts...")
+        self.action_shortcut_editor.triggered.connect(self.show_shortcut_editor)
+        self.favorites_menu = self.commands_menu.addMenu("Favorites")
+        self.recent_menu = self.commands_menu.addMenu("Recent")
+        self.favorites_menu.aboutToShow.connect(self._fill_favorites_menu)
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        entries = self.help_menu.actions()
+        self.help_menu.insertMenu(entries[entries.index(self.action_command_palette) + 1], self.commands_menu)
+
     def _menu_keys_from_every_window(self) -> None:
         """Save, Open, the Command Palette… by their keys, whichever window is
         in front. The Mac's menu bar is there for every window; on Windows and
         Linux it is the Data Browser's, and Ctrl+S with an image in front saved
-        nothing (nor did Ctrl+K do anything with the Utilities menu hidden)."""
+        nothing."""
         if sys.platform == "darwin" and self.menuBar().isNativeMenuBar():
             return
         for action in (
@@ -213,6 +232,7 @@ class WindowMenusMixin:
         self._front_before = None  # the window in front last, but this one (a weakref)
         self._menu_bar_for = None  # the same, once the menu bar was clicked
         self._browser_used = True  # since that window was in front
+        self.second_menu_bar = None  # (app_menu_arrangement)
 
     def _follow_front_window(self, watched, kind) -> None:
         """Where the menu bar is part of the Data Browser (Windows, Linux), a
@@ -235,7 +255,7 @@ class WindowMenusMixin:
                 self._browser_used = False
         elif watched.window() is not self:
             return  # (the keys in an open menu, too)
-        elif watched is not self.menuBar() and watched is not self.subject_menu_bar:
+        elif watched is not self.menuBar() and watched is not self.second_menu_bar:
             self._browser_used, self._menu_bar_for = True, None
         elif kind == QEvent.Type.MouseButtonPress and not self._browser_used:
             self._menu_bar_for = self._front_before
@@ -256,6 +276,9 @@ class WindowMenusMixin:
             if entry is None:
                 menu.addSeparator()
                 continue
+            if isinstance(entry, str):
+                getattr(self, entry)(menu)
+                continue
             command_id, text = entry
             if command_id in APPLICATION_MENU_COMMANDS:
                 # The role before the entry joins the menu (add_menu_entry).
@@ -265,9 +288,9 @@ class WindowMenusMixin:
             else:
                 action = add_menu_entry(menu, text)
             if command_id == "command_palette":
-                action.setText(f"{text}\t{COMMAND_PALETTE_KEY}")
+                action.setShortcuts([QKeySequence(COMMAND_PALETTE_KEY), QKeySequence("Meta+K")])
                 action.triggered.connect(self.show_command_palette)
-                self.action_help_command_palette = action
+                self.action_command_palette = action
                 continue
             action.triggered.connect(
                 lambda _checked=False, value=command_id: self.run_menu_command(value)
@@ -295,6 +318,7 @@ class WindowMenusMixin:
     def _refresh_window_menu(self) -> None:
         """The open windows, by kind, below the commands."""
         self._refresh_menu_commands(self._window_menu_entries)
+        self._refresh_saved_graphs_menu()
         menu = self.window_menu
         for action in self._window_list_actions:
             menu.removeAction(action)

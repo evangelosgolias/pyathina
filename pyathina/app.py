@@ -80,8 +80,9 @@ Magnetism and STXM:
 Windows, menus and commands:
 
 - app_subject_menus, app_window_menus, app_menu_arrangement: the menus
+- mac_menus: the entry that macOS adds to View
 - app_commands: Search Commands (⌘K) and the keyboard shortcuts
-- app_macros: the user's own functions, in the Macros menu
+- app_macros: the user's own functions, in Window > Scripts
 - app_operations_windows: the windows of the operation panels
 - app_spaces: Spaces
 - app_edit_undo: Edit > Undo and Redo
@@ -103,7 +104,7 @@ from PyQt6 import sip
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox
 
-from pyathina.app_subject_menus import SubjectMenusMixin
+from pyathina.app_subject_menus import EDIT_ENTRIES, SubjectMenusMixin
 from pyathina.app_menu_arrangement import MenuArrangementMixin
 from pyathina.app_lateral_size import LateralSizeMixin
 from pyathina.app_repeat_processing import RepeatProcessingMixin
@@ -338,6 +339,7 @@ class MainWindow(
         self._init_view_state()
         self._init_commands()
         self._init_macros()
+        self._init_subject_entries()
         self._init_figures()
         self._init_scans()
         self._init_scan_notes()
@@ -352,18 +354,15 @@ class MainWindow(
         complex_data.install_cast_guard()
         self._connect_spaces_panel()
         self._connect_workspace()
-        # Menu bar order: File, Edit, the subject menus (app_subject_menus),
-        # Macros, Utilities, Window, Help. Where the menu bar is part of the window
-        # (Windows, Linux) the subject menus have a row of their own below it.
+        # Menu bar order: File, Edit, View, Image, Analysis
+        # (app_subject_menus), Window, Help.
         self._create_file_menu()
         self._create_edit_menu()
-        # Data, Image, Drift, View, Profiles, Magnetism, STXM, Analysis.
         self._create_subject_menus()
-        self._create_macros_menu()
-        self._create_utilities_menu()
         self._build_command_registry()
         self._install_command_shortcuts()
         self._create_window_and_help_menus()
+        self._menus_by_title: dict[str, QMenu] = {action.text(): action.menu() for action in self.menuBar().actions()}
         for menu in self.menu_bar_menus():  # no mouse press in the Mac's own
             # A name typed in its row, or a cell, stays open for Edit: "Undo
             # Typing" there is of that.
@@ -737,10 +736,14 @@ class MainWindow(
         )
 
     def _create_edit_menu(self) -> None:
-        """Edit: Undo and Redo of the window in front, and Preferences."""
+        """Edit: Undo and Redo of the window in front, the menus of the data
+        (app_subject_menus), and Preferences."""
         self.edit_menu = self.menuBar().addMenu("Edit")
         # Undo and Redo of the window in front (the Data Browser: a move).
         self._create_undo_entries()
+        self.edit_menu.addSeparator()
+        self._add_subject_entries(self.edit_menu, EDIT_ENTRIES)
+        self.edit_menu.aboutToShow.connect(self._refresh_subject_menus)
         self.edit_menu.addSeparator()
         self.action_preferences = self.edit_menu.addAction("Preferences...")
         self.action_preferences.setMenuRole(QAction.MenuRole.PreferencesRole)
@@ -748,70 +751,25 @@ class MainWindow(
         self.action_preferences.setShortcut(QKeySequence("Ctrl+,"))
         self.action_preferences.triggered.connect(self.show_preferences)
 
-    def _create_utilities_menu(self) -> None:
-        """Utilities: the Photoemission database first, then Notebooks,
-        Scripting and Commands (palette, keys, Favorites, Recent)."""
-        self.utilities_menu = self.menuBar().addMenu("Utilities")
-        # First, on its own: the XPS reference data of the elements.
-        self.action_xps_reference = self.utilities_menu.addAction(
-            "Photoemission database..."
-        )
-        self.action_xps_reference.triggered.connect(self.show_xps_reference)
-        self.notebooks_menu = self.utilities_menu.addMenu("Notebooks")
-        self.action_new_notebook = self.notebooks_menu.addAction(
-            "New notebook..."
-        )
-        self.action_new_notebook.triggered.connect(self.create_notebook)
-        self.notebooks_menu.aboutToShow.connect(
-            self._rebuild_notebooks_menu
-        )
-        self.scripting_menu = self.utilities_menu.addMenu("Scripting")
-        self.action_python_console = self.scripting_menu.addAction(
-            "Python console"
-        )
-        self.action_start_jupyter = self.scripting_menu.addAction(
-            "Start Jupyter kernel"
-        )
-        self.action_copy_jupyter_command = self.scripting_menu.addAction(
-            "Copy Jupyter connection command"
-        )
-        self.action_stop_jupyter = self.scripting_menu.addAction(
-            "Stop Jupyter kernel"
-        )
+    def _create_scripts_menu(self, window_menu: QMenu) -> None:
+        """Window > Scripts: the notebooks, the user's macros, the Python
+        console and the Jupyter kernel."""
+        self.scripts_menu = self._add_submenu(window_menu, "Scripts")  # (its tooltips: what a macro does)
+        self.notebooks_menu = self.scripts_menu.addMenu("Notebooks")
+        self.notebooks_menu.aboutToShow.connect(self._rebuild_notebooks_menu)
+        self._rebuild_notebooks_menu()
+        self._add_macro_entries(self.scripts_menu)
+        self.action_python_console = self.scripts_menu.addAction("Python Console")
+        self.jupyter_menu = self.scripts_menu.addMenu("Jupyter Kernel")
+        self.action_start_jupyter = self.jupyter_menu.addAction("Start Jupyter kernel")
+        self.action_copy_jupyter_command = self.jupyter_menu.addAction("Copy Jupyter connection command")
+        self.action_stop_jupyter = self.jupyter_menu.addAction("Stop Jupyter kernel")
         self.action_copy_jupyter_command.setEnabled(False)
         self.action_stop_jupyter.setEnabled(False)
-        self.action_python_console.triggered.connect(
-            self.show_python_console
-        )
-        self.action_start_jupyter.triggered.connect(
-            self.start_jupyter_kernel
-        )
-        self.action_copy_jupyter_command.triggered.connect(
-            self.copy_jupyter_connection_command
-        )
-        self.action_stop_jupyter.triggered.connect(
-            self.stop_jupyter_kernel
-        )
-        self.commands_menu = self.utilities_menu.addMenu("Commands")
-        self.action_command_palette = self.commands_menu.addAction(
-            "Search Commands…"
-        )
-        self.action_command_palette.setShortcuts(
-            [QKeySequence("Ctrl+K"), QKeySequence("Meta+K")]
-        )
-        self.action_command_palette.triggered.connect(
-            self.show_command_palette
-        )
-        self.action_shortcut_editor = self.commands_menu.addAction(
-            "Keyboard shortcuts..."
-        )
-        self.action_shortcut_editor.triggered.connect(
-            self.show_shortcut_editor
-        )
-        self.favorites_menu = self.commands_menu.addMenu("Favorites")
-        self.recent_menu = self.commands_menu.addMenu("Recent")
-        self.favorites_menu.aboutToShow.connect(self._fill_favorites_menu)
-        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self.action_python_console.triggered.connect(self.show_python_console)
+        self.action_start_jupyter.triggered.connect(self.start_jupyter_kernel)
+        self.action_copy_jupyter_command.triggered.connect(self.copy_jupyter_connection_command)
+        self.action_stop_jupyter.triggered.connect(self.stop_jupyter_kernel)
 
     def show_preferences(self) -> None:
         preferences = Preferences.load(self.settings)

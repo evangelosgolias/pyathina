@@ -719,7 +719,7 @@ class _FitWindow(MainWindowTestCase):
         return display
 
     def turn(self, item_id) -> None:
-        """Image > Rotate by FoVRot."""
+        """Image > Geometry > Rotate by FoVRot."""
         self.show(item_id)
         self.window.rotate_active_image_from_metadata()
         self.app.processEvents()
@@ -732,7 +732,7 @@ class _FitWindow(MainWindowTestCase):
         self.app.processEvents()
 
     def turn_answering(self, item_id, answer) -> list[str]:
-        """Image > Rotate by FoVRot, with ``answer`` to its question; the
+        """Image > Geometry > Rotate by FoVRot, with ``answer`` to its question; the
         questions asked."""
         with patch.object(QMessageBox, "question", return_value=answer) as question:
             self.turn(item_id)
@@ -1789,7 +1789,7 @@ class UnturnedImageTests(_FitWindow):
         angle = self.fit(self.add(camera_images(25.0), "domains", FoVRot=25.0), self.wheel)
         # Rotate by FoVRot would flip it once more: it says what is left.
         [question] = self.turn_answering(angle.item_id, QMessageBox.StandardButton.Cancel)
-        self.assertIn(f"{angle.name} was flipped already: only a turn by 25° is left to the lab (Image > Rotate Image…).", question)
+        self.assertIn(f"{angle.name} was flipped already: only a turn by 25° is left to the lab (Image > Geometry > Rotate Image…).", question)
         self.assertIn(f"{angle.name.replace('_xmld_angle', '')} was flipped already", self.turn_answering(
             self.item("domains_flipped").item_id, QMessageBox.StandardButton.Cancel
         )[0])

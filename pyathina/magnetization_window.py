@@ -1,4 +1,4 @@
-"""Magnetism > Magnetization Map…: the window that makes the map of a stack of
+"""Analysis > Magnetism > Magnetization Map…: the window that makes the map of a stack of
 XMCD images and shows how far it can be believed (the calculation:
 :mod:`pyathina.magnetization_map`).
 

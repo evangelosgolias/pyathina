@@ -1413,9 +1413,9 @@ class MacrosWindow(QMainWindow):
             self._say(f"{hidden[0]} is a command of athina: call the macro something else.", wrong=True)
         else:
             count = len(macros)
-            self._say(f"{count} {'macro' if count == 1 else 'macros'}, in the Macros menu and in ⌘K."
+            self._say(f"{count} {'macro' if count == 1 else 'macros'}, in Window > Scripts and in ⌘K."
                       if sys.platform == "darwin" else
-                      f"{count} {'macro' if count == 1 else 'macros'}, in the Macros menu and in Ctrl+K.")
+                      f"{count} {'macro' if count == 1 else 'macros'}, in Window > Scripts and in Ctrl+K.")
         self._follow_cursor()
 
     def _say(self, text: str, *, wrong: bool = False) -> None:

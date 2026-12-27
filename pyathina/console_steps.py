@@ -228,7 +228,7 @@ def _for_all_files(paths: list[Path], part, profile) -> dict | None:
     held = [path for path in paths if path.suffix.casefold() in HDF5_FILE_EXTENSIONS]
     for path in held:
         if is_experiment_file(path):
-            raise ValueError(f"{path.name} is an athina experiment: open it, or drag datasets out of it (File > Browse).")
+            raise ValueError(f"{path.name} is an athina experiment: open it, or drag datasets out of it (File > Import > Browse Experiment…).")
     if part is not None:
         if len(held) < len(paths):
             raise ValueError("Of several files a part can be chosen only where all are HDF5 files.")
@@ -263,7 +263,7 @@ def _load_file(path: Path, part, profile) -> tuple[ImageStack | xr.DataArray, st
         return load_ibw(path), ""
     if suffix in HDF5_FILE_EXTENSIONS:
         if is_experiment_file(path):
-            raise ValueError("an athina experiment: open it, or drag datasets out of it (File > Browse)")
+            raise ValueError("an athina experiment: open it, or drag datasets out of it (File > Import > Browse Experiment…)")
         if part is None and profile is not None:
             return _with_an_image(load_stack_auto(path, import_profile=profile)), ""
         if part is not None:

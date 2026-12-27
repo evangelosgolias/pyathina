@@ -1,4 +1,4 @@
-"""The Window and Help menus, after Utilities, and the Operations menu
+"""The Window and Help menus, after Scripts, and the Operations menu
 they took Spaces and Background Tasks from.
 
 Window: Minimize (⌘M) and Zoom act on the front window, Window Title… (⌘Y)
@@ -171,8 +171,7 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         titles = [menu.title() for menu in self.window.menu_bar_menus()]
         self.assertEqual(
             titles,
-            ["File", "Edit", "Data", "Image", "Drift", "View", "Profiles",
-             "Magnetism", "STXM", "Analysis", "Macros", "Utilities", "Window", "Help"],
+            ["File", "Edit", "View", "Image", "Analysis", "Window", "Help"],
         )
 
     def test_window_opens_the_operations_panel(self) -> None:
@@ -195,12 +194,17 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
                 "Zoom",
                 f"Window Title…\t{WINDOW_TITLE_SHORTCUT} (off)",
                 "-",
+                "Duplicate Graph\tShift+D (off)",
+                "Save Graph… (off)",
+                "Saved Graphs",
+                "-",
                 "Spaces",
                 "Background Tasks",
                 "-",
                 "Data Browser\tCtrl+B",
                 "Operations Panel",
                 "Panels",
+                "Scripts",
                 "-",
                 "Bring All to Front",
             ],
@@ -356,7 +360,8 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
             [
                 "athina Manual",
                 "Keyboard Shortcuts\tCtrl+Shift+H",
-                "Search Commands…\tCtrl+K",
+                "Search Commands…",  # (its keys are the entry's own)
+                "Commands",
                 "-",
                 "What's New in athina",
                 "Check for Updates…",
@@ -392,9 +397,8 @@ class WindowAndHelpMenuTests(MainWindowTestCase):
         self.assertTrue(self.window.shortcut_cheatsheet.isVisible())
         # (The real window: it is given its place before it is shown.)
         with patch.object(CommandPaletteDialog, "exec") as shown:
-            self.window.action_help_command_palette.trigger()
+            self.window.action_command_palette.trigger()
         shown.assert_called_once()
-        # The palette entry of Utilities > Commands has the same key.
         self.assertIn(
             "Ctrl+K",
             [key.toString() for key in self.window.action_command_palette.shortcuts()],

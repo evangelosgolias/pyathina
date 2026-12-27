@@ -319,8 +319,8 @@ def _xmcd_series(rng) -> list[ImageStack]:
 _SECTIONS: dict[str, str] = {
     FOLDERS[0]: f"""From raw images to an XMCD image. CL_raw and CR_raw are {Truth.FRAMES} frames each, taken with left and right circular light at the L3 edge of iron, and the sample drifts. flat_field shows only the detector.
 
-a) Double-click CL_raw: the detector lays a mottled pattern and two scratches over the four squares. Select flat_field in the Data Browser, then Image > Normalise > By Image.
-b) Double-click the new CL_raw_norm_img: pattern and scratches are gone. Choose Drift > Auto Drift, then press A for the average of the frames.
+a) Double-click CL_raw: the detector lays a mottled pattern and two scratches over the four squares. Select flat_field in the Data Browser, then Image > Normalise and Background > By Image.
+b) Double-click the new CL_raw_norm_img: pattern and scratches are gone. Choose Image > Drift Correction > Auto Drift, then press A for the average of the frames.
 c) The same with CR_raw.
 d) Click the average of CL, then ⌘-click the average of CR (Ctrl-click on Windows and Linux); their names end in _avg. Press Shift+X, Interactive XMC(L)D: w1 is CL, w2 is CR. Press Align, click the same speck of dust in both images, then Apply shift. Save XMCD keeps the result.
 e) Double-click the result, hold Shift and drag a rectangle inside a triangle. Click inside it and choose ROI stats: V_avg, the mean, is the answer.
@@ -329,13 +329,13 @@ Answer: +{Truth.ASYMMETRY:.2f} in the bright triangles, -{Truth.ASYMMETRY:.2f} i
     FOLDERS[1]: f"""Magnetic moments from XMCD spectra. Fe_plus and Fe_minus are images of one square at {FE_ENERGY.size} energies over the L edges of iron, one stack for each circular polarization.
 
 a) Double-click Fe_plus and move the slider to about 708 eV: four triangles appear. Hold Shift and drag a rectangle inside the lower one. (Z shows its spectrum.)
-b) Magnetism > XMCD Sum Rules… takes the same area in Fe_minus and finds the element and the edges.
+b) Analysis > Magnetism > XMCD Sum Rules… takes the same area in Fe_minus and finds the element and the edges.
 
 Answer: orbital moment {Truth.ORBITAL:.2f} and spin moment {Truth.SPIN:.2f} µB per atom, with {Truth.HOLES} holes and for fully circular light along the magnetization. In the upper triangle, magnetized the other way, both are negative.""",
     FOLDERS[2]: f"""Which way the spins lie. XMLD_stack has {LIGHT.size} images; from one to the next the linear polarization of the light was turned by 15 degrees, from -90 to 90. In this sample the spins lie along the polarization at which a patch is brightest.
 
-a) Select XMLD_stack, then Magnetism > Fit XMLD Map… with First angle -90 and Angle step 15.
-b) Double-click the new map whose name ends in xmld_angle, then Magnetism > Arrow Map…
+a) Select XMLD_stack, then Analysis > Magnetism > Fit XMLD Map… with First angle -90 and Angle step 15.
+b) Double-click the new map whose name ends in xmld_angle, then Analysis > Magnetism > Domains > Arrow Map…
 
 Answer: patches with three directions, {', '.join(f'{one:.0f}' for one in Truth.AXES)} degrees. (The map is the stack upside down: athina flips it to how the light sees the sample.)""",
     FOLDERS[3]: f"""A core level with two components: Au_4f.
@@ -347,7 +347,7 @@ c) Run fit.
 Answer: 4f7/2 at {Truth.AU_4F:.2f} and {Truth.AU_4F + Truth.AU_SHIFT:.2f} eV, and {100 * Truth.AU_SHARE:.0f} % of the area is in the second (its two lines together).""",
     FOLDERS[4]: f"""How much of each oxide. oxides_OD is a stack of optical densities; FeO_1nm and Fe2O3_1nm are the spectra of 1 nm of each oxide.
 
-a) Double-click oxides_OD, then STXM > Reference Fit…
+a) Double-click oxides_OD, then Analysis > STXM > Reference Fit…
 b) From Data Browser: add FeO_1nm, then Fe2O3_1nm (each once: the list keeps them from the last time). Press Fit all.
 c) The maps are in the new folder oxides_OD reference fit. Double-click the two named after the oxides: their values are nanometres.
 
@@ -360,10 +360,10 @@ b) Draw path makes a cut along any line.
 Answer: a sharp band that opens downwards, with its top at {Truth.BAND_TOP:.2f} eV; the Fermi level is at 0. (A second, broad band lies deeper.)""",
     FOLDERS[6]: f"""The direction of the magnetization in every pixel, from XMCD images with the light from {AZIMUTHS.size} directions. Co_xmcd holds the finished XMCD images, one layer for each direction. The sample was turned under the light, and the images were turned back and laid on each other. The z axis says where the light goes on each image. It comes in {Truth.GRAZING:.0f} degrees above the surface.
 
-a) Click Co_xmcd and choose Magnetism > Magnetization Map…
+a) Click Co_xmcd and choose Analysis > Magnetism > Magnetization Map…
 b) Step through the layers with the arrow keys: the squares stand still, and the orange arrow, the light, goes round. A triangle is bright where the light goes along its magnetization.
 c) All three answers have a green tick. Look at the maps under Show, then Save Maps.
-d) Double-click Co_xmcd_m_angle in the new folder, then Magnetism > Arrow Map…
+d) Double-click Co_xmcd_m_angle in the new folder, then Analysis > Magnetism > Domains > Arrow Map…
 
 Answer: in both squares the magnetization goes round, anticlockwise in the left one and clockwise in the right one. In the left square it points to 0 degrees in the lowest triangle, to 90 in the right, to 180 in the uppermost and to -90 in the left one. Co_xmcd_m_inplane is {Truth.MAGNETIZATION:.2f} there.""",
 }

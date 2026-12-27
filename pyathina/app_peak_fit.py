@@ -80,7 +80,7 @@ OWN_SCALE = (
     "The energies shown here were set by hand in the Z profile (Set scale); "
     "the stack has its own, and a shift read from these would be wrong for it. "
     "Take that scale off (Set scale > Use source scale) and open this again, "
-    "or give the whole stack another scale, evenly spaced, with Data > Change Scaling…."
+    "or give the whole stack another scale, evenly spaced, with Edit > Scaling, Angles to k > Change Scaling…."
 )
 # The units of each kind of fit map.
 FIT_MAP_UNITS = {"area": "", "area %": "%", "position": "eV", "residual": ""}
@@ -534,7 +534,7 @@ class PeakFitMixin:
             # Its energies are the chunks': the layers' axis was moved.
             return None, (
                 "The energies of a t profile are those of the chunks (t): "
-                "change them with Data > Change Scaling…."
+                "change them with Edit > Scaling, Angles to k > Change Scaling…."
             )
         if isinstance(target, ZProfileWindow):
             metadata = getattr(target, "_analysis_metadata", None)

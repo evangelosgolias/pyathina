@@ -1,8 +1,8 @@
 """Where the menus sit where the menu bar is part of the Data Browser
 (Windows, Linux): the user's pick B of the mockups, 2026-12-11.
 
-File and Edit open the top row and Window and Help close it; the other
-menus (the subject menus and Utilities) can be moved along the top row, to
+File and Edit open the top row and Window and Help close it; the menus
+between them (View, Image, Analysis) can be moved along the top row, to
 the second row, or onto the Hidden shelf. A hidden menu's commands keep
 their keys and stay in the command palette and the panels.
 
@@ -22,24 +22,20 @@ FIXED = frozenset(FIXED_START + FIXED_END)
 TOP, SECOND, HIDDEN = "top", "second", "hidden"
 ROWS = (TOP, SECOND, HIDDEN)
 SETTINGS_KEY = "menus/arrangement"
+# When the 14 menus became 7 (2026-12-27) these took in commands of others.
+# (The rest went to Edit, Window and Help, which cannot be hidden.)
+TOOK_FROM = {"Image": {"Data", "Analysis", "Drift", "Profiles"}, "Analysis": {"STXM", "Utilities", "Magnetism"}}
 
 
 @dataclass
 class MenuArrangement:
     """The menus that can move, by row: ``top`` (between Edit and Window),
-    ``second`` and ``hidden``, each in its order."""
+    ``second`` and ``hidden``, each in its order. As athina comes, all of them
+    are in the top row."""
 
     top: list[str] = field(default_factory=list)
     second: list[str] = field(default_factory=list)
     hidden: list[str] = field(default_factory=list)
-
-    @classmethod
-    def default(
-        cls, subjects: Sequence[str], top: Sequence[str] = ("Utilities",)
-    ) -> MenuArrangement:
-        """As athina comes: Utilities in the top row, the subject menus on
-        the second row, nothing hidden."""
-        return cls(list(top), list(subjects), [])
 
     def copy(self) -> MenuArrangement:
         return MenuArrangement(list(self.top), list(self.second), list(self.hidden))
@@ -85,12 +81,20 @@ class MenuArrangement:
             data = None
         if not isinstance(data, dict):
             return default.copy()
+        rows = {name: data[name] if isinstance(data.get(name), list) else [] for name in ROWS}
         known = set(default.titles())
+        shown = rows[TOP] + rows[SECOND]
+        if "Drift" in shown + rows[HIDDEN]:
+            # Of the 14 menus: a hidden one that took in commands of one that
+            # was not hidden shows again.
+            known -= {
+                title for title, others in TOOK_FROM.items()
+                if title in rows[HIDDEN] and any(other in shown for other in others)
+            }
         seen: set[str] = set()
         result = cls()
         for name in ROWS:
-            saved = data.get(name)
-            for title in saved if isinstance(saved, list) else []:
+            for title in rows[name]:
                 if isinstance(title, str) and title in known and title not in seen:
                     result.row(name).append(title)
                     seen.add(title)

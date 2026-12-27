@@ -280,7 +280,7 @@ class StitchMixin:
             if kind != kinds[0]:
                 raise ValueError(
                     f"{names[0]} has {KINDS[kinds[0]]}, {name} has {KINDS[kind]}: these cannot be stitched. "
-                    "The name of the axis says which they are (Data > Set Dataset Scaling)."
+                    "The name of the axis says which they are (Edit > Scaling, Angles to k > Change Scaling…)."
                 )
         windows = [
             Window(spectrum.x * ev_per_unit(spectrum.x_label), spectrum.y, name)

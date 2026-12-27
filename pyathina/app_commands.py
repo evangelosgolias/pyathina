@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pyathina import command_search, number_boxes
-from pyathina.app_subject_menus import PANELS_MENU, Button, Cmd, Panel, places
+from pyathina.app_subject_menus import PANELS_MENU, Button, Cmd, places
 from pyathina.app_window_menus import HELP_MENU, MANUAL_URL, WINDOW_MENU
 from pyathina.shortcut_cheatsheet import (
     command_entries,
@@ -46,7 +46,7 @@ from pyathina.ui_features import (
 from pyathina.window_placement import place_beside, show_remembered
 
 COMMAND_SHORTCUTS_SETTINGS_KEY = "commands/shortcuts"
-# The entries of File, Edit and Utilities that are no commands of the registry,
+# The entries of File, Edit and Scripts that are no commands of the registry,
 # for Search Commands: (attribute of the main window, menu).
 MENU_ACTIONS = (
     ("action_new_experiment", "File"),
@@ -67,13 +67,13 @@ MENU_ACTIONS = (
     ("action_undo", "Edit"),
     ("action_redo", "Edit"),
     ("action_preferences", "Edit"),
-    ("action_new_notebook", "Utilities > Notebooks"),
-    ("action_my_macros", "Macros"),
-    ("action_macro_from_history", "Macros"),
-    ("action_python_console", "Utilities > Scripting"),
-    ("action_start_jupyter", "Utilities > Scripting"),
-    ("action_copy_jupyter_command", "Utilities > Scripting"),
-    ("action_stop_jupyter", "Utilities > Scripting"),
+    ("action_new_notebook", "Window > Scripts > Notebooks"),
+    ("action_my_macros", "Window > Scripts"),
+    ("action_macro_from_history", "Window > Scripts"),
+    ("action_python_console", "Window > Scripts"),
+    ("action_start_jupyter", "Window > Scripts > Jupyter Kernel"),
+    ("action_copy_jupyter_command", "Window > Scripts > Jupyter Kernel"),
+    ("action_stop_jupyter", "Window > Scripts > Jupyter Kernel"),
 )
 # Commands that replace or rewrite the active dataset's data.
 DATA_EDIT_COMMANDS = frozenset(
@@ -87,7 +87,6 @@ DATA_EDIT_COMMANDS = frozenset(
         "edges",
         "second_derivative",
         "unpack_to_sources",
-        "restore_drift_backup",
     }
 )
 # Export graphics of the active image (Igor's Save Graphics): ⇧⌘E.
@@ -219,13 +218,19 @@ class CommandsMixin:
             return False
         if self._key_is_typed(event):
             return False
-        for sequence in self._shortcut_candidates_from_event(event):
-            for command_id in self._shortcut_to_commands.get(sequence, []):
-                command = self._commands.get(command_id)
-                if command is not None and command.is_enabled():
-                    self.run_command(command_id)
-                    return True
-        return False
+        commands = [
+            self._commands[command_id]
+            for sequence in self._shortcut_candidates_from_event(event)
+            for command_id in self._shortcut_to_commands.get(sequence, [])
+            if command_id in self._commands
+        ]
+        # The first that applies; else one that says why it does not.
+        command = next((one for one in commands if one.is_enabled()), None) or next(
+            (one for one in commands if one.why_not is not None), None
+        )
+        if command is not None:
+            self.run_command(command.command_id)
+        return command is not None
 
     def _build_command_registry(self) -> None:
         has_active = lambda: self._active_context(show_message=False, complex_ok=True) is not None
@@ -243,6 +248,14 @@ class CommandsMixin:
                 and item.kind != "backup"
                 and (item.is_image or not image)
                 and not (self._alignment_running and item.item_id == self._alignment_target_id)
+            )
+
+        def has_backup() -> bool:
+            context = self._active_context(show_message=False, complex_ok=True)
+            return (
+                context is not None
+                and not self._active_item_is_aligning()
+                and self.experiment.backup_for(context[0].item_id) is not None
             )
 
         def has_active_stack() -> bool:  # as the panel's Average stack
@@ -572,10 +585,19 @@ class CommandsMixin:
             ),
             UserCommand(
                 "save_graph",
-                "Save graph of the active image (Profiles > Saved Graphs recreates it)",
+                "Save graph of the active image (Window > Saved Graphs recreates it)",
                 self.save_graph,
                 "Plot",
                 lambda: self._graph_target() is not None,
+            ),
+            UserCommand(
+                "duplicate_graph",
+                "Duplicate the front graph, with a copy of its dataset",
+                self.duplicate_graph,
+                "Workspace",
+                lambda: self._graph_to_duplicate() is not None,
+                "Shift+D",
+                why_not=self._why_no_duplicate_graph,
             ),
             UserCommand(
                 "export_graphics",
@@ -703,8 +725,8 @@ class CommandsMixin:
             ),
             UserCommand(
                 "auto_drift",
-                "Automatic drift correction panel",
-                self.show_auto_drift_panel,
+                "Drift correction panel (automatic and manual)",
+                self.show_drift_panel,
                 "Drift correction",
                 has_active,
                 "D",
@@ -715,15 +737,16 @@ class CommandsMixin:
                 self.show_manual_drift_panel,
                 "Drift correction",
                 has_active,
-                "Shift+D",
             ),
             UserCommand(
                 "restore_drift_backup",
                 "Restore image from backup",
                 self.restore_original_stack,
-                "Drift correction",
-                has_active,
+                "Image processing",
+                has_backup,
                 "Shift+B",
+                why_not=lambda: "Wait for the drift correction to finish." if self._active_item_is_aligning()
+                else "Restore from Backup needs a backup of the image in front.",
             ),
             UserCommand(
                 "measure_distance",
@@ -1000,7 +1023,7 @@ class CommandsMixin:
     # ........................................................... the search
     def _menu_commands(self) -> dict[str, UserCommand]:
         """What the menus have and the registry does not: the panels' buttons,
-        the panels, and the entries of File, Edit and Utilities. With the tips,
+        the panels, and the entries of File, Edit and Scripts. With the tips,
         which open the manual."""
         if self._menu_only_commands:
             return self._menu_only_commands
@@ -1019,11 +1042,11 @@ class CommandsMixin:
             )
 
         for entry, place, group in places():
-            text = entry.text.rstrip("…")
-            label = f"{group}: {text}" if group else text
-            # Its own text is a name, too, but not "By Image" or "Every Layer".
-            names = (text,) if group and group not in ("Normalise", "Partition") else ()
             if isinstance(entry, Button):
+                text = entry.text.rstrip("…")
+                label = entry.name or (f"{group}: {text}" if group else text)
+                # Its own text is a name, too, but not "By Image" or "Every Layer".
+                names = (text,) if group and not entry.name else ()
                 parts = entry.path.split(".")
                 add(
                     f"button:{entry.path}", label, lambda path=entry.path: self._click_subject_button(path), place,
@@ -1031,11 +1054,8 @@ class CommandsMixin:
                     names=names, key=f"waves.{parts[-1]}" if "waves_buttons" in parts else parts[-1],
                     needs="a graph in front" if group == "Spectra" else "an image window",
                 )
-            elif isinstance(entry, Panel):
-                add(f"panel:{entry.panel}", label, lambda panel=entry.panel: self.show_panel(panel), place)
         for panel, text in PANELS_MENU:
-            if f"panel:{panel}" not in commands:
-                add(f"panel:{panel}", f"{text} panel", lambda panel=panel: self.show_panel(panel), "Window > Panels")
+            add(f"panel:{panel}", f"{text} panel", lambda panel=panel: self.show_panel(panel), "Window > Panels")
         for name, place in MENU_ACTIONS:
             label = getattr(self, name).text().replace("&", "").split("\t")[0].rstrip("….")
             if name in ("action_undo", "action_redo"):
@@ -1056,7 +1076,7 @@ class CommandsMixin:
         return commands
 
     def _menu_action_applies(self, name: str) -> bool:
-        """Whether an entry of File, Edit or Utilities can be chosen now. Some
+        """Whether an entry of File, Edit or Scripts can be chosen now. Some
         are judged only while their menu is open, so not by the entry."""
         if name in ("action_undo", "action_redo"):
             target = self._undo_target()
@@ -1084,20 +1104,17 @@ class CommandsMixin:
     def _commands_to_search(self) -> list[UserCommand]:
         """Every command with its place in the menus, its key and all its
         names; in the order of the menus."""
-        texts: dict[str, tuple[str, str, bool]] = {}
+        texts: dict[str, tuple[str, str]] = {}
         order: dict[str, int] = {}
-        for entry, place, group in places():
+        for entry, place, _group in places():
+            command_id = entry.command_id if isinstance(entry, Cmd) else f"button:{entry.path}"
             if isinstance(entry, Cmd):
-                texts.setdefault(entry.command_id, (place, entry.text.rstrip("…"), group not in ("Normalise", "Partition")))
-            command_id = (
-                entry.command_id if isinstance(entry, Cmd) else f"button:{entry.path}" if isinstance(entry, Button) else f"panel:{entry.panel}"
-            )
-            order.setdefault(command_id, len(order))
+                texts[command_id] = (place, entry.name or entry.text.rstrip("…"))
+            order[command_id] = len(order)
         for title, entries in (("Window", WINDOW_MENU), ("Help", HELP_MENU)):
-            texts.update({entry[0]: (title, entry[1].rstrip("…"), True) for entry in entries if entry is not None})
+            texts.update({entry[0]: (title, entry[1].rstrip("…")) for entry in entries if isinstance(entry, tuple)})
         texts.update({
-            "export_graphics": ("File > Export", "", False), "xps_reference": ("Utilities", "", False),
-            "shortcuts": ("Utilities > Commands", "", False),
+            "export_graphics": ("File > Export", ""), "shortcuts": ("Help > Commands", ""),
         })
         if sys.platform == "darwin":
             texts["check_updates"] = ("athina", *texts["check_updates"][1:])
@@ -1108,14 +1125,14 @@ class CommandsMixin:
         found = []
         for command in self._commands.values():
             command_id = command.command_id
-            place, text, named = texts.get(command_id, (command_search.PLACES.get(command_id, ""), "", False))
+            place, text = texts.get(command_id, (command_search.PLACES.get(command_id, ""), ""))
             label = command_search.NAMES.get(command_id, command.label)
             found.append(replace(
                 command, label=label, place=place, key=native_shortcut_text(shortcuts.get(command_id, "")),
                 at_once=command_id in command_search.AT_ONCE, by_name=command_id in command_search.BY_NAME,
                 needs=command_search.NEEDS.get(command_id) or command.needs or getattr(command.enabled, "needs", ""),
                 search=command_search.Entry(
-                    (label, *((text,) if text and named else ())), place,
+                    (label, *((text,) if text else ())), place,
                     command_search.WORDS.get(command_id, ()), command_search.FIRST_FOR.get(command_id, ()),
                 ),
             ))
@@ -1129,7 +1146,8 @@ class CommandsMixin:
             replace(
                 command, near=graph and (command.command_id in for_graphs or command.place == "Analysis > Spectra"),
                 needs="the drift correction to end"
-                if self._alignment_running and command.place.startswith(("Image", "Drift"))
+                if self._alignment_running and command.place.startswith("Image")
+                and not command.place.startswith("Image > Profiles")  # (a profile does not change the image)
                 and command.needs in ("", "an image window", "a stack in front") else command.needs,
             )
             for command in found
@@ -1178,7 +1196,13 @@ class CommandsMixin:
 
     def run_command(self, command_id: str, *, check_enabled: bool = True) -> None:
         command = self._command(str(command_id))
-        if command is None or (check_enabled and not command.is_enabled()):
+        if command is None:
+            return
+        if check_enabled and not command.is_enabled():
+            # By its key, or its entry of the Mac's menu bar, which is on or
+            # greyed as of the last time the menus were refreshed.
+            if command.why_not is not None:
+                self.notify(command.why_not(), 6000)
             return
         command.callback()
         self._recent_commands = [

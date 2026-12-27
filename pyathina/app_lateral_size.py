@@ -1,4 +1,4 @@
-"""Data > Set Equal Lateral Dimensions… on the main window: the images,
+"""Image > Geometry > Equal Lateral Dimensions… on the main window: the images,
 stacks and 4D datasets selected in the Data Browser are cropped in place to
 the fewest rows (x) and the fewest columns (y) among them
 (:mod:`pyathina.lateral_size`), after the dialog
@@ -49,7 +49,7 @@ class LateralSizeMixin:
         return len(self._lateral_size_datasets()[0]) >= 2
 
     def set_equal_lateral_dimensions(self, item_ids=None) -> None:
-        """Data > Set Equal Lateral Dimensions… on the Data Browser's
+        """Image > Geometry > Equal Lateral Dimensions… on the Data Browser's
         selection (or ``item_ids``)."""
         datasets, left_out = self._lateral_size_datasets(item_ids)
         if len(datasets) < 2:

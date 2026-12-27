@@ -1,4 +1,4 @@
-"""The dialog of Image > Second Derivative and Curvature… (the user's pick
+"""The dialog of Image > Filters > Second Derivative… (the user's pick
 1A of 2026-12-19): method, axes, smoothing, with a preview of one plane.
 The numbers are :mod:`pyathina.band_sharpen`'s."""
 

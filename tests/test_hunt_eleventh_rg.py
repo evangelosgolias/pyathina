@@ -36,7 +36,7 @@ class MenuBarAfterTheListTests(MainWindowTestCase):
     def setUp(self) -> None:
         super().setUp()
         window = self.window
-        if window.subject_menu_bar is None:
+        if window.second_menu_bar is None:
             self.skipTest("the menu bar is the system's here")
         window.show()
         self.app.processEvents()

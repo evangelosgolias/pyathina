@@ -47,7 +47,7 @@ from pyathina.preferences import Preferences
 from pyathina.qt_signals import signals_blocked
 from pyathina.settings import app_settings
 from pyathina.theme import set_label_role
-from pyathina.ui_features import ExactDoubleSpinBox, FormNoteLabel, LeaveOutRow
+from pyathina.ui_features import ExactDoubleSpinBox, FormNoteLabel, LeaveOutRow, run_dialog
 from pyathina.xmld import (
     DEFAULT_XMLD_CONSTRAINTS,
     DEFAULT_XMLD_FIT_FUNCTION,
@@ -68,6 +68,38 @@ from pyathina.xmld_angle import (
     signal_at_k2,
     wheel_rotation,
 )
+
+
+class ChoiceDialog(QDialog):
+    """The small dialog of a menu entry that stands for several commands:
+    ``choices`` are (what it does, whether it applies), the first one that
+    applies is chosen."""
+
+    def __init__(self, title: str, text: str, choices, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        layout = QVBoxLayout(self)
+        label = plain_label(text)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        self.buttons = [QRadioButton(name) for name, _applies in choices]
+        for button, (_name, applies) in zip(self.buttons, choices):
+            button.setEnabled(applies)
+            layout.addWidget(button)
+        next((button for button in self.buttons if button.isEnabled()), self.buttons[0]).setChecked(True)
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        layout.addWidget(box)
+
+    def chosen(self) -> int:
+        return next(index for index, button in enumerate(self.buttons) if button.isChecked())
+
+
+def ask_choice(parent, title: str, text: str, choices) -> int | None:
+    """The index of the choice taken; None when cancelled."""
+    dialog = ChoiceDialog(title, text, choices, parent)
+    return dialog.chosen() if run_dialog(dialog) else None
 
 
 class DatasetScalingDialog(QDialog):

@@ -35,7 +35,7 @@ from pyathina.image_operations import (
     select_stack_layers,
 )
 from pyathina.app_alignment import SAVED_DRIFT_CORRECTIONS_METADATA_KEY
-from pyathina.app_subject_menus import SUBJECT_MENUS, Cmd, Sub
+from pyathina.app_subject_menus import SUBJECT_MENUS, Sub
 from pyathina.chunks import combine_stacks, swap_z_and_t
 from pyathina.drawing import LEGACY_SCALE_BAR_KEY, legacy_key_records
 from pyathina.io import load_stack_from_h5, load_stacks_from_files
@@ -1047,10 +1047,7 @@ class MenuTests(CommandCase):
 
     def test_average_stack_is_greyed_for_a_single_image(self) -> None:
         """CE9: it could be chosen, and did nothing, without a word."""
-        action = next(
-            action for action, entry in self.window._subject_entries
-            if isinstance(entry, Cmd) and entry.command_id == "average"
-        )
+        action = self.window.subject_actions["ask_average_stack"]
         for name, layers, on in (("one", 1, False), ("three", 3, True)):
             self.show(self.add(ImageStack(np.zeros((layers, 6, 8)), name=name)))
             self.window.subject_menus["Image"].aboutToShow.emit()

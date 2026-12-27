@@ -1,4 +1,4 @@
-"""The Macros menu: the user's own functions as commands (:mod:`pyathina.macros`).
+"""The macros in Window > Scripts: the user's own functions as commands (:mod:`pyathina.macros`).
 
 An entry asks for the function's arguments (:mod:`pyathina.macro_windows`),
 runs it once or for many files or datasets, one after the other, and tells what
@@ -54,7 +54,7 @@ from pyathina.ui_features import UserCommand, add_menu_entry, run_dialog
 from pyathina.window_placement import show_remembered
 
 logger = logging.getLogger("pyathina.app")
-MACROS_MENU = "Macros"
+MACROS_MENU = "Window > Scripts"
 PROGRESS_AFTER_S = 0.5  # a macro that is done sooner shows no window
 
 
@@ -70,38 +70,40 @@ class MacrosMixin:
         self._macro_values: dict[str, dict[str, tuple[object, object]]] = {}
 
     # ............................................................ the menu
-    def _create_macros_menu(self) -> None:
-        self.macros_menu = QMenu(MACROS_MENU, self)
-        self.macros_menu.setToolTipsVisible(True)
-        self.menuBar().addMenu(self.macros_menu)
-        self.action_my_macros = QAction("My Macros…", self)  # (kept: the menu is made anew each time)
-        self.action_my_macros.setMenuRole(QAction.MenuRole.NoRole)
+    def _add_macro_entries(self, menu: QMenu) -> None:
+        """My Macros and From History, then the macros themselves between two
+        lines (one line while there are none)."""
+        self.action_my_macros = add_menu_entry(menu, "My Macros…")
         self.action_my_macros.triggered.connect(lambda _on=False: self.show_macros_window())
-        self.action_macro_from_history = QAction("From History…", self)
-        self.action_macro_from_history.setMenuRole(QAction.MenuRole.NoRole)
+        self.action_macro_from_history = add_menu_entry(menu, "From History…")
         self.action_macro_from_history.setToolTip("A macro with the steps that made a dataset")
         self.action_macro_from_history.triggered.connect(lambda _on=False: self.macro_from_history())
-        self.macros_menu.aboutToShow.connect(self._rebuild_macros_menu)
-        self._rebuild_macros_menu()
+        menu.addSeparator()
+        self._macro_entries: list[QAction] = []
+        self._macro_entries_end = menu.addSeparator()
+        menu.aboutToShow.connect(self._rebuild_macro_entries)
+        self._rebuild_macro_entries()
 
-    def _rebuild_macros_menu(self) -> None:
+    def _rebuild_macro_entries(self) -> None:
         """The macros as they are in the file now, without running it."""
-        menu = self.macros_menu
-        menu.clear()
+        menu, end = self.scripts_menu, self._macro_entries_end
+        for entry in self._macro_entries:
+            menu.removeAction(entry)
+            entry.deleteLater()
+        self._macro_entries = []
         for macro in self.macro_file.macros():
             # (Without arguments it asks for nothing: it runs at once.)
-            entry = add_menu_entry(menu, macro.name if macro.call.endswith("()") else f"{macro.name}…")
+            entry = add_menu_entry(menu, macro.name if macro.call.endswith("()") else f"{macro.name}…", end)
             entry.setToolTip(macro.text)
             entry.triggered.connect(lambda _on=False, name=macro.name: self.run_macro(name))
+            self._macro_entries.append(entry)
         problem = self.macro_file.problem
         if problem is not None:
             place = f"line {problem.line}: " if problem.line else ""
-            entry = add_menu_entry(menu, f"{self.macro_file.path.name} has a mistake, {place}{problem}")
+            entry = add_menu_entry(menu, f"{self.macro_file.path.name} has a mistake, {place}{problem}", end)
             entry.triggered.connect(lambda _on=False, line=problem.line: self.show_macros_window(line))
-        if not menu.isEmpty():
-            menu.addSeparator()
-        menu.addAction(self.action_my_macros)
-        menu.addAction(self.action_macro_from_history)
+            self._macro_entries.append(entry)
+        end.setVisible(bool(self._macro_entries))
 
     def _macro_commands(self) -> list[UserCommand]:
         """The macros for Search Commands (⌘K)."""

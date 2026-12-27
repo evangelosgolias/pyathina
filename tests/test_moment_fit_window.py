@@ -565,7 +565,8 @@ class WindowTests(MainWindowTestCase):
         self.assertEqual(self.shown_fit().stacks.shape, SHAPE)
 
     def test_in_the_menu_and_the_command_search(self) -> None:
-        entries = [action.text() for action in self.window.subject_menus["Magnetism"].actions()]
+        [menu] = [action.menu() for action in self.window.subject_menus["Analysis"].actions() if action.text() == "Magnetism"]
+        entries = [action.text() for action in menu.actions()]
         self.assertEqual(entries.index("Inspect Moment Maps"), entries.index("XMCD Sum Rules…") + 1)
         entries = [command.search or Entry((command.label,)) for command in self.window._commands_to_search()]
         for words in ("fit of one pixel", "inspect moment maps", "pixel spectra"):

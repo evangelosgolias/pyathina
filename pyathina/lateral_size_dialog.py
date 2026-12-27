@@ -1,4 +1,4 @@
-"""Data > Set Equal Lateral Dimensions…: the dialog (the user's pick A of
+"""Image > Geometry > Equal Lateral Dimensions…: the dialog (the user's pick A of
 the mockups, 2026-12-11).
 
 It says what size the datasets become, shows in a table what each loses for

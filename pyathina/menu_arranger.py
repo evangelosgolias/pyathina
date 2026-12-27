@@ -295,7 +295,7 @@ class MenuArranger(QObject):
             QStyle.PixelMetric.PM_MenuBarItemSpacing, None, top_bar
         )
         self.top_row = MenuRow(self, TOP, top_bar)
-        self.second_row = MenuRow(self, SECOND, window.subject_menu_bar)
+        self.second_row = MenuRow(self, SECOND, window.second_menu_bar)
         # Placed again once the layouts have settled (the shelf, the
         # second row's height).
         self._place_timer = QTimer(self)
@@ -312,9 +312,9 @@ class MenuArranger(QObject):
     def start(self) -> None:
         window = self.window
         # The second row shows while arranging, empty or not.
-        window.subject_menu_bar.setMinimumHeight(window.menuBar().height())
-        window.subject_menu_bar.show()
-        for bar in (window.menuBar(), window.subject_menu_bar):
+        window.second_menu_bar.setMinimumHeight(window.menuBar().height())
+        window.second_menu_bar.show()
+        for bar in (window.menuBar(), window.second_menu_bar):
             bar.setEnabled(False)
         window.workspace.layout().insertWidget(0, self.shelf)
         self.shelf.show()
@@ -355,8 +355,8 @@ class MenuArranger(QObject):
             widget.hide()
             widget.deleteLater()
         self.escape.deleteLater()
-        window.subject_menu_bar.setMinimumHeight(0)
-        for bar in (window.menuBar(), window.subject_menu_bar):
+        window.second_menu_bar.setMinimumHeight(0)
+        for bar in (window.menuBar(), window.second_menu_bar):
             bar.setEnabled(True)
         self.deleteLater()
 

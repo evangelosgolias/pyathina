@@ -298,6 +298,7 @@ class DefaultButtonTests(MainWindowTestCase):
             "AxisDialog": ((graph.graph_look,), {}),
             "ImageCalculationDialog": (tuple(items), {}),
             "ArrowMapDialog": (("s", [("a", "s")], [("a", "s")], ArrowMapSettings(angle_item_id="a")), {}),
+            "ChoiceDialog": (("Partition", "Of", (("Every layer", True), ("Only the layer shown", True))), {}),
             "CalibrateDialog": (("C1s", [("C 1s", 285.2, 0.01)]), {"dataset_name": "C1s"}),
             "ExtractComplexDialog": (("s",), {}),
             "CombineComplexDialog": ((items,), {}),

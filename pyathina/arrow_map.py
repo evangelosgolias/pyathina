@@ -1,5 +1,5 @@
 """Arrow map: block-averaged arrows of an angle map over an image window
-(Magnetism > Arrow Map…).
+(Analysis > Magnetism > Domains > Arrow Map…).
 
 The angle map (degrees or radians) is cut into blocks of N × N pixels,
 from the top-left corner; the last pixels at the right and bottom, fewer
@@ -737,7 +737,7 @@ def colour_chip(colour: QColor, size: QSize) -> QIcon:
 
 class ArrowMapDialog(QDialog):
     """The arrow map of one image window: every change redraws at once
-    (layout A, opened from Magnetism > Arrow Map…)."""
+    (layout A, opened from Analysis > Magnetism > Domains > Arrow Map…)."""
 
     changed = pyqtSignal(object)  # ArrowMapSettings
     # The status's link: give the arrows the directions it speaks of.

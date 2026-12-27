@@ -1004,7 +1004,7 @@ class AppTests(MainWindowTestCase):
 
     def test_the_magnetism_menu_entry(self) -> None:
         action = self.window.subject_actions["sum_rules"]
-        self.window.subject_menus["Magnetism"].aboutToShow.emit()
+        self.window.subject_menus["Analysis"].aboutToShow.emit()
         self.assertTrue(action.isEnabled())
         action.trigger()
         self.assertIsNotNone(self.window.sum_rules_window)

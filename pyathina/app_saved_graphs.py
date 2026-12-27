@@ -1,8 +1,9 @@
-"""Saved graphs: Profiles > Save Graph… and the save button of image windows
-keep a window under a name; Profiles > Saved Graphs recreates it as it was, as
+"""Saved graphs: Window > Save Graph… and the save button of image windows
+keep a window under a name; Window > Saved Graphs recreates it as it was, as
 Igor's window recreation macros do; Delete forgets one. The list lives in
 the experiment's metadata (:mod:`pyathina.saved_graphs`), so it is saved
-with the experiment. Also the state of an image window as an experiment's
+with the experiment. Window > Duplicate Graph makes the front graph again, with
+a copy of its dataset. Also the state of an image window as an experiment's
 layout keeps it. MainWindow takes these methods from
 :class:`SavedGraphsMixin`.
 """
@@ -31,18 +32,21 @@ from pyathina.drawing import (
     saved_records,
     with_drawing,
 )
-from pyathina.experiment import DRAWING_KEY_KINDS
+from pyathina.experiment import DRAWING_KEY_KINDS, with_new_ids
 from pyathina.graph_look import look_state
 from pyathina.image_operations import fitted_directions
 from pyathina.layer_places import axis_values, layers_record, place_now, saved_axis, saved_numbering
+from pyathina.lineslice import LineSliceWindow
 from pyathina.measurement_marks import mark_units
 from pyathina.models import _coord_edges
+from pyathina.profileviewer import SavedProfileWindow
+from pyathina.stack_display import StackDisplayWindow
 from pyathina.ui_features import add_menu_entry
+from pyathina.window_placement import place_over
 from pyathina.window_titles import restore_title, title_state
 
 if TYPE_CHECKING:
     from pyathina.models import ImageStack
-    from pyathina.workspace import StackDisplayWindow
 
 
 def _whole_number(value, default: int) -> int:
@@ -259,21 +263,16 @@ class SavedGraphsMixin:
 
     # ------------------------------------------------------------ the menu
     def _create_saved_graphs_menu(self, parent_menu) -> None:
-        """Profiles > Saved Graphs: the saved graphs by name, each with its
+        """Window > Saved Graphs: the saved graphs by name, each with its
         dataset, then Delete ▸ (or None)."""
-        # No role: on the Mac nothing here moves to the application menu.
-        self.saved_graphs_menu = QMenu("Saved Graphs", parent_menu)
-        self.saved_graphs_menu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
-        parent_menu.addMenu(self.saved_graphs_menu)
+        self.saved_graphs_menu = self._add_submenu(parent_menu, "Saved Graphs")
         self.saved_graphs_delete_menu = QMenu("Delete", self.saved_graphs_menu)
         self.saved_graphs_delete_menu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
         self.saved_graphs_menu.aboutToShow.connect(self._refresh_saved_graphs_menu)
         self._refresh_saved_graphs_menu()
 
     def _refresh_saved_graphs_menu(self) -> None:
-        menu = getattr(self, "saved_graphs_menu", None)
-        if menu is None:
-            return
+        menu = self.saved_graphs_menu
         menu.clear()
         delete_menu = self.saved_graphs_delete_menu
         delete_menu.clear()
@@ -301,9 +300,68 @@ class SavedGraphsMixin:
         menu.addSeparator()
         menu.addMenu(delete_menu)
 
+    # ----------------------------------------------------------- duplicate
+    def _graph_to_duplicate(self) -> StackDisplayWindow | SavedProfileWindow | None:
+        """The window Window > Duplicate Graph copies: the front one, if it is
+        of a dataset (as for Window Title…, behind the Data Browser and the
+        panels the last one)."""
+        window = self._window_to_title()
+        if not isinstance(window, (StackDisplayWindow, SavedProfileWindow)):
+            return None
+        item = self.experiment.get(window.item_id)
+        return window if item is not None and item.kind != "backup" else None
+
+    def _why_no_duplicate_graph(self) -> str:
+        window = self._window_to_title()
+        if self._is_live_graph(window) or isinstance(window, LineSliceWindow):
+            return "This graph has no dataset yet: save the profile first, then duplicate its graph."
+        if isinstance(window, StackDisplayWindow):
+            return "A backup cannot be duplicated: duplicate the graph of its image."
+        return "Duplicate Graph needs an image or the graph of a saved profile in front."
+
+    def duplicate_graph(self) -> StackDisplayWindow | SavedProfileWindow | None:
+        """Copy the datasets the front graph shows, as Data Browser > Duplicate
+        does, and show the copies in a window that looks as the front one."""
+        source = self._graph_to_duplicate()
+        if source is None:
+            return None
+        image, item = isinstance(source, StackDisplayWindow), self.experiment.get(source.item_id)
+        if image:
+            state, ids = self._layout_window_state(source), [item.item_id]
+        else:
+            state = {
+                **self._figure_whole_look(source), "graph_look": source.graph_look.state(options=True),
+                "geometry": self._geometry_text(source), **title_state(source),
+            }
+            ids = list(dict.fromkeys(one["item_id"] for one in state["curves"]))
+        copies = self.make_experiment_copies(ids)
+        copy = copies.get(item.item_id)
+        if copy is None:
+            return None
+        state = with_new_ids(state, {item_id: copied.item_id for item_id, copied in copies.items()})
+        if image:
+            self.set_item_chunk(copy.item_id, item.current_chunk)
+            window = self.display_experiment_item(copy.item_id)
+            self._restore_image_window_state(window, state)
+            self._restore_window_drawing(window, state)
+        else:
+            window = self.display_saved_profile(copy)
+            restore_title(window, state)
+            self._restore_geometry_text(window, state["geometry"])
+            window._profile_legend_default = source._profile_legend_default
+            self._put_graph_look(window, state)
+            self._refresh_1d_operations_target(window)
+        place_over(window, source)
+        self._bring_window_to_front(window)
+        self.notify(
+            f"Duplicated {item.name} as {copy.name}."
+            if len(copies) == 1 else f"Duplicated the graph with copies of its {len(copies)} datasets."
+        )
+        return window
+
     # ---------------------------------------------------------------- save
     def _graph_target(self) -> StackDisplayWindow | None:
-        """The image window Profiles > Save Graph… saves: the active one."""
+        """The image window Window > Save Graph… saves: the active one."""
         window = self._active_stack_display_window
         if window is None or sip.isdeleted(window):
             return None
@@ -361,7 +419,7 @@ class SavedGraphsMixin:
             return None
         # (The menus list it when they open next.)
         self._mark_experiment_dirty("saved_graphs")
-        self.notify(f"Saved graph {record['name']}: Profiles > Saved Graphs recreates it.")
+        self.notify(f"Saved graph {record['name']}: Window > Saved Graphs recreates it.")
         return record
 
     # ------------------------------------------------------------ recreate
@@ -492,7 +550,7 @@ class SavedGraphsMixin:
         answer = QMessageBox.question(
             self,
             "Delete saved graph",
-            f"Delete the saved graph {name}? Its windows stay open; Profiles > "
+            f"Delete the saved graph {name}? Its windows stay open; Window > "
             "Saved Graphs no longer lists it.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,

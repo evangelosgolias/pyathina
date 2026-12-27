@@ -64,8 +64,8 @@ class DataTests(unittest.TestCase):
                     self.assertRegex(notebook.text, rf"\b{item.name}\b")
 
     def test_every_menu_entry_it_names_is_there(self) -> None:
-        known = {(place, entry.text) for entry, place, _group in places()}
-        named = re.findall(r"\b((?:Data|Image|Drift|View|Profiles|Magnetism|STXM|Analysis)(?: > [A-Z][\w()]*(?: [\w()]+)*…?)+)", example.text())
+        known = {(place, entry.text) for entry, place, _group in places()}  # (each path of the program: test_menus_and_manual)
+        named = re.findall(r"\b((?:Image|Drift|View|Profiles|Magnetism|Analysis)(?: > [A-Z][\w()]*(?: [\w()]+)*…?)+)", example.text())
         self.assertEqual(len(named), 10, named)
         for path in named:
             place, _, text = path.rpartition(" > ")
@@ -132,9 +132,9 @@ class RecipeTests(MainWindowTestCase):
         """Steps a and b of the first recipe; the name of the average."""
         self.open(name)
         self.click("flat_field")
-        self.choose("Image > Normalise > By Image")
+        self.choose("Image > Normalise and Background > By Image")
         self.open(f"{name}_norm_img")
-        self.choose("Drift > Auto Drift")
+        self.choose("Image > Drift Correction > Auto Drift")
         self.wait(lambda: not self.window._alignment_running)
         self.window.run_command("average")
         return f"{name}_norm_img_avg"
@@ -166,7 +166,7 @@ class RecipeTests(MainWindowTestCase):
     def test_2_moments(self) -> None:
         display = self.open("Fe_plus")
         display.viewer.set_rectangle_roi(QRectF(2.9, 5.5, 1.7, 0.9))
-        self.choose("Magnetism > XMCD Sum Rules…")
+        self.choose("Analysis > Magnetism > XMCD Sum Rules…")
         rules = self.window.sum_rules_window
         self.wait(lambda: rules.result is not None)
         self.assertEqual((rules.settings.element, rules.settings.holes), ("Fe", Truth.HOLES))
@@ -195,7 +195,7 @@ class RecipeTests(MainWindowTestCase):
             return dialog.result()
 
         with patch.object(XMLDFitDialog, "exec", run):
-            self.choose("Magnetism > Fit XMLD Map…")
+            self.choose("Analysis > Magnetism > Fit XMLD Map…")
         self.wait(lambda: self.window._xmld_fit_thread is None)
         angles = next(item for item in self.experiment.items() if item.name.endswith("xmld_angle"))
         domains = example.xmld_domains(160, 160)[::-1]  # as the camera flips it
@@ -205,7 +205,7 @@ class RecipeTests(MainWindowTestCase):
                 self.assertAlmostEqual(float(np.median(off)), 0.0, delta=0.3)
                 self.assertLess(float(np.std(off)), 4.0)
         display = self.open(angles.name)
-        self.choose("Magnetism > Arrow Map…")
+        self.choose("Analysis > Magnetism > Domains > Arrow Map…")
         self.assertTrue(display.arrow_map_settings)
 
     def test_4_the_core_level(self) -> None:
@@ -235,7 +235,7 @@ class RecipeTests(MainWindowTestCase):
 
     def test_5_thickness_of_the_oxides(self) -> None:
         self.open("oxides_OD")
-        self.choose("STXM > Reference Fit…")
+        self.choose("Analysis > STXM > Reference Fit…")
         fit = self.window.reference_fit_window
         self.assertEqual(
             [action.text().rpartition("/")[2] for action in fit.dataset_menu().actions()][-2:], ["FeO_1nm", "Fe2O3_1nm"]
@@ -266,7 +266,7 @@ class RecipeTests(MainWindowTestCase):
 
     def test_7_the_magnetization_goes_round_in_the_squares(self) -> None:
         self.click("Co_xmcd")
-        self.choose("Magnetism > Magnetization Map…")
+        self.choose("Analysis > Magnetism > Magnetization Map…")
         (window,) = self.window.magnetization_windows
         self.wait(lambda: window._result is not None)
         self.assertEqual([box.answer.state for box in window.answers], ["good"] * 3)
@@ -285,7 +285,7 @@ class RecipeTests(MainWindowTestCase):
                     self.assertAlmostEqual(float(np.mean(off)), 0.0, delta=1.0)
                     self.assertAlmostEqual(float(np.mean(size.data[0][there])), Truth.MAGNETIZATION, delta=0.0015)
         display = self.open("Co_xmcd_m_angle")
-        self.choose("Magnetism > Arrow Map…")
+        self.choose("Analysis > Magnetism > Domains > Arrow Map…")
         self.assertEqual(display.arrow_map_settings["period"], 360)
 
 

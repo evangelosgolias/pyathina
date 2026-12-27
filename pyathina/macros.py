@@ -48,7 +48,7 @@ MACROS_FILE_ENV = "PYATHINA_MACROS_FILE"
 MODULE = "pyathina_user_macros"  # the file, once it has run, among Python's modules
 REQUIRED = inspect.Parameter.empty
 # What the file is at first: a word on how it works, and four examples.
-FIRST_TEXT = '''"""My macros: every function here is a command in athina's Macros menu.
+FIRST_TEXT = '''"""My macros: every function here is a command in athina, under Window > Scripts.
 
 They know all commands of athina's console (Load, Drift, Average, Smooth, Crop,
 Normalise, XMCD, Spectrum, Export ...), np (numpy) and xr (xarray). What a

@@ -100,6 +100,42 @@ class DriftCorrectionTests(MainWindowTestCase):
         finally:
             self._stop_fake_alignment()
 
+    def test_restore_from_backup_applies_where_there_is_a_backup(self) -> None:
+        window, said = self.window, []
+        first, second = (
+            window.add_stack_to_experiment(ImageStack(np.arange(96.0).reshape(3, 4, 8), name=name)) for name in ("first", "second")
+        )
+
+        def applies() -> bool:
+            """In the menu and by its key, which opens no box where it does not."""
+            window._refresh_subject_menus()
+            entry = window.subject_actions["restore_drift_backup"].isEnabled()
+            self.assertEqual(entry, window._commands["restore_drift_backup"].is_enabled())
+            if not entry:
+                said.clear()
+                window.run_command("restore_drift_backup")
+                self.assertEqual(len(said), 1)
+            return entry
+
+        with patch.object(window, "notify", lambda text, *_: said.append(text)), patch(
+            "pyathina.app_backups.QMessageBox.information", side_effect=AssertionError
+        ), patch("pyathina.app_backups.QMessageBox.warning", side_effect=AssertionError):
+            for item_id in (first, second):
+                window.display_experiment_item(item_id)
+            window._set_active_window(first)
+            self.assertFalse(applies())
+            self.assertIn("needs a backup", said[0])
+            window.experiment.create_backup(first)  # as Undo() in the console: no panel hears of it
+            self.assertTrue(applies())
+            window._set_active_window(second)
+            self.assertFalse(applies())
+            window._set_active_window(first)
+            with patch.multiple(window, _alignment_running=True, _alignment_target_id=second):
+                self.assertTrue(applies())  # the drift correction is of the other one
+            with patch.multiple(window, _alignment_running=True, _alignment_target_id=first):
+                self.assertFalse(applies())
+                self.assertIn("Wait for the drift correction", said[0])
+
     def test_drift_result_never_overwrites_a_dataset_changed_meanwhile(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.random.rand(4, 8, 10), name="edited")
@@ -229,7 +265,7 @@ class DriftCorrectionTests(MainWindowTestCase):
 
     def test_manual_drift_does_not_start_in_interactive_xmcd(self) -> None:
         # The Drift panel's tools are off for an Interactive XMCD window: a
-        # crosshair started there (Shift+D) could not be removed.
+        # crosshair started there could not be removed.
         item_id, window = self._open_interactive_xmcd()
         self.window._set_active_window(item_id, window)
         with patch.object(self.window, "notify") as notify:
@@ -311,7 +347,7 @@ class DriftCorrectionTests(MainWindowTestCase):
         self.assertTrue(processing.chk_allow_rotation.isHidden())
         self.assertTrue(processing.chk_allow_skew.isHidden())
 
-    def test_shift_d_opens_manual_drift_panel_and_enables_crosshair(self) -> None:
+    def test_manual_drift_opens_the_panel_and_shows_the_crosshair(self) -> None:
         item_id = self.window.add_stack_to_experiment(
             ImageStack(np.zeros((2, 12, 14)), name="shortcut-manual-drift")
         )

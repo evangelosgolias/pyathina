@@ -1,4 +1,4 @@
-"""Arrow map (Magnetism > Arrow Map…): the dialog of the front
+"""Arrow map (Analysis > Magnetism > Domains > Arrow Map…): the dialog of the front
 image window, and the arrows it draws there (see pyathina.arrow_map)."""
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ class ArrowMapMixin:
 
     # ------------------------------------------------------------ dialog
     def open_arrow_map_dialog(self) -> None:
-        """The arrow map of the front image window (Magnetism > Arrow map)."""
+        """The arrow map of the front image window (Analysis > Magnetism > Domains > Arrow Map…)."""
         context = self._active_context(complex_ok=True)
         if context is None:
             return

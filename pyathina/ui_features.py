@@ -396,9 +396,10 @@ def menu_text(name: str) -> str:
     return name.replace("&", "&&")
 
 
-def add_menu_entry(menu, text: str) -> QAction:
+def add_menu_entry(menu, text: str, before: QAction | None = None) -> QAction:
     """Add an entry that shows ``text`` as it is (the name of a window,
-    file, notebook or command can be anything) and stays in its menu.
+    file, notebook or command can be anything) and stays in its menu: at its
+    end, or before another entry.
 
     "&" shows as it is. On macOS, Qt moves an entry whose text starts with
     About, Config, Preference, Options, Setting, Setup, Quit or Exit (or
@@ -409,7 +410,7 @@ def add_menu_entry(menu, text: str) -> QAction:
     entry joins the menu."""
     action = QAction(menu_text(text), menu)
     action.setMenuRole(QAction.MenuRole.NoRole)
-    menu.addAction(action)
+    menu.insertAction(before, action)
     return action
 
 
@@ -661,6 +662,8 @@ class UserCommand:
     by_name: bool = False
     near: bool = False
     needs: str = ""
+    # What its key says while it is greyed; without it, nothing.
+    why_not: Callable[[], str] | None = None
 
     def is_enabled(self) -> bool:
         return self.enabled is None or bool(self.enabled())

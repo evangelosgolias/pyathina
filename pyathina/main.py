@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QApplication
 from pyathina.app import MainWindow
 from pyathina import app_icon, complex_data, number_boxes, ondemand, plain_text, qt_gc, updates
 from pyathina.diagnostics import configure_logging, install_exception_hooks
+from pyathina.mac_menus import leave_out_full_screen_entry
 from pyathina.preferences import Preferences
 from pyathina.settings import app_settings, migrate_legacy_names
 from pyathina.theme import apply_appearance, configure_plot_theme
@@ -100,6 +101,10 @@ def main() -> None:
     if sys.platform.startswith("win"):  # elsewhere they are deleted at once
         ondemand.remove_left_behind()
     configure_plot_theme()
+    try:
+        leave_out_full_screen_entry()
+    except Exception:  # never stop athina from starting
+        pass
     app = QApplication(sys.argv)
     app_icon.install(app)  # the owl on athina's windows, Dock and taskbar
     qt_gc.install()  # garbage collection in the GUI thread only

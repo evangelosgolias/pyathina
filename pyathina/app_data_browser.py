@@ -397,11 +397,12 @@ class DataBrowserMixin:
     def make_experiment_copy(self, item_id: str) -> None:
         self.make_experiment_copies([item_id])
 
-    def make_experiment_copies(self, item_ids: list[str]) -> None:
+    def make_experiment_copies(self, item_ids: list[str]) -> dict[str, ExperimentItem]:
         """Data Browser > Duplicate (⌘D) or Make a copy: an independent copy
         of each dataset, beside it; the copies are selected after. Backups
-        are left out (a backup can only restore its source)."""
-        copies: list[ExperimentItem] = []
+        are left out (a backup can only restore its source). The copies, by
+        the id of what they are of."""
+        found: dict[str, ExperimentItem] = {}
         refused: list[str] = []
         for item_id in item_ids:
             try:
@@ -416,11 +417,12 @@ class DataBrowserMixin:
                 metadata, annotation = resolved
                 annotation["shown"] = False
                 self._store_analysis_metadata(copied, metadata)
-            copies.append(copied)
+            found[str(item_id)] = copied
+        copies = list(found.values())
         if not copies:
             if refused:
                 QMessageBox.warning(self, "Cannot make copy", refused[0])
-            return
+            return found
         self._mark_experiment_dirty("make_copy")
         self._refresh_browser(select_id=copies[-1].item_id)
         self.workspace.select_datasets([copied.item_id for copied in copies])
@@ -432,6 +434,7 @@ class DataBrowserMixin:
         if refused:
             message = message[:-1] + f"; {len(refused)} left out: {refused[0]}"
         self.statusBar().showMessage(message)
+        return found
 
     # ------------------------------------------------- removing datasets
     def remove_experiment_item(self, item_id: str) -> None:

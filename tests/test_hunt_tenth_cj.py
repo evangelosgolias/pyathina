@@ -243,7 +243,7 @@ class CalibrateOnASetScaleTests(ProfileCase):
         self.assertTrue(action.isEnabled())
         with patch.object(QMessageBox, "information") as said:
             self.assertEqual(self._calibrate(action.trigger), [])
-        for words in ("Set scale > Use source scale", "Data > Change Scaling…"):
+        for words in ("Set scale > Use source scale", "Edit > Scaling, Angles to k > Change Scaling…"):
             self.assertIn(words, said.call_args.args[2])
         np.testing.assert_array_equal(self._stack_energies(), self.energies)
         self.assertNotIn(CALIBRATION_METADATA_KEY, self.window.experiment.get(self.item_id).stack.data_array.attrs)
@@ -283,7 +283,7 @@ class CalibrateOnASetScaleTests(ProfileCase):
         action = t_profile.process_actions["calibrate"]
         self.assertTrue(action.isVisible())
         self.assertFalse(action.isEnabled())
-        self.assertIn("Data > Change Scaling…", action.toolTip())
+        self.assertIn("Edit > Scaling, Angles to k > Change Scaling…", action.toolTip())
         t_profile.process_actions["peak_fit"].trigger()
         fit = self.window.peak_fit_windows[-1]
         self._calibrate(lambda: self.window.open_calibration(fit))

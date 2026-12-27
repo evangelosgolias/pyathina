@@ -4,11 +4,11 @@
 A right-click on a menu's title moves it left or right, to the other row, or
 hides it; Arrange Menus… drags them all, with the Hidden shelf
 (:mod:`pyathina.menu_arranger`); Reset Menus brings back the layout athina
-comes with. The arrangement is saved (:mod:`pyathina.menu_arrangement`). The
-second row goes away when it is empty, and a top row that does not fit the
-Browser hands its last menus on to the second row, so that none ends up
-behind the menu bar's ». On the Mac the system's menu bar keeps every menu
-as it comes.
+comes with, which is one row. The arrangement is saved
+(:mod:`pyathina.menu_arrangement`). The second row shows only when it has menus:
+those moved there, and the last ones of a top row that does not fit the
+Browser, so that none ends up behind the menu bar's ». On the Mac the system's
+menu bar keeps every menu as it comes.
 """
 
 from __future__ import annotations
@@ -32,6 +32,11 @@ from pyathina.menu_arrangement import (
 from pyathina.menu_arranger import MenuArranger
 from pyathina.ui_features import add_menu_entry
 
+# The second row leaves the Alt key to the window's menu bar, so that Alt goes
+# to File, as on Windows (a style hint: no Python event filter, which PyQt's
+# clean-up at exit could call; see qt_exit).
+SECOND_ROW_STYLE = "QMenuBar { menubar-altkey-navigation: 0; }"
+
 
 class MenuArrangementMixin:
     """The main window's side of arranging the menus."""
@@ -41,22 +46,18 @@ class MenuArrangementMixin:
         where the menu bar is part of the window."""
         self.menu_arrangement: MenuArrangement | None = None
         self.menu_arranger: MenuArranger | None = None
-        if self.subject_menu_bar is None:
+        if self.menuBar().isNativeMenuBar():
             return
-        bars = (self.menuBar(), self.subject_menu_bar)
-        # Every menu by its title, as made (athina's own layout).
-        self._menus_by_title = {
-            action.text(): action.menu()
-            for bar in bars
-            for action in bar.actions()
-            if action.menu() is not None
-        }
+        # At the top of the Browser, outside the margins of its contents.
+        self.second_menu_bar = QMenuBar(self.workspace)
+        self.second_menu_bar.setNativeMenuBar(False)
+        self.second_menu_bar.setStyleSheet(SECOND_ROW_STYLE)
+        self.workspace.layout().setMenuBar(self.second_menu_bar)
+        bars = (self.menuBar(), self.second_menu_bar)
         self._menu_bar_actions = {
             menu.menuAction() for menu in self._menus_by_title.values()
         }
-        self._menu_arrangement_default = MenuArrangement.default(
-            list(self.subject_menus), ("Macros", "Utilities")
-        )
+        self._menu_arrangement_default = MenuArrangement(list(self.subject_menus))
         self.menu_arrangement = MenuArrangement.from_json(
             self.settings.value(SETTINGS_KEY, ""), self._menu_arrangement_default
         )
@@ -123,7 +124,7 @@ class MenuArrangementMixin:
         if self.menu_arrangement is None:
             return
         top, second = display_rows(self.menu_arrangement, self.top_row_fits)
-        bars = ((self.menuBar(), top), (self.subject_menu_bar, second))
+        bars = ((self.menuBar(), top), (self.second_menu_bar, second))
         if any(self._menu_bar_titles(bar) != titles for bar, titles in bars):
             for bar, _titles in bars:
                 for action in bar.actions():
@@ -133,7 +134,7 @@ class MenuArrangementMixin:
                 for title in titles:
                     bar.addAction(self._menus_by_title[title].menuAction())
         arranging = self.menu_arranger is not None
-        self.subject_menu_bar.setVisible(bool(second) or arranging)
+        self.second_menu_bar.setVisible(bool(second) or arranging)
         if arranging:
             self.menu_arranger.relayout()
 
@@ -237,7 +238,7 @@ class MenuArrangementMixin:
             entry = add_menu_entry(hidden, hidden_title)
             entry.triggered.connect(
                 lambda _checked=False, value=hidden_title: self._change_menu_arrangement(
-                    lambda a: a.move(value, SECOND), acted_on=value
+                    lambda a: a.move(value, TOP), acted_on=value
                 )
             )
         menu.addMenu(hidden).setEnabled(bool(shown.hidden))

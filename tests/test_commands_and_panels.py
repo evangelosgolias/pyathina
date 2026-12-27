@@ -39,7 +39,8 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertEqual(shortcuts["average"], "A")
         self.assertEqual(shortcuts["background"], "B")
         self.assertEqual(shortcuts["auto_drift"], "D")
-        self.assertEqual(shortcuts["manual_drift"], "Shift+D")
+        self.assertEqual(shortcuts["duplicate_graph"], "Shift+D")
+        self.assertNotIn("manual_drift", shortcuts)
         self.assertEqual(shortcuts["z_profile"], "Z")
         self.assertEqual(shortcuts["line_profile"], "L")
         self.assertEqual(shortcuts["range_panel"], "R")
@@ -453,11 +454,12 @@ class CommandsAndPanelsTests(MainWindowTestCase):
             texts,
             ["Spectral PCA / Clusters…", "Robust PCA Background…", "Particle Analysis…"],
         )
+        # (Robust PCA Background is with the other backgrounds, in Image.)
         menu = self.window.subject_menus["Analysis"].actions()
         first = menu.index(self.window.analysis_tool_actions[0])
-        last = menu.index(self.window.analysis_tool_actions[-1])
+        self.assertIs(menu[first + 1], self.window.analysis_tool_actions[-1])
         self.assertTrue(menu[first - 1].isSeparator())
-        self.assertTrue(menu[last + 1].isSeparator())
+        self.assertTrue(menu[first + 2].isSeparator())
 
     def test_operations_tabs_can_launch_as_individual_panels(self) -> None:
         page, title = self.window.processing.tab_pages["xmcd"]
@@ -621,35 +623,16 @@ class CommandsAndPanelsTests(MainWindowTestCase):
             self.assertIn("border-radius: 6px", button.styleSheet())
             self.assertIn("padding: 2px 8px", button.styleSheet())
 
-    def test_utility_menus_are_grouped_under_utilities(self) -> None:
-        top_level = [
-            action.text()
-            for action in self.window.menuBar().actions()
-            if action.text()
-        ]
-        self.assertIn("Utilities", top_level)
-        for title in ("Notebooks", "Scripting", "Commands"):
-            self.assertNotIn(title, top_level)
+    def test_scripts_and_help_hold_what_was_in_utilities(self) -> None:
+        def menus_in(menu) -> list[str]:
+            return [action.text() for action in menu.actions() if action.menu() is not None]
 
-        utilities_menu = next(
-            action.menu()
-            for action in self.window.menuBar().actions()
-            if action.text() == "Utilities"
-        )
-        # The photoemission database comes first, not in a submenu.
-        first = utilities_menu.actions()[0]
-        self.assertIs(first, self.window.action_xps_reference)
-        self.assertEqual(first.text(), "Photoemission database...")
-        self.assertIsNone(first.menu())
-        utility_titles = [
-            action.text()
-            for action in utilities_menu.actions()
-            if action.menu() is not None
-        ]
-        self.assertEqual(utility_titles, ["Notebooks", "Scripting", "Commands"])
-        self.assertIs(self.window.notebooks_menu.parent(), utilities_menu)
-        self.assertIs(self.window.scripting_menu.parent(), utilities_menu)
-        self.assertIs(self.window.commands_menu.parent(), utilities_menu)
+        self.assertEqual(menus_in(self.window.scripts_menu), ["Notebooks", "Jupyter Kernel"])
+        self.assertIn(self.window.action_python_console, self.window.scripts_menu.actions())
+        self.assertEqual(menus_in(self.window.help_menu), ["Commands"])
+        self.assertEqual(menus_in(self.window.commands_menu), ["Favorites", "Recent"])
+        self.assertIn(self.window.action_shortcut_editor, self.window.commands_menu.actions())
+        self.assertIn(self.window.subject_actions["xps_reference"], self.window.subject_menus["Analysis"].actions())
 
     def test_commands_track_favorites_and_recent_usage(self) -> None:
         self.window.set_command_favorite("tasks", True)
@@ -727,7 +710,7 @@ class CommandsAndPanelsTests(MainWindowTestCase):
         self.assertTrue(root_item.font(0).bold())
         menu_names = [menu.title() for menu in self.window.menu_bar_menus()]
         self.assertEqual(
-            menu_names[:5], ["File", "Edit", "Data", "Image", "Drift"]
+            menu_names[:4], ["File", "Edit", "View", "Image"]
         )
         file_menu = self.window.menuBar().actions()[0].menu()
         self.assertEqual(

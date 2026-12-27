@@ -81,7 +81,9 @@ class AlignmentMixin:
     """The drift correction methods of MainWindow (``self`` is the main
     window)."""
 
-    def show_auto_drift_panel(self) -> None:
+    def show_drift_panel(self) -> None:
+        """The panel for both ways (D). A manual drift that is on goes on: only
+        its button and closing the panel end it."""
         context = self._active_context(complex_ok=True)
         if context is None:
             return
@@ -91,7 +93,7 @@ class AlignmentMixin:
             focus_widget=self.processing.btn_auto_align,
         )
         self.notify(
-            "Choose drift options, then press Auto drift correction."
+            "Choose drift options, then press Auto drift correction, or switch Manual drift on."
         )
 
     def _refuse_manual_drift_on_preview(self, item, display) -> bool:
@@ -139,9 +141,6 @@ class AlignmentMixin:
             "Manual drift ready: place the crosshair on a feature, "
             "then set the anchor."
         )
-
-    def toggle_manual_drift_shortcut(self) -> None:
-        self.show_manual_drift_panel()
 
     def _alignment_method_buttons(self) -> dict[str, object]:
         return {

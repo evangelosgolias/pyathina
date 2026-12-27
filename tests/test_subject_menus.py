@@ -1,8 +1,7 @@
-"""The subject menus (Data, Image, Drift, View, Profiles, Magnetism, STXM,
-Analysis) between Edit and Utilities, which took the place of Operations and
-Plot: entries run their command (its current shortcut shown, greyed out when
-it does not apply) or click the panel button they stand for (enabled and
-checked as it is); Window > Panels opens the panels."""
+"""The subject menus (View, Image, Analysis) between Edit and Window: entries run
+their command (its current shortcut shown, greyed out when it does not apply) or
+click the panel button they stand for (enabled and checked as it is); Window >
+Panels opens the panels."""
 
 from __future__ import annotations
 
@@ -20,7 +19,8 @@ import numpy as np
 from PyQt6.QtCore import QPoint, QRectF
 from PyQt6.QtWidgets import QInputDialog, QStyle
 
-from pyathina.app_subject_menus import Button, Cmd, SUBJECT_MENUS, subject_entries
+from pyathina.app_subject_menus import Button, Cmd, places
+from pyathina.menu_arrangement import SECOND
 from pyathina.models import ImageStack
 from tests.main_window_case import MainWindowTestCase
 
@@ -41,10 +41,13 @@ class SubjectMenuTests(MainWindowTestCase):
         return item_id, display
 
     def entries(self, title: str) -> list[str]:
-        """A menu as the user sees it: '-' for a line, then its entries,
+        """A menu, or a submenu ("Image > Profiles"), as the user sees it: '-' for a line, then its entries,
         with '(off)' after greyed-out ones."""
+        title, _sign, sub = title.partition(" > ")
         menu = self.window.subject_menus[title]
         menu.aboutToShow.emit()
+        if sub:
+            [menu] = [action.menu() for action in menu.actions() if action.text() == sub]
         return [
             "-"
             if action.isSeparator()
@@ -53,7 +56,7 @@ class SubjectMenuTests(MainWindowTestCase):
         ]
 
     def enabled(self) -> dict[str, bool]:
-        self.window.subject_menus["Profiles"].aboutToShow.emit()
+        self.window.subject_menus["Image"].aboutToShow.emit()
         return {
             key: action.isEnabled()
             for key, action in self.window.subject_actions.items()
@@ -90,23 +93,19 @@ class SubjectMenuTests(MainWindowTestCase):
         self.assertTrue(action.isChecked())
         button.setChecked(False)
 
-    def test_a_row_of_their_own_where_the_menu_bar_is_in_the_window(self) -> None:
-        bar = self.window.menuBar()
-        row = self.window.subject_menu_bar
-        if bar.isNativeMenuBar():  # the Mac: all of them in the menu bar
+    def test_the_menu_bar_in_the_window_is_one_row(self) -> None:
+        bar, row = self.window.menuBar(), self.window.second_menu_bar
+        if bar.isNativeMenuBar():  # the Mac: no second row
             self.assertIsNone(row)
             return
-        # Windows and Linux (and offscreen): the menu bar holds File, Edit,
-        # Utilities, Window and Help; the subject menus have a row of their
-        # own at the top of the Data Browser.
         self.assertEqual(
             [action.text() for action in bar.actions()],
-            ["File", "Edit", "Macros", "Utilities", "Window", "Help"],
+            ["File", "Edit", "View", "Image", "Analysis", "Window", "Help"],
         )
-        self.assertEqual(
-            [action.text() for action in row.actions()],
-            ["Data", "Image", "Drift", "View", "Profiles", "Magnetism", "STXM", "Analysis"],
-        )
+        # The second row, for menus the user moves there: at the top of the
+        # Data Browser, and hidden while it is empty.
+        self.assertEqual(row.actions(), [])
+        self.assertTrue(row.isHidden())
         self.assertIs(self.window.workspace.layout().menuBar(), row)
         self.assertFalse(row.isNativeMenuBar())
         # Alt goes to the window's menu bar (File), not to the row.
@@ -119,6 +118,7 @@ class SubjectMenuTests(MainWindowTestCase):
         # The Browser keeps its size (as high as the screen has room for); the
         # row sits right under the menu bar, as wide as the window.
         self.window.show()
+        self.window._change_menu_arrangement(lambda menus: menus.move("Image", SECOND))
         self.app.processEvents()
         frame = self.window.frameGeometry().height() - self.window.height()
         room = self.window.screen().availableGeometry().height() - frame
@@ -126,17 +126,12 @@ class SubjectMenuTests(MainWindowTestCase):
         top = row.mapTo(self.window, QPoint(0, 0))
         self.assertEqual((top.x(), top.y()), (0, bar.geometry().bottom() + 1))
         self.assertEqual(row.width(), self.window.width())
+        self.window.reset_menu_arrangement()
 
-    def test_the_menus_sit_between_edit_and_utilities(self) -> None:
-        titles = [menu.title() for menu in self.window.menu_bar_menus()]
-        self.assertEqual(
-            titles,
-            ["File", "Edit", "Data", "Image", "Drift", "View", "Profiles",
-             "Magnetism", "STXM", "Analysis", "Macros", "Utilities", "Window", "Help"],
-        )
+    def test_a_submenu_shows_its_keys_and_what_applies(self) -> None:
         self.show_image()
         self.assertEqual(
-            self.entries("Profiles"),
+            self.entries("Image > Profiles"),
             [
                 "Z-profile\tZ",
                 "Line Profile\tL",
@@ -146,26 +141,22 @@ class SubjectMenuTests(MainWindowTestCase):
                 "Saved Profiles of This Image (off)",  # none saved yet
                 "-",
                 "Draw ROI",  # a submenu
-                "-",
-                "Save Graph…",
-                "Saved Graphs",  # a submenu: the saved graphs by name
             ],
         )
         self.assertTrue(self.action("linked_view").isCheckable())
         self.assertFalse(self.action("z_profile").isCheckable())
 
     def test_every_entry_is_a_command_or_a_panel_button(self) -> None:
-        for entry in subject_entries():
+        for entry, _place, _group in places():
             if isinstance(entry, Cmd):
                 self.assertIn(entry.command_id, self.window._commands, entry)
             elif isinstance(entry, Button):
                 self.assertIsNotNone(self.window._subject_button(entry.path), entry)
         # Every button of the panels' command tabs has its entry.
-        buttons = {entry.path for entry in subject_entries() if isinstance(entry, Button)}
+        buttons = {entry.path for entry, _place, _group in places() if isinstance(entry, Button)}
         self.assertIn("processing.btn_flip_stack", buttons)
         self.assertIn("processing.waves_buttons.make", buttons)
         self.assertIn("one_d_operations.operations_bar.btn_formula", buttons)
-        self.assertEqual([title for title, _ in SUBJECT_MENUS][0], "Data")
 
     def test_a_button_entry_clicks_its_button(self) -> None:
         button = self.window.processing.btn_flip_stack
@@ -183,14 +174,14 @@ class SubjectMenuTests(MainWindowTestCase):
         self.assertEqual(clicked, [True])
         # A button that is on or off: the entry is too.
         rectangle = self.action("processing.btn_draw_rectangle")
-        self.entries("Profiles")
+        self.entries("Image")
         self.assertTrue(rectangle.isCheckable())
         rectangle.trigger()
-        self.entries("Profiles")
+        self.entries("Image")
         self.assertTrue(self.window.processing.btn_draw_rectangle.isChecked())
         self.assertTrue(rectangle.isChecked())
 
-    def test_panels_open_from_their_menus_and_window_panels(self) -> None:
+    def test_panels_open_from_window_panels(self) -> None:
         self.app.processEvents()  # the Operations panel opens at start
         self.assertEqual(
             [action.text() for action in self.window.panels_menu.actions() if action.text()],
@@ -201,11 +192,7 @@ class SubjectMenuTests(MainWindowTestCase):
         self.window.panel_actions["drift"].trigger()
         self.app.processEvents()
         self.assertTrue(self.window.individual_processing_windows["drift"].isVisible())
-        stxm_panel = next(
-            action for action in self.window.subject_menus["STXM"].actions()
-            if action.text() == "STXM Panel…"
-        )
-        stxm_panel.trigger()
+        self.window.panel_actions["stxm"].trigger()
         self.app.processEvents()
         self.assertTrue(self.window.individual_processing_windows["stxm"].isVisible())
         self.assertIn(
@@ -237,7 +224,7 @@ class SubjectMenuTests(MainWindowTestCase):
         item_id, display = self.show_image()
         display.show_roi(True)
         display.viewer.set_roi(1.0, 1.0, 2.0, 2.0)
-        self.entries("Profiles")  # opening the menu
+        self.entries("Image")  # opening the menu
         self.action("z_profile").trigger()
         profile = self.window.z_profile_window
         self.assertIsNotNone(profile)
@@ -253,7 +240,7 @@ class SubjectMenuTests(MainWindowTestCase):
         self.assertIn(item_id, self.window.saved_profile_overview_windows)
 
     def test_a_disabled_entry_does_nothing(self) -> None:
-        self.entries("Profiles")
+        self.entries("Image")
         self.action("z_profile").trigger()  # no image
         self.assertIsNone(self.window.z_profile_window)
         self.assertNotIn("z_profile", self.window._recent_commands)

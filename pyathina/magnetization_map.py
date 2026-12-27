@@ -1,5 +1,5 @@
 """The direction and size of the magnetization in every pixel, from a stack of
-finished XMCD images with a layer for each direction of the light (Magnetism >
+finished XMCD images with a layer for each direction of the light (Analysis > Magnetism >
 Magnetization Map…, and MagnetizationMap in the console). No Qt here.
 
 The images are taken as they are: they lie on each other already, and the user

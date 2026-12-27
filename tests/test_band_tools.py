@@ -1,5 +1,5 @@
-"""Image > Second Derivative and Curvature… and Data > Convert Angles to
-k… in the main window (the user's picks 1A and 2A of 2026-12-19)."""
+"""Image > Filters > Second Derivative… and Edit > Scaling, Angles to k >
+Convert Angles to k… in the main window (the user's picks 1A and 2A of 2026-12-19)."""
 
 from __future__ import annotations
 
@@ -281,5 +281,6 @@ class BandToolsTests(MainWindowTestCase):
 
     def test_the_menus_hold_the_two_commands(self) -> None:
         texts = lambda menu: [action.text().split("\t")[0] for action in menu.actions()]  # noqa: E731
-        self.assertIn("Convert Angles to k…", texts(self.window.subject_menus["Data"]))
-        self.assertIn("Second Derivative and Curvature…", texts(self.window.subject_menus["Image"]))
+        menus = {action.text(): action.menu() for menu in (self.window.edit_menu, self.window.subject_menus["Image"]) for action in menu.actions()}
+        self.assertIn("Convert Angles to k…", texts(menus["Scaling, Angles to k"]))
+        self.assertIn("Second Derivative…", texts(menus["Filters"]))

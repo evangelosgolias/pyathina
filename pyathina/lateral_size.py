@@ -1,4 +1,4 @@
-"""Set Equal Lateral Dimensions (Data menu): datasets of different lateral
+"""Equal Lateral Dimensions (Image > Geometry): datasets of different lateral
 sizes are cropped to the fewest pixels along x and the fewest along y among
 them (Igor's rows and columns), so that they line up pixel for pixel.
 

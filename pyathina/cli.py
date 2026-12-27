@@ -157,7 +157,7 @@ def _run(args: argparse.Namespace) -> int:
             # (By the name given: a link is not named after the file it leads to,
             # which may have no ending.)
             if is_experiment_file(source):
-                raise ValueError(f"{source} is an athina experiment: open it, or drag datasets out of it (File > Browse)")
+                raise ValueError(f"{source} is an athina experiment: open it, or drag datasets out of it (File > Import > Browse Experiment…)")
             stack = load_stack_auto(source)
             name = args.name or stack.name  # (of several files, those after the first get a number)
             imported.append(

@@ -73,10 +73,12 @@ from pyathina.operation_dialogs import (
     ImageFilterDialog,
     ResamplingDialog,
     ThresholdDialog,
+    ask_choice,
 )
 from pyathina.qt_signals import signals_blocked
 from pyathina.region_operations import partition_stack, region_pixels
 from pyathina.repeat_processing import history
+from pyathina.shortcut_cheatsheet import native_shortcut_text
 from pyathina.stack_display import StackDisplayWindow
 from pyathina.stxm import match_i0_spectrum
 from pyathina.ui_features import run_dialog
@@ -101,6 +103,37 @@ class ImageOperationsMixin:
             return
         item, _ = context
         self.average_experiment_item(item.item_id)
+
+    def ask_average_stack(self) -> None:
+        """Image > Average Stack…: is the stack kept, as with the key, or
+        deleted?"""
+        context = self._active_context(complex_ok=True)
+        if context is None:
+            return
+        item, _ = context
+        key = native_shortcut_text(self._effective_command_shortcuts().get("average", ""))
+        edits = (
+            f"Edit data holds changes to '{item.name}' that are not applied: the average is made "
+            "without them, and deleting the stack drops them.\n\n"
+            if self._has_unapplied_edits(item)
+            else ""
+        )
+        choice = ask_choice(
+            self,
+            "Average Stack",
+            f"{edits}Save the average of '{item.name}' as a new dataset, and",
+            (
+                (f"Keep the stack{f' (key {key})' if key else ''}", self._commands["average"].is_enabled()),
+                (
+                    f"Delete the stack{' and its backup' if self.experiment.backup_for(item.item_id) is not None else ''}",
+                    self.processing.btn_average_delete_stack.isEnabled(),
+                ),
+            ),
+        )
+        if choice == 0:
+            self.run_menu_command("average")
+        elif choice == 1:
+            self.average_and_delete_active_stack(asked=True)
 
     def fft_active_stack(self) -> None:
         """Stack/image operations ▸ FFT (⇧F): the magnitude of the Fourier
@@ -173,7 +206,8 @@ class ImageOperationsMixin:
         )
         self.statusBar().showMessage(f"FFT of {item.name} as {saved.name}{note}.")
 
-    def average_and_delete_active_stack(self) -> None:
+    def average_and_delete_active_stack(self, *, asked: bool = False) -> None:
+        """``asked``: in the dialog of Image > Average Stack… already."""
         context = self._active_context(complex_ok=True)
         if context is None:
             return
@@ -201,7 +235,7 @@ class ImageOperationsMixin:
             if self._has_unapplied_edits(item)
             else ""
         )
-        answer = QMessageBox.question(
+        answer = QMessageBox.StandardButton.Yes if asked else QMessageBox.question(
             self,
             "Average and delete stack",
             (
@@ -650,7 +684,7 @@ class ImageOperationsMixin:
             if now is not None and now[0]:  # flipped only
                 what = (
                     f"{item.name} was flipped already: only a turn by {round(now[0], 2) + 0.0:g}° is left "
-                    "to the lab (Image > Rotate Image…)."
+                    "to the lab (Image > Geometry > Rotate Image…)."
                 )
                 then = " This one would flip it back."
         else:

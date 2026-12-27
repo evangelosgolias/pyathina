@@ -444,7 +444,7 @@ class _MapWindow(MainWindowTestCase):
         self.check(display)
 
     def rotate(self, angle: float, flip_y: bool = False) -> None:
-        """Image > Rotate Image…, Overwrite, for each of the datasets."""
+        """Image > Geometry > Rotate Image…, Overwrite, for each of the datasets."""
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             self.every_map(lambda display: self.window._overwrite_with_rotation(display.item_id, angle, flip_y))
 

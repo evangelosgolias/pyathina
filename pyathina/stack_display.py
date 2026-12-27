@@ -278,7 +278,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
     # ⌘⌫ in the window: close it and remove its dataset (the app asks).
     close_and_remove_requested = pyqtSignal(str)
     # The save button: keep this window as a saved graph (the app asks for
-    # its name; Profiles > Saved Graphs recreates it).
+    # its name; Window > Saved Graphs recreates it).
     save_graph_requested = pyqtSignal(str)
     # Show as ▸ Extract to dataset… of a complex image (the app asks which
     # parts).
@@ -300,7 +300,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.item_id = str(item_id)
         self.stack = stack
         self.current_index = 0
-        # Arrow map (Magnetism > Arrow Map…): its overlay and settings.
+        # Arrow map (Analysis > Magnetism > Domains > Arrow Map…): its overlay and settings.
         self.arrow_map_item = None
         self.arrow_map_settings: dict | None = None
         # What the arrows were drawn along, if along it: the light's angle of
@@ -404,7 +404,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         self.btn_save_graph = QPushButton()
         self.btn_save_graph.setToolTip(
             "Save graph…: keep this window's colors, zoom and pan, display "
-            "range, layer and drawing under a name. Profiles > Saved Graphs "
+            "range, layer and drawing under a name. Window > Saved Graphs "
             "recreates it."
         )
         self.btn_save_graph.setAccessibleName("Save graph")
@@ -484,7 +484,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         )
         # The badge: "Active" on the window operations act on, "Active/L"
         # when its view is also linked to another window's (View > Linked
-        # view), "L" on a linked window that is not the active one.
+        # View), "L" on a linked window that is not the active one.
         self.lbl_active = QLabel("Active")
         self.lbl_active.setToolTip(ACTIVE_BADGE_TIP)
         set_label_role(self.lbl_active, "badge")
@@ -909,7 +909,7 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if meaning == "phase":
             return (
                 "This map holds a fit's phase, not the light's angle: its values are\n"
-                "no directions. Fit the stack again (Magnetism > Fit XMLD Map…)."
+                "no directions. Fit the stack again (Analysis > Magnetism > Fit XMLD Map…)."
             )
         if self._wheel_rotation():
             left = turn_not_made(self.stack)
@@ -919,12 +919,12 @@ class StackDisplayWindow(OwnTitle, QMainWindow):
         if meaning == "angle" and value_directions(self.stack) not in (None, (True, 0.0)):
             return (
                 "This map is not in the lab: its values are not the directions seen.\n"
-                "Fit the stack again (Magnetism > Fit XMLD Map…)."
+                "Fit the stack again (Analysis > Magnetism > Fit XMLD Map…)."
             )
         if is_joined_phase(self.stack):
             return (
                 "This map was made of a fit's phase, which need not be the light's angle.\n"
-                "For directions, fit the stack again (Magnetism > Fit XMLD Map…)."
+                "For directions, fit the stack again (Analysis > Magnetism > Fit XMLD Map…)."
             )
         return zero_of_the_lab(self.stack)
 

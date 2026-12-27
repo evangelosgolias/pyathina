@@ -1,4 +1,4 @@
-"""Magnetism > Magnetization Map…: opens the window
+"""Analysis > Magnetism > Magnetization Map…: opens the window
 (:mod:`pyathina.magnetization_window`) on the stack of XMCD images selected in
 the Data Browser, or on that of a saved map with its settings, and saves its
 maps as datasets in a folder. MainWindow takes these methods from

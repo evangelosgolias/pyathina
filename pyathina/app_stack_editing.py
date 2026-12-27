@@ -31,6 +31,7 @@ from pyathina.image_operations import (
     unlike_values,
 )
 from pyathina.models import ImageStack
+from pyathina.operation_dialogs import ask_choice
 from pyathina.source_files import remember_raw_files
 
 
@@ -721,8 +722,13 @@ class StackEditingMixin:
     def partition_active_image(self) -> None:
         self._partition_active_region(current_layer_only=True)
 
-    def _partition_active_region(self, *, current_layer_only: bool) -> None:
-        """Partition wave / Partition layer: the marquee, else the ROI."""
+    def ask_partition(self) -> None:
+        """Image > Geometry > Partition…"""
+        self._partition_active_region(current_layer_only=None)
+
+    def _partition_active_region(self, *, current_layer_only: bool | None) -> None:
+        """Partition wave / Partition layer: the marquee, else the ROI.
+        ``current_layer_only`` None: a dialog asks."""
         context = self._active_context(complex_ok=True)
         if context is None:
             return
@@ -738,6 +744,16 @@ class StackEditingMixin:
                 "Draw a marquee on the image (or a rectangle ROI) first.",
             )
             return
+        if current_layer_only is None:
+            choice = ask_choice(
+                self,
+                "Partition",
+                f"Save the region marked on '{item.name}' as a new dataset, of",
+                (("Every layer", True), ("Only the layer shown", True)),
+            )
+            if choice is None:
+                return
+            current_layer_only = choice == 1
         layer = int(display.current_index) if current_layer_only else None
         self._partition_region(
             item.item_id,

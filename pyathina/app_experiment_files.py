@@ -1138,7 +1138,7 @@ class ExperimentFilesMixin:
 
     def _prepare_script_save(self, destination: Path, named: bool) -> None:
         """Before session.save() writes (the console, a notebook, a macro): as
-        File > Save, with an error where that asks. It replaced what another
+        File > Save Experiment, with an error where that asks. It replaced what another
         athina had saved, made a renamed folder again, and left out what was
         typed in open notebooks."""
         if not named and not is_folder(destination.parent):
@@ -1151,7 +1151,7 @@ class ExperimentFilesMixin:
             raise ValueError(
                 f"{destination.name} has been saved by another athina since you opened it "
                 "here: nothing was saved. Save under another name, session.save('…'), or "
-                "with File > Save, which asks before it replaces that version."
+                "with File > Save Experiment, which asks before it replaces that version."
             )
         self._commit_open_notebooks()
         self._commit_open_notes(ask=False)

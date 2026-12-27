@@ -916,7 +916,7 @@ class ArrowMapWindowTests(MainWindowTestCase):
         self.assertTrue(sip.isdeleted(first_dialog) or not first_dialog.isVisible())
         self.assertIs(self.window._arrow_map_dialog_for(second), dialog)
         self.assertTrue(dialog.isVisible())
-        # It follows a rename, and Magnetism > Arrow map raises it.
+        # It follows a rename, and Analysis > Magnetism > Domains > Arrow Map… raises it.
         self.window.rename_experiment_item(self.phase_id, "phase_renamed")
         self.app.processEvents()
         offered = [dialog.cmb_angles.itemText(i) for i in range(dialog.cmb_angles.count())]

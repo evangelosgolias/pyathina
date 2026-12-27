@@ -1,5 +1,5 @@
-"""Second derivative and curvature of images and stacks (Image > Second
-Derivative and Curvature…, the user's pick 1A of 2026-12-19): the usual way
+"""Second derivative and curvature of images and stacks (Image > Filters >
+Second Derivative…, the user's pick 1A of 2026-12-19): the usual way
 to make broad bands of a band map visible.
 
 Methods (``f`` is the data after the smoothing asked for):

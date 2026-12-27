@@ -591,7 +591,7 @@ class FiguresMixin:
         return next((item for item in self.experiment.items() if item.item_id not in before and item.profile is not None), None)
 
     def _figure_panel_of_graph(self, name: str) -> Panel | None:
-        """A panel that shows a saved graph (Profiles > Saved Graphs)."""
+        """A panel that shows a saved graph (Window > Saved Graphs)."""
         record = graphs.find_graph(self.experiment.metadata, name)
         item = self.experiment.get(str(record["item_id"])) if record is not None else None
         if item is None or item.stack is None:

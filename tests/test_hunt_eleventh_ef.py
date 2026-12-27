@@ -81,17 +81,17 @@ class MenuKeysTests(MainWindowTestCase):
                 self.ran, ["save", "open", "new", "save_as", "palette", "load", "preferences"]
             )
 
-    def test_the_palette_opens_by_its_key_with_the_utilities_menu_hidden(self) -> None:
+    def test_the_palette_opens_by_its_key_with_a_menu_hidden(self) -> None:
         window = self.window
-        if window.subject_menu_bar is None:
+        if window.second_menu_bar is None:
             self.skipTest("menus are arranged on Windows and Linux only")
         self.spy(palette=window.action_command_palette)
         self.addCleanup(window.reset_menu_arrangement)
         window._change_menu_arrangement(
-            lambda menus: menus.move("Utilities", HIDDEN), acted_on="Utilities"
+            lambda menus: menus.move("Analysis", HIDDEN), acted_on="Analysis"
         )
         self.app.processEvents()
-        self.assertNotIn("Utilities", [a.text() for a in window.menuBar().actions()])
+        self.assertNotIn("Analysis", [a.text() for a in window.menuBar().actions()])
         self.press(window, Qt.Key.Key_K, CTRL)
         self.assertEqual(self.ran, ["palette"])
 
@@ -139,7 +139,7 @@ class MenuBarOfTheDataBrowserTests(MainWindowTestCase):
     def setUp(self) -> None:
         super().setUp()
         window = self.window
-        if window.subject_menu_bar is None:
+        if window.second_menu_bar is None:
             self.skipTest("the menu bar is the system's here")
         window.show()
         self.app.processEvents()  # the Operations panel opens at the start
@@ -160,7 +160,7 @@ class MenuBarOfTheDataBrowserTests(MainWindowTestCase):
         """Click a title of the menu bar: the Data Browser comes to the front."""
         window = self.window
         self.activate(window)
-        for bar in (window.menuBar(), window.subject_menu_bar):
+        for bar in (window.menuBar(), window.second_menu_bar):
             for action in bar.actions():
                 if action.text() == title:
                     place = bar.actionGeometry(action).center()

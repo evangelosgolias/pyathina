@@ -1,4 +1,4 @@
-"""The Macros menu, the window a macro's arguments make, runs for many files
+"""The macros in the Scripts menu, the window a macro's arguments make, runs for many files
 and My Macros (pyathina.app_macros, pyathina.macro_windows)."""
 
 from __future__ import annotations
@@ -113,21 +113,26 @@ class MacroCase(MainWindowTestCase):
 
 class MenuTests(MacroCase):
     def entries(self) -> list[str]:
-        self.window.macros_menu.aboutToShow.emit()
-        return [action.text() for action in self.window.macros_menu.actions()]
+        """What the Scripts menu has between its two lines."""
+        self.window.scripts_menu.aboutToShow.emit()
+        texts = ["-" if action.isSeparator() else action.text() for action in self.window.scripts_menu.actions() if action.isVisible()]
+        self.assertEqual(texts[:4], ["Notebooks", "My Macros…", "From History…", "-"])
+        self.assertEqual(texts[-2:], ["Python Console", "Jupyter Kernel"])
+        between = texts[4:-2]
+        self.assertEqual(between[-1:], ["-"] if between else [])
+        return between[:-1]
 
     def test_the_macros_are_the_entries_as_the_file_is_now(self) -> None:
         macros = ["averaged…", "ratio…", "plus_one…", "pair…", "region_mean…", "nothing", "endless…", "broken…"]
-        self.assertEqual(self.entries(), [*macros, "", "My Macros…", "From History…"])
+        self.assertEqual(self.entries(), macros)
         self.window.macro_file.write("def other(): pass\n")
-        self.assertEqual(self.entries(), ["other", "", "My Macros…", "From History…"])
+        self.assertEqual(self.entries(), ["other"])
         self.window.macro_file.write("def other(: pass\n")
         entries = self.entries()
         self.assertTrue(entries[0].startswith("macros.py has a mistake, line 1:"), entries)
         self.window.macro_file.path.unlink()
-        self.assertEqual(self.entries(), ["My Macros…", "From History…"])  # (and no file is made for a look)
+        self.assertEqual(self.entries(), [])  # (and no file is made for a look)
         self.assertFalse(self.window.macro_file.exists())
-        self.assertEqual(self.window.macros_menu.actions()[-2:], [self.window.action_my_macros, self.window.action_macro_from_history])
 
     def test_search_commands_finds_them_and_runs_them(self) -> None:
         dialog = CommandPaletteDialog(self.window._commands_to_search(), set(), [], self.window)

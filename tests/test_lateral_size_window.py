@@ -1,4 +1,4 @@
-"""Data > Set Equal Lateral Dimensions… in the main window and its dialog:
+"""Image > Geometry > Equal Lateral Dimensions… in the main window and its dialog:
 the selection, what each dataset becomes (values and coordinates), the
 backup (unticked unless chosen, then remembered), datasets left out, and
 open windows."""
@@ -74,9 +74,8 @@ class SetEqualLateralDimensionsTests(MainWindowTestCase):
         with patch.object(LateralSizeDialog, "exec", accept_with(where, backup, seen)):
             self.window.run_command("equal_lateral_dimensions")
 
-    def test_the_data_menu_entry_needs_two_images(self) -> None:
-        texts = [action.text().split("\t")[0] for action in self.window.subject_menus["Data"].actions()]
-        self.assertEqual(texts[texts.index("Redimension…") + 1], "Set Equal Lateral Dimensions…")
+    def test_the_menu_entry_needs_two_images(self) -> None:
+        self.assertEqual(self.window.subject_actions["equal_lateral_dimensions"].text(), "Equal Lateral Dimensions…")
         command = self.window._commands["equal_lateral_dimensions"]
         self.window.workspace.select_datasets(self.ids[:1])
         self.assertFalse(command.is_enabled())

@@ -56,7 +56,7 @@ class OperationsWindowsMixin:
                 window.set_panel_widget(page)
 
     def _panel_in_its_own_window(self, panel_id: str) -> None:
-        """Window > Panels > 1D (4D) Data Processing: the panel in its own
+        """Window > Panels > 1D Data Processing, or 4D: the panel in its own
         window, out of the Operations window if it is a tab there."""
         window = self._operations_panel_window(panel_id)
         page = self.processing.detach_tab(panel_id)

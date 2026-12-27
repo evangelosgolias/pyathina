@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import NamedTuple
 
-# By command id, or by the name of the panel's button (the menus' Button entries; waves.* are those of the Data menu).
+# By command id, or by the name of the panel's button (the menus' Button entries; waves.* are those of Edit > Make and Edit Data).
 WORDS: dict[str, tuple[str, ...]] = {
     # ------------------------------------------------------------------ data
     "display": ("open image", "view", "plot", "show image"),
@@ -46,6 +46,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     ),
     "load_matching_files": ("import files", "wildcard", "file pattern"),
     "copy_active_image": ("duplicate image",),
+    "duplicate_graph": ("copy graph", "clone", "duplicate window", "duplicate image", "same graph again"),
     "current_data_folder": ("go to folder", "change folder"),
     "equal_lateral_dimensions": ("same size", "same number of pixels", "crop to the same size", "trim"),
     "convert_angles_to_k": ("ARPES", "k space", "momentum conversion", "Brillouin zone"),
@@ -103,16 +104,15 @@ WORDS: dict[str, tuple[str, ...]] = {
     ),
     "threshold": ("binary image", "binarize", "mask", "segmentation"),
     "edges": ("edge detection", "find edges", "contours", "outline", "sobel", "canny"),
-    "second_derivative": ("ARPES bands", "differentiate", "laplacian", "sharpen bands"),
+    "second_derivative": ("Second Derivative and Curvature", "ARPES bands", "differentiate", "laplacian", "sharpen bands"),
     "fft": ("fourier transform",),
     "fft_filter": ("fourier filter", "periodic noise", "remove stripes", "mask in fourier space", "low pass", "high pass", "band pass", "notch filter"),
-    "btn_rgb_to_grayscale": ("grayscale", "black and white", "convert color image"),
-    "btn_grayscale_to_rgb": ("three color channels",),
+    "btn_rgb_to_grayscale": ("Color: RGB → Gray", "grayscale", "black and white", "convert color image"),
+    "btn_grayscale_to_rgb": ("Color: Gray → RGB", "three color channels",),
     "complex_extract": ("magnitude", "phase", "real part", "imaginary part", "ptychography"),
     "complex_phase_ramp": ("phase tilt", "ptychography"),
     "complex_combine": ("magnitude and phase", "real and imaginary"),
     "repeat_processing": ("batch", "same steps on other data", "apply to many", "recipe", "macro", "reprocess"),
-    "btn_operations_restore": ("undo processing", "original data", "revert image"),
     # ----------------------------------------------------------------- drift
     "auto_drift": (
         "align images", "alignment", "image registration", "register stack", "shift correction", "stabilize", "undrift", "StackReg", "feature tracking",
@@ -128,7 +128,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "btn_linear_drift": ("even drift", "interpolate drift"),
     "btn_global_reference_drift": ("align to one image", "register to a reference"),
     "btn_save_global_reference": ("reference image for the alignment",),
-    "restore_drift_backup": ("undo drift", "original data", "revert image"),
+    "restore_drift_backup": ("undo drift", "undo processing", "original data", "revert image"),
     # ------------------------------------------------------------------ view
     "range_panel": ("brightness", "contrast", "histogram", "image histogram", "color scale", "levels", "limits", "colormap", "LUT"),
     "save_view": ("keep zoom", "copy zoom", "same region"),
@@ -188,8 +188,8 @@ WORDS: dict[str, tuple[str, ...]] = {
         "iXMC(L)D", "iXMCD", "dichroism", "linear dichroism", "asymmetry", "align two images", "magnetic contrast", "warp", "circular left and right",
     ),
     "btn_xmcd_combinations": ("XMCD of all pairs", "all pairs", "dichroism of all pairs"),
-    "btn_split_stack_xmcd": ("XMCD of two halves", "dichroism of two halves"),
-    "btn_random_sample_xmcd": ("XMCD of random halves", "dichroism of random halves", "noise estimate"),
+    "btn_split_stack_xmcd": ("Split Stack XMC(L)D", "XMCD of two halves", "dichroism of two halves"),
+    "btn_random_sample_xmcd": ("Random Sample XMC(L)D", "XMCD of random halves", "dichroism of random halves", "noise estimate"),
     "sum_rules": ("spin moment", "orbital moment", "magnetic moment", "magnetization in µB"),
     "inspect_moment_maps": ("fit of one pixel", "pixel spectra", "spin moment", "orbital moment"),
     "domain_segmentation": ("magnetic domains", "domain area", "count domains"),
@@ -250,7 +250,7 @@ WORDS: dict[str, tuple[str, ...]] = {
     "check_updates": ("new version", "upgrade"),
     "close_window": ("close",),
     "zoom_window": ("maximize",),
-    # -------------------------------------------------- File, Edit, Utilities
+    # ---------------------------------------------------- File, Edit, Scripts
     "action_open_example": ("demo", "sample data", "test data", "tutorial", "learn", "try athina"),
     "action_new_experiment": ("start again", "empty experiment"),
     "action_open_experiment": ("load experiment", "pxp", "h5"),
@@ -350,7 +350,7 @@ AT_ONCE = frozenset({
     "btn_rotate_image_from_metadata",
     "btn_align", "btn_auto_align", "btn_apply_saved_drift", "btn_drift_image", "btn_cascade_drift", "btn_linear_drift",
     "btn_global_reference_drift", "btn_flip_stack", "btn_insert_images", "btn_append_images", "centre_histogram",
-    "btn_operations_restore", "restore_drift_backup", "chunks_swap",
+    "restore_drift_backup", "chunks_swap",
 })
 
 # Commands that write or replace the experiment, or close a window: so too,
@@ -358,7 +358,7 @@ AT_ONCE = frozenset({
 BY_NAME = frozenset({"action_new_experiment", "action_open_example", "action_save_experiment", "close_window"})
 
 # What a greyed command waits for, where it is not just an image window.
-_MANUAL = "manual drift switched on (Drift > Manual Drift…)"
+_MANUAL = "manual drift switched on (in the Drift Correction panel)"
 NEEDS = {
     "equal_lateral_dimensions": "two or more images selected in the Data Browser",
     "chunks_combine": "two or more stacks selected in the Data Browser",
@@ -366,7 +366,7 @@ NEEDS = {
     "convert_angles_to_k": "an image or stack, in front or selected",
     "slice_viewer": "a stack, in front or selected",
     "btn_flip_stack": "a stack in front", "btn_average_delete_stack": "a stack in front",
-    "btn_operations_restore": "a backup of the image in front",
+    "restore_drift_backup": "a backup of the image in front",
     "btn_apply_saved_drift": "a drift-corrected dataset selected in the Data Browser, and a stack in front",
     "btn_set_manual_anchor": _MANUAL, "btn_linear_drift": _MANUAL, "btn_save_global_reference": _MANUAL,
     "btn_drift_image": "an anchor set in manual drift", "btn_cascade_drift": "an anchor set in manual drift",
@@ -376,6 +376,7 @@ NEEDS = {
     "complex_extract": "complex data in front", "complex_phase_ramp": "complex data in front",
     "repeat_processing": "a dataset with processing steps, and another image",
     "info_cursor": "an image or a graph in front", "saved_profiles_overview": "an image with saved profiles",
+    "duplicate_graph": "an image or the graph of a saved profile in front",
     "save_graph": "an image window", "export_graphics": "an image window", "sum_rules": "two spectra or energy stacks",
     "action_undo": "something to take back in the window in front", "action_redo": "something undone in the window in front",
     "action_revert_experiment": "an experiment that has a file", "action_export_image": "an image",

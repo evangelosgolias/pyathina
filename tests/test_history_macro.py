@@ -681,7 +681,7 @@ class ButtonTests(_Buttons):
 
 
 class WindowTests(_Buttons):
-    """Macros > From History…"""
+    """Window > Scripts > From History…"""
 
     def setUp(self) -> None:
         super().setUp()

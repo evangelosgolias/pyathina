@@ -1,7 +1,7 @@
-"""The subject menus of the menu bar, between Edit and Utilities: Data, Image,
-Drift, View, Profiles, Magnetism, STXM and Analysis (the user's pick A, on
-2026-12-11, of the mockups: menus in the menu bar, not a row in the Data
-Browser). They took the place of the Operations and Plot menus.
+"""The subject menus of the menu bar, between Edit and Window: View, Image and
+Analysis; and the two menus of the data under Edit. (14 menus became 7 on
+2026-12-27, by the user's order: Data went under Edit, Drift and Profiles under
+Image, Magnetism and STXM under Analysis, and Scripts under Window.)
 
 Every entry is one of three kinds, so a menu and a panel always do the same:
 
@@ -10,20 +10,15 @@ Every entry is one of three kinds, so a menu and a panel always do the same:
 * :class:`Button`, a button of a panel: it clicks the button (the panel's
   own code runs, with the panel's settings) and is enabled, and checked, as
   the button is;
-* :class:`Panel`, a panel to open.
+* :class:`Ask`, one entry for two of these: a small dialog asks which.
 
 The panels themselves (buttons and settings) open from the Window menu:
-Operations Panel with its tabs, and Window > Panels each on its own;
-Drift Correction Panel… and STXM Panel… open the two that hold settings.
+Operations Panel with its tabs, and Window > Panels each on its own.
 Entries are made with :func:`ui_features.add_menu_entry`, so that on the Mac
 none moves to the application menu (an entry starting with "Setting", say).
 
-Where the menu bar is part of the Data Browser window (Windows, Linux), the
-subject menus have a row of their own below it, at the top of the Browser
-(the user's pick A of the Windows mockups, 2026-12-11): the Windows 11 style
-pads each title by about 34 px, so the thirteen menus needed about 865 px in
-one row while the Browser opens 580 px wide. Where the menu bar is the
-system's (the Mac's, a Linux desktop's global menu) they stay in it.
+Where the menu bar is part of the Data Browser window (Windows, Linux) the user
+can move these menus (:mod:`pyathina.app_menu_arrangement`).
 """
 
 from __future__ import annotations
@@ -31,167 +26,97 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import QMenu, QMenuBar
+from PyQt6.QtWidgets import QMenu
 
+from pyathina import number_boxes
 from pyathina.ui_features import add_menu_entry, menu_text
 
 
 @dataclass(frozen=True)
 class Cmd:
-    """A command of the registry."""
+    """A command of the registry. ``name``: its name in Search Commands where
+    ``text`` says too little without its menu ("By Stack")."""
 
     command_id: str
     text: str
     checkable: bool = False
     tooltip: str = ""
+    name: str = ""
 
 
 @dataclass(frozen=True)
 class Button:
     """A panel button, by its path from the main window
     (``processing.btn_bin_image``; a dictionary's key after a dot:
-    ``processing.waves_buttons.make``)."""
+    ``processing.waves_buttons.make``). ``name`` as :class:`Cmd`'s."""
 
     path: str
     text: str
+    name: str = ""
 
 
 @dataclass(frozen=True)
-class Panel:
-    """A panel to open: ``processing`` (all tabs), a tab of it
-    (``drift``…), ``one_d`` or ``four_d``."""
+class Ask:
+    """An entry that asks which of the commands ``of`` is meant: ``method`` of
+    the main window does. Search Commands has each of them by its own name."""
 
-    panel: str
+    method: str
     text: str
+    of: tuple
 
 
 @dataclass(frozen=True)
 class Sub:
-    """A submenu."""
+    """A submenu. ``prefix``: Search Commands puts its name before those of
+    its entries ("Layers: Insert")."""
 
     text: str
     entries: tuple
+    prefix: bool = False
 
 
-SAVED_GRAPHS = "saved_graphs"  # Profiles > Saved Graphs (app_saved_graphs)
-FIGURES = "figures"  # View > Figures (app_figures)
-LISTS = (SAVED_GRAPHS, FIGURES)  # menus of what the experiment keeps
+FIGURES = "figures"  # View > Figures (app_figures): those of the experiment
 _P = "processing."
 _WAVES = "processing.waves_buttons."
 _BAR = "one_d_operations.operations_bar."
 
-SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
-    ("Data", (
+# Edit, between Redo and Preferences: Igor's Data menu.
+EDIT_ENTRIES: tuple = (
+    Sub("Make and Edit Data", (
         Button(_WAVES + "make", "Make…"),
         Button(_WAVES + "duplicate", "Duplicate…"),
         Button(_WAVES + "concatenate", "Concatenate…"),
         Button(_WAVES + "split", "Split…"),
         None,
         Button(_WAVES + "redimension", "Redimension…"),
-        Cmd("equal_lateral_dimensions", "Set Equal Lateral Dimensions…"),
         Button(_WAVES + "rotate", "Rotate…"),
         Button(_WAVES + "insert_points", "Insert Points…"),
         Button(_WAVES + "delete_points", "Delete Points…"),
         None,
         Button(_WAVES + "compose", "Compose Expression…"),
         Button(_WAVES + "unwrap", "Unwrap…"),
-        Button(_WAVES + "scaling", "Change Scaling…"),
-        Cmd("convert_angles_to_k", "Convert Angles to k…"),
         None,
         Button(_WAVES + "rename", "Rename…"),
         Button(_WAVES + "kill", "Kill…"),
     )),
-    ("Image", (
-        Sub("Layers", (
-            Button(_P + "btn_insert_images", "Insert…"),
-            Button(_P + "btn_append_images", "Append…"),
-            Cmd("extract_layers", "Extract Range…"),
-            Button(_P + "btn_extract_images_to_folder", "Extract to Folder…"),
-            Button(_P + "btn_save_layer", "Save Layer…"),
-            Button(_P + "btn_remove_images", "Remove…"),
-            None,
-            Cmd("unpack_to_sources", "Unpack to Source"),
-        )),
-        Cmd("copy_active_image", "Make Copy"),
-        None,
-        Cmd("average", "Average Stack"),
-        Button(_P + "btn_average_delete_stack", "Average and Delete Stack"),
-        None,
-        Button(_P + "btn_flip_stack", "Flip Stack"),
-        Cmd("rotate", "Rotate Axes"),
-        Cmd("rotate_image", "Rotate Image…"),
-        Button(_P + "btn_rotate_image_from_metadata", "Rotate by FoVRot"),
-        None,
-        Cmd("bin", "Binning…"),
-        Cmd("resample", "Resampling…"),
-        Sub("Partition", (
-            Button(_P + "btn_partition_stack", "Every Layer"),
-            Button(_P + "btn_partition_image", "Layer Shown"),
-        )),
-        None,
-        Sub("Normalise", (
-            Button(_P + "btn_normalize_by_image", "By Image"),
-            Button(_P + "btn_normalize_by_line", "By Line"),
-            Cmd("normalise_by_stack", "By Stack"),
-        )),
-        Cmd("centre_histogram", "Centre Histogram"),
-        None,
-        Button(_P + "btn_image_calculation", "Calculate…"),
-        Button(_P + "btn_interactive_image_calculation", "Interactive Calculation…"),
-        None,
-        Cmd("background", "Background…"),
-        Button(_P + "btn_flatten_background", "Flatten…"),
-        Cmd("filter", "Filter…"),
-        Cmd("threshold", "Threshold…"),
-        Cmd("edges", "Edges…"),
-        Cmd("second_derivative", "Second Derivative and Curvature…"),
-        None,
-        Cmd("fft", "FFT"),
-        Cmd("fft_filter", "FFT Filtering…"),
-        None,
-        Sub("Color", (
-            Button(_P + "btn_rgb_to_grayscale", "RGB → Gray"),
-            Button(_P + "btn_grayscale_to_rgb", "Gray → RGB"),
-        )),
-        Sub("Complex", (
-            Cmd("complex_extract", "Extract Parts…"),
-            Cmd("complex_phase_ramp", "Remove Phase Ramp…"),
-            Cmd("complex_combine", "Combine as Complex…"),
-        )),
-        None,
-        Cmd("repeat_processing", "Repeat Processing…"),
-        Button(_P + "btn_operations_restore", "Restore from Backup"),
+    Sub("Scaling, Angles to k", (
+        Button(_WAVES + "scaling", "Change Scaling…"),
+        Cmd("convert_angles_to_k", "Convert Angles to k…"),
     )),
-    ("Drift", (
-        Cmd("auto_drift", "Drift Correction Panel…"),
-        None,
-        Button(_P + "btn_align", "Drift"),
-        Button(_P + "btn_auto_align", "Auto Drift"),
-        Button(_P + "btn_apply_saved_drift", "Apply Saved Drift"),
-        None,
-        Sub("Manual Drift", (
-            Cmd("manual_drift", "Manual Drift…"),
-            None,
-            Button(_P + "btn_set_manual_anchor", "Set Anchor"),
-            Button(_P + "btn_drift_image", "Drift Image"),
-            Button(_P + "btn_cascade_drift", "Cascade"),
-            Button(_P + "btn_linear_drift", "Linear Drift"),
-            None,
-            Button(_P + "btn_save_global_reference", "Save Reference"),
-            Button(_P + "btn_show_global_reference", "Show Reference"),
-            Button(_P + "btn_global_reference_drift", "Drift to Reference"),
-        )),
-        None,
-        Cmd("restore_drift_backup", "Restore from Backup"),
-    )),
+)
+
+SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
     ("View", (
-        Cmd("save_view", "Save View"),
-        Cmd("apply_view", "Apply View"),
-        Cmd("save_display_defaults", "Grab Display Range"),
-        Cmd("apply_display_settings", "Apply Display Settings"),
-        None,
+        Sub("Display Settings", (
+            Cmd("save_view", "Save View"),
+            Cmd("apply_view", "Apply View"),
+            None,
+            Cmd("save_display_defaults", "Grab Display Range"),
+            Cmd("apply_display_settings", "Apply Display Settings"),
+            None,
+            Cmd("square_image", "Square Image"),
+        )),
         Cmd("range_panel", "Contrast Panel"),
-        Cmd("square_image", "Square Image"),
         Cmd("info_cursor", "Info Cursor"),
         Cmd("drawing_tools", "Drawing Tools"),
         None,
@@ -203,7 +128,6 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
         None,
         Cmd("new_figure", "New Figure"),
         FIGURES,
-        None,
         Sub("Measure", (
             Button(_P + "btn_measure_distance", "Distance"),
             Button(_P + "btn_measure_angle", "Angle"),
@@ -212,60 +136,101 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
             None,
             Button(_P + "btn_edit_measurement_markings", "Edit Marks"),
             Button(_P + "btn_clear_measurement_markings", "Clear Marks"),
-        )),
-        Button(_P + "btn_set_measurement_scale", "Set Scale…"),
-    )),
-    ("Profiles", (
-        Cmd("z_profile", "Z-profile"),
-        Cmd("line_profile", "Line Profile"),
-        Cmd("line_slice", "Plane Profile"),
-        Cmd("xps_profile", "XPS Profile"),
-        Cmd("xps_from_saved_settings", "XPS Profiles from Saved Settings"),
-        Cmd("saved_profiles_overview", "Saved Profiles of This Image"),
-        None,
-        Sub("Draw ROI", (
-            Button(_P + "btn_draw_line", "Line"),
-            Button(_P + "btn_draw_rectangle", "Rectangle"),
-            Button(_P + "btn_draw_circle", "Circle"),
-            Button(_P + "btn_draw_ellipse", "Ellipse"),
-            Button(_P + "btn_draw_polygon", "Polygon"),
             None,
-            Button(_P + "btn_draw_clear", "Clear"),
+            Button(_P + "btn_set_measurement_scale", "Set Scale…"),
+        ), prefix=True),
+    )),
+    ("Image", (
+        Sub("Layers", (
+            Button(_P + "btn_insert_images", "Insert…"),
+            Button(_P + "btn_append_images", "Append…"),
+            Cmd("extract_layers", "Extract Range…"),
+            Button(_P + "btn_extract_images_to_folder", "Extract to Folder…"),
+            Button(_P + "btn_save_layer", "Save Layer…"),
+            Button(_P + "btn_remove_images", "Remove…"),
+            None,
+            Cmd("unpack_to_sources", "Unpack to Source"),
+        ), prefix=True),
+        Sub("Geometry", (
+            Button(_P + "btn_flip_stack", "Flip Stack"),
+            Cmd("rotate", "Rotate Axes"),
+            Cmd("rotate_image", "Rotate Image…"),
+            Button(_P + "btn_rotate_image_from_metadata", "Rotate by FoVRot"),
+            None,
+            Cmd("bin", "Binning…"),
+            Cmd("resample", "Resampling…"),
+            Ask("ask_partition", "Partition…", (
+                Button(_P + "btn_partition_stack", "Every Layer", name="Partition: Every Layer"),
+                Button(_P + "btn_partition_image", "Layer Shown", name="Partition: Layer Shown"),
+            )),
+            Cmd("equal_lateral_dimensions", "Equal Lateral Dimensions…"),
+        )),
+        Sub("Normalise and Background", (
+            Button(_P + "btn_normalize_by_image", "By Image", name="Normalise: By Image"),
+            Button(_P + "btn_normalize_by_line", "By Line", name="Normalise: By Line"),
+            Cmd("normalise_by_stack", "By Stack", name="Normalise: By Stack"),
+            Cmd("centre_histogram", "Centre Histogram"),
+            None,
+            Cmd("background", "Background…"),
+            Button(_P + "btn_flatten_background", "Flatten…"),
+            Cmd("pca_background", "Robust PCA Background…", tooltip=(
+                "Separate a low-rank background from a sparse foreground. Uses the front image window, or the Data Browser selection.")),
+        )),
+        Sub("Drift Correction", (
+            Cmd("auto_drift", "Drift Correction Panel…"),
+            None,
+            Button(_P + "btn_align", "Drift"),
+            Button(_P + "btn_auto_align", "Auto Drift"),
+            Button(_P + "btn_apply_saved_drift", "Apply Saved Drift"),
+        )),
+        Sub("Filters", (
+            Cmd("filter", "Filter…"),
+            Cmd("threshold", "Threshold…"),
+            Cmd("edges", "Edges…"),
+            Cmd("second_derivative", "Second Derivative…"),
+            None,
+            Cmd("fft", "FFT"),
+            Cmd("fft_filter", "FFT Filtering…"),
+        )),
+        Sub("Convert", (
+            Button(_P + "btn_rgb_to_grayscale", "RGB → Gray"),
+            Button(_P + "btn_grayscale_to_rgb", "Gray → RGB"),
+            None,
+            Cmd("complex_extract", "Extract Parts…"),
+            Cmd("complex_phase_ramp", "Remove Phase Ramp…"),
+            Cmd("complex_combine", "Combine as Complex…"),
+        ), prefix=True),
+        Sub("Profiles", (
+            Cmd("z_profile", "Z-profile"),
+            Cmd("line_profile", "Line Profile"),
+            Cmd("line_slice", "Plane Profile"),
+            Cmd("xps_profile", "XPS Profile"),
+            Cmd("xps_from_saved_settings", "XPS Profiles from Saved Settings"),
+            Cmd("saved_profiles_overview", "Saved Profiles of This Image"),
+            None,
+            Sub("Draw ROI", (
+                Button(_P + "btn_draw_line", "Line"),
+                Button(_P + "btn_draw_rectangle", "Rectangle"),
+                Button(_P + "btn_draw_circle", "Circle"),
+                Button(_P + "btn_draw_ellipse", "Ellipse"),
+                Button(_P + "btn_draw_polygon", "Polygon"),
+                None,
+                Button(_P + "btn_draw_clear", "Clear"),
+            ), prefix=True),
         )),
         None,
-        Cmd("save_graph", "Save Graph…"),
-        SAVED_GRAPHS,
-    )),
-    ("Magnetism", (
-        Cmd("xmcd", "XMC(L)D"),
-        Cmd("interactive_xmcd", "Interactive XMC(L)D…"),
-        Button(_P + "btn_xmcd_combinations", "Combinations"),
-        Button(_P + "btn_toggle_comb_metadata", "Pair Labels"),
+        Cmd("copy_active_image", "Make Copy"),
+        # Without its key: A averages at once, and in the Mac's menu bar the
+        # key of an entry chooses that entry.
+        Ask("ask_average_stack", "Average Stack…", (
+            Cmd("average", "Average Stack"),
+            Button(_P + "btn_average_delete_stack", "Average and Delete Stack"),
+        )),
+        Button(_P + "btn_image_calculation", "Calculate…"),
+        Button(_P + "btn_interactive_image_calculation", "Interactive Calculation…"),
         None,
-        Button(_P + "btn_split_stack_xmcd", "Split Stack XMC(L)D"),
-        Button(_P + "btn_random_sample_xmcd", "Random Sample XMC(L)D"),
-        None,
-        Cmd("sum_rules", "XMCD Sum Rules…"),
-        Cmd("inspect_moment_maps", "Inspect Moment Maps"),
-        None,
-        Cmd("domain_segmentation", "Segment Domains…"),
-        Cmd("domain_polar", "Domain Polar Plot…"),
-        Cmd("angle_histogram", "Angle Histogram"),
-        Cmd("arrow_map", "Arrow Map…"),
-        None,
-        Cmd("xmld", "Fit XMLD Map…"),
-        Button(_P + "btn_inspect_xmld", "Inspect XMLD Fit"),
-        Cmd("magnetization_map", "Magnetization Map…"),
-    )),
-    ("STXM", (
-        Panel("stxm", "STXM Panel…"),
-        None,
-        Cmd("stxm_od", "Calculate OD"),
-        Cmd("stxm_map", "Make Element Map"),
-        Cmd("stxm_reference_fit", "Reference Fit…"),
-        None,
-        Cmd("stxm_spectrum", "OD Spectrum"),
-        Button(_P + "btn_stxm_composite", "RGB Composite…"),
+        Cmd("repeat_processing", "Repeat Processing…"),
+        Cmd("restore_drift_backup", "Restore from Backup"),
     )),
     ("Analysis", (
         Sub("Spectra", (
@@ -282,19 +247,50 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
             Cmd("stitch_spectra", "Stitch Spectra…", tooltip=(
                 "One wide spectrum from spectra whose energies overlap: those selected in the Data Browser, or "
                 "the layers of the XPS profile in front.")),
-        )),
+        ), prefix=True),
         Cmd("peak_fit", "Peak Fitting…"),
         Cmd("quantify", "Quantify…"),
+        Cmd("xps_reference", "Photoemission Database…"),
         None,
         Cmd("spectral_pca", "Spectral PCA / Clusters…", tooltip=(
             "Eigenimages, eigenspectra and scree; reconstruct spectra and "
             "classify pixels. Uses the front image window, or the Data Browser selection.")),
-        Cmd("pca_background", "Robust PCA Background…", tooltip=(
-            "Separate a low-rank background from a sparse foreground. Uses the front image window, or the Data Browser selection.")),
         Cmd("particle_analysis", "Particle Analysis…", tooltip=(
             "Thresholding, watershed separation and calibrated particle "
             "measurements. Uses the front image window, or the Data Browser selection.")),
         None,
+        Sub("Magnetism", (
+            Sub("XMC(L)D", (
+                Cmd("xmcd", "XMC(L)D"),
+                Cmd("interactive_xmcd", "Interactive XMC(L)D…"),
+                None,
+                Button(_P + "btn_split_stack_xmcd", "Split Stack"),
+                Button(_P + "btn_random_sample_xmcd", "Random Sample"),
+                Button(_P + "btn_xmcd_combinations", "Combinations"),
+                Button(_P + "btn_toggle_comb_metadata", "Pair Labels"),
+            ), prefix=True),
+            Cmd("sum_rules", "XMCD Sum Rules…"),
+            Cmd("inspect_moment_maps", "Inspect Moment Maps"),
+            None,
+            Cmd("xmld", "Fit XMLD Map…"),
+            Button(_P + "btn_inspect_xmld", "Inspect XMLD Fit"),
+            Cmd("magnetization_map", "Magnetization Map…"),
+            None,
+            Sub("Domains", (
+                Cmd("domain_segmentation", "Segment Domains…"),
+                Cmd("domain_polar", "Domain Polar Plot…"),
+                Cmd("angle_histogram", "Angle Histogram"),
+                Cmd("arrow_map", "Arrow Map…"),
+            )),
+        )),
+        Sub("STXM", (
+            Cmd("stxm_od", "Calculate OD"),
+            Cmd("stxm_map", "Make Element Map"),
+            Cmd("stxm_reference_fit", "Reference Fit…"),
+            None,
+            Cmd("stxm_spectrum", "OD Spectrum"),
+            Button(_P + "btn_stxm_composite", "RGB Composite…"),
+        )),
         Sub("4D Data", (
             Cmd("chunks_swap", "Swap z ↔ t"),
             Cmd("chunks_average", "Average Chunks"),
@@ -308,7 +304,24 @@ SUBJECT_MENUS: tuple[tuple[str, tuple], ...] = (
             Cmd("chunks_tz_map", "t–z Map"),
             None,
             Cmd("chunks_combine", "Combine Stacks → 4D"),
-        )),
+        ), prefix=True),
+    )),
+)
+
+# The steps of manual drift: in the drift panel and in Search Commands, in no
+# menu.
+PANEL_COMMANDS: tuple[tuple[str, tuple], ...] = (
+    ("Drift Correction panel", (
+        Sub("Manual Drift", (
+            Cmd("manual_drift", "Manual Drift…"),
+            Button(_P + "btn_set_manual_anchor", "Set Anchor"),
+            Button(_P + "btn_drift_image", "Drift Image"),
+            Button(_P + "btn_cascade_drift", "Cascade"),
+            Button(_P + "btn_linear_drift", "Linear Drift"),
+            Button(_P + "btn_save_global_reference", "Save Reference"),
+            Button(_P + "btn_show_global_reference", "Show Reference"),
+            Button(_P + "btn_global_reference_drift", "Drift to Reference"),
+        ), prefix=True),
     )),
 )
 
@@ -328,103 +341,62 @@ PANELS_MENU: tuple[tuple[str, str], ...] = (
 )
 
 
-def subject_entries():
-    """Every entry of the subject menus (submenus' entries too), in order."""
-    for _title, entries in SUBJECT_MENUS:
-        yield from _walk(entries)
-
-
-def _walk(items):
-    for entry in items:
-        if isinstance(entry, Sub):
-            yield from _walk(entry.entries)
-        elif entry is not None and entry not in LISTS:
-            yield entry
-
-
 def places():
-    """(entry, its menu as "Image > Normalise", the submenu or "") of every
-    entry of the subject menus."""
-    for title, entries in SUBJECT_MENUS:
-        for entry in entries:
-            if isinstance(entry, Sub):
-                yield from ((one, f"{title} > {entry.text}", entry.text) for one in _walk(entry.entries))
-            elif entry is not None and entry not in LISTS:
-                yield entry, title, ""
+    """(entry, its menu as "Image > Filters", the name of its submenu if that
+    goes before its own, or "") of every command of the subject menus, of
+    Edit's menus of the data, and of the drift panel's manual steps. The
+    commands an entry asks for have that entry as their place."""
+    for title, entries in (("Edit", EDIT_ENTRIES), *SUBJECT_MENUS, *PANEL_COMMANDS):
+        yield from _places(entries, title, "")
 
 
-# The subject menus' own row leaves the Alt key to the window's menu bar, so
-# that Alt goes to File, as on Windows (a style hint: no Python event filter,
-# which PyQt's clean-up at exit could call; see qt_exit).
-SUBJECT_ROW_STYLE = "QMenuBar { menubar-altkey-navigation: 0; }"
+def _places(entries, place: str, group: str):
+    for entry in entries:
+        if isinstance(entry, Sub):
+            yield from _places(entry.entries, f"{place} > {entry.text}", entry.text if entry.prefix else "")
+        elif isinstance(entry, Ask):
+            yield from _places(entry.of, f"{place} > {entry.text}", group)
+        elif entry is not None and entry != FIGURES:
+            yield entry, place, group
 
 
 class SubjectMenusMixin:
     """The subject menus and Window > Panels for the main window."""
 
-    def _create_subject_menus(self) -> None:
-        self.subject_menus: dict[str, QMenu] = {}
-        # (action, entry) of every entry; command id or button path → action.
+    def _init_subject_entries(self) -> None:
+        # (action, entry) of every entry; command id, button path or the
+        # method that asks → action.
         self._subject_entries: list[tuple[QAction, object]] = []
         self.subject_actions: dict[str, QAction] = {}
-        self.subject_menu_bar = self._subject_menu_row()
-        bar = self.subject_menu_bar or self.menuBar()
+
+    def _create_subject_menus(self) -> None:
+        self.subject_menus: dict[str, QMenu] = {}
         for title, entries in SUBJECT_MENUS:
-            # The window's, not the row's: the row's style sheet stays off
-            # the menus.
+            # The window's, not the menu bar's: the second row's style sheet
+            # stays off the menus moved there.
             menu = QMenu(title, self)
             # Only entries given a tooltip show one (the analysis tools).
             menu.setToolTipsVisible(True)
-            bar.addMenu(menu)
+            self.menuBar().addMenu(menu)
             self.subject_menus[title] = menu
             self._add_subject_entries(menu, entries)
             menu.aboutToShow.connect(self._refresh_subject_menus)
-        self.profiles_menu = self.subject_menus["Profiles"]
         # The analysis tools, as the tests and the palette name them.
         self.analysis_tool_actions = [
             self.subject_actions[command_id]
             for command_id in ("spectral_pca", "pca_background", "particle_analysis")
         ]
 
-    def _subject_menu_row(self) -> QMenuBar | None:
-        """The subject menus' own row, at the top of the Data Browser,
-        where the menu bar is part of the window; None where the menu bar is
-        the system's, which holds them between Edit and Utilities."""
-        if self.menuBar().isNativeMenuBar():
-            return None
-        row = QMenuBar(self.workspace)
-        row.setObjectName("subject_menu_row")
-        row.setNativeMenuBar(False)
-        row.setStyleSheet(SUBJECT_ROW_STYLE)
-        # Above the Browser's contents, outside their margins, full width.
-        self.workspace.layout().setMenuBar(row)
-        return row
-
     def menu_bar_menus(self) -> list[QMenu]:
-        """Every menu of the menu bar in athina's own order (File, Edit,
-        the subject menus, Utilities, Window, Help), wherever it shows:
-        on the subject menus' row, where the user moved it, or hidden
-        (app_menu_arrangement)."""
-        by_title = getattr(self, "_menus_by_title", None)
-        if self.subject_menu_bar is None or by_title is None:
-            menus = [
-                action.menu()
-                for action in self.menuBar().actions()
-                if action.menu() is not None
-            ]
-            if self.subject_menu_bar is None:
-                return menus
-            after_edit = menus.index(self.edit_menu) + 1
-            return menus[:after_edit] + list(self.subject_menus.values()) + menus[after_edit:]
-        order = ["File", "Edit", *self.subject_menus, "Macros", "Utilities", "Window", "Help"]
-        return [by_title[title] for title in order if title in by_title]
+        """Every menu of the menu bar in athina's own order (File, Edit, the
+        subject menus, Window, Help), wherever it shows: also where the user
+        moved it, or hidden (app_menu_arrangement)."""
+        return list(self._menus_by_title.values())
 
     def _add_subject_entries(self, menu: QMenu, entries) -> None:
         for entry in entries:
             if entry is None:
                 menu.addSeparator()
-            elif entry == SAVED_GRAPHS:
-                self._create_saved_graphs_menu(menu)
             elif entry == FIGURES:
                 self._create_figures_menu(menu)
             elif isinstance(entry, Sub):
@@ -447,10 +419,9 @@ class SubjectMenusMixin:
                         lambda _checked=False, value=entry.path: self._click_subject_button(value)
                     )
                     self.subject_actions[entry.path] = action
-                elif isinstance(entry, Panel):
-                    action.triggered.connect(
-                        lambda _checked=False, value=entry.panel: self.show_panel(value)
-                    )
+                elif isinstance(entry, Ask):
+                    action.triggered.connect(lambda _checked=False, value=entry.method: getattr(self, value)())
+                    self.subject_actions[entry.method] = action
                 self._subject_entries.append((action, entry))
 
     @staticmethod
@@ -459,6 +430,7 @@ class SubjectMenusMixin:
         it joins, as add_menu_entry does for entries)."""
         submenu = QMenu(menu_text(text), menu)
         submenu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
+        submenu.setToolTipsVisible(True)
         menu.addMenu(submenu)
         return submenu
 
@@ -472,6 +444,8 @@ class SubjectMenusMixin:
         return target
 
     def _click_subject_button(self, path: str) -> None:
+        if not number_boxes.take_typed():  # (opening Edit leaves it to Undo Typing)
+            return
         button = self._subject_button(path)
         if button is not None and button.isEnabled():
             button.click()
@@ -480,6 +454,13 @@ class SubjectMenusMixin:
         action = self.subject_actions.get(path)
         if action is not None and action.isCheckable():
             action.setChecked(bool(button is not None and button.isChecked()))
+
+    def _subject_entry_applies(self, entry: Cmd | Button) -> bool:
+        if isinstance(entry, Cmd):
+            command = self._commands.get(entry.command_id)
+            return command is not None and command.is_enabled()
+        button = self._subject_button(entry.path)
+        return bool(button is not None and button.isEnabled())
 
     def show_panel(self, panel: str) -> None:
         """Open a panel: all of Operations, one of its tabs, or the 1D or
@@ -502,27 +483,26 @@ class SubjectMenusMixin:
         shortcuts = self._effective_command_shortcuts()
         for action, entry in entries:
             if isinstance(entry, Cmd):
-                command = self._commands.get(entry.command_id)
                 shortcut = shortcuts.get(entry.command_id, "")
                 text = menu_text(entry.text)
                 action.setText(f"{text}\t{shortcut}" if shortcut else text)
-                action.setEnabled(command is not None and command.is_enabled())
+                action.setEnabled(self._subject_entry_applies(entry))
             elif isinstance(entry, Button):
                 button = self._subject_button(entry.path)
-                action.setEnabled(bool(button is not None and button.isEnabled()))
+                action.setEnabled(self._subject_entry_applies(entry))
                 if action.isCheckable() and button is not None:
                     action.setChecked(button.isChecked())
+            elif isinstance(entry, Ask):
+                action.setEnabled(any(self._subject_entry_applies(one) for one in entry.of))
         linked = self.subject_actions.get("linked_view")
         if linked is not None:
             linked.setChecked(self._active_view_is_linked())
-        self._refresh_saved_graphs_menu()
         self._refresh_figures_menu()
 
-    def _add_panels_menu(self, window_menu: QMenu, before: QAction) -> None:
-        """Window > Panels, before ``before``: the panels, each of which
-        holds buttons for the commands of the menus, and their settings."""
-        self.panels_menu = QMenu("Panels", window_menu)
-        self.panels_menu.menuAction().setMenuRole(QAction.MenuRole.NoRole)
+    def _create_panels_menu(self, window_menu: QMenu) -> None:
+        """Window > Panels: the panels, each of which holds buttons for the
+        commands of the menus, and their settings."""
+        self.panels_menu = self._add_submenu(window_menu, "Panels")
         self.panel_actions: dict[str, QAction] = {}
         for panel, text in PANELS_MENU:
             if panel == "one_d":
@@ -532,8 +512,6 @@ class SubjectMenusMixin:
                 lambda _checked=False, value=panel: self.show_panel(value)
             )
             self.panel_actions[panel] = action
-        window_menu.insertMenu(before, self.panels_menu)
-        window_menu.insertSeparator(before)
         # Names older code and tests use.
         self.individual_panel_actions = [
             self.panel_actions[panel]

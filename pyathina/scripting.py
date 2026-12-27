@@ -878,7 +878,7 @@ class PyAthinaSession:
                 "The experiment cannot be saved over an imported source "
                 "data file."
             )
-        # As File > Save writes it, as it is now: a dataset moved into a new
+        # As File > Save Experiment writes it, as it is now: a dataset moved into a new
         # folder meanwhile was written without its folder, and the file could
         # not be opened.
         def state() -> Experiment:

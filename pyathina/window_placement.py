@@ -42,6 +42,7 @@ from pyathina.settings import app_settings
 GEOMETRY_SETTINGS_PREFIX = "window_geometry"
 GAP = 12
 SCREEN_MARGIN = 12
+PILE_STEP = 28  # about a title bar
 _PLACED_PROPERTY = "_pyathina_placed"
 
 
@@ -232,6 +233,21 @@ class _KeepOnScreenAfterShow(QObject):
             self.window.move(target.topLeft())
         if final:
             self.deleteLater()
+
+
+def place_over(window: QWidget, source: QWidget) -> None:
+    """Put a window made from ``source`` a little beside it, as the next sheet
+    of a pile, in full on the screen and not right over another one."""
+    stays_where_it_is_put(window)
+    zoomed = Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen
+    if window.windowState() & zoomed:
+        window.setWindowState(window.windowState() & ~zoomed)
+    available, size = _available_for(source, window), window.frameGeometry().size()
+    start, taken = source.frameGeometry().topLeft(), {frame.topLeft() for frame in visible_window_frames((window,))}
+    ways = (QPoint(1, 1), QPoint(-1, 1), QPoint(1, -1), QPoint(-1, -1))
+    places = [start + way * step * PILE_STEP for step in range(1, 12) for way in ways]
+    free = [place for place in places if place not in taken]
+    window.move(next((place for place in free if available is None or available.contains(QRect(place, size))), free[0]))
 
 
 def stays_where_it_is_put(window: QWidget) -> None:

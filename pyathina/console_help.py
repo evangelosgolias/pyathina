@@ -482,7 +482,7 @@ _PYTHON_SECTIONS = (
         "From a file to a result",
         "Each does what its button does. In one line: "
         "avg = Average(Drift(Load(file))), which keeps only the average; or in a "
-        "function of your own, with a window for its arguments: Macros > My Macros.",
+        "function of your own, with a window for its arguments: Window > Scripts > My Macros.",
         entries=(
             Entry("Load", 'Load("run/w034.tif"), Load("run/*-0042-*.dat"), Load("run")',
                   "the image, stack or spectrum in a file; several files, or a folder, as one stack. "

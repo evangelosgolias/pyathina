@@ -1,4 +1,4 @@
-"""Magnetism > Magnetization Map…: the window (pyathina.magnetization_window)
+"""Analysis > Magnetism > Magnetization Map…: the window (pyathina.magnetization_window)
 with the mouse and the keys, on XMCD images whose magnetization is known, and
 its part of the main window (pyathina.app_magnetization)."""
 

@@ -61,7 +61,7 @@ def place_asked_for(dialog: QDialog) -> QRect:
 
 
 def set_scaling(window: MainWindow, item, x_range, y_range, unit: str = "µm") -> None:
-    """Data > Set Dataset Scaling of ``item``, x and y as in its dialog. (A
+    """Set dataset scaling (Data Browser) of ``item``, x and y as in its dialog. (A
     stack that is put into the item leaves its saved areas and lines behind:
     no command does that.)"""
     dialog = MagicMock()

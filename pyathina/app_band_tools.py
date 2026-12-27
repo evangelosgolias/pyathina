@@ -1,5 +1,5 @@
 """Tools for band maps in the main window (the user's picks of 2026-12-19):
-Image > Second Derivative and Curvature… and Data > Convert Angles to k…."""
+Image > Filters > Second Derivative… and Edit > Scaling, Angles to k > Convert Angles to k…."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class BandToolsMixin:
     """``self`` is the main window."""
 
     def second_derivative_active_image(self) -> None:
-        """Image > Second Derivative and Curvature…: of the active image or
+        """Image > Filters > Second Derivative…: of the active image or
         stack, as a new dataset (the usual: the map stays), or in its place
         with a backup. Of complex data, the part its window shows."""
         context = self._active_context(complex_ok=True)
@@ -119,7 +119,7 @@ class BandToolsMixin:
         return self._k_conversion_item() is not None
 
     def convert_angles_to_k(self) -> None:
-        """Data > Convert Angles to k…: a new dataset on axes of k."""
+        """Edit > Scaling, Angles to k > Convert Angles to k…: a new dataset on axes of k."""
         item = self._k_conversion_item()
         if item is None:
             QMessageBox.information(

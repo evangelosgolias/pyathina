@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit
 from pyathina import command_search
 from pyathina.app import MainWindow
 from pyathina.app_commands import MENU_ACTIONS
-from pyathina.app_subject_menus import Button, Cmd, places
+from pyathina.app_subject_menus import Cmd, places
 from pyathina.command_search import Entry
 from pyathina.models import ImageStack
 from pyathina.ui_features import CommandPaletteDialog, UserCommand, returns_count, returns_wait
@@ -203,22 +203,20 @@ class InAthinaTests(MainWindowTestCase):
         dialog = self.palette()
         listed = {command.command_id for command in dialog._list}
         for entry, place, group in places():
-            if not isinstance(entry, (Cmd, Button)):
-                continue
             wanted = entry.command_id if isinstance(entry, Cmd) else f"button:{entry.path}"
             wanted = command_search.TWINS.get(wanted.rpartition(".")[2], wanted)
             self.assertIn(wanted, listed)
-            query = f"{group} {entry.text}".strip().rstrip("…")
+            query = (entry.name or f"{group if group != entry.text else ''} {entry.text}").strip().rstrip("…")
             with self.subTest(query, place=place):
                 dialog.search.setText(query)
                 self.assertIn(wanted, [one for one, _applies in self.rows(dialog)][:3])
 
     def test_no_entry_of_the_other_menus_is_forgotten(self) -> None:
-        """File, Edit and Utilities: each is in MENU_ACTIONS or a command."""
+        """File, Edit and Scripts: each is in MENU_ACTIONS or a command."""
         window = self.window
         known = {getattr(window, name) for name, _place in MENU_ACTIONS}
-        known |= {window.action_export_graphics, window.action_xps_reference, window.action_command_palette, window.action_shortcut_editor}
-        lists = {window.recent_experiments_menu, window.favorites_menu, window.recent_menu}  # of what there is just now
+        known |= {window.action_export_graphics, *window.subject_actions.values()}
+        lists = {window.recent_experiments_menu}  # of what there is just now
 
         def walk(menu) -> None:
             for action in menu.actions():
@@ -227,7 +225,7 @@ class InAthinaTests(MainWindowTestCase):
                 elif action.menu() is None and not action.isSeparator():
                     self.assertIn(action, known, action.text())
 
-        for menu in (window.file_menu, window.edit_menu, window.utilities_menu):
+        for menu in (window.file_menu, window.edit_menu, window.scripts_menu):
             walk(menu)
 
     def test_the_words_belong_to_commands(self) -> None:
@@ -379,10 +377,10 @@ class InAthinaTests(MainWindowTestCase):
         dialog = self.palette(favorites=["average"])
         dialog.search.setText("flat field")
         item = dialog.results.topLevelItem(0)
-        self.assertEqual([item.text(column) for column in range(3)], ["Normalise: By Image", "flat field", "Image > Normalise"])
+        self.assertEqual([item.text(column) for column in range(3)], ["Normalise: By Image", "flat field", "Image > Normalise and Background"])
         dialog.search.setText("average active")
         item = dialog.results.topLevelItem(0)
-        self.assertEqual([item.text(column) for column in range(4)], ["★ Average active stack", "", "Image", "A"])
+        self.assertEqual([item.text(column) for column in range(4)], ["★ Average active stack", "", "Image > Average Stack…", "A"])
 
     def test_no_text_widens_the_window(self) -> None:
         dialog = self.palette()
@@ -426,13 +424,15 @@ class InAthinaTests(MainWindowTestCase):
         dialog = self.palette()
         waits = {command.command_id: dialog._waits_for(command_search.Found(index, 0)) for index, command in enumerate(dialog._list)}
         for command_id, needs in (
-            (P + "btn_operations_restore", "a backup"), (P + "btn_drift_image", "an anchor"), (P + "btn_mark_distance", "a distance measured"),
+            ("restore_drift_backup", "a backup"), (P + "btn_drift_image", "an anchor"), (P + "btn_mark_distance", "a distance measured"),
             ("background", "an image window"), ("action_stop_jupyter", "a running Jupyter kernel"), ("chunks_combine", "two or more stacks"),
         ):
             self.assertIn(f"needs {needs}", waits[command_id])
         with patch.object(window, "_alignment_running", True):
             busy = {command.command_id: command.needs for command in window._commands_to_search()}
         self.assertEqual(busy[P + "btn_flip_stack"], "the drift correction to end")
+        # A profile waits for nothing: its commands are under Image now, too.
+        self.assertEqual((busy["z_profile"], busy["line_profile"]), ("an image window", "an image window"))
 
     def test_an_export_works_after_its_menu_greyed_it(self) -> None:
         window = self.window
@@ -530,7 +530,7 @@ class InAthinaTests(MainWindowTestCase):
         again = MainWindow()
         again._suppress_close_save_prompt = True
         self.addCleanup(dispose, again)
-        self.assertEqual({action.text() for action in again.favorites_menu.actions()}, {"Flip Stack", "Python console"})
+        self.assertEqual({action.text() for action in again.favorites_menu.actions()}, {"Flip Stack", "Python Console"})
 
     def test_the_manual_is_the_last_row(self) -> None:
         dialog = self.palette()

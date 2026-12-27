@@ -483,7 +483,7 @@ class MenuTests(MainWindowTestCase):
         box.setKeyboardTracking(False)
         self.addCleanup(dispose, box)
         menus = self.window.menu_bar_menus()
-        self.assertGreater(len(menus), 8)
+        self.assertEqual(len(menus), 7)
         with patch.object(QApplication, "focusWidget", return_value=box):
             for value, menu in enumerate(menus, start=1):
                 box.selectAll()
