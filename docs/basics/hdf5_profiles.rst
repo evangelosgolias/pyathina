@@ -43,6 +43,11 @@ Good to know
   stopped leaves them, the first are taken. When the path is not in the file,
   or gives fewer values, the layers are numbered (units ``index``) and the
   status bar says so.
+* **NeXus files** that name their axes need no profile (:ref:`nexus-files`). Of others
+  the status bar says which axes athina numbered: choose their lists here. When a
+  file names an axis that a profile cannot give, such as the edges of the energy
+  steps or numbers with a factor of their own, the guess leaves it empty and the
+  **Preview** says why.
 * **Units left empty** are taken from the file, where it gives them with the
   values. When it gives none, the axis has no unit. ``px`` and ``index`` are for axes without
   a path, which are numbered.

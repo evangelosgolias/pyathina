@@ -20,7 +20,7 @@ in front, the *target*, like the other tools.
    composite.
 
 Load the stack first: an energy stack opens like any other (Import; NeXus
-and other HDF5 files with an HDF5 profile). A SoftiMAX stack is the
+files with their axes, other HDF5 files with an HDF5 profile). A SoftiMAX stack is the
 ``.hdr`` file of the scan, or its folder: its ``.xim`` images load with it,
 at the header's energies (see :doc:`file_formats`). Align it if the sample
 drifted (the Drift tab).

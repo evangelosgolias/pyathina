@@ -26,6 +26,134 @@ A project that holds 4D data (a chunk axis ``t``) is written as format
 version 3; other projects are version 2. The chunk shown is saved with each
 4D dataset.
 
+.. _nexus-in-experiments:
+
+Experiments in other programs (NeXus)
+-------------------------------------
+
+Every experiment you save is also a general `NeXus <https://www.nexusformat.org>`_
+file. Programs that read NeXus find your folders and datasets in the group
+``/entry``, under their names:
+
+* **Images, stacks and curves** with their axes, units and labels. The values
+  are links to athina's own, so the file grows by only about 10 to 40 kB for
+  each dataset, and by 5 to 8 kB for each step of its history. It grows more
+  with values for each layer of a long stack (up to
+  some MB for thousands of layers) and with pictures in notebooks, which are
+  stored a second time.
+* **history** of a dataset: its steps in order, with their settings, and with
+  version and date where the step has them. Of a curve, new scaling, typed
+  values and an energy calibration are there by their names only. **metadata**: what is known of the
+  measurement. **original**: the values before the first change, when they
+  differ.
+* **Notes** of datasets and folders, and **notebooks** with their pictures.
+* **start_time**: of the earliest dataset whose file says when it was measured.
+
+NeXus names have only the letters A to Z, digits, ``_`` and ``.``, and 63
+characters at most: ``Fe plus (1)`` is in ``Fe_plus_1``, ``Fe+`` in ``Fe_plus``
+and ``Fe-`` in ``Fe_minus``. A longer name loses its middle, and when two names
+become the same, one gets a number at its end: not the one that is a NeXus name
+already, and of a folder and a dataset with the same name the dataset. So does a
+name that NeXus uses itself: a dataset ``title`` is in ``title_2``. The exact
+name is always in ``title``; for metadata and settings it is in ``long_name``
+where it differs, for a notebook in ``description`` and for a picture in
+``file_name``. The checker ``nxcheck`` (of the Python package ``nexusformat``) is
+stricter than NeXus: it calls a name invalid that has a ``.`` in it or begins with a
+digit, such as ``001_Fe.tif``. NeXus allows both, and other programs read them.
+
+In `silx <https://www.silx.org>`_, open the file with ``silx view
+experiment.h5`` and click a dataset below ``entry``. In Python:
+
+.. code-block:: python
+
+   import h5py
+
+   with h5py.File("experiment.h5", "r") as file:      # "r": for reading only
+       data = file["entry/XPS/Au_4f"]      # folder XPS, dataset Au 4f
+       name = data["title"][()].decode()   # "Au 4f"
+       counts = data["data"][()]
+       axis = data.attrs["axes"][0]        # the name of its x axis
+       energy = data[axis][()]
+       unit = data[axis].attrs["units"]    # "eV"
+
+Not in ``/entry``:
+
+* A definition for one technique, such as ``NXxps`` or ``NXxas``. These ask for
+  what athina does not know, such as the source or the monochromator, and it
+  does not guess.
+* Drawings, figures, saved graphs and windows. They are in athina's own part of
+  the file.
+* Very long metadata, such as a map of labels. They are in athina's own part
+  too.
+
+.. warning::
+
+   Open the file for reading only, or work on a copy. The values and axes in
+   ``/entry`` are the experiment's own: a program that writes to them changes
+   your data in athina too, and the original of a dataset you have not
+   processed, and no step in the history tells of it.
+
+athina reads only its own part, and each **Save** writes ``/entry`` anew. The
+copies of **Autosave** have no ``/entry``, and neither has an experiment saved
+on a disk with too little room for it: free some space and save again.
+
+.. _nexus-files:
+
+NeXus files of beamlines and laboratories
+-----------------------------------------
+
+**Load** takes what a NeXus file calls its data (its ``NXdata`` groups), the one
+the file names as its default first. This works with definitions such as
+``NXxps``, ``NXmpes``, ``NXxas`` and ``NXstxm``, without any, and with older
+files, whatever the ending: ``.nxs``, ``.h5`` or ``.hdf5``.
+
+* **Spectra** become 1D datasets with their energy axis, ready for
+  :doc:`peak fitting <how_to_peak_fitting>`. Errors come as a dataset of their own, ``…_errors``.
+  Of a scan that was stopped or still runs, only the points that are in the file are taken,
+  and the status bar says how many. (Where the file keeps many points in one piece, HDF5
+  cannot tell those that were not measured yet: they are zeros.)
+* **Images and stacks** have their axes and units. Of a stack with its energies
+  along another dimension, as ``NXmpes_arpes`` has (angle, angle, energy), the
+  layers become the energies, and ``Load`` in the console or a macro says so.
+  A single image over angle and energy stays an image.
+* **Metadata**: the photon energy, the work function, the start time, the sample
+  and the instrument, where the file gives them, and all single values of the
+  same entry. An energy without a unit is not used as one, and none is taken
+  where two monochromators or analysers of an entry give different values, or
+  where the file lists the lines of one source with their weights. The light
+  of a beam that pumps is never the photon energy.
+  Images taken at one energy, a file each, become a stack with numbered layers;
+  the energy stays in its metadata.
+* **Everything else** in the file (raw detector images, fits): **Browse…** has it
+  in the folder **Other arrays**. The status bar says how many there are.
+  When a scan was added to the file meanwhile, the rows of its window still bring
+  their data; the status bar says how many of them are no longer in the file.
+* **Axes the file names** are taken as it names them, also when they give the edges
+  of the bins (one value more). One that does not fit the data is numbered instead,
+  and the status bar says why. In older files the marks ``axis=1``, ``2`` … count
+  the dimensions from the first or from the last: the lengths tell which. Where both
+  fit, as for a square image, the axes are numbered.
+* **Axes the file does not name** are numbered, unless one list beside the data leaves
+  no doubt. It has as many values as the dimension has points, and no other
+  dimension is as long, or one point shorter. Its values only rise or only fall.
+  And it is the only one with the name of an energy (``energy``, ``photon_energy``,
+  ``hv`` …), or the only list that fits, with a name such as ``x``, ``angle``,
+  ``delay`` or ``time``. Lists with one value throughout do not count. Beside a link
+  that leads nowhere, or into a file that is not there, no list is taken: the axis
+  could be behind it.
+* **The status bar names the lists that were left out.** Choose the axes of images
+  yourself with an :doc:`HDF5 import profile <basics/hdf5_profiles>`. Or name them in
+  the file, one for each dimension; this works for spectra too. With h5py, for the
+  ``NXdata`` group ``data``: ``data.attrs["axes"] = ["energy"]``.
+* Points at the end of a spectrum that were never written, because the scan was
+  stopped, are left out and counted in the status bar.
+* Single points of a map, and data of more than four dimensions, are not
+  imported.
+* An :doc:`HDF5 import profile <basics/hdf5_profiles>` that is active decides
+  instead. A file without ``NXdata`` opens like any HDF5 file.
+* A file can link to others, and those to others again. One that is online only is
+  not read: download it first, and load again.
+
 Imported image formats
 ----------------------
 
@@ -39,11 +167,11 @@ Imported image formats
    was scanned the layers are numbered.
 
 ``.nxs``
-   NeXus files are HDF5 files and open as such; an HDF import profile
-   (:doc:`basics/hdf5_profiles`) maps a beamline's NeXus layout.
+   NeXus files: see :ref:`nexus-files`.
 
 ``.h5``, ``.hdf5``, ``.hdf``
-   Numeric two- to four-dimensional HDF5 datasets; a 4D dataset is
+   NeXus files too (:ref:`nexus-files`). Of other files, the
+   numeric two- to four-dimensional datasets; a 4D dataset is
    ``(t, z, y, x)``, one stack per chunk. An HDF5 import profile can map a
    ``t`` axis like the others. Loading a file without choosing a dataset
    opens its largest stack, else its largest 4D dataset, else its largest

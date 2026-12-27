@@ -4,7 +4,8 @@ Saving and autosave
 An experiment is one ``.h5`` file with your data, profiles, metadata, notes,
 notebooks, figures (:ref:`figure-page`), Spaces, saved graphs
 (:ref:`saved-graphs`) and window layout.
-Nothing is kept until you save it.
+Nothing is kept until you save it. Other programs, such as silx, can open the
+file too (:ref:`nexus-in-experiments`).
 
 Saving
 ------

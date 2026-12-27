@@ -94,6 +94,9 @@ Good to know
   **Load** and **Load as stack** read your files with it. Without one,
   **Load** imports every image in the file and **Load as stack** asks for a
   profile.
+* **NeXus:** **Load** needs no profile. It takes the images and spectra that the
+  file calls its data, with axes, units and photon energy; **Browse…** shows
+  the other arrays too (:ref:`nexus-files`).
 * **Whole HDF5 hierarchy:** **File > Import > All Datasets of HDF5 Files…**
 * **Igor experiments:** **File > Open Experiment…** opens one (``.h5xp`` or
   ``.pxp``) as your experiment; **Browse…** shows it beside yours, to drag
