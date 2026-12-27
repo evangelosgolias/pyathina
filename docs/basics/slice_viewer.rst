@@ -73,8 +73,8 @@ Good to know
   the values. Of two layers at the value typed, the nearer one is taken.
 * The viewer follows its dataset: processing, a new name, another chunk of 4D
   data. Of complex data it shows the magnitude, and saves the complex values.
-* The axis names come from the dataset: give your own with **Data > Change
-  Scaling…**.
+* The axis names come from the dataset: give your own with **Edit > Scaling, Angles to k >
+  Change Scaling…**.
 
 Profiles
 --------

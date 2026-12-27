@@ -4,7 +4,7 @@ Python scripting
 Wave console
 ------------
 
-**Utilities > Scripting > Python console**, or the console icon next to
+**Window > Scripts > Python Console**, or the console icon next to
 **Import** in the Data Browser (click again to close it), opens a command line
 on the experiment. Every dataset in the current Data Browser folder is a *wave*
 you can use by name, and assignments are stored in the experiment.
@@ -618,11 +618,11 @@ Available surfaces
 ------------------
 
 Embedded console
-   Opened from Utilities > Scripting and connected to the live experiment.
+   Opened with **Window > Scripts > Python Console** and connected to the live experiment.
 
 Jupyter kernel
    Exposes the same live session when the optional Jupyter dependencies are
-   installed (``pip install "pyathina[jupyter]"``): **Utilities > Scripting >
+   installed (``pip install "pyathina[jupyter]"``): **Window > Scripts > Jupyter Kernel >
    Start Jupyter kernel** copies the command that connects to it. **Stop
    Jupyter kernel** ends it, after the command it is running, if any; it can be
    started again. athina asks before quitting while a cell is running, and

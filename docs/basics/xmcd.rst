@@ -9,7 +9,7 @@ opposite polarisation (XMCD) or two linear polarisations (XMLD).
    :width: 560px
 
    The **Magnetism** panel (Window > Panels > Magnetism; its commands are
-   also in the **Magnetism** menu): (1) **XMC(L)D**, (2) **iXMC(L)D**,
+   also in **Analysis > Magnetism**): (1) **XMC(L)D**, (2) **iXMC(L)D**,
    (3) **Sum rules**.
 
 Quick: XMC(L)D

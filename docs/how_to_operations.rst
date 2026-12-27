@@ -836,7 +836,7 @@ Explore
    (:doc:`how_to_rgb_composite`).
 
 ``Rotate (meta)`` / ``Undo rotation``
-   Turns the camera's image to the lab (**Image > Rotate by FoVRot**), with
+   Turns the camera's image to the lab (**Image > Geometry > Rotate by FoVRot**), with
    the dataset's FoVRot (or FOV Rotation) metadata, as Igor athina's "Rotate
    and scale from metadata". The camera flips the vertical axis of the lab's
    view and turns it by FoVRot; the command does the same once more, which
@@ -1063,7 +1063,8 @@ More: :doc:`how_to_stxm`.
 Make/Edit data
 --------------
 
-Igor Pro's **Data** menu for athina's datasets ("waves"): 1D waves are
+Igor Pro's **Data** menu for athina's datasets ("waves"), also in **Edit > Make and
+Edit Data** and **Edit > Scaling, Angles to k**: 1D waves are
 profiles, 2D waves images, 3D waves stacks and 4D waves stacks of chunks,
 with rows, columns, layers and chunks along x, y, z and t, as in the
 console (:doc:`console_guide`). The line at the top names the current data
@@ -1099,7 +1100,8 @@ stays open.
    **Type** (Complex adds a zero imaginary part; Real drops the imaginary
    part, as Igor does); **Reshape** keeps the values in their order in the
    new shape (/E=1). Only what changed goes into the command.
-   **Set Equal Lateral Dimensions…**: select two or more images, stacks or
+   **Set Equal Lateral Dimensions…** (also **Image > Geometry > Equal Lateral
+   Dimensions…**): select two or more images, stacks or
    4D datasets in the Data Browser; each is cropped in place to the fewest
    rows (x) and the fewest columns (y) among them, so that they line up
    pixel for pixel. Choose where the pixels go from: **Start** (the first

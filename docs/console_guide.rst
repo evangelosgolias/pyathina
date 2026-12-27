@@ -113,7 +113,7 @@ Each returns a new wave; assign it to keep it: w2 = Bin(w1, 2). On 4D waves they
 From a file to a result
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Each does what its button does. In one line: avg = Average(Drift(Load(file))), which keeps only the average; or in a function of your own, with a window for its arguments: Macros > My Macros.
+Each does what its button does. In one line: avg = Average(Drift(Load(file))), which keeps only the average; or in a function of your own, with a window for its arguments: Window > Scripts > My Macros.
 
 .. list-table::
    :widths: 45 55

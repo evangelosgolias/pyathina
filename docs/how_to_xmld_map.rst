@@ -4,13 +4,13 @@ XMLD maps: which way the domains lie
 ====================================
 
 A stack of XMLD images, one for each angle of the light's linear
-polarization, shows how the spin axis lies in every domain. **Magnetism >
+polarization, shows how the spin axis lies in every domain. **Analysis > Magnetism >
 Fit XMLD Map…** (or the Magnetism panel's **Fit XMLD map**) fits every pixel
 and saves the result as a map of angles.
 
 **In short**
 
-1. Select the stack in the Data Browser, then **Magnetism > Fit XMLD Map…**
+1. Select the stack in the Data Browser, then **Analysis > Magnetism > Fit XMLD Map…**
 2. Give the light's angles as you set them, and check **FoVRot** and the
    flips. athina flips the stack, then fits it.
 3. Read the map, ``<stack>_flipped_xmld_angle``, by a color wheel or arrows:
@@ -169,7 +169,7 @@ the arrows right. (90° further, the angle of the other end of the signal, is
 fine too.)
 
 To have such a map in the lab later, fit ``<stack>_flipped`` again with
-**Image**. Or turn the map with **Image > Rotate Image…**, by FoVRot: its wheel
+**Image**. Or turn the map with **Image > Geometry > Rotate Image…**, by FoVRot: its wheel
 and its arrows turn along. (Turn the amplitude map as well when the arrows take
 their weight from it: the two must have the same pixels.)
 

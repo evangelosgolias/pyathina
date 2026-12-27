@@ -6,7 +6,7 @@ XMCD sum rules: orbital and spin moments
 **XMCD sum rules** gives the orbital and spin magnetic moments of an element
 from two absorption spectra taken with opposite helicity (or opposite
 magnetization): an L₂,₃ edge (2p → 3d: Fe, Co, Ni, Mn…) or an M₄,₅ edge
-(3d → 4f: Gd, Tb, Dy…). Open it from **Magnetism > XMCD Sum Rules…**, the
+(3d → 4f: Gd, Tb, Dy…). Open it from **Analysis > Magnetism > XMCD Sum Rules…**, the
 Magnetism panel's **Sum rules** or ⌘K, "sum rules".
 
 .. figure:: _static/manual/sum-rules.png
@@ -286,7 +286,7 @@ above).
 The fit of one pixel
 ~~~~~~~~~~~~~~~~~~~~
 
-**Inspect** in the toolbar, or **Magnetism > Inspect Moment Maps**, shows how
+**Inspect** in the toolbar, or **Analysis > Magnetism > Inspect Moment Maps**, shows how
 well the fit describes one pixel. Cursor A appears on a map (from the menu also
 on w1 or w2, when that image is in front), and the window ``Fit of one pixel``
 shows the pixel under it: its two spectra, corrected and normalised, and their

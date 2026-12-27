@@ -5,8 +5,8 @@ STXM: optical density, element maps and reference fits
 
 A scanning transmission X-ray microscope (STXM) records the intensity *I*
 that passes the sample, pixel by pixel and energy by energy. The **STXM**
-panel (**STXM > STXM Panel…**, or a tab of the Operations panel when ticked
-in Preferences > Workspace; its commands are also in the **STXM** menu) turns such a stack into optical density, element
+panel (**Window > Panels > STXM**, or a tab of the Operations panel when ticked
+in Preferences > Workspace; its commands are also in **Analysis > STXM**) turns such a stack into optical density, element
 maps and maps of materials with known spectra. It works on the image window
 in front, the *target*, like the other tools.
 
@@ -209,7 +209,7 @@ Spectra and composites
 ``OD spectrum``
    The spectrum of the ROI on the target (the Z-profile): on an OD stack,
    the OD spectrum of that area. Save it to compare areas or use it as I₀.
-   **STXM > OD Spectrum** does the same.
+   **Analysis > STXM > OD Spectrum** does the same.
 ``RGB composite``
    Up to three element maps, selected in the Data Browser, in one image and
    their overlap classes: :doc:`how_to_rgb_composite`.

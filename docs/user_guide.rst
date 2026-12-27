@@ -11,35 +11,36 @@ processing, magnetism, export and troubleshooting. The Basics pages cover
 Menus and panels
 ----------------
 
-The menu bar holds the commands by subject, between **Edit** and
-**Macros**. On Windows and Linux, where the menu bar is part of the Data
-Browser, they have a row of their own below **File**, **Edit**, **Macros**,
-**Utilities**, **Window** and **Help**, so that every menu shows at the
-width the Browser opens at:
+The menu bar is **File**, **Edit**, **View**, **Image**, **Analysis**, **Window** and **Help**:
 
-* **Data**: Igor Pro's Data menu (Make, Duplicate, Concatenate, Split,
-  Redimension, Insert and Delete Points, Compose Expression, Unwrap, Change
-  Scaling, Rename, Kill; :ref:`waves-tab`).
-* **Image**: layers (insert, append, extract, save, remove, unpack), Make
-  Copy, average, flip and rotate, binning and resampling, partition,
-  normalise, Centre Histogram, Calculate, background, flatten, filter,
-  threshold, edges, FFT, color and complex conversions, Restore from Backup.
-* **Drift**: the drift correction panel (D), Drift, Auto Drift, Apply Saved
-  Drift, Manual Drift (⇧D) and its tools, Restore from Backup.
-* **View**: views and display settings, the contrast panel, Square Image,
+* **Edit** has Undo, Redo and Preferences, and Igor Pro's Data menu: **Make and Edit Data**
+  (Make, Duplicate, Concatenate, Split, Redimension, Insert and Delete Points, Compose
+  Expression, Unwrap, Rename, Kill) and **Scaling, Angles to k** (:ref:`waves-tab`).
+* **View**: **Display Settings** (views, display ranges, Square Image), the contrast panel,
   Info Cursor, Drawing Tools, Linked View (checked while the front image is
-  linked), Overlay, Stitch Images, RGB Composite, New Figure and Figures, the pages for a paper
-  (:ref:`figure-page`), and measuring.
-* **Profiles**: Z, line, plane and XPS profiles, saved profiles, Draw ROI,
-  and Save Graph and Saved Graphs, which opens a saved graph again as it was
-  (:ref:`saved-graphs`).
-* **Magnetism**: XMC(L)D and its variants, XMCD Sum Rules, domains
-  (segmentation, polar plot, angle histogram, arrow map) and the XMLD fit.
-* **STXM**: the STXM panel, OD, element maps, the reference fit, the OD
-  spectrum and an RGB composite.
-* **Analysis**: spectra (expression, normalise, smooth, baseline,
-  background), Peak Fitting, Quantify, Spectral PCA, Robust PCA Background,
-  Particle Analysis, and 4D data.
+  linked), Overlay, Stitch Images, RGB Composite, Slice Viewer, New Figure and Figures, the
+  pages for a paper (:ref:`figure-page`), and **Measure**.
+* **Image**: **Layers** (insert, append, extract, save, remove, unpack), **Geometry** (flip,
+  rotate, binning, resampling, partition, equal lateral dimensions), **Normalise and
+  Background** (with Centre Histogram, Flatten and Robust PCA Background), **Drift
+  Correction** (the panel (D), Drift, Auto Drift, Apply Saved Drift; the
+  steps of manual drift are in the panel), **Filters** (with threshold, edges, second
+  derivative and FFT), **Convert** (color and complex data) and **Profiles** (Z, line, plane
+  and XPS profiles, saved profiles, Draw ROI); then Make Copy, Average Stack, Calculate,
+  Repeat Processing and Restore from Backup.
+* **Analysis**: **Spectra** (expression, normalise, smooth, baseline, background, stitch),
+  Peak Fitting, Quantify, the Photoemission Database, Spectral PCA, Particle Analysis,
+  **Magnetism** (**XMC(L)D** and its variants, XMCD Sum Rules, the XMLD fit, the
+  magnetization map, and **Domains**: segmentation, polar plot, angle histogram, arrow map),
+  **STXM** (OD, element maps, the reference fit, the OD spectrum, an RGB composite) and
+  **4D Data**.
+* **Window**: the front window and its title, **Duplicate Graph** (⇧D: :ref:`duplicate-graph`),
+  Save Graph and Saved Graphs, which opens a saved graph again as it was
+  (:ref:`saved-graphs`), Spaces, Background Tasks, the Data Browser, the panels, **Scripts**
+  (the notebooks, your macros, the Python console and the Jupyter kernel) and the open windows.
+
+**Average Stack…** asks whether to keep the stack or to delete it (the key **A** averages at
+once and keeps it), and **Partition…** whether to crop every layer or only the one shown.
 
 Entries show their key and act on the front image window (Analysis > Spectra
 on the front graph); an entry that does not apply is greyed out (the 4D
@@ -50,15 +51,15 @@ the front: its entries are for the window that was in front before, or for the
 Data Browser's selection once you clicked in the Data Browser itself.
 
 On Windows and Linux you can arrange the menus. Right-click a menu's title
-to move it left or right, to the other row, or to hide it (**Show Hidden
+to move it left or right, to a second row, or to hide it (**Show Hidden
 Menus** brings it back). **Arrange Menus…** lets you drag the menus along
 the rows, from one row to the other and onto the **Hidden** shelf, which
 shows under them while you arrange; menus do not open meanwhile, and a gap
 shows where a menu will land. **Done** or Esc ends it; **Reset** (or **Reset
 Menus** in the right-click menu) brings back the menus as athina comes.
-File, Edit, Window and Help stay where they are. Your arrangement is kept:
-when the second row is empty it goes away, and a top row too wide for the
-Browser hands its last menus to the second row until the Browser is wider.
+File, Edit, Window and Help stay where they are. Your arrangement is kept.
+The second row shows only when it has menus: those you moved there, and the
+last ones of a top row that is too wide for the Browser, until it is wider.
 A hidden menu's commands keep their keys and stay in **Search Commands** (⌘K)
 and the panels.
 
@@ -67,8 +68,8 @@ The panels hold the same commands as buttons, with their settings.
 tools in tabs (Profilers, Drift, Processing, Explore, Magnetism, Make/Edit
 data). **Window > Panels** opens each tool on its own (Profilers, Drift
 Correction, Image Processing, Explore, Magnetism, STXM, Make/Edit Data) and
-the **1D** and **4D Data Processing** panels. **Drift > Drift Correction Panel…** and
-**STXM > STXM Panel…** open the two whose settings matter most.
+the **1D** and **4D Data Processing** panels. **Image > Drift Correction > Drift
+Correction Panel…** (D) opens the drift panel, too.
 **Preferences > Workspace > Tabs in the Operations window** chooses the
 Operations panel's tabs: STXM, 1D and 4D data processing can join them, and
 any tab can be left out; a tab left out still opens on its own from Window >
@@ -80,7 +81,8 @@ Data Browser selection: check the **Target** line at the top of a panel.
 Every window stays a window of its own; the **Window** menu moves between
 them. **Minimize** (⌘M) and **Zoom** act on the front window, **Window Title…**
 (⌘Y) gives an image window or a graph a title of your own
-(:ref:`window-title`), **Spaces** and **Background Tasks** open their panels,
+(:ref:`window-title`), **Duplicate Graph** (⇧D) makes the front graph again with a copy
+of its dataset (:ref:`duplicate-graph`), **Spaces** and **Background Tasks** open their panels,
 **Data Browser** (⌘B) brings the Data Browser to the front or opens it again
 (on a Mac it closes like any other window: :ref:`close-data-browser`),
 **Operations Panel** and **Panels** open the panels of buttons and settings
@@ -90,7 +92,8 @@ listed by its title — the Data Browser, the image windows, the graphs, then
 the other windows — with a tick on the front one: choose one to bring it to
 the front (a minimized one comes back from the Dock). The **Help** menu opens
 the online manual, **Keyboard Shortcuts** (⇧⌘H), **Search Commands…**
-(⌘K: :ref:`command-search`), **What's New in athina** (:doc:`whats_new`) and **Report a Problem…**,
+(⌘K: :ref:`command-search`), **Commands** (favorite and recent ones, and the keys to
+change), **What's New in athina** (:doc:`whats_new`) and **Report a Problem…**,
 which opens a new `issue on GitHub
 <https://github.com/evangelosgolias/pyathina/issues>`_; on macOS its search
 field finds any menu entry.
@@ -278,7 +281,7 @@ periodicity before interpreting the plot. More: :doc:`how_to_xmcd_domains`.
 STXM stacks
 -----------
 
-For transmission stacks the **STXM** panel (**STXM > STXM Panel…**) calculates the optical density
+For transmission stacks the **STXM** panel (**Window > Panels > STXM**) calculates the optical density
 OD = −ln(I/I₀), with I₀ from an empty area, a value or a dataset, and element
 maps, OD(on-edge) − OD(pre-edge). **Reference fit…** fits every pixel with
 the known spectra of the materials, for a map of each in nm. Up to three
@@ -288,8 +291,8 @@ maps then go into an **RGB composite** with their overlap classes. More:
 Experimental analysis
 ----------------------
 
-Each tool is its own entry in the **Analysis** menu; they are still
-under development. They open on the front image window's dataset, or on the
+Each tool is its own entry in the **Analysis** menu (Robust PCA background: **Image >
+Normalise and Background**); they are still under development. They open on the front image window's dataset, or on the
 Data Browser selection when the Data Browser is in front.
 
 * **Spectral PCA / clusters**: start with an aligned stack, choose layer range
@@ -334,11 +337,11 @@ Notes and notebooks: :doc:`basics/metadata`. Window groups:
 (on macOS, the application Preferences menu) sets display, plot
 (:ref:`plot-defaults`), processing, workspace and saving defaults. Use **Window > Background Tasks** to inspect running work.
 
-For spectroscopy references, open **Utilities > Photoemission database...**,
+For spectroscopy references, open **Analysis > Photoemission Database…**,
 select elements, and set BE/KE, photon energy, and work function.
 For the same steps on many files, write a macro: a few lines of Python that
-become an entry of the **Macros** menu, with a window for their arguments
-(:doc:`macros`). **Utilities > Scripting** provides a console (Python, or Igor
+become an entry of **Window > Scripts**, with a window for their arguments
+(:doc:`macros`). The same submenu has a console (Python, or Igor
 Pro emulation) and an optional Jupyter kernel connected to the experiment. See
 :doc:`xps_reference` and :doc:`scripting` for details.
 

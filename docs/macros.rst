@@ -15,8 +15,8 @@ for its arguments.
        moved = Drift(stack, method, reference)
        return Average(moved)
 
-**Macros > My Macros…** opens your macros: one file, ``macros.py``. Every
-function in it is an entry of the **Macros** menu, and ⌘K finds it by its name. (Not
+**Window > Scripts > My Macros…** opens your macros: one file, ``macros.py``. Every
+function in it is an entry of **Window > Scripts**, and ⌘K finds it by its name. (Not
 those whose name begins with ``_``: they are helpers for the others.)
 The first time, the file holds four examples to try and to change: the function above,
 the spectrum of a region, and XMCD from raw stacks, from files or from datasets.
@@ -39,7 +39,7 @@ From the steps you did by mouse
 -------------------------------
 
 You need not write a macro yourself. Do the steps once with the menus and panels, then
-choose **Macros > From History…** (also a button in My Macros). athina writes the macro
+choose **Window > Scripts > From History…** (also a button in My Macros). athina writes the macro
 from the history of the dataset, back to the raw files:
 
 .. code-block:: python
@@ -89,7 +89,7 @@ whether the macro is right.
 Run it on many files
 --------------------
 
-Choose **Macros > averaged…**, then **Browse…** and as many files as you like, or
+Choose **averaged…** in **Window > Scripts**, then **Browse…** and as many files as you like, or
 drop them on the list.
 
 .. figure:: _static/manual/macro-window.png

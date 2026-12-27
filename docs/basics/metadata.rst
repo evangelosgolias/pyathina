@@ -68,7 +68,7 @@ would be lost. The console and your macros cannot remove it, and it is no place 
 Notebooks
 ---------
 
-A notebook is your lab book in the experiment: text, tables and pictures. **Utilities >
+A notebook is your lab book in the experiment: text, tables and pictures. **Window > Scripts >
 Notebooks > New notebook...** makes one; a double-click in **UserData** opens it again.
 
 .. figure:: ../_static/manual/notebook.png

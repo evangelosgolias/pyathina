@@ -126,7 +126,7 @@ the XMCD window undoes factor, drift and warp, and switches **Zero in ROI** and
 Domain polar plots
 ------------------
 
-Use **Magnetism > Domain Polar Plot…** (or the Magnetism panel's **Polar
+Use **Analysis > Magnetism > Domains > Domain Polar Plot…** (or the Magnetism panel's **Polar
 plot**) when you have two same-shaped maps:
 
 ``Polar-angle dataset``
@@ -169,8 +169,8 @@ turned or flipped and the other was not, as far as their histories tell.
 Angle histogram
 ---------------
 
-How many pixels point each way. **Magnetism > Angle
-Histogram** (or the Magnetism panel's **Angle histogram**, or **⌘K**, "angle") opens a
+How many pixels point each way. **Analysis > Magnetism > Domains >
+Angle Histogram** (or the Magnetism panel's **Angle histogram**, or **⌘K**, "angle") opens a
 rose plot of the active image window, an angle map such as an XMLD angle
 map. Each wedge is one angular
 bin, as long as its share of the pixels, in the color its angle has on
@@ -205,7 +205,7 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
    (:ref:`xmld-maps`) and goes with the map that is counted: with a map of another
    fit in front, and for each dataset of a series, athina takes that fit's own.
    Both maps must lie the same way: when only one of them was turned or flipped
-   (**Image > Rotate Image…**), the window says so, as far as their histories
+   (**Image > Geometry > Rotate Image…**), the window says so, as far as their histories
    tell: they do for the maps of one calculation. For two maps of another program
    nothing is said, as one may have been turned to match. Turn the other one too.
 
@@ -248,7 +248,7 @@ it; move the layer slider, the ROI or the levels, and the rose follows.
 Arrow map
 ---------
 
-Which way the domains point, as arrows on the image. **Magnetism >
+Which way the domains point, as arrows on the image. **Analysis > Magnetism > Domains >
 Arrow Map…** (or **⌘K**, "arrow") opens the arrow map
 of the front image window, beside it. Every change, the grid's offset too,
 averages the blocks again and draws at once. The arrows stay when the
@@ -343,7 +343,7 @@ wall or in noise.
    disagree, with **Match the wheel** to set ``Offset`` and ``Anticlockwise``
    as the wheel shows the angles. Pixels that are not square on the
    screen bend directions: the arrows follow the image, a wheel cannot
-   (**View > Square Image**).
+   (**View > Display Settings > Square Image**).
 
 The arrows of a stack follow its layer when the angle map is the window's
 own stack or has as many layers. They follow new values of the maps; they

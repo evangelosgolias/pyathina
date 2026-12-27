@@ -8,7 +8,7 @@ map along a path through its high-symmetry points.
 Second derivative and curvature
 -------------------------------
 
-**Image > Second Derivative and Curvature…** works on the active image or
+**Image > Filters > Second Derivative…** works on the active image or
 stack.
 
 1. Choose the **Method**:
@@ -66,7 +66,7 @@ Good to know
 Angles to k
 -----------
 
-**Data > Convert Angles to k…** puts data measured against emission angles on
+**Edit > Scaling, Angles to k > Convert Angles to k…** puts data measured against emission angles on
 axes of momentum, in 1/Å. Select the image or stack in the Data Browser (or
 have its window in front).
 
@@ -126,8 +126,8 @@ Good to know
 * Intensities are not rescaled for the change of the axes (no Jacobian).
 * An angle axis counts in degrees unless its unit says ``rad``; **normal
   emission** is typed in degrees either way. An energy axis in ``meV`` or
-  ``keV`` is read as such. Set units and scaling with **Data > Change
-  Scaling…**.
+  ``keV`` is read as such. Set units and scaling with **Edit > Scaling, Angles to k >
+  Change Scaling…**.
 * With two angles the k axes cover what was measured at every energy, the
   lowest included.
 * kz needs binding energies or E − E_F: a kinetic energy alone does not say

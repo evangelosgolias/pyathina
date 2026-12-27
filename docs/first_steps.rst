@@ -64,9 +64,9 @@ sample drifts.
    **Auto Drift**, (3) the XMCD image.
 
 1. Double-click ``CL_raw``. Select ``flat_field`` in the Data Browser, then
-   **Image > Normalise > By Image**.
+   **Image > Normalise and Background > By Image**.
 2. Double-click the new ``CL_raw_norm_img``: the pattern of the detector and the
-   scratches are gone. Choose **Drift > Auto Drift**, then press **A** for the average
+   scratches are gone. Choose **Image > Drift Correction > Auto Drift**, then press **A** for the average
    of the frames.
 3. The same with ``CR_raw``.
 4. Click the average of CL, then ⌘-click the average of CR (Ctrl-click on Windows and
@@ -86,7 +86,7 @@ Magnetic moments
 
 1. Double-click ``Fe_plus`` and move the slider to about 708 eV: four triangles
    appear. Shift-drag a rectangle inside the lower one. (**Z** shows its spectrum.)
-2. **Magnetism > XMCD Sum Rules…** takes the same area in ``Fe_minus``, and finds the
+2. **Analysis > Magnetism > XMCD Sum Rules…** takes the same area in ``Fe_minus``, and finds the
    element and the edges.
 
 The moments are those of iron with 3.39 holes, for fully circular light along the
@@ -99,10 +99,10 @@ Which way the spins lie
 
 In this sample the spins lie along the polarization at which a patch is brightest.
 
-1. Select ``XMLD_stack``, then **Magnetism > Fit XMLD Map…** with **First angle** −90
+1. Select ``XMLD_stack``, then **Analysis > Magnetism > Fit XMLD Map…** with **First angle** −90
    and **Angle step** 15.
-2. Double-click the new map whose name ends in ``xmld_angle``, then **Magnetism > Arrow
-   Map…**
+2. Double-click the new map whose name ends in ``xmld_angle``, then **Analysis > Magnetism > Domains >
+   Arrow Map…**
 
 The map is the stack upside down: athina flips it to how the light sees the sample.
 More: :doc:`how_to_xmld_map`.
@@ -120,7 +120,7 @@ More: :doc:`how_to_peak_fitting`.
 How much of each oxide
 ----------------------
 
-1. Double-click ``oxides_OD``, then **STXM > Reference Fit…**
+1. Double-click ``oxides_OD``, then **Analysis > STXM > Reference Fit…**
 2. **From Data Browser**: add ``FeO_1nm``, then ``Fe2O3_1nm``, each once. Press **Fit
    all**.
 3. The maps are in the new folder ``oxides_OD reference fit``. Double-click the two named
@@ -145,11 +145,11 @@ The direction of the magnetization
 The sample was turned under the light, and the images were turned back and laid on each
 other. The light comes in 16° above the surface; the z axis says where it goes on each image.
 
-1. Click ``Co_xmcd`` and choose **Magnetism > Magnetization Map…**
+1. Click ``Co_xmcd`` and choose **Analysis > Magnetism > Magnetization Map…**
 2. Step through the layers with the arrow keys: the squares stand still, and the orange
    arrow, the light, goes round.
 3. All three answers have a green tick. Look at the maps under **Show**, then **Save Maps**.
-4. Double-click ``Co_xmcd_m_angle`` in the new folder, then **Magnetism > Arrow Map…**
+4. Double-click ``Co_xmcd_m_angle`` in the new folder, then **Analysis > Magnetism > Domains > Arrow Map…**
 
 The magnetization goes round in both squares, anticlockwise in the left one and
 clockwise in the right one. In the left square it points to 0° in the lowest triangle, to

@@ -48,8 +48,8 @@ Type it in your own words and press ↵.
   replace or save the experiment, unless you typed their name.
 * **Not a command?** The last row looks your words up in the online manual.
 
-**Utilities > Commands** holds **Search Commands…** too, with **Keyboard
-shortcuts...**, **Favorites** and **Recent**.
+**Help > Commands** holds your **Favorites**, the **Recent** commands and **Keyboard
+shortcuts...**, to change the keys.
 
 Default keys
 ------------
@@ -76,8 +76,8 @@ Default keys
      - Measure distance
    * - **A**
      - Average stack
-     - **D** / **⇧D**
-     - Auto / manual drift panel
+     - **D**
+     - Drift correction panel (automatic and manual)
    * - **B**
      - Remove background
      - **⇧B**
@@ -100,8 +100,8 @@ Default keys
      - Link graph sliders
    * - **⇧C**
      - Apply grabbed settings (**Grab default**)
-     -
-     -
+     - **⇧D**
+     - Duplicate graph, with its dataset
 
 Data Browser: ↵ display · ⌘R rename · ⇧⌘N new folder · ⌘F set current
 folder · ⌘I metadata · ⌘D duplicate · ⇧⌘M make stack · ⌘⌫ remove · Space
@@ -112,7 +112,8 @@ Experiment: ⌘N new · ⌘O open · ⌘S save · ⇧⌘S save as (the **File** 
 every window and are kept for these menus: no command can take them.
 
 Windows: ⌘B brings the Data Browser to the front, or opens it again
-(:ref:`close-data-browser`); ⌘W closes the front window and ⌘M minimizes it; ⌘Y
+(:ref:`close-data-browser`); ⌘W closes the front window and ⌘M minimizes it; ⇧D makes
+the graph in front again, with a copy of its dataset (:ref:`duplicate-graph`); ⌘Y
 (Ctrl+Shift+Y on Windows and Linux) changes the title of an image window or a
 graph (:ref:`window-title`), or the name of a figure page; the **Window** menu
 lists every open window — choose one to bring it to the front.

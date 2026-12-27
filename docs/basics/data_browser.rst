@@ -44,7 +44,7 @@ athina asks nothing, for nothing is lost.
   So do **New Experiment**, **Open Experiment…** and an image's **Show source
   data**.
 * While it is closed, the image or saved profile in front counts as the dataset
-  selected in it: **Data > Change Scaling…**, **File > Export** and the like are
+  selected in it: **Edit > Scaling, Angles to k > Change Scaling…**, **File > Export** and the like are
   for that one. Open again, the list has the selection you left.
 * What its status bar says shows for a few seconds at the lower edge of the
   window in front.

@@ -338,7 +338,7 @@ capture(
         (display.slider, "Layers", "Drag, type a layer, or scroll over the image."),
         (view_point(14.0, 7.0), "Marquee", "Drag to draw. Click inside for zoom, profiles, stats, partition."),
         (view_point(4.5, 2.0), "ROI", "Shift-drag to draw. Click inside for its menu; Shift-click outside removes it."),
-        ((display.btn_save_graph, QPoint(-9, 5)), "Save graph", "Keep the window as it is; Plot > Saved graphs opens it again."),
+        ((display.btn_save_graph, QPoint(-9, 5)), "Save graph", "Keep the window as it is; Window > Saved Graphs opens it again."),
     ],
 )
 save_plain("marquee-menu", viewer.marquee.build_menu())
@@ -1376,8 +1376,8 @@ window.display_experiment_item(stxm_id)
 stxm_display = window.stack_display_windows[stxm_id]
 stxm_display.set_frame(9)
 window._set_active_window(stxm_id, stxm_display)
-# Not a tab unless chosen (Preferences > Workspace): Operations > STXM opens
-# it on its own.
+# Not a tab unless chosen (Preferences > Workspace): Window > Panels > STXM
+# opens it on its own.
 stxm_window = window._show_individual_processing_window("stxm")
 stxm_window.resize(560, 560)
 p.spin_stxm_pre.setValue(5)

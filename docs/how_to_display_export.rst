@@ -45,7 +45,7 @@ appear under the toolbar while ``Hist`` is on):
 
 Save graph (the disk icon before the ``Active`` badge)
    Keep the window as it is under a name: color table, zoom and pan,
-   display range, layer, drawing, size and place. **Profiles > Saved Graphs**
+   display range, layer, drawing, size and place. **Window > Saved Graphs**
    opens it again as it was (:ref:`saved-graphs`).
 
 A new image window opens with square pixels and fitted to its image (when X
@@ -225,7 +225,7 @@ luma weights so color channels become a false-scale grayscale intensity image.
 Scalar three-layer TIFF stacks are still treated as stacks, not RGB, when the
 file layout is not a color image.
 
-**Image > Color** has explicit conversions:
+**Image > Convert** has explicit conversions:
 
 ``RGB → Gray``
    Convert a legacy three-layer RGB or four-layer RGBA stack into one
@@ -313,7 +313,7 @@ an uneven axis (energies with finer steps at an edge) cannot all move by one len
 nothing is saved then, and the window says so. **Resample** the image to another number
 of pixels first, which gives even steps. The rows and columns that come in at a border repeat the
 values of the border. The step in the history is the one of ``Shift`` in the
-console, so **Macros > From History** writes it, and **Apply saved** in the
+console, so **Window > Scripts > From History** writes it, and **Apply saved** in the
 Drift tab moves another stack by the same shift.
 
 .. _stitch-images:
@@ -429,6 +429,6 @@ piece by piece: the places are the same, so a drift stays in the maps.
 
 **Save Image** saves the map as a new dataset with the axes of the first piece,
 and that of the other set beside it. The history has the pieces, places, factors
-and choices, so **Macros > From History** writes it as ``Stitch`` of the console.
+and choices, so **Window > Scripts > From History** writes it as ``Stitch`` of the console.
 Select a saved map and open Stitch Images again to go on with its pieces from
 where they lay; the brightness is then worked out again.

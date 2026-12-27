@@ -40,8 +40,8 @@ Choose what you want to measure
 
    The **Profilers** panel: (1) target image, (2) drawing tools,
    (3) **Plot z-profile**, (4) **Plot line profile**, (5) **Plot plane
-   profile**. The **Profiles** menu has the same plots (**Profiles >
-   Z-profile**, **Line Profile**, **Plane Profile**, **XPS Profile**) and
+   profile**. **Image > Profiles** has the same plots (**Z-profile**,
+   **Line Profile**, **Plane Profile**, **XPS Profile**) and
    the drawing tools (**Draw ROI**).
 
 Place and adjust the selection

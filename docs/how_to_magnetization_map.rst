@@ -13,7 +13,7 @@ them:
 
 1. Make one stack of finished XMCD images that lie on each other, with one layer for each
    direction of the light (:ref:`magnetization-stack`).
-2. Select it, then **Magnetism > Magnetization Map…**
+2. Select it, then **Analysis > Magnetism > Magnetization Map…**
 3. Give the direction of the light on each image, and its angle above the surface.
 4. Look at the three answers, then **Save Maps**.
 
@@ -39,18 +39,19 @@ directions evenly round the circle (0°, 72°, 144°, 216°, 288°) are a good c
 1. Calculate the XMCD of each direction (:doc:`basics/xmcd`). Take the two helicities in the
    same order each time. The XMCD must be zero where nothing is magnetic: **Zero in ROI** in
    **Interactive XMC(L)D…** does that.
-2. When the sample was turned, turn each image back by the same angle: **Image > Rotate Image…**, or
-   ``RotateImage`` in the console. The images must be mirrored alike, all or none.
-3. A turned image is larger. Give all images the same size: **Data > Set Equal Lateral
-   Dimensions…** with **Both ends**.
+2. When the sample was turned, turn each image back by the same angle: **Image > Geometry >
+   Rotate Image…**, or ``RotateImage`` in the console. The images must be mirrored alike, all or none.
+3. A turned image is larger. Give all images the same size: **Image > Geometry >
+   Equal Lateral Dimensions…** with **Both ends**.
 4. Put them into one stack: **Actions > Make stack**.
 5. Lay the layers on each other. Marks such as dust show in the brightness, but not in the
    XMCD. So make a second stack, of the brightness, with the same turns and the same size.
-   Correct its shifts with **Drift > Manual Drift…** on one mark. Then click this stack in the
-   Data Browser, bring the XMCD stack to the front, and press **Apply saved**
+   Correct its shifts with **Manual drift** (in the drift panel, D) on one mark. Then click
+   this stack in the Data Browser, bring the XMCD stack to the front, and press **Apply saved**
    (:doc:`how_to_operations`). **View > Overlay** shows whether two images lie on each other.
 6. A layer that was moved repeats its edge pixels: that rim shows no sample, and the map can
-   be wrong there. Crop it: draw a region, then **Image > Partition > Every Layer**.
+   be wrong there. Crop it: draw a region, then **Image > Geometry > Partition…**,
+   **Every layer**.
 
 You can do any of these steps elsewhere. athina needs only the finished stack. A pixel that an
 image does not show, such as the corners of a turned one, must be empty (NaN). athina leaves them
@@ -226,7 +227,7 @@ What is saved
    * - ``Co_xmcd_m_angle_error``
      - How well the direction is known, in degrees
 
-**Magnetism > Arrow Map…** draws the directions, longer where ``m_inplane`` is larger, and the
+**Analysis > Magnetism > Domains > Arrow Map…** draws the directions, longer where ``m_inplane`` is larger, and the
 drawing tools (**⌘T > Color wheel…**) add the key to the colors (:doc:`how_to_xmcd_domains`).
 
 The history of each map keeps the stack, the settings and the answers. **Select a saved map and
