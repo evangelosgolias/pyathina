@@ -794,6 +794,65 @@ class GapsInDriftCorrectionTests(unittest.TestCase):
         image[30, 35] = np.nan
         return image
 
+    def test_a_cubic_shift_is_as_good_at_the_edges(self) -> None:
+        # The spline had a kink at the edge: the outermost pixels came out
+        # three times further off than with linear interpolation.
+        def scene(dy, dx):
+            y, x = np.mgrid[:40.0, :50.0]
+            return 1000 + 300 * np.sin((x - dx) / 7) * np.cos((y - dy) / 9)
+
+        for shift in ((0.0, 0.5), (0.5, 0.0), (-0.5, 0.25), (2.5, -3.5)):
+            with self.subTest(shift=shift):
+                known = np.s_[3:-3, 4:-4] if shift[0] == 2.5 else np.s_[1:-1, 1:-1]
+                linear, cubic = (
+                    np.abs(apply_shift(scene(0, 0), shift, order=order) - scene(*shift)) for order in (1, 3)
+                )
+                self.assertLess(cubic[known].max(), 0.5 * linear[known].max())
+                # What comes in from outside is the value at the edge.
+                if shift[0] == 2.5:
+                    moved = apply_shift(scene(0, 0), shift, order=3)
+                    np.testing.assert_allclose(moved[:3], moved[[0]].repeat(3, axis=0))
+
+    def test_a_cubic_shift_of_counts_is_as_good_at_the_edges(self) -> None:
+        # Whole numbers, as a camera gives them, still had the kink: only images of
+        # floating-point numbers went on by their slope.
+        y, x = np.mgrid[:40.0, :50.0]
+        scene = 1000 + 300 * np.sin(x / 7) * np.cos(y / 9)
+        moved_scene = 1000 + 300 * np.sin((x - 0.5) / 7) * np.cos(y / 9)
+        for kind in (np.uint16, np.int32, np.int64):
+            with self.subTest(kind=kind.__name__):
+                counts = scene.astype(kind)
+                linear, cubic = (
+                    np.abs(apply_shift(counts, (0.0, 0.5), order=order) - moved_scene)[1:-1, 1:-1].max()
+                    for order in (1, 3)
+                )
+                self.assertLess(cubic, linear)
+                moved = apply_shift(counts, (1.5, -2.5), order=3)
+                self.assertEqual(moved.dtype, counts.dtype)
+                # Away from the edges as scipy has it, and whole pixels as they are.
+                np.testing.assert_array_equal(
+                    moved[14:-14, 14:-14], nd_shift(counts, (1.5, -2.5), order=3, mode="nearest")[14:-14, 14:-14]
+                )
+                np.testing.assert_array_equal(apply_shift(counts, (2.0, -3.0), order=3)[2:, :-3], counts[:-2, 3:])
+        # A spline goes beyond a step: never past what the type holds (65535 is not 0 there).
+        step = np.zeros((12, 12), dtype=np.uint16)
+        step[:, 6:] = 65535
+        moved = apply_shift(step, (0.0, 0.5), order=3)
+        self.assertTrue(np.all(moved[:, :4] < 3000) and np.all(moved[:, 8:] > 62000))
+
+    def test_a_shift_by_nothing_is_not_the_image_itself(self) -> None:
+        # The cubic one gave the image back as it was passed: what was written
+        # into the result was written into the source too.
+        for order in (0, 1, 3):
+            for shape in ((6, 7), (1, 7)):
+                with self.subTest(order=order, shape=shape):
+                    image = np.arange(float(np.prod(shape))).reshape(shape)
+                    for shift in ((0.0, 0.0), (0.5, 0.0)):
+                        moved = apply_shift(image, shift, order=order)
+                        self.assertFalse(np.shares_memory(moved, image))
+                        if not any(shift) or shape[0] == 1:
+                            np.testing.assert_allclose(moved, image, rtol=1e-12, atol=1e-12)
+
     def test_a_moved_layer_keeps_its_gap_local(self) -> None:
         image = self._image()
         for order, fractional, whole in ((0, 1, 1), (1, 4, 1), (3, 16, 9)):
@@ -806,8 +865,13 @@ class GapsInDriftCorrectionTests(unittest.TestCase):
         np.testing.assert_allclose(
             moved[~np.isnan(moved)], apply_shift(full, (1.5, -2.5), order=3)[~np.isnan(moved)], atol=1e-3
         )
-        # An image of finite values is moved exactly as before.
-        for order in (0, 1, 3):
+        # An image of finite values is moved as scipy does it (a cubic one: away from the edges).
+        middle = np.s_[20:40, 20:50]
+        np.testing.assert_allclose(
+            apply_shift(full, (1.5, -2.5), order=3)[middle],
+            nd_shift(full, (1.5, -2.5), order=3, mode="nearest")[middle], atol=1e-6,
+        )
+        for order in (0, 1):
             np.testing.assert_array_equal(
                 apply_shift(full, (1.5, -2.5), order=order),
                 nd_shift(full, (1.5, -2.5), order=order, mode="nearest", prefilter=order > 1),

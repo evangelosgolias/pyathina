@@ -17,7 +17,7 @@ from pyathina import drift
 from pyathina.chunks import ChunkRunCancelled
 from pyathina.figure_clipboard import copy_window_figure
 from pyathina.history_macro import Words, written
-from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY, resample_stack
 from pyathina.models import ImageStack
 from pyathina.overlay import (
     CLEAR,
@@ -471,6 +471,27 @@ class OverlayTests(MainWindowTestCase):
         self.assertEqual(saved.data_array.shape, (2, 3, 80, 80))
         expected = (self.second[1, :, 1:] + self.second[1, :, :-1]) / 2 + 10
         np.testing.assert_allclose(saved.chunk(1).data[1][:, 1:], expected, rtol=1e-5)
+
+    def test_save_moved_says_that_uneven_pixels_do_not_move_by_one_length(self) -> None:
+        # Moved by so many columns, a line at 2.0 lay at 2.4, where the window showed it at 2.95.
+        x = np.concatenate([np.arange(40) * 0.1, 4.0 + np.arange(40) * 0.4])
+        uneven = self.window.add_stack_to_experiment(stack_of(self.second[0], "Co", x=x, y=np.arange(80) * 0.1))
+        overlay = self.opened([self.ids[0], uneven])
+        count = len(self.window.experiment.items())
+        overlay.set_shift(4, 0)
+        overlay.save_moved()
+        self.assertEqual(len(self.window.experiment.items()), count)
+        self.assertIn("Not saved: the steps of x are uneven", overlay.lbl_note.text())
+        # Along the even axis, and by a hundredth of a pixel along the other one, it is right.
+        overlay.set_shift(0.01, 4)
+        overlay.save_moved()
+        self.assertEqual(self.window.experiment.items()[-1].name, "Co_0_moved")
+        # On the even axis that Resample makes, too.
+        even = resample_stack(self.window.experiment.get(uneven).stack, (1, 80, 161), method="linear", source_name="Co")
+        overlay = self.opened([self.ids[0], self.window.add_stack_to_experiment(even)])
+        overlay.set_shift(4, 0)
+        overlay.save_moved()
+        self.assertEqual(len(self.window.experiment.items()), count + 3)
 
     def test_save_moved_of_numbered_domains_takes_the_nearest_pixel(self) -> None:
         values = np.zeros((80, 80))

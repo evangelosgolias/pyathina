@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QMessageBox
 
 from pyathina.analysis import mask_pixel_bounds, rectangular_roi_metadata
 from pyathina.data_browser_menu import show_shortcut_hint
-from pyathina.experiment import SAVED_RECT_ROI_METADATA_KEY, ExperimentItem
+from pyathina.experiment import SAVED_RECT_ROI_METADATA_KEY, ExperimentItem, place_of_the_pixels
 from pyathina.formatting import same_units
 from pyathina.qt_signals import signals_blocked
 from pyathina.region_operations import (
@@ -615,6 +615,13 @@ class RegionsMixin:
         if drawn_in is not None and drawn_in.item_id == item_id:
             display = drawn_in  # of two windows of the image, the one with the line
         if item is None or display is None or item.kind == "backup":
+            return
+        if pending.get("roi_drawn_on") not in (None, place_of_the_pixels(item.stack)):
+            # Turned, cropped or given other axes: the rectangle is elsewhere.
+            self.statusBar().showMessage(
+                f"No background removed: {item.name} was turned, cropped or rescaled after its rectangle was chosen. "
+                "Set the rectangle and press Background again."
+            )
             return
         self._apply_background_removal(
             item,

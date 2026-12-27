@@ -26,6 +26,7 @@ from pyathina.domain_polar import (
     DomainPolarPlotWindow,
     build_domain_polar_profile,
 )
+from pyathina.direction_maps import maps_lie_alike
 from pyathina.experiment import ExperimentItem
 from pyathina.image_frame import image_frame_record
 from pyathina.image_operations import (
@@ -246,7 +247,7 @@ class XMCDMixin:
         source = self._values_stack(item, display)
         source_name = self._part_name(item, display)
         dialog = DomainSegmentationDialog(source, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         method = dialog.threshold_method()
         mode = dialog.segmentation_mode()
@@ -370,6 +371,7 @@ class XMCDMixin:
             angle_item.name,
             radius_item.name,
             self,
+            turned=maps_lie_alike(angle_item.stack, radius_item.stack) is False,
         )
         window.closed.connect(self._remove_domain_polar_window)
         self.domain_polar_windows.append(window)
@@ -1022,7 +1024,7 @@ class XMCDMixin:
             names=self.experiment.list_names(items),
             leave_out=None if interactive else self.processing.leave_out_xmcd,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return None
         w1_id, w2_id = dialog.source_ids()
         if w1_id == w2_id:

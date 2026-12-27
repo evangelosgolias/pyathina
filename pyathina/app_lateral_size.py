@@ -15,7 +15,7 @@ from __future__ import annotations
 from PyQt6.QtWidgets import QDialog, QMessageBox
 
 from pyathina.experiment import ExperimentItem
-from pyathina.lateral_size import BOTH, WHERE, crop_laterally, lateral_crops, lateral_size
+from pyathina.lateral_size import BOTH, WHERE, crop_as_stored, crop_laterally, lateral_crops, lateral_size
 from pyathina.lateral_size_dialog import TITLE, LateralSizeDialog
 
 SETTINGS_WHERE = "lateral_size/where"
@@ -100,6 +100,7 @@ class LateralSizeMixin:
                 if crop.removed == (0, 0):
                     continue
                 try:
+                    removed = crop_as_stored(item.full_stack, crop)  # (the first ones stored, for a macro)
                     result = crop_laterally(item.full_stack, crop)
                     if keep_backup and self.experiment.backup_for(item.item_id) is None:
                         self._create_backup(item.item_id)
@@ -111,8 +112,8 @@ class LateralSizeMixin:
                     item,
                     "equal_lateral_dimensions",
                     function_name="SetEqualLateralDimensions",
-                    rows_removed=list(crop.x),
-                    columns_removed=list(crop.y),
+                    rows_removed=list(removed.x),
+                    columns_removed=list(removed.y),
                     size=[nx, ny],
                     where=where,
                 )

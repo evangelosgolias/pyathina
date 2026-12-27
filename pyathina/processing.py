@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from scipy.ndimage import label, map_coordinates, shift as nd_shift
 
-from pyathina.models import PIXEL_ROUNDING, free_memory
+from pyathina.models import NO_DIRECTION, PIXEL_ROUNDING, free_memory
 from pyathina.resampling import _GAP_WEIGHT, nearest_fill, resample_with_gaps
 from pyathina.shift_measurement import (
     SMALLEST_REGION,
@@ -1042,6 +1042,29 @@ def measured_shift(
     return measure_shift(prepared["region"], moving, by_phase=by_phase, thorough=thorough, domains=domains)
 
 
+def _spline_shift(values: np.ndarray, shift_yx: Tuple[float, float], order: int) -> np.ndarray:
+    """A spline through ``values``, moved; what comes in at an edge is the
+    value there. The image goes on beyond its edges by its slope for the
+    spline: scipy lets it go on flat, and the kink put the outermost two or
+    three pixels further off than linear interpolation does."""
+    result = np.asarray(values, dtype=np.float64)
+    for axis, shift in enumerate(shift_yx):
+        size = result.shape[axis]
+        if not shift or size < 2:
+            continue
+        beyond = min(12, size - 1)  # as many pixels as scipy adds
+        pads = [(beyond, beyond) if at == axis else (0, 0) for at in range(2)]
+        along = [shift if at == axis else 0.0 for at in range(2)]
+        source = np.moveaxis(result, axis, 0)
+        moved = nd_shift(np.pad(result, pads, mode="reflect", reflect_type="odd"), along, order=order, mode="nearest")
+        moved = np.moveaxis(moved, axis, 0)[beyond:beyond + size]
+        places = np.arange(size) - shift
+        moved[places <= 0], moved[places >= size - 1] = source[0], source[-1]
+        result = np.moveaxis(moved, 0, axis)
+    # (Moved by nothing: a copy, as scipy gives one. Never the image itself.)
+    return result.copy() if np.may_share_memory(result, values) else result
+
+
 def apply_shift(
     image: np.ndarray,
     shift_yx: Tuple[float, float],
@@ -1064,6 +1087,14 @@ def apply_shift(
         return result
 
     def shifted(values: np.ndarray, spline_order: int, is_mask: bool) -> np.ndarray:
+        if spline_order > 1 and mode == "nearest" and values.dtype.kind in "fiu" and values.ndim == 2:
+            moved = _spline_shift(values, shift_yx, spline_order)
+            if values.dtype.kind != "f":
+                # Counts (a camera's whole numbers): the nearest one that the
+                # type holds, as scipy gives it. They had the kink still.
+                limits = np.iinfo(values.dtype)
+                moved = np.clip(np.rint(moved), max(limits.min, -2**53), min(limits.max, 2**53)).astype(values.dtype)
+            return moved
         return nd_shift(
             values,
             shift=shift_yx,
@@ -2765,7 +2796,7 @@ def _mean_angle(angles: np.ndarray, period: float) -> np.ndarray:
     mean = np.angle(direction) / (2.0 * np.pi)
     if turns.min() >= 0.0:
         mean = np.where(mean < -1e-9, mean + 1.0, mean)
-    none = np.abs(direction) <= 1e-9 * valid.sum(axis=0)
+    none = np.abs(direction) <= NO_DIRECTION * valid.sum(axis=0)
     return np.where(none, np.nan, period * mean)
 
 

@@ -14,6 +14,7 @@ from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     append_operation_name,
 )
+from pyathina.layer_places import layers_record, place_now
 from pyathina.operands import history_in
 from pyathina.preferences import Preferences
 from pyathina.spectrum_sets import natural_key
@@ -62,7 +63,7 @@ class StitchImagesMixin:
                 window = StitchImagesWindow(
                     sources, self,
                     # Opening a file replaces self.experiment: look it up each time.
-                    stack_for=self._piece_stack,
+                    item_for=self._overlay_item,
                     names_for=self._piece_names,
                     other_sets=self._other_sets,
                     run=lambda work, title: self._layers_with_progress(
@@ -159,6 +160,8 @@ class StitchImagesMixin:
                 "operation": OPERATION, "function": "Stitch",
                 **record_of(request.places, layers, of_one_stack=of_one, **request.settings),
                 "agreement": request.agreement,
+                # Where its layers are, should others be removed or inserted.
+                "layers_then": [layers_record(item.stack, item.name) for item in items],
                 "sources": {f"image {number + 1}": one for number, one in enumerate(metadata)},
             }]
             result.data_array.attrs = attrs
@@ -183,6 +186,15 @@ class StitchImagesMixin:
         if record.get("of_one_stack"):
             ids *= len(places)
         layers = record.get("layers") or [self._rgb_composite_layer(self._overlay_item(one)) for one in ids]
+        then = record.get("layers_then")
+        if record.get("layers") and isinstance(then, list) and len(then) in (1, len(ids)):
+            found = [
+                place_now(saved, item.stack, "z", int(layer), source_name=item.name)
+                for saved, item, layer in zip(then * (len(ids) // len(then)), map(self._overlay_item, ids), layers)
+            ]
+            if not all(there for _layer, there in found):
+                return None
+            layers = [layer for layer, _there in found]
         if len(ids) != len(places) or len(places) < 2 or any(
             layer >= self._piece_stack(one).n_images for one, layer in zip(ids, layers)
         ):

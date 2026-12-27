@@ -356,6 +356,9 @@ class MapTests(unittest.TestCase):
             np.testing.assert_array_equal(made.z_coords, energies)
             for k in range(len(stacks)):
                 np.testing.assert_allclose(made.data[:, 2, 8 * k + 4], energies)
+        # An energy measured twice tells the direction all the same.
+        twice = [scanned(np.ones((4, 6, 8)) * np.array(e)[:, None, None], e) for e in ([700, 701, 701, 702], [702, 701, 701, 700])]
+        np.testing.assert_allclose(st.map_of(twice, None, [(0, 0), (8, 0)], "ab").data[:, 2, 12], [700, 701, 701, 702])
         # Layers that only have numbers do not tell: in their order.
         for stack in (up, down):
             stack.data_array.coords["z"].attrs["units"] = ""

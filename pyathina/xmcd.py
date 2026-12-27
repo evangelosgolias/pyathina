@@ -621,6 +621,7 @@ def _segment_domain_image(
         )
     else:
         raise ValueError(f"Unsupported domain segmentation mode: {mode}.")
+    labels[~finite] = 0  # a hole that was filled can have pixels without a value
     details["pixel_counts"] = {
         int(label): int(np.count_nonzero(labels == label))
         for label in np.unique(labels)

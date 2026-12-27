@@ -207,6 +207,25 @@ class XMCDTests(unittest.TestCase):
             self.assertEqual(labels[30, 30], outer)
             self.assertTrue(np.all(labels[5, 32:34] == outer))
 
+    def test_a_filled_hole_leaves_out_the_pixels_without_a_value(self) -> None:
+        # They were domain in the saved map, and not in the shares of the history.
+        image = np.full((40, 40), -1.0)
+        image[5:35, 5:35] = 1.0
+        image[10:20, 10:20] = np.nan
+        image[14, 14] = -1.0  # inside the patch, and with a value: filled
+        for mode in ("bright", "dark", "signed", "connected"):
+            with self.subTest(mode=mode):
+                result = segment_domains(
+                    ImageStack((-image if mode == "dark" else image)[None], name="Fe"),
+                    method="manual", mode=mode, manual_threshold=0.0, min_size=1, fill_holes=True,
+                )
+                labels = result.data[0]
+                self.assertTrue(np.all(labels[np.isnan(image)] == 0))
+                self.assertEqual(labels[14, 14], 1 if mode == "signed" else labels[6, 6])
+                layer = result.data_array.attrs["DomainSegmentation"]["layers"][0]
+                self.assertEqual(layer["pixel_counts"][int(labels[6, 6])], int((labels == labels[6, 6]).sum()))
+                self.assertEqual(int((labels == labels[6, 6]).sum()), 800 + (mode != "signed"))
+
     def test_a_hole_takes_the_sign_of_the_domain_around_it(self) -> None:
         # A neutral hole in a negative domain that lies in a positive one is
         # enclosed by both signs: it is negative, the domain around it (it

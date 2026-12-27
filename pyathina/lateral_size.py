@@ -6,6 +6,8 @@ Pixels go from the start (the first rows and columns), from the end, or
 from both ends (half at each; an odd one at the end). Layers and chunks are
 kept. The coordinates are cropped with the data, so the pixels that stay
 keep their x and y (unlike Igor's DeletePoints, which keeps the start).
+The start is that of the image as its window shows it, the lowest x and y,
+also of a dataset stored from high to low: the same places go from each.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from pyathina.models import ImageStack
+from pyathina.models import ImageStack, falls
 
 START, END, BOTH = "start", "end", "both"
 WHERE = (START, END, BOTH)
@@ -22,7 +24,8 @@ WHERE = (START, END, BOTH)
 @dataclass(frozen=True)
 class LateralCrop:
     """The pixels one dataset loses along x (Igor's rows) and along y
-    (Igor's columns), each as (at the start, at the end)."""
+    (Igor's columns), each as (at the start, at the end): the lowest and the
+    highest coordinates."""
 
     x: tuple[int, int]
     y: tuple[int, int]
@@ -72,13 +75,23 @@ def lateral_crops(
     ]
 
 
+def crop_as_stored(stack: ImageStack, crop: LateralCrop) -> LateralCrop:
+    """``crop`` in the order the pixels of ``stack`` are stored in: on an axis
+    from high to low its start is at the end."""
+    return LateralCrop(
+        crop.x[::-1] if falls(stack.x_coords) else crop.x,
+        crop.y[::-1] if falls(stack.y_coords) else crop.y,
+    )
+
+
 def crop_laterally(stack: ImageStack, crop: LateralCrop) -> ImageStack:
     """A new stack without the pixels ``crop`` removes: every layer and
     chunk alike, the coordinates with the data, the metadata kept."""
     da = stack.data_array
     assert da is not None
     nx, ny = lateral_size(stack)
-    (x_start, x_end), (y_start, y_end) = crop.x, crop.y
+    stored = crop_as_stored(stack, crop)
+    (x_start, x_end), (y_start, y_end) = stored.x, stored.y
     if min(x_start, x_end, y_start, y_end) < 0:
         raise ValueError("A dataset cannot gain pixels.")
     if x_start + x_end >= nx or y_start + y_end >= ny:

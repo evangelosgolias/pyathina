@@ -39,6 +39,7 @@ from pyathina import complex_data
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number, no_unit, same_unit
+from pyathina.layer_places import LayersSeen
 from pyathina.models import ImageStack
 from pyathina.overlay import (
     CLEAR,
@@ -52,6 +53,7 @@ from pyathina.overlay import (
     layer_of,
     shades,
     stored_shift,
+    uneven_for,
 )
 from pyathina.plain_text import plain_label
 from pyathina.qt_signals import signals_blocked
@@ -231,6 +233,7 @@ class OverlayWindow(QMainWindow):
         self._image_items, self._item_for, self._list_names = image_items, item_for, list_names
         self._layer_for, self._levels_for, self._run, self._save = layer_for, levels_for, run, save_moved
         self._shown: list[_Shown | None] = [None, None]
+        self._layers_seen = (LayersSeen(), LayersSeen())
         self._laid: tuple[Layer, Layer] | None = None  # the second one where it belongs, not moved
         self._own_axes = True
         self._difference: Difference | None = None
@@ -485,8 +488,12 @@ class OverlayWindow(QMainWindow):
             row.layer.hide()
             self._shown[index] = None
             return True
+        [(layer, there)] = self._layers_seen[index].follow(item, [row.layer.value()])
         with signals_blocked(row.layer):
             row.layer.setMaximum(stack.n_images - 1)
+            row.layer.setValue(layer)
+        if not there:
+            self._message = (f"The layer shown of {item.name} is gone: this is the nearest one.", True)
         row.layer.setVisible(stack.n_images > 1)
         shown = before
         if before is None or before.stack is not stack or before.index != row.layer.value():
@@ -766,8 +773,17 @@ class OverlayWindow(QMainWindow):
         shown = self._shown[1]
         if shown is None or not any(self.shift()):
             return
+        by = stored_shift(shown.layer, self.shift())
+        axis = uneven_for(shown.stack, by)
+        if axis:  # moved by so many of its pixels, it lay elsewhere than here
+            pixels = "columns" if axis == "x" else "rows"
+            self._say(
+                f"Not saved: the steps of {axis} are uneven, so its pixels cannot all move by one length. "
+                f"Resample it to another number of {pixels} first: the steps are even then.", warning=True,
+            )
+            return
         try:
-            name = self._save(self.item_ids()[1], stored_shift(shown.layer, self.shift()))
+            name = self._save(self.item_ids()[1], by)
         except ValueError as error:  # Cancel
             self._say(str(error))
             return

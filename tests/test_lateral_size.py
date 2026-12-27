@@ -15,6 +15,7 @@ from pyathina.lateral_size import (
     START,
     LateralCrop,
     common_lateral_size,
+    crop_as_stored,
     crop_laterally,
     lateral_crops,
     lateral_size,
@@ -95,6 +96,18 @@ class CropTests(unittest.TestCase):
         # The source is not touched.
         np.testing.assert_array_equal(stack.data, values)
         np.testing.assert_allclose(stack.x_coords, [10, 10.5, 11, 11.5, 12])
+
+    def test_the_same_places_go_from_a_dataset_stored_from_high_to_low(self) -> None:
+        stack = stack_with_coords(np.arange(2 * 4 * 5, dtype=float).reshape(2, 4, 5))
+        turned = ImageStack.from_xarray(stack.data_array.isel(x=slice(None, None, -1), y=slice(None, None, -1)), name="t")
+        for crop in (LateralCrop(x=(2, 0), y=(1, 0)), LateralCrop(x=(0, 1), y=(0, 2)), LateralCrop(x=(1, 2), y=(0, 1))):
+            one, two = crop_laterally(stack, crop), crop_laterally(turned, crop).along(stack)
+            np.testing.assert_array_equal(two.x_coords, one.x_coords)
+            np.testing.assert_array_equal(two.y_coords, one.y_coords)
+            np.testing.assert_array_equal(two.data, one.data)
+        # In the order they are stored in, for the record.
+        self.assertEqual(crop_as_stored(turned, LateralCrop(x=(1, 2), y=(0, 1))), LateralCrop(x=(2, 1), y=(1, 0)))
+        self.assertEqual(crop_as_stored(stack, LateralCrop(x=(1, 2), y=(0, 1))), LateralCrop(x=(1, 2), y=(0, 1)))
 
     def test_a_2d_image_and_nothing_to_remove(self) -> None:
         values = np.arange(4 * 5, dtype=float).reshape(1, 4, 5)

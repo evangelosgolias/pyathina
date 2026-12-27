@@ -28,6 +28,10 @@ from pyathina.formatting import no_unit, same_unit
 # by rounding (some 1e-13 pixels). Less than this, in pixels, is no difference.
 PIXEL_ROUNDING = 1e-6
 
+# Unit vectors whose mean is shorter than this cancel: they have no direction.
+# In single precision 0 and π leave 4e-8, 170° and 350° up to 2e-7.
+NO_DIRECTION = 3e-7
+
 
 def physical_memory() -> int | None:
     """The computer's memory in bytes, or None where it cannot be read."""
@@ -55,6 +59,14 @@ def is_flat(low: float, high: float) -> bool:
     nothing to split: numpy makes no histogram of them ("Too many bins for
     data range")."""
     return not high - low > 1e-12 * max(abs(low), abs(high))
+
+
+def within(x: np.ndarray, low: float, high: float) -> np.ndarray:
+    """Which of ``x`` lie from ``low`` to ``high``, the ends with them. An
+    energy axis and its regions moved by the same shifts differ in the last
+    digit, which must not leave the point at an end out."""
+    slack = 1e-9 * abs(high - low)
+    return (x >= low - slack) & (x <= high + slack)
 
 
 def otsu_border(values: np.ndarray) -> float:
@@ -141,6 +153,13 @@ def _class_border(values: np.ndarray, start: float) -> float:
     return float(0.5 * (values[~above].max() + values[above].min()))
 
 
+# Photon energies closer than this part of them are one to a monochromator:
+# 0.07 eV at 700 eV.
+SAME_ENERGY = 1e-4
+# Fields, temperatures and angles this near each other are one that was read
+# back: 50.00 and 50.02 mT.
+SAME_SETTING = 1e-3
+
 _EV_PER_UNIT = {"mev": 0.001, "ev": 1.0, "kev": 1000.0}
 
 
@@ -176,9 +195,12 @@ def unit_scale(units: str, wanted: str) -> float | None:
 def scanned_oppositely(values, units: str, other_values, other_units: str) -> bool:
     """Whether two z axes are one quantity scanned in opposite directions
     (energies up, then down): one unit (meV, eV, keV are converted), ranges
-    that overlap, as many layers, and each running strictly one way. Layers
-    that only have numbers do not tell: someone who turned such a stack
-    (Flip stack) did so to match the other one."""
+    that overlap, as many layers, and each running one way (runs_one_way, or
+    from setting to setting, _settings: an energy measured twice, or read back
+    a meV lower, is no way back; a loop is). Layers that only have numbers do
+    not tell: someone who turned such a stack (Flip stack) did so to match the
+    other one. Nor does one energy, field or temperature read back again and
+    again, whose last digit goes up or down by chance."""
     scale = unit_scale(units, other_units)
     if scale is None or str(units).strip() in ("", "index"):
         return False
@@ -188,11 +210,95 @@ def scanned_oppositely(values, units: str, other_values, other_units: str) -> bo
         return False
     if max(values.min(), other_values.min()) > min(values.max(), other_values.max()):
         return False  # a kinetic and a binding energy, say, or two edges
-    steps, other_steps = np.diff(values), np.diff(other_values)
-    return bool(
-        np.all(steps > 0) and np.all(other_steps < 0)
-        or np.all(steps < 0) and np.all(other_steps > 0)
-    )
+    in_a_row = runs_one_way(values) and runs_one_way(other_values)
+    if not in_a_row and not all(
+        runs_one_way(axis) or _settings(axis, other_units).size < axis.size for axis in (values, other_values)
+    ):
+        return False
+    is_energy, spreads = ev_in(other_units) is not None, (np.ptp(values), np.ptp(other_values))
+    # (Of others five layers in a row do not run one way by chance: those are
+    # a scan in small steps. Two groups of them come about by chance.)
+    if (is_energy or values.size < 5 or not in_a_row) and any(
+        spread <= _read_back(axis, other_units) for spread, axis in zip(spreads, (values, other_values))
+    ):
+        return False  # (whichever of the two it is: the answer is one for both orders)
+    if not is_energy and values.size < 5:
+        # No field, read back as 0.003 and -0.002 mT, is not near to itself.
+        # The ends of a scan are where those of the same scan the other way
+        # are; those of chance are anywhere.
+        apart = max(abs(values[0] - other_values[-1]), abs(values[-1] - other_values[0]))
+        if apart > min(spreads) / 3.0:
+            return False
+    return bool((values[-1] - values[0]) * (other_values[-1] - other_values[0]) < 0.0)
+
+
+def paired_by_values(values, units: str) -> bool:
+    """Whether the layers of a z axis are put beside those of another stack by
+    their values and not by their numbers: :func:`scanned_oppositely` would
+    turn it against the same scan the other way. Not layers that only have
+    numbers, nor one energy, field or temperature read back again and again."""
+    values = np.asarray(values, dtype=np.float64).ravel()
+    return scanned_oppositely(values, units, values[::-1], units)
+
+
+def layers_turned_round(coords: np.ndarray, units: str) -> slice | np.ndarray:
+    """What takes the layers of a scan that runs one way from last to first.
+    Those at one energy (_settings) keep their order among themselves: of
+    circular plus and minus at each energy, plus stays the first."""
+    coords = np.asarray(coords, dtype=np.float64)
+    starts = _settings(coords, units)
+    if starts.size == coords.size:
+        return slice(None, None, -1)
+    return np.concatenate(np.split(np.arange(coords.size), starts[1:])[::-1])
+
+
+def _read_back(coords: np.ndarray, units: str) -> float:
+    """How far apart two values of one setting may be read back."""
+    return (SAME_SETTING if ev_in(units) is None else SAME_ENERGY) * float(np.max(np.abs(coords)))
+
+
+def _settings(coords: np.ndarray, units: str) -> np.ndarray:
+    """The first layer of each energy (field, temperature ...) of a scan with
+    more than one image at some of them, read back a little higher or lower:
+    those lie near each other (_read_back), and at least three times as far
+    from the next (farther is enough with as many images at each of four or
+    more: chance makes no such scan), and the scan goes one way from each to
+    the next. Every layer, where that does not show.
+
+    That an energy was measured again shows in a value that is the one before
+    or steps back, or in as many images at every energy. Otherwise two values
+    close to each other are steps of the scan."""
+    coords = np.asarray(coords, dtype=np.float64)
+    every = np.arange(coords.size)
+    if coords.size < 3 or not np.all(np.isfinite(coords)):
+        return every
+    forward = np.diff(coords) * (1.0 if coords[-1] >= coords[0] else -1.0)
+    steps = np.abs(forward)
+    near = max(_read_back(coords, units), _largest_step_back(coords))
+    found, crowded = every, None
+    for step in np.unique(steps):  # (the largest within one setting)
+        between = steps > step
+        starts = np.append(0, np.flatnonzero(between) + 1)
+        if starts.size < 2 or np.any(forward[between] < 0.0):
+            continue
+        spread = np.maximum.reduceat(coords, starts) - np.minimum.reduceat(coords, starts)
+        away = np.concatenate([[np.inf], forward[between], [np.inf]])
+        room = np.minimum(away[:-1], away[1:])
+        if np.any(spread >= room):
+            continue
+        clear, widest = bool(np.all(3.0 * spread <= room)), float(np.max(spread))
+        again = bool(np.any(forward[~between] <= 0.0))
+        if np.unique(np.diff(np.append(starts, coords.size))).size == 1:
+            if widest <= (10.0 * near if again else near):
+                if clear:
+                    return starts
+                if again and starts.size >= 4:
+                    crowded = starts
+        elif clear and again and widest <= near:
+            if step == 0.0:
+                return starts  # (the very same values)
+            found = starts
+    return found if crowded is None else crowded
 
 
 def fit_unit(values) -> float:
@@ -220,17 +326,22 @@ def _default_coord(axis: str, size: int) -> np.ndarray:
     return np.arange(int(size), dtype=np.float64)
 
 
+def _largest_step_back(coords: np.ndarray) -> float:
+    """How far an axis that runs one way (runs_one_way) goes back at most:
+    how well its energies were read back from the instrument. 0 for others."""
+    if not runs_one_way(coords):
+        return 0.0
+    rising = coords if coords[-1] >= coords[0] else -coords
+    return float(np.max(np.maximum.accumulate(rising) - rising))
+
+
 def _as_the_one_before(coords: np.ndarray) -> np.ndarray:
     """For each pixel of an axis but the first, whether it has the value of
     the one before: the same, or, of energies read back (runs_one_way), one
     no farther off than the largest step back. Read back a few meV apart,
     circular minus had the value of plus nearly everywhere, and the last of
     all had no room."""
-    noise = 0.0
-    if runs_one_way(coords):
-        rising = coords if coords[-1] >= coords[0] else -coords
-        noise = float(np.max(np.maximum.accumulate(rising) - rising))
-    return np.abs(np.diff(coords)) <= noise
+    return np.abs(np.diff(coords)) <= _largest_step_back(coords)
 
 
 def _coord_edges(values: np.ndarray) -> np.ndarray:
@@ -302,6 +413,12 @@ def runs_one_way(coords: np.ndarray) -> bool:
         values = -values
     back = np.max(np.maximum.accumulate(values) - values)
     return bool(back <= 0.1 * (values[-1] - values[0]) / (values.size - 1))
+
+
+def falls(coords: np.ndarray) -> bool:
+    """Whether an axis is stored from high to low."""
+    values = np.asarray(coords, dtype=np.float64)
+    return bool(values.size > 1 and values[-1] < values[0] and runs_one_way(values))
 
 
 def is_uneven(coords: np.ndarray) -> bool:
@@ -526,18 +643,34 @@ class ImageStack:
         new_da = self.data_array.isel(z=keep)
         return ImageStack.from_xarray(new_da, name=self.name, source_path=self.source_path)
 
+    def scanned_opposite_to(self, other: "ImageStack") -> bool:
+        """Whether the layers of the two were scanned in opposite directions
+        (:func:`scanned_oppositely`). Not when one has binding and the other
+        kinetic energies: those run against each other in one scan."""
+        from pyathina.energy_calibration import unlike_energies
+
+        return scanned_oppositely(
+            self.z_coords, self.axis_units("z"), other.z_coords, other.axis_units("z")
+        ) and unlike_energies(self.axis_label("z"), other.axis_label("z")) is None
+
+    def layers_along(self, other: "ImageStack") -> np.ndarray:
+        """The numbers of this stack's layers in the order in which
+        :meth:`along` puts them beside those of ``other``."""
+        numbers = np.arange(self.n_images)
+        if not self.scanned_opposite_to(other):
+            return numbers
+        return numbers[layers_turned_round(self.z_coords, self.axis_units("z"))]
+
     def along(self, other: "ImageStack", *, layers: bool = False) -> "ImageStack":
         """This stack with rows and columns in the order of ``other``'s axes,
         to put their values together point by point: an axis that runs the
         other way (from high to low) is turned round, values and
         coordinates. With ``layers`` the layers too, where the two were
-        scanned in opposite directions (:func:`scanned_oppositely`); in any
+        scanned in opposite directions (:meth:`scanned_opposite_to`); in any
         other case they stay in their order."""
         turned = {}
-        if layers and scanned_oppositely(
-            self.z_coords, self.axis_units("z"), other.z_coords, other.axis_units("z")
-        ):
-            turned["z"] = slice(None, None, -1)
+        if layers and self.scanned_opposite_to(other):
+            turned["z"] = layers_turned_round(self.z_coords, self.axis_units("z"))
         for axis in ("y", "x"):
             mine, theirs = (stack.data_array.coords[axis].values for stack in (self, other))
             if min(mine.size, theirs.size) > 1 and (mine[-1] < mine[0]) != (theirs[-1] < theirs[0]):

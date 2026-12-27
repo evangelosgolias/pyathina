@@ -39,6 +39,7 @@ from pyathina.chunks import ChunkRunCancelled
 from pyathina.cursors import wait_cursor
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number, no_unit
+from pyathina.layer_places import LayersSeen
 from pyathina.models import ImageStack
 from pyathina.overlay import layer_of, shades
 from pyathina.overlay_window import _blue_white_red, _Graph, _ramp
@@ -202,7 +203,7 @@ class StitchImagesWindow(QMainWindow):
         sources: Sequence[Source],
         parent=None,
         *,
-        stack_for: Callable[[str], ImageStack | None],
+        item_for: Callable[[str], object | None],
         names_for: Callable[[Sequence[Source]], list[str]],
         other_sets: Callable[[Sequence[Source]], list[OtherSet]],
         run: Callable[[Callable, str], object],
@@ -217,7 +218,9 @@ class StitchImagesWindow(QMainWindow):
         and says what became of them. ``order``: of the interpolation;
         ``mean_sigma``: whether an automatic contrast is µ ± 3σ."""
         self.sources = tuple(sources)
-        self._stack_for, self._names_for, self._other_sets = stack_for, names_for, other_sets
+        self._item_for, self._names_for, self._other_sets = item_for, names_for, other_sets
+        self._layers_seen: dict[str, LayersSeen] = {}
+        self._follow_layers()
         pieces = self._read(self.sources)
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -437,6 +440,30 @@ class StitchImagesWindow(QMainWindow):
         self.view_buttons[PIECES].setChecked(True)
 
     # --------------------------------------------------------------- the pieces
+    def _stack_for(self, item_id: str) -> ImageStack | None:
+        item = self._item_for(item_id)
+        return None if item is None else item.stack
+
+    def _follow_layers(self) -> None:
+        """Each piece stays its image when layers of its stack were removed,
+        inserted or turned round. Raises NotStitched when one is gone."""
+        gone = ""
+        for item_id in dict.fromkeys(source.item_id for source in self.sources):
+            item = self._item_for(item_id)
+            if item is None or item.stack is None or item.stack.is_empty:
+                continue  # as _read says
+            layers = list(dict.fromkeys(source.layer for source in self.sources if source.item_id == item_id))
+            found = self._layers_seen.setdefault(item_id, LayersSeen()).follow(item, layers, keep_when_gone=True)
+            if all(there for _layer, there in found):
+                now = {layer: place for layer, (place, _there) in zip(layers, found)}
+                self.sources = tuple(
+                    Source(item_id, now[source.layer]) if source.item_id == item_id else source for source in self.sources
+                )
+            else:
+                gone = gone or f"The layer of {item.name} that is a piece is no longer there."
+        if gone:
+            raise NotStitched(gone)
+
     def _read(self, sources: Sequence[Source]) -> Pieces:
         stacks = [self._stack_for(source.item_id) for source in sources]
         names = self._names_for(sources)
@@ -537,7 +564,6 @@ class StitchImagesWindow(QMainWindow):
 
     def experiment_changed(self) -> None:
         """Datasets were added, renamed or removed."""
-        self._show_names()
         self.data_changed(None)
 
     def data_changed(self, item_ids) -> None:
@@ -545,8 +571,11 @@ class StitchImagesWindow(QMainWindow):
         if item_ids is not None and not {source.item_id for source in self.sources} & set(item_ids):
             return
         try:
+            self._follow_layers()
+            self._show_names()
             pieces = self._read(self.sources)
         except NotStitched as error:
+            self._show_names()
             self._broken = str(error)
             self._show_state()
             return

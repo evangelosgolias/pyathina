@@ -495,6 +495,25 @@ class CompositeWindowTests(MainWindowTestCase):
         self.assertEqual(composite.channel_names(), ["Fe", "Co", "Ni"])
         self.assertEqual(composite.levels(1), (0.0, 70.0))
 
+    def test_a_composite_whose_maps_are_gone_keeps_its_classes(self) -> None:
+        # It held them in single precision, where 0.7 is below a threshold of
+        # 0.7: the pixels on the threshold changed their class.
+        steps = np.arange(20 * 30).reshape(1, 20, 30)
+        maps = {"A": (steps % 11) / 10.0, "B": (steps // 7 % 11) / 10.0}
+        ids = [self.window.add_stack_to_experiment(ImageStack(one, name=name)) for name, one in maps.items()]
+        composite = self.open(ids)
+        composite.set_mode("classes")
+        for index in (0, 1):
+            composite.set_threshold(index, 0.7)
+        composite.refresh()
+        codes = composite.class_codes().copy()
+        np.testing.assert_array_equal(codes, (maps["A"][0] >= 0.7) + 2 * (maps["B"][0] >= 0.7))
+        saved = composite.save_composite()
+        for item_id in ids:
+            self.window.experiment.remove(item_id)
+        composite = self.open([saved.item_id])
+        np.testing.assert_array_equal(composite.class_codes(), codes)
+
     def test_record_survives_a_project_file(self) -> None:
         composite = self.open()
         composite.refresh()

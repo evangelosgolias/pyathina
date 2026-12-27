@@ -17,17 +17,20 @@ import numpy as np
 import xarray as xr
 
 from pyathina import complex_data
-from pyathina.direction_maps import take_joined_mark
+from pyathina.direction_maps import take_joined_mark, without_place
 from pyathina.drift import without_drift_of_others
 from pyathina.formatting import same_unit
 from pyathina.image_operations import (
+    ANGLE_UNITS,
     CHUNKS_METADATA_KEY,
     angle_period,
     forget_layer_values,
+    is_an_amount,
     keep_every_layer_marks,
     keep_shared_layer_values,
     mean_direction,
     period_record,
+    shared_value_attrs,
     unlike_values,
 )
 from pyathina.models import AXES_3D, AXES_4D, ImageStack, format_axis_value, runs_one_way
@@ -333,10 +336,30 @@ def region_angle_period(stack: ImageStack, statistic: str, part=None) -> float |
     if statistic != "mean":
         return None
     if part is not None and complex_data.is_complex(stack.data):
-        if part.part != "phase" or part.unwrap:
-            return None
-        return 360.0 if part.degrees else 2.0 * np.pi
+        return part.angle_period()
     return angle_period(stack)
+
+
+def _region_value_attrs(stack: ImageStack, statistic: str, part=None) -> dict:
+    """What the metadata of a region's means (or sums) say of the values: the
+    unit, and what else an average of them needs to know, as the plane
+    profile keeps it. A sum of angles is no angle, and has no unit."""
+    if part is not None and complex_data.is_complex(stack.data):
+        attrs = part.attrs(stack.data_array.attrs)
+        kept = {"units": attrs["units"]} if attrs.get("units") else {}
+        amount = True  # where its mean is an ordinary one
+    else:
+        attrs = stack.data_array.attrs
+        kept = without_place(shared_value_attrs([stack])[0])
+        amount = is_an_amount(stack)
+    if str(kept.get("units", "")).strip().casefold() not in ANGLE_UNITS:
+        return kept
+    if region_angle_period(stack, statistic, part) is not None:
+        return kept
+    if statistic != "mean" or not amount:
+        return {}
+    record = attrs[complex_data.COMPLEX_METADATA_KEY]  # an unwrapped phase, …
+    return {**kept, complex_data.COMPLEX_METADATA_KEY: {**record, "steps_before": 0}}
 
 
 def _region_statistic(values: np.ndarray, statistic: str, period: float | None = None) -> np.ndarray:
@@ -424,6 +447,7 @@ def tz_map(
             "x": x_coord,
         },
         attrs={
+            **_region_value_attrs(stack, statistic, part),
             "signal_name": f"{statistic} in region",
             CHUNKS_METADATA_KEY: [
                 {

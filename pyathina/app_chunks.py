@@ -7,7 +7,7 @@ from :class:`ChunksMixin`.
 from __future__ import annotations
 
 import numpy as np
-from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from pyathina import chunks as chunk_ops
 from pyathina.analysis import source_metadata
@@ -19,6 +19,7 @@ from pyathina.image_operations import circular_mean_record, unlike_values
 from pyathina.models import runs_one_way
 from pyathina.operation_dialogs import CombineChunksDialog
 from pyathina.source_files import remember_raw_files
+from pyathina.ui_features import run_dialog
 
 
 class ChunksMixin:
@@ -348,7 +349,7 @@ class ChunksMixin:
         dialog = CombineChunksDialog(
             [item.name for item in items], self, shown=self.experiment.list_names(items)
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not run_dialog(dialog):
             return
         settings = dialog.settings()
         count = len(items)

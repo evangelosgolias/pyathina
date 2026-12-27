@@ -60,6 +60,7 @@ from PyQt6.QtWidgets import (
 from pyathina.dataset_drops import accept_dataset_drops
 from pyathina.figure_clipboard import add_corner_copy_button
 from pyathina.formatting import compact_number, same_unit
+from pyathina.layer_places import LayersSeen
 from pyathina.models import ImageStack, even_grid, is_flat, is_uneven
 from pyathina.plain_text import plain_label
 from pyathina.settings import app_settings
@@ -213,7 +214,7 @@ def _same_image(stack, layer: int, other, other_layer: int) -> bool:
     ``other_layer`` of ``other``."""
     if not (0 <= layer < stack.n_images and 0 <= other_layer < other.n_images):
         return False
-    # As the composite keeps its maps: in its rows and columns, as float32.
+    # As the composite keeps its maps: in its rows and columns, in its precision.
     first = np.asarray(stack.along(other).data[layer])
     second = np.asarray(other.data[other_layer])
     return first.shape == second.shape and bool(
@@ -621,6 +622,7 @@ class RGBCompositeWindow(QMainWindow):
         self._rgb: np.ndarray | None = None
         self._present: tuple[bool, ...] = (False,) * CHANNELS
         self._shown_names: list[str] = []
+        self._layers_seen = tuple(LayersSeen() for _channel in range(CHANNELS))
         self._gone_note = ""  # maps a reopened class map no longer finds, or as others
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -925,11 +927,30 @@ class RGBCompositeWindow(QMainWindow):
     def data_changed(self, item_ids) -> None:
         """Maps whose values changed in place: Otsu's threshold is worked out
         again (a map divided by a reference kept the one of before)."""
+        self._follow_layers()
         for index, item_id in enumerate(self.channel_ids()):
             channel = self._channel_image(index) if item_id in item_ids else None
             if channel is not None and self.rows[index].method.currentData() == "otsu":
                 self._update_threshold(index, channel[2])
         self.schedule_refresh()
+
+    def _follow_layers(self) -> None:
+        """Each channel stays on its image when layers of its stack were
+        removed, inserted or turned round: the levels and the threshold were
+        set for that one."""
+        for index, item_id in enumerate(self.channel_ids()):
+            item = self._item_for(item_id) if item_id else None
+            if item is None or item.stack is None or item.stack.is_empty:
+                continue
+            row = self.rows[index]
+            [(layer, there)] = self._layers_seen[index].follow(item, [row.layer.value()])
+            if there:
+                with signals_blocked(row.layer):
+                    row.layer.setMaximum(max(0, item.stack.n_images - 1))
+                    row.layer.setValue(layer)
+            else:
+                self._channel_changed(index, refresh=False, layer=layer)
+                self._gone_note = f"The layer shown of {item.name} is gone: this is the nearest one."
 
     def channel_ids(self) -> list[str]:
         return [str(row.combo.currentData() or "") for row in self.rows]
@@ -991,6 +1012,8 @@ class RGBCompositeWindow(QMainWindow):
         with signals_blocked(row.layer):
             row.layer.setRange(0, max(0, count - 1))
             row.layer.setValue(max(0, min(int(layer), count - 1)))
+        if item is not None and item.stack is not None:
+            self._layers_seen[index].follow(item, [0])  # picked in the stack as it is now
         self._update_layer_widgets()
         channel = self._channel_image(index)
         if channel is not None:
@@ -1119,6 +1142,7 @@ class RGBCompositeWindow(QMainWindow):
 
     def refresh(self) -> None:
         self._timer.stop()
+        self._follow_layers()
         channels = self._channels()
         self._fit_layer_boxes(channels)
         present = tuple(channel is not None for channel in channels)
@@ -1365,6 +1389,13 @@ class RGBCompositeWindow(QMainWindow):
         )
         return ImageStack.from_xarray(data_array, name=name)
 
+    def _maps_dtype(self) -> np.dtype:
+        """What holds the values of every map picked, single precision at least."""
+        items = [self._item_for(item_id) for item_id in self.channel_ids() if item_id]
+        return np.result_type(
+            np.float32, *(item.stack.data.dtype for item in items if item is not None and item.stack is not None)
+        )
+
     def save_composite(self):
         """Save the maps as one three-layer dataset that remembers how the
         composite was made."""
@@ -1378,7 +1409,9 @@ class RGBCompositeWindow(QMainWindow):
         ]
         record = self.settings_record()
         stack = self._result_stack(
-            np.stack(layers).astype(np.float32),
+            # In the maps' own precision: 0.7 in single precision is below a
+            # threshold of 0.7, and the pixels on it changed their class.
+            np.stack(layers).astype(self._maps_dtype()),
             f"{self._base_name()}_rgb",
             "map",
             {COMPOSITE_METADATA_KEY: record, "long_name": "RGB composite"},
