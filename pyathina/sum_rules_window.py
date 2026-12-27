@@ -216,9 +216,15 @@ class SumRulesWindow(QMainWindow):
         # a dict as for the spectra shown), the result of each area and
         # their table.
         self.member_spectra: Callable[[str], dict] | None = None
+        # Before "Sum rules of all": what tells later whether w1 or w2 holds
+        # other values than then.
+        self.watch_sources: Callable[[], Callable[[], bool]] | None = None
         self._stacks_region = True  # w1 and w2 are stacks: a region applies
-        self._set_results: dict[str, tuple[str, int | None, sr.SumRuleResult | None, str]] = {}
+        self._set_results: dict[
+            str, tuple[str, int | None, sr.SumRuleResult | None, str, Callable[[], bool] | None]
+        ] = {}
         self._set_results_of: tuple[str | None, str | None] = (None, None)  # their w1 and w2
+        self._set_results_unit = ""  # of the energies they were made on
         self._set_results_window: SetResultsWindow | None = None
 
         central = QWidget(self)
@@ -857,6 +863,7 @@ class SumRulesWindow(QMainWindow):
         elif rescaled:
             self._show_settings()
         self.refresh()
+        self._refresh_set_results()  # w1 or w2 may have other values now
         if not same_energies:  # else the graphs stay as they are (zoomed)
             self.plot_xas.enableAutoRange()
             self.plot_xmcd.enableAutoRange()
@@ -903,8 +910,10 @@ class SumRulesWindow(QMainWindow):
             return 0
         settings = self.settings
         made = 0
-        if self._set_results_of != self.source_ids():
+        if self._set_results_of != self.source_ids() or self._set_results_unit != self._x_unit():
             self._set_results, self._set_results_of = {}, self.source_ids()
+            self._set_results_unit = self._x_unit()
+        changed = self.watch_sources() if self.watch_sources is not None else None
 
         def analyse(item_id: str) -> None:
             nonlocal made
@@ -920,9 +929,9 @@ class SumRulesWindow(QMainWindow):
                     xs, first, second, settings, result, self._ev_per_unit(), w2_measured=sr.as_measured(xs, x2, y2)
                 ))
             except ValueError as exc:
-                self._set_results[item_id] = (name, pixels, None, str(exc))
+                self._set_results[item_id] = (name, pixels, None, str(exc), changed)
                 return
-            self._set_results[item_id] = (name, pixels, result, said)
+            self._set_results[item_id] = (name, pixels, result, said, changed)
             made += 1
 
         self.set_bar.set_busy(True)
@@ -940,7 +949,9 @@ class SumRulesWindow(QMainWindow):
         """The sum rules of each area of the set: the header and (area,
         cells) of each; ``exact``: all digits."""
         spectrum_set = self.set_bar.current_set()
-        unit = self._x_unit()
+        results = self._set_results if self._set_results_of == self.source_ids() else {}
+        # That of the energies then: the axes may be in keV by now.
+        unit = self._set_results_unit if results else self._x_unit()
         header = [
             "Area", "Pixels", "Edge step", "m_orb (μB/atom)", "m_spin^eff (μB/atom)",
             "m_orb / m_spin^eff", "m_total (μB/atom)", f"p ({unit})", f"q ({unit})",
@@ -956,16 +967,17 @@ class SumRulesWindow(QMainWindow):
             return f"{value:.10g}" if exact else _fmt(value, digits)
 
         rows = []
-        results = self._set_results if self._set_results_of == self.source_ids() else {}
+        outdated = {watch: watch() for watch in {entry[4] for entry in results.values()} if watch is not None}
         for item_id, name in zip(spectrum_set.members, spectrum_set.names):
             entry = results.get(item_id)
             if entry is None:
                 rows.append((item_id, [name] + [""] * 9 + ["not made"]))
                 continue
-            _name, pixels, result, error = entry
+            _name, pixels, result, error, watch = entry
+            old = "w1 or w2 had other values or energies then" if outdated.get(watch) else ""
             cells = [name, "" if pixels is None else str(pixels)]
             if result is None:
-                rows.append((item_id, cells + [""] * 8 + [error]))
+                rows.append((item_id, cells + [""] * 8 + ["; ".join(filter(None, (error, old)))]))
                 continue
             moments = result.moments
             cells += [
@@ -977,7 +989,7 @@ class SumRulesWindow(QMainWindow):
                 number(result.p),
                 number(result.q),
                 number(result.r),
-                "; ".join(filter(None, (self._swap_hint(moments) and "check w1/w2", error))),
+                "; ".join(filter(None, (self._swap_hint(moments) and "check w1/w2", error, old))),
             ]
             rows.append((item_id, cells))
         return header, rows
@@ -1058,6 +1070,7 @@ class SumRulesWindow(QMainWindow):
         self._set_enabled(False)
         self._clear_graphs()
         self._show_message(message)
+        self._refresh_set_results()
 
     def has_spectra(self) -> bool:
         return self._x.size >= 8

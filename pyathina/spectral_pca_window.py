@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from copy import deepcopy
 from pathlib import Path
 from threading import Event
@@ -22,6 +23,7 @@ from pyathina.graph_look import GraphLook
 from pyathina.models import ev_in
 from pyathina.spectral_pca import cluster_pca, fit_spectral_pca, pca_outputs, estimate_pca_memory
 from pyathina.stxm_fit import read_reference_file
+from pyathina.text_spectra import read_lines
 from pyathina.preferences import Preferences
 from pyathina.viewer import FiniteLevelsImageItem, image_axis_items, put_x_axis_on_top
 from pyathina.icons import set_icon
@@ -31,6 +33,23 @@ from pyathina.ui_features import ElidedLabel
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _i0_table_with_commas(path, energies: np.ndarray) -> np.ndarray:
+    """The numbers of an I₀ file with commas: columns, or one number per line
+    with a decimal comma. ``900,25`` can be both. It is one number where the
+    file has a line per layer and the numbers before the commas go up and
+    down, or are all the same (0,95 and 0,96; 900,25 and 900,31): energies
+    run one way, or as ``energies``, those of the layers."""
+    table = np.loadtxt(path, delimiter=",", ndmin=2)
+    if table.shape == (len(energies), 2) and not np.allclose(table[:, 0], energies, rtol=0.0, atol=1.0):
+        steps = np.diff(table[:, 0])
+        if (np.any(steps > 0) and np.any(steps < 0)) or (steps.size and not np.any(steps)):
+            lines = (line.split("#")[0].strip() for line in read_lines(Path(path)))
+            lines = [line for line in lines if line]
+            if all(re.fullmatch(r"[+-]?\d+,\d+([eE][+-]?\d+)?", line) for line in lines):
+                return np.array([[float(line.replace(",", "."))] for line in lines])
+    return table
 
 
 class AnalysisWorker(QObject):
@@ -316,7 +335,7 @@ class SpectralPCAWindow(QMainWindow):
                 table = np.loadtxt(path, ndmin=2)
             except ValueError:
                 try:
-                    table = np.loadtxt(path, delimiter=",", ndmin=2)
+                    table = _i0_table_with_commas(path, self.source.z_coords)
                 except ValueError:
                     # Column names without "#" (athina's own Profile as TXT),
                     # semicolons, decimal commas: read as the reference fit

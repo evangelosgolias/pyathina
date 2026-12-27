@@ -14,6 +14,7 @@ import os
 import tempfile
 import unittest
 import warnings
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -490,14 +491,19 @@ class PeakFitMemberTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def open(self, spectra: dict, x_label: str) -> PeakFitWindow:
+    def open(self, spectra: dict, x_label: str, watch=None) -> PeakFitWindow:
         """Peak fitting on the first of ``spectra`` (name: x, y), with all
-        of them as its set."""
+        of them as its set. ``watch``: gives of a name what tells whether
+        its values were changed since."""
         names = tuple(spectra)
         window = PeakFitWindow(*spectra[names[0]], source_name=names[0], x_label=x_label)
         self.addCleanup(dispose, window)
         window.dataset_id = names[0]
-        window.spectrum_source = lambda name: SetSpectrum(name, name, *spectra[name], x_label=x_label)
+        if watch is not None:
+            window.watch_dataset(watch(names[0]))
+        window.spectrum_source = lambda name: SetSpectrum(
+            name, name, *spectra[name], x_label=x_label, changed=watch(name) if watch is not None else None
+        )
         self.set = SpectrumSet("folder:f", "f", names, names, "folder", "f")
         window.set_sets([self.set])
         window.set_bar.choose(self.set.key)
@@ -753,6 +759,97 @@ class PeakFitMemberTests(unittest.TestCase):
             self.assertAlmostEqual(float(cells[f"{label} position"]), row["position"], places=6)
             self.assertAlmostEqual(float(cells[f"{label} area"]), row["area"], places=6)
         self.assertAlmostEqual(float(cells["Au 4f (2) position"]), 87.67, delta=0.01)
+
+    def two_states(self, spectra: dict, watch=None) -> PeakFitWindow:
+        """A window on ``spectra`` with two lines of one name in its model."""
+        window = self.open(spectra, "Binding energy (eV)", watch)
+        window.set_background("constant")
+        for position, height in ((284.8, 1000.0), (287.0, 300.0)):
+            component = window.add_component("gaussian")
+            component.name = "C 1s"
+            component.position.value, component.height.value, component.fwhm_g.value = position, height, 1.0
+        window._rebuild_cards()
+        return window
+
+    @staticmethod
+    def c1s(scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+        x = np.linspace(280.0, 292.0, 241)
+        return x, scale * (100.0 + pf.gaussian(x, 284.8, 1000.0, 1.0) + pf.gaussian(x, 287.0, 300.0, 1.2))
+
+    def test_the_note_of_a_changed_spectrum_stays_with_it(self) -> None:
+        # Shown again, the old fit lost its note, and stood in the window as
+        # the fit of the new values on the second visit; or the note went to
+        # the spectrum shown next (2026-12-27).
+        spectra = {name: self.c1s(scale) for name, scale in (("A", 1.0), ("B", 1.1), ("C", 1.2))}
+        changed = dict.fromkeys(spectra, False)
+
+        def watch(name: str):
+            """As the main window's: whether it was changed since now."""
+            then = changed[name]
+            return lambda: changed[name] != then
+
+        window = self.two_states(spectra, watch)
+        self.assertEqual(window.fit_set(), 3)
+
+        def noted() -> list[str]:
+            return [item_id for item_id, cells in window.set_results()[1] if "changed" in cells[-1]]
+
+        self.assertEqual(noted(), [])
+        spectra["C"] = self.c1s(2.4)
+        changed["C"] = True
+        for name in ("C", "A", "C", "B"):
+            self.show(window, name)
+            self.assertEqual(noted(), ["C"], name)
+            self.assertEqual(window._fitted, name != "C", name)
+        # The one shown is changed, then another shown: it alone has the note.
+        changed["B"] = True
+        self.show(window, "A")
+        self.assertEqual(noted(), ["B", "C"])
+        self.show(window, "C")
+        window.run_fit()
+        self.assertEqual(noted(), ["B"])
+        header, rows = window.set_results(exact=True)
+        area = float(dict(zip(header, rows[2][1]))["C 1s area"])
+        self.assertAlmostEqual(area, 2.4 * 1000.0 * math.sqrt(math.pi / (4.0 * math.log(2.0))), delta=0.5)
+
+    def test_a_line_keeps_its_column_without_the_other_of_its_name(self) -> None:
+        window = self.two_states({"A": self.c1s(), "B": self.c1s(1.1), "C": self.c1s(1.2)})
+        self.assertEqual(window.fit_set(), 3)
+        for name in ("A", "B"):  # also the first of the table
+            self.show(window, name)
+            window.remove_component(window.model.components[0].uid)
+            window.run_fit()
+            header, rows = window.set_results(exact=True)
+            cells = dict(zip(header, dict(rows)[name]))
+            self.assertEqual(cells["C 1s position"], "", name)
+            self.assertAlmostEqual(float(cells["C 1s (2) position"]), 287.0, delta=0.5)
+        # A line put in its place stands where C has that line.
+        component = window.add_component("gaussian")
+        component.name, component.position.value = "C 1s", 284.8
+        window.run_fit()
+        header, rows = window.set_results(exact=True)
+        both = [dict(zip(header, dict(rows)[name])) for name in "BC"]
+        for label in ("C 1s", "C 1s (2)"):
+            first, second = (float(cells[f"{label} position"]) for cells in both)
+            self.assertAlmostEqual(first, second, delta=0.01)
+
+    def test_rows_in_ev_and_kev_say_so(self) -> None:
+        x, y = self.c1s()
+        window = self.two_states({"A": (x, y), "B": (x, 1.1 * y), "K": (x / 1000.0, y)})
+        source = window.spectrum_source
+        window.spectrum_source = lambda item_id: (
+            replace(source(item_id), x_label="Binding energy (keV)") if item_id == "K" else source(item_id)
+        )
+        window.fit_set()
+        self.assertNotIn(" in eV", "".join(cells[-1] for _name, cells in window.set_results()[1][:2]))
+        self.show(window, "K")
+        window.range_region.setRegion((0.280, 0.292))
+        for component, position in zip(window.model.components, (0.2848, 0.2870)):
+            component.position.value, component.fwhm_g.value = position, 0.001
+        window.run_fit()
+        notes = {name: cells[-1] for name, cells in window.set_results()[1]}
+        for name, unit in (("A", "eV"), ("B", "eV"), ("K", "keV")):
+            self.assertIn(f"position, FWHM and area in {unit}", notes[name])
 
 
 class PeakFitSetTests(AppTestCase):
@@ -1072,6 +1169,68 @@ class SumRulesSetTests(AppTestCase):
         self.assertNotEqual(shown(), first)
         rules.cmb_w2.setCurrentIndex(rules.cmb_w2.findData(self.minus))
         self.assertEqual(shown(), ["not made"] * 3)
+
+    def change(self, item_id: str, array: xr.DataArray) -> None:
+        self.window.experiment.update_stack(item_id, ImageStack.from_xarray(array), update_name=False)
+        self.window._update_sum_rules_spectra()
+
+    def result_texts(self) -> tuple[list[list[str]], list[list[str]], list[list[str]]]:
+        """The table of the set as shown, as copied and as exported."""
+        window = self.rules._set_results_window
+        table = window.table
+        columns = range(table.columnCount())
+        shown = [[table.horizontalHeaderItem(column).text() for column in columns]]
+        shown += [[table.item(row, column).text() for column in columns] for row in range(table.rowCount())]
+        with patch("pyathina.set_bar.QApplication.clipboard") as clipboard:
+            window.copy_table()
+        copied = clipboard.return_value.setText.call_args.args[0]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "set.csv"
+            window.export_csv(path)
+            text = path.read_text(encoding="utf-8-sig")
+        lines = [line for line in text.splitlines() if not line.startswith("#")]
+        return shown, [line.split("\t") for line in copied.splitlines()], list(csv.reader(lines))
+
+    def test_the_results_keep_the_unit_they_were_made_in(self) -> None:
+        # Copy table and Export wrote p of the eV under "p (keV)" (2026-12-27).
+        rules = self.rules
+        rules.set_bar.choose(self.area_set(self.plus).key)
+        self.window._update_sum_rules_spectra()
+        rules.run_set()
+        before = self.result_texts()
+        self.assertEqual(before[0][0][7], "p (eV)")
+        for item_id in (self.plus, self.minus):
+            array = self.window.experiment.get(item_id).stack.data_array
+            energies = xr.DataArray(
+                array["z"].values / 1000.0, dims=("z",), attrs={**array["z"].attrs, "units": "keV"}
+            )
+            self.change(item_id, array.assign_coords(z=energies))
+        self.assertEqual(rules._x_unit(), "keV")
+        for then, now in zip(before, self.result_texts()):
+            self.assertEqual([row[:10] for row in now], [row[:10] for row in then])
+            self.assertTrue(all("other values or energies" in row[10] for row in now[1:]))
+        rules.run_set()
+        for then, now in zip(before, self.result_texts()):
+            self.assertEqual(now[0][7:10], ["p (keV)", "q (keV)", "r (keV)"])
+            for old, new in zip(then[1:3], now[1:3]):
+                self.assertEqual(new[10], "")
+                self.assertAlmostEqual(float(new[7]) / (0.001 * float(old[7])), 1.0, places=3)
+
+    def test_results_of_other_values_say_so(self) -> None:
+        rules = self.rules
+        rules.set_bar.choose(self.area_set(self.plus).key)
+        self.window._update_sum_rules_spectra()
+        rules.run_set()
+
+        def noted() -> list[bool]:
+            return ["other values" in row[10] for text in self.result_texts() for row in text[1:]]
+
+        self.assertEqual(noted(), [False] * 9)
+        first = self.window.experiment.get(self.plus).stack.data_array
+        self.change(self.plus, first.copy(data=1.5 * first.values))
+        self.assertEqual(noted(), [True] * 9)
+        self.change(self.plus, first.copy())  # Restore from Backup
+        self.assertEqual(noted(), [False] * 9)
 
     def test_sets_need_two_stacks_of_one_size(self) -> None:
         rules = self.rules

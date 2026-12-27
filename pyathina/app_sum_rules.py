@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import uuid
 import warnings
+from collections.abc import Callable
 from copy import deepcopy
 
 import numpy as np
@@ -39,6 +40,7 @@ from pyathina.analysis import (
 from pyathina.angle_histogram import area_selection
 from pyathina.experiment import ExperimentItem, only_rescaled, rescaled_in_console
 from pyathina.formatting import in_units, name_part, no_unit
+from pyathina.kept_curve import ValuesThen
 from pyathina.models import ImageStack, unit_scale
 from pyathina.moment_maps_dialog import MomentMapOptions, MomentMapsDialog
 from pyathina.spectrum_sets import (
@@ -267,6 +269,7 @@ class SumRulesMixin:
             window.set_bar.set_changed.connect(lambda _set: self._sum_rules_timer.start())
             window.set_bar.member_changed.connect(lambda _id: self._sum_rules_timer.start())
             window.member_spectra = self._sum_rule_member_spectra
+            window.watch_sources = self._watch_sum_rule_sources
             self.sum_rules_window = window
         entries = self._sum_rule_sources()
         w1, w2 = self._sum_rule_pair(
@@ -571,6 +574,37 @@ class SumRulesMixin:
         if not w1_id or not w2_id:
             raise ValueError("Choose w1 and w2 first.")
         return self._sum_rule_spectra(w1_id, w2_id, f"area:{area_id}")
+
+    def _watch_sum_rule_sources(self) -> Callable[[], bool]:
+        """A function that tells later whether w1 or w2 holds other values
+        or energies than now, or shows another chunk (not one removed)."""
+
+        def held(item_id: str) -> tuple | None:
+            item = self.experiment.get(item_id)
+            if item is None or (item.profile is None and item.stack is None):
+                return None
+            if item.profile is None:
+                return item.full_stack.data, np.array(item.stack.z_coords), item.current_chunk
+            axis = item.profile[item.profile.dims[0]]  # its positions where it has no values
+            return item.profile.data, np.array(axis.values), 0
+
+        window = self.sum_rules_window
+        then = {}
+        for item_id in window.source_ids() if window is not None else ():
+            now = held(item_id) if item_id else None
+            if now is not None:
+                then[item_id] = ValuesThen(now[0]), *now[1:]
+
+        def changed() -> bool:
+            for item_id, (values, energies, chunk) in then.items():
+                now = held(item_id)
+                if now is not None and not (
+                    now[2] == chunk and np.array_equal(now[1], energies) and values.are(now[0])
+                ):
+                    return True
+            return False
+
+        return changed
 
     # ---------------------------------------------------------------- maps
     def make_moment_maps(self) -> None:

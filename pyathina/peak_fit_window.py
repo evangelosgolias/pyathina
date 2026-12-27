@@ -148,6 +148,7 @@ class _SetFit:
     # What stands against its normalization.
     normalizing: tuple[str, ...] = ()
     flat: bool = False  # normalized with a flat pre-edge level
+    unit: str = ""  # of its energies
 
     def outdated(self) -> bool:
         return self.result is not None and self.changed is not None and self.changed()
@@ -179,6 +180,12 @@ def guess_axis_mode(x_label: str) -> str:
     """Binding energy, kinetic energy or XAS from an axis name (binding
     energy when it does not say)."""
     return ec.energy_axis_kind(x_label) or "binding"
+
+
+def _energy_unit(label: str) -> str:
+    """The unit an energy axis names; eV when it names none."""
+    unit = label[label.rfind("(") + 1 : -1].strip() if "(" in label and label.endswith(")") else ""
+    return unit or "eV"
 
 
 def _fmt(number, digits: int = 6) -> str:
@@ -1349,9 +1356,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
     def energy_unit(self) -> str:
         """The energy axis's unit, from its name ("Photon energy (keV)");
         eV when it names none."""
-        label = self._x_label
-        unit = label[label.rfind("(") + 1 : -1].strip() if "(" in label and label.endswith(")") else ""
-        return unit or "eV"
+        return _energy_unit(self._x_label)
 
     def _ev_per_unit(self) -> float:
         """eV in one unit of the energy axis: 1000 in keV, 0.001 in meV (the
@@ -2179,12 +2184,14 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._leave_member()
         stored = self._kept(spectrum.item_id)
         fit = stored.result if stored is not None else None
+        # A fit of values the dataset no longer has: the start of a new one.
+        outdated = stored is not None and stored.outdated()
         other_energies = ec.unlike_energies(spectrum.x_label, self._x_label)
         if fit is None:
             self._clear_errors()
         state = _State(
             model=self.model if fit is None else fit.model,
-            fitted=fit is not None,
+            fitted=fit is not None and not outdated,
             result=fit,
             axis=self._axis_mode if fit is None else stored.axis,
             normalized=self._normalization is not None if fit is None else stored.normalized,
@@ -2213,11 +2220,11 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         self._dataset_base = self._dataset_axis_now()  # its axis as it is now
         self.member_id = str(spectrum.item_id)
         self.set_bar.preferred_member = self.member_id  # another set with it starts there
+        self.watch_dataset(spectrum.changed)  # first: a fit shown again is kept with it
         self._restore(state)
-        self.watch_dataset(spectrum.changed)
-        if stored is not None and stored.outdated():
-            # The fit kept is of values the dataset no longer has: the
-            # start of a new one.
+        if outdated:
+            # It stays in the table with its note, on the window's energies.
+            self._set_fits[self.member_id] = replace(stored, axis_shift=self._dataset_axis_now())
             self._model_edited()
         if stored is not None and fit is None:
             # The model that came along is put on its axis and normalization.
@@ -2246,6 +2253,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             axis_shift=self._dataset_axis_now(),
             changed=self.dataset_changed,
             normalizing=tuple((self._normalization or {}).get("remarks", ())),
+            unit=self.energy_unit(),
         )
 
     def _kept(self, item_id: str) -> _SetFit | None:
@@ -2303,7 +2311,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             name = spectrum_set.name_of(item_id)
             stored = self._set_fits.get(item_id)
             offset = stored.offset if stored is not None else 0.0
-            error, changed = "", None
+            error, changed, unit = "", None, self.energy_unit()
             normalizing = ()
             axis, regions = made_on
             try:
@@ -2314,6 +2322,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 else:
                     spectrum = self.spectrum_source(item_id)
                     name, changed = spectrum.name, spectrum.changed
+                    unit = _energy_unit(spectrum.x_label)
                     if unlike := ec.unlike_energies(spectrum.x_label, shown_on):
                         # Where the numbers meet, it was fitted to nonsense.
                         axis = ec.energy_axis_kind(spectrum.x_label)
@@ -2332,7 +2341,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 result, error = None, str(exc)
             self._set_fits[item_id] = _SetFit(
                 name, result, error, offset, normalized, axis, regions, self._axis_shift_of(item_id), changed,
-                normalizing, self._norm_flat,
+                normalizing, self._norm_flat, unit,
             )
             reached.add(item_id)
 
@@ -2366,27 +2375,48 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
             value = float(value) + 0.0  # no "-0"
             return f"{value:.10g}" if exact else _fmt(value, digits)
 
+        def key(row: dict) -> tuple:
+            return row["component"], row["partner"], row["name"]
+
+        columns: dict[tuple, str] = {}  # of the lines of the model that went along
+
         def labelled(rows: list[dict]) -> dict[str, dict]:
             # Two lines of one name (two chemical states): "C 1s (2)". The
             # next number when that is taken: "Au 4f (2)" is also the name of
-            # a partner, whose column the second "Au 4f" took.
-            named = {}
+            # a partner, whose column the second "Au 4f" took. A component
+            # that other spectra have too stands in its column there, also
+            # in a spectrum fitted without the first of the two.
+            named, others = {}, []
             for row in rows:
+                label = columns.get(key(row))
+                if label is None or label in named:
+                    others.append(row)
+                else:
+                    named[label] = row
+            for row in others:
                 name = label = row["name"]
                 count = 1
                 while label in named:
                     count += 1
                     label = f"{name} ({count})"
                 named[label] = row
+                if row["component"]:
+                    columns.setdefault(key(row), label)
             return named
 
         tables: dict[str, dict[str, dict]] = {}
         lines: list[str] = []
-        for item_id in spectrum_set.members:
-            entry = self._kept(item_id)
-            if entry is None or entry.result is None:
-                continue
-            tables[item_id] = labelled(pf.component_table(entry.result.model))
+        kept = {item_id: self._kept(item_id) for item_id in spectrum_set.members}
+        fitted = {
+            item_id: pf.component_table(entry.result.model)
+            for item_id, entry in kept.items()
+            if entry is not None and entry.result is not None
+        }
+        units = {kept[item_id].unit for item_id in fitted}
+        # (Those with the most lines number them.)
+        for item_id in sorted(fitted, key=lambda item_id: -len(fitted[item_id])):
+            tables[item_id] = labelled(fitted[item_id])
+        for item_id in fitted:
             for line in tables[item_id]:
                 if line not in lines:
                     lines.append(line)
@@ -2396,7 +2426,7 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         header += ["RSE", "R²", "Note"]
         rows = []
         for item_id, name in zip(spectrum_set.members, spectrum_set.names):
-            entry = self._kept(item_id)
+            entry = kept[item_id]
             if entry is None or entry.result is None:
                 note = (entry.error if entry is not None else "") or "not fitted"
                 rows.append((item_id, [name] + [""] * (5 * len(lines) + 2) + [note]))
@@ -2430,6 +2460,8 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 flat = entry.flat and result.model.background != "edge_steps"  # (those: by points)
                 notes.append("normalized, flat pre-edge" if flat else "normalized")
             notes += [text.rstrip(".") for text in (*entry.normalizing, *result.remarks())]
+            if len(units) > 1:  # the numbers of one column differ by it
+                notes.append(f"position, FWHM and area in {entry.unit}")
             if entry.outdated():
                 notes.append("fitted before the spectrum was changed")
             cells += [

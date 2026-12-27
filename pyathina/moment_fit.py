@@ -126,7 +126,7 @@ class FittedMaps(mm.MomentMaps):
     window_error: dict = field(default_factory=dict)
     # What w2 of the reference was multiplied by, the mean over the energies.
     light_scale: float = 1.0
-    # How far w2 lies beside w1, in pixels of the maps (0: nothing tells it).
+    # How far w2 lies beside w1, in pixels of the images (0: nothing tells it).
     apart: float = 0.0
     # How far the moments of the reference move when the straight line of the
     # light is that of w2 / w1, not of w1 / w2 (what a line cannot tell).
@@ -269,8 +269,9 @@ def _side_by_side(mask: np.ndarray) -> np.ndarray:
     return out
 
 
-def _pixels_apart(first: np.ndarray, second: np.ndarray) -> float:
-    """How far the image ``second`` lies beside ``first`` (pixels), or 0.0
+def _pixels_apart(first: np.ndarray, second: np.ndarray, binning: int = 1) -> float:
+    """How far the image ``second`` lies beside ``first``, in the pixels of
+    the images that were made smaller by ``binning`` to give these two, or 0.0
     when it is less than APART or no more than chance makes. The second is the
     first times light that changes smoothly over the image, plus a constant
     (the dark level), plus the two shifts times the slopes at the edges of the
@@ -298,7 +299,8 @@ def _pixels_apart(first: np.ndarray, second: np.ndarray) -> float:
     # The errors from what is left at the edges themselves.
     left = (target - found @ matrix) * (np.linalg.inv(matrix @ matrix.T)[-2:] @ matrix)
     shift = math.hypot(*found[-2:])
-    return shift if shift > max(APART, SURE * math.sqrt(float(np.sum(left**2)))) else 0.0
+    sure = shift > max(APART / binning, SURE * math.sqrt(float(np.sum(left**2))))
+    return binning * shift if sure else 0.0
 
 
 # ------------------------------------------------------------ the reference
@@ -804,7 +806,7 @@ def fit_moments(
         window_moments={key: float(shown[key]) for key in names},
         window_error=window_error,
         light_scale=prepared.light_scale,
-        apart=_pixels_apart(*image(beside)),
+        apart=_pixels_apart(*image(beside), max(int(binning), 1)),
         light_doubt=prepared.light_doubt,
     )
 

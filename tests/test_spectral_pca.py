@@ -267,6 +267,36 @@ class SpectralPCAWindowTests(unittest.TestCase):
                 self.window._load_i0()
             self.assertIn("extrapolation", self.window.status.text())
 
+    def test_i0_file_of_one_column_with_decimal_commas(self):
+        # 900,25 was read as the energy 900 and the intensity 25.
+        z = self.window.source.z_coords
+        self.assertEqual(z.size, 5)
+
+        def load(lines):
+            self.window.i0 = None
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "i0.txt"
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                with patch(
+                    "pyathina.spectral_pca_window.QFileDialog.getOpenFileName", return_value=(str(path), "")
+                ):
+                    self.window._load_i0()
+            return self.window.i0
+
+        np.testing.assert_allclose(
+            load(["# I0", "900,25", "100,25", "500,5", "800,125", "650,25"]), [900.25, 100.25, 500.5, 800.125, 650.25]
+        )
+        # An intensity that changes by less than one: the same number before
+        # every comma. As pairs it was refused (the same energy five times).
+        np.testing.assert_allclose(load(["0,95", "0,96", "0,94", "0,97", "0,95"]), [0.95, 0.96, 0.94, 0.97, 0.95])
+        np.testing.assert_allclose(
+            load(["900,25", "900,31", "900,18", "900,02", "900,4"]), [900.25, 900.31, 900.18, 900.02, 900.4]
+        )
+        # Whole energies that run one way are energies, also in five lines.
+        np.testing.assert_allclose(load(["270,90", "280,100", "290,150", "300,200", "310,210"])[[0, -1]], [100, 200])
+        # The same energy twice is refused as before.
+        self.assertIsNone(load(["270,90", "280,100", "280,150", "300,200", "310,210"]))
+
     def test_i0_file_with_column_names_as_athina_exports_profiles(self):
         # File > Export > Profile as TXT writes a line of column names
         # without "#"; the I₀ loader stopped at it.

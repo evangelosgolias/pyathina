@@ -407,6 +407,14 @@ class MomentFitTests(unittest.TestCase):
             with self.subTest(beside=beside, pattern=pattern):
                 self.assertEqual("pixels beside w1" in " ".join(maps.remarks()), told)
                 self.assertAlmostEqual(maps.apart, beside, delta=0.1)
+        # In pixels of the images, also where the maps have larger ones (it
+        # said 0.6 pixels for 2 with a binning of 4, and nothing for 0.3).
+        for beside, binning in ((0.0, 2), (0.0, 4), (0.3, 4), (2.0, 2), (2.0, 4)):
+            w1, w2, shown = self.film_with_a_pit(beside)
+            maps = mf.fit_moments(X[::2], w1, w2, shown, binning=binning)
+            with self.subTest(beside=beside, binning=binning):
+                self.assertEqual("pixels beside w1" in " ".join(maps.remarks()), beside > 0.0)
+                self.assertAlmostEqual(maps.apart, beside, delta=0.1 + 0.25 * beside)
         # An even film with the pattern alone has nothing that could tell.
         self.assertEqual(mf._pixels_apart(np.ones((20, 20)), np.ones((20, 20))), 0.0)
 

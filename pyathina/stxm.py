@@ -67,6 +67,10 @@ def broadcast_i0(i0, shape) -> np.ndarray:
         )
     if reference.shape == (layers, rows, columns):
         return reference
+    if reference.shape in ((1, rows, columns), (rows, columns)):
+        # First: an image of one row or column looks like a spectrum squeezed.
+        image = np.asarray(reference, dtype=np.float64).reshape(1, rows, columns)
+        return np.broadcast_to(image, (layers, rows, columns))
     squeezed = np.asarray(np.squeeze(reference), dtype=np.float64)
     if squeezed.ndim == 1 and squeezed.size == layers:
         return np.broadcast_to(squeezed[:, None, None], (layers, rows, columns))

@@ -81,6 +81,20 @@ class FunctionTests(unittest.TestCase):
         single = np.ones(shape, dtype=np.float32)
         self.assertIs(broadcast_i0(single, shape), single)
 
+    def test_the_i0_image_of_a_line_scan_is_no_spectrum(self) -> None:
+        # An image of one row (column) with as many pixels as the stack has
+        # energies was divided out by energy, with others it was refused.
+        for layers in (5, 6):
+            for rows, columns in ((1, 6), (6, 1)):
+                image = np.linspace(100.0, 900.0, 6).reshape(rows, columns)
+                for given in (image, image[None]):
+                    with self.subTest(layers=layers, rows=rows, shape=given.shape):
+                        reference = broadcast_i0(given, (layers, rows, columns))
+                        np.testing.assert_array_equal(reference, np.repeat(image[None], layers, axis=0))
+        spectrum = np.arange(1.0, 7.0)
+        for given in (spectrum, spectrum[:, None, None]):
+            np.testing.assert_array_equal(broadcast_i0(given, (6, 1, 6))[:, 0, 3], spectrum)
+
     def test_an_i0_spectrum_follows_the_stack_energies(self) -> None:
         stack = stxm_stack()
         values = np.arange(ENERGY.size, dtype=float)
