@@ -7,6 +7,65 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.80.2 — 27 December 2026
+-------------------------
+
+Corrections only, found by a search for faults in 1.80.1.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **Linear background with Edge average** (Background): the mean of the points at each end was put at the last energy, and not
+  in the middle of its points. On a sloped background the line lay beside it, and the area around a peak that is not in the
+  middle of the range was wrong, in a steep example by 0.6 % with 3 points and by 5 % with 20. **Such areas can differ
+  slightly from those of before.** On a flat background nothing changes, nor do Shirley and Tougaard.
+* **dy/dx in the Plot Options of a graph**: each slope is drawn between its two points. An edge read from it was half a step
+  off, to opposite sides for scans up and down. The **Average** line and curves added to the graph are slopes now, too.
+* **Stitch Spectra, Correct small energy shifts**: a shift that was measured but not clear was called "needs no shift", and the
+  next window could be placed wrong. The table says *not found* now.
+* **Sum rules**: the ± from the noise was up to 3.5 times too large with coarse or uneven energy steps. In a spectrum with a
+  part of equal values (filled with zeros, say) it was too small.
+* **Interactive XMCD** and **Interactive image calculation** say when w1 or w2 was changed after the window was opened. They
+  showed and saved the result of the images before.
+* **Maps of directions** (XMLD angle maps) after a drift correction with **Allow rotation**: the arrows kept their old
+  directions. athina says now that they are not known: correct the images first, then make the map.
+* **Bilateral filter**: one hot pixel changed the result everywhere, and images of very small values (currents in A) were not
+  filtered at all.
+* **Particle analysis** with a rolling ball: one dead or hot pixel could make all particles disappear. **Edges** with
+  Canny found nothing beside a hot pixel.
+* **Convert Angles to k** warns in red when most energies would lie above the Fermi level, that is, when they are counted the
+  other way. k came out too large.
+* **Igor .h5xp files with images of whole numbers**: a difference made in the console's Igor mode had 0 wherever it should
+  be negative. Open the file again and repeat the calculation.
+* **Python console**: ``w[1] - dark`` keeps the unit, FoVRot and axes of ``w``; it took those of the dark image.
+  ``np.where``, ``np.clip`` and the other functions that work point by point keep the axes, too.
+* ``session.save()`` in the console, notebooks and macros saves the windows, the drawings and what **Restore from Backup**
+  needs. Saved lines could land beside the image after a Restore.
+
+Fixed
+~~~~~
+
+* **Figure page**: a click on a tick box in **Panels** ended in an error message ('NoneType' object has no attribute 'flags').
+* **Stacks of real and complex images** are complex, and the real ones get an imaginary part of 0. The status bar says so now.
+  Show as **Real** shows their values: the magnitude has no sign.
+* An **RGB composite** no longer turns black when one of its maps is centred: levels that athina worked out follow the map,
+  and levels you typed stay.
+* **Centre Histogram** shows its progress and can be cancelled. On long stacks the program did not answer for seconds.
+* **STXM scans** with several detector channels: the first is loaded, and the status bar names the others.
+* **Macros from History** set all units and names that were typed in Set Dataset Scaling, run for a chunk of 4D data with a
+  time axis, and name the console lines that they cannot repeat.
+* **Second Derivative**: a curvature can be applied while an empty layer is shown.
+* **Arrow Map** says when a map has another number of layers than the image.
+* A mask made from an XMLD significance map can be used in the angle histogram. Threshold or Edges on one chunk of 4D
+  data no longer renames the values of the others.
+* The numbers beside the curves of the Slice viewer are there for values above 9999, too, and those on a log axis over a
+  small range.
+* FFT filtering shows the transform of images of very small values.
+* A figure page says when the Average line of a graph is not on it.
+* **All chunks** and a saved global drift reference count as unsaved changes.
+
 1.80.1 — 27 December 2026
 -------------------------
 
