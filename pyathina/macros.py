@@ -539,6 +539,78 @@ def many_of(arguments: Sequence[Argument]) -> list[Argument]:
     return files or [argument for argument in arguments if argument.kind == "dataset" and argument.required][:1]
 
 
+_OTHERS_BESIDE = {"normalise", "drift", "applydrift"}  # commands for their first dataset, by means of others
+
+
+def beside_the_data(macro: Macro) -> set[str]:
+    """The arguments of a macro of From History that are not what its result is
+    of: the dark image that is subtracted, the flat field. From the text, which
+    does not tell whether they are such; the scan list leaves them free, and
+    does not give them the next scan. None in a macro of the user's own."""
+    try:
+        function = next(part for part in ast.parse(macro.source).body if isinstance(part, ast.FunctionDef))
+    except (SyntaxError, StopIteration):
+        return set()
+    if not re.match(r"The steps of .*, from its history\.", ast.get_docstring(function) or ""):
+        return set()
+    of = {one.arg: {one.arg} for one in function.args.args}
+    names = set(of)
+    went_into = {name: {name} for name in names}  # all arguments that a variable was calculated from
+    sums: set[str] = set()  # the variables with a sum in them
+
+    def all_in(node) -> set[str]:
+        return set().union(*(went_into.get(part.id, set()) for part in ast.walk(node) if isinstance(part, ast.Name)))
+
+    def has_sum(node) -> bool:
+        return any(isinstance(part, ast.Add) or isinstance(part, ast.Name) and part.id in sums for part in ast.walk(node))
+
+    def data(node) -> set[str]:
+        """The arguments that the value of an expression is of."""
+        if isinstance(node, ast.Name):
+            return of.get(node.id, set())
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Sub, ast.Div)):
+            found = data(node.left) or data(node.right)
+            if has_sum(node.right):  # (also s = a + b in a line before)
+                # (a − b)/(a + b) is of both; a dark image that is taken off above and below is of neither
+                found = found | all_in(node.left) & data(node.right)
+            return found
+        if isinstance(node, ast.Call):
+            command = node.func.id.casefold() if isinstance(node.func, ast.Name) else ""
+            if command in _OTHERS_BESIDE and node.args:
+                return data(node.args[0])
+        return set().union(*map(data, ast.iter_child_nodes(node)))
+
+    result = set()
+    for line in function.body:
+        if isinstance(line, ast.AugAssign):  # a += b as a = a + b
+            line = ast.Assign(targets=[line.target], value=ast.BinOp(left=_as_read(line.target), op=line.op, right=line.value))
+        if isinstance(line, ast.Assign):
+            found, inside, summed = data(line.value), all_in(line.value), has_sum(line.value)
+            for target in line.targets:
+                part = target
+                while isinstance(part, (ast.Subscript, ast.Attribute)):
+                    part = part.value
+                if part is not target and isinstance(part, ast.Name):
+                    # a[0] = b[0]: a is still of what it was of, and of b now
+                    of[part.id] = of.get(part.id, set()) | found
+                    went_into[part.id] = went_into.get(part.id, set()) | inside
+                    sums.update({part.id} if summed else ())
+                    continue
+                for one in ast.walk(target):
+                    if isinstance(one, ast.Name):
+                        of[one.id], went_into[one.id] = found, inside
+                        (sums.add if summed else sums.discard)(one.id)
+        elif isinstance(line, ast.Return) and line.value is not None:
+            result = data(line.value)
+    return names - result if result else set()
+
+
+def _as_read(target: ast.expr) -> ast.expr:
+    """The target of ``a += b`` where its value is read."""
+    read = ast.parse(ast.unparse(target), mode="eval").body
+    return read
+
+
 def file_arguments(macro: Macro) -> list[tuple[str, str]]:
     """The arguments of a macro that can be given a list of files, each with
     its kind: ``files``, or ``file`` that has a run for each. From the text
@@ -985,17 +1057,22 @@ def _handed_over(console, value):
 def _keep(console, result, stem: str, name: str, outcome: Outcome) -> None:
     """The results of a macro: its waves and arrays as datasets, called
     ``w034_averaged``, or ``w034_averaged_1`` ... of several, or by the names a
-    dict gives them; numbers and text beside them are told."""
+    dict gives them; numbers and text beside them are told. Of no one file or
+    dataset it is ``averaged_result``: a dataset called as the macro stood
+    before it in the console, where it could not be called any more."""
     from pyathina.wave_console import Wave, _storable
 
     def is_data(value) -> bool:
         return isinstance(value, (Wave, xr.DataArray, np.ndarray)) and np.ndim(value) > 0
 
-    base = f"{stem}_{name}" if stem else name
+    base = f"{stem}_{name}" if stem else f"{name}_result"
     if is_data(result):
         found = [(base, "", result, None)]
     elif isinstance(result, dict):
-        found = [(f"{stem}_{key}" if stem else str(key), f"{key}: ", value, key) for key, value in result.items()]
+        found = [
+            (f"{stem}_{key}" if stem else base if str(key) == name else str(key), f"{key}: ", value, key)
+            for key, value in result.items()
+        ]
     elif isinstance(result, (list, tuple)) and any(is_data(value) for value in result):
         several = sum(is_data(value) for value in result) > 1
         found = [(f"{base}_{number}" if several else base, "", value, number - 1) for number, value in enumerate(result, start=1)]

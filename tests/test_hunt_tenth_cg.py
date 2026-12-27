@@ -294,6 +294,52 @@ class PixelsOfAnotherSizeTests(XPSCase):
         np.testing.assert_array_equal(self.window.experiment.get(made).profile["distance"].values, xps._x)
         self.assertEqual(self.window.statusBar().currentMessage(), "Made 1 XPS profile(s) from saved settings.")
 
+    def _voltage_stack(self, voltages, photon) -> str:
+        """The line at 706 eV in every layer, each at its own start voltage."""
+        energy = (np.arange(321) - 160) * 0.02
+        rows = [np.exp(-((energy + one - 706.0) / 0.6) ** 2) for one in voltages]
+        array = ImageStack(np.repeat(np.array(rows)[:, None, :], 9, axis=1), name="v").data_array
+        array.attrs["Start Voltage"] = {"value": list(voltages), "units": "V"}
+        array.attrs["Photon Energy"] = {"value": list(photon), "units": "eV"}
+        return self.window.add_stack_to_experiment(ImageStack.from_xarray(array, name="v"))
+
+    def _change_layers(self, item_id: str, order, more: float = 0.0) -> None:
+        array = self.window.experiment.get(item_id).stack.data_array.isel(z=list(order)).copy(deep=True)
+        for name, added in (("Start Voltage", more), ("Photon Energy", 0.0)):
+            values = array.attrs[name]["value"]
+            array.attrs[name] = {**array.attrs[name], "value": [values[index] + added for index in order]}
+        stack = ImageStack.from_xarray(array, name="v")
+        self.window.experiment.update_stack(item_id, stack)
+        self.window.stack_display_windows[item_id].set_stack(stack)
+
+    def test_only_what_was_typed_comes_back_when_the_layers_changed(self) -> None:
+        # Compared with the layer that has the saved number now, a recorded
+        # start voltage counted as typed, and was put on every layer.
+        voltages, photon = [704.0, 704.8, 705.6, 706.4], [1000.0, 1000.3, 1000.6, 1000.9]
+        for name, order, more in (
+            ("as saved", (0, 1, 2, 3), 0.0), ("turned round", (3, 2, 1, 0), 0.0),
+            ("one removed", (1, 2, 3), 0.0), ("corrected", (0, 1, 2, 3), 2.0),
+        ):
+            for typed in (False, True):
+                with self.subTest(name, typed=typed):
+                    item = self._voltage_stack(voltages, photon)
+                    display = self._shown(item)
+                    xps = self._xps(item, display, 0.02, columns=321)
+                    self.assertAlmostEqual(xps.spin_stv.value(), 704.0)
+                    if typed:
+                        xps.spin_stv.setValue(703.0)
+                    self.window.save_xps_profile_parameters(xps)
+                    self._change_layers(item, order, more)
+                    self.window._set_active_window(item, display)
+                    self.window.restore_xps_profile_parameters()
+                    xps = self.window.xps_profile_windows[item]
+                    for layer, index in enumerate(order):
+                        display.set_frame(layer)
+                        self.assertAlmostEqual(
+                            xps.spin_stv.value(), 703.0 if typed else voltages[index] + more, places=6
+                        )
+                        self.assertAlmostEqual(xps.spin_hv.value(), photon[index], places=6)
+
     def test_a_recorded_energy_per_pixel_is_scaled_once(self) -> None:
         item, display = self._spectrum("a", self.LINES, columns=400)
         self.window.experiment.get(item).stack.data_array.attrs["EPP"] = 0.01

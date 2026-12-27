@@ -292,6 +292,7 @@ class SavedParametersOfAJoinedStackTests(MainWindowTestCase):
                 self.window.experiment.metadata[SAVED_XPS_PROFILE_METADATA_KEY],
             ):
                 kept["settings"]["start_voltage"] = saved
+                kept.pop("typed")  # not kept then
             self.window.restore_xps_profile_parameters()
             shown = []
             for layer in range(3):

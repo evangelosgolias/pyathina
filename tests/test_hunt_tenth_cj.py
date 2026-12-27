@@ -22,11 +22,13 @@ from pyathina.app_peak_fit import CALIBRATION_METADATA_KEY
 from pyathina.calibrate_dialog import CalibrateDialog, Calibration
 from pyathina.chunks import reduce_chunks
 from pyathina.energy_calibration import kinetic_by_background
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.particle_analysis import analyze_particles
 from pyathina.peak_fit import data_background
 from pyathina.peak_fit_window import PeakFitWindow
-from pyathina.profile_operations import aligned_profile_values
+from pyathina.profile_operations import FormulaDialog, aligned_profile_values
+from pyathina.spectrum_sets import SpectrumSet
 from pyathina.xps_background import XPSBackgroundSubtractionWindow
 from pyathina.xmcd import segment_domains
 from pyathina.xpsprofile import DEFAULT_XPS_ENERGY_PER_PIXEL, DEFAULT_XPS_WORK_FUNCTION
@@ -174,6 +176,14 @@ class CompareOnASetScaleTests(ProfileCase):
         np.testing.assert_allclose(z_profile._comparison_x, EDGE_SCAN[::-1] + 2.0)
         z_profile.clear_z_display_scale()
         np.testing.assert_array_equal(z_profile._comparison_x, EDGE_SCAN[::-1])
+
+    def test_energies_read_back_a_little_lower_are_one_way_too(self) -> None:
+        read_back = self.ENERGIES.copy()
+        read_back[4] = 702.998  # 703 eV was measured twice
+        z_profile = self._z_profile_of(self._spectrum_stack(self._spectrum(read_back), read_back))
+        self._compare(z_profile, self._spectrum_stack(self._spectrum(read_back[::-1]), read_back[::-1], "down"))
+        self._set_scale(z_profile, start=702.0)
+        np.testing.assert_allclose(z_profile._comparison_x[[0, 5, 20]], [722.0, 717.0, 702.0])
 
     def test_without_a_unit_in_common_it_stays_layer_by_layer_and_says_so(self) -> None:
         layers = self._spectrum_stack(self._spectrum(self.ENERGIES), np.arange(21.0), "layers", units={"z": "index"})
@@ -380,10 +390,11 @@ class ReferenceEnergiesTests(ProfileCase):
         np.testing.assert_allclose(self._density(stack)[0], [-np.log(self.PASSES)], rtol=1e-6)
 
     def test_an_energy_measured_twice_is_paired_too(self) -> None:
-        # The border of two regions; the I₀ went the other way.
+        # The border of two regions; the I₀ went the other way. The two layers
+        # at 701 eV keep their order, as those of two stacks do (plus and minus).
         energies = np.array([700.0, 701.0, 701.0, 703.0])
         self.item_id = self._spectrum_stack(self.I0 * self.PASSES, energies, "regions")
-        i0 = self._spectrum_stack(self.I0[::-1], energies[::-1], "i0")
+        i0 = self._spectrum_stack(self.I0[[3, 1, 2, 0]], energies[::-1], "i0")
         np.testing.assert_allclose(self._density(i0)[0], [-np.log(self.PASSES)], rtol=1e-6)
 
     def test_a_line_without_energies_goes_by_number(self) -> None:
@@ -445,6 +456,14 @@ class CompareTakesTheSameEnergyTests(ProfileCase):
                 self._line_at(up, layer)
                 np.testing.assert_allclose(line._comparison_y, (energy - 690.0) * (1.0 + self.COLUMNS[2:10]))
                 self.assertEqual(line._comparison_label, label)
+
+    def test_an_energy_measured_twice(self) -> None:
+        up, down = self._scan([700, 701, 701, 703], "up"), self._scan([703, 701, 701, 700], "down")
+        line = self._line_at(up, 3)
+        self._compare(line, down)
+        self.window.update_line_profile_comparison()
+        np.testing.assert_allclose(line._comparison_y, 13.0 * (1.0 + self.COLUMNS[2:10]))
+        self.assertEqual(line._comparison_label, "down signal, layer 0 (703 eV)")
 
     def test_of_an_xps_profile_too(self) -> None:
         up, down = self._scan([700, 701, 703], "up"), self._scan([703, 701, 700], "down")
@@ -784,6 +803,131 @@ class SameDataStoredAnotherWayTests(ProfileCase):
         for mode in ("KE", "BE"):
             xps.cmb_energy_mode.setCurrentIndex(xps.cmb_energy_mode.findData(mode))
             self._check(xps, mode)
+
+
+class ProfilesOfAnglesTests(ProfileCase):
+    """An axis that turns by 2° a pixel through 90°: Formula and Smooth took
+    0° for the middle of 89° and -89° (2026-12-26)."""
+
+    FITTED = [{"operation": "xmld_map_fit", "fit_id": "f", "output_quantity": "XMLD phase"}]
+
+    @staticmethod
+    def _axis(x):
+        return (70.0 + 2.0 * np.asarray(x) + 90.0) % 180.0 - 90.0
+
+    def _off(self, x, y):
+        return (y - self._axis(np.asarray(x) + 2.0) + 90.0) % 180.0 - 90.0
+
+    def _map(self, name: str, step: float) -> str:
+        x = np.arange(0.0, 20.0, step)
+        attrs = {"units": "deg", IMAGE_OPERATIONS_METADATA_KEY: self.FITTED}
+        return self._stack(self._axis(x) * np.ones((1, 12, 1)), name, x=x, attrs=attrs)
+
+    def _line(self, item_id: str):
+        display = self.window.stack_display_windows[item_id]
+        self._draw_line(display, (2.0, 5.0), (17.0, 5.0))
+        self.window._set_active_window(item_id, display)
+        self.window.plot_line_profile(source_display=display)
+        return self.window.line_profile_window
+
+    def _saved_by(self, action) -> list:
+        before = {item.item_id for item in self.window.experiment.items()}
+        action()
+        return [item for item in self.window.experiment.items() if item.item_id not in before]
+
+    def _formula(self, bar, text: str):
+        with patch.object(FormulaDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            (made,) = self._saved_by(lambda: bar._show_formula_dialog(expression=text, name="other"))
+        return made
+
+    def _smoothed(self, bar):
+        (made,) = self._saved_by(lambda: bar.apply_smoothing({"algorithm": "box", "window": 3}))
+        return made
+
+    def _is_the_axis(self, item) -> None:
+        x = item.profile.coords[item.profile.dims[0]].values
+        np.testing.assert_allclose(self._off(x, item.profile.values)[1:-1], 0.0, atol=1.1)
+
+    def _panel_bar(self, window):
+        """The 1D operations panel's, on this window's curve (what it saves
+        opens, and is its target then)."""
+        self.window._set_1d_operations_target(window)
+        return self.window.one_d_operations.operations_bar
+
+    def test_live_added_and_saved(self) -> None:
+        other = self._map("B", 0.7)
+        line = self._line(self._map("A", 1.0))
+        self._is_the_axis(self._smoothed(line.operations_bar))
+        self._is_the_axis(self._smoothed(self._panel_bar(line)))
+        self._compare(line, other)
+        self._is_the_axis(self._formula(line.operations_bar, "w2"))
+        self._is_the_axis(self._formula(self._panel_bar(line), "w2"))
+        line.chk_compare_profile.setChecked(False)
+        (first,) = self._saved_by(self.window.save_line_profile)
+        (second,) = self._saved_by(lambda: (self._line(other), self.window.save_line_profile()))
+        self.window.display_experiment_item(first.item_id)
+        saved = self.window.saved_profile_windows[first.item_id]
+        self.window.append_profiles_to_graph([second.item_id], saved)
+        self._is_the_axis(self._formula(self._panel_bar(saved), "w2"))
+        smooth = self._smoothed(self._panel_bar(saved))
+        self._is_the_axis(smooth)
+        # What was smoothed so still holds angles; a cosine of them does not.
+        cosine = self._formula(self._panel_bar(saved), "cos(w1 * pi / 90)")
+        self.assertEqual(self.window._profile_angle_period(smooth), 180.0)
+        self.assertIsNone(self.window._profile_angle_period(cosine))
+        # On every spectrum of a set.
+        members = (first.item_id, second.item_id)
+        lines = SpectrumSet("folder:f", "lines", members, ("first", "second"), "folder", "f")
+        made = self.window.apply_operation_to_set(
+            lines, {"kind": "smoothing", "parameters": {"algorithm": "box", "window": 3}, "energies": False}
+        )
+        self.assertEqual(len(made), 2)
+        for item in made:
+            self._is_the_axis(item)
+
+    def test_a_cosine_made_in_the_console_is_no_angle(self) -> None:
+        """A line of the console made the cosine of a saved profile of a phase:
+        its values stay within one turn, and Smooth took circular means of them
+        (0.49 for the mean of 1.00, 1.00 and -0.85)."""
+        x = np.arange(0.0, 20.0)
+        phase = np.where(x < 9.0, 0.0, 2.5) + 0.01 * x
+        self._line(self._stack(phase * np.ones((1, 12, 1)), "A", x=x, attrs={"units": "rad"}))
+        (first,) = self._saved_by(self.window.save_line_profile)
+        (second,) = self._saved_by(self.window.save_line_profile)
+        self.assertEqual(self.window._profile_angle_period(first), 2.0 * np.pi)
+        console = self.window._console_window().console
+        self.window.display_experiment_item(first.item_id)  # this window is open when the line is run
+        for item in (first, second):
+            console.run_igor_line(f"{item.name} = cos({item.name})")
+            cosine = np.asarray(self.window.experiment.get(item.item_id).profile.values, dtype=np.float64)
+            self.assertLess(cosine.min(), -0.8)
+            self.assertIsNone(self.window._profile_angle_period(self.window.experiment.get(item.item_id)))
+            self.window.display_experiment_item(item.item_id)
+            saved = self.window.saved_profile_windows[item.item_id]
+            np.testing.assert_allclose(saved._y, cosine)
+            smooth = self._smoothed(self._panel_bar(saved))
+            np.testing.assert_allclose(smooth.profile.values[1:-1], np.convolve(cosine, np.ones(3) / 3.0, mode="valid"))
+            self.assertIsNone(self.window._profile_angle_period(smooth))
+
+    def test_a_phase_of_complex_images(self) -> None:
+        def phase(x):
+            return (2.6 + 0.12 * np.asarray(x) + np.pi) % (2.0 * np.pi) - np.pi
+
+        ids = []
+        for name, step in (("A", 1.0), ("B", 0.7)):
+            x = np.arange(0.0, 16.0, step)
+            ids.append(self._stack(np.exp(1j * phase(x)) * np.ones((1, 12, 1)), name, x=x))
+        display = self.window.stack_display_windows[ids[0]]
+        display.set_complex_view("phase")
+        self._draw_line(display, (1.5, 5.0), (13.0, 5.0))
+        self.window._set_active_window(ids[0], display)
+        self.window.plot_line_profile(source_display=display)
+        line = self.window.line_profile_window
+        self._compare(line, ids[1])
+        for item in (self._formula(line.operations_bar, "w2"), self._smoothed(line.operations_bar)):
+            x = item.profile.coords[item.profile.dims[0]].values + 1.5
+            off = (item.profile.values - phase(x) + np.pi) % (2.0 * np.pi) - np.pi
+            np.testing.assert_allclose(off[1:-1], 0.0, atol=0.13)
 
 
 if __name__ == "__main__":

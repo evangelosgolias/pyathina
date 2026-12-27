@@ -39,15 +39,27 @@ from typing import Any
 from uuid import uuid4
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 from numpy.lib.mixins import NDArrayOperatorsMixin
 
 from pyathina.analysis import moves_undone
 from pyathina.drift import DRIFT_KEYS, without_drift_of_others
-from pyathina.experiment import ROOT_FOLDER_ID, USER_NOTE_METADATA_KEY, ExperimentFolder, ExperimentItem, dataset_nbytes
+from pyathina.console_lines import BY_COMMAND
+from pyathina.experiment import (
+    ROOT_FOLDER_ID,
+    USER_NOTE_METADATA_KEY,
+    ExperimentFolder,
+    ExperimentItem,
+    dataset_nbytes,
+    forget_scale_bars,
+    keep_drawing_keys,
+)
 from pyathina.folder_commands import CALL, FolderCommands, translated
 from pyathina.formatting import composed
 from pyathina.image_operations import (
+    ANGLE_UNITS,
+    IMAGE_OPERATIONS_METADATA_KEY,
     apply_image_filter,
     average_stack,
     bin_stack,
@@ -61,7 +73,7 @@ from pyathina.image_operations import (
     rotate_axes,
     select_stack_layers,
 )
-from pyathina.models import ImageStack, physical_memory
+from pyathina.models import AXES_4D, ImageStack, physical_memory
 from pyathina.ondemand import is_on_demand
 from pyathina.scripting import PyAthinaSession, image_axes_change, layer_numbers, masked_as_nan, whole_number
 
@@ -228,17 +240,52 @@ def _pixels_apart(data: xr.DataArray, key) -> tuple[float, float]:
 _SELECTIONS = {"isel", "sel", "sortby", "head", "tail", "thin", "drop_isel", "drop_sel", "dropna", "drop_duplicates"}
 # Those that move them, or make layers and pixels between them or beside them.
 _REARRANGING = {"roll", "shift", "reindex", "reindex_like", "interp", "interp_like", "pad"}
-# The numbers of the layers, rows and columns, as coordinates that go along;
-# the first is no small whole number, as what a method fills gaps with is.
-_NUMBERS = {"z": "pyathina_layer_number", "y": "pyathina_row_number", "x": "pyathina_column_number"}
+# The numbers of the chunks, layers, rows and columns, as coordinates that go
+# along; the first is no small whole number, as what a method fills gaps with is.
+_NUMBERS = {
+    "t": "pyathina_chunk_number", "z": "pyathina_layer_number", "y": "pyathina_row_number", "x": "pyathina_column_number",
+}
 _FIRST_NUMBER = 2.0**20 + 0.25
 
 
 def _numbered(data: xr.DataArray) -> xr.DataArray:
-    """``data`` with the numbers of its layers, rows and columns."""
+    """``data`` with the numbers of its chunks, layers, rows and columns."""
     return data.assign_coords({
         name: (axis, _FIRST_NUMBER + np.arange(data.sizes[axis])) for axis, name in _NUMBERS.items() if axis in data.dims
     })
+
+
+def _without_numbers(found):
+    """What a function given numbered data made that is no data itself: two
+    parts of them, a table. The numbers are none of the user's columns."""
+    if isinstance(found, (xr.DataArray, xr.Dataset)):
+        return found.drop_vars(list(_NUMBERS.values()), errors="ignore")
+    if type(found) in (list, tuple):
+        return type(found)(_without_numbers(one) for one in found)
+    if type(found) is dict:
+        return {key: _without_numbers(one) for key, one in found.items()}
+    if isinstance(found, pd.DataFrame):
+        return found.drop(columns=list(_NUMBERS.values()), errors="ignore")
+    return found
+
+
+class _Loc:
+    """``w.loc``: xarray's own, but what is picked keeps its layers' names,
+    their drift and the energy per pixel (w.loc[::-1] had them the old way
+    round)."""
+
+    def __init__(self, wave: "Wave") -> None:
+        self._wave = wave
+
+    def __getitem__(self, key):
+        found = _numbered(self._wave._da).loc[_unwrap(key)]
+        part = self._wave._made_from_numbered(found)
+        if isinstance(part, Wave):
+            return part.xr
+        return self._wave._da.loc[_unwrap(key)]  # a single point
+
+    def __setitem__(self, key, value) -> None:
+        self._wave._da.loc[_unwrap(key)] = _unwrap(value)
 
 
 def _same_values(one: np.ndarray, other: np.ndarray) -> bool:
@@ -262,6 +309,10 @@ def _same_axes_and_attributes(stored: xr.DataArray, changed: xr.DataArray) -> bo
         )
     except Exception:  # attributes that do not compare: as before
         return True
+
+
+# Functions that make plain numbers of an angle: cos(φ), exp(iφ).
+_OF_ANGLES = frozenset({np.sin, np.cos, np.tan, np.sinh, np.cosh, np.tanh, np.exp, np.expm1, np.exp2})
 
 
 def _in_double(ufunc, values):
@@ -686,7 +737,12 @@ class Wave(NDArrayOperatorsMixin):
             return target
         if isinstance(result, tuple):
             return tuple(self._like(templates, part) for part in result)
-        return self._like(templates, result)
+        result = self._like(templates, result)
+        if ufunc in _OF_ANGLES and isinstance(result, Wave):
+            # cos(φ) in rad was averaged as an angle, by circular means.
+            if str(result._da.attrs.get("units", "") or "").strip().casefold() in ANGLE_UNITS:
+                del result._da.attrs["units"]
+        return result
 
     @staticmethod
     def _like(templates: list["Wave"], result):
@@ -724,6 +780,29 @@ class Wave(NDArrayOperatorsMixin):
             self._da = self._da.copy(deep=False)
             self._da.attrs = energy_per_pixel_to_new_pixels(self._da.attrs, *widths)
         return self._da
+
+    def _as_shown(self) -> xr.DataArray:
+        """The data as a dataset is given them, whose axes are in one order:
+        the rows and columns are those the wave shows. (w.swapaxes(1, 2) was
+        turned back by the names of its axes, without a word.)"""
+        data = self._own()
+        if not _axes_exchanged(data) or data.dtype.kind not in "biufc":
+            return data
+        axes, dims = AXES_4D[-data.ndim:], tuple(data.dims)
+        if data.dtype.kind == "b":  # a mask, (w > 5).T: stored as 1 and 0
+            data = data.astype(np.float64)
+        if data.ndim == 4 and dims[0] != "t":  # chunks as rows, columns or layers: their values alone
+            units = {key: value for key, value in data.attrs.items() if key == "units"}
+            return xr.DataArray(data.values, dims=axes, attrs=units, name=data.name)
+        order = "".join(reversed(dims[-3:] if data.ndim > 2 else ("z", *dims))).upper()
+        stack = PyAthinaSession._as_stack(data, name=self.name or "wave")
+        turned = stack.map_chunks(lambda chunk: rotate_axes(chunk, order)).data_array
+        turned.name = data.name
+        # What was drawn and measured on the old rows and columns.
+        keep_drawing_keys(turned.attrs)
+        if turned.coords["x"].attrs.get("units", "") != stack.axis_units("x"):
+            forget_scale_bars(turned.attrs)
+        return turned
 
     def _taken_from(self) -> "Wave | None":
         """The wave whose values these are part of; None for values of their
@@ -908,6 +987,17 @@ class Wave(NDArrayOperatorsMixin):
                 if axis in found.dims:
                     moved = getattr(numbered.coords[number].variable, name)({axis: int(by.get(axis, 0))})
                     found = found.assign_coords({number: moved})
+        if name == "pipe":
+            if data is self._da:  # what the function changed in its data is changed in the wave
+                self._da = _without_numbers(numbered)
+            if not isinstance(found, xr.DataArray):
+                return self._result_of(_without_numbers(found))
+            for axis in ("t", "z"):
+                # d - d[0]: xarray drops the numbers that differ, and the energies say the same.
+                index, number = data.indexes.get(axis), _NUMBERS[axis]
+                if axis in found.dims and number not in found.coords and index is not None:
+                    if index.is_unique and index.equals(found.indexes.get(axis)):
+                        found = found.assign_coords({number: numbered.coords[number].variable})
         part = self._made_from_numbered(found)
         if isinstance(part, Wave):
             part._as_loaded = self._as_loaded and name in _SELECTIONS
@@ -946,6 +1036,15 @@ class Wave(NDArrayOperatorsMixin):
             even = steps.size and steps[0] > 1e-6 and np.allclose(steps, steps[0], atol=1e-6, rtol=0.0)
             widths.append(before * round(float(steps[0]), 9) if even else before)
         part._widths = widths[0], widths[1]
+        if any(own is not None and own.ndim == 1 and own.size > 1 and np.all(np.diff(own) < 0) for own in map(numbers.get, "xy")):
+            part._da = part._da.copy(deep=False)  # mirrored, as w[:, :, ::-1]: the drift was of the old rows and columns
+            part._da.attrs = without_drift_of_others(dict(part._da.attrs))
+        elif "t" in self._da.dims:  # and w[1] has that of its own chunk alone
+            chunks = numbers.get("t", np.zeros(0))
+            if not np.array_equal(chunks, np.arange(self._da.sizes["t"])):
+                own = int(chunks[0]) if chunks.size == 1 and float(chunks[0]).is_integer() else -1
+                part._da = part._da.copy(deep=False)
+                part._da.attrs = without_drift_of_others(dict(part._da.attrs), own)
         return part
 
     def _picked(self, key):
@@ -1192,6 +1291,8 @@ class Wave(NDArrayOperatorsMixin):
             # xarray asks for these: w1.xr - np.clip(w1, 0, 9) is point by
             # point, as with any array, not by the names of axes it has not.
             raise AttributeError(name)
+        if name == "loc":
+            return _Loc(self)
         try:
             attribute = getattr(self._da, name)
         except AttributeError:
@@ -1210,7 +1311,8 @@ class Wave(NDArrayOperatorsMixin):
                 elif name in _PUTTING and not _all_fit(name, args, kwargs, _whole_types(self)):
                     data = _double(data)
                 args = _unwrap(args)
-                if name in _SELECTIONS or name in _REARRANGING:
+                dropping = name == "where" and (kwargs.get("drop") or len(args) > 2 and args[2])
+                if name in _SELECTIONS or name in _REARRANGING or name == "pipe" or dropping:
                     return self._selected(name, data, *args, **kwargs)
                 if name == "weighted":  # the sum of the weights wraps around, too
                     args = [_double(one) if isinstance(one, xr.DataArray) else one for one in args]
@@ -1256,10 +1358,30 @@ def _counts_as_waves(result, waves: list[Wave]):
     return result
 
 
+def _axes_exchanged(data: xr.DataArray) -> bool:
+    """Whether data have a dataset's axes in another order: w[0].T,
+    np.moveaxis(w, 0, 2)."""
+    axes = AXES_4D[-data.ndim:]
+    return data.ndim > 1 and data.dims != axes and set(data.dims) == set(axes)
+
+
+def _exchange_recorded(attrs: dict, data: xr.DataArray) -> dict:
+    """``attrs`` of a wave with ``data`` as it is shown (Wave._as_shown): their
+    history says which axes were exchanged, for Rotate by FoVRot."""
+    if not _axes_exchanged(data):
+        return attrs
+    order = "".join(str(axis) for axis in data.dims[::-1]).upper()
+    before = attrs.get(IMAGE_OPERATIONS_METADATA_KEY, [])
+    return {**attrs, IMAGE_OPERATIONS_METADATA_KEY: [
+        *(before if isinstance(before, list) else [before]),
+        {"operation": "rotate_axes", "permutation": f"{order}Z" if data.ndim == 2 else order, BY_COMMAND: True},
+    ]}
+
+
 def _storable(value):
     """Return data that can become a wave, or ``None``."""
     if isinstance(value, Wave):
-        data = value._own()
+        data = value._as_shown()
         if _without_axes(data):  # w1 = np.clip(w1, 0, 200) keeps the axes of w1, as with any array
             data = data.values
     elif isinstance(value, xr.DataArray):
@@ -2061,26 +2183,36 @@ class WaveConsole(code.InteractiveConsole):
 
     def _replace(self, item: ExperimentItem, data, value=None) -> None:
         """``data`` in the dataset; ``value``: the wave or array it was."""
-        self.replaced(item, lambda: self.session.replace(
-            item,
-            data,
-            sources=self._sources(),
-            operation=self._operation,
-            parameters=self._parameters(value, data),
-            copy=False,
-        ))
+        exchanged = isinstance(value, Wave) and _axes_exchanged(value._da)
+        if exchanged:  # (a square image: nothing else can tell)
+            self.session.pixels_moved.add(item.item_id)
+        try:
+            self.replaced(item, lambda: self.session.replace(
+                item,
+                data,
+                sources=self._sources(),
+                operation=self._operation,
+                parameters=self._parameters(value, data),
+                copy=False,
+            ))
+        finally:
+            if exchanged:
+                self.session.pixels_moved.discard(item.item_id)
 
     def replaced(self, item: ExperimentItem, replace: Callable[[], Any]) -> None:
         """``replace`` gives the dataset other values, which Undo takes back."""
         previous = item.full_stack if item.full_stack is not None else item.profile
         first = not self._changed_by_this_line(item)
+        scales = len(self.experiment.scales_followed.get(item.item_id, ()))
         if self._changed_elsewhere(item):
             # The steps before this one are of a wave that no longer is.
             self._generation[item.item_id] = self._generation.get(item.item_id, 0) + 1
             self._known.pop(item.item_id, None)
         replace()
         if first:  # Undo takes back the whole line: a loop kept a copy per pass
-            self._transaction.append(("replace", item.item_id, previous, self._generation.get(item.item_id, 0)))
+            self._transaction.append(
+                ("replace", item.item_id, previous, self._generation.get(item.item_id, 0), scales)
+            )
         self._cache.pop(item.item_id, None)
 
     def _add(self, data, name: str, value=None) -> ExperimentItem:
@@ -2171,7 +2303,7 @@ class WaveConsole(code.InteractiveConsole):
             raise TypeError("Expected a wave.")
         if wave.ndim == 1:
             raise ValueError("This command needs an image wave, not a profile.")
-        data = wave._own()
+        data = wave._as_shown()
         if only_read:
             values = data.values.view()
             values.flags.writeable = False
@@ -2180,6 +2312,7 @@ class WaveConsole(code.InteractiveConsole):
             data.attrs = attrs
         else:
             data = data.copy(deep=True)
+        data.attrs = _exchange_recorded(data.attrs, wave._da)  # (the command's result may go to a file)
         return PyAthinaSession._as_stack(data, name=wave.name or "wave")
 
     def _result(self, stack: ImageStack, wave: Wave) -> Wave:
@@ -2603,7 +2736,7 @@ class WaveConsole(code.InteractiveConsole):
         typed = {
             entry[1] for entry in transaction
             if entry[0] == "replace" and (item := self.experiment.get(entry[1])) is not None
-            and item.metadata.get(USER_NOTE_METADATA_KEY) != entry[4]
+            and item.metadata.get(USER_NOTE_METADATA_KEY) != entry[5]
         }
 
         def back(item: ExperimentItem) -> None:
@@ -2622,7 +2755,7 @@ class WaveConsole(code.InteractiveConsole):
                         kept.append(item.name)
                     continue
             if kind == "replace":
-                _, item_id, previous, *_ = entry
+                _, item_id, previous, _generation, scales, *_ = entry
                 item = self.experiment.get(item_id)
                 if item is None:
                     continue
@@ -2640,9 +2773,11 @@ class WaveConsole(code.InteractiveConsole):
                         )
                     change = image_axes_change(item.full_stack, previous)
                     if change is not None:
-                        # Undo of SetScale: the places of the image's saved
-                        # profiles go back too, also with no window of it open.
+                        # Undo of SetScale: what the windows hold goes back too.
                         session.axes_before[item_id] = change
+                    # And the places of the image's saved profiles, also with
+                    # no window of it open, through every scale of the line.
+                    session.scales_before[item_id] = min(scales, session.scales_before.get(item_id, scales))
                     self.experiment.update_stack(
                         item_id, previous, update_name=False, whole=True
                     )

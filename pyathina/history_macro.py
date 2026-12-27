@@ -327,6 +327,10 @@ def _normalise(writer: "_Writer", record: Mapping, stack: _Code) -> _Code:
     layers = record.get("reference_layers")
     layers = tuple(int(layer) for layer in layers) if isinstance(layers, (list, tuple)) else layers
     by = writer.operand(reference, "reference")
+    shape = reference.get("shape")
+    if record.get("operation") == "normalise_by_line" and isinstance(shape, (list, tuple)) and len(shape) >= 3:
+        # An image dataset of one pixel, or of one row or column: its line.
+        by = _Code(f"{by}[{', '.join(':' if size > 1 else '0' for size in shape[-3:])}]")
     return _call("Normalise", stack, by, **({} if layers is None else {"layers": layers}), **_dark_left_out(record))
 
 
@@ -827,6 +831,12 @@ class _Writer:
         first = history[0].get("source") if history else None
         called = str((first or {}).get("name") or source.get("name") or "") if isinstance(first, Mapping) or not first else ""
         raw = str((first or {}).get("item_id") or source.get("item_id") or "") if isinstance(first, Mapping) or not first else ""
+        if several and not files:  # layers were taken out: those of the dataset that has them all still
+            loaded = self.experiment.get(raw)
+            for one in (loaded, self.experiment.backup_for(raw) if loaded is not None else None):
+                if one is not None and not _steps(one):
+                    files = _files(one)
+                    break
         return _Origin(called, tuple(str(file) for file in files), several, str(source.get("part") or ""), raw)
 
     # ............................................................ other datasets

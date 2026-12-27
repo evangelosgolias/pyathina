@@ -15,6 +15,7 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
+import xarray as xr
 
 from pyathina.app_xmcd import ImageCalculationDialog
 from pyathina.models import ImageStack
@@ -150,6 +151,20 @@ class FunctionWithoutADirectionTests(_Domains):
         dialog.radio_turn_wheel.click()
         dialog.edit_fit_function.setText(largest)
         self.assertEqual(dialog.label_lab.text(), turned)
+
+    def test_the_angles_of_the_stack_also_in_radians(self) -> None:
+        # Only degrees were read: −90° in steps of 10° stood there, whatever the stack's own angles.
+        for light in (np.arange(0.0, 180.0, 15.0), np.array([0.0, 20.0, 50.0, 90.0, 140.0])):
+            for unit, values in (("deg", light), ("rad", np.radians(light)), ("radians", np.radians(light))):
+                with self.subTest(layers=light.size, unit=unit):
+                    images = np.cos(np.radians(light))[:, None, None] * np.ones((1, 4, 4))
+                    dialog = XMLDFitDialog(ImageStack.from_xarray(xr.DataArray(
+                        images, dims=("z", "y", "x"),
+                        coords={"z": xr.DataArray(values, dims=("z",), attrs={"units": unit})}, name="domains",
+                    )))
+                    self.addCleanup(dispose, dialog)
+                    np.testing.assert_allclose(dialog.settings()["angles_degrees"], light, atol=1e-6)
+                    self.assertEqual(dialog.chk_angle_list.isChecked(), light.size == 5)
 
     def test_the_wheel_and_the_arrows_say_how_the_image_lies(self) -> None:
         phase, _amplitude = self.fitted(function=self.UNREAD, pixels=2)

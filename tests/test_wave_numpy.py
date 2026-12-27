@@ -12,7 +12,10 @@ from contextlib import redirect_stdout
 import numpy as np
 import xarray as xr
 
+from pyathina.drift import DRIFT_NOT_KNOWN
 from pyathina.experiment import Experiment
+from pyathina.image_frame import IMAGE_FRAME_KEY
+from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
 from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import Wave, WaveConsole
@@ -440,6 +443,9 @@ class LayersAndPixelsOfXarraysMethods(unittest.TestCase):
             ("w.reindex(z=[706.0, 703.0, 701.0, 700.0])", [3, 2, 1, 0]), ("w.reindex(z=[706.0, 701.0])", [3, 1]),
             ("w.interp(z=[706.0, 703.0])", [3, 2]), ("w.isel(z=[3, 1])", [3, 1]), ("w.isel(x=slice(4))", [0, 1, 2, 3]),
             ("w.coarsen(x=2, y=2).mean()", [0, 1, 2, 3]),
+            ("w.loc[::-1]", [3, 2, 1, 0]), ("w.loc[[706.0, 700.0]]", [3, 0]), ("w.loc[703.0]", [2]),
+            ("w[::-1].loc[703.0:700.0]", [2, 1, 0]), ("w.where(w.xr.z > 702, drop=True)", [2, 3]),
+            ("w.pipe(lambda d: d[::-1])", [3, 2, 1, 0]), ("w.pipe(lambda d: d - d[0])", [0, 1, 2, 3]),
             # With layers that were none before, nothing is known of any.
             ("w.shift(z=1)", None), ("w.interp(z=[700.5, 703.0, 704.0, 705.0])", None), ("w.coarsen(z=2).mean()", None),
             ("w.reindex(z=[701.0, 999.0])", None), ("w.reindex(z=[701.0, 999.0], fill_value=0)", None),
@@ -453,6 +459,7 @@ class LayersAndPixelsOfXarraysMethods(unittest.TestCase):
             ("w[:, ::2, ::2]", 2), ("w.isel(y=slice(None, None, 2), x=slice(None, None, 2))", 2), ("w.thin(x=2, y=2)", 2),
             ("w.coarsen(x=2, y=2).mean()", 2), ("w.thin(x=2, y=2).coarsen(x=2, y=2).mean()", 4), ("w[:, ::2, ::2].thin(x=2, y=2)", 4),
             ("w.interp(x=np.arange(0, 1.0, 0.025), y=np.arange(0, 0.9, 0.025))", 0.5),
+            ("w.loc[:, ::2, ::2]", 2), ("w.pipe(lambda d: d[:, ::2, ::2])", 2),
             ("w.isel(x=slice(3, 9))", 1), ("w.sortby('x', ascending=False)", 1), ("w.roll(x=3)", 1), ("w.roll(z=1)", 1),
             # A pixel that is none of the image's, and stands for a fill value, is at no distance.
             ("w.reindex(x=[0.0, 99.0], fill_value=0)", 1), ("w.reindex(x=[99.0, 0.0], fill_value=1e6)", 1),
@@ -461,6 +468,146 @@ class LayersAndPixelsOfXarraysMethods(unittest.TestCase):
         ):
             with self.subTest(made):
                 self.assertAlmostEqual(self.attrs(made)["EPP"]["value"], 0.005 * factor, places=9)
+
+    def test_loc_still_changes_the_wave(self) -> None:
+        with redirect_stdout(io.StringIO()):
+            self.console.push("w.loc[701.0] = 7.0")
+            self.console.push("w.loc[701.0] -= 3.0")
+        values = np.asarray(self.console.find_wave("w").full_stack.data)
+        np.testing.assert_array_equal(values[1], 4.0)
+        self.assertFalse(np.any(values[0] == 4.0))
+
+    def test_the_drift_of_a_mirrored_stack_is_not_that_of_the_image(self) -> None:
+        shifts = [[0.0, -3.0 * layer] for layer in range(4)]
+        self.console.find_wave("w").full_stack.data_array.attrs["alignment_shifts"] = shifts
+        for made in (
+            "w[:, :, ::-1]", "w.isel(x=slice(None, None, -1))", "w.sortby('x', ascending=False)", "w.loc[:, ::-1]",
+            "w.isel(y=slice(None, None, -1))", "w.reindex(x=w.xr.x[::-1])",
+        ):
+            with self.subTest(made):
+                attrs = self.attrs(made)
+                self.assertNotIn("alignment_shifts", attrs)
+                self.assertTrue(attrs[DRIFT_NOT_KNOWN])
+        for made, layers in (("w.isel(x=slice(3, 9))", [0, 1, 2, 3]), ("w.isel(z=slice(None, None, -1))", [3, 2, 1, 0]), ("w.roll(x=1)", [0, 1, 2, 3])):
+            with self.subTest(made):
+                self.assertEqual([list(one) for one in self.attrs(made)["alignment_shifts"]], [shifts[layer] for layer in layers])
+
+    def test_the_drift_of_a_chunk_taken_is_not_that_of_another(self) -> None:
+        # It is of the first chunk: ApplyDrift moved another stack by it.
+        values = np.random.default_rng(4).normal(size=(2, 4, 6, 7))
+        self.experiment.add_stack(ImageStack.from_xarray(xr.DataArray(values, dims=("t", "z", "y", "x"), attrs={
+            "alignment_shifts": [[0.0, -3.0 * layer] for layer in range(4)],
+            IMAGE_OPERATIONS_METADATA_KEY: [{"operation": "drift_correction", "chunks": [0]}],
+        }), name="ts"))
+        for made in ("ts[1]", "ts.isel(t=1)", "ts.sel(t=1.0)", "ts.loc[1.0]", "ts.pipe(lambda d: d[1])", "ts.isel(t=[1, 0])", "ts.pipe(lambda d: d.mean('t'))"):
+            with self.subTest(made):
+                self.assertNotIn("alignment_shifts", self.attrs(made))
+        for made in ("ts[0]", "ts.isel(t=0)", "ts.loc[0.0]", "ts.isel(z=slice(None))", "ts.pipe(lambda d: d - d[0])"):
+            with self.subTest(made):
+                self.assertIn("alignment_shifts", self.attrs(made))
+
+    def test_what_a_piped_function_gives_beside_data(self) -> None:
+        # The numbers that follow its layers are none of the user's.
+        said = io.StringIO()
+        with redirect_stdout(said):
+            self.console.push("print(list(w.pipe(lambda d: {'a': d})['a'].coords))")
+            self.console.push("print(list(w.pipe(lambda d: d.to_dataset(name='a')).coords))")
+            self.console.push("print(list(w.pipe(lambda d: d.to_dataframe('a')).columns))")
+            self.console.push("print(*[list(part.coords) for part in w.pipe(lambda d: (d[:2], d[2:]))])")
+        self.assertEqual(said.getvalue().splitlines(), ["['z', 'y', 'x']"] * 2 + ["['a']", "['z', 'y', 'x'] ['z', 'y', 'x']"])
+
+    def test_what_a_piped_function_changes_in_the_wave(self) -> None:
+        with redirect_stdout(io.StringIO()):
+            self.console.push("w.pipe(lambda d: d.attrs.update(units='nm'))")
+            self.console.push("w.pipe(lambda d: d.coords.update({'z': [1.0, 2.0, 3.0, 4.0]}))")
+        data = self.console.find_wave("w").full_stack.data_array
+        self.assertEqual((data.attrs["units"], data.z.values.tolist(), list(data.coords)), ("nm", [1.0, 2.0, 3.0, 4.0], ["z", "y", "x"]))
+
+
+class ExchangedAxes(unittest.TestCase):
+    """A dataset has the rows, columns and layers that the expression showed:
+    its axes were put back by their names, and w.T was a copy of w."""
+
+    def setUp(self) -> None:
+        self.experiment = Experiment()
+        self.console = WaveConsole(PyAthinaSession(self.experiment))
+        self.values = np.random.default_rng(2).normal(size=(3, 4, 6))
+        self.experiment.add_stack(self.stack("w", self.values))
+
+    @staticmethod
+    def stack(name: str, values: np.ndarray) -> ImageStack:
+        axes = ("t", "z", "y", "x")[-values.ndim:]
+        starts = {"t": 0.0, "z": 700.0, "y": 5.0, "x": 20.0}
+        return ImageStack.from_xarray(xr.DataArray(
+            values, dims=axes,
+            coords={axis: starts[axis] + np.arange(size) * 0.5 for axis, size in zip(axes, values.shape)},
+            attrs={"units": "counts", "EPP x": 0.02, "EPP y": 0.01, "alignment_shifts": [[0.0, 1.0]] * values.shape[-3]},
+        ), name=name)
+
+    def made(self, line: str) -> xr.DataArray:
+        with redirect_stdout(io.StringIO()) as said:
+            self.console.push(f"r = {line}")
+        item = self.console.find_wave("r")
+        self.assertIsNotNone(item, said.getvalue())
+        self.assertEqual(said.getvalue(), "")
+        return item.full_stack.data_array
+
+    def test_rows_and_columns(self) -> None:
+        right = self.made("RotateAxes(w, 'YXZ')")
+        for line in (
+            "w.swapaxes(1, 2)", "np.swapaxes(w, 1, 2)", "np.transpose(w, (0, 2, 1))", "w.transpose(0, 2, 1)",
+            "w.transpose('z', 'x', 'y')", "w.swapaxes(1, 2) * 1", "w[:].swapaxes(1, 2)",
+        ):
+            with self.subTest(line):
+                got = self.made(line)
+                np.testing.assert_array_equal(got.values, self.values.swapaxes(1, 2))
+                for axis in "zyx":
+                    np.testing.assert_array_equal(got.coords[axis], right.coords[axis])
+                self.assertEqual((got.attrs["units"], got.attrs["EPP x"], got.attrs["EPP y"]), ("counts", 0.01, 0.02))
+                self.assertNotIn("alignment_shifts", got.attrs)
+
+    def test_layers_and_single_images(self) -> None:
+        for line, right in (
+            ("w.T", self.values.T), ("np.moveaxis(w, 0, -1)", np.moveaxis(self.values, 0, -1)), ("w[1].T", self.values[1:2].swapaxes(1, 2)),
+            ("w.swapaxes(1, 2).swapaxes(1, 2)", self.values), ("Average(w.swapaxes(1, 2))", self.values.mean(axis=0, keepdims=True).swapaxes(1, 2)),
+        ):
+            with self.subTest(line):
+                np.testing.assert_allclose(self.made(line).values, right)
+        self.assertEqual(self.made("w[1].T").coords["z"].values.tolist(), [700.5])
+
+    def test_a_mask(self) -> None:
+        for line, right in (("(w > 0).swapaxes(1, 2)", self.values.swapaxes(1, 2) > 0), ("(w > 0).T", self.values.T > 0), ("(w[1] > 0).T", self.values[1:2].swapaxes(1, 2) > 0)):
+            with self.subTest(line):
+                np.testing.assert_array_equal(self.made(line).values, right.astype(float))
+
+    def test_the_transpose_minus_the_image(self) -> None:
+        image = self.values[:1, :, :4]
+        self.experiment.add_stack(self.stack("img", image))
+        np.testing.assert_allclose(self.made("img.swapaxes(1, 2) - img").values, image.swapaxes(1, 2) - image)
+        np.testing.assert_allclose(self.made("img - img.swapaxes(1, 2)").values, image - image.swapaxes(1, 2))
+
+    def test_a_series_of_stacks(self) -> None:
+        values = np.random.default_rng(3).normal(size=(2, 3, 4, 6))
+        self.experiment.add_stack(self.stack("ts", values))
+        got = self.made("ts.swapaxes(2, 3)")
+        np.testing.assert_array_equal(got.values, values.swapaxes(2, 3))
+        self.assertEqual((got.coords["t"].values[1], got.coords["z"].values[1], got.coords["y"].values[1]), (0.5, 700.5, 20.5))
+        np.testing.assert_array_equal(self.made("ts.T").values, values.T)
+        np.testing.assert_array_equal(self.made("ts.swapaxes(0, 1)").values, values.swapaxes(0, 1))
+
+    def test_how_the_images_lie_is_not_known_after_it(self) -> None:
+        def frame(line: str):
+            return self.made(line).attrs[IMAGE_OPERATIONS_METADATA_KEY][-2]["source"][IMAGE_FRAME_KEY]
+
+        self.assertIsNotNone(frame("RotateImage(w, 90)"))
+        self.assertIsNone(frame("RotateImage(w.swapaxes(1, 2), 90)"))
+
+    def test_undo_brings_the_dataset_back(self) -> None:
+        with redirect_stdout(io.StringIO()):
+            self.console.push("w = w.swapaxes(1, 2)")
+            self.assertEqual(self.console.find_wave("w").full_stack.data.shape, (3, 6, 4))
+            self.console.push("Undo()")
+        np.testing.assert_array_equal(self.console.find_wave("w").full_stack.data, self.values)
 
 
 if __name__ == "__main__":

@@ -12,8 +12,9 @@ from unittest.mock import patch
 
 import numpy as np
 import xarray as xr
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QProgressDialog, QWidget
 
 from pyathina.app_xmcd import ImageCalculationDialog
 from pyathina.band_sharpen_dialog import SharpenDialog
@@ -22,6 +23,7 @@ from pyathina.dataset_windows import stored_note
 from pyathina.domain_polar import DomainPolarDialog
 from pyathina.k_conversion_dialog import KConversionDialog
 from pyathina.models import ImageStack
+from pyathina.ui_features import run_dialog
 from pyathina.waves_dialogs import DIALOGS as WAVE_DIALOGS
 from tests.main_window_case import MainWindowTestCase
 
@@ -423,6 +425,58 @@ class DialogsAndMemoryTests(MainWindowTestCase):
         self.assertEqual(len(set(map(id, seen))), 1)
         self.assertEqual(convert.call_count, 2)
         self.assertEqual(self._left(), [])
+
+    def _all_dialogs(self) -> list[QDialog]:
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        return self.window.findChildren(QDialog)
+
+    def test_a_dialog_is_gone_once_it_has_closed(self) -> None:
+        window = self.window
+        angles = window.add_stack_to_experiment(ImageStack(np.random.rand(4, 8, 8), name="angles"))
+        window.workspace.select_datasets([angles])
+        window.display_experiment_item(angles)
+        seen = []
+
+        def cancelled(dialog):
+            seen.append(type(dialog).__name__)
+            return 0
+
+        with patch.object(QDialog, "exec", cancelled), patch.object(QMessageBox, "exec", cancelled):
+            for name, opened in (
+                ("DatasetScalingDialog", lambda: window.set_item_scaling(angles)),
+                ("DomainSegmentationDialog", window.segment_active_domains),
+                ("XMLDFitDialog", window.fit_selected_xmld_map),
+                ("DatasetImageExportDialog", window.export_image_dialog),
+                ("ShortcutEditorDialog", window.show_shortcut_editor),
+                ("BinningDialog", window.bin_active_image),
+                ("ImageFilterDialog", window.filter_active_image),
+                ("HDF5ImportProfileDialog", window.set_hdf_import_profile_dialog),
+                ("QMessageBox", lambda: window._confirm_removal("Remove", "Remove it?", "")),
+            ):
+                with self.subTest(name):
+                    seen.clear()
+                    before = self._all_dialogs()
+                    opened()
+                    self.assertEqual(seen, [name])
+                    self.assertEqual(self._all_dialogs(), before)
+
+    def test_the_progress_window_of_an_xmld_fit_is_gone_after_it(self) -> None:
+        window, before = self.window, self._all_dialogs()
+        window._xmld_fit_progress = QProgressDialog("Fitting", "Abort", 0, 4, window)
+        window._xmld_fit_progress.canceled.connect(window.abort_xmld_fit)
+        window._cleanup_xmld_fit()
+        self.assertEqual(self._all_dialogs(), before)
+
+    def test_a_dialog_that_went_with_its_window_is_no_error(self) -> None:
+        parent = QWidget()
+        dialog = QDialog(parent)
+
+        def closed_with_its_window(_dialog):
+            sip.delete(parent)
+            return 0
+
+        with patch.object(QDialog, "exec", closed_with_its_window):
+            self.assertFalse(run_dialog(dialog))
 
     def test_a_closed_and_removed_image_is_not_kept_by_spaces(self) -> None:
         item_id, display = self._marquee_test_display("w")

@@ -2520,6 +2520,34 @@ class MacroTests(ScanCase):
             self.assertEqual([list(call.kwargs["given"]) for call in run.call_args_list], [["files"], ["files"], ["plus_files"]])
         self.assertEqual(self.entries("0390", "0391"), ["two…"])
 
+    def test_the_dark_image_and_the_flat_field_of_from_history_stay_free(self) -> None:
+        # In the order of their age the scans came into the places of others:
+        # the XMCD had the other sign and half its size.
+        def text(name: str, steps: str, doc="The steps of iXMCD, from its history.") -> str:
+            return f"def {name}(plus_files, dark_files, minus_files, flat_files):\n    '{doc}'\n{steps}"
+
+        steps = (
+            "    w1 = Load(plus_files)\n    dark = Average(Load(dark_files))\n    w1 = w1 - dark\n"
+            "    flat = Average(Load(flat_files)) - dark\n    w1 = Drift(Normalise(w1, flat), region='all')\n"
+            "    w2 = Load(minus_files) - dark\n    w2 = Normalise(w2, flat)\n    return XMCD(Average(w1), Average(w2))\n"
+        )
+        self.window.macro_file.write(
+            text("written", steps) + text("own", steps, doc="My own.")
+            + "def ratio(a_files, b_files):\n    'The steps of r, from its history.'\n"
+            "    a = Load(a_files)\n    b = Load(b_files)\n    return (a - b) / (a + b)\n"
+        )
+        self.open()
+        self.assertEqual(self.entries("0390", "0391"), ["written…", "own…", "ratio…"])
+        with patch.object(self.window, "run_macro") as run:
+            for action in self.menu.actions():
+                action.trigger()
+        self.assertEqual(
+            [list(call.kwargs["given"]) for call in run.call_args_list],
+            [["plus_files", "minus_files"], ["plus_files", "dark_files"], ["a_files", "b_files"]],
+        )
+        written, *_others = self.window.macro_file.macros()
+        self.assertEqual(app_scans._shared_out(written, 4), [])  # and four scans are too many for it
+
     def test_a_macro_gets_the_files_that_are_there_now(self) -> None:
         """As an import would take them, and with the same remarks."""
         self.window.macro_file.write("def average(files):\n    return Average(Load(files))\n")

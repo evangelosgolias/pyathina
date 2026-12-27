@@ -4,9 +4,11 @@ written first and seen to fail on 1.42.9 before its fix."""
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -25,7 +27,7 @@ from pyathina.wave_console import WaveConsole
 install_cast_guard()  # as the app does
 
 
-class PythonModeTests(unittest.TestCase):
+class _Console:
     def setUp(self) -> None:
         self.experiment = Experiment()
         self.console = WaveConsole(PyAthinaSession(self.experiment, changed=lambda item: None), mode="python")
@@ -44,6 +46,8 @@ class PythonModeTests(unittest.TestCase):
         item = next(item for item in self.experiment.items() if item.name == name)
         return np.asarray(item.full_stack.data if item.full_stack is not None else item.profile)
 
+
+class PythonModeTests(_Console, unittest.TestCase):
     def test_true_false_waves_stay_masks(self) -> None:
         # Kept as numpy's: + of two masks is a logical or (a decision of
         # 21 December 2026; as numbers they indexed points 0, 1 and 2).
@@ -182,6 +186,111 @@ class PythonModeTests(unittest.TestCase):
         before = item.full_stack
         self.run_lines("print(mean(r))", "x = float(r[0, 0, 1])")
         self.assertIs(next(item for item in self.experiment.items() if item.name == "r").full_stack, before)
+
+
+class AxesExchangedTests(_Console, unittest.TestCase):
+    """A dataset or a file holds what the console shows of a transposed wave:
+    it was put back as it had been, without a word (27 December 2026)."""
+
+    ROWS = np.arange(6.0).reshape(1, 2, 3)
+
+    def image(self, name: str, values, **attrs) -> None:
+        stack = ImageStack(np.asarray(values), name=name)
+        data = stack.data_array
+        stack.data_array = data.assign_coords(
+            x=("x", 0.5 * np.arange(data.sizes["x"]), {"units": "µm"}), y=("y", 10.0 + np.arange(data.sizes["y"]), {"units": "eV"}),
+        ).assign_attrs(attrs)
+        self.experiment.add_stack(stack, name=name)
+
+    def data(self, name: str):
+        return next(item for item in self.experiment.items() if item.name == name).full_stack.data_array
+
+    def test_every_way_to_a_transposed_image(self) -> None:
+        self.image("im", self.ROWS)
+        lines = {
+            "a": "a = im[0].T", "b": "b = np.transpose(im[0])", "c": "c = np.swapaxes(im[0], 0, 1)", "d": "Keep(im[0].T, 'd')",
+            "e": "session.add(im[0].T, name='e')", "f": "f = np.moveaxis(im[0], 0, 1)", "g": "g = im[0].T * 1", "h": "h = im[0].T.copy()",
+        }
+        for name, line in lines.items():
+            with self.subTest(line):
+                self.run_lines(line)
+                data = self.data(name)
+                np.testing.assert_array_equal(data.values, self.ROWS[0].T[None])
+                np.testing.assert_array_equal(data.coords["x"], [10.0, 11.0])
+                np.testing.assert_array_equal(data.coords["y"], [0.0, 0.5, 1.0])
+                self.assertEqual((data.coords["x"].attrs["units"], data.coords["y"].attrs["units"]), ("eV", "µm"))
+        self.run_lines("im = im[0].T")
+        np.testing.assert_array_equal(self.values("im"), self.ROWS[0].T[None])
+
+    def test_the_antisymmetric_part_keeps_its_sign(self) -> None:
+        square = np.arange(9.0).reshape(3, 3) ** 2
+        self.image("im", square[None])
+        self.run_lines("one = im[0].T - im[0]", "two = im[0] - im[0].T")
+        np.testing.assert_array_equal(self.values("one")[0], square.T - square)
+        np.testing.assert_array_equal(self.values("two")[0], square - square.T)
+
+    def test_stacks(self) -> None:
+        stack, chunks = np.arange(24.0).reshape(2, 3, 4), np.arange(120.0).reshape(2, 3, 4, 5)
+        self.add("s", stack)
+        self.add("q", chunks)
+        self.run_lines("a = np.moveaxis(s, 0, 2)", "b = s.T", "c = np.swapaxes(q, 2, 3)", "d = q.T", "e = s.transpose('z', 'y', 'x')")
+        for name, expected in (
+            ("a", np.moveaxis(stack, 0, 2)), ("b", stack.T), ("c", np.swapaxes(chunks, 2, 3)), ("d", chunks.T), ("e", stack),
+        ):
+            with self.subTest(name):
+                np.testing.assert_array_equal(self.values(name), expected)
+
+    def test_a_command_takes_the_wave_as_it_is_shown(self) -> None:
+        self.image("im", self.ROWS)
+        self.run_lines("a = Formula('w1 * 2', im[0].T)")
+        np.testing.assert_array_equal(self.values("a"), 2 * self.ROWS[0].T[None])
+
+    def test_a_field_run_up_and_down_is_counted_along_the_image(self) -> None:
+        self.add("s", np.arange(24.0).reshape(4, 2, 3))
+        self.run_lines("s = s.xr.assign_coords(z=[0.0, 5.0, 2.0, 0.0])", "a = np.moveaxis(s, 0, 2)")
+        data = self.data("a")
+        np.testing.assert_array_equal(data.values, np.moveaxis(np.arange(24.0).reshape(4, 2, 3), 0, 2))
+        np.testing.assert_array_equal(data.coords["x"], [0, 1, 2, 3])
+
+    def test_marks_and_drift_stay_behind(self) -> None:
+        text = {"kind": "text", "text": "Fe", "x": 1.0, "y": 11.0}
+        self.image("im", np.arange(9.0).reshape(1, 3, 3), pyathina_drawing=[text], alignment_shifts=[[0.0, 1.0]])
+        self.run_lines("im = im[0].T")
+        self.assertFalse({"pyathina_drawing", "alignment_shifts"} & set(self.data("im").attrs))
+
+    def test_the_files_hold_it(self) -> None:
+        import tifffile
+        from PIL import Image
+
+        from pyathina.image_frame import image_frame
+        from pyathina.io import load_stack_from_tiff
+
+        self.image("im", self.ROWS, user_metadata={"FoVRot": {"value": 30.0, "units": "deg"}})
+        with tempfile.TemporaryDirectory() as folder:
+            tif, png, as_it_is = (Path(folder) / name for name in ("a.tif", "a.png", "b.tif"))
+            self.run_lines(f"Export(im[0].T, {str(tif)!r})", f"Export(im[0].T, {str(png)!r})", f"Export(im, {str(as_it_is)!r})")
+            np.testing.assert_array_equal(np.squeeze(tifffile.imread(tif)), self.ROWS[0].T)
+            with Image.open(png) as picture:
+                self.assertEqual(picture.size, (2, 3))
+            back, same = load_stack_from_tiff(tif), load_stack_from_tiff(as_it_is)
+        np.testing.assert_array_equal(back.x_coords, [10.0, 11.0])
+        # Rotate by FoVRot must not take it for an image as the camera took it.
+        self.assertTrue(image_frame(same).untouched)
+        self.assertFalse(image_frame(back).untouched)
+        self.assertNotEqual(image_frame(same).mirrored, image_frame(back).mirrored)
+
+    def test_a_command_on_it_exported_at_once_says_how_the_images_lie(self) -> None:
+        from pyathina.image_frame import image_frame
+        from pyathina.io import load_stack_from_tiff
+
+        self.image("im", self.ROWS, user_metadata={"FoVRot": {"value": 30.0, "units": "deg"}})
+        with tempfile.TemporaryDirectory() as folder:
+            tif = Path(folder) / "a.tif"
+            self.run_lines(f"Export(Shift(im[0].T, 0, 0), {str(tif)!r})")
+            back = load_stack_from_tiff(tif)
+        np.testing.assert_array_equal(back.data, self.ROWS[0].T[None])
+        self.assertFalse(image_frame(back).untouched)
+        self.assertTrue(image_frame(back).flipped)
 
 
 if __name__ == "__main__":

@@ -226,6 +226,8 @@ class ScalingTests(ImageWindowCase):
             def exec(self):
                 return QDialog.DialogCode.Accepted
 
+            def deleteLater(self) -> None: ...  # noqa: N802 (Qt API)
+
             def scaling(self):
                 names = {axis: axis for axis in "xyz"}
                 return {"x": x_range, "y": y_range, "z": None}, names, {"x": unit, "y": unit, "z": ""}

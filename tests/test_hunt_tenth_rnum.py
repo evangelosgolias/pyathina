@@ -370,7 +370,7 @@ class RecordedXPSNumbersTests(ProfileWindowCase):
         self.assertEqual(self._numbers(window), (DEFAULT_XPS_ENERGY_PER_PIXEL, DEFAULT_XPS_WORK_FUNCTION))
         # athina 1.50 showed them on every image: in its presets nobody did.
         saved = self.window.experiment.metadata[SAVED_XPS_PROFILE_METADATA_KEY]
-        del saved["strip_sides"], saved["scale"]["marker_distance_px"]
+        del saved["strip_sides"], saved["scale"]["marker_distance_px"], saved["typed"]
         self.window.restore_xps_profile_parameters()
         self.assertEqual(self._numbers(window), (0.01, 4.8))
         saved["settings"]["work_function"] = 4.5  # but this was typed

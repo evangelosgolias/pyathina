@@ -358,7 +358,7 @@ class RunTests(MacroCase):
         self.dialog_of("pick", lambda dialog: (dialog.fields["numbers"].box.setEditText("[1, 2, 3]"), calls.append(dialog.runs()), calls.append(dialog.call())))
         self.assertEqual((len(calls[1]), calls[1][0][1]["numbers"], calls[2]), (1, [1, 2, 3], "Run('pick', [1, 2, 3])"))
         self.line(calls[2])
-        self.assertEqual(self.state()["pick"], 3.0)
+        self.assertEqual(self.state()["pick_result"], 3.0)
 
     def test_the_commands_are_athinas_whatever_the_console_calls_so(self) -> None:
         self.filled(a=1)

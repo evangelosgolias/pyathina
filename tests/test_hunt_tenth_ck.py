@@ -996,6 +996,9 @@ class _Cancelled:
     def exec(self) -> int:
         return 0
 
+    def deleteLater(self) -> None:  # noqa: N802 (Qt API)
+        pass
+
 
 class FileChecks(unittest.TestCase):
     def test_a_whole_path(self) -> None:

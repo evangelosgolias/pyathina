@@ -295,6 +295,13 @@ class OtherStepsTests(_Console, unittest.TestCase):
         self.line("n = Normalise(w, i0)")
         means = 2 * self.values[:, 6:14, 5:15].mean(axis=(1, 2))
         np.testing.assert_allclose(self.data("n"), self.values / means[:, None, None], rtol=1e-12)
+        # So is a spectrum over a field, also when one field was measured twice.
+        fields = np.array([-1.0, 0.0, 0.0, 2.0])
+        for name, values, axis in (("up", self.values, fields), ("down", self.values[::-1].copy(), fields[::-1])):
+            self.experiment.add_stack(stack_of(values, name, axis, "T"))
+        self.line("i1 = Spectrum(down, 5, 6, 10, 8)")
+        self.line("n = Normalise(up, i1)")
+        np.testing.assert_allclose(self.data("n"), 2 * self.values / means[[0, 2, 1, 3], None, None], rtol=1e-12)
         self.line("n = Normalise(w, [1, 2, 4, 8])")
         np.testing.assert_array_equal(self.data("n")[3], self.values[3] / 8)
         self.assertIn("one value per stack layer", self.line("Normalise(w, [1, 2])"))
@@ -628,6 +635,37 @@ class CorrectedTests(unittest.TestCase):
         self.assertGreaterEqual(available_worker_count(), 1)
         np.testing.assert_array_equal(many.stack.data, one.stack.data)
         np.testing.assert_array_equal(average_stack(many.stack).data, average_stack(one.stack).data)
+
+
+class DriftOfAnotherTests(_Console, unittest.TestCase):
+    def test_applydrift_after_applydrift_moves_by_all(self) -> None:
+        # The second one moved by what came after the first alone.
+        values = frames(size=64)
+        for name in ("a", "b"):
+            self.experiment.add_stack(stack_of(values, name))
+        layers = len(values)
+        self.line(f"ac = Shift(a, {{1: (-2, 1), {layers - 1}: (-4, 0)}})")
+        self.line(f"b1 = ApplyDrift(b, ac); b2 = Shift(b1, {{{layers - 1}: (0, -3)}})")
+        self.assertEqual(self.line("c = ApplyDrift(b, b2)"), "")
+        self.assertFalse(np.array_equal(self.data("b2")[1], values[1]))
+        np.testing.assert_array_equal(self.data("c")[:, 8:-8, 8:-8], self.data("b2")[:, 8:-8, 8:-8])
+
+    def test_corrections_saved_without_the_names_of_their_models(self) -> None:
+        # Saved corrections can be read without them; kept with those that the
+        # other stack had, they ended in an error of the program.
+        values = frames(size=64)
+        for name in ("a", "b"):
+            self.experiment.add_stack(stack_of(values, name))
+        self.line("ac = Shift(a, {1: (-2, 1)}); b0 = Shift(b, {1: (3, -1), 2: (0, 2)})")
+        attrs = self.console.find_wave("ac").full_stack.data_array.attrs
+        del attrs["alignment_models"], attrs[drift.SAVED_DRIFT_CORRECTIONS_METADATA_KEY]["models"]
+        self.assertEqual(self.line("b1 = ApplyDrift(b0, ac)"), "")
+        moved_stack = self.console.find_wave("b1").full_stack
+        saved = drift.saved_drift_in(moved_stack.data_array.attrs, moved_stack.data.shape)
+        np.testing.assert_allclose(saved["shifts_yx"][1:3], [[1.0, 0.0], [0.0, 2.0]], atol=1e-12)
+        self.assertEqual(len(saved["models"]), len(values))
+        self.assertEqual(self.line("c = ApplyDrift(b, b1)"), "")
+        np.testing.assert_array_equal(self.data("c")[:, 8:-8, 8:-8], self.data("b1")[:, 8:-8, 8:-8])
 
 
 class MapsOfNumbersMovedTests(_Console, unittest.TestCase):

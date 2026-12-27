@@ -82,7 +82,7 @@ from pyathina.macros import (
 )
 from pyathina.plain_text import plain_label
 from pyathina.theme import is_dark, set_label_role, tokens
-from pyathina.ui_features import ElidedLabel, ExactDoubleSpinBox, wrap_without_widening
+from pyathina.ui_features import ElidedLabel, ExactDoubleSpinBox, run_dialog, wrap_without_widening
 
 ROWS_IN_SIGHT = 12  # of arguments; more scroll
 LINES_TOLD = 4  # of what a run printed, in the list; all of it in its tooltip
@@ -990,7 +990,7 @@ class HistoryDialog(QDialog):
                 anyway = box.addButton("Add Anyway", QMessageBox.ButtonRole.AcceptRole)
                 cancel = box.addButton(QMessageBox.StandardButton.Cancel)
                 box.setDefaultButton(cancel)
-                box.exec()
+                run_dialog(box)
                 if box.clickedButton() is not anyway:
                     return
         self.accept()
@@ -1386,7 +1386,7 @@ class MacrosWindow(QMainWindow):
         theirs = box.addButton("Load the File", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(mine)
         box.setEscapeButton(mine)
-        box.exec()
+        run_dialog(box)
         return box.clickedButton() is not theirs
 
     # ............................................................ its macros
@@ -1511,7 +1511,7 @@ class MacrosWindow(QMainWindow):
         stay = box.addButton("Keep Open", QMessageBox.ButtonRole.RejectRole)
         away = box.addButton("Close Without Saving", QMessageBox.ButtonRole.DestructiveRole)
         box.setDefaultButton(stay)
-        box.exec()
+        run_dialog(box)
         return box.clickedButton() is away
 
 

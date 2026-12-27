@@ -146,6 +146,7 @@ class MacrosMixin:
         show = box.addButton(f"Show Line {line}", QMessageBox.ButtonRole.ActionRole) if line else None
         box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Ok))
         box.exec()
+        box.deleteLater()  # once this has returned
         if show is not None and box.clickedButton() is show:
             self.show_macros_window(line)
 

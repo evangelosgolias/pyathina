@@ -29,7 +29,7 @@ from pyathina.experiment import USER_NOTE_METADATA_KEY
 from pyathina.export_dialogs import EXPORT_FOLDER_KEY, export_folder, file_name, in_folder, may_export_to
 from pyathina.file_checks import name_of, whole_path
 from pyathina.io import import_remarks, load_stack_auto, load_stacks_from_files, reading_error
-from pyathina.macros import file_arguments
+from pyathina.macros import Macro, beside_the_data, file_arguments
 from pyathina.models import ImageStack
 from pyathina.preferences import Preferences
 from pyathina.scan_export import pictures_of, summary_of, table_of
@@ -273,12 +273,12 @@ class ScansMixin:
         """The macros that take the files of ``count`` scans: (name, what it
         does)."""
         return [
-            (macro.name, macro.text) for macro in self.macro_file.macros() if _shared_out(file_arguments(macro), count)
+            (macro.name, macro.text) for macro in self.macro_file.macros() if _shared_out(macro, count)
         ]
 
     def _run_macro_for_scans(self, name: str, scans: list[Scan]) -> None:
         macro = next((one for one in self.macro_file.macros() if one.name == name), None)
-        arguments = _shared_out(file_arguments(macro), len(scans)) if macro is not None else []
+        arguments = _shared_out(macro, len(scans)) if macro is not None else []
         if not arguments:
             return  # the file has changed since the menu was made
         profile, paths = self._active_hdf5_import_profile(), []
@@ -476,11 +476,14 @@ def _stack_of(files: list[Path], name: str, profile, progress) -> tuple[ImageSta
     return stack, left_out
 
 
-def _shared_out(arguments: list[tuple[str, str]], count: int) -> list[str]:
+def _shared_out(macro: Macro, count: int) -> list[str]:
     """Which arguments of a macro get the files of ``count`` scans: as many lists
     of files as there are scans, one for each. A macro without any gets them in
     its first argument for one file, with a run for each. None where it cannot
-    take them."""
+    take them. The dark image and the flat field of a macro of From History are
+    left for the user: by their age the scans came into the wrong places."""
+    beside = beside_the_data(macro)
+    arguments = [one for one in file_arguments(macro) if one[0] not in beside]
     lists = [name for name, kind in arguments if kind == "files"]
     if lists:
         return lists[:count] if len(lists) >= count else []

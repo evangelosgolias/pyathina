@@ -67,6 +67,7 @@ from pyathina.qt_exit import delete_before_exit
 from pyathina.settings import SETTINGS_FILE_ENV
 from pyathina.tab_circle import SILENT_KEYS, TabCircle
 from pyathina.theme import is_dark, tokens
+from pyathina.ui_features import run_dialog
 
 # Results that Out keeps for good; of larger ones (a stack) only the last.
 KEPT_RESULT_BYTES = 32 * 1024**2
@@ -315,7 +316,7 @@ def ask_to_delete(found: disk_deletion.Deletion, parent, *, again: bool = False)
     delete = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
     box.setDefaultButton(cancel)
     box.setEscapeButton(cancel)
-    box.exec()
+    run_dialog(box)
     clicked = box.clickedButton()
     answer = "delete" if clicked is delete else "trash" if trash is not None and clicked is trash else ""
     return answer, bool(answer) and same is not None and same.isChecked()
@@ -342,7 +343,7 @@ def ask_to_run(lines: list[str], parent, *, again: bool = False) -> tuple[bool, 
     run = box.addButton("Run", QMessageBox.ButtonRole.DestructiveRole)
     box.setDefaultButton(cancel)
     box.setEscapeButton(cancel)
-    box.exec()
+    run_dialog(box)
     may = box.clickedButton() is run
     return may, may and same is not None and same.isChecked()
 

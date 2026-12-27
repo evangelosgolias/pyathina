@@ -168,6 +168,32 @@ class ArgumentTests(unittest.TestCase):
         [macro] = macros_in("def one(files=ALL): pass")  # what it is shows only when the file runs
         self.assertEqual(file_arguments(macro), [])
 
+    def test_what_is_beside_the_data_of_a_macro_from_history(self) -> None:
+        def beside(*lines: str, arguments="a_files, b_files") -> list[str]:
+            text = f"def m({arguments}):\n    'The steps of r, from its history.'\n" + "".join(f"    {line}\n" for line in lines)
+            return sorted(macros.beside_the_data(macros_in(text)[0]))
+
+        load = ("a = Load(a_files)", "b = Load(b_files)")
+        self.assertEqual(beside(*load, "return a - b"), ["b_files"])
+        self.assertEqual(beside(*load, "a -= b", "return a"), ["b_files"])
+        self.assertEqual(beside(*load, "a[0] -= b[0]", "return a"), ["b_files"])
+        self.assertEqual(beside(*load, "return (a - b) / (a + b)"), [])
+        # The same in the lines of a history: the asymmetry had one of its two
+        # scans, and with both selected the macro was not in the menu.
+        self.assertEqual(beside(*load, "d = a - b", "s = a + b", "return d / s"), [])
+        self.assertEqual(beside(*load, "d = a - b", "a += b", "d /= a", "return d"), [])
+        self.assertEqual(beside(*load, "a += b", "return a"), [])
+        # An image put into the stack left the stack itself free, and had its scan.
+        self.assertEqual(beside(*load, "a[0] = b[0]", "return a"), [])
+        # A dark image that is taken off the flat fields, too, is no data for their sum.
+        self.assertEqual(
+            beside(
+                "w = Load(w_files)", "dark = Average(Load(dark_files))", "flat = (Load(f1_files) + Load(f2_files)) / 2 - dark",
+                "return (w - dark) / flat", arguments="w_files, dark_files, f1_files, f2_files",
+            ),
+            ["dark_files", "f1_files", "f2_files"],
+        )
+
     def test_choices(self) -> None:
         found = self.kinds(
             "class Color(enum.Enum):\n    red = 1\n    blue = 2\n"
@@ -315,7 +341,20 @@ class RunTests(unittest.TestCase):
         self.run_it(text, "f", Dataset("9", "W('root:raw:im.7')", "root:raw:im.7", "im.7"), x=1)
         self.run_it(text, "f", Dataset("9", "W('b.tif')", "b.tif"), x=1)
         self.run_it(text, "f", None, x=1)
-        self.assertEqual(self.names(), ["w", "w034_CR_f", "im.7_f", "b_f", "f"])
+        self.assertEqual(self.names(), ["w", "w034_CR_f", "im.7_f", "b_f", "f_result"])
+
+    def test_a_result_does_not_hide_its_macro(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+
+        # Of a macro for a whole scan the dataset was called as the macro, which
+        # could not be called in the console any more: 'Wave' is not callable.
+        self.run_it("def summed(files):\n    return np.ones((3, 4))\n", "summed", None, files=[])
+        with redirect_stdout(StringIO()) as out, redirect_stderr(out):
+            self.console.push("again = summed([])")
+        self.assertEqual(out.getvalue(), "")
+        self.run_it("def parts(files):\n    return {'parts': np.ones((3, 4)), 'rest': np.ones((3, 4))}\n", "parts", None, files=[])
+        self.assertEqual(self.names(), ["w", "summed_result", "again", "parts_result", "rest"])
 
     def test_the_console_knows_them_by_name(self) -> None:
         from contextlib import redirect_stderr, redirect_stdout
@@ -506,7 +545,7 @@ class ManualTests(unittest.TestCase):
         for path, layer in zip(paths, values):
             np.save(path, layer)
         done = run(self.console, self.file, macro.name, {"files": paths, "method": "Phase"})
-        self.assertEqual((done.error, done.names), ("", ["averaged_scan"]))
+        self.assertEqual((done.error, done.names), ("", ["averaged_scan_result"]))
         found = self.experiment.items()[-1].stack.data
         self.assertEqual(found.shape, (1, 128, 128))
         self.assertLess(float(np.std((found[0] - values[0])[12:-12, 12:-12])), 6.0)  # its drift is corrected

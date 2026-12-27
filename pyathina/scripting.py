@@ -14,7 +14,7 @@ import numpy as np
 import xarray as xr
 
 from pyathina import __version__
-from pyathina.analysis import hide_copied_mark, moves_undone, pixels_moved, stored_analysis_metadata
+from pyathina.analysis import hide_copied_mark, history_in, moves_undone, pixels_moved, stored_analysis_metadata
 from pyathina.console_lines import AFTER_COMMAND
 from pyathina.experiment import (
     BACKUP_SUFFIX,
@@ -306,6 +306,22 @@ def image_axes_change(before: ImageStack | None, after: ImageStack | None):
     return old, new
 
 
+def _turned_since(before: ImageStack, after: ImageStack) -> bool:
+    """Whether ``after`` is ``before`` turned or mirrored (RotateImage of the
+    console, among other steps of a line), by its history."""
+    own, history = (history_in(stack.data_array.attrs) for stack in (before, after))
+    names = [[str(record.get("operation", "")) for record in records] for records in (own, history)]
+    return names[1][: len(own)] == names[0] and any(
+        name == "rotate_image_from_metadata"
+        or name == "rotate_image"
+        and (
+            float(record.get("angle_degrees_counterclockwise", 0.0)) % 360.0 != 0.0
+            or bool(record.get("vertical_flip")) or bool(record.get("horizontal_flip"))
+        )
+        for name, record in zip(names[1][len(own) :], history[len(own) :])
+    )
+
+
 def _coordinates_hold(before: ImageStack, after: ImageStack) -> bool:
     """Whether what lies at an x and y of ``before`` lies there in ``after``
     too, which has other rows or columns: cut out with its coordinates
@@ -370,6 +386,9 @@ class PyAthinaSession:
         # For the GUI: the x and y values an image had before replace() gave
         # it others (what its windows hold must move with the pixels).
         self.axes_before: dict[str, tuple] = {}  # see image_axes_change
+        # Images that Undo put back: how many of Experiment.scales_followed
+        # they had before the line; the later ones are to be taken back.
+        self.scales_before: dict[str, int] = {}
         # For the GUI too: datasets (their ids) with a name it does not show yet.
         self.renamed: set[str] = set()
         # Images whose next replace() moves the pixels under the same axes
@@ -697,6 +716,10 @@ class PyAthinaSession:
         moved_by_command = item.item_id in self.pixels_moved
         if moved_by_command and item.full_stack is not None:
             self.pixels_moved.discard(item.item_id)
+        elif change is None and item.full_stack is not None:
+            # a = RotateImage(a, 90) of a square image: the axes do not tell.
+            moved_by_command = _turned_since(item.full_stack, stack)
+        if moved_by_command and item.full_stack is not None:
             before = item.full_stack.data_array.coords
             change = (tuple(np.asarray(before[axis].values) for axis in ("x", "y")), None)
         if change is None:

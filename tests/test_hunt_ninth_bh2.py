@@ -169,6 +169,7 @@ class DroppedCurveTests(OtherUnitsCase):
         def set_unit(unit):
             dialog = SimpleNamespace(
                 exec=lambda: QDialog.DialogCode.Accepted,
+                deleteLater=lambda: None,
                 scaling=lambda: ({"distance": None}, {"distance": "distance"}, {"distance": unit}),
             )
             with patch("pyathina.app_scaling.DatasetScalingDialog", return_value=dialog):

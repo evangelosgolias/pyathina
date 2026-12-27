@@ -2390,6 +2390,25 @@ class IgorEmulationTests(_ConsoleCase):
         self.assertEqual(self.run_lines("Make/N=(4,3) none = NaN; MatrixFilter/N=3 NaNZapMedian none"), "")
         self.assertTrue(np.isnan(self.igor("none")).all())
 
+    def test_matrixfilter_min_and_max_leave_nans_out(self) -> None:
+        # Whether a NaN beside a pixel counted depended on the side it was on.
+        rng = np.random.default_rng(6)
+        image = rng.integers(10, 99, size=(7, 9)).astype(float)
+        image[rng.integers(0, 7, 5), rng.integers(0, 9, 5)] = np.nan
+        image[4:, 6:] = np.nan  # the last pixel has no number around it
+        for size in (3, 4):
+            before = size // 2
+            windows = np.lib.stride_tricks.sliding_window_view(np.pad(image, (before, size - 1 - before), mode="edge"), (size, size))
+            for kind, function in (("min", np.nanmin), ("max", np.nanmax)):
+                right = np.full(image.shape, np.nan)
+                for place in zip(*np.nonzero(np.isfinite(windows).any(axis=(2, 3)))):
+                    right[place] = function(windows[place])
+                self.assertTrue(np.isnan(right).any())
+                with self.subTest(kind, size=size):
+                    self.experiment.add_stack(ImageStack(image[np.newaxis].copy(), name=f"{kind}{size}"))
+                    self.assertEqual(self.run_lines(f"MatrixFilter/N={size} {kind} {kind}{size}"), "")
+                    np.testing.assert_array_equal(self.item(f"{kind}{size}").full_stack.data[0], right)
+
     def test_matrixfilter_median_refuses_a_size_that_does_not_fit(self) -> None:
         self.run_lines("Make/O/N=(40,30) spots = p*q")
         with mock.patch("pyathina.image_operations.physical_memory", return_value=2**30):

@@ -46,6 +46,7 @@ from pyathina.igor_runtime import (
     round_away,
 )
 from pyathina.igor_syntax import STAR, Dollar, Str, parse_statement
+from pyathina.models import is_uneven
 
 OPERATIONS: dict = {}
 SUMMARIES: dict[str, str] = {}
@@ -2062,10 +2063,16 @@ def op_matrixfilter(runtime, cursor, name) -> None:
                 return median_filter(image, size)
             except ValueError as error:  # its table would not fit in memory
                 raise IgorError(f"{name}: {error}") from None
-        if method == "min":
-            return ndimage.minimum_filter(image, size, mode="nearest")
-        if method == "max":
-            return ndimage.maximum_filter(image, size, mode="nearest")
+        if method in ("min", "max"):
+            # NaN counts for nothing, as in max(): SciPy compares with it, and
+            # what came out depended on the side it lay on.
+            missing = np.isnan(image)
+            if method == "min":
+                found = ndimage.minimum_filter(np.where(missing, np.inf, image), size, mode="nearest")
+            else:
+                found = ndimage.maximum_filter(np.where(missing, -np.inf, image), size, mode="nearest")
+            found[ndimage.minimum_filter(missing, size, mode="nearest")] = np.nan  # nothing but NaN
+            return found
         if method in ("sharpen", "sharpenmore", "point"):
             centre = {"sharpen": 12.0, "sharpenmore": 9.0, "point": 8.0}[method]
             kernel = -np.ones((3, 3))
@@ -2189,24 +2196,31 @@ def _second_derivative_zero(s2: np.ndarray, centre: float, direction: int) -> fl
     return math.nan
 
 
-def _find_peak(s: np.ndarray, start: int, stop: int, level, single: bool):
+def _find_peak(s: np.ndarray, start: int, stop: int, level, single: bool, x: np.ndarray):
     """FindPeak's search from point start to point stop (either way round)
     for the first maximum of s: (centre, leading edge, trailing edge) in
     points, an edge NaN when it isn't found, or None. The centre is where
     the derivative crosses zero, the edges where the second derivative
     does, both linearly interpolated; the leading edge is the one nearer
     start. With a level the peak needs two successive values above it (one
-    when single). NaN and INF values are skipped."""
+    when single). NaN and INF values are skipped. On an ``x`` with uneven
+    steps (Igor's waves have none) the derivatives are taken over x: from
+    point to point a change of the step looked like one of the slope."""
     order = _search_points(s, start, stop)
     if order.size < 3:
         return None
     v = s[order]
-    d = np.diff(v)
+    steps = np.arange(order.size, dtype=np.float64)
+    at = np.abs(x[order] - x[order[0]]) if is_uneven(x) else steps
+    if not np.all(np.diff(at) > 0):  # one x twice: no slope between them
+        at = steps
+    middle = 0.5 * (at[:-1] + at[1:])
+    d = np.diff(v) / np.diff(at)
     moving = np.flatnonzero(d)
     turns = (d[moving[:-1]] > 0) & (d[moving[1:]] < 0)
     s2 = np.full(v.size, np.nan)
-    s2[1:-1] = v[:-2] - 2 * v[1:-1] + v[2:]
-    steps = np.arange(order.size, dtype=np.float64)
+    # (By points as it was: the two ways round a straight slope differently.)
+    s2[1:-1] = v[:-2] - 2 * v[1:-1] + v[2:] if at is steps else np.diff(d) / np.diff(middle)
 
     def to_point(u: float) -> float:
         return float(np.interp(u, steps, order)) if math.isfinite(u) else math.nan
@@ -2218,7 +2232,9 @@ def _find_peak(s: np.ndarray, start: int, stop: int, level, single: bool):
                 continue
             if not single and not (v[rise] > level or (top + 1 < v.size and v[top + 1] > level)):
                 continue
-        centre = (rise + 0.5) + (fall - rise) * d[rise] / (d[rise] - d[fall])
+        centre = middle[rise] + (middle[fall] - middle[rise]) * d[rise] / (d[rise] - d[fall])
+        if at is not steps:
+            centre = float(np.interp(centre, at, steps))
         leading = _second_derivative_zero(s2, centre, -1)
         trailing = _second_derivative_zero(s2, centre, 1)
         return to_point(centre), to_point(leading), to_point(trailing)
@@ -2242,7 +2258,7 @@ def op_findpeak(runtime, cursor, name) -> None:
     smooth = _boxcar(y, box, 1, "edge") if box > 1 else y
     sign = -1.0 if "N" in flags else 1.0
     minimum = flags.number("M", None)
-    peak = _find_peak(sign * smooth, start, stop, None if minimum is None else sign * minimum, "I" in flags)
+    peak = _find_peak(sign * smooth, start, stop, None if minimum is None else sign * minimum, "I" in flags, xs)
     names = ("V_PeakLoc", "V_PeakVal", "V_PeakWidth", "V_LeadingEdgeLoc", "V_TrailingEdgeLoc")
     if peak is None:
         for key in names:

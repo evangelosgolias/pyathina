@@ -11,7 +11,7 @@ import logging
 from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from pyathina.analysis import get_analysis_metadata, moves_undone
+from pyathina.analysis import get_analysis_metadata, history_in, moves_undone
 from pyathina.background_run import WorkProgressDialog, run_with_progress
 from pyathina.cloud_files import online_only_files
 from pyathina.console_steps import Stopped
@@ -33,6 +33,8 @@ class ConsolesMixin:
         self.script_session.experiment = self.experiment
         # Backups kept for an Undo of the experiment before (no longer possible).
         self.script_session._removed_backups.clear()
+        self._take_backup_state()
+        self._own_drawings_before.clear()
         self.script_session.project_path = self.project_path
         if self.python_console_window is not None:
             # Undo there would bring waves of the experiment before into this one.
@@ -47,6 +49,7 @@ class ConsolesMixin:
         # Taken first: a notebook, on its own thread, may change the axes
         # again while the windows follow this change.
         change = self.script_session.axes_before.pop(item.item_id, None) if item is not None else None
+        scales = self.script_session.scales_before.pop(item.item_id, None) if item is not None else None
         if removed:
             # Killed from the console: close its windows.
             for window in self._stack_displays_for_item(item.item_id):
@@ -62,7 +65,7 @@ class ConsolesMixin:
             if item.item_id in self.script_session.renamed:
                 self.script_session.renamed.discard(item.item_id)
                 self._show_new_name(item)
-            self._script_image_to_new_axes(item, change)
+            self._script_image_to_new_axes(item, change, scales)
         self._refresh_browser(
             select_id=item.item_id if item is not None and not removed else None
         )
@@ -72,15 +75,18 @@ class ConsolesMixin:
                 else f"Console updated {item.name}{self._marks_off_note(item.item_id)}"
             )
 
-    def _script_image_to_new_axes(self, item: ExperimentItem, change: tuple | None) -> None:
+    def _script_image_to_new_axes(self, item: ExperimentItem, change: tuple | None, scales: int | None = None) -> None:
         """The console or a script changed ``item``: its windows show it.
         When its x and y values changed on the same pixels (``change``, as
         the session recorded it; SetScale; the
         session moved the image's own drawing), what the windows hold and
         its saved profiles' geometry move too, as after Data > Set scaling;
         with other rows or columns a window's own text, shapes and marks
-        have no place any more."""
+        have no place any more. After Undo the profiles' geometry goes back
+        through all since ``scales`` (the session's scales_before) instead."""
         stack = item.full_stack
+        if scales is not None and stack is not None:
+            self._saved_geometry_back(item, self.experiment.scales_followed.get(item.item_id, [])[scales:])
         windows = self._stack_displays_for_item(item.item_id)
         if windows and stack is not None:
             moves_undone(
@@ -92,19 +98,61 @@ class ConsolesMixin:
             change = image_axes_change(windows[0].stack, item.stack)
         if change is None:
             self._refresh_views_of_item(item)
+            if scales is not None:
+                self._own_drawings_back(item)
             return
         old_xy, new_xy = change
         if new_xy is None:
+            if scales is None:
+                self._keep_own_drawings(item)
             self._drawing_lost_its_place(item.item_id, None)
             self._refresh_views_of_item(item)
         else:
-            self._rescale_saved_geometry(
-                item.item_id,
-                old_xy,
-                new_xy,
-                {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
-            )
+            if scales is None:
+                self._rescale_saved_geometry(
+                    item.item_id,
+                    old_xy,
+                    new_xy,
+                    {"x": stack.axis_units("x"), "y": stack.axis_units("y")},
+                )
             self._windows_to_new_axes(item, old_xy, new_xy)
+        if scales is not None:
+            self._own_drawings_back(item)
+
+    def _keep_own_drawings(self, item: ExperimentItem) -> None:
+        """A console step takes what is drawn off the windows of an image that
+        draw apart: kept for Undo, with the history and the axes of the image
+        as they still show it."""
+        windows = self._stack_displays_for_item(item.item_id)
+        if windows:
+            before = windows[0].stack
+            history = history_in(before.data_array.attrs)
+            self._own_drawings_before[item.item_id] = [
+                # (Not those of steps undone, or restored, since.)
+                *(kept for kept in self._own_drawings_before.get(item.item_id, []) if kept[0][: len(history)] != history),
+                (
+                    history,
+                    self._stack_xy_values(before),
+                    {
+                        self._display_key_for_window(window): window.drawing_records()
+                        for window in windows if window.own_drawing
+                    },
+                ),
+            ]
+
+    def _own_drawings_back(self, item: ExperimentItem) -> None:
+        """Undo in the console: the image is as before its last line, and a
+        window that draws apart has what the line took off it again."""
+        history = history_in(item.full_stack.data_array.attrs) if item.full_stack is not None else []
+        kept = self._own_drawings_before.pop(item.item_id, [])
+        undone = [one for one in kept if one[0][: len(history)] == history]
+        self._own_drawings_before[item.item_id] = kept[: len(kept) - len(undone)]
+        for _history, axes, drawings in undone[:1]:
+            for window in self._stack_displays_for_item(item.item_id):
+                records = drawings.get(self._display_key_for_window(window))
+                if records and window.own_drawing is not None:
+                    window.use_own_drawing(records)
+                    window.rescale_own_drawing(axes, self._stack_xy_values(item.full_stack))
 
     def toggle_python_console(self) -> None:
         """Show the Python console, or close it when it is already open."""

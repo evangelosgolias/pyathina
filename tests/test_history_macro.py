@@ -21,7 +21,7 @@ from pyathina.drift import METHODS
 from pyathina.experiment import Experiment
 from pyathina.history_macro import NothingToWrite, Words, tried, written
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
-from pyathina.io import load_stack_auto
+from pyathina.io import load_stack_auto, load_stacks_from_files
 from pyathina.macros import MacroFile, names_for, run
 from pyathina.scripting import PyAthinaSession
 from pyathina.wave_console import WaveConsole
@@ -571,6 +571,24 @@ class ButtonTests(_Buttons):
         made = self.assert_does_the_same(other, "other = Drift(other)", "stack = ApplyDrift(stack, other)")
         self.assertEqual([one.name for one in made.given], ["file", "other_file"])
 
+    def test_images_taken_out_of_a_stack_of_several_files(self) -> None:
+        # Check did not run: "it is not known which files w0401 was loaded from".
+        paths = []
+        for number, layer in enumerate(frames()):
+            paths.append(self.folder / f"w0401_{number}.tif")
+            tifffile.imwrite(paths[-1], layer.astype(np.float32))
+        item = self.show(self.experiment.get(self.window.add_stack_to_experiment(load_stacks_from_files(paths, name="w0401"))))
+        for lines in (("stack = Load(files)",), ("stack = Load(files)", "stack = Drift(stack, region='all')")):
+            with self.subTest(lines):
+                self.show(item)
+                with patch("PyQt6.QtWidgets.QInputDialog.getText", return_value=("0-1", True)):
+                    part = self.made_by(self.window.extract_active_images)
+                self.show(part)
+                average = self.made_by(self.window.average_active_stack)
+                made = self.assert_does_the_same(average, *lines, "stack = SelectLayers(stack, 0, 1)", "stack = Average(stack)")
+                self.assertEqual([list(one.files) for one in made.given], [[str(path) for path in paths]])
+            self.align(item)
+
     def test_a_z_profile_and_a_stack_divided_by_it(self) -> None:
         item = self.load("w", frames())
         self.align(item, auto_roi=True)
@@ -588,6 +606,16 @@ class ButtonTests(_Buttons):
         other = self.load("other", frames(seed=4))
         divided = self.made_by(self.window.normalize_active_stack_by_line, profile)
         self.assert_does_the_same(divided, "stack = Normalise(stack, spectrum)")
+
+    def test_a_stack_divided_by_an_image_of_one_row(self) -> None:
+        # Normalise by line takes it as a line; the macro divided stack by
+        # stack, and stopped.
+        layers = len(frames())
+        line = self.load("i0", np.linspace(2.0, 3.0, layers, dtype=np.float32).reshape(1, 1, layers))
+        other = self.load("w", frames())
+        divided = self.made_by(self.window.normalize_active_stack_by_line, line)
+        self.assertIsNot(divided, other)
+        self.assert_does_the_same(divided, "stack = Normalise(stack, reference[0, 0, :])")
 
     def test_4d_data(self) -> None:
         item = self.load("ts", np.stack([frames(), frames(SHIFTS * 0.5, seed=9)]))

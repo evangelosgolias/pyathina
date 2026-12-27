@@ -25,7 +25,7 @@ from pyathina.analysis import area_statistic, path_note, source_metadata, z_prof
 from pyathina.console_lines import BY_COMMAND
 from pyathina.experiment import Experiment, ExperimentItem, keep_drawing_keys
 from pyathina.file_checks import is_file, is_folder, is_there
-from pyathina.image_frame import image_frame_record, reversed_axes
+from pyathina.image_frame import frame_record, image_frame_record, reversed_axes
 from pyathina.image_operations import (
     IMAGE_OPERATIONS_METADATA_KEY,
     LeftOut,
@@ -59,7 +59,7 @@ from pyathina.io import (
     stack_name_from_pattern,
     with_files_read_along,
 )
-from pyathina.models import ImageStack, ev_in, scanned_oppositely
+from pyathina.models import ImageStack, ev_in, layers_turned_round, scanned_oppositely
 from pyathina.operands import kept_history, operand_metadata, sharing_steps
 from pyathina.processing import translation_transform_from_shift, whole_pixel_shifts_from_transforms
 from pyathina.project_io import is_experiment_file
@@ -289,7 +289,7 @@ def _chosen(things: list, names: list[str], part, path: Path, what: str):
 # ------------------------------------------------------------- the commands
 def commands(console) -> list[Callable]:
     """The commands of :mod:`pyathina.wave_console`'s ``console``."""
-    from pyathina.wave_console import Wave
+    from pyathina.wave_console import Wave, _exchange_recorded
 
     session = console.session
 
@@ -323,7 +323,12 @@ def commands(console) -> list[Callable]:
     def source_of(wave) -> dict:
         """What the history says of a wave that a step was made of: how its
         images lay, and which dataset it was, or which files it came from."""
-        frame = image_frame_record(PyAthinaSession._as_stack(wave._own(), name=wave.name or "wave")) if wave.ndim > 1 else {}
+        frame = {}
+        if wave.ndim > 1:
+            data = wave._own()
+            # (Rows and columns exchanged in the line, w.T: no history says so.)
+            own = wave._as_shown() is data
+            frame = image_frame_record(PyAthinaSession._as_stack(data, name=wave.name or "wave")) if own else frame_record(None)
         item = console.experiment.get(wave.item_id) if wave.item_id is not None else None
         if item is not None and item.stack is not None:
             return {**frame, **source_metadata(item, data_browser_path=console.experiment.item_path(item.item_id))}
@@ -493,20 +498,26 @@ def commands(console) -> list[Callable]:
             )
 
         result = worked_out(wave, "Drift correction", every_layer(moved))
-        if scanned_oppositely(measured_on.z_coords, measured_on.axis_units("z"), stack.z_coords, stack.axis_units("z")):
+        if measured_on.scanned_opposite_to(stack):
             print("Their z values run opposite ways: layers were paired by number.")
         if done is not None:
             print(f"Chunk {done} has these corrections already: the others were moved.")
         warped = max(ranks, default=0) == 2 and whole is None
+        applied = transforms if whole is None else np.stack([translation_transform_from_shift(shift) for shift in whole])
+        applied_models = models if whole is None else ["translation"] * len(whole)
+        if not result.is_4d:  # its own from now on, after those it had
+            attrs = dict(result.data_array.attrs)
+            drift.store_saved_drift(
+                attrs, result.data.shape, *drift.corrections_in_own_rows(result, measured_on, applied), applied_models,
+                {"method": str(saved.get("method", "")) if whole is None else "shift"},
+            )
+            result.data_array.attrs = attrs
         return with_step(
             result, wave, "apply_saved_drift_corrections", "apply_warp" if warped else "apply_shift", others=(corrected,),
             interpolation_order=0 if whole is not None or nearest else 1 if warped else spline,
             correction_source=operand(corrected), saved_method=str(saved.get("method", "")),
             shifts_yx=(shifts if whole is None else np.asarray(whole)).tolist(),
-            transforms=(
-                transforms if whole is None else np.stack([translation_transform_from_shift(shift) for shift in whole])
-            ).tolist(),
-            transform_models=models if whole is None else ["translation"] * len(whole), whole_pixels=whole is not None,
+            transforms=applied.tolist(), transform_models=applied_models, whole_pixels=whole is not None,
             **({} if done is None else {"chunk_left_as_it_was": done}),
         )
 
@@ -667,9 +678,9 @@ def commands(console) -> list[Callable]:
             return np.asarray(values, dtype=np.float64)
         units = str(axis.attrs.get("units", "")).strip()
         if ev_in(units):
-            return match_i0_spectrum(values, np.asarray(axis.values), units, stack, "reference")
+            return match_i0_spectrum(values, np.asarray(axis.values), units, stack, "reference", name=str(axis.attrs.get("long_name", "")))
         turned = scanned_oppositely(axis.values, units, stack.z_coords, stack.axis_units("z"))
-        return np.asarray(values[::-1] if turned else values, dtype=np.float64)
+        return np.asarray(values[layers_turned_round(axis.values, units)] if turned else values, dtype=np.float64)
 
     def Flatten(wave, size=15, passes=1, method="gaussian", divide=False):
         """Flatten(w, size=15, passes=1, method="gaussian"): each layer less itself smoothed, to take slow changes across the image away.
@@ -959,6 +970,7 @@ def commands(console) -> list[Callable]:
         for name, given in (("factors", factors), ("offsets", offsets)):
             if given is not None and np.shape(given)[-1:] != (len(found),):
                 raise ValueError(f"Stitch: {name} needs a number for each of the {len(found)} pieces.")
+        from pyathina.layer_places import layers_record
         from pyathina.stitching import map_of, record_of
 
         spline = _spline(order)
@@ -970,13 +982,14 @@ def commands(console) -> list[Callable]:
         wave = Wave(first._own(), name=f"{first.name or 'image'}_map", item_id=first.item_id)._made_of(*waves)
         return with_step(
             result, wave, "stitch_images", "Stitch", **record_of(places, layers, of_one_stack=one, **settings), sources=sources,
+            layers_then=[layers_record(stack, wave.name or "") for wave, stack in zip(waves, found)],
         )
 
     def MagnetizationMap(xmcd, directions=None, grazing=16, along=True, worst=20, leave_out=(), anyway=False):
         """MagnetizationMap(xmcd, [0, 72, 144, 216, 288]): the direction and size of the magnetization in every pixel, from a stack of XMCD images.
 
         xmcd: finished XMCD images that lie on each other, a layer for each direction of the light, three at least.
-        directions: where the light goes on each image in degrees, 0 to the right, 90 up; without them the z axis, when it is in degrees.
+        directions: where the light goes on each image in degrees, 0 to the right, 90 up; without them the z axis, when it is in degrees or radians.
         grazing: the angle between the light and the surface.
         along: True when the XMCD is positive where the magnetization points along the light.
         worst: directions known worse than so many degrees are left out.
@@ -1065,6 +1078,9 @@ def commands(console) -> list[Callable]:
         own = wave._files if isinstance(wave, Wave) else ()
         if is_source_file(path, {*session.raw_files(), *(Path(file) for file in own if file)}):
             raise ValueError(f"{path.name} holds data that were loaded from it: choose another name.")
+        if isinstance(wave, Wave) and isinstance(data, xr.DataArray):
+            # No line of the console says so in the file: how the images lie since.
+            data.attrs = _exchange_recorded(data.attrs, wave._da)
         name = getattr(wave, "name", "") or path.stem
         if isinstance(data, np.ndarray):
             data = xr.DataArray(data, dims=("index",)) if data.ndim == 1 else session._as_stack(data, name=name)

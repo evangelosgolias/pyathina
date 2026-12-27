@@ -120,7 +120,7 @@ from pyathina.scans import (
 )
 from pyathina.settings import app_settings
 from pyathina.theme import apply_plot_theme, set_button_role, set_label_role, tokens
-from pyathina.ui_features import ElidedLabel, add_menu_entry
+from pyathina.ui_features import ElidedLabel, add_menu_entry, run_dialog
 
 LOGGER = logging.getLogger(__name__)
 
@@ -2281,7 +2281,7 @@ class ScanWindow(QMainWindow):
         stay = box.addButton("Stay Here" if elsewhere else "Keep Open", QMessageBox.ButtonRole.RejectRole)
         away = box.addButton("Go On Without It" if elsewhere else "Close Without Saving", QMessageBox.ButtonRole.DestructiveRole)
         box.setDefaultButton(stay)
-        box.exec()
+        run_dialog(box)
         return box.clickedButton() is away
 
     # ..................................................... the line below
