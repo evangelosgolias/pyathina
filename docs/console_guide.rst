@@ -371,7 +371,7 @@ Flags follow the name: Make/O/N=(10,20). Expressions in flags need parentheses: 
    * - ``DeletePoints [/M=dim] start, count, wave, …``
      - delete rows (/M=1 columns, /M=2 layers, /M=3 chunks)
    * - ``Concatenate [/O /NP[=dim] /KILL] {w1, w2, …} or "w1;w2;", dest``
-     - join waves; waves of one size become a new dimension unless /NP (3D waves become the chunks of a 4D wave); images keep their z value (photon energy) as layers
+     - join waves; waves of one size become a new dimension unless /NP (3D waves become the chunks of a 4D wave); images and the layers of 3D waves keep their z values (photon energies) when all have the same unit; else z goes on with the step of the first wave
    * - ``SplitWave [/N=base or /NAME="a;b;" /SDIM=n /SCL=1 /DDF=folder /O /NOTE] wave``
      - new waves of the columns of a 2D wave, the layers of a 3D one or the chunks of a 4D one (/SDIM: their dimensions); /SCL=1 copies the scaling, and an image gets the z value of its layer; S\_waveNames lists them
    * - ``Note [/K /NOCR] wave [, "text"]``

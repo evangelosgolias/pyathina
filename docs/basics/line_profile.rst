@@ -80,6 +80,8 @@ Good to know
   every mark and spacing line and brings the cursors back into view.
   **Scale** and **Calibrate** set a distance scale. It stays while the line
   moves on its image; the profile of another image starts without it.
+  **Save** and the tools under **Process** and **Trace calcs** (Normalize,
+  Smoothing, Peak fitting, …) work on the distances shown.
   With **Power Spectrum (FFT)** or **dy/dx** on (right-click > **Plot Options
   > Transforms**) the axes count per that distance: 1/µm along x, or the signal
   per µm. **Calibrate** and the regions of **Trace calcs** and **Normalize**
@@ -91,7 +93,8 @@ Good to know
   of them, with x as the axis counts it.
 * **Average** (right-click > **Plot Options**) draws the mean of the curves
   shown, at the same x: between the points of a curve with other ones, and
-  only where every curve has a value.
+  only where every curve has a value. Of curves of angles it is the circular
+  mean: of 179° and −179° it is 180°.
 * **Compare** overlays the same line of another dataset, on the layer of the
   same number; of a stack scanned in the opposite direction, on the layer of
   the same energy, as **XMC(L)D** pairs two stacks. The legend names the layer

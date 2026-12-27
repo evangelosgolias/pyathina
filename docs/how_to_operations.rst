@@ -962,7 +962,9 @@ Magnetism and ferroelectric tools
 
 ``Split stack``
    Splits a stack into two sequential groups, averages each, and calculates
-   XMC(L)D.
+   XMC(L)D. With a layer that has no values the result has none either; the status
+   bar names the layer, here and for ``Random sample`` when a sample took it. Remove
+   it and calculate again.
 
 ``Random sample``
    Averages two random layer samples and calculates XMC(L)D while recording the
@@ -1124,7 +1126,7 @@ stays open.
    **Duplicate…**: a copy under a new name. **Concatenate…**: the waves
    chosen, in the list's order, joined into one (a new dimension when they
    have one size, unless **/NP**); images become layers at their own z value,
-   such as the photon energy. **Split…**: the columns of a 2D wave, the
+   such as the photon energy, and the layers of stacks keep theirs. **Split…**: the columns of a 2D wave, the
    layers of a 3D one or the chunks of a 4D one as waves of their own,
    ``<base>0``, ``<base>1``…, optionally with fewer dimensions, in another
    data folder, with the scaling copied and each layer at its own z value

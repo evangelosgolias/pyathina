@@ -49,13 +49,12 @@ repeated: crop it before you measure there.) Averages and sums treat a pixel
 without a value in one of two ways:
 
 * **No value where one is missing**: **Average stack**, **Binning**, **Split
-  stack** and **Random sample**, **Average** in the
-  :doc:`slice viewer <basics/slice_viewer>`, and **Sum chunks** (the sum of
-  fewer chunks would look like a smaller value).
+  stack** and **Random sample**, the layers on either side in an **Element
+  map**, **Average** in the :doc:`slice viewer <basics/slice_viewer>`, and
+  **Sum chunks** (the sum of fewer chunks would look like a smaller value).
 * **The mean of the values there are**: **Average chunks**, **Normalise by
-  stack** with a range of layers, the layers on either side in an **Element
-  map**, the binning of **Fit maps** and **Moment maps**, and the pixels of an
-  area or across a line wider than one pixel, as in Z, t and line profiles and
+  stack** with a range of layers, the binning of **Fit maps** and **Moment
+  maps**, and the pixels of an area or across a line wider than one pixel, as in Z, t and line profiles and
   ROI statistics. The sum over an area adds up the values there are, too:
   compare sums of areas without empty pixels.
 
