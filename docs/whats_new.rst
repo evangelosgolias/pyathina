@@ -7,6 +7,86 @@ What changed in each release, newest first. **Help > What's New in athina**
 opens this page. Every change is listed in the `history of the repository
 <https://github.com/evangelosgolias/pyathina/commits/main>`_.
 
+1.71.1 — 27 December 2026
+-------------------------
+
+Only corrections: no new tools, and nothing works differently than the manual says. They come from a long search with made-up
+measurements whose right answer is known.
+
+Check these results if you have used them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These could give a wrong number without a word:
+
+* **XMCD, Calculate and Normalise of two scans in opposite directions** (energies up, then down), when an energy was measured
+  more than once, or plus and minus at each energy: images of different energies or helicities could be put together. So could
+  plus and minus at one field, temperature or angle, by the last digit of the value read back.
+  Only two to four images over a very small range are still paired by number, since their values cannot be told from
+  such scatter: put them in one order yourself.
+* **XMCD sum rules and moment maps**, when an image was missing in one stack only: the gap gave a wrong orbital moment. Fitted
+  moment maps also showed a false one when w2 was measured at slightly other energies than w1.
+* **Calculate OD** and **Normalise by line** with an I₀ in other, uneven steps: its value was taken from another energy, and the
+  OD at the edge was too low. Such an I₀ is refused now.
+* **Element maps (STXM), stitched images, RGB composites, Overlay** and **Linear drift**, after layers were removed from their
+  stack or it was turned round: they went on with other layers than the ones you had picked.
+* **Binning** and **Set Equal Lateral Dimensions** with one dataset stored from high to low: the two lay beside each other
+  by a pixel or an energy afterwards.
+* **Calibrate energy** and the **Fermi edge** in spectra scanned up and down: the line was found about 55 meV too low, or not at all.
+* **Peak fitting with a Doniach–Šunjić line**: the ± of FWHM G could be many times too small. A fit no longer blocks the
+  program for half a minute.
+* **Background** on an axis with uneven steps left up to a sixth of a straight slope.
+* **Magnetization map** of very small signals (about 1e-8, as currents in A): the error of the direction was 0.
+* **Fit XMLD Map** with a formula of your own on very large values: some parameters stayed at 0.
+* **Maps of angles**: Smooth, Formula and wide profiles made false directions where the angle wraps. So did filters on complex
+  data that were made from a phase, and means of a phase that had gone through a TIFF file or a t–z map.
+* **Python console**: a transposed image (``w.T``, ``np.moveaxis``) was stored un-transposed, and a mirrored stack kept a drift
+  correction that no longer fitted.
+  A line such as ``r = np.moveaxis(w, 0, -1) * factors`` is now stored as it is shown; it used to be turned back.
+
+Datasets, import and export
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* An energy scan whose start voltage is read back a few millivolts different, or in mV, has its photon energies as z axis.
+* A TIFF file exported by athina comes back with all its digits. Pixels at +infinity are white in exported pictures.
+* A profile that is twice in a graph is twice there after the experiment is opened.
+* Saving, opening and processing are faster in experiments with hundreds of datasets or long histories.
+
+Going back
+~~~~~~~~~~
+
+* **Restore from backup** and **Undo** in the console put marks, drawings, typed titles and ranges back in their places, also
+  after a turn, a crop or a new scale, and after the image was replaced by one of another size.
+* **Apply Saved** keeps the drift corrections that a stack had before, so a third stack can be aligned from it.
+
+XPS and spectra
+~~~~~~~~~~~~~~~
+
+* **XPS profile**: saved parameters give each layer its own start voltage again, also after layers were turned or removed.
+* The Tougaard background is scaled to the end point for signals of any size.
+* **Stitch Spectra** and **Stitch Layers** keep what you left out, fixed or typed when others are removed or turned round.
+* **Peak fitting**: calibrating twice, Undo of a normalization, and digits of positions in keV are right.
+* **Reference fit** uses the first and last energy after a Shift, and its exported names are as typed.
+
+Images, maps and graphs
+~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Particle analysis** and **Overlay** are right on axes with uneven steps; Segment leaves out pixels without a value.
+* **Angle histogram** and **Domain polar plot** count the same for radians and degrees, take the right layer of **Only where**,
+  and say when one of two maps was turned.
+* **Element map** with Average ± layers leaves pixels empty where no light came through, and says how many.
+* **Moment maps** say more: dark level, a shift between w1 and w2, leftover drift, or a reference region that is too noisy.
+* **Fit XMLD Map** starts from the angles of the stack also in radians. **Combine into 4D** keeps very small steps.
+* A name typed in a legend stays with its dataset when the window shows another one. **Figures** and saved graphs do not put
+  old titles, ranges or labels on an image that was turned since, and say so.
+
+Consoles, macros and scan list
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **FindPeak** is right on uneven steps; **MatrixFilter** min and max leave pixels without a value out.
+* **Run Macro** with a macro from History fills in only the scans you measured and asks for the dark image and the flat field.
+* A macro that was run once can still be called in the console, and From History knows the files of a scan of which some
+  images were taken out.
+
 1.71.0 — 26 December 2026
 -------------------------
 
