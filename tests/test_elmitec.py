@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from math import gcd
 from pathlib import Path
 import struct
 import tempfile
@@ -58,6 +59,7 @@ def _file_header(
     images: int,
     version: int = 8,
     embedded_version6_recipe: bytes | None = None,
+    binning: tuple[int, int] | None = None,
 ) -> bytes:
     raw = bytearray(104)
     raw[:20] = b"UKSOFT2001".ljust(20, b"\x00")
@@ -66,8 +68,8 @@ def _file_header(
     struct.pack_into("<H", raw, 24, 16)
     struct.pack_into("<H", raw, 26, 14)
     struct.pack_into("<H", raw, 28, 1000)
-    raw[30] = 2
-    raw[31] = 2
+    # These small images cover a square of the camera, unless a test says not.
+    raw[30], raw[31] = binning or (height // gcd(width, height), width // gcd(width, height))
     struct.pack_into("<H", raw, 40, width)
     struct.pack_into("<H", raw, 42, height)
     struct.pack_into("<H", raw, 44, images)
@@ -485,6 +487,48 @@ class ElmitecReaderTests(unittest.TestCase):
                 header[end : end + len(field)] = field
             content += bytes(header) + np.arange(6, dtype="<u2").tobytes()
         path.write_bytes(content)
+
+    def test_images_that_are_not_square_have_no_scale(self) -> None:
+        # The field of view was that of x and of y: a round particle was
+        # higher than wide by width / height.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cropped.dat"
+            said = (
+                "; cropped.dat: images of 6 × 4 pixels, the file does not say along which "
+                "side its field of view (5 µm) is, x and y are in pixels"
+            )
+            for width, height, binning, square in (
+                (6, 4, (2, 2), False),
+                (6, 4, (0, 0), False),
+                (6, 4, (2, 3), True),  # 12 x 12 pixels of the camera
+                (16, 5, (1, 3), True),  # 16 x 16, of which the last row fills no pixel
+                (5, 5, (2, 2), True),
+            ):
+                pixels = np.zeros(width * height, dtype="<u2").tobytes()
+                header = _file_header(width=width, height=height, images=1, binning=binning)
+                path.write_bytes(header + _image_header(start_voltage=1.0) + pixels)
+                with self.subTest(width=width, height=height, binning=binning):
+                    stack = load_stack_auto(path)
+                    ends = (5.0, 5.0, "x (µm)", "y (µm)") if square else (5.0, 3.0, "x (px)", "y (px)")
+                    self.assertEqual(
+                        (stack.x_coords[-1], stack.y_coords[-1], stack.axis_label("x"), stack.axis_label("y")), ends
+                    )
+                    self.assertEqual(import_remarks([stack]), "" if square else said)
+                    self.assertEqual(stack.data_array.attrs["FOV"]["value"], 5.0)
+
+    def test_files_of_different_fields_of_view_are_not_joined(self) -> None:
+        # Their scales told them apart; images that are not square have none.
+        header = _file_header(width=6, height=4, images=1, binning=(2, 2))
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name, field in (("a", "5 um"), ("b", "10 um"), ("c", "5000 nm"), ("d", None)):
+                image = _image_header(start_voltage=1.0, fov_text=field) + bytes(48)
+                (folder / f"{name}.dat").write_bytes(header + image)
+            with self.assertRaisesRegex(ValueError, r"different fields of view: a \(5 µm\) and b \(10 µm\)"):
+                load_stacks_from_files([folder / "a.dat", folder / "b.dat"])
+            for other in "cd":  # the same one, and one that is not known
+                stack = load_stacks_from_files([folder / "a.dat", folder / f"{other}.dat"])
+                self.assertEqual((stack.data.shape, stack.axis_label("x")), ((2, 4, 6), "x (px)"))
 
     def test_images_of_different_fields_of_view_have_no_scale(self) -> None:
         # All had that of the first: a length on the second was half of it.

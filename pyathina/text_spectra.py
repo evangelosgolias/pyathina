@@ -281,6 +281,8 @@ def _number(text: str, decimal_comma: bool) -> float | None:
         text = text.replace(",", ".")
     if text == "":
         return float("nan")  # an empty cell
+    if "_" in text:
+        return None  # a label: float() reads 12_1 as 121, as Python code is written
     try:
         return float(text.replace("D", "E").replace("d", "e"))  # Fortran 1.0D+03
     except ValueError:

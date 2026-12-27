@@ -13,7 +13,7 @@ from hashlib import blake2b
 import numpy as np
 
 from pyathina.console_lines import command_of, points_stay
-from pyathina.image_operations import _default_layer_labels, layer_images, layers_known
+from pyathina.image_operations import CHUNKS_METADATA_KEY, _default_layer_labels, layer_images, layers_known
 from pyathina.models import ImageStack
 from pyathina.repeat_processing import history
 
@@ -53,6 +53,47 @@ def layers_record(stack: ImageStack, name: str) -> dict:
         **saved_numbering(stack, "z"),
         "names": [image for image, _path in layer_images(stack, source_name=name)],
     }
+
+
+def _chunk_steps(stack: ImageStack) -> list[dict]:
+    steps = stack.data_array.attrs.get(CHUNKS_METADATA_KEY)
+    return [step for step in (steps if isinstance(steps, list) else []) if isinstance(step, dict)]
+
+
+def swaps_of(stack: ImageStack) -> int:
+    """How often the layers and chunks of a dataset were exchanged."""
+    return sum(step.get("operation") == "swap_z_and_t" for step in _chunk_steps(stack))
+
+
+def swapped_since(layers, chunks, stack: ImageStack) -> bool:
+    """Whether the layers and chunks of a dataset (``stack``: it, or its
+    chunk shown) changed places since :func:`saved_numbering` kept both:
+    as the number of swaps says (fewer now: a swap was taken back by Restore
+    from backup), or else the units."""
+    if not isinstance(layers, dict) or not isinstance(chunks, dict):
+        return False
+    now = swaps_of(stack)
+    if isinstance(chunks.get("swaps"), int):
+        return (now - chunks["swaps"]) % 2 == 1
+    return bool(now) and layers.get("unit") != stack.axis_units("z") == chunks.get("unit")
+
+
+def chunk_taken_out(saved, stack: ImageStack, number: int) -> bool:
+    """Of 4D data with one chunk left, which are 3D now and have no t axis
+    any more: whether the chunk that was ``number`` is one of those removed."""
+    try:
+        then = axis_values(saved["axis"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not 0 <= number < then.size:
+        return False
+    slack = 1e-3 * float(np.abs(np.diff(then)).min()) if then.size > 1 else 0.0
+    for step in reversed(_chunk_steps(stack)):
+        if step.get("operation") == "swap_z_and_t":
+            break  # those removed before were what the layers are now
+        if any(abs(float(value) - then[number]) <= slack for value in step.get("removed_t_values") or ()):
+            return True
+    return False
 
 
 def layer_ids(stack: ImageStack) -> list[tuple]:

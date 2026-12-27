@@ -334,12 +334,46 @@ class RgbTiffTests(unittest.TestCase):
             np.testing.assert_array_equal(stack.data, [gray, gray + 1, gray + 2])
             self.assertNotIn("source_color_mode", stack.data_array.attrs)
             # A detector's samples, in each pixel or one image after another.
-            for count in (2, 5):
+            # Three or four were mixed into one image, as red, green and blue.
+            for count in (2, 3, 4, 5):
                 images = np.arange(count * 6 * 7, dtype=np.uint16).reshape(count, 6, 7)
                 for planar, data in (("contig", np.moveaxis(images, 0, -1)), ("separate", images)):
                     with self.subTest(count=count, planar=planar):
                         tifffile.imwrite(path, data, photometric="minisblack", planarconfig=planar)
-                        np.testing.assert_array_equal(load_stack_from_tiff(path).data, images)
+                        stack = load_stack_from_tiff(path)
+                        np.testing.assert_array_equal(stack.data, images)
+                        self.assertNotIn("source_color_mode", stack.data_array.attrs)
+
+    def test_cmyk_becomes_the_gray_of_its_colours(self) -> None:
+        # The inks were weighted as red, green and blue: bright came dark.
+        rng = np.random.default_rng(4)
+        picture = Image.fromarray(rng.integers(0, 256, (6, 7, 3), dtype=np.uint8)).convert("CMYK")
+        inks = rng.integers(0, 256, (6, 7, 4), dtype=np.uint8)
+        expected = np.asarray(picture.convert("RGB")) @ np.array([0.2126, 0.7152, 0.0722])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inks.tif"
+            for options in ({}, {"compression": "tiff_adobe_deflate"}):
+                with self.subTest(options=options):
+                    picture.save(path, **options)
+                    stack = load_stack_from_tiff(path)
+                    np.testing.assert_allclose(stack.data[0], expected, atol=0.6)
+                    self.assertEqual(stack.data_array.attrs["source_color_mode"], "CMYK")
+            # Black is ink too, at 16 bits as at 8, and in planes of their own.
+            light = np.prod(255.0 - inks[..., [[0, 3], [1, 3], [2, 3]]], axis=-1) / 255
+            expected = light @ np.array([0.2126, 0.7152, 0.0722])
+            for planar, data, scale in (
+                ("contig", inks, 1),
+                ("contig", inks * np.uint16(257), 257),
+                ("separate", np.moveaxis(inks, -1, 0), 1),
+            ):
+                with self.subTest(planar=planar, scale=scale):
+                    tifffile.imwrite(path, data, photometric="separated", planarconfig=planar)
+                    stack = load_stack_from_tiff(path)
+                    self.assertEqual(stack.data.shape, (1, 6, 7))
+                    np.testing.assert_allclose(stack.data[0] / scale, expected, rtol=1e-5)
+            # Four inks of another kind (InkSet 2) are images of their own.
+            tifffile.imwrite(path, inks, photometric="separated", planarconfig="contig", extratags=[(332, 3, 1, 2, True)])
+            np.testing.assert_array_equal(load_stack_from_tiff(path).data, np.moveaxis(inks, -1, 0))
 
     def test_lzw_pages(self) -> None:
         # tifffile needs the imagecodecs package for them.

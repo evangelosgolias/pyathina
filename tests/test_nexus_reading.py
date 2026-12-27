@@ -42,6 +42,7 @@ from pyathina.models import ImageStack
 from pyathina.nexus_reading import Contents
 from pyathina.project_io import load_experiment_hdf5, save_experiment_hdf5
 from pyathina.source_files import source_data_paths
+from pyathina.tiff_export import export_image_item_tiff
 from pyathina.xpsprofile import metadata_number, photon_energy_from_metadata
 from tests import nexus_files as nx
 from tests.cloud_drive import CloudDrive
@@ -858,6 +859,59 @@ class FormTests(NexusFileCase):
         [curve] = self.loaded()
         self.assertEqual((self.labels(curve), curve.size), (["point [index]"], 5))
         self.assertIn("/entry/data/energy was never written", import_remarks([curve]))
+
+    def scan(self, *files: tuple[list[float], str], second: bool = False) -> list[Path]:
+        """Files with a stack each, over these energies; ``second``: and with an image of a second detector."""
+        paths = [self.folder / f"scan_{number}.nxs" for number in range(len(files))]
+        for path, (energies, unit) in zip(paths, files):
+            with nx.writing(path) as h5:
+                one = nx.entry(h5)
+                data = nx.group(one, "data", "NXdata", signal="data", axes=["energy", "y", "x"])
+                nx.field(data, "data", np.ones((len(energies), 4, 5)))
+                nx.field(data, "energy", energies, unit)
+                groups = [data]
+                if second:
+                    groups.append(nx.group(one, "other", "NXdata", signal="data", axes=["y", "x"]))
+                    nx.field(groups[1], "data", np.zeros((4, 5)))
+                for place in groups:
+                    nx.field(place, "y", np.arange(4.0), "um")
+                    nx.field(place, "x", np.arange(5.0), "um")
+        return paths
+
+    def test_files_in_ev_and_in_kev_are_one_scan(self) -> None:
+        stack = load_stacks_from_files(self.scan(([700.0, 701.0], "eV"), ([0.702, 0.703], "keV")))
+        self.assertEqual(self.labels(stack)[0], "energy [eV]")
+        np.testing.assert_allclose(stack.z_coords, [700, 701, 702, 703], rtol=1e-12)
+        stack = load_stacks_from_files(self.scan(([0.7, 0.701], "keV"), ([702.0, 703.0], "eV")))
+        self.assertEqual(self.labels(stack)[0], "energy [keV]")
+        np.testing.assert_allclose(stack.z_coords, [0.7, 0.701, 0.702, 0.703], rtol=1e-12)
+        # Of two quantities the numbers are no axis.
+        stack = load_stacks_from_files(self.scan(([700.0, 701.0], "eV"), ([702.0, 703.0], "mm")))
+        self.assertEqual(self.labels(stack)[0], "layer [index]")
+
+    def test_the_images_that_a_stack_of_files_leaves_out_are_counted(self) -> None:
+        """One stack takes one image, or stack, of each file."""
+        files = ([700.0, 701.0], "eV"), ([702.0, 703.0], "eV")
+        self.assertEqual(import_remarks([load_stacks_from_files(self.scan(*files))]), "")
+        stack = load_stacks_from_files(self.scan(*files, second=True))
+        said = "; 2 more image dataset(s) of these files left out: Load opens them"
+        self.assertEqual((stack.n_images, import_remarks([stack])), (4, said))
+        # Load brings both, and an exported file has no more than its images.
+        path = self.folder / "scan_0.nxs"
+        self.assertEqual(import_remarks(load_all_from_h5(path, everything=False)), "")
+        one = load_stack_auto(path)
+        self.assertIn("1 more image dataset(s)", import_remarks([one]))
+        export_image_item_tiff(Experiment().add_stack(one), self.folder / "export.tif")
+        self.assertEqual(import_remarks([load_stack_auto(self.folder / "export.tif")]), "")
+        # The console names them, and how it reads them: once.
+        self.assertEqual(
+            load(str(path))[2], '; read /entry/data/data, it also holds /entry/other/data (Load(file, "…") reads those)'
+        )
+        # Nor has the exported stack of the files, which says so of each file.
+        self.assertEqual(stack.data_array.attrs["source_metadata"][1]["nexus_more_images"], 1)
+        export_image_item_tiff(Experiment().add_stack(stack), self.folder / "joined.tif")
+        again = load_stack_auto(self.folder / "joined.tif")
+        self.assertEqual((again.n_images, import_remarks([again])), (4, ""))
 
     def test_color_images_of_several_files_are_one_stack(self) -> None:
         paths = [self.folder / f"colors_{number}.nxs" for number in range(2)]

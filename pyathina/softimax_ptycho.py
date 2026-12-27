@@ -158,7 +158,9 @@ def grid_points(
     x: np.ndarray, y: np.ndarray, values: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``values`` at the points (x, y), interpolated linearly onto a regular
-    grid with the points' mean spacing; NaN outside the scanned region.
+    grid with the points' mean spacing; NaN outside the scanned region. Of
+    points at exactly one position (measured twice, or a position reading that
+    stood still) the mean counts: the interpolation takes one of them.
     Returns the grid's x and y (ascending) and the image (rows along y)."""
     from scipy.interpolate import griddata
     from scipy.spatial import ConvexHull, QhullError
@@ -167,7 +169,15 @@ def grid_points(
     x, y, values = x[finite], y[finite], values[finite]
     if x.size < 3:
         raise ValueError("A map needs at least three scan points.")
-    points = np.column_stack([x, y])
+    points, place = np.unique(np.column_stack([x, y]), axis=0, return_inverse=True)
+    if len(points) < x.size:
+        place = place.reshape(-1)
+        values = np.bincount(place, weights=values) / np.bincount(place)
+        x, y = points.T
+    else:
+        points = np.column_stack([x, y])
+    if x.size < 3:
+        raise ValueError("A map needs at least three scan points at different positions.")
     try:
         area = float(ConvexHull(points).volume)  # in 2D, volume is the area
     except QhullError:

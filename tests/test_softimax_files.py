@@ -346,6 +346,19 @@ class SoftimaxPtychographyTests(unittest.TestCase):
             stack.data_array.attrs["ptycho_point_counts"], self.counts
         )
 
+    def test_points_measured_twice_count_with_their_mean(self) -> None:
+        # The interpolation took one of the two counts, now this, now that.
+        from pyathina.softimax_ptycho import grid_points
+
+        x, y = (values.ravel().astype(float) for values in np.meshgrid(np.arange(5), np.arange(5)))
+        counts = 100.0 + 7.0 * x + 3.0 * y
+        once = grid_points(x, y, counts)
+        twice = grid_points(np.tile(x, 2), np.tile(y, 2), np.concatenate([counts - 50.0, counts + 50.0]))
+        for a, b in zip(once, twice):
+            np.testing.assert_allclose(a, b)
+        with self.assertRaisesRegex(ValueError, "three scan points"):
+            grid_points(np.array([0.0, 1.0, 1.0]), np.array([0.0, 1.0, 1.0]), np.ones(3))
+
     def test_frames_that_were_never_written_are_no_points(self) -> None:
         # Stopped after two of the three rows: 8 of the 11 frames. The others
         # were taken for zero counts.

@@ -18,7 +18,7 @@ import xarray as xr
 
 from pyathina import file_formats
 from pyathina.file_checks import is_file, is_folder
-from pyathina.formatting import composed, plain_digits, same_unit
+from pyathina.formatting import composed, in_units, plain_digits, same_unit
 from pyathina.models import AXES_3D, AXES_4D, DEFAULT_AXIS_UNITS, ImageStack
 from pyathina import complex_data, ondemand, softimax_ptycho, stxm_hdr
 from pyathina.hdf5_parallel import unwritten_images
@@ -39,11 +39,13 @@ from pyathina.nexus_reading import Contents, Signal, athina_unit, is_energy, lab
 from pyathina.elmitec import (
     build_elmitec_axis_info,
     build_elmitec_import_metadata,
+    covers_a_square,
     elmitec_fields_of_view,
     infer_elmitec_z_axis,
     is_scanned,
     nearly_one_value,
     read_elmitec_dat,
+    recorded_field_of_view,
 )
 
 
@@ -390,6 +392,8 @@ def reading_error(path: str | Path, exc: Exception) -> str:
 IMPORT_NOTE_KEY = "import_note"
 # How many arrays a NeXus file has besides what it calls its data.
 OTHER_ARRAYS_KEY = "nexus_other_arrays"
+# How many more images or stacks it calls its data, where one was asked for.
+MORE_IMAGES_KEY = "nexus_more_images"
 
 
 def import_remarks(stacks) -> str:
@@ -414,6 +418,9 @@ def import_remarks(stacks) -> str:
     left_out = sum(record.get("tiff_images_left_out", 0) for record in records)
     if left_out:
         remarks.append(f"; {left_out} image(s) of another size, type or series left out")
+    more = sum(record.get(MORE_IMAGES_KEY, 0) for record in records)
+    if more:
+        remarks.append(f"; {more} more image dataset(s) of these files left out: Load opens them")
     others = sum(record.get(OTHER_ARRAYS_KEY, 0) for record in records)
     if others:
         remarks.append(f"; {others} other array(s) in the file: Browse… shows them")
@@ -672,18 +679,42 @@ def rgb_to_grayscale(data: np.ndarray, sample_axis: int = -1) -> np.ndarray:
     )
 
 
+# What a TIFF file whose samples are red, green and blue says of them (the
+# YCbCr of JPEG is read as RGB; LINEAR_RAW is a camera's own colours).
+_TIFF_COLORS = ("RGB", "YCBCR", "LINEAR_RAW", "CMYK")
+
+
+def _tiff_photometric(page) -> str:
+    """What the values of a TIFF page say they are: CMYK of four inks, which
+    could be others (InkSet). Complex values are never colours, though
+    tifffile writes three or four images of them as RGB."""
+    if page.dtype is not None and np.dtype(page.dtype).kind == "c":
+        return ""
+    name = str(getattr(page.photometric, "name", ""))
+    return "CMYK" if name == "SEPARATED" and int(page.tags.valueof("InkSet", 1)) == 1 else name
+
+
 def _tiff_sample_axis(shape, axes: str, photometric: str) -> int | None:
     """The axis that holds three or four color samples. Channels (C) are
-    colours only in an RGB file: ImageJ's are images of their own."""
+    colours only in an RGB file: ImageJ's are images of their own. Samples
+    (S) are colours only where the file says so: a detector's are not."""
+    colors, counts = photometric.upper(), {4} if photometric == "CMYK" else {3, 4}
     return next(
         (
             index
             for index, name in enumerate(axes)
-            if (name == "S" or name == "C" and "RGB" in photometric.upper())
-            and shape[index] in {3, 4}
+            if (name == "S" and colors in _TIFF_COLORS or name == "C" and "RGB" in colors)
+            and shape[index] in counts
         ),
         None,
     )
+
+
+def _cmyk_to_rgb(data: np.ndarray, sample_axis: int) -> np.ndarray:
+    """The red, green and blue light that four inks leave, on the last axis."""
+    full = np.iinfo(data.dtype).max if data.dtype.kind in "iu" else 1.0
+    left = full - np.moveaxis(data, sample_axis, -1).astype(np.float64)
+    return left[..., :3] * left[..., 3:] / full
 
 
 def _without_other_samples(data: np.ndarray, axes: str, page) -> tuple[np.ndarray, str]:
@@ -691,7 +722,11 @@ def _without_other_samples(data: np.ndarray, axes: str, page) -> tuple[np.ndarra
     picture with transparency the gray value (as from PNG), of other pictures
     each sample as a layer. They were taken for the columns of an image."""
     index = axes.find("S")
-    if index < 0 or data.ndim != len(axes) or data.shape[index] in {3, 4}:
+    if (
+        index < 0
+        or data.ndim != len(axes)
+        or _tiff_sample_axis(data.shape, axes, _tiff_photometric(page)) is not None
+    ):
         return data, axes
     others = axes[:index] + axes[index + 1 :]
     if data.shape[index] == 2 and tuple(page.extrasamples) in {(1,), (2,)}:  # transparency
@@ -720,9 +755,12 @@ def _normalize_tiff_image_array(
     if sample_axis is None:
         return _normalize_image_array(arr), {}
     channels = int(arr.shape[sample_axis])
-    gray = rgb_to_grayscale(arr, sample_axis=sample_axis)
+    if photometric == "CMYK":
+        mode, gray = "CMYK", rgb_to_grayscale(_cmyk_to_rgb(arr, sample_axis))
+    else:
+        mode, gray = "RGBA" if channels == 4 else "RGB", rgb_to_grayscale(arr, sample_axis=sample_axis)
     return _normalize_image_array(gray), {
-        "source_color_mode": "RGBA" if channels == 4 else "RGB",
+        "source_color_mode": mode,
         "color_conversion": "Rec. 709 luminance",
         "source_tiff_axes": axis_names,
     }
@@ -896,8 +934,12 @@ def load_stack_from_h5(
     with h5py.File(path, "r") as h5:
         contents = Contents(h5)
         stack = _h5_stack(contents, path, chosen or _chosen_images(contents), dtype, import_profile, complex_component)
-    if chosen is None:  # a larger one could be in a file that is not there
+        images = {signal.path for signal in contents.first if not signal.is_curve}
+    if chosen is None:
+        # A larger one could be in a file that is not there.
         _add_import_note(stack, path, files_linked_to(contents.missing))
+        if len(images) > 1:
+            stack.data_array.attrs[MORE_IMAGES_KEY] = len(images) - 1
     return stack
 
 
@@ -1207,7 +1249,7 @@ def load_stack_from_tiff(path: str | Path, dtype=np.float32) -> ImageStack:
     path = Path(path)
     with tifffile.TiffFile(path) as tiff:
         cut = _cut_off_tiff(path, tiff)
-        photometric = str(getattr(tiff.pages[0].photometric, "name", ""))
+        photometric = _tiff_photometric(tiff.pages[0])
         if cut is None:
             series = tiff.series[0]
             keyframe, shape, stored = series.keyframe, series.shape, series.dtype
@@ -1324,9 +1366,14 @@ def _own_export(tiff) -> dict | None:
         return None
     if isinstance(said, dict) and bool(said.get("pyathina_tiff_export")):
         if isinstance(said.get("attrs"), dict):
-            # What the file it was loaded from lacked: this one is whole.
-            for key in (IMPORT_NOTE_KEY, "tiff_images_left_out", "tiff_cut_off"):
-                said["attrs"].pop(key, None)
+            # What the file it was loaded from lacked, or each of the files
+            # of a joined stack: this one is whole.
+            of_files = said["attrs"].get("source_metadata")
+            records = [said["attrs"], *(of_files if isinstance(of_files, list) else ())]
+            for key in (IMPORT_NOTE_KEY, OTHER_ARRAYS_KEY, MORE_IMAGES_KEY, "tiff_images_left_out", "tiff_cut_off"):
+                for record in records:
+                    if isinstance(record, dict):
+                        record.pop(key, None)
         return said
     return None
 
@@ -1860,6 +1907,11 @@ def load_stack_from_dat(path: str | Path, dtype=np.float32) -> ImageStack:
             f"{path.name}: images of different fields of view "
             f"({sizes}{', …' if len(fields_of_view) > 3 else ''} µm), x and y are in pixels"
         )
+    elif fields_of_view and not covers_a_square(parsed):
+        metadata[IMPORT_NOTE_KEY] = (
+            f"{path.name}: images of {data.shape[-1]} × {data.shape[-2]} pixels, the file does not say "
+            f"along which side its field of view ({fields_of_view[0]:g} µm) is, x and y are in pixels"
+        )
     data_array = _build_xarray_from_numpy(
         data,
         name="intensity",
@@ -2288,6 +2340,13 @@ def _validate_stack_axes(stacks: list[ImageStack]) -> None:
                     f"Selected files have incompatible {axis}-axis calibration: "
                     f"{first.name} and {stack.name}."
                 )
+        # Images that are not square have no scale that would tell them apart.
+        fields = [recorded_field_of_view(one.data_array.attrs) for one in (first, stack)]
+        if first.axis_units("x") == "px" and None not in fields and not np.isclose(*fields, rtol=1e-6, atol=0.0):
+            raise ValueError(
+                f"Selected files have different fields of view: {first.name} ({fields[0]:g} µm) "
+                f"and {stack.name} ({fields[1]:g} µm)."
+            )
 
 
 def _combined_z_axis(
@@ -2321,6 +2380,11 @@ def _combined_z_axis(
             candidate = values, label, units
         candidates.append(candidate)
 
+    # One quantity in two units (eV in one file, keV in the next): that of the first.
+    unit_of_all = candidates[0][2]
+    counted = [in_units(values, unit, unit_of_all) for values, _, unit in candidates]
+    if all(values is not None for values in counted):
+        candidates = [(values, label, unit_of_all) for values, (_, label, _) in zip(counted, candidates)]
     labels = {label for _, label, _ in candidates}
     units = {unit for _, _, unit in candidates}
     values = np.concatenate([item[0] for item in candidates])

@@ -710,6 +710,26 @@ def elmitec_fields_of_view(parsed: ElmitecDAT) -> list[float]:
     return found
 
 
+def recorded_field_of_view(attrs: dict[str, Any]) -> float | None:
+    """The one field of view (µm) that the metadata of a loaded file gives for
+    all its images; None when they have none, or several."""
+    entry = attrs.get("FOV")
+    entries = entry.get("per_frame", [entry]) if isinstance(entry, dict) else []
+    found = {_fov_micrometers({"leem_parameters": {"FOV": one}}) for one in entries} - {None}
+    return found.pop() if len(found) == 1 else None
+
+
+def covers_a_square(parsed: ElmitecDAT) -> bool:
+    """Whether the images cover a square of the camera, so that the one field
+    of view is that of x and of y: as many rows as columns, or fewer because
+    more of them were binned into one. (Pixels of the camera that fill no
+    binned one are left out: 1024 rows by 3 are 341.)"""
+    _count, rows, columns = parsed.data.shape
+    header = parsed.file_header
+    across, down = header.get("horizontal_binning"), header.get("vertical_binning")
+    return rows == columns or bool(across and down) and -across < columns * across - rows * down < down
+
+
 def is_scanned(values: np.ndarray) -> bool:
     """Whether the values recorded with images go one way, up or down, as in a
     scan. Read back for images taken at one energy, they only scatter."""
@@ -795,8 +815,10 @@ def build_elmitec_axis_info(
 
     fov_um = _fov_micrometers(parsed.image_metadata[0])
     # Images of different fields of view have no scale in common: lengths on
-    # the second one were those of the first.
-    if fov_um is not None and len(elmitec_fields_of_view(parsed)) == 1:
+    # the second one were those of the first. Of images that are not square
+    # the file does not say which side the field of view is of: x and y had
+    # pixels of different sizes.
+    if fov_um is not None and len(elmitec_fields_of_view(parsed)) == 1 and covers_a_square(parsed):
         axis_info["x"] = {
             "values": _inclusive_axis(fov_um, nx),
             "label": "x",

@@ -306,6 +306,8 @@ class TextSpectraTests(unittest.TestCase):
         # They were taken for a line of numbers left out: the names were gone.
         for text, x, columns in (
             ("2026-01-05\t2026-01-06\n1\t2\n3\t4\n5\t6\n", [1.0, 3.0, 5.0], ["2026-01-05", "2026-01-06"]),
+            # These were a point of the spectrum: Python reads 12_1 as 121.
+            ("12_1\t12_2\n1\t2\n3\t4\n5\t6\n", [1.0, 3.0, 5.0], ["12_1", "12_2"]),
             ("0-10 10-20 20-30\n1 2 3\n3 4 5\n", [1.0, 3.0], ["0-10", "10-20", "20-30"]),
             ("E A\n1 2\n3 4\n0-10 10-20\n5 1\n6 2\n7 3\n", [5.0, 6.0, 7.0], ["0-10", "10-20"]),
         ):
@@ -332,6 +334,11 @@ class TextSpectraTests(unittest.TestCase):
             read_text_spectra(self.file("notes.txt", "Beamtime notes\nall fine\n"))
         with self.assertRaisesRegex(ValueError, "holds no spectrum"):
             read_text_spectra(self.file("one_row.txt", "x y\n1 2\n"))
+        # Labels are no numbers: 12_1 was read as 121.
+        for first, second in (("12-1", "12-2"), ("12_1", "12_2"), ("2026_01_02", "2026_01_03")):
+            for text in (f"{first}\t1.5\n{second}\t2.5\n", f"E\tscan\tI\n700\t{first}\t1.5\n701\t{second}\t2.5\n"):
+                with self.subTest(text), self.assertRaisesRegex(ValueError, "holds no spectrum"):
+                    read_text_spectra(self.file("labels.txt", text))
         with self.assertRaisesRegex(ValueError, "not a text file"):
             read_text_spectra(self.file("image.txt", b"\x00\x01\x02binary"))
 
