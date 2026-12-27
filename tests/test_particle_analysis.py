@@ -113,7 +113,7 @@ class ParticleAnalysisTests(unittest.TestCase):
         for y in (np.concatenate([np.arange(30), np.arange(30)[::-1]]) * 0.3, np.full(60, 2.0)):
             for separated in (False, True):
                 with self.subTest(turns_back=y[0] != y[1], separated=separated), warnings.catch_warnings():
-                    warnings.simplefilter("error")
+                    warnings.simplefilter("error", RuntimeWarning)  # a division by 0
                     found = analyze_particles(
                         image, x_coords=x, y_coords=y, threshold_method="manual", manual_threshold=50.0,
                         gaussian_sigma=0.0, min_area=5, watershed_enabled=separated,
