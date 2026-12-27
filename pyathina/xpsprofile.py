@@ -239,32 +239,18 @@ def _record_of_layer(attrs: dict, records: list, layer: tuple[int, int]) -> tupl
     return (records[index], (0, 1)) if len(records) == count else None
 
 
+# What the start voltage and the photon energy are called, in the metadata and
+# as a z axis.
+START_VOLTAGE_NAMES = ("start voltage", "start_voltage", "stv", "stv(v)")
+PHOTON_ENERGY_NAMES = ("photon energy", "photon_energy", "hv", "hν", "hnu")
+
+
 def start_voltage_from_metadata(attrs: dict[str, Any], layer: tuple[int, int] = (0, 1)) -> float | None:
-    return metadata_number(
-        attrs,
-        (
-            "Start Voltage",
-            "STV",
-            "STV(V)",
-            "start_voltage",
-            "start voltage",
-        ),
-        layer,
-    )
+    return metadata_number(attrs, START_VOLTAGE_NAMES, layer)
 
 
 def photon_energy_from_metadata(attrs: dict[str, Any], layer: tuple[int, int] = (0, 1)) -> float | None:
-    return metadata_number(
-        attrs,
-        (
-            "Photon Energy",
-            "hv",
-            "hnu",
-            "photon_energy",
-            "photon energy",
-        ),
-        layer,
-    )
+    return metadata_number(attrs, PHOTON_ENERGY_NAMES, layer)
 
 
 def energy_per_pixel_from_metadata(

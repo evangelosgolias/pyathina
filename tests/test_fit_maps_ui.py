@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import time
 import unittest
+from functools import partial
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -310,6 +311,23 @@ class AppTests(MainWindowTestCase):
         item = self.window.experiment.get(self.item_id)
         np.testing.assert_allclose(item.stack.z_coords, X + 0.5)
         np.testing.assert_allclose(self.window._fit_map_energies(self.fit, item), X + 0.5)
+
+    def test_the_energies_follow_a_calibration_and_flip_stack(self) -> None:
+        # In both orders: the first layer was fitted on the last one's energy.
+        self.run_fit()
+        calibrate = partial(
+            self.window.apply_calibration, self.fit, Calibration(0.5, "C1", 10.5, "C1", 10.0, "dataset", True)
+        )
+        flip = self.window.flip_active_stack
+        for steps in ((calibrate, flip), (flip, calibrate)):
+            before = self.window._fit_map_energies(self.fit, self.window.experiment.get(self.item_id))
+            for step in steps:
+                self.window._set_active_window(self.item_id, self.window.stack_display_windows[self.item_id])
+                step()
+            item = self.window.experiment.get(self.item_id)
+            energies = self.window._fit_map_energies(self.fit, item)
+            np.testing.assert_allclose(energies, before[::-1] + 0.5)
+            np.testing.assert_allclose(energies, item.stack.z_coords)
 
     def saved_profile(self) -> str:
         """The Z profile saved and shown."""

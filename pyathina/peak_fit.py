@@ -43,7 +43,7 @@ from __future__ import annotations
 import math
 import uuid
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 
@@ -382,39 +382,44 @@ class FitModel:
         return deepcopy(self)
 
 
-def width_source(model: FitModel, component: Component) -> Component:
-    """The component whose widths ``component`` uses: itself, or the one it
-    takes them from (following a chain, stopping at a loop)."""
+def _width_sources(model: FitModel, component: Component) -> list[Component]:
+    """The components ``component`` takes its widths from, one after the
+    other (following a chain, stopping at a loop)."""
     seen = {component.uid}
+    sources: list[Component] = []
     current = component
     while current.widths_from:
-        master = model.find(current.widths_from)
-        if master is None or master.uid in seen:
+        current = model.find(current.widths_from)
+        if current is None or current.uid in seen:
             break
-        seen.add(master.uid)
-        current = master
-    return current
+        seen.add(current.uid)
+        sources.append(current)
+    return sources
+
+
+def width_source(model: FitModel, component: Component) -> Component:
+    """The component whose widths ``component`` uses: itself, or the last
+    one it takes them from."""
+    return [component, *_width_sources(model, component)][-1]
 
 
 def takes_widths_from(model: FitModel, component: Component, source: Component) -> bool:
     """Whether ``component`` takes its widths from ``source``, directly or
     through others."""
-    seen = {component.uid}
-    current = component
-    while current.widths_from:
-        master = model.find(current.widths_from)
-        if master is None or master.uid in seen:
-            return False
-        if master is source:
-            return True
-        seen.add(master.uid)
-        current = master
-    return False
+    return any(each is source for each in _width_sources(model, component))
 
 
 def owner(model: FitModel, component: Component, name: str) -> Component:
-    """The component that holds ``name`` for ``component``."""
-    return width_source(model, component) if name in WIDTH_PARAMETERS else component
+    """The component that holds ``name`` for ``component``: for a width, the
+    last one it takes its widths from whose shape has it. One that none of
+    them has is its own (a Voigt line with the widths of a Gaussian has its
+    own FWHM L: the Gaussian's, which no card shows, was fitted for it)."""
+    holder = component
+    if name in WIDTH_PARAMETERS:
+        for source in _width_sources(model, component):
+            if name in SHAPE_PARAMETERS[source.shape]:
+                holder = source
+    return holder
 
 
 def value(model: FitModel, component: Component, name: str) -> float:
@@ -707,10 +712,20 @@ def _free_entries(model: FitModel) -> list[tuple[object, str]]:
     return entries
 
 
-def _bounds(name: str, start: float, low: float, high: float) -> tuple[float, float]:
+def _bounds(
+    name: str, start: float, low: float, high: float, splitting: float = 0.0
+) -> tuple[float, float]:
+    """What a free value may be in a fit from ``low`` to ``high``;
+    ``splitting``: from the line to its doublet partner."""
     span = max(high - low, _TINY)
     if name == "position":
-        return low - 0.25 * span, high + 0.25 * span
+        first, last = low - 0.25 * span, high + 0.25 * span
+        if first <= start + splitting <= last and not first <= start <= last:
+            # Of a doublet only the partner is there: the limits are its own.
+            # (The 2p3/2 was moved to a range around the 2p1/2, which then
+            # left it, and nothing was found.)
+            return first - splitting, last - splitting
+        return first, last
     if name == "height":
         return (0.0, np.inf) if start >= 0 else (-np.inf, 0.0)
     if name in ("fwhm_g", "fwhm_l"):
@@ -849,7 +864,10 @@ def fit_model(
                 f"{len(entries)} free parameters need more than {xs.size} points."
             )
         start = np.array([float(getattr(h, n).value) for h, n in entries])
-        bounds = np.array([_bounds(n, s, low, high) for (_h, n), s in zip(entries, start)])
+        bounds = np.array([
+            _bounds(n, s, low, high, h.splitting.value if n == "position" and h.doublet else 0.0)
+            for (h, n), s in zip(entries, start)
+        ])
         if position_window is not None:
             window = max(abs(float(position_window)), 1e-9)
             for index, (_holder, name) in enumerate(entries):
@@ -1585,6 +1603,7 @@ def model_to_record(model: FitModel) -> dict:
         "shirley": _parameter_record(model.shirley),
         "edge_steps": None if model.edge_steps is None else xe.to_record(model.edge_steps),
         "ev_per_unit": float(model.ev_per_unit),
+        "own_widths": True,  # a width that the shape "widths_from" names lacks
         **({"end_points": int(model.end_points)} if model.background in DATA_BACKGROUNDS else {}),
         "components": [
             {
@@ -1646,6 +1665,13 @@ def model_from_record(record: dict) -> FitModel:
             default = getattr(defaults, name)
             setattr(component, name, _parameter_from(entry.get(name), default.value, default.fixed))
         model.components.append(component)
+    if not record.get("own_widths"):
+        # Up to 1.80.2 such a width was the source's, though its shape has none.
+        given = {c.uid: width_source(model, c) for c in model.components}
+        for component in model.components:
+            for name in WIDTH_PARAMETERS:
+                if owner(model, component, name) is component:
+                    setattr(component, name, replace(getattr(given[component.uid], name)))
     return model
 
 

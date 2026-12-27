@@ -602,6 +602,43 @@ class FitTests(unittest.TestCase):
         self.assertEqual(restored.background, "shirley")
 
 
+class PartnerAndLinkedWidthTests(unittest.TestCase):
+    def test_a_range_with_only_the_partner_of_a_doublet(self) -> None:
+        # The main line, 13 eV below, was moved to the range: area 0 (1.80.2).
+        for direction in (1.0, -1.0):
+            with self.subTest(direction=direction):
+                line = pf.Component(
+                    name="Fe 2p3/2", shape="gaussian", position=pf.Parameter(707.0),
+                    height=pf.Parameter(2000.0), fwhm_g=pf.Parameter(1.6),
+                    doublet=True, splitting=pf.Parameter(13.1 * direction, True),
+                )
+                model = pf.FitModel(components=[line], background="constant", offset=pf.Parameter(300.0))
+                x = np.linspace(690.0, 730.0, 401)
+                y = pf.evaluate(model, x).total
+                partner = 707.0 + 13.1 * direction
+                model.fit_range = (partner - 5.0, partner + 5.0)
+                line.position.value, line.height.value = 707.3, 1500.0
+                fitted = pf.fit_model(model, x, y).model
+                self.assertAlmostEqual(fitted.components[0].position.value, 707.0, places=4)
+                area = pf.component_table(fitted)[1]["area"]
+                self.assertAlmostEqual(area / (1000.0 * 1.6 * 1.064467), 1.0, places=4)
+
+    def test_a_chain_of_links_and_a_record_of_before(self) -> None:
+        first = pf.Component(name="A", shape="gaussian", fwhm_g=pf.Parameter(1.1), fwhm_l=pf.Parameter(0.7))
+        second = pf.Component(name="B", fwhm_l=pf.Parameter(0.4), widths_from=first.uid)
+        third = pf.Component(name="C", fwhm_l=pf.Parameter(0.2), widths_from=second.uid)
+        model = pf.FitModel(components=[first, second, third])
+        self.assertEqual([pf.value(model, c, "fwhm_g") for c in (second, third)], [1.1, 1.1])
+        self.assertEqual([pf.value(model, c, "fwhm_l") for c in (second, third)], [0.4, 0.4])
+        record = pf.model_to_record(model)
+        read = pf.model_from_record(record)
+        self.assertEqual([pf.value(read, c, "fwhm_l") for c in read.components[1:]], [0.4, 0.4])
+        # A fit saved by 1.80.2 keeps its curves: there A lent its hidden width.
+        del record["own_widths"]
+        read = pf.model_from_record(record)
+        self.assertEqual([pf.value(read, c, "fwhm_l") for c in read.components[1:]], [0.7, 0.7])
+
+
 class PeakFitWindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -1213,6 +1250,58 @@ class PeakFitWindowTests(unittest.TestCase):
         window.remove_component(first.uid)
         self.assertEqual(third.widths_from, "")
         self.assertEqual(third.fwhm_g.value, 0.7)
+
+    def test_a_width_the_source_does_not_have_is_its_own(self) -> None:
+        # "As C1" of a Gaussian: a FWHM L of C1, which no card showed, was
+        # fitted for C2, whose card said "= C1" and could not be changed.
+        x = np.linspace(280.0, 292.0, 161)
+        y = pf.gaussian(x, 284.8, 300, 1.1) + pf.voigt(x, 287.3, 200, 1.1, 0.8) + 40
+        window = PeakFitWindow(x, y, source_name="s", x_label="Binding energy (eV)")
+        window.set_background("constant")
+        first, second = window.add_component("gaussian"), window.add_component("voigt")
+        box = window.cards[second.uid].cmb_widths
+        box.setCurrentIndex(box.findData(first.uid))
+        rows = window.cards[second.uid].rows
+        self.assertFalse(rows["fwhm_g"].spin.isEnabled())
+        self.assertTrue(rows["fwhm_l"].spin.isEnabled() and rows["fwhm_l"].fix.isEnabled())
+        rows["fwhm_l"].spin.setValue(0.6)
+        self.assertEqual(second.fwhm_l.value, 0.6)
+        window.run_fit()
+        second = window.model.find(second.uid)
+        self.assertAlmostEqual(second.fwhm_l.value, 0.8, places=4)
+        self.assertIn("±", window.cards[second.uid].rows["fwhm_l"].error.text())
+        # A shape that has it lends it; one without it leaves the value.
+        shape = window.cards[first.uid].cmb_shape
+        window.model.find(first.uid).fwhm_l.value = 0.3
+        shape.setCurrentIndex(shape.findData("voigt"))
+        self.assertEqual(pf.value(window.model, second, "fwhm_l"), 0.3)
+        shape.setCurrentIndex(shape.findData("gaussian"))
+        self.assertEqual(pf.value(window.model, second, "fwhm_l"), 0.3)
+        self.assertFalse(second.fwhm_l.fixed)
+
+    def test_removing_one_of_a_chain_keeps_the_width_of_the_next(self) -> None:
+        # C4 as C3 as C2 (Voigt lines) as C1 (a Gaussian): without C3, C4 was
+        # "As C1", and its FWHM L no longer the one of C2.
+        x = np.linspace(280.0, 292.0, 161)
+        window = PeakFitWindow(x, 40 + 0 * x, source_name="s", x_label="Binding energy (eV)")
+        first = window.add_component("gaussian")
+        second, third, fourth = (window.add_component("voigt") for _ in range(3))
+        for component, source in ((second, first), (third, second), (fourth, third)):
+            component.widths_from = source.uid
+        first.fwhm_g.value, second.fwhm_l.value = 1.3, 0.6
+        window.remove_component(third.uid)
+        self.assertEqual(fourth.widths_from, second.uid)
+        second.fwhm_l.value = 0.4
+        self.assertEqual(
+            [pf.value(window.model, fourth, name) for name in ("fwhm_g", "fwhm_l")], [1.3, 0.4]
+        )
+        # The same when it becomes a step, which lends no widths.
+        fifth = window.add_component("voigt")
+        fifth.widths_from = fourth.uid
+        shape = window.cards[fourth.uid].cmb_shape
+        shape.setCurrentIndex(shape.findData("step_arctan"))
+        self.assertEqual(fifth.widths_from, second.uid)
+        self.assertEqual(pf.value(window.model, fifth, "fwhm_l"), 0.4)
 
     def test_a_drag_of_the_fit_range_is_one_step(self) -> None:
         # It was none: Undo after it took the fit before it back (2026-12-13).

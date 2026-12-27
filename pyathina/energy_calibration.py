@@ -56,8 +56,9 @@ _FROM_FERMI_LEVEL = re.compile(r"\bE(?:nergy)?\s*[-\u2212\u2013]\s*E_?\{?[Ff]")
 
 def without_accents(label: str) -> str:
     """The name of an axis to look for words in: small letters, without
-    accents (Ενέργεια Σύνδεσης also comes as ΕΝΕΡΓΕΙΑ ΣΥΝΔΕΣΗΣ)."""
-    letters = unicodedata.normalize("NFD", str(label or "").casefold())
+    accents (Ενέργεια Σύνδεσης also comes as ΕΝΕΡΓΕΙΑ ΣΥΝΔΕΣΗΣ), and the words
+    of a field's name in a file (start_voltage) apart."""
+    letters = unicodedata.normalize("NFD", str(label or "").casefold()).replace("_", " ")
     return "".join(letter for letter in letters if not unicodedata.combining(letter))
 
 

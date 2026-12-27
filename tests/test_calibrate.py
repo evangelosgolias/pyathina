@@ -21,7 +21,7 @@ use_isolated_settings()
 
 import numpy as np
 import xarray as xr
-from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
+from PyQt6.QtWidgets import QApplication, QDialog, QInputDialog, QLabel, QMessageBox
 from scipy.special import erfc
 
 from pyathina import energy_calibration as ec
@@ -38,6 +38,7 @@ from pyathina.calibrate_dialog import (
 )
 from pyathina.image_operations import IMAGE_OPERATIONS_METADATA_KEY
 from pyathina.models import ImageStack
+from pyathina.operation_dialogs import DatasetScalingDialog
 from pyathina.peak_fit_window import PeakFitWindow
 from tests.main_window_case import MainWindowTestCase
 from tests.qt_cleanup import dispose
@@ -455,6 +456,30 @@ class AppTests(MainWindowTestCase):
         self.assertNotIn(CALIBRATION_METADATA_KEY, profile.attrs)
 
 
+    def test_every_open_fit_over_energies_from_the_fermi_level(self) -> None:
+        # E − E_F runs as kinetic energies do; it moved as binding ones.
+        x, y = au4f()
+        fits = {}
+        for name in ("Binding energy", "Kinetic energy", "E − E_F", "Energy"):
+            energy = xr.DataArray(x, dims=("energy",), attrs={"units": "eV", "long_name": name})
+            wave = xr.DataArray(y, dims=("energy",), coords={"energy": energy}, name="Au4f")
+            item = self.window.experiment.add_profile(wave, name="Au4f", kind="Igor wave")
+            self.window.display_experiment_item(item.item_id)
+            self.window.open_peak_fit(self.window.saved_profile_windows[item.item_id], "saved")
+            fits[name] = self.window.peak_fit_windows[-1]
+
+        def shifts(fitted: str) -> list:
+            before = [fit.energy_shift() for fit in fits.values()]
+            self.calibrate(fits[fitted], calibration(-0.5, "open_fits", keep=False))
+            return [round(fit.energy_shift() - old, 9) for fit, old in zip(fits.values(), before)]
+
+        self.assertEqual(shifts("Binding energy"), [-0.5, 0.5, 0.5, -0.5])
+        self.assertIn("kinetic energies and E − E_F by +0.5 eV", self.window.statusBar().currentMessage())
+        self.assertEqual(shifts("Kinetic energy"), [0.5, -0.5, -0.5, 0.5])
+        self.assertEqual(shifts("E − E_F"), [0.5, -0.5, -0.5, 0.5])
+        self.assertIn("(binding energies by +0.5 eV)", self.window.statusBar().currentMessage())
+
+
 class FermiEdgeTests(unittest.TestCase):
     def test_the_unit_of_the_intensity_does_not_matter(self) -> None:
         # Of 1e9 counts (the sum over an area) it was 19 meV off, in A it
@@ -747,6 +772,98 @@ class ProfileAppTests(MainWindowTestCase):
         profile = self.window.experiment.get(item.item_id).profile
         np.testing.assert_allclose(profile.coords["energy"].values, x)
         self.assertNotIn(CALIBRATION_METADATA_KEY, profile.attrs)
+
+    def test_undo_after_the_axis_was_given_another_scale(self) -> None:
+        # The shift in eV was taken from an axis in keV (0.08 became 0.40),
+        # and with the wrong sign from one of kinetic energies.
+        for unit, name, scaled in (
+            ("keV", "Binding energy", lambda energies: energies / 1000.0),
+            ("eV", "Kinetic energy", lambda energies: 1486.6 - energies),
+        ):
+            for undone_first in (False, True):
+                with self.subTest(unit=unit, undone_first=undone_first):
+                    item_id, z = self.z_profile()
+                    self.calibrate(z)
+                    keys = z.plot_widget.marquee.shortcut_handler
+                    if undone_first:
+                        self.assertTrue(keys("back", True))
+                    ends = scaled(self.energies(item_id)[[0, -1]])
+                    with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                            patch.object(DatasetScalingDialog, "scaling", return_value=(
+                                {"x": None, "y": None, "z": tuple(ends)}, {"z": name}, {"z": unit},
+                            )):
+                        self.window.set_item_scaling(item_id)
+                    energies = self.energies(item_id).copy()
+                    np.testing.assert_allclose(energies[[0, -1]], ends)
+                    keys("redo" if undone_first else "back", True)
+                    np.testing.assert_array_equal(self.energies(item_id), energies)
+                    self.assertIn(
+                        " as it is: its energies were given another scale since",
+                        self.window.statusBar().currentMessage(),
+                    )
+
+    def test_undo_after_setscale_in_the_console(self) -> None:
+        # The same through the console (it was only seen after Change
+        # Scaling…), and no "Took back" for a step that was not taken back.
+        item_id, z = self.z_profile()
+        before = self.energies(item_id).copy()
+        self.calibrate(z)
+        keys = z.plot_widget.marquee.shortcut_handler
+        first, last = (float(value) for value in self.energies(item_id)[[0, -1]])
+        console = self.window._console_window()
+        console.run_igor_command(f'SetScale/I z {first / 1000.0!r}, {last / 1000.0!r}, "keV", Au4f_stack')
+        energies = self.energies(item_id).copy()
+        np.testing.assert_allclose(energies[[0, -1]], [first / 1000.0, last / 1000.0])
+        for command in ("back", "redo", "back"):
+            with self.subTest(command=command):
+                self.assertTrue(keys(command, True))
+                np.testing.assert_array_equal(self.energies(item_id), energies)
+                self.assertIn(
+                    " as it is: its energies were given another scale since",
+                    self.window.statusBar().currentMessage(),
+                )
+        # In eV again, the calibration (still made) is taken back from them.
+        console.run_igor_command(f'SetScale/I z {first!r}, {last!r}, "eV", Au4f_stack')
+        self.assertTrue(keys("redo", True))
+        self.assertTrue(keys("back", True))
+        np.testing.assert_allclose(self.energies(item_id), before)
+        self.assertIn("Took back the energy calibration", self.window.statusBar().currentMessage())
+
+    def test_undo_after_the_energies_became_another_axis(self) -> None:
+        # The rows in pixels, the layers after Rotate Axes, were moved by the
+        # shift in eV, and the energies along y were not.
+        item_id, z = self.z_profile()
+        before = self.energies(item_id).copy()
+        self.calibrate(z)
+        shifted = self.energies(item_id).copy()
+        keys = z.plot_widget.marquee.shortcut_handler
+
+        def rotate() -> None:
+            with patch.object(QInputDialog, "getItem", lambda *args: (args[3][0], True)):  # XZY
+                self.window.rotate_active_axes()
+
+        rotate()
+        self.assertTrue(keys("back", True))
+        self.assertIn("given another scale since", self.window.statusBar().currentMessage())
+        np.testing.assert_array_equal(self.energies(item_id), np.arange(4.0))
+        np.testing.assert_allclose(self.window.experiment.get(item_id).stack.y_coords, shifted)
+        rotate()  # back: the layers have the energies again
+        self.assertTrue(keys("redo", True))
+        self.assertTrue(keys("back", True))
+        np.testing.assert_allclose(self.energies(item_id), before)
+
+    def test_undo_after_the_axis_was_only_named(self) -> None:
+        # Its numbers stay, and the calibration can be taken back from them.
+        item_id, z = self.z_profile()
+        before = self.energies(item_id).copy()
+        self.calibrate(z)
+        with patch.object(DatasetScalingDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                patch.object(DatasetScalingDialog, "scaling", return_value=(
+                    {"x": None, "y": None, "z": None}, {"z": "BE"}, {"z": "eV"},
+                )):
+            self.window.set_item_scaling(item_id)
+        self.assertTrue(z.plot_widget.marquee.shortcut_handler("back", True))
+        np.testing.assert_allclose(self.energies(item_id), before)
 
     def test_an_xps_profile_has_no_axis_to_move(self) -> None:
         item_id, _z = self.z_profile()

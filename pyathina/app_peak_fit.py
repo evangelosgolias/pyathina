@@ -49,13 +49,14 @@ from pyathina.fit_maps_dialog import (
     duration,
     spaced,
 )
-from pyathina.formatting import plain_digits
+from pyathina.formatting import axis_unit, plain_digits
 from pyathina.image_operations import LIST_OF_OPERATIONS_METADATA_KEY, append_operation_name
 from pyathina.info_cursor import shown_values
-from pyathina.models import ImageStack, within
+from pyathina.models import ImageStack, unit_scale, within
 from pyathina.moment_maps import bin_stack
 from pyathina.peak_fit_window import PeakFitWindow, guess_axis_mode
 from pyathina.plot_options import shows_own_x
+from pyathina.profile_operations import x_as_shown
 from pyathina.profileviewer import SavedProfileWindow
 from pyathina.quantify import parse_line
 from pyathina.quantify_window import FitEntry, QuantifyWindow
@@ -243,7 +244,7 @@ class PeakFitMixin:
             )
             return
         x_values, y_values, _extra = target._operation_profile_data()
-        x = np.asarray(x_values, dtype=np.float64)
+        x = x_as_shown(target.plot_widget, x_values)
         y = np.asarray(y_values, dtype=np.float64)
         if x.ndim != 1 or y.shape != x.shape or np.count_nonzero(
             np.isfinite(x) & np.isfinite(y)
@@ -273,11 +274,11 @@ class PeakFitMixin:
         window.dataset_id, window.dataset_note = self._profile_target_dataset(target)
         # A Z profile's energies, one for each layer of its stack, as the
         # window shows them (with its Z scale): Fit maps fits on these.
-        # With the stack's own z axis then: its layers can be turned round since.
+        # With the layers' measured energies: they can be turned round since.
         source = self.experiment.get(str(window.dataset_id or ""))
-        z = source.stack.z_coords.copy() if source is not None and source.stack is not None else None
         window.layer_energies = (
-            (window.dataset_id, x.copy(), z) if isinstance(target, ZProfileWindow) else None
+            (window.dataset_id, x.copy(), self._measured_energies(source), source.stack.axis_label("z"))
+            if isinstance(target, ZProfileWindow) and source is not None else None
         )
         window.follow_dataset_axis(self._dataset_axis_shift)
         window.watch_dataset(
@@ -595,14 +596,20 @@ class PeakFitMixin:
         else:
             windows = [window]
 
+        def energies_of(other: PeakFitWindow) -> str:
+            named = ec.energy_axis_kind(other._x_label) is not None
+            fermi = other.axis_mode() == "binding" and not named and ec.from_fermi_level(other._x_label)
+            return "E − E_F" if fermi else f"{other.axis_mode()} energies"
+
         def shift_of(other: PeakFitWindow) -> float:
             """In eV: a line that belongs 0.6 eV lower in binding energy
-            belongs 0.6 eV higher in kinetic energy. (One dataset has the
+            belongs 0.6 eV higher in kinetic energy, and in E − E_F. (One dataset has the
             same energies in every window.)"""
             if dataset_id is not None and getattr(other, "dataset_id", None) == dataset_id:
                 return shift_ev
-            both = {window.axis_mode(), other.axis_mode()}
-            return -shift_ev if both == {"binding", "kinetic"} else shift_ev
+            both = {energies_of(window), energies_of(other)}
+            opposite = "binding energies" in both and both & {"kinetic energies", "E − E_F"}
+            return -shift_ev if opposite else shift_ev
 
         # Each in its own axis's unit: Every open fit from a keV window
         # moved an eV one by 0.002 eV for 2 eV (and the other way 2 keV).
@@ -638,10 +645,8 @@ class PeakFitMixin:
             other.shift_energies(on_axis, calibration=number if other is window else None)
         dataset = self.experiment.get(dataset_id) if dataset_id else None
         what = APPLIED_TO[apply_to].format(dataset=dataset.name if dataset else "")
-        opposite = ""
-        if any(in_ev != shift_ev for _other, in_ev, _on_axis in moves):
-            kind = "binding" if window.axis_mode() == "kinetic" else "kinetic"
-            opposite = f" ({kind} energies by {signed(-shift_ev)} eV)"
+        kinds = dict.fromkeys(energies_of(other) for other, in_ev, _on_axis in moves if in_ev != shift_ev)
+        opposite = f" ({' and '.join(kinds)} by {signed(-shift_ev)} eV)" if kinds else ""
         self.statusBar().showMessage(
             f"Shifted the energies of {what} by {signed(shift_ev)} eV{opposite}."
         )
@@ -669,10 +674,28 @@ class PeakFitMixin:
             if entry["applied"] and ("axis", dataset_id) in entry["actions"]
         )
 
-    def _step_calibration(self, number: int, *, undo: bool) -> None:
+    def _step_calibration(self, number: int, *, undo: bool) -> bool:
+        """Take back or make a calibration; False when a dataset was left as
+        it is, which is said."""
         entry = self._calibrations.get(number)
-        if entry is None or entry["applied"] != undo:
-            return
+        if entry is None:
+            return True
+        # The shift is a number of the energy axis it was made on, in its unit
+        # and its direction. An axis that has another unit since (Change Scaling,
+        # SetScale; after Rotate Axes the layers are rows, in pixels), or
+        # kinetic for binding energies, is left as it is.
+        item = self.experiment.get(dict(entry["actions"]).get("axis", ""))
+        if item is not None and (item.is_image or item.profile is not None):
+            now = item.stack.axis_label("z") if item.is_image else self._profile_axis_label(item.profile)
+            made_on = entry.setdefault("made_on", now)
+            if unit_scale(axis_unit(made_on), axis_unit(now)) != 1.0 or ec.unlike_energies(made_on, now):
+                self.notify(
+                    f"{'Undo' if undo else 'Redo'} of the energy calibration left "
+                    f"{item.name} as it is: its energies were given another scale since."
+                )
+                return False
+        if entry["applied"] != undo:
+            return True
         actions = list(reversed(entry["actions"])) if undo else entry["actions"]
         delta = -entry["delta"] if undo else entry["delta"]
         # A dataset whose energies no longer carry this calibration (Restore
@@ -713,6 +736,7 @@ class PeakFitMixin:
                 f"{', '.join(left)} as it is: its energies "
                 f"{'no longer' if undo else 'already'} hold it (restored from a backup, say)."
             )
+        return not left
 
     @staticmethod
     def _carries_calibration(item: ExperimentItem, record_id: str) -> bool:
@@ -834,7 +858,7 @@ class PeakFitMixin:
             )
             return
         x_values, y_values, _extra = target._operation_profile_data()
-        x = np.asarray(x_values, dtype=np.float64)
+        x = x_as_shown(target.plot_widget, x_values)
         y = np.asarray(y_values, dtype=np.float64)
         if x.ndim != 1 or y.shape != x.shape or np.count_nonzero(
             np.isfinite(x) & np.isfinite(y)
@@ -932,7 +956,8 @@ class PeakFitMixin:
         entry = self._calibrations.get(number)
         if entry is None:
             return
-        self._step_calibration(number, undo=undo)
+        if not self._step_calibration(number, undo=undo):
+            return  # said there
         item = self.experiment.get(entry["actions"][0][1])
         of = f" of {item.name}" if item is not None else ""
         self.statusBar().showMessage(
@@ -971,18 +996,29 @@ class PeakFitMixin:
             if note.get("applied_to") == "dataset"  # the others left the axis as it was
         )
 
-    @staticmethod
-    def _own_layer_energies(window: PeakFitWindow, item: ExperimentItem) -> np.ndarray | None:
+    def _measured_energies(self, item: ExperimentItem) -> np.ndarray:
+        """The energies of a stack's layers without the calibrations made."""
+        return np.asarray(item.stack.z_coords, dtype=np.float64) - self._axis_calibration(item)
+
+    def _own_layer_energies(self, window: PeakFitWindow, item: ExperimentItem) -> np.ndarray | None:
         """The energies the window's spectrum was fitted on, one a layer, when
         ``item`` is the stack its Z profile was taken from."""
         taken = getattr(window, "layer_energies", None)
         if (
             taken is not None
             and taken[0] == window.dataset_id == item.item_id
-            and taken[1].size == item.stack.n_images
+            and taken[1].size == taken[2].size == item.stack.n_images
         ):
-            before, z = taken[2], item.stack.z_coords
-            turned = before is not None and np.array_equal(before[::-1], z) and not np.array_equal(before, z)
+            # Compared as measured: a calibration since moved the axis, and
+            # layers turned round then kept the energies of the old order.
+            # (Kinetic energies put on binding ones can have the numbers of
+            # layers turned round, but the layers stayed.)
+            before, now = taken[2], self._measured_energies(item)
+            alike = partial(np.allclose, now, rtol=0.0, atol=1e-6 * np.ptp(before))
+            turned = (
+                alike(before[::-1]) and not alike(before)
+                and ec.unlike_energies(taken[3], item.stack.axis_label("z")) is None
+            )
             return taken[1][::-1] if turned else taken[1]
         return None
 

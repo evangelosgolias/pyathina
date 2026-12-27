@@ -90,7 +90,9 @@ Each component has its own card:
 ``Widths``
    **As C1** gives this component the widths (and asymmetry) of another
    one: the usual constraint for chemical states of one element, measured
-   with one resolution. The list leaves out the components that take their
+   with one resolution. A width that C1's shape does not have (the FWHM L of
+   a Voigt line with the widths of a Gaussian) stays the component's own.
+   The list leaves out the components that take their
    widths from this one, and edge steps (which have none); with none left
    to choose, it does not show.
 ``Handle``
@@ -243,9 +245,9 @@ energy:
    image stack of a Z profile, or a saved profile) moves, so every profile
    and fit made from it agrees; the open fits of that dataset move along.
    **Every open fit**: every Peak fitting window, for spectra measured with
-   one calibration; a spectrum on a kinetic-energy axis moves the other way
-   than those on a binding-energy axis, since a line 0.6 eV lower in binding
-   energy is 0.6 eV higher in kinetic energy. The energies of an XPS profile
+   one calibration; a spectrum on a kinetic-energy axis (or on ``E − E_F``)
+   moves the other way than those on a binding-energy axis, since a line
+   0.6 eV lower in binding energy is 0.6 eV higher in kinetic energy. The energies of an XPS profile
    come from its energy scale: calibrate those with its work function.
 ``Keep the shift in the dataset's metadata``
    Notes the shift, the reference and the fitted line under
@@ -256,6 +258,9 @@ energy:
 The shift is one step of the window's history: **Undo** (⌘Z, or **Edit >
 Undo** with the window in front) takes it back, the dataset's axis and the
 note too; the other windows it moved take theirs back with their own Undo.
+(A dataset whose energies were given another unit since, or kinetic for
+binding energies, with **Change Scaling…** or ``SetScale``, stays as it is; so
+does one whose layers are no energies any more, after **Rotate axes**.)
 **Save fit** keeps the shift with the fit (``energy_shift``).
 
 A Z profile with a scale of its own (**Set scale**) is not on the energies of
@@ -289,12 +294,15 @@ Fit maps
 **Fit maps** in the toolbar fits the window's model in every pixel of an
 energy stack: maps of where each chemical state is, and how much of it.
 Each pixel starts from the window's fit (run it first); only what is ticked
-under **Free in each pixel** may change there.
+under **Free in each pixel** may change there, and what is fixed in the window
+(**Fix**) stays fixed.
 
 ``Stack``
    The image stacks with at least three energies in the fit range (of the
    same kind: no stack on binding energies for a fit on kinetic ones); the
-   stack of the window's Z profile comes first.
+   stack of the window's Z profile comes first. The energies must determine
+   what is free: at least as many as there are free values, and some on every
+   line; otherwise no maps are made, and the message says why.
 ``Binning``
    The mean of b × b pixels: less noise, fewer spectra to fit (the finest
    binning with at most 16 384 spectra to start with).
@@ -311,7 +319,9 @@ under **Free in each pixel** may change there.
    from the data (Shirley or Tougaard of the data, edge steps through
    points) is made from each pixel's own spectrum. The pixels are fitted
    as measured: for a normalized XAS spectrum choose a Linear, Constant,
-   None or Edge-steps background (Shirley ones are refused there).
+   None or Edge-steps background (Shirley ones are refused there). With the
+   first three, **Background** then frees a line in each pixel, also when the
+   window's is fixed: every pixel has a pre-edge line of its own.
 ``Maps``
    The area of each line (a doublet's two lines together, over the fit
    range), its share of the area of all peaks (%), its position (with free

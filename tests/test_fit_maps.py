@@ -217,6 +217,55 @@ class FitMapTests(unittest.TestCase):
             fm.fit_maps(far, X, stack)
 
 
+class EnergiesAndFixedValuesTests(unittest.TestCase):
+    def test_energies_that_do_not_determine_the_lines_are_refused(self) -> None:
+        # One of many solutions was given, with a residual of 0 (1.80.2).
+        model = two_peaks("linear")  # four free values
+        flat = pf.evaluate(model, X).total[:, None, None]
+        few = np.searchsorted(X, [8.0, 10.0, 14.0])
+        with self.assertRaisesRegex(ValueError, "The 3 energies .* height of C1, C2: they are too few"):
+            fm.fit_maps(model, X[few], flat[few], fm.FitMapOptions())
+        # As many energies as free values determine them.
+        few = np.searchsorted(X, [8.0, 10.0, 14.0, 18.0])
+        maps = fm.fit_maps(model, X[few], flat[few], fm.FitMapOptions()).maps
+        self.assertAlmostEqual(maps["C1 area %"][0, 0], 62.5, places=6)
+        # No energy on C2: it was 0, and C1 100 %.
+        beside = np.searchsorted(X, [6.0, 8.0, 9.0, 9.5, 10.0, 10.5, 11.0, 18.5, 19.5])
+        with self.assertRaisesRegex(ValueError, "height of C2"):
+            fm.fit_maps(model, X[beside], flat[beside], fm.FitMapOptions())
+        # Two lines at one place.
+        model.components[1].position.value = 10.0
+        with self.assertRaisesRegex(ValueError, "height of C1, C2"):
+            fm.fit_maps(model, X, flat, fm.FitMapOptions())
+
+    def test_a_line_outside_the_fit_range_needs_no_energy(self) -> None:
+        model = two_peaks("linear")
+        flat = pf.evaluate(model, X).total[:, None, None]
+        model.components[1].position.value = 90.0
+        model.fit_range = (5.0, 12.0)
+        maps = fm.fit_maps(model, X, flat, fm.FitMapOptions()).maps
+        self.assertAlmostEqual(maps["C2 area %"][0, 0], 0.0, places=6)
+        # Nor does its height count among the free values: three energies are enough.
+        few = np.searchsorted(X, [8.0, 10.0, 11.0])
+        flat = pf.evaluate(model, X).total[:, None, None]
+        few_maps, maps = (fm.fit_maps(model, X[of], flat[of], fm.FitMapOptions()).maps for of in (few, slice(None)))
+        self.assertAlmostEqual(few_maps["C1 area"][0, 0] / maps["C1 area"][0, 0], 1.0, places=6)
+
+    def test_what_is_fixed_in_the_window_stays_so_in_every_pixel(self) -> None:
+        model = two_peaks("linear")
+        second = model.components[1]
+        second.position.fixed = second.fwhm_g.fixed = model.slope.fixed = True
+        stack = stack_of(model, [{"shifts": (0.1, 0.1), "slope": 0.9}] * 2)
+        options = fm.FitMapOptions(positions=True, widths=True, leave_out=0.0)
+        template = fm.pixel_template(model, options)
+        first = template.components[0]
+        self.assertFalse(first.position.fixed or first.fwhm_g.fixed or template.offset.fixed)
+        self.assertTrue(template.slope.fixed)
+        maps = fm.fit_maps(model, X, stack, options).maps
+        np.testing.assert_array_equal(maps["C2 position"], second.position.value)
+        self.assertTrue(np.all(maps["C1 position"] != first.position.value))
+
+
 if __name__ == "__main__":
     unittest.main()
 

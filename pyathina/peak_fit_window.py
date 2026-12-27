@@ -345,7 +345,6 @@ class ComponentCard(QFrame):
             self.cmb_shape.setCurrentIndex(max(0, self.cmb_shape.findData(component.shape)))
             self.chk_doublet.setChecked(component.doublet)
             self.edit_partner.setText(component.partner)
-            linked = pf.width_source(model, component) is not component
             used = set(component.parameter_names())
             steps = self._window.spin_steps()
             for name, row in self.rows.items():
@@ -355,7 +354,7 @@ class ComponentCard(QFrame):
                 parameter = getattr(holder, name)
                 row.set_step(steps.get(name, 0.1))
                 row.spin.setValue(float(parameter.value))
-                shared = linked and name in pf.WIDTH_PARAMETERS
+                shared = holder is not component
                 row.spin.setEnabled(not shared)
                 row.fix.setEnabled(not shared)
                 row.fix.setChecked(bool(parameter.fixed))
@@ -441,15 +440,15 @@ class ComponentCard(QFrame):
             return
         self.about_to_edit.emit()
         was_step = self.component.is_step
-        # Where its widths come from, before a step's link goes.
-        source = pf.width_source(self._window.model, self.component)
+        # Those that took a width the new shape does not have keep it.
+        self._window.keep_widths()
+        if shape in pf.STEP_SHAPES and not was_step:
+            # A step lends no widths: those that took them take them from
+            # where this one took its own, as when it is removed.
+            self._window.release_widths(self.component)
         self.component.shape = shape
         if self.component.is_step != was_step:
             self.component.widths_from = ""
-        if self.component.is_step and not was_step:
-            # A step lends no widths: those that took them keep them (from
-            # where this one took its own, as when it is removed).
-            self._window.release_widths(self.component, source)
         self.edited.emit(self.component.uid, "structure")
 
     def _doublet_changed(self, checked: bool) -> None:
@@ -1259,13 +1258,13 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
                 # the areas took the difference (+80 % with None).
                 if model.background == "none":
                     model.offset.value = 0.0
-                    model.offset.fixed = True
                 model.slope.value = 0.0
-                model.slope.fixed = model.offset.fixed
                 model.background = "linear"
             left = pf._x_left(model, self._x)
             model.offset.value = step * model.offset.value + level + slope * left
             model.slope.value = step * model.slope.value + slope
+            # Never held: the pre-edge line of each pixel is another one.
+            model.offset.fixed = model.slope.fixed = False
         return model
 
     def line_positions(self) -> list[tuple[str, float, float | None]]:
@@ -1815,32 +1814,32 @@ class PeakFitWindow(KeepsItsCurve, OwnTitle, QMainWindow):
         if component is None:
             return
         self._snapshot()
-        # Where its widths came from: itself, or the component it took them
-        # from (those that took them from it take them from there now).
-        source = pf.width_source(self.model, component)
+        self.keep_widths()
+        self.release_widths(component)
         self.model.components.remove(component)
-        self.release_widths(component, source)
         self._rebuild_cards()
         self._model_edited()
 
-    def release_widths(
-        self, component: pf.Component, source: pf.Component | None = None
-    ) -> None:
-        """The components that took their widths from ``component`` take
-        them from ``source`` (the component it took them from) now, or keep
-        them as their own."""
-        source = component if source is None else source
-        for other in self.model.components:
-            if other is component or other.widths_from != component.uid:
-                continue
-            if source is not component and source is not other:
-                other.widths_from = source.uid
-                continue
-            # Keep the widths it had.
+    def keep_widths(self) -> None:
+        """Write the widths each component takes from another one in itself
+        too: what it has when that one goes, or gets a shape without them."""
+        for component in self.model.components:
             for name in pf.WIDTH_PARAMETERS:
-                parameter = getattr(source, name)
-                setattr(other, name, pf.Parameter(float(parameter.value), parameter.fixed))
-            other.widths_from = ""
+                holder = pf.owner(self.model, component, name)
+                if holder is not component:
+                    parameter = getattr(holder, name)
+                    setattr(component, name, pf.Parameter(float(parameter.value), parameter.fixed))
+
+    def release_widths(self, component: pf.Component) -> None:
+        """The components that take their widths from ``component`` take them
+        from where it takes its own, or have their own from now on."""
+        # The next one, not the last of the chain: between unlike shapes a
+        # width comes from one in between (the FWHM L of a Voigt line whose
+        # chain ends at a Gaussian), and that link was lost.
+        source = self.model.find(component.widths_from)
+        for other in self.model.components:
+            if other is not component and other.widths_from == component.uid:
+                other.widths_from = "" if source is None or source is other else source.uid
 
     def _rebuild_cards(self) -> None:
         for card in self.cards.values():

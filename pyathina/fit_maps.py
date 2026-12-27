@@ -78,16 +78,40 @@ def pixel_template(model: pf.FitModel, options: FitMapOptions) -> pf.FitModel:
     template = model.copy()
     if template.fit_range is None:
         raise ValueError("Fit the window's spectrum first: the model has no fit range.")
+    # (What is fixed in the window, a position from a reference, stays so.)
     for component in template.components:
-        component.position.fixed = not options.positions
-        component.height.fixed = not options.heights
+        component.position.fixed |= not options.positions
+        component.height.fixed |= not options.heights
         for name in pf.WIDTH_PARAMETERS:
-            getattr(component, name).fixed = not options.widths
+            getattr(component, name).fixed |= not options.widths
         component.splitting.fixed = True
         component.ratio.fixed = True
     for name in pf.BACKGROUND_PARAMETERS.get(template.background, ()):
-        getattr(template, name).fixed = not options.background
+        getattr(template, name).fixed |= not options.background
     return template
+
+
+def _check_energies(template: pf.FitModel, xs, unit_areas: dict[str, float]) -> None:
+    """Refuse energies that do not determine the free heights: the least
+    squares gave one of many solutions, with a residual of 0 and nothing said."""
+    matrix, keys = _design(template, xs)
+    # (A line at a millionth of its height is not seen.)
+    matrix = np.where(np.abs(matrix) < 1e-6, 0.0, matrix)
+    # (Rows of zeros say nothing, but with fewer energies than free values
+    # covariance_of sees only then which of them are open.)
+    errors = np.diag(pf.covariance_of(np.vstack([matrix, np.zeros((len(keys),) * 2)]), 1.0))
+    reach = 1e-6 * float(np.ptp(xs))
+    names = _component_names(template)
+    lost = [
+        names[uid] for (kind, uid), error in zip(keys, errors)
+        # (One outside the fit range has no area there, and needs none.)
+        if kind == "height" and not np.isfinite(error) and unit_areas.get(uid, 0.0) > reach
+    ]
+    if lost:
+        raise ValueError(
+            f"The {xs.size} energies of the stack in the fit range do not determine the height of {', '.join(lost)}: "
+            "they are too few for what is free, none lies on the line, or another line has the same place and shape."
+        )
 
 
 def is_linear(template: pf.FitModel) -> bool:
@@ -184,8 +208,9 @@ def fit_maps(
     failed = 0
     flags = {"at_end": np.zeros(pixels, dtype=bool), "unsure": np.zeros(pixels, dtype=bool)}
     grid = _area_grid(template)
+    unit_areas = {c.uid: pf.trapezoid(grid, _unit_lines(template, c, grid)) for c in peaks}
+    _check_energies(template, xs, unit_areas)
     if linear:
-        unit_areas = {c.uid: pf.trapezoid(grid, _unit_lines(template, c, grid)) for c in peaks}
         alone = _linear_fit(template, x, xs, flat, inside, kept, heights, residual, flags, block, progress, cancelled)
         for component in template.components:
             positions[component.uid][kept] = float(component.position.value)

@@ -42,6 +42,8 @@ from pyathina.stack_display import StackDisplayWindow
 from pyathina.xpsprofile import (
     DEFAULT_XPS_ENERGY_PER_PIXEL,
     DEFAULT_XPS_WORK_FUNCTION,
+    PHOTON_ENERGY_NAMES,
+    START_VOLTAGE_NAMES,
     WORK_FUNCTION_METADATA_NAMES,
     XPSProfileWindow,
     XPSScale,
@@ -83,8 +85,8 @@ class XPSProfilesMixin:
         # The layer's own: a scan of the start voltage has it as its axis, and
         # its metadata a list of them, whose first one was taken.
         z_coord = item.stack.data_array.coords.get("z")
-        label = str(z_coord.attrs.get("long_name", "")).casefold() if z_coord is not None else ""
-        if label in {"start voltage", "stv", "stv(v)"}:
+        label = str(z_coord.attrs.get("long_name", "")).strip().casefold() if z_coord is not None else ""
+        if label in START_VOLTAGE_NAMES:
             return item.stack.z_value(frame_index) * (recorded_ev_in(z_coord.attrs.get("units")) or 1.0)
         return start_voltage_from_metadata(
             dict(item.stack.data_array.attrs), (int(frame_index), item.stack.n_images)
@@ -98,7 +100,7 @@ class XPSProfilesMixin:
             return None
         label = str(z_coord.attrs.get("long_name", "")).strip().casefold()
         units = str(z_coord.attrs.get("units", "") or "").strip()
-        if label in {"photon energy", "hv", "hν", "hnu"} and (not units or ev_in(units)):
+        if label in PHOTON_ENERGY_NAMES and (not units or ev_in(units)):
             return ev_in(units) or 1.0
         return None
 
