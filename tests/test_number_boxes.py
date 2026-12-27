@@ -470,10 +470,10 @@ class ToolTests(_Case):
         window._refresh_background()
         saved = []
         window.result_ready.connect(lambda *result: saved.append(result))
-        self.type_into(window.spin_edge_points, "2")  # means 2 and 4 at the ends
+        self.type_into(window.spin_edge_points, "2")  # means 2 at x = 0.5 and 4 at x = 10.5
         QTest.mouseClick(window.btn_save_background, LEFT)
-        self.assertAlmostEqual(saved[0][1][0], 2.0)
-        self.assertAlmostEqual(saved[0][1][-1], 4.0)
+        self.assertAlmostEqual(saved[0][1][0], 1.9)
+        self.assertAlmostEqual(saved[0][1][-1], 4.1)
 
 
 class MenuTests(MainWindowTestCase):

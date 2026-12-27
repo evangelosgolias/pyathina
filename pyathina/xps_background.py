@@ -107,16 +107,31 @@ def linear_xps_background(
     bounds: tuple[float, float] | None = None,
     edge_points: int = 1,
 ) -> tuple[np.ndarray, dict]:
+    """The straight line through the means of the first and of the last
+    ``edge_points`` points, each at the mean energy of its points, drawn on to
+    both ends of the region: a straight slope is removed exactly, whatever
+    their number. (At the first and the last energy, as until 1.80.1, the means
+    of a slope lay beside it.) With all points in both means there were no two
+    to draw it through: one less then."""
     region_x, region_y, _indices = _finite_region(x_values, y_values, bounds)
-    left = _edge_average(region_y, edge_points, start=True)
-    right = _edge_average(region_y, edge_points, start=False)
-    background = np.interp(region_x, [region_x[0], region_x[-1]], [left, right])
+    count = min(int(edge_points), region_x.size - 1)
+    left = _edge_average(region_y, count, start=True)
+    right = _edge_average(region_y, count, start=False)
+    at_left = _edge_average(region_x, count, start=True)
+    at_right = _edge_average(region_x, count, start=False)
+    slope = (right - left) / (at_right - at_left) if at_right > at_left else 0.0
+    first, last = float(region_x[0]), float(region_x[-1])
+    background = np.interp(
+        region_x, [first, last], [left + slope * (first - at_left), right + slope * (last - at_right)]
+    )
     details = {
         "method": "linear",
         "edge_points": max(1, int(edge_points)),
-        "bounds": [float(region_x[0]), float(region_x[-1])],
+        "bounds": [first, last],
         "left_intensity": left,
         "right_intensity": right,
+        "left_position": at_left,
+        "right_position": at_right,
     }
     return _interpolate_background(x_values, region_x, background), details
 

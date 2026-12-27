@@ -130,7 +130,8 @@ Error bars and checks
 
 ``± (noise)``
    One standard deviation from the noise of the spectra: the noise of w1
-   and w2 is estimated from what a smoothing leaves, and the analysis is
+   and w2 is estimated from what a smoothing leaves in the half where the
+   spectrum changes least, and the analysis is
    repeated on 40 copies of the spectra with as much noise again added
    (the points kept). A w2 at energies of its own is put on those of w1; its
    noise is taken and added at its own energies. It does not hold the systematic errors: the points,

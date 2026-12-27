@@ -341,6 +341,35 @@ class SumRuleTests(unittest.TestCase):
         self.assertAlmostEqual(splitting, 13.1, places=6)
         self.assertIsNone(sr.edge_guide("Fe", "k"))
 
+    def test_the_noise_with_coarse_or_uneven_energies(self) -> None:
+        # The few points of a white line counted as noise: up to 3 times too much.
+        def spectrum(x):
+            lines = 900.0 * np.exp(-(((x - 708.3) / 1.0) ** 2)) + 350.0 * np.exp(-(((x - 721.3) / 1.4) ** 2))
+            return 1000.0 + 100.0 * np.arctan(x - 708.0) + lines
+
+        parts = ((690.0, 704.0, 2.0), (704.0, 713.0, 0.5), (713.0, 718.0, 1.0), (718.0, 726.0, 0.5), (726.0, 745.0, 2.0))
+        uneven = np.concatenate([np.arange(*part) for part in parts])
+        rng = np.random.default_rng(4)
+        for x, most in ((np.arange(690.0, 745.0, 0.1), 1.1), (np.arange(690.0, 745.0, 0.5), 1.25), (uneven, 1.6)):
+            told = [sr.noise_sigma(spectrum(x) + rng.normal(0.0, 1.0, x.size)) for _ in range(100)]
+            with self.subTest(points=x.size):
+                self.assertGreater(np.median(told), 0.9)
+                self.assertLess(np.median(told), most)
+
+    def test_a_part_of_equal_values_holds_no_noise(self) -> None:
+        # A spectrum filled up with zeros: the noise is that of the rest. It
+        # was too small with them, and 0 where they were more than the half.
+        rng = np.random.default_rng(6)
+        for part in (0.0, 0.3, 0.45, 0.7):
+            told = []
+            for _ in range(60):
+                values = rng.normal(1000.0, 1.0, 200)
+                values[: int(part * values.size)] = 0.0
+                told.append(sr.noise_sigma(values))
+            with self.subTest(part=part):
+                self.assertAlmostEqual(float(np.mean(told)), 1.0, delta=0.15)
+        self.assertEqual(sr.noise_sigma(np.ones(50)), 0.0)
+
     def test_the_noise_and_its_error_bars(self) -> None:
         rng = np.random.default_rng(8)
         smooth = fe_mean()

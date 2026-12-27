@@ -67,7 +67,8 @@ UNEVEN = 0.01
 UNEVEN_SAID = 0.025
 LARGEST_SHIFT = 0.5  # eV
 CLEAR_CHI = 40.0  # by which χ² must be less for one of two ways to be the clear one
-CLEAR_SHIFT = 4.0  # standard errors
+CLEAR_SHIFT = 4.0  # standard errors: from here on a window is moved
+NO_SHIFT = 2.0  # standard errors: up to here it needs no shift, between the two nobody knows
 # When a factor alone, or an offset alone, is all that a flat overlap needs.
 RIGHT_ALONE = {
     "factor": "right if the windows have no offset of their own, as after a dark image was subtracted. If so, "
@@ -625,9 +626,12 @@ def _match_part(windows: list[Window], match: str, fixed: int, correct_shifts: b
                 if states[neighbour] == "not found" or neighbour in unanchored:
                     unanchored.append(window)
                 shift, error = found[0], math.hypot(found[1], errors[neighbour])
-                states[window] = "none"
                 if CLEAR_SHIFT * error < abs(shift) <= LARGEST_SHIFT:
                     shifts[window], errors[window], states[window] = shift, error, "found"
+                elif abs(shift) <= NO_SHIFT * error:
+                    # (Its error does not go on to the next window: a clear shift
+                    # against a window that stays where it is would be left there.)
+                    states[window] = "none"
     pairs = _pairs(windows, shifts)
 
     def solved(free: _Free):

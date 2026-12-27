@@ -369,6 +369,30 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(list(smooth.shifts), [0.0] * 5)
         self.assertIn("not found", smooth.shift_states)
 
+    def test_a_shift_between_clear_and_none_is_not_found(self) -> None:
+        # Shifted by 0.04 eV, measured as 0.037 ± 0.011: "needs no shift" was said of
+        # it, and the next window was moved by this much too little without a word.
+        windows = measured(np.random.default_rng(3), many_lines, count=3, shifts=[0.0, 0.04, 0.25])
+        result = st.stitch(windows, match="factor", correct_shifts=True, fixed=0)
+        self.assertEqual(result.shift_states, ["", "not found", "found"])
+        self.assertEqual(result.moved_unanchored(), [2])
+        self.assertFalse(st.agreement(result)[0])
+        windows = measured(np.random.default_rng(3), many_lines, count=3, shifts=[0.0, 0.0, 0.25])
+        result = st.stitch(windows, match="factor", correct_shifts=True, fixed=0)
+        self.assertEqual(result.shift_states, ["", "none", "found"])
+        self.assertEqual(list(result.shifts[:2]), [0.0, 0.0])
+        self.assertEqual(list(result.shift_errors[:2]), [0.0, 0.0])
+
+    def test_a_clear_shift_beyond_windows_that_need_none_is_corrected(self) -> None:
+        # 0.04 eV, 5 of its errors: the errors of the windows before it, which stay
+        # where they are, must not count against it (it was left there in 1 run of 3).
+        for seed in (1, 2):
+            windows = measured(np.random.default_rng(seed), many_lines, shifts=[0.0, 0.0, 0.0, 0.0, 0.04])
+            result = st.stitch(windows, match="factor", correct_shifts=True, fixed=2)
+            with self.subTest(seed=seed):
+                self.assertEqual(result.shift_states[2:], ["", "none", "found"])
+                self.assertAlmostEqual(result.shifts[4], 0.04, delta=0.012)
+
     def test_a_shift_beyond_a_window_that_shows_none_is_told(self) -> None:
         # No line where windows 1 and 2 (the fixed one) overlap: window 0 is moved
         # by 0.15 eV to agree with window 1, which is the one that is wrong.

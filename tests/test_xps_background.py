@@ -131,7 +131,7 @@ class XPSBackgroundTests(unittest.TestCase):
         self.assertEqual(details["edge_points"], 2)
         np.testing.assert_allclose(
             background,
-            [3.0, 3.0, 5.0, 7.0, 9.0, 9.0],
+            [1.5, 1.5, 4.5, 7.5, 10.5, 10.5],  # through (1.5, 3) and (3.5, 9)
         )
 
     def test_shirley_background_returns_finite_converged_curve(self) -> None:

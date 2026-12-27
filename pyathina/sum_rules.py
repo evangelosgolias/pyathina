@@ -490,13 +490,18 @@ def _robust_deviation(values) -> float:
     return 1.4826 * float(np.median(np.abs(values - np.median(values))))
 
 
+def _slopes(values) -> np.ndarray:
+    """How much a spectrum changes from point to point, its noise smoothed."""
+    return np.abs(np.gradient(np.convolve(np.pad(values, 3, mode="edge"), np.ones(7) / 7.0, mode="valid")))
+
+
 def noise_sigma(y) -> float:
     """The noise of a spectrum (one standard deviation, the points in order
     of energy), from what a Savitzky–Golay smoothing (7 points, cubic)
-    leaves, or from the second differences when there are fewer than 21
-    points. The smoothing follows the peaks only so far: with coarse energy
-    steps (a white line over a few points) the noise comes out larger than
-    it is."""
+    leaves in the half where the spectrum changes least, or from the second
+    differences when there are fewer than 21 points. (The smoothing does not
+    follow a white line over a few points: with coarse or uneven energy steps
+    it leaves more than noise there.)"""
     values = np.asarray(y, dtype=np.float64).reshape(-1)
     values = values[np.isfinite(values)]
     if values.size < 5:
@@ -509,8 +514,14 @@ def noise_sigma(y) -> float:
 
     residual = values - savgol_filter(values, window, order, mode="interp")
     centre = float(savgol_coeffs(window, order)[window // 2])
-    core = residual[window // 2 : -(window // 2)]
-    return _robust_deviation(core) / math.sqrt(1.0 - centre)
+    core = slice(window // 2, -(window // 2))
+    # Among equal values (a part filled with zeros, or cut at a limit) there is
+    # no noise to measure: such points tell nothing about that of the others.
+    measured = np.ptp(np.lib.stride_tricks.sliding_window_view(values, window), axis=1) > 0.0
+    if not measured.any():
+        return 0.0
+    residual, slope = residual[core][measured], _slopes(values)[core][measured]
+    return _robust_deviation(residual[slope <= np.median(slope)]) / math.sqrt(1.0 - centre)
 
 
 def looks_smoothed(y) -> bool:
@@ -525,7 +536,7 @@ def looks_smoothed(y) -> bool:
     if values.size < 21:
         return False
     fourth = np.diff(values, 4)
-    slope = np.abs(np.gradient(np.convolve(np.pad(values, 3, mode="edge"), np.ones(7) / 7.0, mode="valid")))[2:-2]
+    slope = _slopes(values)[2:-2]
     quiet = slope <= np.quantile(slope, 0.35)
     size = 1.4826 * float(np.median(np.abs(fourth[quiet])))
     if size <= 5e-5 * float(np.ptp(values)):

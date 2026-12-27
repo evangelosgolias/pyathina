@@ -546,12 +546,37 @@ class XpsBackgroundTests(unittest.TestCase):
     def test_a_line_between_the_means_of_the_ends(self) -> None:
         x = np.array([9.0, 8.0, 6.0, 5.0, 3.0, 2.0, 0.0])
         y = np.array([99.0, 8.0, 4.0, 50.0, 1.0, 3.0, -99.0])
-        # Between 1 and 8, two points at each end: 2 at x = 2, 6 at x = 8.
+        # Between 1 and 8, two points at each end: 2 at x = 2.5, 6 at x = 7.
         found, details = xb.linear_xps_background(x, y, bounds=(8.0, 1.0), edge_points=2)
-        np.testing.assert_allclose(found, [6.0, 6.0, 2 + 4 * 4 / 6, 4.0, 2 + 4 / 6, 2.0, 2.0])
+        np.testing.assert_allclose(found, [62 / 9, 62 / 9, 46 / 9, 38 / 9, 22 / 9, 14 / 9, 14 / 9])
         self.assertEqual((details["left_intensity"], details["right_intensity"], details["bounds"]), (2.0, 6.0, [2.0, 8.0]))
+        self.assertEqual((details["left_position"], details["right_position"]), (2.5, 7.0))
         with self.assertRaises(ValueError):
             xb.linear_xps_background(x, y, bounds=(8.5, 10.0))
+
+    def test_a_straight_slope_is_removed_exactly(self) -> None:
+        # The means of the ends stood at the first and the last energy: on
+        # 20 per eV a line lost up to 5 % of its area.
+        even = 700.0 + 0.1 * np.arange(120)
+        uneven = np.r_[np.arange(700.0, 704.0, 0.5), np.arange(704.0, 708.0, 0.05), np.arange(708.0, 712.5, 0.5)]
+        for x in (even, even[::-1], uneven, uneven[::-1], even[:5], even[:3], even[:2]):
+            slope = 1000.0 + 20.0 * (x - 700.0)
+            for points in (1, 2, 3, 10, 20, 500):
+                found, details = xb.linear_xps_background(x, slope, edge_points=points)
+                np.testing.assert_allclose(found, slope, rtol=1e-12)
+                self.assertEqual(details["edge_points"], points)
+        line = 1000.0 * np.exp(-((even - 704.0) ** 2) / (2 * 0.3**2))
+        for points in (1, 3, 10, 20):
+            found, _details = xb.linear_xps_background(even, (1000.0 + 20.0 * (even - 700.0)) + line, edge_points=points)
+            left = (1000.0 + 20.0 * (even - 700.0)) + line - found
+            near = np.abs(even - 704.0) < 1.5
+            self.assertAlmostEqual(float(left[near].sum() / line[near].sum()), 1.0, places=6)
+        # One point at each end: the line from the first to the last, as it was.
+        noisy = np.random.default_rng(3).normal(100.0, 9.0, uneven.size)
+        found, _details = xb.linear_xps_background(uneven, noisy, edge_points=1)
+        np.testing.assert_array_equal(found, np.interp(uneven, uneven[[0, -1]], noisy[[0, -1]]))
+        # No energy but one: no slope.
+        self.assertTrue(np.all(np.isfinite(xb.linear_xps_background([5.0, 5.0, 5.0], [1.0, 2.0, 3.0], edge_points=2)[0])))
 
     def test_shirley_rises_with_the_area_behind(self) -> None:
         # Its definition, on uneven energies: the part of the step at x is the
