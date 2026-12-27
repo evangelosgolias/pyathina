@@ -13,6 +13,7 @@ import unittest
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -108,6 +109,10 @@ class MenusCase(MainWindowTestCase):
     maxDiff = None
 
     def setUp(self) -> None:
+        # No macros of another test, whose names or mistakes stand in Scripts.
+        own = patch.dict(os.environ, {"PYATHINA_MACROS_FILE": os.path.join(self.enterContext(TemporaryDirectory()), "macros.py")})
+        own.start()
+        self.addCleanup(own.stop)
         super().setUp()
         self.window._suppress_close_save_prompt = True
 
