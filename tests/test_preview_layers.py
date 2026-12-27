@@ -4,6 +4,7 @@ without its window."""
 from __future__ import annotations
 
 import os
+import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -13,9 +14,10 @@ from pyathina.settings import use_isolated_settings
 use_isolated_settings()
 
 import numpy as np
-from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QWheelEvent
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from pyathina.experiment import ROOT_FOLDER_ID
 from pyathina.models import ImageStack
@@ -128,7 +130,12 @@ class PreviewLayersTests(MainWindowTestCase):
             self.app.processEvents()
             picture, slider = self.browser.thumbnail.geometry(), self.browser.layer_slider.geometry()
             self.assertGreater(slider.top(), picture.bottom(), width)
-        self.assertIn("Fe_L3.h5", self.browser.preview_details.toolTip())
+            shown = QLabel.text(self.browser.preview_details)
+            self.assertEqual((shown.split("\n")[0], shown[-8:]), ("Fe_L3", "Fe_L3.h5"), width)
+            room = QRect(0, 0, self.browser.preview_details.width(), 10000)
+            wrapped = self.browser.preview_details.fontMetrics().boundingRect(room, int(Qt.TextFlag.TextWordWrap), shown)
+            self.assertLessEqual(wrapped.height(), self.browser.preview_details.height(), width)
+        self.assertIn(stack.source_path, self.browser.preview_details.toolTip())
 
     def test_another_chunk(self) -> None:
         first = energies().data
@@ -136,6 +143,10 @@ class PreviewLayersTests(MainWindowTestCase):
         self.browser.layer_slider.slider.setValue(1)
         self.assertEqual(self.shown()[0], 1)
         self.window.set_item_chunk(item_id, 1)
+        self.assertTrue(self.browser._chunk_timer.isActive())
+        ends = time.monotonic() + 5
+        while self.browser._chunk_timer.isActive() and time.monotonic() < ends:
+            QTest.qWait(5)
         self.assertEqual(self.shown()[0], 2)  # the same layer, of the chunk that is shown now
         self.browser.layer_slider.slider.setValue(2)
         self.assertEqual(self.shown()[0], 3)

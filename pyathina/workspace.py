@@ -27,6 +27,7 @@ from PyQt6.QtCore import (
     QModelIndex,
     QObject,
     QPoint,
+    QRect,
     Qt,
     QTimer,
     pyqtSignal,
@@ -231,9 +232,12 @@ class ThumbnailLabel(QLabel):
 
 
 class PreviewDetails(QLabel):
-    """The text below the picture, in the room that is left there: a long path
-    is cut (the tooltip has all of it). As high as its text, it pushed what is
+    """The text below the picture, in the room that is left there: where that is
+    too little each line is cut in its middle, since a path ends in the name of
+    the file (the tooltip has all of it). As high as its text, it pushed what is
     above it onto the picture."""
+
+    _full = ""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -247,8 +251,23 @@ class PreviewDetails(QLabel):
         return False
 
     def setText(self, text: str) -> None:  # noqa: N802 (Qt's name)
-        super().setText(text)
+        self._full = text
         self.setToolTip(text)
+        self._fit()
+
+    def text(self) -> str:
+        return self._full
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt's name)
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        text, metrics, width = self._full, self.fontMetrics(), self.width()
+        whole = metrics.boundingRect(QRect(0, 0, width, 10000), int(Qt.TextFlag.TextWordWrap), text)
+        if whole.height() > self.height():
+            text = "\n".join(metrics.elidedText(line, Qt.TextElideMode.ElideMiddle, width) for line in text.split("\n"))
+        super().setText(text)
 
 
 class LayerSlider(QWidget):
@@ -782,6 +801,10 @@ class WorkspaceDock(QWidget):
         )
         self.layer_slider = LayerSlider()
         self.layer_slider.moved.connect(self._show_preview_layer)
+        self._chunk_timer = QTimer(self)  # once the chunks stand still: a large picture takes a while
+        self._chunk_timer.setSingleShot(True)
+        self._chunk_timer.setInterval(100)
+        self._chunk_timer.timeout.connect(self._show_preview_layer)
         install_layer_wheel_control(self.thumbnail, self.layer_slider.step, enabled=self.layer_slider.isVisible)
         preview_layout.addWidget(self.layer_slider)
         preview_layout.addWidget(self.preview_details, 1)
@@ -799,7 +822,8 @@ class WorkspaceDock(QWidget):
         self.details_tabs = QTabWidget()
         # The same for every dataset, with the slider or without it: a row of
         # the list does not move away between the two clicks that open it.
-        self.details_tabs.setFixedHeight(245 + self.layer_slider.sizeHint().height())
+        lines = 3 * self.preview_details.fontMetrics().lineSpacing()
+        self.details_tabs.setFixedHeight(max(245, 197 + lines) + self.layer_slider.sizeHint().height())
         self.details_tabs.addTab(preview_tab, "Preview")
         self.details_tabs.addTab(self.inspector_view, "Inspector")
         self.details_tabs.addTab(self.history_text, "History")
@@ -2301,9 +2325,11 @@ class WorkspaceDock(QWidget):
         """Another chunk of a 4D dataset is shown now."""
         if self.layer_slider.item_id == item.item_id:
             self.layer_slider.show_stack(item.stack, item.item_id)
-            self._show_preview_layer()
+            self._chunk_timer.start()
 
     def _show_preview_layer(self) -> None:
+        if self.layer_slider.stack is None:  # nothing is selected any more
+            return
         self.thumbnail.set_preview(stack_thumbnail(self.layer_slider.stack, self.layer_slider.layer))
 
     def _no_picture(self, text: str) -> None:
